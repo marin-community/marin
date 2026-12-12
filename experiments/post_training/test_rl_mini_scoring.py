@@ -14,11 +14,14 @@ from finestore.rl.run_records import AttemptRecord, ExportedPolicy, LaunchResult
 from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.types import JobName
 from iris.rpc import job_pb2
-from marin.execution.lazy import materialized_config
-from marin.rl.skyrl import SkyRLRun
+from marin.execution.lazy import ArtifactStep, materialized_config
+from marin.execution.step_status import StatusFile
+from rigging.filesystem.step_status import STATUS_SUCCESS
 
+from experiments.evaluation.pipeline import EVALUATION_SUBMISSION_FILE, EvaluationResult
 from experiments.post_training import rl_mini_scoring
 from experiments.post_training.rl_mini import MINI_SERVING
+from experiments.post_training.rl_tests.fixtures import write_artifact_record
 from vendor.skyrl.marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, checkpoint_scores_path, policy_export_path
 
 COORDINATOR = "/fixture/coordinator"
@@ -31,7 +34,7 @@ def test_scoring_context_waits_or_cancels_the_evaluation(monkeypatch, outcome):
     cancelled_jobs = []
     job_id = JobName.from_string(f"{COORDINATOR}/eval")
     if outcome == "expired":
-        monkeypatch.setattr(rl_mini_scoring, "_DRAIN_SECONDS", 0)
+        monkeypatch.setattr(rl_mini_scoring, "MINI_TIMEOUT_SECONDS", 0)
 
     def list_jobs(*, query, limit):
         assert query.job_id_prefix == f"{COORDINATOR}/"
@@ -67,6 +70,24 @@ def test_scoring_context_waits_or_cancels_the_evaluation(monkeypatch, outcome):
     assert cancelled_jobs == ([] if outcome == "success" else [job_id])
 
 
+def _publish_result(step, run_ids, *, submitted_only=False):
+    path = step.path()
+    result = EvaluationResult(path=path, group_id="fixture", records_prefix="", run_ids=run_ids, results_paths=())
+    if submitted_only:
+        Path(path).mkdir(parents=True)
+        (Path(path) / EVALUATION_SUBMISSION_FILE).write_text(result.model_dump_json())
+        return
+    write_artifact_record(
+        Path(path),
+        step.name,
+        step.version,
+        EvaluationResult,
+        fingerprint=step.fingerprint(),
+        result=result.result_payload(),
+    )
+    StatusFile(path, "fixture").write_status(STATUS_SUCCESS)
+
+
 @pytest.mark.parametrize(("second_scored", "expected"), [(3, 0.5), (2, None), (0, None)])
 def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch, second_scored, expected):
     monkeypatch.setattr(rl_mini_scoring, "MINI_LITE_EVALUATIONS", ("short", "long"))
@@ -79,7 +100,7 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
         settings = SimpleNamespace(source_rows=("fixture:0",), judge=None)
         evaluation = SimpleNamespace(name=name, curated=SimpleNamespace(settings=settings))
         records[name] = SimpleNamespace(
-            status=RunStatus.SUCCEEDED,
+            status=RunStatus.INFRA_FAILED if name == "long" and second_scored == 2 else RunStatus.SUCCEEDED,
             evaluation=evaluation,
             results_path=name,
             provenance=SimpleNamespace(git_sha="a123"),
@@ -93,10 +114,12 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
         }
     monkeypatch.setattr(rl_mini_scoring, "record_path", lambda _prefix, name: name)
     monkeypatch.setattr(rl_mini_scoring, "read_record", records.__getitem__)
-    monkeypatch.setattr(rl_mini_scoring, "ReadView", str)
-    monkeypatch.setattr(rl_mini_scoring, "benchmark_scores", benchmarks.__getitem__)
+    monkeypatch.setattr(rl_mini_scoring, "ReadView", lambda path: SimpleNamespace(path=path, read_blob=lambda _: b"{}"))
+    monkeypatch.setattr(rl_mini_scoring, "benchmark_scores", lambda reader: benchmarks[reader.path])
     export_root = str(tmp_path / "exports")
     score_root = checkpoint_scores_path(export_root)
+    evaluation = ArtifactStep.adopt("eval", "fixture-dev", str(tmp_path / "eval"), kind=EvaluationResult, read_only=True)
+    _publish_result(evaluation, tuple(records), submitted_only=second_scored == 2)
     judge_settings = records["short"].evaluation.curated.settings
     judge_settings.judge = JudgeIdentity(
         deployment="openrouter", models={"fixture": "fixture"}, extra_body={"provider": {"only": ["together"]}}
@@ -106,11 +129,13 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
         policy = Path(policy_export_path(export_root, step))
         policy.mkdir(parents=True)
         (policy / "generation_config.json").write_text(json.dumps({"temperature": temperature, "top_p": 0.95}))
-        artifact = SkyRLRun.model_construct(attempt_id="a123", global_step=step, hf_model_uri=str(policy))
-        rl_mini_scoring.record_terminal_score(
-            export_root, artifact, [SimpleNamespace(records_prefix="", run_ids=tuple(records))], 12.0
-        )
-        return json.loads((score_root / "a123" / f"{step}.json").read_text())
+        path = score_root / "a123" / f"{step}.json"
+        timeout = pytest.raises(TimeoutError) if second_scored == 2 else nullcontext()
+        with timeout, rl_mini_scoring.record_mini_round(export_root, "a123", step, str(policy), (evaluation,)):
+            if second_scored == 2:
+                assert json.loads(path.read_text())["status"] == "incomplete"
+                raise TimeoutError("evaluation worker timed out")
+        return json.loads(path.read_text())
 
     final = score(25)
     scores = final["scores"]
@@ -119,6 +144,7 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
     assert final["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
     assert set(scores) == ({"short", "long"} if second_scored else {"short"})
     assert final["pooled_score"] == expected
+    assert final["status"] == ("complete" if expected is not None else "incomplete")
     best = score_root / "best.json"
     assert best.exists() == (expected is not None)
     if expected is not None:
@@ -199,20 +225,26 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
         path = policy_export_path(export_root if step == 20 else destination, step)
         return CompletedProcess(command, 2 if step == 10 else 0, path)
 
+    def evaluate(*steps, max_concurrent):
+        assert max_concurrent == 2
+        for step in steps:
+            job = materialized_config(step, str(tmp_path))
+            scored.append(job.rl_attempt.step)
+            _publish_result(step, (str(job.rl_attempt.step),))
+
     def score(launches, _export_path):
-        scored.extend(launches)
-        job = launches[0]
-        return dict(scores={}, pooled_score={20: 0.8, 25: 0.4}[job.rl_attempt.step], settings_key="fixture")
+        pooled = {"20": 0.8, "25": 0.4}[launches[0].run_ids[0]] if launches else None
+        return dict(scores={}, pooled_score=pooled, settings_key="fixture")
 
     monkeypatch.setattr(rl_mini_scoring, "run_skyrl_cpu", export)
-    monkeypatch.setattr(rl_mini_scoring, "run", lambda step: [materialized_config(step, str(tmp_path))])
+    monkeypatch.setattr(rl_mini_scoring, "run", evaluate)
     monkeypatch.setattr(rl_mini_scoring, "mini_lite_scores", score)
     monkeypatch.setattr(rl_mini_scoring, "read_stored_skyrl_attempt", lambda _: current)
     finished = SimpleNamespace(is_set=lambda: False, wait=new_checkpoint)
     rl_mini_scoring.watch_checkpoints(str(tmp_path), MINI_SERVING["mochi"], COORDINATOR, finished, stop)
 
     assert attempted == [10, 20, 25]
-    assert [job.rl_attempt.step for job in scored] == [20, 20, 25, 25]
+    assert scored == [20, 20, 25, 25]
     result = json.loads((score_dir / "25.json").read_text())
     assert result["pooled_score"] == 0.4
     assert result["export_path"] == policy_export_path(str(score_dir / "exports"), 25)

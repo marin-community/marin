@@ -18,21 +18,22 @@ from time import monotonic
 
 from connectrpc.errors import ConnectError
 from evalrecords.records import RLAttemptRef, RunStatus, read_record, record_path
+from evalrecords.rollout_attempts import RUN_OBJECT
 from evalrecords.rollout_results import benchmark_scores
 from finestore.reader import ReadView
 from finestore.rl.run_records import AttemptRecord, LaunchState
 from iris.client.client import iris_ctx
 from marin.execution.lazy import ArtifactStep, run
-from marin.rl.skyrl import ArtifactHfModel, SkyRLRun, run_skyrl_cpu, skyrl_cpu_command
+from marin.rl.skyrl import ArtifactHfModel, run_skyrl_cpu, skyrl_cpu_command
 from marin.rl.skyrl_records import attempt_owned_by, read_stored_skyrl_attempt
+from rigging.filesystem.step_status import STATUS_SUCCESS, read_step_status
 from rigging.filesystem.storage_path import StoragePath
 
-from experiments.evaluation.pipeline import EvaluationResult
-from experiments.post_training.rl_mini import MINI_LITE_EVALUATIONS, MINI_VERSION, mini_steps
+from experiments.evaluation.pipeline import EVALUATION_SUBMISSION_FILE, EvaluationResult
+from experiments.post_training.rl_mini import MINI_LITE_EVALUATIONS, MINI_TIMEOUT_SECONDS, MINI_VERSION, mini_steps
 from vendor.skyrl.marinskyrl.checkpoint_paths import checkpoint_scores_path, read_latest_checkpoint_step
 
 _POLL_SECONDS = 60
-_DRAIN_SECONDS = 3 * 60 * 60
 logger = logging.getLogger(__name__)
 
 
@@ -44,16 +45,22 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str) -> d
     for result in results:
         for run_id in result.run_ids:
             path = record_path(result.records_prefix, run_id)
-            record = read_record(path)
+            try:
+                record = read_record(path)
+            except FileNotFoundError:
+                continue
             name = record.evaluation.name
-            if name not in MINI_LITE_EVALUATIONS or record.status is not RunStatus.SUCCEEDED:
+            if name not in MINI_LITE_EVALUATIONS:
                 continue
             curated = record.evaluation.curated
             if curated is None:
                 raise ValueError(f"Mini evaluation {run_id} has no curated record")
             judge = curated.settings.judge
             settings[name] = (record.provenance.git_sha, judge.model_dump(mode="json") if judge else None, defaults)
-            (benchmark,) = benchmark_scores(ReadView(record.results_path)).values()
+            reader = ReadView(record.results_path)
+            if record.status is not RunStatus.SUCCEEDED and reader.read_blob(RUN_OBJECT) is None:
+                continue
+            (benchmark,) = benchmark_scores(reader).values()
             metric = benchmark.protocol.primary_metric
             value = benchmark.metrics.get(metric)
             if value is None or not math.isfinite(value):
@@ -64,11 +71,17 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str) -> d
             scores[name] = dict(
                 run_id=run_id, record_path=path, metric=metric, value=value, n_expected=expected, **counts
             )
-            if scored == attempted == expected > 0:
+            if record.status is RunStatus.SUCCEEDED and scored == attempted == expected > 0:
                 complete[name] = value
     pooled = mean(complete.values()) if len(complete) == len(MINI_LITE_EVALUATIONS) else None
     key = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest() if settings else None
-    return dict(scores=scores, pooled_score=pooled, settings_key=key, sampling_defaults=defaults)
+    return dict(
+        scores=scores,
+        pooled_score=pooled,
+        settings_key=key,
+        sampling_defaults=defaults,
+        status="complete" if pooled is not None else "incomplete",
+    )
 
 
 @contextmanager
@@ -88,7 +101,7 @@ def score_checkpoints_during_run(outputs: Sequence[str], serving_key: str, coord
             threads.append(thread)
         yield
         finished.set()
-        deadline = monotonic() + _DRAIN_SECONDS
+        deadline = monotonic() + MINI_TIMEOUT_SECONDS
         for thread in threads:
             thread.join(max(0, deadline - monotonic()))
     finally:
@@ -159,28 +172,37 @@ def _prune_after_scoring(output: str, coordinator: str) -> None:
         logger.exception("Could not reconcile scored checkpoints in %s", output)
 
 
-def record_terminal_score(
-    export_root: str, artifact: SkyRLRun, results: Sequence[EvaluationResult], seconds: float
-) -> None:
-    """Record the lite subset of the full evaluation on the final export."""
-    if not results or artifact.hf_model_uri is None or artifact.global_step is None or artifact.attempt_id is None:
-        return
-    _record_step(
-        checkpoint_scores_path(export_root),
-        dict(
-            attempt_id=artifact.attempt_id,
-            step=artifact.global_step,
-            export_path=artifact.hf_model_uri,
-            seconds=seconds,
-            **mini_lite_scores(results, artifact.hf_model_uri),
-        ),
-    )
+@contextmanager
+def record_mini_round(
+    export_root: str,
+    attempt_id: str,
+    step: int,
+    export_path: str,
+    evaluations: Sequence[ArtifactStep[EvaluationResult]],
+) -> Iterator[None]:
+    """Persist an incomplete score before evaluation and collect finished artifacts on exit."""
+    root = checkpoint_scores_path(export_root)
+    candidate = dict(attempt_id=attempt_id, step=step, export_path=export_path)
+    started = monotonic()
+    _record_step(root, dict(candidate, seconds=0, **mini_lite_scores((), export_path)))
+    try:
+        yield
+    finally:
+        results = []
+        for evaluation in evaluations:
+            path = evaluation.path()
+            if read_step_status(path) == STATUS_SUCCESS:
+                results.append(EvaluationResult.raw_load(path))
+            else:
+                with suppress(FileNotFoundError):
+                    submitted = (StoragePath(path) / EVALUATION_SUBMISSION_FILE).read_text()
+                    results.append(EvaluationResult.model_validate_json(submitted))
+        _record_step(root, dict(candidate, seconds=monotonic() - started, **mini_lite_scores(results, export_path)))
 
 
 def _score_checkpoint(
     attempt: AttemptRecord, score_dir: StoragePath, serving_key: str, step: int, cancelled: Event
-) -> dict:
-    started = monotonic()
+) -> None:
     config = attempt.native.config
     export_path = _run_native(
         attempt, "export_hf_checkpoint", "--checkpoint-step", str(step), "--export_path", str(score_dir / "exports")
@@ -197,13 +219,10 @@ def _score_checkpoint(
     )
     reference = RLAttemptRef(run_id=attempt.run_id, attempt_id=attempt.attempt_id, step=step)
     steps = mini_steps(source, serving_key, "lite", federated_cluster=config["iris"]["cluster"], rl_attempt=reference)
-    results = []
-    for evaluation in steps:
-        if cancelled.is_set():
-            raise InterruptedError("Checkpoint scoring stopped")
-        results.extend(run(replace(evaluation, output_path_prefix=str(score_dir))))
-    score = mini_lite_scores(results, export_path)
-    return dict(score, export_path=export_path, seconds=monotonic() - started)
+    evaluations = [replace(evaluation, output_path_prefix=str(score_dir)) for evaluation in steps]
+    with record_mini_round(config["artifacts"]["export_root"], attempt.attempt_id, step, export_path, evaluations):
+        if not cancelled.is_set():
+            run(*evaluations, max_concurrent=len(evaluations))
 
 
 def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished: Event, cancelled: Event) -> None:
@@ -236,17 +255,17 @@ def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished:
                     latest_attempted, attempt.resumed_step or 0
                 ):
                     latest_attempted = step
-                    candidate = {"step": step, "attempt_id": attempt_id}
                     try:
-                        candidate.update(_score_checkpoint(attempt, score_dir, serving_key, step, cancelled))
+                        _score_checkpoint(attempt, score_dir, serving_key, step, cancelled)
                     except Exception as error:
                         if cancelled.is_set():
                             return
-                        candidate["error"] = type(error).__name__
                         logger.exception("Checkpoint evaluation failed at step %s", step)
-                    if cancelled.is_set():
-                        return
-                    _record_step(root, candidate)
+                        if not (score_dir / f"{step}.json").exists():
+                            _record_step(
+                                root,
+                                dict(step=step, attempt_id=attempt_id, status="incomplete", error=type(error).__name__),
+                            )
                     continue
         except Exception:
             logger.exception("Checkpoint scoring could not read or write %s", output)

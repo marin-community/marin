@@ -4,6 +4,7 @@
 """Bind the shared mini to an exported RL policy."""
 
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -19,10 +20,11 @@ from experiments.evaluation.curated import load_evaluations
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
 from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER
 from experiments.evaluation.models import models
-from experiments.evaluation.pipeline import EvaluationResult
+from experiments.evaluation.pipeline import EvaluationResult, run_eval_pipeline_step
 from experiments.post_training.skyrl_evaluation import evaluate_model
 
 MINI_VERSION = "2026.11.30"
+MINI_TIMEOUT_SECONDS = 5 * 3600 + 1800
 MINI_CONFIG_DIR = Path(__file__).resolve().parents[1] / "evaluation/configs/mini_2026_11_30"
 MINI_LITE_EVALUATIONS = (
     "gpqa-diamond",
@@ -104,5 +106,11 @@ def mini_steps(
             max_concurrent=lanes,
             rl_attempt=rl_attempt,
         )
-        steps.append(replace(step, name=f"evals/{serving.name}/mini-{group}-{step.fingerprint()[:12]}"))
+        steps.append(
+            replace(
+                step,
+                name=f"evals/{serving.name}/mini-{group}-{step.fingerprint()[:12]}",
+                run=partial(run_eval_pipeline_step, timeout=MINI_TIMEOUT_SECONDS),
+            )
+        )
     return tuple(steps)
