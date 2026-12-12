@@ -166,7 +166,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(model_filter).to_have_value("control-models")
     expect(journey.page.get_by_text("Qwen fixture", exact=True)).to_have_count(0)
     preset_filter = journey.page.get_by_role("combobox", name="Preset", exact=True)
-    expect(preset_filter.locator("option")).to_have_text(["snowball · ad-hoc-training", "snowball · learning-medium"])
+    expect(preset_filter.locator("option")).to_have_text(["snowball · ad-hoc-training", "snowball · legacy-native-training"])
     model_filter.select_option(label="All models")
     expect(journey.page.get_by_text("Qwen fixture", exact=True)).to_be_visible()
     model_filter.select_option(label="Main control models")

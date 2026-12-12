@@ -317,8 +317,16 @@ function renderPlots(history) {
     : 'No measurements for the selected preset and branches.';
 }
 function renderRows(matching, sortByStorage) {
-  const groups = groupedRuns(matching), selected = visibleRuns(groups);
   const bytes = (run) => storage.get(attemptKey(run));
+  const groups = groupedRuns(matching), selected = visibleRuns(groups);
+  if (sortByStorage) {
+    for (const [index, run] of selected.entries()) {
+      if (!selectedAttempts.has(run.run_id)) {
+        selected[index] = groups.get(run.run_id).reduce((largest, attempt) =>
+          (bytes(attempt) ?? -1) > (bytes(largest) ?? -1) ? attempt : largest, run);
+      }
+    }
+  }
   const shown = selected.sort((a, b) => (sortByStorage ? (bytes(b) ?? -1) - (bytes(a) ?? -1) : 0)
     || attemptTime(groups.get(b.run_id)[0]) - attemptTime(groups.get(a.run_id)[0]))
     .slice(0, visibleLimit);

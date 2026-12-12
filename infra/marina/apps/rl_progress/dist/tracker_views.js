@@ -55,6 +55,9 @@ export function showHealth(container, rows, route) {
 export function showCompute(container, records, presetRoute) {
   const selected = el('select', null, { 'aria-label': 'Compute preset' });
   const detail = el('div');
+  const older = el('button', 'Show older weeks');
+  const pageSize = 40;
+  let limit = pageSize;
   const available = records.filter(([, , resources]) => Object.keys(resources.weeks).length || resources.kept_bytes != null);
   selected.append(el('option', 'All presets', { value: '' }));
   for (const [index, [model, preset]] of available.entries()) {
@@ -75,17 +78,20 @@ export function showCompute(container, records, presetRoute) {
     const speed = groups.filter(([, preset]) => preset.startsWith('speed-'));
     detail.replaceChildren(
       el('p', 'Reserved H100-equivalent hours are assigned to each attempt’s terminal week in UTC. Failure rate includes failed, preempted and cancelled attempts.', { class: 'note' }),
-      table(['Week of', 'Preset', ...outcomes, 'Failure rate', 'Inference idle share', 'Measured attempts'], weekly.slice(0, 100)),
+      table(['Week of', 'Preset', ...outcomes, 'Failure rate', 'Inference idle share', 'Measured attempts'], weekly.slice(0, limit)),
+      older,
       el('h3', 'Artifacts kept'), table(['Preset', 'Listed output roots', 'Bytes kept'], byStorage.map(([model, preset, data]) =>
         [presetLabel(model, preset), String(data.listed_roots), formatBytes(data.kept_bytes)])),
     );
+    older.hidden = weekly.length <= limit;
     if (speed.length) {
       const links = el('div', null, { class: 'links' });
       for (const [model, preset] of speed) links.append(el('a', presetLabel(model, preset), { href: presetRoute(model, preset) }));
       detail.append(el('h3', 'Speed breakdown by preset'), links);
     }
   }
-  selected.onchange = render;
+  selected.onchange = () => { limit = pageSize; render(); };
+  older.onclick = () => { limit += pageSize; render(); };
   const heading = el('div', null, { class: 'panel-heading' });
   heading.append(el('h2', 'Compute and storage'), selected);
   container.replaceChildren(heading, detail);
