@@ -19,6 +19,7 @@ from marin.evaluation.task_worker import (
     SOLVER_API_KEY,
     SOLVER_ENDPOINT,
     WORKER_TIMEOUT,
+    evaluation_worker_egress,
     execute_with_retries,
     execution_config,
     run_worker,
@@ -61,7 +62,9 @@ def submit_evaluation(
         name=name,
         resources=resources,
         environment=EnvironmentSpec(setup_scripts=(worker_setup_script(config),), secrets=secrets),
-        egress_allow=config.deployment.egress(),
+        egress_allow=evaluation_worker_egress(
+            config.deployment, endpoints=(secrets.get(SOLVER_ENDPOINT), secrets.get(JUDGE_ENDPOINT))
+        ),
         container_profile=worker_container_profile(config.deployment),
         timeout=Duration.from_seconds(timeout),
         max_retries_failure=0,

@@ -426,6 +426,7 @@ def test_served_cli_submits_through_task_client_with_private_judge_connection(
         task_driver.JUDGE_ENDPOINT: "http://judge.invalid/private-token",
         task_driver.JUDGE_API_KEY: "private-judge-key",
     }
+    assert {rule.domain for rule in request.egress_allow} == {"solver.invalid", "judge.invalid"}
     for name, secret in expected_secrets.items():
         assert request.environment.secrets[name] == secret
         assert secret.encode() not in request.entrypoint.SerializeToString()
