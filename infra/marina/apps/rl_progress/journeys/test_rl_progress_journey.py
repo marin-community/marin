@@ -638,12 +638,12 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         response = page.request.post(api, data=record)
         assert response.ok, response.text()
     page.reload(wait_until="domcontentloaded")
-    page.get_by_role("button", name="Presets", exact=True).click()
-    expect(chart.locator(".control-band").first).to_be_attached()
-    expect(chart.locator(".control-band").first).to_be_hidden()
-    page.get_by_role("checkbox", name="Control mean ± 1 SD").check()
-    expect(chart.locator(".control-band").first).to_be_visible()
     narrow_width = chart.locator("svg:visible").first.evaluate("(plot) => plot.viewBox.baseVal.width")
+    trend_requests = []
+    trend_url = "**/api/trend?*"
+    page.route(trend_url, trend_requests.append)
+    with page.expect_request(trend_url):
+        page.get_by_role("button", name="Presets", exact=True).click()
     page.set_viewport_size({"width": 1440, "height": 900})
     page.wait_for_function(
         """(narrowWidth) => {
@@ -654,6 +654,12 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         arg=narrow_width,
         timeout=3000,
     )
+    trend_requests.pop().continue_()
+    page.unroute(trend_url)
+    expect(chart.locator(".control-band").first).to_be_attached()
+    expect(chart.locator(".control-band").first).to_be_hidden()
+    page.get_by_role("checkbox", name="Control mean ± 1 SD").check()
+    expect(chart.locator(".control-band").first).to_be_visible()
     theme = page.get_by_role("combobox", name="Theme")
     theme.select_option("dark")
     page.reload(wait_until="domcontentloaded")

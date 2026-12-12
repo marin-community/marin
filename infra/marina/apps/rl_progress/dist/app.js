@@ -292,8 +292,9 @@ function renderPlots(history) {
   plotted.width = root.clientWidth;
   const key = [branch.value, axis, family, showBranches, detailed ? trend : null, plotted.width];
   let chart = charts.get(activeView);
-  if (detailed && !trend && charts.get('overview')?.key.at(-1) === plotted.width) chart = charts.get('overview');
-  if ((!detailed || trend || chart?.key.at(-1) !== plotted.width) && !sameValues(chart?.key, key)) {
+  const overview = charts.get('overview');
+  if (detailed && !trend && sameValues(overview?.key, key)) chart = overview;
+  if (!sameValues(chart?.key, key)) {
     const container = element('div', null, { class: 'progress-group' });
     for (const entry of charts.values()) entry.container.hidden = true;
     if (charts.has(activeView)) charts.get(activeView).container.replaceWith(container);
