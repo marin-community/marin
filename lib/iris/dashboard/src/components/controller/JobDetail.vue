@@ -14,7 +14,7 @@ import {
 } from '@/types/rpc'
 import { timestampMs, formatTimestamp, formatDuration, formatRelativeTime, formatBytes, formatCpuMillicores, formatDeviceConfig, bandDisplayName, bandColor, egressPolicyName, formatEgressRule } from '@/utils/formatting'
 import { decodeArrowIpc } from '@/utils/arrow'
-import { getLeafJobName } from '@/utils/jobTree'
+import { getLeafJobName, hublotLink } from '@/utils/jobTree'
 import { batchSummarySql } from '@/utils/taskStatus'
 import { openSpeedscopeWindow } from '@/utils/speedscope'
 import PageShell from '@/components/layout/PageShell.vue'
@@ -45,6 +45,7 @@ const FAILED_TERMINAL_STATES = new Set(['failed', 'worker_failed', 'cosched_fail
 // -- State --
 
 const job = ref<JobStatus | null>(null)
+const hublot = computed(() => hublotLink(props.jobId))
 const jobRequest = ref<LaunchJobRequest | null>(null)
 const tasks = ref<TaskStatus[]>([])
 // Distilled log highlights for the failed job's root-cause task (see below).
@@ -1096,6 +1097,9 @@ async function handleProfile(taskId: string, profilerType: string, format: strin
         <InfoCard title="Job Status">
           <InfoRow label="State">
             <StatusBadge :status="job.state" size="sm" />
+          </InfoRow>
+          <InfoRow v-if="hublot" label="RL performance">
+            <a :href="hublot" target="_blank" rel="noopener" class="text-accent hover:underline">Open in Hublot</a>
           </InfoRow>
           <InfoRow label="Started">
             <span class="font-mono">{{ formatTimestamp(job.startedAt) }}</span>
