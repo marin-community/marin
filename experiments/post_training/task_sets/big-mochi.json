@@ -1,0 +1,96 @@
+{
+  "admitted_graders": [
+    "image",
+    "in_process",
+    "package"
+  ],
+  "exclusions": [
+    {
+      "format": "task_spec",
+      "rows": 384,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/protocol-panel/mochi-closure-115/2026.12.09.1/protocol_full.parquet",
+      "version": "2026.12.09.1"
+    },
+    {
+      "format": "task_spec",
+      "rows": 3981,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops/2026.12.11.1/drops.parquet",
+      "version": "2026.12.11.1"
+    },
+    {
+      "format": "task_spec",
+      "rows": 910,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/snowball-100k/2026.11.25.1/full_validation.parquet",
+      "version": "2026.11.25.1"
+    },
+    {
+      "format": "task_spec",
+      "rows": 1218,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-ifeval-v3/2026.12.11.12139933/drops.parquet",
+      "version": "2026.12.11.12139933"
+    }
+  ],
+  "family_limits": {
+    "calibforge": 1283,
+    "goedel": 940,
+    "if_calendar": 5582,
+    "ifeval": 9937,
+    "polaris": 48145,
+    "reasoning_gym": 1838,
+    "stem_mcqa_rima": 2061
+  },
+  "held_out_sets": [
+    "eval-lite"
+  ],
+  "heldout": [],
+  "kind": "selection",
+  "released": [
+    {
+      "agentic": true,
+      "family": "calibforge",
+      "format": "lowered",
+      "license": "other",
+      "rows": 1347,
+      "sha256": "66d65427ee699f449204539177ce6f3b84bb0792c335dfd0bbd28e807e2cfaa8",
+      "uri": "hf://datasets/open-athena/calibforge-v3-agent-machine-repair-20261207-v1@473d244ce76980bdab0fedc5d467f411858bccc8/tasks.parquet",
+      "version": "2026.12.07.1"
+    },
+    {
+      "agentic": false,
+      "family": "goedel",
+      "format": "task_spec",
+      "license": "cc-by-sa-4.0",
+      "rows": 964,
+      "sha256": "988961a34acf6c2116ba2326b5ce571b21c09f86090530e69485c83222a8f58a",
+      "uri": "hf://datasets/open-athena/goedel-prover-v3-train-iter12-dedup-20261207-v1@141193515e14c82faed88f3d30583ded85869209/tasks.parquet",
+      "version": "2026.12.07.1"
+    },
+    {
+      "agentic": false,
+      "family": "polaris",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 48657,
+      "sha256": "ccd65d02d2e023186a4695ab2f69844f4d4ba7290d7afe0e4d6a054a398b2a82",
+      "uri": "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v7-drops-20261207-v1@23fab1d4c64766868cf93022566d7f90c61e57d4/tasks.parquet",
+      "version": "2026.12.07.1"
+    },
+    {
+      "agentic": false,
+      "family": "reasoning_gym",
+      "format": "task_spec",
+      "license": "cc-by-4.0",
+      "rows": 2064,
+      "sha256": "3fdf6c3b050cf74a92913e54b2f39e9c1b35521627341f5e1701152479077e56",
+      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1@e30b2811d1e6f0a3a1a83bce45476d485f802612/tasks.parquet",
+      "version": "2026.12.09.1"
+    }
+  ],
+  "seed": 20261207,
+  "sources": {
+    "AllenAI:rlvr_ifeval": "ifeval",
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new": "stem_mcqa_rima",
+    "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
+  },
+  "validation_per_family": 1
+}

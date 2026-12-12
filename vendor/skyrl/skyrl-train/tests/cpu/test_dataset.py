@@ -12,9 +12,11 @@ import pyarrow.parquet as pq
 import pytest
 from marinskyrl.task_sources import PreparedTaskCacheSource
 from omegaconf import OmegaConf
+from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from skyrl_train import task_inputs
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY
 from skyrl_train.config.utils import get_default_config
+from skyrl_train.dataset import tasks as dataset_tasks
 from skyrl_train.dataset.dataset import read_prompt_files
 from skyrl_train.dataset.prepared_tasks import PROMPT_LENGTH_COLUMN
 from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, SourceTaskDataset, TaskDataset, source_row_task, write_tasks
@@ -33,6 +35,15 @@ from tests.cpu.task_specs import NATIVE_ENVIRONMENT, text_task, write_selection_
 class _StubTokenizer:
     def apply_chat_template(self, messages, add_generation_prompt):
         return messages if isinstance(messages, str) else "".join(message["content"] for message in messages)
+
+
+@pytest.mark.parametrize(("dataset", "limit"), [("listed", 8), ("unlisted", 1)])
+def test_canonical_task_uses_dataset_turn_override(dataset, limit):
+    config = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)
+    config["task_spec"]["max_turns_by_dataset"] = {"listed": 8}
+    row = {TASK_SPEC_COLUMN: text_task(source=dataset).model_dump_json()}
+    prompt = dataset_tasks._canonical_task_prompt(row, 0, environment_configs=config)
+    assert TaskRolloutSpec.from_artifact(prompt[TASK_ROLLOUT_COLUMN]).limits.max_turns == limit
 
 
 @pytest.mark.parametrize("widths", [(False, True), (True, False), (False, False)])

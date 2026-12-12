@@ -662,9 +662,17 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
         selected = replace(current, held_out_tasks=f"{task_set_name}@2026.11.05")
         with pytest.raises(click.BadParameter, match="full held-out selection"):
             snowball.build_experiment(selected, tasks=selection, table=snowball_model.SNOWBALL)
-        summary["recipe"]["exclusions"] = [
-            {"uri": str(new_task_set / FULL_VALIDATION_FILENAME), "version": "2026.11.05"}
-        ]
+        panel = {"uri": str(new_task_set / FULL_VALIDATION_FILENAME), "version": "2026.11.05", "format": "task_spec"}
+        for wrong in (
+            {"format": "task_digest"},
+            {"version": "2026.11.04"},
+            {"uri": str(new_task_set / VALIDATION_FILENAME)},
+        ):
+            summary["recipe"]["exclusions"] = [{**panel, **wrong}]
+            summary_path.write_text(json.dumps(summary))
+            with pytest.raises(click.BadParameter, match="with a key-based format such as task_spec"):
+                snowball.build_experiment(selected, tasks=selection, table=snowball_model.SNOWBALL)
+        summary["recipe"]["exclusions"] = [panel]
         summary_path.write_text(json.dumps(summary))
         assert snowball.build_experiment(selected, tasks=selection, table=snowball_model.SNOWBALL).runs
         summary["recipe"]["exclusions"] = original_exclusions

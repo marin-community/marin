@@ -320,10 +320,16 @@ def published_model(value: str, *, preset: Preset) -> SkyRLModelSource:
 
 
 def recovery_checkpoint(value: str, *, preset: Preset) -> presets.StoredResume:
-    """Pin the newest retained recovery checkpoint and starting model from a stopped run."""
-    name, separator, version = value.rpartition("@")
+    """Pin a retained recovery checkpoint and the starting model from a stopped run."""
+    name, separator, version_and_step = value.rpartition("@")
+    version, step_separator, step_text = version_and_step.partition(":")
     if not name or not separator or is_mutable_version(version):
-        raise click.BadParameter("use NAME@VERSION with an immutable run version")
+        raise click.BadParameter("use NAME@VERSION[:STEP] with an immutable run version")
+    requested_step = None
+    if step_separator:
+        if not step_text.isascii() or not step_text.isdecimal() or int(step_text) <= 0:
+            raise click.BadParameter("--resume STEP must be a positive integer")
+        requested_step = int(step_text)
     try:
         validate_path_segment("name", name)
         validate_path_segment("version", version)
@@ -333,14 +339,20 @@ def recovery_checkpoint(value: str, *, preset: Preset) -> presets.StoredResume:
     try:
         config = read_skyrl_launch_config(output)
         root = StoragePath(config["artifacts"]["checkpoint_root"])
-        step = int((root / "latest_ckpt_global_step.txt").read_text().strip())
+        latest_step = int((root / "latest_ckpt_global_step.txt").read_text().strip())
+        step = latest_step if requested_step is None else requested_step
         checkpoint = root / f"global_step_{step}"
-        committed = step > 0 and (checkpoint / "trainer_state.pt").exists()
+        committed = (
+            0 < step <= latest_step
+            and (checkpoint / "trainer_state.pt").exists()
+            and (requested_step is None or (checkpoint / "data.pt").exists())
+        )
     except (FileNotFoundError, KeyError, ValueError):
         committed = False
     if not committed:
+        reference = f"{name}@{version}:{requested_step}" if requested_step is not None else f"{name}@{version}"
         raise click.BadParameter(
-            f"no committed native checkpoint for {name}@{version}. "
+            f"no committed native checkpoint for {reference}. "
             "Checkpoint availability follows the source run's retention period."
         )
     recorded = config.get("inputs", {}).get("model")

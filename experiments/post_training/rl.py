@@ -105,6 +105,7 @@ from experiments.post_training.task_sets import task_set_ref
 
 _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
+_KEY_PANEL_FORMATS = frozenset(PanelFormat) - {PanelFormat.TASK_DIGEST}
 _IRIS_DASHBOARD_URL = "https://iris.oa.dev"
 # The repository whose issues --issue names. A run's records hold only the issue number.
 _ISSUE_REPOSITORY = "marin-community/marin"
@@ -207,6 +208,7 @@ def _with_run_options(
     checkpoint_every: int | None,
     export: presets.CheckpointPolicy | None,
     priority: str | None,
+    racks: int | None,
 ) -> presets.Preset:
     owns_retention = preset.gated or preset.training_holdout is not None
     if owns_retention and any(value is not None for value in (checkpoints, checkpoint_every, export)):
@@ -217,26 +219,35 @@ def _with_run_options(
     retention = checkpoints if checkpoints is not None else preset.checkpoints
     export_policy = export if export is not None else preset.export
     cadence = preset.checkpoint_every if checkpoint_every is None else checkpoint_every or None
-    layout = preset.recipe.layout
+    recipe = preset.recipe
+    if racks is not None:
+        if not preset.rack_recipes:
+            raise click.BadParameter(f"{preset.name} does not accept --racks")
+        selected = preset.rack_recipes.get(racks)
+        if selected is None:
+            choices = ", ".join(map(str, sorted(preset.rack_recipes)))
+            raise click.BadParameter(f"--racks for {preset.name} must be one of {choices}")
+        recipe = selected
+    layout = recipe.layout
     try:
         return replace(
             preset,
             checkpoints=retention,
             checkpoint_every=cadence,
             export=export_policy,
-            recipe=replace(preset.recipe, layout=replace(layout, priority=priority or layout.priority)),
+            recipe=replace(recipe, layout=replace(layout, priority=priority or layout.priority)),
         )
     except ValueError as error:
         raise click.BadParameter(str(error)) from error
 
 
 def _full_validation_exclusions(summary: dict, selection: ArtifactStep) -> list[dict]:
-    """The recipe exclusions in a selection summary that record ``selection``'s full validation file."""
+    """Match versioned full-validation exclusions that record deduplication keys."""
     expected = str(StoragePath(selection.path()) / FULL_VALIDATION_FILENAME)
     return [
         row
         for row in summary["recipe"].get("exclusions", ())
-        if row["uri"] == expected and row["version"] == selection.version
+        if row["uri"] == expected and row["version"] == selection.version and row.get("format") in _KEY_PANEL_FORMATS
     ]
 
 
@@ -286,16 +297,19 @@ def build_experiment(
         tasks is not None
         and preset.tasks_input == "required"
         and summary["recipe"]["heldout"] != recipe.selection_summary(default)["recipe"]["heldout"]
-        # A task_digest exclusion removes only exact task copies; the panel also removes ID and content matches.
-        and not any(row["format"] != PanelFormat.TASK_DIGEST for row in _full_validation_exclusions(summary, default))
+        and not _full_validation_exclusions(summary, default)
     ):
         raise click.BadParameter(
             "candidate tasks use a different development panel (recipe.heldout). "
-            "Curate against the default task selection or record its full validation file in recipe.exclusions."
+            "Curate against the default task selection or record its full validation file in recipe.exclusions "
+            "with a key-based format such as task_spec."
         )
     if tasks is not None and preset.held_out_tasks is not None:
         if not _full_validation_exclusions(summary, recipe.selection_artifact(preset.held_out_tasks)):
-            raise click.BadParameter("candidate tasks must record the full held-out selection in recipe.exclusions")
+            raise click.BadParameter(
+                "candidate tasks must record the full held-out selection in recipe.exclusions "
+                "with a key-based format such as task_spec"
+            )
     initializer = recipe.stored_initializer(init, preset=preset) if init is not None else None
     spec = recipe.run_spec(
         preset, name="rl-config", tasks=tasks, init=init, resume=resume, settings=settings, model_name=table.model
@@ -1029,6 +1043,7 @@ def command(
     )
     @click.option("--export", type=click.Choice(("none", "latest", "best")), help="Select the model export at the end.")
     @click.option("--micro210", is_flag=True, help="Score the selected export with Micro210 after RL. Needs an export.")
+    @click.option("--racks", type=int, help="Set the rack count on a preset with scalable inference.")
     @click.option(
         "--priority", type=click.Choice(("batch", "interactive", "production")), help="Request an Iris priority band."
     )
@@ -1094,9 +1109,9 @@ def command(
     @click.option(
         "--resume",
         "resume_name",
-        metavar="NAME@VERSION",
+        metavar="NAME@VERSION[:STEP]",
         help="Continue from a stopped run's native checkpoint and its starting model. "
-        "A running source may prune the checkpoint before the coordinator starts it.",
+        "Omit STEP to use the latest retained checkpoint. A running source may prune the checkpoint.",
     )
     @click.option(
         "--control",
@@ -1119,6 +1134,7 @@ def command(
         export: presets.CheckpointPolicy | None,
         priority: str | None,
         micro210: bool,
+        racks: int | None,
         sft_name: str | None = None,
     ) -> tuple[ArtifactStep, ...]:
         context = click.get_current_context()
@@ -1128,7 +1144,7 @@ def command(
         if control is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", control):
             raise click.BadParameter("use a 1-48 character control batch identifier", param_hint="--control")
         if control and (
-            micro210 or any(value is not None for value in (checkpoints, checkpoint_every, export, priority))
+            micro210 or any(value is not None for value in (checkpoints, checkpoint_every, export, priority, racks))
         ):
             raise click.BadParameter("controls use only the preset's default run options")
         preset = _with_run_options(
@@ -1137,6 +1153,7 @@ def command(
             checkpoint_every=checkpoint_every,
             export=export,
             priority=priority,
+            racks=racks,
         )
         if micro210 and preset.export == "none":
             raise click.BadParameter(

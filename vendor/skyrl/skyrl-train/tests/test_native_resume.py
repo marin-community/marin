@@ -7,6 +7,7 @@ import pytest
 import ray
 import torch
 import torch.distributed as dist
+from omegaconf import OmegaConf
 
 from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
 from skyrl_train.config.utils import get_default_config
@@ -85,6 +86,42 @@ def next_prompt_index(trainer) -> int:
     if trainer._restored_rollout_state is not None:
         order.load_state_dict(trainer._restored_rollout_state.loader.order)
     return order.next_index()
+
+
+@pytest.mark.parametrize(
+    ("saved_selection", "current_selection", "changed_batch", "next_prompt"),
+    [
+        ("selection@1", "selection@1", False, 1),
+        ("selection@1", "selection@2", False, 0),
+        ("selection@1", "selection@1", True, 0),
+        (None, None, False, 0),
+    ],
+    ids=["same-set", "relocked-set", "changed-batch", "no-provenance"],
+)
+def test_imported_checkpoint_restores_only_a_compatible_cursor(
+    tmp_path, trainer_factory, saved_selection, current_selection, changed_batch, next_prompt
+):
+    def stage_selection(trainer, path, selection):
+        trainer.cfg.data.train_data = [path]
+        OmegaConf.update(
+            trainer.cfg,
+            "runtime",
+            {
+                "input_artifacts": {path: ["s3://fixture/selection/train.parquet", selection]},
+                "tokenizer_source": {"uri": "s3://fixture/tokenizer", "revision": "a" * 40},
+            },
+            force_add=True,
+        )
+
+    original = trainer_factory(tmp_path / "seed")
+    stage_selection(original, "/seed/train.parquet", saved_selection)
+    checkpoint = original.policy_model.save(tmp_path / "seed", 2)
+    continuation = trainer_factory(tmp_path / "continuation", checkpoint)
+    stage_selection(continuation, "/continuation/train.parquet", current_selection)
+    if changed_batch:
+        continuation.cfg.trainer.train_batch_size *= 2
+    assert continuation.load_checkpoints() == (2, str(checkpoint))
+    assert next_prompt_index(continuation) == next_prompt
 
 
 @pytest.mark.parametrize("reset", [False, True])

@@ -14,6 +14,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 from fray.types import ANY_REGION, JobTags
+from fsspec.implementations.memory import MemoryFileSystem
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
@@ -23,16 +24,20 @@ from rigging.filesystem.storage_path import StoragePath
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.documents import set_path
 
-from experiments.post_training import rl, rl_compose, rl_gate
+from experiments.post_training import rl, rl_compose, rl_gate, task_sets
 from experiments.post_training.mochi_rl import MOCHI
+from experiments.post_training.rl_compose import artifact_prefix
 from experiments.post_training.rl_measurements import read_run_inputs
 from experiments.post_training.rl_presets import BatchMix
 from experiments.post_training.rl_tests.fixtures import (
     SELECTION_IDENTITY,
     fake_s3,
     printed_status,
+    write_fixture_selection_manifest,
+    write_json,
     write_published_artifact,
 )
+from experiments.post_training.skyrl_test_support import selection_summary, write_training_families
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE
 from tests.rl.micro210_fixture import policy_fixture_reference
@@ -334,6 +339,107 @@ def test_resume_inherits_the_source_runs_initializer(
     )
 
 
+@pytest.mark.parametrize(("step", "has_data"), [(3, False), (5, True)], ids=["incomplete", "uncommitted"])
+def test_resume_rejects_steps_that_are_incomplete_or_past_the_commit_marker(
+    stored_checkpoint, tmp_path, monkeypatch, step, has_data
+):
+    preset = SNOWBALL.by_name["train-long"]
+    monkeypatch.setattr(rl_compose, "run_prefix", lambda _preset: str(tmp_path))
+    source = "checkpoints/previous@2026.11.19.1"
+    directory = stored_checkpoint.with_name(f"global_step_{step}")
+    directory.mkdir()
+    (directory / "trainer_state.pt").touch()
+    if has_data:
+        (directory / "data.pt").touch()
+    with pytest.raises(click.BadParameter, match=f"no committed native checkpoint for .*:{step}"):
+        rl_compose.recovery_checkpoint(f"{source}:{step}", preset=preset)
+
+
+def write_big_mochi_selections(preset, *bindings):
+    held_out = rl_compose.selection_artifact(preset.held_out_tasks)
+    for binding in bindings:
+        name = binding.partition("@")[0]
+        definition = json.loads((task_sets.TASK_SETS_DIRECTORY / f"{name}.json").read_text())
+        counts = definition["family_limits"]
+        target = StoragePath(rl_compose.selection_artifact(binding).path())
+        target.mkdirs()
+        summary = selection_summary(0)
+        summary.update(training_rows=sum(counts.values()), validation_rows=0, training_family_counts=counts)
+        summary["recipe"]["exclusions"] = [
+            {
+                "uri": str(StoragePath(held_out.path()) / "full_validation.parquet"),
+                "version": held_out.version,
+                "format": "task_spec",
+            }
+        ]
+        (target / "summary.json").write_text(json.dumps(summary))
+        write_training_families(target, counts)
+        write_fixture_selection_manifest(name, target)
+
+
+@pytest.mark.usefixtures("source_provenance")
+def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, tmp_path, monkeypatch):
+    preset = MOCHI.by_name["big-mochi"]
+    monkeypatch.setattr(rl_compose, "artifact_prefix", artifact_prefix)
+    monkeypatch.setenv("MARIN_TEMP_PREFIX", "s3://marin-us-east-02a")
+    monkeypatch.setattr(rl, "read_skyrl_attempt", lambda _path: None)
+    monkeypatch.setattr("rigging.filesystem.buckets._s3_filesystem", lambda *_: MemoryFileSystem())
+    marker = StoragePath(preset.model.step.path()) / MODEL_MANIFEST_FILENAME
+    fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
+    write_big_mochi_selections(preset, preset.tasks, task_sets.task_set_ref("big-mochi-pilot"))
+
+    prefix = "s3://marin-us-east-02a/marin"
+    steps = []
+    table = replace(MOCHI, presets=(replace(preset, then=lambda step: steps.append(step) or step),))
+    pilot_args = ("--tasks", "big-mochi-pilot", "--set", "trainer.max_steps=10")
+    for args in (pilot_args, (*pilot_args, "--racks", "3"), ()):
+        planned = plan(table, preset.name, *args)
+        assert planned.exit_code == 0, (planned.output, planned.exception)
+        assert printed_status(planned.stdout)["output"]["root"] == prefix
+    pilot, explicit_default, full = steps
+    assert pilot.name == explicit_default.name
+    assert pilot.name != full.name
+
+    run_output = f"{prefix}/{pilot.name}/{pilot.version}"
+    source_launch = yaml.safe_load(materialized_config(pilot, prefix).launch_config_yaml)
+    assert source_launch["artifacts"]["checkpoint_root"] == f"{run_output}/checkpoints"
+    assert source_launch["artifacts"]["export_root"] == f"{run_output}/exports"
+    sessions = source_launch["skyrl"]["environment"]["task_sessions"]["task_spec"]
+    turn_limit = preset.recipe.config.context_budget.max_turns
+    assert sessions["max_turns_by_dataset"]["smartie-calibforge-rebuilt"] == turn_limit
+
+    checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
+    earlier = checkpoint.parent / "global_step_2"
+    earlier.mkdir()
+    for path in (earlier, checkpoint):
+        (path / "trainer_state.pt").touch()
+        (path / "data.pt").touch()
+
+    def stored_launch(path):
+        assert str(path) == run_output
+        return source_launch
+
+    monkeypatch.setattr(rl_compose, "read_skyrl_launch_config", stored_launch)
+    source = f"{pilot.name}@{pilot.version}"
+    planned = plan(table, preset.name, "--racks", "10", "--resume", f"{source}:2", *pilot_args)
+    assert planned.exit_code == 0, (planned.output, planned.exception)
+    lock_path = task_sets.TASK_SETS_DIRECTORY / "big-mochi-pilot.lock.json"
+    write_json(lock_path, {**json.loads(lock_path.read_text()), "version": "2026.12.12.1"})
+    write_big_mochi_selections(preset, task_sets.task_set_ref("big-mochi-pilot"))
+    planned = plan(table, preset.name, "--resume", source, *pilot_args)
+    assert planned.exit_code == 0, (planned.output, planned.exception)
+    scaled, relocked = steps[-2:]
+    scaled_launch = yaml.safe_load(materialized_config(scaled, prefix).launch_config_yaml)
+    relocked_launch = yaml.safe_load(materialized_config(relocked, prefix).launch_config_yaml)
+    assert scaled_launch["inputs"]["starting_checkpoint"]["uri"] == str(earlier)
+    assert relocked_launch["inputs"]["starting_checkpoint"]["uri"] == str(checkpoint)
+    assert scaled_launch["inputs"]["train_data"] == source_launch["inputs"]["train_data"]
+    assert relocked_launch["inputs"]["train_data"] != source_launch["inputs"]["train_data"]
+    source_trainer, scaled_trainer = (launch["skyrl"]["trainer"] for launch in (source_launch, scaled_launch))
+    assert scaled_trainer["placement"] == source_trainer["placement"]
+    assert scaled_trainer["policy"]["megatron_config"] == source_trainer["policy"]["megatron_config"]
+
+
 @pytest.mark.parametrize("source", (None, "same-root", "temporary"), ids=("fresh", "resume", "resume-temp-source"))
 def test_mochi_plan_refuses_an_incomplete_default_export(
     selection, stored_checkpoint, source, mochi_with_incomplete_default, tmp_path, monkeypatch
@@ -512,6 +618,8 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             None,
         ),
         ("snowball", "train-long", ("--checkpoint-every", "3"), "fall on checkpoint steps", None),
+        ("mochi", "big-mochi", ("--racks", "4"), "--racks for big-mochi must be one of 3, 10", None),
+        ("snowball", "train-long", ("--racks", "3"), "train-long does not accept --racks", None),
         ("snowball", "train-long", ("--sft", "unknown", "--init", "model@1"), "--sft requires a fresh candidate", None),
         ("snowball", "train-long", ("--sft", "unknown", "--resume", "run@1"), "--sft requires a fresh candidate", None),
         ("snowball", "learning-medium", ("--checkpoints", "latest"), "owns its checkpoint policy", None),

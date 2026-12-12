@@ -19,6 +19,7 @@ from finestore.rl.run_records import CheckpointReference
 import torch
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
+from skyrlrecipe.rules import static_preference_pairs_requested
 from ray.util.placement_group import PlacementGroup, placement_group
 from skyrl_train.utils.progress import tqdm
 from transformers import AutoTokenizer
@@ -238,6 +239,48 @@ def batch_summary(plan: BatchPlan) -> BatchSummary:
 
 
 EVALUATION_TIMER_KEY = "eval"
+
+
+def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None:
+    """Identify the first difference in the inputs and settings that define the rollout cursor."""
+
+    def sources(config: DictConfig) -> list:
+        artifacts = OmegaConf.select(config, "runtime.input_artifacts") or {}
+        paths = OmegaConf.select(config, "data.train_data") or ()
+        return [artifacts.get(path) if isinstance(path, str) else None for path in paths]
+
+    pinned, previous = sources(current), sources(saved)
+    if any(not rows or any(not source or not source[1] for source in rows) for rows in (pinned, previous)):
+        return "no provenance"
+    if pinned != previous:
+        return "data.train_data"
+    pairs = static_preference_pairs_requested(current)
+    if pairs != static_preference_pairs_requested(saved):
+        return "environment.env_class"
+    keys = (
+        "trainer.seed",
+        "data.shuffle",
+        "data.sampling",
+        "trainer.train_batch_size",
+        "generator.n_samples_per_prompt",
+        "trainer.rollout_buffer.groups_per_family",
+        "trainer.step_wise_training",
+        "trainer.max_prompt_length",
+        "trainer.disable_fast_tokenizer",
+        "runtime.tokenizer_source",
+        "generator.chat_template",
+        "generator.chat_template_kwargs",
+        "environment.task_sessions.task_spec",
+    )
+    if pairs:
+        keys += ("data.preference_pair_format", "generator.sampling_params.max_generate_length")
+    for key in keys:
+        value, earlier = OmegaConf.select(current, key), OmegaConf.select(saved, key)
+        if key == "runtime.tokenizer_source" and (not value or not earlier):
+            return "no provenance"
+        if value != earlier:
+            return key
+    return None
 
 
 class RayPPOTrainer:
@@ -3018,8 +3061,12 @@ class RayPPOTrainer:
             logger.warning(f"Global step mismatch: path={global_step}, saved={saved_global_step}. Using path value.")
 
         # 2. Load rollout state if requested and available
+        reset_step = not recovering_own_checkpoint and self.cfg.trainer.get("reset_global_step_on_resume", False)
+        data_restart_reason = None
         if self.resume_mode == ResumeMode.LATEST and not recovering_own_checkpoint:
-            logger.info("Starting checkpoint imported; starting the configured dataset from the beginning")
+            data_restart_reason = "step reset" if reset_step else _rollout_data_mismatch(self.cfg, saved_config)
+        if data_restart_reason is not None:
+            logger.info("Starting the configured dataset from the beginning ({})", data_restart_reason)
         elif not self.cfg.trainer.restore_dataloader_state:
             logger.info("Rollout state restoration disabled; starting the configured dataset from the beginning")
         elif io.exists(rollout_state_path):
@@ -3053,7 +3100,7 @@ class RayPPOTrainer:
         logger.info(f"Successfully loaded complete checkpoint state from global_step_{global_step}")
         if recovering_own_checkpoint:
             self._last_saved_step = global_step
-        if not recovering_own_checkpoint and self.cfg.trainer.get("reset_global_step_on_resume", False):
+        if reset_step:
             logger.info("Resetting the trainer step to 0 at the explicit stage boundary")
             global_step = 0
         return global_step, str(checkpoint_path)

@@ -3,6 +3,7 @@
 
 """Run reinforcement learning from the production Mochi SFT export."""
 
+import os
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -85,20 +86,35 @@ ONE_RACK = Layout(
     job_timeout_seconds=48 * 3600,
     role_topology=RoleTopologyMode.NVLINK_DOMAIN,
 )
-THREE_RACK = replace(
-    ONE_RACK,
-    name="mochi-three-rack",
-    megatron=replace(ONE_RACK.megatron, pipeline_model_parallel_size=16),
-    workload=Training(
-        replace(
-            _ONE_RACK_PLAN,
-            policy_num_nodes=16,
-            num_inference_engines=8,
-            inference_engine_data_parallel_size=16,
-            inference_engine_expert_parallel_size=16,
+_BIG_MOCHI_DEFAULT_RACKS = 3
+_BIG_MOCHI_JOB_HOURS = 120
+_BIG_MOCHI_COORDINATOR_HOURS = _BIG_MOCHI_JOB_HOURS + 24
+
+
+_BIG_MOCHI_BATCH_BY_RACKS = {3: 32, 10: 128}
+
+
+def _big_mochi_layout(racks: int, train_batch_size: int = _ONE_RACK_PLAN.train_batch_size) -> Layout:
+    return replace(
+        ONE_RACK,
+        name=f"big-mochi-{racks}-rack",
+        megatron=replace(ONE_RACK.megatron, pipeline_model_parallel_size=16),
+        workload=Training(
+            replace(
+                _ONE_RACK_PLAN,
+                policy_num_nodes=16,
+                num_inference_engines=4 * (racks - 1),
+                inference_engine_data_parallel_size=16,
+                inference_engine_expert_parallel_size=16,
+                train_batch_size=train_batch_size,
+                policy_mini_batch_size=train_batch_size,
+            ),
         ),
-    ),
-)
+    )
+
+
+THREE_RACK = replace(_big_mochi_layout(_BIG_MOCHI_DEFAULT_RACKS), name="mochi-three-rack")
+
 
 # FULL_AND_PIECEWISE replays one full graph for capturable uniform decode batches and runs prefill and mixed
 # batches piecewise. The pinned vLLM wheel keeps CUDA graphs for ShortConv models only when
@@ -170,7 +186,6 @@ _TRANSFORMER_KWARGS = {"bias_activation_fusion": True, "grug_checkpoint_cpu_offl
 _THREE_RACK_PATCH = RecipePatch(
     context_budget=ContextBudget(request_window_tokens=262_144, max_new_tokens_per_turn=16_384, max_turns=1),
     trainer=sections.Trainer(
-        rollout_buffer=sections.RolloutBuffer(max_in_flight=128),
         policy=sections.Policy(
             megatron_config=sections.PolicyMegatronConfig(transformer_config_kwargs=_TRANSFORMER_KWARGS)
         ),
@@ -218,34 +233,53 @@ _AGENTIC_LIMITS = agentic_limits(
 )
 
 
-_TRAIN_LONG_UPDATES = 120
-_TRAIN_LONG = Preset(
-    name="train-long",
-    recipe=Recipe(layout=ONE_RACK, fixed_reply_tokens=None, config=_ONE_TURN),
-    updates=_TRAIN_LONG_UPDATES,
-    measured=range(1, _TRAIN_LONG_UPDATES + 1),
+_BIG_MOCHI_UPDATES = 1_000
+_BIG_MOCHI_CHECKPOINT_EVERY = 5
+_BIG_MOCHI_CORE = Preset(
+    name="big-mochi",
+    recipe=Recipe(layout=THREE_RACK, fixed_reply_tokens=None, config=_ONE_TURN.merge(_THREE_RACK_PATCH)),
+    updates=_BIG_MOCHI_UPDATES,
+    measured=range(1, _BIG_MOCHI_UPDATES + 1),
     tasks_input="optional",
     accepts_settings=True,
     accepts_init=True,
-    checkpoints="none",
+    checkpoints="latest",
+    checkpoint_every=_BIG_MOCHI_CHECKPOINT_EVERY,
     data_settings=frozenset({"shuffle"}),
-    tasks=task_set_ref("snowball-100k"),
+    tasks=task_set_ref("big-mochi"),
     model=_MODEL,
-    speculative_decoding_model=_DSPARK,
     held_out_tasks=task_set_ref("eval-lite", "eval_lite"),
-    evaluations=(_EVALUATION,),
+    evaluations=(),
     seed=20261020,
     sample_namespace="datasets/mochi-rl",
     wandb_entity="marin-community",
-    retention=SkyRLRetentionPolicy(resume_checkpoint_count=2, temporary_storage_ttl_days=3),
+    retention=SkyRLRetentionPolicy(
+        resume_checkpoint_count=2, temporary_storage_ttl_days=7, checkpoints_in_run_output=True
+    ),
+    export="latest",
+)
+_TRAIN_LONG_3RACK = replace(
+    _BIG_MOCHI_CORE.with_updates(120),
+    name="train-long-3rack",
+    recipe=replace(
+        _BIG_MOCHI_CORE.recipe,
+        config=_BIG_MOCHI_CORE.recipe.config.merge(
+            RecipePatch(trainer=sections.Trainer(rollout_buffer=sections.RolloutBuffer(max_in_flight=128)))
+        ),
+    ),
+    tasks=task_set_ref("snowball-100k"),
+    evaluations=(_EVALUATION,),
+    checkpoints="none",
+    checkpoint_every=None,
+    retention=replace(_BIG_MOCHI_CORE.retention, temporary_storage_ttl_days=3, checkpoints_in_run_output=False),
     temporary_output=True,
     export="none",
 )
-_TRAIN_LONG_3RACK = replace(
-    _TRAIN_LONG,
-    name="train-long-3rack",
-    recipe=replace(_TRAIN_LONG.recipe, layout=THREE_RACK, config=_ONE_TURN.merge(_THREE_RACK_PATCH)),
-    speculative_decoding_model=None,
+_TRAIN_LONG = replace(
+    _TRAIN_LONG_3RACK,
+    name="train-long",
+    recipe=replace(_TRAIN_LONG_3RACK.recipe, layout=ONE_RACK, config=_ONE_TURN),
+    speculative_decoding_model=_DSPARK,
 )
 _TRAIN_MEDIUM = replace(
     _TRAIN_LONG.with_updates(2),
@@ -293,9 +327,44 @@ _BIG_MOCHI_BATCH_MIX = BatchMix(
     {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
 )
 
+
+def _big_mochi_preset() -> Preset:
+    base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
+    turn_limit = base.recipe.config.context_budget.max_turns
+    environment = sections.Environment(
+        task_sessions={"task_spec": {"max_turns_by_dataset": {"smartie-calibforge-rebuilt": turn_limit}}}
+    )
+    # Expert-block synchronization needs GPU memory outside the vLLM allocation.
+    config = base.recipe.config.merge(
+        RecipePatch(environment=environment, generator=sections.Generator(gpu_memory_utilization=0.80))
+    )
+    recipes = {
+        racks: replace(
+            base.recipe,
+            config=config,
+            layout=replace(
+                _big_mochi_layout(racks, batch_size),
+                job_timeout_seconds=_BIG_MOCHI_JOB_HOURS * 3600,
+                coordinator_timeout_hours=_BIG_MOCHI_COORDINATOR_HOURS,
+            ),
+        )
+        for racks, batch_size in _BIG_MOCHI_BATCH_BY_RACKS.items()
+    }
+    return replace(
+        base,
+        tasks_input="optional",
+        batch_mix=_BIG_MOCHI_BATCH_MIX,
+        recipe=recipes[_BIG_MOCHI_DEFAULT_RACKS],
+        rack_recipes=recipes,
+    )
+
+
+_BIG_MOCHI = _big_mochi_preset()
+
 MOCHI = ModelPresets(
     model="mochi",
     presets=(
+        _BIG_MOCHI,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,
         _TRAIN_MEDIUM,
@@ -303,7 +372,6 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
-        replace(_TRAIN_LONG_AGENTIC, name="train-long-agentic-big-mochi", batch_mix=_BIG_MOCHI_BATCH_MIX),
         agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(
             _AGENTIC_UPDATES
         ),
@@ -328,7 +396,8 @@ def main() -> int:
 
         return MOCHI_SFT_PRESETS
 
-    return rl.main(MOCHI, sft_presets=sft_presets)
+    forward_env = ("MARIN_TEMP_PREFIX",) if os.environ.get("MARIN_TEMP_PREFIX") else ()
+    return rl.main(MOCHI, sft_presets=sft_presets, forward_env=forward_env)
 
 
 if __name__ == "__main__":

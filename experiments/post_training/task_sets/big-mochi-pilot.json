@@ -7,12 +7,6 @@
   "exclusions": [
     {
       "format": "task_spec",
-      "rows": 1500,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/eval-lite/2026.11.25.1/full_validation.parquet",
-      "version": "2026.11.25.1"
-    },
-    {
-      "format": "task_spec",
       "rows": 384,
       "uri": "s3://marin-us-east-02a/marin/rl-data/protocol-panel/mochi-closure-115/2026.12.09.1/protocol_full.parquet",
       "version": "2026.12.09.1"
@@ -28,19 +22,28 @@
       "rows": 910,
       "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/snowball-100k/2026.11.25.1/full_validation.parquet",
       "version": "2026.11.25.1"
+    },
+    {
+      "format": "task_spec",
+      "rows": 1218,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-ifeval-v3/2026.12.11.12139933/drops.parquet",
+      "version": "2026.12.11.12139933"
     }
   ],
   "family_limits": {
-    "calibforge": 1283,
-    "goedel": 940,
-    "if_calendar": 5582,
-    "ifeval": 11143,
-    "polaris": 48145,
-    "reasoning_gym": 1838,
-    "stem_mcqa_rima": 2061
+    "calibforge": 375,
+    "goedel": 313,
+    "if_calendar": 250,
+    "ifeval": 250,
+    "polaris": 375,
+    "reasoning_gym": 250,
+    "stem_mcqa_rima": 187
   },
+  "held_out_sets": [
+    "eval-lite"
+  ],
   "heldout": [],
-  "name": "big-mochi",
+  "kind": "selection",
   "released": [
     {
       "agentic": true,
@@ -89,6 +92,5 @@
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new": "stem_mcqa_rima",
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
-  "validation_per_family": 1,
-  "version": "2026.12.11.4"
+  "validation_per_family": 1
 }

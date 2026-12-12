@@ -350,7 +350,11 @@ def selection(tmp_path, monkeypatch):
     counts = {"agentic": 256, "nonagentic": 256}
     candidate_summary["training_family_counts"] = counts
     candidate_summary["recipe"]["exclusions"] = [
-        {"uri": str(Path(task_set.path()) / FULL_VALIDATION_FILENAME), "version": task_set.version}
+        {
+            "uri": str(Path(task_set.path()) / FULL_VALIDATION_FILENAME),
+            "version": task_set.version,
+            "format": "task_spec",
+        }
         for binding in sorted(held_out_sets)
         for task_set in (recipe.selection_artifact(binding),)
     ]
@@ -361,13 +365,18 @@ def selection(tmp_path, monkeypatch):
             Path(recipe.selection_artifact(binding).path()) / "summary.json",
             selection_summary(20),
         )
-    manifest = pa.table({"task_id": ["fixture"], "task_digest": ["0" * 64]})
     for binding in training | held_out_sets:
         name = binding.partition("@")[0]
         panel = StoragePath(recipe.selection_artifact(binding).path())
-        pq.write_table(manifest, str(panel / task_sets.SELECTION_MANIFEST_FILENAME))
-        pin_fixture_manifest(name, panel)
+        write_fixture_selection_manifest(name, panel)
     return candidate
+
+
+def write_fixture_selection_manifest(name: str, panel: StoragePath) -> None:
+    manifest = pa.table({"task_id": ["fixture"], "task_digest": ["0" * 64]})
+    with (panel / task_sets.SELECTION_MANIFEST_FILENAME).open("wb") as stream:
+        pq.write_table(manifest, stream)
+    pin_fixture_manifest(name, panel)
 
 
 def pin_fixture_manifest(name: str, panel: StoragePath | Path) -> None:
