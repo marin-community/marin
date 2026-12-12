@@ -64,6 +64,7 @@ from experiments.post_training.task_curation.embedding import (
     curation_embedding_pipeline,
 )
 from experiments.post_training.task_curation.local import artifact_prefix, run_local_steps
+from experiments.post_training.task_curation.pipeline import RlDataArtifact
 from experiments.post_training.task_curation.selection import (
     SELECTION_INPUT_PREFIX,
     EvalLiteRecipe,
@@ -209,6 +210,10 @@ def _quick_conversion(
     return roots
 
 
+def source_key(root: str) -> str:
+    return canonical_sha256(json.loads((StoragePath(root) / "manifest.json").read_text()))
+
+
 def _write_corpus(roots: dict[str, str], inventory: list[SourceDeclaration], report_path: str, population: str) -> None:
     sources = []
     for identifier, root in roots.items():
@@ -235,27 +240,29 @@ def _write_corpus(roots: dict[str, str], inventory: list[SourceDeclaration], rep
 
 
 @dataclass(frozen=True)
-class _CorpusSources:
+class CorpusSources:
     roots: dict[str, str]
     inventory: list[SourceDeclaration]
     population: str
+    source_keys: dict[str, str]
 
 
-def _corpus_sources(corpus: str) -> _CorpusSources:
+def corpus_sources(corpus: str) -> CorpusSources:
+    """Read a corpus and verify the saved source manifest keys."""
     document = json.loads(StoragePath(corpus).read_text())
     inventory = [SourceDeclaration.model_validate(row) for row in document["inventory"]]
-    roots = {}
+    roots, keys = {}, {}
     for row in document["sources"]:
-        manifest = json.loads((StoragePath(row["root"]) / "manifest.json").read_text())
-        if canonical_sha256(manifest) != row["source_key"]:
-            raise ValueError(f"Corpus source manifest changed: {row['source_id']}")
+        if source_key(row["root"]) != row["source_key"]:
+            raise ValueError(f"source {row['source_id']} changed since it was pinned")
         if row["source_id"] in roots:
             raise ValueError(f"Duplicate corpus source: {row['source_id']}")
         roots[row["source_id"]] = row["root"]
-    return _CorpusSources(roots, inventory, document["population"])
+        keys[row["source_id"]] = row["source_key"]
+    return CorpusSources(roots, inventory, document["population"], keys)
 
 
-def _corpus_inputs(corpus: _CorpusSources, population: str, name: str, version: str) -> dict[str, ArtifactStep]:
+def _corpus_inputs(corpus: CorpusSources, population: str, name: str, version: str) -> dict[str, ArtifactStep]:
     if corpus.population != population:
         raise click.UsageError("EvalLite requires a converted corpus; training selection requires an admitted corpus")
     return {
@@ -303,8 +310,7 @@ def _embedding_pass(
 ) -> None:
     curated = {}
     for source_id, root in roots.items():
-        manifest = json.loads((StoragePath(root) / "manifest.json").read_text())
-        digest = canonical_sha256(manifest)
+        digest = source_key(root)
         curated[source_id] = ArtifactStep.adopt(f"rl-semantics/source-{digest[:16]}", INPUTS_VERSION, source=root)
     curriculum = TASK_CURRICULUM
     if catalog_root is not None:
@@ -572,11 +578,11 @@ def main(
     if corpus is not None and embed is None:
         if eval_lite is not None:
             panel = EvalLiteRecipe.model_validate_json(StoragePath(eval_lite).read_text())
-            inputs = _corpus_inputs(_corpus_sources(corpus), "converted", panel.name, panel.version)
+            inputs = _corpus_inputs(corpus_sources(corpus), "converted", panel.name, panel.version)
             step = eval_lite_step(inputs, panel)
         else:
             assert selection_recipe is not None
-            inputs = _corpus_inputs(_corpus_sources(corpus), "admitted", selection_recipe.name, selection_recipe.version)
+            inputs = _corpus_inputs(corpus_sources(corpus), "admitted", selection_recipe.name, selection_recipe.version)
             step = task_selection_step(inputs, selection_recipe)
         _selection_pass(step, cache_dir=cache_dir, do_run=do_run)
         return
@@ -647,7 +653,7 @@ def main(
     declarations = {source.declaration.id: source.declaration for source in {**all_sources(), **selected}.values()}
     inventory = list(declarations.values())
     if corpus is not None:
-        restored = _corpus_sources(corpus)
+        restored = corpus_sources(corpus)
         assert embedding is not None
         # Refresh recorded inventory entries by ID while retaining entries no longer in the catalog.
         corpus_inventory: dict[str, SourceDeclaration] = {}
@@ -827,9 +833,14 @@ def main(
             raise
         else:
             _publish_campaign(report_path, selected, publication_root)
-        if selection_step is not None or embedding is not None:
-            roots = {source.info.id: step.path() for source, step in zip(selected.values(), curation_steps, strict=True)}
-            _write_corpus(roots, inventory, report_path, "admitted")
+        if processing_mode == SourceProcessingMode.FULL or embedding is not None:
+            roots = {
+                source.info.id: step.path()
+                for source, step in zip(selected.values(), curation_steps, strict=True)
+                if embedding is not None or issubclass(step.artifact_type, RlDataArtifact)
+            }
+            if roots:
+                _write_corpus(roots, inventory, report_path, "admitted")
         if selection_step is not None:
             result = run(selection_step, max_concurrent=1)[0]
             click.echo(json.dumps({TASK_SELECTION_KEY: result.path}, indent=2))

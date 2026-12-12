@@ -194,6 +194,33 @@ def test_registry_index_pin_can_resolve_platform_manifest_online(tmp_path, layer
     assert prepared_image_workdir(prepared) == "/data"
 
 
+@pytest.mark.parametrize(
+    "reference,copied",
+    [
+        (f"python:3.10-slim@sha256:{'1' * 64}", f"docker://python@sha256:{'1' * 64}"),
+        (
+            f"registry.invalid:5000/team/task:v1@sha256:{'1' * 64}",
+            f"docker://registry.invalid:5000/team/task@sha256:{'1' * 64}",
+        ),
+        ("registry.invalid:5000/team/task:v1", "docker://registry.invalid:5000/team/task:v1"),
+    ],
+)
+def test_registry_copy_drops_the_tag_of_a_digest_pinned_reference(
+    tmp_path, layered_oci_image, monkeypatch, reference, copied
+):
+    sources = []
+
+    def copy(args, **_kwargs):
+        sources.append(args[-2])
+        destination = Path(args[-1].removeprefix("oci:").removesuffix(":image"))
+        shutil.copytree(layered_oci_image.layout, destination)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", copy)
+    ImageCache(tmp_path / "cache").prepare(RegistryImage(reference))
+    assert sources == [copied]
+
+
 def test_identical_contexts_share_a_build_and_content_changes_rebuild(tmp_path, monkeypatch):
     contexts = [tmp_path / name for name in ("first", "second")]
     contexts[0].mkdir()

@@ -17,6 +17,8 @@ from marin.execution.lazy import ArtifactStep, materialized_config
 from marin.rl.skyrl import skyrl_execution
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
 from rigging.filesystem.storage_path import StoragePath
+from skyrlrecipe import RecipePatch
+from skyrlrecipe.documents import set_path
 
 from experiments.post_training import rl, rl_compose, rl_gate, rl_publication
 from experiments.post_training.mochi_rl import MOCHI
@@ -67,6 +69,106 @@ def test_agentic_plan_binds_native_tasks(selection, tmp_path, monkeypatch):
         "DAYTONA_EVAL_API_KEY",
         "WANDB_API_KEY",
     }
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "error"),
+    [
+        ("environment.task_sessions.daytona.ttl_minutes", 60, "ttl_minutes"),
+        ("trainer.algorithm.group_admission.stall_timeout", 9000, "stall_timeout"),
+        ("trainer.placement.policy_num_nodes", 10, "recipe settings are derived by the runner"),
+        ("trainer.hf_export_checkpoint", "best", "recipe settings are derived by the runner"),
+        ("trainer.rollout_buffer.groups_per_family", {"agentic": 32}, "recipe settings are derived by the runner"),
+    ],
+)
+def test_recipe_refuses_invalid_authored_settings(selection, path, value, error):
+    preset = SNOWBALL.by_name["train-medium-agentic"]
+    patch = {}
+    set_path(patch, path, value)
+    with pytest.raises(ValueError, match=error):
+        config = preset.recipe.config.merge(RecipePatch.from_document(patch))
+        preset = replace(preset, recipe=replace(preset.recipe, config=config))
+        rl_compose.run_spec(preset, name="recipe-test", tasks=selection)
+
+
+@pytest.mark.parametrize(
+    ("shares", "error"),
+    [
+        ({"agentic": Fraction(1, 4), "nonagentic": Fraction(1, 4)}, "sum to 1"),
+        ({"agentic": Fraction(1, 3), "nonagentic": Fraction(2, 3)}, "whole number of groups"),
+        ({"agentic": Fraction(1, 2), "math": Fraction(1, 2)}, "training selection has"),
+    ],
+)
+def test_batch_mix_refuses_invalid_counts(selection, shares, error):
+    preset = SNOWBALL.by_name["train-medium-agentic"]
+    with pytest.raises((ValueError, click.BadParameter), match=error):
+        rl_compose.run_spec(replace(preset, batch_mix=BatchMix(shares)), name="mix-test", tasks=selection)
+
+
+def test_batch_mix_refuses_published_family_with_no_training_rows(selection):
+    path = Path(selection.path()) / "summary.json"
+    summary = json.loads(path.read_text())
+    summary["training_family_counts"]["agentic"] = 0
+    path.write_text(json.dumps(summary))
+    preset = SNOWBALL.by_name["train-medium-agentic"]
+    with pytest.raises(click.BadParameter, match="training selection has"):
+        rl_compose.run_spec(preset, name="mix-test", tasks=selection)
+
+
+@pytest.mark.parametrize(
+    ("table", "name", "settings", "version", "error"),
+    [
+        (
+            "snowball",
+            "train-medium-agentic",
+            ("environment.task_sessions.agent_harnesses.pi.unused=true",),
+            None,
+            None,
+        ),
+        (
+            "snowball",
+            "train-medium-agentic",
+            ("generator.engine_init_kwargs.enable_return_routed_experts=false",),
+            "dev",
+            "moe_router_replay requires generator.engine_init_kwargs.enable_return_routed_experts=true",
+        ),
+    ],
+    indirect=["table"],
+    ids=("native-agent-option", "disabled-route-capture"),
+)
+def test_plan_print_rejects_invalid_native_config(table, name, settings, version, error, selection):
+    options = tuple(arg for setting in settings for arg in ("--set", setting))
+    result = plan(table, name, *options, version=version)
+    assert result.exit_code == 4, (result.output, result.exception)
+    issue = json.loads(result.stdout)
+    assert issue["verdict"] == "invalid"
+    if error is not None:
+        assert error in issue["reason"]
+
+
+@pytest.mark.parametrize(
+    ("dataset", "settings", "error"),
+    [
+        ("fixture-unmapped", (), "Unsupported training datasets with harness graders: fixture-unmapped"),
+        (
+            "long-loop-smartie-swesmith",
+            ("environment.task_sessions.task_spec.harness_by_dataset.long-loop-smartie-swesmith=shellbox",),
+            "Pi harness",
+        ),
+    ],
+)
+def test_plan_refuses_a_wrapper_selection_without_native_conversion(selection, dataset, settings, error):
+    summary_path = Path(selection.path()) / rl_compose.SUMMARY_FILENAME
+    summary = json.loads(summary_path.read_text())
+    summary["harness_graded_datasets"] = [dataset]
+    summary_path.write_text(json.dumps(summary))
+    preset = SNOWBALL.by_name["train-medium-agentic"]
+    with pytest.raises(click.BadParameter, match=error):
+        rl_compose.run_spec(preset, name="rejected-wrapper-selection", tasks=selection, settings=settings)
+
+
+def test_plan_binds_the_converted_swesmith_selection(selection, tmp_path):
+    preset = SNOWBALL.by_name["train-medium-agentic"]
     summary_path = Path(selection.path()) / rl_compose.SUMMARY_FILENAME
     summary = json.loads(summary_path.read_text())
     summary["harness_graded_datasets"] = ["long-loop-smartie-swesmith"]
@@ -89,31 +191,6 @@ def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
     assert result.exit_code == 0, (result.output, result.exception)
     [status] = printed_status(result.stdout)["runs"]
     assert f"rl-data/task-health/attempts/by-run/{status['name']}@{status['version']}" in result.stdout
-
-
-@pytest.mark.parametrize(
-    "change, error",
-    [
-        (BatchMix({"agentic": Fraction(1, 3), "nonagentic": Fraction(2, 3)}), "whole number of groups"),
-        (BatchMix({"agentic": Fraction(1, 2), "math": Fraction(1, 2)}), "training selection has"),
-        ("fixture-unmapped", "Unsupported training datasets"),
-        ("shellbox", "Pi harness"),
-    ],
-)
-def test_agentic_plan_refuses_invalid_selection_and_batch_mix(selection, change, error):
-    preset = SNOWBALL.by_name["train-medium-agentic"]
-    settings = ()
-    if isinstance(change, BatchMix):
-        preset = replace(preset, batch_mix=change)
-    else:
-        summary_path = Path(selection.path()) / rl_compose.SUMMARY_FILENAME
-        summary = json.loads(summary_path.read_text())
-        summary["harness_graded_datasets"] = ["long-loop-smartie-swesmith" if change == "shellbox" else change]
-        summary_path.write_text(json.dumps(summary))
-        if change == "shellbox":
-            settings = ("environment.task_sessions.task_spec.harness_by_dataset.long-loop-smartie-swesmith=shellbox",)
-    with pytest.raises((ValueError, click.BadParameter), match=error):
-        rl_compose.run_spec(preset, name="trial", tasks=selection, settings=settings)
 
 
 @pytest.fixture
