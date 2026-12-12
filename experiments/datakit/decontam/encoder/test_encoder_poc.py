@@ -4,12 +4,19 @@
 import random
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 from marin.datakit.decon_keys import (
+    CJK_WINDOW,
     WINDOW,
+    KeyStream,
     item_stream,
     window_hashes,
 )
+from marin.datakit.decon_tables import read_table
+from zephyr.dataset import ShardInfo
 
+from experiments.datakit.decontam.encoder.measure_keys import make_measure
 from experiments.datakit.decontam.encoder.planted import holds_key, positive_forms
 from experiments.datakit.decontam.encoder.synthetic import context_pairs, generic_pairs
 from experiments.datakit.decontam.pair_text import ItemText
@@ -106,3 +113,37 @@ def test_a_passage_or_its_question_alone_is_not_a_copy_of_an_item_with_a_passage
     assert label["copy"] == 1 and label["question_only"] == 0 and label["passage_only"] == 0
     assert label["passage_other_question"] == 0 and label["item_without_passage"] == 0
     assert rows.loc[rows["kind"] == "copy", "right"].str.contains("Ann has three red apples").all()
+
+
+def test_measure_keys_matches_mixed_latin_and_cjk_widths(tmp_path):
+    latin_q = "Which gas do plants take in from the air during photosynthesis?"
+    cjk_q = "太阳每天早上从东方升起并且照亮大地"
+    latin_hash = int(window_hashes(item_stream(latin_q, []), WINDOW)[0])
+    cjk_hash = int(window_hashes(item_stream(cjk_q, []), CJK_WINDOW)[0])
+    keys_path = tmp_path / "keys.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "id": ["en1", "zh1"],
+                "kind": [str(KeyStream.QUESTION), str(KeyStream.QUESTION)],
+                "width": pa.array([WINDOW, CJK_WINDOW], type=pa.int32()),
+                "first_hash": pa.array([latin_hash, cjk_hash], type=pa.uint64()),
+                "key1_hash": pa.array([latin_hash, cjk_hash], type=pa.uint64()),
+                "key2_hash": pa.array([0, 0], type=pa.uint64()),
+            }
+        ),
+        keys_path,
+    )
+    shard_path = tmp_path / "normalized" / "src" / "part-0.parquet"
+    shard_path.parent.mkdir(parents=True)
+    pq.write_table(
+        pa.table({"id": ["r_en", "r_zh", "r_clean"], "text": [f"prefix {latin_q}", f"前言 {cjk_q}", "unrelated text"]}),
+        shard_path,
+    )
+    out_dir = tmp_path / "out"
+    measure = make_measure(str(keys_path), str(out_dir))
+    stats = list(measure(iter([str(shard_path)]), ShardInfo(shard_idx=0, total_shards=1)))
+    assert stats[0]["key1_records"] == 2
+    assert stats[0]["key1_pairs"] == 2
+    sampled = read_table(str(next((out_dir / "sample").glob("*.parquet")))).to_pylist()
+    assert {(row["id"], row["item"]) for row in sampled} == {("r_en", "en1"), ("r_zh", "zh1")}

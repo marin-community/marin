@@ -46,18 +46,18 @@ def join_items(items_root: str, stage1: str, output: str) -> None:
     for path in parquet_files(items_root):
         table = read_table(path, ["id", "eval", "question", "choices", "answer", "passage"]).to_pylist()
         rows += [row for row in table if row["id"] in wanted]
-    keys = read_table(prefix_join(stage1, "keys.parquet")).select(["id", "kind", "key1_offset"]).to_pylist()
+    keys = read_table(prefix_join(stage1, "keys.parquet"), ["id", "kind", "width", "key1_offset"]).to_pylist()
     offsets = {(row["id"], row["kind"]): row["key1_offset"] for row in keys if row["id"] in wanted}
-    # The key offset belongs to the stream kind that matched, so it is kept on each sample row.
+    widths = {(row["id"], row["kind"]): int(row["width"]) for row in keys if row["id"] in wanted}
+    # The key offset and width belong to the stream kind that matched, so both are kept on each sample row.
+    item_kind_pairs = list(zip(sample.column("item").to_pylist(), sample.column("kind").to_pylist(), strict=True))
     sample = sample.append_column(
         "key1_offset",
-        pa.array(
-            [
-                offsets.get((item, kind), -1)
-                for item, kind in zip(sample.column("item").to_pylist(), sample.column("kind").to_pylist(), strict=True)
-            ],
-            pa.int64(),
-        ),
+        pa.array([offsets.get(pair, -1) for pair in item_kind_pairs], pa.int64()),
+    )
+    sample = sample.append_column(
+        "key1_width",
+        pa.array([widths.get(pair, WINDOW) for pair in item_kind_pairs], pa.int32()),
     )
     items = pa.Table.from_pylist(rows)
     write_table(items, prefix_join(output, "sample_items.parquet"))
@@ -88,7 +88,8 @@ def make_extract(output: str):
                     # The key window comes from the stream that stage 1 keyed (see decon_keys.key_streams).
                     keyed = key_streams(item["question"], list(item["choices"] or []), item["passage"] or "")
                     stream_of_kind = keyed.get(KeyStream(kind), "")
-                    key = stream_of_kind[offset : offset + WINDOW] if offset >= 0 else ""
+                    key_width = int(candidate["key1_width"])
+                    key = stream_of_kind[offset : offset + key_width] if offset >= 0 else ""
                     right, stream, at = excerpt(readings_of, len(item["question"]), question, key, offset)
                     after = stream[at + len(question) :] if at >= 0 and stream.startswith(question, at) else ""
                     answer = text_stream(item["answer"])

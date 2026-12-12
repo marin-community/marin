@@ -9,16 +9,22 @@ import numpy as np
 import pyarrow as pa
 import pytest
 from marin.datakit.decon_keys import (
+    CJK_WINDOW,
+    KEY_SET_CAP,
+    KEY_SET_MIN_HITS,
     LOCATOR_COLUMNS,
+    QUESTION_DROP_COUNT,
     WINDOW,
     KeyStream,
     KeyTable,
     Reading,
+    ScanIndex,
     Windows,
     _located,
     candidate_windows,
     excerpt,
-    hit_indices,
+    hashes_for_width,
+    is_cjk_stream,
     item_stream,
     json_unescaped,
     key_streams,
@@ -26,9 +32,11 @@ from marin.datakit.decon_keys import (
     long_record_pairs,
     pieces,
     readings,
-    record_hit_indices,
     record_pairs,
     record_readings,
+    spread_candidate_windows,
+    spread_key_sets,
+    stream_width,
     template_bounds,
     text_stream,
     window_hashes,
@@ -41,11 +49,14 @@ def test_text_stream_ignores_case_spacing_markup_and_latex_commands():
     assert text_stream("\uff31\uff11: \uff21") == "q1a"
 
 
-def test_hit_indices_find_a_key_inside_other_text():
+def test_key_table_finds_a_key_inside_other_text():
     key = text_stream("the stylomastoid foramen will cause ipsilateral")[:WINDOW]
-    keys = np.sort(window_hashes(key))
-    assert len(hit_indices(text_stream("Notes. The stylomastoid foramen will cause ipsilateral palsy."), keys)) == 1
-    assert len(hit_indices(text_stream("An unrelated sentence about the weather."), keys)) == 0
+    table = KeyTable(window_hashes(key), np.array([0], dtype=np.int32))
+    assert (
+        len(table.found(window_hashes(text_stream("Notes. The stylomastoid foramen will cause ipsilateral palsy."))))
+        == 1
+    )
+    assert len(table.found(window_hashes(text_stream("An unrelated sentence about the weather.")))) == 0
 
 
 def test_a_copy_inside_json_once_or_twice_holds_every_window_of_the_item():
@@ -53,12 +64,14 @@ def test_a_copy_inside_json_once_or_twice_holds_every_window_of_the_item():
         "from typing import List\n\n\ndef has_close_elements(numbers: List[float]) -> bool:\n"
         '    """ Check $\\theta \\neq \\nu$'
     )
-    keys = np.sort(window_hashes(text_stream(item)))
+    keys = window_hashes(text_stream(item))
+    table = KeyTable(keys, np.arange(len(keys), dtype=np.int32))
     once = json.dumps({"prompt": item})
     twice = json.dumps({"row": once}, ensure_ascii=True)
-    assert len(hit_indices(text_stream(once), keys)) < len(keys)
+    assert len(table.found(window_hashes(text_stream(once)))) < len(table.unique)
     for record in (once, twice):
-        assert len(record_hit_indices("Data: " + record, keys)) == len(keys)
+        hashes = hashes_for_width(record_readings("Data: " + record), WINDOW, cjk_only=False)
+        assert len(table.found(hashes)) == len(table.unique)
 
 
 def test_a_short_question_is_located_by_its_key_with_the_choices():
@@ -96,6 +109,7 @@ def test_an_extra_key_is_kept_only_when_no_reference_record_holds_it():
         offsets=np.array([0, 25, 0, 25, 0]),
         ids=np.array(["a", "a", "b"]),
         kinds=np.array([KeyStream.QUESTION, KeyStream.PASSAGE, KeyStream.PASSAGE]),
+        widths=np.array([WINDOW, WINDOW, WINDOW], dtype=np.int32),
     )
     rows = keys_table(windows, np.array([3, 5, 2, 4, 0])).to_pandas().set_index(["id", "kind"])
     # The question keeps its rarest window even though reference records hold it.
@@ -103,6 +117,37 @@ def test_an_extra_key_is_kept_only_when_no_reference_record_holds_it():
     # A passage whose rarest window occurs in reference text (a generic stem) gets no key.
     assert rows.loc[("a", KeyStream.PASSAGE), "key1_hash"] == 0
     assert rows.loc[("b", KeyStream.PASSAGE), "key1_hash"] == 31
+
+
+def test_generic_question_key_is_dropped_only_when_item_has_count_zero_other_key():
+    # a: generic question (count > 10) + count-0 passage -> question dropped, passage kept.
+    # b: moderate question (count == 10) + count-0 passage -> both kept.
+    # c: generic question (count > 10) + common passage (dropped) -> question kept.
+    windows = Windows(
+        hashes=np.array([11, 12, 21, 22, 31, 32], dtype=np.uint64),
+        owners=np.array([0, 1, 2, 3, 4, 5]),
+        offsets=np.zeros(6, dtype=np.int32),
+        ids=np.array(["a", "a", "b", "b", "c", "c"]),
+        kinds=np.array(
+            [
+                KeyStream.QUESTION,
+                KeyStream.PASSAGE,
+                KeyStream.QUESTION,
+                KeyStream.PASSAGE,
+                KeyStream.QUESTION,
+                KeyStream.PASSAGE,
+            ]
+        ),
+        widths=np.full(6, WINDOW, dtype=np.int32),
+    )
+    counts = np.array([QUESTION_DROP_COUNT + 1, 0, QUESTION_DROP_COUNT, 0, QUESTION_DROP_COUNT + 5, 2])
+    rows = keys_table(windows, counts).to_pandas().set_index(["id", "kind"])
+    assert rows.loc[("a", KeyStream.QUESTION), "key1_hash"] == 0
+    assert rows.loc[("a", KeyStream.PASSAGE), "key1_hash"] == 12
+    assert rows.loc[("b", KeyStream.QUESTION), "key1_hash"] == 21
+    assert rows.loc[("b", KeyStream.PASSAGE), "key1_hash"] == 22
+    assert rows.loc[("c", KeyStream.QUESTION), "key1_hash"] == 31
+    assert rows.loc[("c", KeyStream.PASSAGE), "key1_hash"] == 0
 
 
 def test_a_catalog_record_yields_one_pair_per_item_with_the_text_around_it():
@@ -113,6 +158,7 @@ def test_a_catalog_record_yields_one_pair_per_item_with_the_text_around_it():
         "item": ["planets-0", "planets-0"],
         "kind": [KeyStream.QUESTION, KeyStream.PASSAGE],
         "eval": ["planets", "planets"],
+        "width": [WINDOW, WINDOW],
         "key1_hash": [int(window_hashes(key)[0]), int(window_hashes(stream[25:45])[0])],
         "key": [key, stream[25:45]],
         "offset": [offset, 25],
@@ -120,40 +166,69 @@ def test_a_catalog_record_yields_one_pair_per_item_with_the_text_around_it():
         "question_chars": [len(question), len(question)],
     }
     locators = pa.table(
-        {name: pa.array(rows[name], pa.uint64() if name == "key1_hash" else None) for name in LOCATOR_COLUMNS}
+        {
+            name: (
+                pa.array(rows[name], pa.uint64())
+                if name == "key1_hash"
+                else pa.array(rows[name], pa.int32()) if name == "width" else pa.array(rows[name])
+            )
+            for name in LOCATOR_COLUMNS
+        }
     )
-    table = KeyTable(np.array(rows["key1_hash"], dtype=np.uint64), np.arange(2))
+    index = ScanIndex(locators)
     record = "intro " * 400 + "Q: " + question + " A: Saturn." + " outro" * 900
-    pairs = record_pairs("r1", record, table, locators)
+    pairs = record_pairs("r1", record, index)
     # Both streams of the item match, but the record gets one pair for the item.
     assert [pair.item for pair in pairs] == ["planets-0"]
     assert question in pairs[0].right and len(pairs[0].right) < len(record)
     escaped = json.dumps({"text": "Q: " + question.replace(" ", "\n")})
-    assert [pair.item for pair in record_pairs("r2", escaped, table, locators)] == ["planets-0"]
-    assert record_pairs("r3", "nothing about planets here " * 20, table, locators) == []
+    assert [pair.item for pair in record_pairs("r2", escaped, index)] == ["planets-0"]
+    assert record_pairs("r3", "nothing about planets here " * 20, index) == []
 
 
-def _index(question: str, choices: list[str]) -> tuple[KeyTable, pa.Table]:
-    """A key table over one item's key streams, each keyed by its middle window."""
-    rows = {name: [] for name in LOCATOR_COLUMNS}
+def _index(question: str, choices: list[str]) -> ScanIndex:
+    """A scan index over one item's key streams, each keyed by its middle window at its stream width."""
+    rows: dict[str, list] = {name: [] for name in LOCATOR_COLUMNS}
     for kind, stream in key_streams(question, choices, "").items():
-        offset = (len(stream) - WINDOW) // 2
-        key = stream[offset : offset + WINDOW]
+        w = stream_width(stream)
+        offset = (len(stream) - w) // 2
+        key = stream[offset : offset + w]
         for name, value in zip(
             LOCATOR_COLUMNS,
-            ("item-0", kind, "eval", int(window_hashes(key)[0]), key, offset, text_stream(question), len(question)),
+            (
+                "item-0",
+                kind,
+                "eval",
+                w,
+                int(window_hashes(key, w)[0]),
+                key,
+                offset,
+                text_stream(question),
+                len(question),
+            ),
             strict=True,
         ):
             rows[name].append(value)
     table = pa.table(
-        {name: pa.array(values, pa.uint64() if name == "key1_hash" else None) for name, values in rows.items()}
+        {
+            name: (
+                pa.array(values, pa.uint64())
+                if name == "key1_hash"
+                else pa.array(values, pa.int32()) if name == "width" else pa.array(values)
+            )
+            for name, values in rows.items()
+        }
     )
-    return KeyTable(table.column("key1_hash").to_numpy(), np.arange(table.num_rows)), table
+    return ScanIndex(table)
 
 
 LONG = ("Which gas do plants take in from the air during photosynthesis?", ["Oxygen", "Carbon dioxide", "Nitrogen"])
 SHORT = ("Which is it?", ["the first rather long choice", "the second rather long choice"])
 PAIR = ("她把杯子清洗了\uff0c就去\u3002", ["她把杯子清洗了\uff0c就去\u3002", "杯子被她清洗了\uff0c就去\u3002"])
+CJK_TEN = (
+    "小明今天早上在学校图书馆借了三本历史书。",
+    ["小明今天早上在学校图书馆借了三本历史书。", "小明今天早上在学校图书馆借了三条历史书。"],
+)
 
 
 def _layouts(question: str, choices: list[str]) -> dict[str, str]:
@@ -181,13 +256,25 @@ def _layouts(question: str, choices: list[str]) -> dict[str, str]:
 MISSED = {("short", "numbered"), ("pair", "numbered"), ("pair", "json")}
 
 
-@pytest.mark.parametrize("name, item", [("long", LONG), ("short", SHORT), ("pair", PAIR)])
+@pytest.mark.parametrize("name, item", [("long", LONG), ("short", SHORT), ("pair", PAIR), ("cjk_ten", CJK_TEN)])
 def test_each_planted_layout_is_found_or_a_listed_miss(name, item):
-    table, locators = _index(*item)
+    index = _index(*item)
     host = "Some unrelated record text. " * 40
     for form, copy in _layouts(*item).items():
-        found = [pair.item for pair in record_pairs("r", f"{host}\n{copy}\n{host}", table, locators)]
+        found = [pair.item for pair in record_pairs("r", f"{host}\n{copy}\n{host}", index)]
         assert found == ([] if (name, form) in MISSED else ["item-0"]), form
+
+
+def test_cjk_stream_uses_width_ten_and_finds_json_ascii_copy():
+    question = CJK_TEN[0]
+    stream = text_stream(question)
+    assert is_cjk_stream(stream) and stream_width(stream) == CJK_WINDOW
+    assert not is_cjk_stream(text_stream(LONG[0])) and stream_width(text_stream(LONG[0])) == WINDOW
+    index = _index(*CJK_TEN)
+    # JSON ASCII escapes encode every CJK character as \uXXXX; the second reading decodes them and matches at width 10.
+    escaped = json.dumps({"question": question, "choices": CJK_TEN[1]}, ensure_ascii=True)
+    pairs = record_pairs("r", f"prefix {escaped} suffix", index)
+    assert [pair.item for pair in pairs] == ["item-0"] and pairs[0].located
 
 
 def test_a_scan_rejects_most_window_hashes_with_the_prefilter_and_finds_the_same_keys():
@@ -306,7 +393,14 @@ def test_keys_from_outside_the_eval_template_find_a_copy_without_the_template():
     # A stream whose own part is shorter than a window keeps its whole range.
     assert bounds[2] == (0, len(streams[2]))
     hashes, owners, offsets = candidate_windows(streams[:1], bounds=bounds[:1])
-    windows = Windows(hashes, owners, offsets, np.array(["gsm8k-0"]), np.array([KeyStream.QUESTION]))
+    windows = Windows(
+        hashes,
+        owners,
+        offsets,
+        np.array(["gsm8k-0"]),
+        np.array([KeyStream.QUESTION]),
+        np.array([WINDOW], dtype=np.int32),
+    )
     key = keys_table(windows, np.zeros(len(hashes), dtype=np.int64)).column("key1_hash").to_pylist()[0]
     record = "Solve this problem: Henry made two stops during his 60-mile bike trip. Show your work."
     assert key in set(window_hashes(text_stream(record)).tolist())
@@ -352,26 +446,26 @@ def test_no_piece_edge_cuts_a_json_escape_inside_a_key():
 
 
 def test_a_long_record_keeps_the_whole_excerpt_of_a_hit_near_a_piece_edge():
-    table, locators = _index(*LONG)
+    index = _index(*LONG)
     question, choices = LONG
     copy = f"{question} A) {choices[0]} B) {choices[1]} C) {choices[2]}"
     filler = "lorem ipsum dolor sit amet. " * 1000
     text = filler[:11_000] + copy + filler[: 30_000 - 11_000]
-    whole = record_pairs("r", text, table, locators)
-    pieced = long_record_pairs("r", text, table, locators, size=12_000, overlap=4_600)
+    whole = record_pairs("r", text, index)
+    pieced = long_record_pairs("r", text, index, size=12_000, overlap=4_600)
     assert {p.item for p in pieced} == {"item-0"}
     assert whole[0].right in [p.right for p in pieced]
     assert all(p.record_chars == len(text) for p in pieced)
 
 
 def test_a_long_record_scores_a_later_exact_copy_after_an_edited_one():
-    table, locators = _index(*LONG)
+    index = _index(*LONG)
     question, choices = LONG
     edited = f"{question} A) a red fox B) a slow turtle C) a tall giraffe"
     exact = f"{question} A) {choices[0]} B) {choices[1]} C) {choices[2]}"
     filler = "lorem ipsum dolor sit amet. " * 1000
     text = filler[:3_000] + edited + filler[:20_000] + exact + filler[:3_000]
-    pieced = long_record_pairs("r", text, table, locators, size=12_000, overlap=4_600)
+    pieced = long_record_pairs("r", text, index, size=12_000, overlap=4_600)
     assert any(choices[0] in p.right for p in pieced)
 
 
@@ -381,9 +475,82 @@ def test_key_choice_takes_the_rarest_window_and_a_second_one_that_does_not_overl
         text_stream("short"),
     ]
     hashes, owners, offsets = candidate_windows(streams)
-    windows = Windows(hashes, owners, offsets, np.array(["a", "b"], dtype=object), np.array([KeyStream.QUESTION] * 2))
+    windows = Windows(
+        hashes,
+        owners,
+        offsets,
+        np.array(["a", "b"], dtype=object),
+        np.array([KeyStream.QUESTION] * 2),
+        np.array([WINDOW, WINDOW], dtype=np.int32),
+    )
     # Later windows are rarer in the reference sample.
     keys = keys_table(windows, np.arange(len(hashes), 0, -1)).to_pandas().set_index("id")
     assert keys.loc["a", "key1_offset"] == offsets[owners == 0].max()
     assert keys.loc["a", "key2_hash"] != 0 and keys.loc["a", "key2_hash"] != keys.loc["a", "key1_hash"]
     assert keys.loc["b", "key1_hash"] == 0
+
+
+def test_spread_key_sets_respect_cap_min_hits_and_excluded_items():
+    long_q = text_stream(
+        "A wooden train travels steadily across seven green bridges and four steep mountain tunnels "
+        "before arriving at the harbor station with eighty passengers aboard."
+    )
+    spread = spread_candidate_windows(["keep", "drop_cap", "drop_other"], [long_q, long_q, long_q])
+    counts = np.zeros(len(spread.hashes), dtype=np.int64)
+    # Make all but two windows of drop_cap exceed KEY_SET_CAP, so it falls below KEY_SET_MIN_HITS.
+    cap_rows = np.nonzero(spread.owners == 1)[0]
+    counts[cap_rows[2:]] = KEY_SET_CAP + 1
+    table = spread_key_sets(spread, counts, excluded_items={"drop_other"}).to_pandas()
+    assert set(table["item"]) == {"keep"}
+    assert len(table) == 8
+
+
+def _botany_spread_fixture() -> tuple[str, str, pa.Table, ScanIndex]:
+    question = (
+        "During the annual botanical survey of the northern valley, researchers measured the height "
+        "of forty mature cedar trees along the river ridge and recorded their ring counts carefully."
+    )
+    stream = text_stream(question)
+    # Key 1 sits at the start of the question; an edit there destroys key 1.
+    key1 = stream[:WINDOW]
+    locators = pa.table(
+        {
+            "item": pa.array(["botany-0"]),
+            "kind": pa.array([KeyStream.QUESTION]),
+            "eval": pa.array(["botany"]),
+            "width": pa.array([WINDOW], pa.int32()),
+            "key1_hash": pa.array([int(window_hashes(key1)[0])], pa.uint64()),
+            "key": pa.array([key1]),
+            "offset": pa.array([0]),
+            "question": pa.array([stream]),
+            "question_chars": pa.array([len(question)]),
+        }
+    )
+    spread = spread_candidate_windows(["botany-0"], [stream])
+    key_sets = spread_key_sets(spread, np.zeros(len(spread.hashes), dtype=np.int64))
+    return question, stream, key_sets, ScanIndex(locators, key_sets)
+
+
+def test_spread_key_set_catches_edited_copy_and_ignores_repeated_single_window():
+    question, stream, key_sets, index = _botany_spread_fixture()
+
+    # Break key 1 at the start, keep the rest of the question intact -> spread key set matches and locates it.
+    edited = question.replace("During the annual botanical", "Throughout our yearly floral")
+    filler = "Unrelated meeting minutes about municipal parking. " * 60
+    pairs = record_pairs("r-edited", f"{filler}\n{edited}\n{filler}", index)
+    assert len(pairs) == 1
+    assert pairs[0].item == "botany-0" and pairs[0].kind == KeyStream.SPREAD and pairs[0].located
+    assert "forty mature cedar trees" in pairs[0].right
+
+    # Repeating a single spread window 5 times counts as 1 distinct window (< KEY_SET_MIN_HITS), so no candidate.
+    one_offset = int(key_sets.column("offset")[2].as_py())
+    repeated = (stream[one_offset : one_offset + WINDOW] + " ") * 5
+    assert record_pairs("r-repeat", repeated, index) == []
+
+    # Distinct spread windows combine across readings (raw text plus JSON-unescaped text).
+    offsets = key_sets.column("offset").to_pylist()
+    windows = [stream[o : o + WINDOW] for o in offsets[2 : 2 + KEY_SET_MIN_HITS]]
+    last_escaped = windows[-1][:10] + "\\u0020" + windows[-1][10:]
+    combined = " middle ".join([*windows[:-1], last_escaped])
+    pairs_combined = record_pairs("r-readings", combined, index)
+    assert [p.item for p in pairs_combined] == ["botany-0"] and pairs_combined[0].kind == KeyStream.SPREAD

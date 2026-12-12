@@ -28,6 +28,9 @@ from marin.datakit.decon import (
     shared_holders,
 )
 from marin.datakit.decon_keys import (
+    CJK_WINDOW,
+    QUESTION_DROP_COUNT,
+    WINDOW,
     KeyStream,
     Windows,
     candidate_windows,
@@ -116,6 +119,7 @@ def _keys(tmp_path: Path) -> DeconKeys:
         items_dir=_items(tmp_path),
         reference_shards=[reference],
         output_path=str(tmp_path / "keys"),
+        key_set_exclude_prefixes=(),
         worker_resources=RESOURCES,
         max_workers=1,
     )
@@ -229,7 +233,14 @@ def test_a_shared_tie_keys_each_item_off_the_question_stem_that_other_items_shar
     streams = [text_stream(q) for q in questions]
     hashes, owners, offsets = candidate_windows(streams)
     ids = np.array(["formal-0", "formal-1"], dtype=object)
-    windows = Windows(hashes, owners, offsets, ids, np.array([KeyStream.QUESTION] * 2, dtype=object))
+    windows = Windows(
+        hashes,
+        owners,
+        offsets,
+        ids,
+        np.array([KeyStream.QUESTION] * 2, dtype=object),
+        np.full(2, WINDOW, dtype=np.int32),
+    )
     # No window occurs in the reference sample, so the tie order decides the keys.
     counts = np.zeros(len(hashes), dtype=np.int64)
     stem_windows = set(window_hashes(text_stream(stem)).tolist())
@@ -243,7 +254,14 @@ def test_two_key_streams_of_one_item_count_as_one_holder_of_a_shared_window():
     streams = [text_stream("Henry made two stops during his sixty mile bike trip")] * 2
     hashes, owners, offsets = candidate_windows(streams)
     ids = np.array(["gsm8k-0", "gsm8k-0"], dtype=object)
-    windows = Windows(hashes, owners, offsets, ids, np.array([KeyStream.QUESTION, KeyStream.UNLETTERED], dtype=object))
+    windows = Windows(
+        hashes,
+        owners,
+        offsets,
+        ids,
+        np.array([KeyStream.QUESTION, KeyStream.UNLETTERED], dtype=object),
+        np.full(2, WINDOW, dtype=np.int32),
+    )
     assert set(shared_holders(windows).tolist()) == {1}
 
 
@@ -284,3 +302,101 @@ def test_decon_stages_use_inline_runner_for_worker_caches(tmp_path, monkeypatch)
     assert factories["decon-keys"] is InlineRunner
     assert factories["decon-scan"] is InlineRunner
     assert factories["decon-score"] is InlineRunner
+
+
+def test_build_keys_and_scan_cover_spread_cjk_and_generic_question_drop(tmp_path):
+    long_q = (
+        "During the annual botanical survey of the northern valley, researchers measured the height "
+        "of forty mature cedar trees along the river ridge and recorded their ring counts carefully."
+    )
+    excluded_q = (
+        "When the submarine crossed the Mariana Trench in autumn, the oceanographers logged pressure "
+        "readings every four hundred meters down to the abyssal floor."
+    )
+    cjk_q = "小明今天早上在学校图书馆借了三本历史书。"
+    generic_q = "Which of the following statements is true about the passage?"
+    passage = "Archipelago lighthouse keepers maintained kerosene lenses through winter gales until 1968."
+
+    def row(item_id: str, eval_name: str, question: str, passage_text: str = "") -> dict:
+        return {
+            "id": item_id,
+            "eval": eval_name,
+            "suite": "test",
+            "question": question,
+            "choices": [],
+            "answer": "",
+            "prompt": question,
+            "passage": passage_text,
+            "choices_mode": "none",
+            "reason": "",
+        }
+
+    items_dir = tmp_path / "items"
+    _write(
+        items_dir / "mixed.parquet",
+        [
+            row("botany-0", "botany", long_q),
+            row("qnli-0", "qnli", excluded_q),
+            row("zh-0", "zhoblimp_test", cjk_q),
+            row("drop-0", "drop", generic_q, passage),
+        ],
+        ITEM_SCHEMA,
+    )
+    # Put generic_q in QUESTION_DROP_COUNT + 2 reference docs so its question key is dropped while its passage stays.
+    ref_docs = [{"id": f"ref-{i}", "text": generic_q} for i in range(QUESTION_DROP_COUNT + 2)]
+    reference = _write(tmp_path / "reference" / "part-00000-of-00001.parquet", ref_docs)
+    keys = build_keys(
+        items_dir=str(items_dir),
+        reference_shards=[reference],
+        output_path=str(tmp_path / "keys"),
+        key_set_exclude_prefixes=("qnli",),
+        worker_resources=RESOURCES,
+        max_workers=1,
+    )
+
+    keys_df = pq.read_table(keys.keys_path).to_pandas().set_index(["id", "kind"])
+    assert keys_df.loc[("drop-0", KeyStream.QUESTION), "key1_hash"] == 0
+    assert keys_df.loc[("drop-0", KeyStream.PASSAGE), "key1_hash"] != 0
+    assert keys_df.loc[("zh-0", KeyStream.QUESTION), "width"] == CJK_WINDOW
+    assert keys_df.loc[("botany-0", KeyStream.QUESTION), "width"] == WINDOW
+
+    spread_df = pq.read_table(keys.key_sets_path).to_pandas()
+    assert "botany-0" in set(spread_df["item"])
+    # qnli-0 excluded by prefix; drop-0 excluded because it has a count-0 passage key.
+    assert "qnli-0" not in set(spread_df["item"])
+    assert "drop-0" not in set(spread_df["item"])
+
+    # Modify the word covering botany-0's key1 so only the spread key set can catch it.
+    botany_offset = int(keys_df.loc[("botany-0", KeyStream.QUESTION), "key1_offset"])
+    botany_stream = text_stream(long_q)
+    key1_slice = botany_stream[botany_offset : botany_offset + WINDOW]
+    # Replace the first word whose lowercase letters appear inside key1_slice.
+    edited_botany = long_q
+    for word in long_q.split():
+        cleaned = text_stream(word)
+        if len(cleaned) >= 4 and cleaned in key1_slice:
+            edited_botany = long_q.replace(word, "zzzzzz", 1)
+            break
+    assert key1_slice not in text_stream(edited_botany)
+
+    _write(
+        tmp_path / "normalized" / "part-00000-of-00001.parquet",
+        [
+            {"id": "rec-edited", "text": f"Intro text. {edited_botany} Closing text."},
+            {"id": "rec-cjk", "text": f"测试记录\uff1a{cjk_q} 结束。"},
+            {"id": "rec-generic-only", "text": f"Quiz header: {generic_q}"},
+        ],
+    )
+    scan = scan_source(
+        normalized=NormalizedData(main_output_dir=str(tmp_path / "normalized"), dup_output_dir="", counters={}),
+        keys=keys,
+        output_path=str(tmp_path / "scan"),
+        worker_resources=RESOURCES,
+        max_workers=1,
+    )
+    pairs = pq.read_table(Path(scan.pairs_dir) / "part-00000-of-00001.parquet").to_pandas()
+    by_record = {row["record"]: (row["item"], row["kind"]) for row in pairs.to_dict("records")}
+    assert by_record["rec-edited"] == ("botany-0", KeyStream.SPREAD)
+    assert by_record["rec-cjk"] == ("zh-0", KeyStream.QUESTION)
+    # Generic question alone no longer emits a pair because its question key was dropped.
+    assert "rec-generic-only" not in by_record
