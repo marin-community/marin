@@ -1265,7 +1265,22 @@ def pipeline_name(blend: str, path: str) -> str:
     return NAME_PREFIX + blend + "_" + re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_")
 
 
+# Build provenance: the rl-data-math-tir-slim image is built from
+# datasets/nemotron_ultra/math_tir_image/ (Dockerfile plus pinned requirements) at commit
+# 7a782db697 on the unmerged benfeuer/combined-105-115-main-sync branch, and
+# datasets/repair_releases.py on the unmerged atlas-env-audit branch re-images the 1,501-row
+# math_tir dedup release onto it and seals the cohort. Neither branch is merged, so no in-repo
+# producer revision can be pinned here.
+MATHTIR_SLIM_COHORT = PrebuiltCohort(
+    name=pipeline_name("rlvr1", "ultra_sft_step3200_math_tir"),
+    version="2026.12.07.1",
+    repo="open-athena/nemotron-ultra-rlvr1-math-tir-slim-20261207-v1",
+    revision="ab38e66bf15cdeb1fc4382b3d902cfbe72481fa1",
+    expected_rows=1501,
+)
+
 PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {
+    ("rlvr1", "ultra_sft_step3200_math_tir"): MATHTIR_SLIM_COHORT,
     ("rlvr1", "ultra_sft_step3200_reasoning_gym"): PrebuiltCohort(
         name=pipeline_name("rlvr1", "ultra_sft_step3200_reasoning_gym"),
         version="2026.12.09.1",
