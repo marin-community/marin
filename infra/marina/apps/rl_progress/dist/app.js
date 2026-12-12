@@ -19,7 +19,7 @@ const selectedAttempts = new Map();
 const viewData = new Map();
 let comparisons = null;
 let generation = 0;
-let storage = new Map();
+let storage;
 let activeView = 'overview';
 let plotted;
 let modelSelection;
@@ -346,7 +346,7 @@ function renderPlots(history) {
     : 'No measurements for the selected preset and branches.';
 }
 function renderRows(matching, sortByStorage) {
-  const bytes = (run) => storage.get(attemptKey(run));
+  const bytes = (run) => storage?.get(attemptKey(run));
   const groups = groupedRuns(matching), selected = visibleRuns(groups);
   if (sortByStorage) {
     for (const [index, run] of selected.entries()) {
@@ -428,7 +428,7 @@ async function loadView(refreshHealth = false) {
           [JSON.stringify([run, attempt]), { points, marker, timing }]));
         render();
       }
-    } else if (view === 'runs' && !storage.size) {
+    } else if (view === 'runs' && !storage) {
       const data = await fetchView('diagnostics');
       if (stillCurrent()) {
         storage = new Map(data.map(([run, attempt, bytes]) => [JSON.stringify([run, attempt]), bytes]));
@@ -489,7 +489,7 @@ async function refresh() {
     plotted = null;
     modelSelection = null;
     tableRendered = null;
-    storage = new Map();
+    storage = null;
     for (const id of ['attempts', 'progress-charts', 'control-health', 'compute-panel']) $(id).replaceChildren();
     $('control-health').hidden = true;
     $('compute-panel').hidden = true;

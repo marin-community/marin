@@ -69,3 +69,16 @@ body[data-view="presets"] #run-filters label:not(:first-child) { display: none; 
   contain-intrinsic-size: auto 260px;
 }
 .progress-group figure { content-visibility: auto; contain-intrinsic-size: auto 220px; }
+main { position: relative; --panel-inset: 30px; }
+#progress-charts { position: relative; }
+#progress-charts > [hidden], main > .panel[hidden],
+body:not([data-view="overview"]) #control-health, body:not([data-view="compute"]) #compute-panel {
+  display: block !important;
+  position: absolute;
+  inset: 0 var(--panel-inset) auto;
+  visibility: hidden;
+  content-visibility: hidden;
+  pointer-events: none;
+}
+#progress-charts > [hidden] { inset-inline: 0; }
+@media (max-width: 700px) { main { --panel-inset: 14px; } }
