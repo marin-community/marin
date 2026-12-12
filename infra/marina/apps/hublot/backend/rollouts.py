@@ -4,7 +4,6 @@
 """Rollout summaries and on-demand text matches for a pinned FineStore snapshot."""
 
 import json
-import re
 import sqlite3
 import threading
 import time
@@ -19,18 +18,9 @@ from typing import Literal, NamedTuple, NotRequired, TypedDict, cast
 
 import pyarrow as pa
 import pyarrow.compute as pc
-from finestore.commit import read_snapshot_at, validate_archive
-from finestore.layout import FORMAT_VERSION, FineStoreLayout, FormatVersionError, HeadMetadata
 from finestore.merge import newest_rows
 from finestore.reader import ReadView
-from finestore.rl.rollouts import (
-    ROLLOUT_ATTEMPTS_TABLE,
-    ROLLOUT_CONVERSATIONS_TABLE,
-    RolloutAttempt,
-    RolloutConversation,
-    RolloutRecord,
-)
-from rigging.filesystem.storage_path import StoragePath
+from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_TABLE, RolloutAttempt
 
 from .query_contract import RolloutSort, RolloutTaskSort
 
@@ -41,7 +31,6 @@ _CONVERSATION_BATCH_SIZE = 64
 _CONVERSATION_READERS = 4
 _CONVERSATION_SHARD_BUFFER_BYTES = 32 * 1024 * 1024
 SNIPPET_CONTEXT = 55
-_CLOUD_BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]+")
 _MESSAGE_PREFIX = "messages.list.element."
 _COUNT_COLUMNS = (
     _MESSAGE_PREFIX + "generation.response_token_ids",
@@ -76,20 +65,18 @@ CREATE VIEW task_attempts AS
 
 type JsonPath = tuple[str | int, ...]
 type SearchField = tuple[JsonPath, str]
-type RunLookup = tuple[str, str | None, str | None]
+
+
+class RunLookup(NamedTuple):
+    run: str
+    date: str | None
+    commit_id: str | None
 
 
 class TaskKey(NamedTuple):
     task_id: str
     phase: str
     evaluation: str | None
-
-
-@dataclass(frozen=True)
-class RolloutCounts:
-    generated_tokens: int
-    longest_response_tokens: int
-    tool_calls: int
 
 
 class RolloutMatch(TypedDict):
@@ -174,83 +161,6 @@ class TaskPage(TypedDict):
     rows: list[TaskRow]
 
 
-def archive_path(value: object) -> StoragePath | None:
-    """Parse a GCS or S3 archive root, returning None for unsupported paths."""
-    if not isinstance(value, str):
-        return None
-    if any(char.isspace() or ord(char) < 32 or char in "%?#\\" for char in value) or "::" in value:
-        return None
-    path = StoragePath(value)
-    if (
-        path.scheme not in ("gs", "s3")
-        or not _CLOUD_BUCKET.fullmatch(path.bucket)
-        or not path.segments
-        or {".", ".."}.intersection(path.segments)
-    ):
-        return None
-    return path
-
-
-def _require_archive_member(root: StoragePath, uri: str) -> None:
-    path = archive_path(uri)
-    if path is None or path == root or str(path) != uri or not path.is_relative_to(root):
-        raise ValueError("FineStore reference must be inside the selected archive.")
-
-
-def open_archive(root: StoragePath, *, commit_id: str | None = None) -> ReadView | None:
-    """Pin a snapshot and check that its files belong to the selected archive."""
-    layout = FineStoreLayout(str(root))
-    head = None
-    if commit_id is None:
-        try:
-            head = HeadMetadata.model_validate_json(StoragePath(layout.head_path).read_bytes())
-        except FileNotFoundError:
-            validate_archive(layout)
-            return None
-        if head.format_version != FORMAT_VERSION:
-            raise FormatVersionError(layout.root, found=head.format_version)
-        commit_id = head.commit_id
-    manifest_path = layout.manifest_path(commit_id)
-    if head is not None and head.manifest_path != manifest_path:
-        raise ValueError("FineStore HEAD must reference the manifest for its commit.")
-    _require_archive_member(root, manifest_path)
-    snapshot = read_snapshot_at(layout, commit_id)
-    if snapshot.manifest.commit_id != commit_id or (head is not None and snapshot.manifest.sequence != head.sequence):
-        raise ValueError("FineStore manifest does not match the selected commit.")
-    for table in snapshot.manifest.tables.values():
-        _require_archive_member(root, table.metadata_path)
-        for shard in table.shards:
-            _require_archive_member(root, shard.path)
-    return ReadView(layout.root, snapshot)
-
-
-def read_rollout(view: ReadView, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:
-    """Read one rollout from the given snapshot."""
-    attempt = view.point(ROLLOUT_ATTEMPTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
-    if attempt is None:
-        return None
-    where = [("attempt_id", "==", attempt_id), ("rollout_id", "==", rollout_id)]
-    with closing(view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE, where=where)) as rows:
-        return RolloutRecord(
-            RolloutAttempt.model_validate(attempt),
-            tuple(RolloutConversation.model_validate(row) for row in rows),
-        )
-
-
-def rollout_counts(conversations: Sequence[RolloutConversation]) -> RolloutCounts:
-    """Derive detail counters from the assembled conversations."""
-    tokens = longest = calls = 0
-    for conversation in conversations:
-        for entry in conversation.messages:
-            if entry.generation is not None:
-                length = len(entry.generation.response_token_ids)
-                tokens += length
-                longest = max(longest, length)
-            if entry.message is not None and entry.message.tool_calls:
-                calls += len(entry.message.tool_calls)
-    return RolloutCounts(tokens, longest, calls)
-
-
 def _json_search_text(text: str) -> Iterator[str]:
     # SkyRL wraps provider argument strings in another layer of JSON.
     if text.startswith('"'):
@@ -306,6 +216,7 @@ def conversation_seconds(attempt: RolloutAttempt) -> float | None:
 
 
 def _index_attempt(db: sqlite3.Connection, attempt: RolloutAttempt) -> int:
+    """Insert the attempt and return its SQLite row ID for the conversation counts."""
     row_id = db.execute(
         """INSERT INTO attempts (
             attempt_id, rollout_id, task_id, phase, evaluation, step, outcome, reward,
@@ -625,9 +536,9 @@ class _IndexBuild:
         if self.key == key:
             return True
         # A list opened at HEAD gains a pinned URL as soon as the first page arrives.
-        if self.key[:2] == key[:2] and key[2] is not None:
+        if self.key[:2] == key[:2] and key.commit_id is not None:
             index = self.prepared()
-            return index is not None and index.commit_id == key[2]
+            return index is not None and index.commit_id == key.commit_id
         return False
 
 

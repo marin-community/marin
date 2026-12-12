@@ -15,12 +15,12 @@ from concurrent.futures import wait
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol, TypedDict, cast
+from typing import Annotated, Any, Literal, Protocol, TypedDict, cast
 
 from botocore.exceptions import BotoCoreError, ClientError
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from fastapi import FastAPI, Query, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from finelog.client import LogClient, StatsError
 from finelog.client.log_client import LOG_NAMESPACE
@@ -34,7 +34,7 @@ from rigging.credentials import iap_provider_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
-from . import queries, rollouts
+from . import archive, queries, rollouts
 from .project import driver_facts, run_facts, telemetry_rows
 from .queries import Execution, Window
 from .query_contract import (
@@ -71,6 +71,9 @@ ATTEMPT_MARGIN_MS = 5 * MINUTE_MS
 ARCHIVE_CATALOG_MARGIN_MS = 60 * MINUTE_MS
 ARCHIVE_STARTUP_WINDOW_MS = 20 * MINUTE_MS
 INDEX_WAIT = 20
+MAX_ROLLOUT_ID_LENGTH = 1024
+MAX_ROLLOUT_PAGE_SIZE = 100
+MAX_SAFE_INTEGER = 2**53 - 1
 SUMMARY_SCAN_MS = 4 * 60 * MINUTE_MS
 BACKGROUND_SUMMARY_SCAN_MS = 60 * MINUTE_MS
 INFERENCE_TAB_FIRST_PAGE_MS = 20 * MINUTE_MS
@@ -186,6 +189,14 @@ def _validated_run_lookup(run: str) -> str:
     if not run or len(run) > 1024 or re.search(r"[\x00-\x1f\x7f]", run):
         raise RunError(400, "Enter an exact Finelog run ID, Iris job path, or execution UID.")
     return run
+
+
+def _rollout_lookup(
+    run: str = "",
+    date: str | None = None,
+    commit_id: str | None = Query(None, min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
+) -> rollouts.RunLookup:
+    return rollouts.RunLookup(_validated_run_lookup(run), date, commit_id)
 
 
 def _metrics_scope(run: str, start: str | None, end: str | None, card: str | None) -> tuple[Execution, Window]:
@@ -450,7 +461,7 @@ def _rollout_archive_path(read: ReadRows, match: RunMatch, now_ms: int) -> Stora
         queries.ROLLOUT_CATALOG,
         queries.ARCHIVE_MATCH_LIMIT,
     )
-    if len(catalog) == 1 and (path := rollouts.archive_path(catalog[0]["uri"])):
+    if len(catalog) == 1 and (path := archive.archive_path(catalog[0]["uri"])):
         return path
 
     if execution.cluster == "local" or not execution.job.startswith("/"):
@@ -504,7 +515,7 @@ def _startup_archive_path(rows: list[StartupLogRow], job: str) -> StoragePath | 
             # The coordinator prints the leaf name with its local user prefix.
             launch_names[key] = label.strip().rsplit("/", 1)[-1]
             continue
-        if (root := rollouts.archive_path(line.partition(queries.ARCHIVE_LOG_MARKER)[2].strip())) is None:
+        if (root := archive.archive_path(line.partition(queries.ARCHIVE_LOG_MARKER)[2].strip())) is None:
             continue
         if key.startswith(child):
             direct.add(root)
@@ -644,22 +655,21 @@ def create_api(_services: Services) -> FastAPI:
         with finelog_reader() as read:
             return JSONResponse(_run_metadata(read, run, search, date), headers=NO_STORE)
 
-    def resolve_archive_view(run: str, date: str | None, *, commit_id: str | None = None) -> ReadView | None:
+    def resolve_archive_view(lookup: rollouts.RunLookup) -> ReadView | None:
+        run, date, commit_id = lookup
         with finelog_reader() as read:
             match = _resolve_execution(read, run, _search_window(date), date)
         with finelog_reader() as read:
             root = _rollout_archive_path(read, match, int(time.time() * 1000))
-        return rollouts.open_archive(root, commit_id=commit_id) if root is not None else None
+        return archive.open_archive(root, commit_id=commit_id) if root is not None else None
 
-    def prepare_rollouts(run: str, date: str | None, commit_id: str | None) -> rollouts.RolloutSummary | JSONResponse:
-        run = _validated_run_lookup(run)
-
+    def prepare_rollouts(lookup: rollouts.RunLookup) -> rollouts.RolloutSummary | JSONResponse:
         def build() -> rollouts.RolloutSummary | None:
             with _archive_errors():
-                view = resolve_archive_view(run, date, commit_id=commit_id)
+                view = resolve_archive_view(lookup)
                 return rollouts.RolloutSummary(view) if view is not None else None
 
-        pending, selected = indexes.start((run, date, commit_id), build)
+        pending, selected = indexes.start(lookup, build)
         # Keep CPU available to the index builder on request-billed Marina instances.
         wait([pending], timeout=INDEX_WAIT)
         if not selected or not pending.done():
@@ -673,16 +683,14 @@ def create_api(_services: Services) -> FastAPI:
 
     @api.get("/rollout-tasks")
     def get_rollout_tasks(
-        run: str = "",
-        date: str | None = None,
-        commit_id: str | None = Query(None, min_length=1, max_length=1024),
+        lookup: Annotated[rollouts.RunLookup, Depends(_rollout_lookup)],
         q: str = Query("", max_length=ROLLOUT_SEARCH_MAX_LENGTH),
         sort: RolloutTaskSort = RolloutTaskSort.FAILURES,
         order: Literal["asc", "desc"] = "desc",
-        offset: int = Query(0, ge=0, le=2**53 - 1),
-        limit: int = Query(ROLLOUT_PAGE_SIZE, ge=1, le=100),
+        offset: int = Query(0, ge=0, le=MAX_SAFE_INTEGER),
+        limit: int = Query(ROLLOUT_PAGE_SIZE, ge=1, le=MAX_ROLLOUT_PAGE_SIZE),
     ) -> JSONResponse:
-        index = prepare_rollouts(run, date, commit_id)
+        index = prepare_rollouts(lookup)
         if isinstance(index, JSONResponse):
             return index
         with _archive_errors():
@@ -691,19 +699,17 @@ def create_api(_services: Services) -> FastAPI:
 
     @api.get("/rollouts")
     def get_rollouts(
-        run: str = "",
-        date: str | None = None,
-        commit_id: str | None = Query(None, min_length=1, max_length=1024),
+        lookup: Annotated[rollouts.RunLookup, Depends(_rollout_lookup)],
         task: str | None = None,
         phase: Literal["train", "eval"] = "train",
         evaluation: str | None = None,
         q: str = Query("", max_length=ROLLOUT_SEARCH_MAX_LENGTH),
         sort: RolloutSort = RolloutSort.FINISHED_AT_MS,
         order: Literal["asc", "desc"] = "desc",
-        offset: int = Query(0, ge=0, le=2**53 - 1),
-        limit: int = Query(ROLLOUT_PAGE_SIZE, ge=1, le=100),
+        offset: int = Query(0, ge=0, le=MAX_SAFE_INTEGER),
+        limit: int = Query(ROLLOUT_PAGE_SIZE, ge=1, le=MAX_ROLLOUT_PAGE_SIZE),
     ) -> JSONResponse:
-        index = prepare_rollouts(run, date, commit_id)
+        index = prepare_rollouts(lookup)
         if isinstance(index, JSONResponse):
             return index
         with _archive_errors():
@@ -724,20 +730,17 @@ def create_api(_services: Services) -> FastAPI:
 
     @api.get("/rollout")
     def get_rollout(
-        attempt: str = Query(min_length=1, max_length=1024),
-        rollout: str = Query(min_length=1, max_length=1024),
-        commit_id: str | None = Query(None, min_length=1, max_length=1024),
-        run: str = "",
-        date: str | None = None,
+        lookup: Annotated[rollouts.RunLookup, Depends(_rollout_lookup)],
+        attempt: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
+        rollout: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
     ) -> JSONResponse:
-        run = _validated_run_lookup(run)
         with _archive_errors():
-            view = indexes.prepared_view((run, date, commit_id))
+            view = indexes.prepared_view(lookup)
             if view is None:
-                view = resolve_archive_view(run, date, commit_id=commit_id)
+                view = resolve_archive_view(lookup)
                 if view is None:
                     raise RunError(404, "No FineStore rollout archive was found for this run.")
-            record = rollouts.read_rollout(view, attempt_id=attempt, rollout_id=rollout)
+            record = archive.read_rollout(view, attempt_id=attempt, rollout_id=rollout)
             if record is None:
                 raise RunError(404, "This rollout was not found in the selected archive.")
             return JSONResponse(
@@ -746,7 +749,7 @@ def create_api(_services: Services) -> FastAPI:
                         "attempt": record.attempt.model_dump(mode="json"),
                         "conversations": [chat.model_dump(mode="json") for chat in record.conversations],
                     },
-                    "counts": asdict(rollouts.rollout_counts(record.conversations)),
+                    "counts": asdict(archive.rollout_counts(record.conversations)),
                     "conversation_seconds": rollouts.conversation_seconds(record.attempt),
                 },
                 headers=NO_STORE,
