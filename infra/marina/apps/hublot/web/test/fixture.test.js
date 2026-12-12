@@ -5,9 +5,44 @@ import {
   createDetailSeries, createMeasurements, createSampledSeries, createSummarySeries, cumulativeRate, sampleEnds, waitShare,
 } from '../src/measurements.js';
 import {
-  canceledAttemptCount, cardsWithSamples, promptOccupancyAtLongestWait, recordedNodeSettings, timingDistribution,
+  canceledAttemptCount, cardsWithSamples, promptOccupancyAtLongestWait, recordedNodeSettings, timingDistribution, toolArguments,
 } from '../src/display.js';
 import { driverPhases, driverSetup } from '../src/phases.js';
+import { attemptLink, listParams, rolloutRequest, taskLink, tasksLink } from '../src/rolloutLinks.js';
+
+test('tool arguments show multiline commands and preserve incomplete payloads', () => {
+  const command = 'cd /tmp\nprintf "done"';
+  const args = JSON.stringify({ command });
+  assert.equal(toolArguments(JSON.stringify(args)), 'command: ' + command);
+  assert.equal(toolArguments(args), 'command: ' + command);
+  assert.equal(toolArguments(JSON.stringify('{"command":')), '{"command":');
+});
+
+test('a match on another page links back to the pinned sample list and task ranking', () => {
+  const tasks = 'view=rollouts&group=tasks&rank=retries&direction=desc&tasksPage=3&filter=math';
+  const row = { task_id: 'math/A & B', phase: 'eval', evaluation: 'x+y' };
+  const attempts = new URLSearchParams(taskLink(tasks, row, 'snapshot'));
+  attempts.set('page', '2');
+  attempts.set('sort', 'generated_tokens');
+  attempts.set('q', 'result');
+  const detail = attemptLink(attempts, { attempt_id: 'run/1', rollout_id: 'r&2' }, 'snapshot',
+    { conversation_index: 4, path: ['messages', 2, 'message', 'content'] });
+  const request = (url) => rolloutRequest('execution', '2026-12-05', url);
+  const record = request(detail);
+  const params = new URLSearchParams(record.query);
+  assert.equal(params.get('attempt'), 'run/1');
+  assert.equal(params.get('rollout'), 'r&2');
+  assert.equal(params.get('commit_id'), 'snapshot');
+  assert.deepEqual(JSON.parse(record.field), [4, 'messages', 2, 'message', 'content']);
+  const back = listParams(detail);
+  const list = new URLSearchParams(request(back).query);
+  assert.deepEqual([list.get('task'), list.get('evaluation'), list.get('phase')], ['math/A & B', 'x+y', 'eval']);
+  assert.deepEqual([list.get('q'), list.get('sort'), list.get('offset')], ['result', 'generated_tokens', '25']);
+  const ranking = request(tasksLink(back));
+  assert.equal(ranking.path, 'rollout-tasks');
+  assert.deepEqual([ranking.page, ranking.sort, ranking.term], [2, 'retries', 'math']);
+  assert.equal(new URLSearchParams(ranking.query).get('commit_id'), 'snapshot');
+});
 
 const window = { from: 0, to: 50_000 };
 const counter = (engine, timestamp_ms, value, seq = timestamp_ms + 1) => ({

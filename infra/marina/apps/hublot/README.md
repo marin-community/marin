@@ -24,6 +24,32 @@ Select ten minutes or less for 10-second points and per-engine charts.
 Checkpoint and evaluation bands use the trainer's logged timer names and durations.
 White chart backgrounds mark gaps between recorded phases.
 
+## Rollouts
+
+Open **Rollouts** and select **By task** to find repeated failures. Each row
+shows how many attempts failed and how many were retries. Hublot groups
+attempts by task ID and lists training and each evaluation separately.
+Failures include recorded errors, infrastructure failures, invalid tasks and
+invalid submissions. The table shows how many failures were invalid submissions.
+A zero reward or a missing grade alone doesn't count as a failure.
+
+Select a task to compare its samples. Retries share a sample number with
+the first attempt. Open an attempt to read the messages, tool calls or
+recorded error. **Copy link** includes the archive snapshot and the selected
+message. The back links restore the page, sort and search.
+
+**Generated tokens** adds up the tokens in all replies for one attempt.
+**Longest response (tokens)** counts the tokens in its longest reply.
+When the archive includes
+`timing/conversation`, Hublot shows the time from the first model call
+through the last, including gaps between turns and excluding final grading.
+A dash means the attempt has no measurement. Some runs record time only
+for the final attempt of each sample.
+
+Search checks prompts, replies, tool calls and results across all pages.
+When you select a task, search results include only its attempts.
+Select a match to open the exact field in the stored JSON.
+
 ## Finelog reads
 
 Marina authorizes access to the named app and proxies its read API. Hublot
@@ -67,17 +93,20 @@ changing a signal. The app build checks the generated Python contract.
 ```sh
 npm --prefix infra/marina/apps/hublot/web test
 uv run --package marin-marina --group test pytest infra/marina/apps/hublot/tests
-HUBLOT_FINELOG_URL=iap+https://iris.oa.dev/proxy/system.log-server \
+HUBLOT_FINELOG_URL=cf-access+https://iris.oa.dev/proxy/system.log-server \
   uv run marina release infra/marina/apps/hublot --local
 ```
 
-The loopback preview uses your cached Marin IAP login for Finelog. Open
-`/hublot/` at the printed origin. In production, the app uses the Marina
+The loopback preview uses your cached Iris login for Finelog. For S3 archives,
+mint and export temporary credentials before starting the preview. Follow the
+[CoreWeave login guide](../../../../docs/ops/coreweave-user-migration.md).
+Open `/hublot/` at the printed origin. In production, the app uses the Marina
 service identity and VPC path to the internal Finelog hub, as Zephyr does.
 
 A Marina operator can register the named app after merge using the normal
-application release from a clean current-main checkout. This uses the existing
-runtime and its Finelog access.
+application release from a clean current-main checkout. For Rollouts, first
+verify that the deployed Marina runtime includes FineStore's projected scan and
+that Marina's storage identity can read the archive prefixes users will browse.
 
 ```sh
 uv run marina release infra/marina/apps/hublot --base-version 0

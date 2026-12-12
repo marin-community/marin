@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from pathlib import Path
+from threading import Event
 from time import time
 from types import SimpleNamespace
 from typing import ClassVar
@@ -16,10 +18,32 @@ from fastapi.testclient import TestClient
 from finelog.client import LogClient
 from finelog.client.log_client import Table
 from finelog.embedded import require_embedded_server
+from finelog.rpc import logging_pb2
+from finelog.rpc.logging_connect import LogServiceClientSync
+from finestore.reader import ReadView
+from finestore.rl.rollouts import (
+    ChatMessage,
+    GradeStatus,
+    ModelGeneration,
+    RolloutAttempt,
+    RolloutConversation,
+    RolloutFailure,
+    RolloutLog,
+    RolloutMessage,
+    RolloutMetric,
+    RolloutOutcome,
+    RolloutRecord,
+    RolloutToolCall,
+)
+from finestore.testing.simulated_s3 import SimulatedS3, simulated_s3
 from iris.cluster.stats.tables import CONTROLLER_TASK_ATTEMPT_NAMESPACE
+from marin.rollouts.catalog import ROLLOUT_RUNS_NAMESPACE, RolloutRunKind, RolloutRunRecord, rollout_run_record
 from marina.testing import SourceServices
+from rigging.filesystem.storage_path import StoragePath
+from rigging.task_errors import ErrorCategory, RetryDisposition
+from rigging.timing import Duration, ExponentialBackoff
 
-from infra.marina.apps.hublot.backend import app, queries
+from infra.marina.apps.hublot.backend import app, queries, rollouts
 
 HOUR_MS = 3_600_000
 NOW = int(time()) * 1_000
@@ -28,6 +52,7 @@ END = START + 60_000
 RUN_END = START + 2 * HOUR_MS
 RECENT_ACTIVITY_MS = START + 50_000
 JOB = "/fixtures/trainer's-run"
+ARCHIVE = "s3://hublot-fixture/run-records"
 
 
 @dataclass
@@ -57,6 +82,9 @@ class AttemptSnapshot:
     started_at: datetime
     finished_at: datetime | None
     ts: datetime
+    cluster: str = "fixture"
+    job_id: str = JOB
+    submitted_at_ms: int | None = None
 
 
 @pytest.fixture
@@ -170,6 +198,460 @@ def api(telemetry: Table, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClien
     monkeypatch.setattr(queries, "PAGE_ROWS", 2)
     with TestClient(app.create_api(SourceServices(name="hublot", data_url="", database=None))) as test_client:
         yield test_client
+
+
+def rollout_fixture(
+    attempt_id: str, rollout_id: str, *, size: int, task: str, eval_step: int | None = None, retry_index: int = 0
+) -> RolloutRecord:
+    attempt = RolloutAttempt(
+        attempt_id=attempt_id,
+        rollout_id=rollout_id,
+        task_id=task,
+        phase="train" if eval_step is None else "eval",
+        evaluation="fixture-check" if eval_step is not None else None,
+        policy_step=2 if eval_step is None else None,
+        evaluation_step=eval_step,
+        native_uid=f"{attempt_id}-{rollout_id}",
+        group_id="group",
+        repetition_index=0,
+        retry_index=retry_index,
+        finished_at_ms=START + size,
+        harness="test-harness",
+        sampling_json="{}",
+        stop_reason="stop" if size else "turn_failed",
+        outcome=RolloutOutcome(
+            status=GradeStatus.GRADED if size else GradeStatus.INFRA_ERROR, reward=0.75 if size else None
+        ),
+    )
+    if not size:
+        return RolloutRecord(attempt, ())
+    generation = ModelGeneration(
+        prompt_token_ids=[4] * 100, response_token_ids=[6] * size, request_options_json="{}", stop_reason="stop"
+    )
+    messages = [
+        RolloutMessage(message=ChatMessage(role="user", content="Inspect this repository")),
+        RolloutMessage(
+            message=ChatMessage(
+                role="assistant",
+                content="I'll list the files",
+                tool_calls=[
+                    RolloutToolCall(
+                        id="tool-1",
+                        name="list_dir",
+                        arguments_json=json.dumps(json.dumps({"path": "src", "pattern": 'grep "TODO"'})),
+                    )
+                ],
+            ),
+            generation=generation,
+        ),
+        RolloutMessage(message=ChatMessage(role="tool", content="Found Straße.py", tool_call_id="tool-1")),
+    ]
+    conversations = (
+        RolloutConversation(
+            attempt_id=attempt_id,
+            rollout_id=rollout_id,
+            conversation_index=4,
+            messages=[
+                RolloutMessage(
+                    message=ChatMessage(role="assistant", content="Follow-up"),
+                    generation=generation.model_copy(update={"response_token_ids": [7, 8]}),
+                )
+            ],
+        ),
+        RolloutConversation(attempt_id=attempt_id, rollout_id=rollout_id, conversation_index=0, messages=messages),
+    )
+    return RolloutRecord(attempt, conversations)
+
+
+@pytest.fixture
+def saved_archive(finelog_url: str, archive_storage: SimulatedS3) -> SimulatedS3:
+    with closing(LogClient.connect(finelog_url)) as client:
+        table = client.get_table(ROLLOUT_RUNS_NAMESPACE, RolloutRunRecord)
+        catalog = rollout_run_record(
+            run_id="example-run",
+            attempt_id="iris:fixture",
+            run_kind=RolloutRunKind.REINFORCEMENT_LEARNING,
+            producer="skyrl",
+            status="succeeded",
+            rollout_uri=str(StoragePath(ARCHIVE) / "sampled"),
+            storage_format="skyrl_trajectory",
+            job_id=JOB,
+            attributes={"run_records_uri": ARCHIVE},
+        )
+        table.write([replace(catalog, timestamp_ms=RUN_END)])
+        table.flush(timeout=10)
+    return archive_storage
+
+
+@pytest.fixture
+def archive_storage() -> Iterator[SimulatedS3]:
+    with simulated_s3(latency=0) as storage:
+        with closing(RolloutLog(ARCHIVE)) as archive:
+            archive.write(
+                [rollout_fixture("train", f"rollout-{i}", size=i, task=f"Task {i:02d}") for i in range(1, 27)]
+                + [
+                    rollout_fixture("eval", "shared", size=300, task="Eval task", eval_step=50),
+                    rollout_fixture("train", "shared", size=0, task="Failed retry", retry_index=1),
+                ],
+                {},
+            )
+        yield storage
+
+
+def rollout_page(api: TestClient, path: str = "/rollouts", **params) -> dict:
+    page = None
+
+    def response_arrived() -> bool:
+        nonlocal page
+        response = api.get(path, params={"run": "iris:fixture", **params})
+        assert response.status_code in (200, 202), response.text
+        page = response.json()
+        return response.status_code == 200
+
+    ExponentialBackoff(initial=0.01, maximum=0.1, jitter=0).wait_until_or_raise(
+        response_arrived, Duration.from_seconds(10), "Rollouts response did not settle"
+    )
+    assert page is not None
+    return page
+
+
+def test_rollouts_page_loads_lazily_and_sorts_all_saved_attempts(api: TestClient, saved_archive: SimulatedS3) -> None:
+    requests_before = saved_archive.log.snapshot().requests
+    assert api.get("/run", params={"run": "iris:fixture"}).status_code == 200
+    assert saved_archive.log.snapshot().requests == requests_before
+    top = rollout_page(api, sort="generated_tokens", order="desc", limit=25)
+    assert top["total"] == 28
+    assert len(top["rows"]) == 25
+    first, *rest = top["rows"]
+    assert first["task_id"] == "Eval task"
+    assert (first["step"], first["generated_tokens"], first["longest_response_tokens"], first["tool_calls"]) == (
+        50,
+        302,
+        300,
+        1,
+    )
+    assert [row["generated_tokens"] for row in rest] == list(range(28, 4, -1))
+    tail = rollout_page(api, sort="generated_tokens", order="desc", offset=25)
+    assert [row["generated_tokens"] for row in tail["rows"]] == [4, 3, 0]
+    failure = tail["rows"][-1]
+    assert (failure["outcome"], failure["retry_index"], failure["reward"]) == ("infra_error", 1, None)
+
+
+def test_task_summary_separates_samples_retries_and_evaluations(api: TestClient, saved_archive: SimulatedS3) -> None:
+    task = "shared/task #1"
+    first = rollout_fixture("run", "first", task=task, size=0)
+    retry = rollout_fixture("run", "retry", task=task, size=80, retry_index=1)
+    zero = rollout_fixture("run", "second", task=task, size=15)
+    zero.attempt.repetition_index = 1
+    zero.attempt.outcome.reward = 0
+    timeout = rollout_fixture("run", "third", task=task, size=20)
+    timeout.attempt.group_id = "other"
+    timeout.attempt.failure = RolloutFailure(
+        exception_type="AgentTimeoutError", category=ErrorCategory.AGENT, retry_disposition=RetryDisposition.PERMANENT
+    )
+    other = rollout_fixture("other", "first", task=task, size=10)
+    other.attempt.policy_step = 10
+    other.attempt.outcome = RolloutOutcome(status=GradeStatus.SUBMISSION_FAILURE, reward=0)
+    evaluation = rollout_fixture("eval", "first", task=task, size=90, eval_step=5)
+    evaluation.attempt.outcome = RolloutOutcome(status=GradeStatus.UNAVAILABLE, reward=None)
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([first, retry, zero, timeout, other, evaluation], {})
+
+    tasks = rollout_page(api, "/rollout-tasks", q="shared")
+    assert tasks["total"] == 2
+    worst, ungraded = tasks["rows"]
+    assert (worst["task_id"], worst["phase"], worst["longest_response_tokens"]) == (task, "train", 80)
+    assert (worst["failures"], worst["attempts"], worst["retries"], worst["samples"]) == (3, 5, 1, 4)
+    assert worst["submission_failures"] == 1
+    assert ungraded["failures"] == 0
+    assert worst["conversation_seconds"] is None
+    assert not tasks["has_timing"]
+    attempts = rollout_page(api, task=task, phase="train", sort="sample", order="asc")
+    assert attempts["total"] == 5
+    assert [r["step"] for r in attempts["rows"]] == [2, 2, 2, 2, 10]
+    pairs = {(r["attempt_id"], r["rollout_id"]): r for r in attempts["rows"]}
+    assert pairs["run", "first"]["sample"] == pairs["run", "retry"]["sample"]
+    assert len({r["sample"] for r in attempts["rows"]}) == 4
+    assert pairs["run", "third"]["error_type"] == "AgentTimeoutError"
+    assert pairs["run", "second"]["reward"] == 0
+    [panel] = rollout_page(api, task=task, phase="eval", evaluation="fixture-check")["rows"]
+    assert panel["attempt_id"] == "eval"
+
+
+def test_measured_duration_sort_keeps_zero_and_pages_into_pinned_failures(
+    api: TestClient, saved_archive: SimulatedS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    zero = rollout_fixture("train", "zero", task="Timed", size=7)
+    zero.attempt.metrics = [RolloutMetric(name="timing/conversation", value=0.0)]
+    slow = rollout_fixture("train", "slow", task="Timed", size=1)
+    slow.attempt.metrics = [RolloutMetric(name="timing/conversation", value=92.5)]
+    failure = rollout_fixture("train", "failed", task="Timed", size=0)
+    failure.attempt.metrics = [RolloutMetric(name="timing/grading", value=999.0)]
+    failure.attempt.outcome.reason = "Worker lost"
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([slow, zero, failure], {})
+    tasks = rollout_page(api, "/rollout-tasks", sort="conversation_seconds", limit=1)
+    [timed] = tasks["rows"]
+    assert (timed["task_id"], timed["conversation_seconds"], timed["measured"]) == ("Timed", 92.5, 2)
+    params = dict(task="Timed", phase="train", commit_id=tasks["commit_id"], sort="conversation_seconds", order="asc")
+    page = rollout_page(api, **params, limit=2)
+    assert [r["conversation_seconds"] for r in page["rows"]] == [0, 92.5]
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([rollout_fixture("train", "failed", task="Replaced", size=4)], {})
+    monkeypatch.setattr(rollouts, "INDEX_IDLE_TIMEOUT", 0)
+    tail = rollout_page(api, **params, offset=2)
+    assert tail["commit_id"] == tasks["commit_id"]
+    [row] = tail["rows"]
+    assert row["conversation_seconds"] is None
+    response = api.get(
+        "/rollout",
+        params={
+            "run": "iris:fixture",
+            "attempt": row["attempt_id"],
+            "rollout": row["rollout_id"],
+            "commit_id": tail["commit_id"],
+        },
+    )
+    record = response.json()["record"]
+    assert record["attempt"]["outcome"]["reason"] == "Worker lost"
+    assert record["conversations"] == []
+
+
+def test_rollouts_without_catalog_or_startup_record_are_unavailable(api: TestClient) -> None:
+    assert rollout_page(api)["state"] == "absent"
+
+
+def test_rollout_detail_uses_the_snapshot_shown_in_the_table(
+    api: TestClient, saved_archive: SimulatedS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = rollout_page(api, sort="longest_response_tokens", order="desc")
+    first = page["rows"][0]
+    assert first["longest_response_tokens"] == 300
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([rollout_fixture("eval", "shared", size=350, task="Revised eval task", eval_step=50)], {})
+
+    monkeypatch.setattr(rollouts, "INDEX_IDLE_TIMEOUT", 0)
+    response = api.get(
+        "/rollout",
+        params={"run": "iris:fixture", "attempt": "eval", "rollout": "shared", "commit_id": page["commit_id"]},
+    )
+    assert response.status_code == 200
+    detail = response.json()
+    assert detail["commit_id"] == page["commit_id"]
+    assert detail["record"]["attempt"]["task_id"] == first["task_id"]
+    assert detail["counts"]["longest_response_tokens"] == first["longest_response_tokens"]
+
+
+def test_rollout_search_starts_on_demand_and_leaves_the_table_ready(
+    api: TestClient, saved_archive: SimulatedS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = Event()
+    release = Event()
+    find_matches = rollouts._find_rollout_matches
+
+    def delayed_search(view: ReadView, term: str) -> tuple[rollouts.SearchHit, ...]:
+        started.set()
+        assert release.wait(timeout=10)
+        return find_matches(view, term)
+
+    monkeypatch.setattr(rollouts, "_find_rollout_matches", delayed_search)
+    assert rollout_page(api)["total"] == 28
+    assert not started.is_set()
+
+    monkeypatch.setattr(app, "INDEX_WAIT", 0.1)
+    try:
+        pending = api.get("/rollouts", params={"run": "iris:fixture", "q": "FOLLOW-UP"})
+        assert pending.status_code == 202
+        assert pending.json()["stage"] == "search"
+        assert started.wait(timeout=5)
+        longest = rollout_page(api, sort="generated_tokens", order="desc")["rows"][0]
+        assert (longest["attempt_id"], longest["rollout_id"], longest["generated_tokens"]) == ("eval", "shared", 302)
+    finally:
+        release.set()
+
+    result = rollout_page(api, q="FOLLOW-UP", sort="generated_tokens", order="desc")
+    assert result["total"] == 27
+    assert result["rows"][0]["match"]["conversation_index"] == 4
+
+
+def test_rollout_detail_uses_the_selected_execution_startup_log(
+    api: TestClient, finelog_url: str, archive_storage: SimulatedS3
+) -> None:
+    foreign_root = str(StoragePath(ARCHIVE) / "wrong-cluster")
+    with closing(RolloutLog(foreign_root)) as foreign:
+        foreign.write([rollout_fixture("eval", "shared", size=5, task="Wrong cluster")], {})
+    with closing(LogClient.connect(finelog_url)) as client:
+        catalog = client.get_table(ROLLOUT_RUNS_NAMESPACE, RolloutRunRecord)
+        other_attempt = rollout_run_record(
+            run_id="example-run",
+            attempt_id="iris:foreign",
+            run_kind=RolloutRunKind.REINFORCEMENT_LEARNING,
+            producer="skyrl",
+            status="succeeded",
+            rollout_uri=foreign_root,
+            storage_format="finestore",
+            job_id=JOB,
+        )
+        catalog.write([replace(other_attempt, timestamp_ms=RUN_END)])
+        assert catalog.flush(timeout=10) is not None
+    with closing(LogServiceClientSync(finelog_url)) as logs:
+        for job, cluster, epoch_ms, uri in (
+            (JOB, "fixture", START + 1000, ARCHIVE),
+            (JOB, "other-cluster", START + 1000, foreign_root),
+            (JOB + "-other", "fixture", START + 1000, str(StoragePath(ARCHIVE) / "wrong-job")),
+            (JOB, "fixture", START - HOUR_MS, str(StoragePath(ARCHIVE) / "old-execution")),
+        ):
+            logs.push_logs(
+                logging_pb2.PushLogsRequest(
+                    key=job + "/0:0",
+                    cluster=cluster,
+                    entries=[
+                        logging_pb2.LogEntry(
+                            timestamp=logging_pb2.Timestamp(epoch_ms=epoch_ms),
+                            source="stdout",
+                            data="[rl-iris] Run records: " + uri,
+                        )
+                    ],
+                )
+            )
+    response = api.get("/rollout", params={"run": "iris:fixture", "attempt": "eval", "rollout": "shared"})
+    assert response.status_code == 200, response.text
+    assert response.json()["record"]["attempt"]["task_id"] == "Eval task"
+
+
+@pytest.mark.parametrize("queue_wait", [120_000, 2 * HOUR_MS], ids=["short-queue", "delayed-controller"])
+def test_rollout_detail_matches_the_child_launched_by_its_coordinator(
+    api: TestClient, telemetry: Table, finelog_url: str, archive_storage: SimulatedS3, queue_wait: int
+) -> None:
+    coordinator = "/fixtures/coordinator"
+    execution = "iris:coordinated"
+    job = coordinator + "/control"
+    launch_ms = START - queue_wait
+    telemetry.write(
+        [
+            Telemetry(
+                START,
+                "lifecycle",
+                '{"role":"controller"}',
+                body_json='{"state":"started"}',
+                execution_uid=execution,
+                job_id=job,
+            ),
+            Telemetry(
+                RUN_END,
+                "terminal",
+                '{"role":"controller"}',
+                execution_uid=execution,
+                job_id=job,
+            ),
+        ]
+    )
+    assert telemetry.flush(timeout=10) is not None
+    with closing(LogClient.connect(finelog_url)) as client:
+        attempts = client.get_table(CONTROLLER_TASK_ATTEMPT_NAMESPACE, AttemptSnapshot)
+        start_at = datetime.fromtimestamp(START / 1000, UTC)
+        attempts.write(
+            [
+                AttemptSnapshot(
+                    job + "/0",
+                    execution.removeprefix("iris:"),
+                    start_at,
+                    None,
+                    start_at,
+                    job_id=job,
+                    submitted_at_ms=launch_ms + 1000,
+                )
+            ]
+        )
+        assert attempts.flush(timeout=10) is not None
+    with closing(LogServiceClientSync(finelog_url)) as logs:
+        logs.push_logs(
+            logging_pb2.PushLogsRequest(
+                key=coordinator + "/0:0",
+                cluster="fixture",
+                entries=[
+                    logging_pb2.LogEntry(
+                        timestamp=logging_pb2.Timestamp(epoch_ms=launch_ms),
+                        source="stderr",
+                        data=line,
+                    )
+                    for line in (
+                        "[rl-iris] Job:        /user/sibling",
+                        "[rl-iris] Run records: " + str(StoragePath(ARCHIVE) / "sibling"),
+                        "[rl-iris] Job:        /user/control",
+                        "[rl-iris] Run records: " + ARCHIVE,
+                    )
+                ],
+            )
+        )
+    response = api.get("/rollout", params={"run": execution, "attempt": "eval", "rollout": "shared"})
+    assert response.status_code == 200, response.text
+    assert response.json()["record"]["attempt"]["task_id"] == "Eval task"
+
+
+@pytest.mark.parametrize("term", ["REPOSITORY", "I'LL LIST", "LIST_DIR", "STRASSE.PY", "FOLLOW-UP"])
+def test_rollouts_search_finds_text_beyond_the_first_page_and_returns_exact_field(
+    api: TestClient,
+    saved_archive: SimulatedS3,
+    term: str,
+) -> None:
+    page = rollout_page(api, q=term, sort="generated_tokens", order="asc", offset=25)
+    assert page["total"] == 27
+    top = page["rows"][-1]
+    assert (top["attempt_id"], top["rollout_id"]) == ("eval", "shared")
+    response = api.get("/rollout", params={"run": "iris:fixture", "attempt": "eval", "rollout": "shared"})
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    record = detail["record"]
+    assert record["attempt"]["evaluation_step"] == 50
+    assert detail["counts"] == {"generated_tokens": 302, "longest_response_tokens": 300, "tool_calls": 1}
+    assert [chat["conversation_index"] for chat in record["conversations"]] == [0, 4]
+    match = top["match"]
+    value = next(chat for chat in record["conversations"] if chat["conversation_index"] == match["conversation_index"])
+    for key in match["path"]:
+        value = value[key]
+    assert term.casefold() in value.casefold()
+    assert term.casefold() in match["snippet"].casefold()
+    wrong_attempt = api.get("/rollout", params={"run": "iris:fixture", "attempt": "unknown", "rollout": "shared"})
+    assert wrong_attempt.status_code == 404
+
+
+@pytest.mark.parametrize("term", ['"PATH"', 'GREP "TODO"'])
+def test_rollout_search_matches_json_encoded_provider_arguments(
+    api: TestClient, saved_archive: SimulatedS3, term: str
+) -> None:
+    [row] = rollout_page(api, q=term, limit=1)["rows"]
+    assert (match := row["match"])["conversation_index"] == 0
+    assert match["path"] == ["messages", 1, "message", "tool_calls", 0, "arguments_json"]
+    assert term.casefold() in match["snippet"].casefold()
+
+
+def test_rollout_search_uses_the_latest_conversation(api: TestClient, saved_archive: SimulatedS3) -> None:
+    updated = rollout_fixture("eval", "shared", size=350, task="Revised eval task", eval_step=50)
+    followup, initial = updated.conversations
+    initial = initial.model_copy(update={"messages": initial.messages[:-1]})
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([replace(updated, conversations=(followup, initial))], {})
+
+        page = rollout_page(api, sort="generated_tokens", order="desc")
+        assert page["rows"][0]["generated_tokens"] == 352
+        hits = rollout_page(api, q="STRASSE.PY", sort="generated_tokens", order="desc")
+    assert hits["total"] == 26
+    assert all(row["attempt_id"] != "eval" for row in hits["rows"])
+
+
+def test_rollout_detail_rejects_a_manifest_outside_the_archive(
+    api: TestClient, saved_archive: SimulatedS3, tmp_path: Path
+) -> None:
+    head = StoragePath(ARCHIVE) / "HEAD"
+    pointer = json.loads(head.read_bytes())
+    outside = tmp_path / "manifest.json"
+    outside.write_bytes(StoragePath(pointer["manifest_path"]).read_bytes())
+    pointer["manifest_path"] = outside.as_uri()
+    head.write_text(json.dumps(pointer))
+
+    response = api.get("/rollout", params={"run": "iris:fixture", "attempt": "eval", "rollout": "shared"})
+    assert response.status_code == 502
 
 
 @pytest.fixture
