@@ -9,6 +9,7 @@ import statistics
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
+from typing import NotRequired, TypedDict
 
 from finestore.rl.rl_progress import (
     CONTROL_COUNT,
@@ -16,6 +17,8 @@ from finestore.rl.rl_progress import (
     AttemptSummary,
     completed_controls,
     config_values,
+    iris_window_seconds,
+    is_main_control,
 )
 
 _H100_EQUIVALENT = {"H100": 1.0, "GB200": GB200_H100_EQUIVALENT}
@@ -27,8 +30,14 @@ _ARCHIVED_IDENTITY = re.compile(
     r"skyrl\.trainer\.(?:run_name|ckpt_path|export_path|grader_report_dir|dump_grader_report)|"
     r"skyrl\.generator\.trajectory_retention\.(?:run_id|output_path))(?:\.|$)"
 )
-_TRAINER_TIME = "Trainer seconds per optimizer update"
+_TRAINER_TIME = "trainer_seconds"
 _AttemptKey = tuple[str, str]
+
+
+class _Week(TypedDict):
+    outcomes: defaultdict[str, list[float | None]]
+    measured_runs: int
+    inference_activity: NotRequired[defaultdict[str, float]]
 
 
 def configuration_changes(before: dict, after: dict) -> list[tuple] | None:
@@ -66,11 +75,33 @@ def _scores(row: dict, final: bool) -> dict[str, tuple[float, str | None, int]]:
         if (score := evaluation.get("evaluation_score"))
         and (value := evaluation.get("run")) is not None
         and (score["final"] if final else score["step"] == 0)
+        and (score["statistic"] in ("family_mean", "mean") or score["statistic"].startswith("family/"))
     }
     elapsed, updates = row.get("elapsed_excluding_eval_seconds"), row.get("optimizer_steps")
-    if final and not results and row["status"] == "succeeded" and elapsed and updates:
-        results[_TRAINER_TIME] = (elapsed / updates, f"{row['timing_scope']}/{updates}", 0)
+    if final:
+        scope, version = row.get("timing_scope"), row.get("preset_version")
+        protocol = json.dumps([version, scope, updates]) if version and scope and updates else None
+        if not results and row["status"] == "succeeded" and elapsed and updates:
+            results[_TRAINER_TIME] = (elapsed / updates, protocol, 0)
+        diagnostics = row.get("diagnostics") or {}
+        for phase, seconds in diagnostics.get("step_seconds", {}).items():
+            results[f"step_seconds/{phase}"] = (seconds, protocol, 0)
+        if activity := diagnostics.get("inference_activity"):
+            results["inference_idle_share"] = (
+                activity["idle_seconds"] / activity["ready_seconds"],
+                "vllm-ready-seconds",
+                0,
+            )
     return results
+
+
+def tracker_points(row: dict) -> dict[str, tuple[float, str | None]]:
+    """Project summary measurements with the same identity used by the full trend."""
+    return {
+        metric: (value, protocol)
+        for metric, (value, protocol, _) in _scores(row, final=True).items()
+        if "/family/" not in metric and not metric.startswith("step_seconds/")
+    }
 
 
 def _day(row: dict) -> str | None:
@@ -82,15 +113,10 @@ def _week(date: datetime) -> str:
 
 
 def _reservation_weeks(row: dict, hours: float, terminal: str):
-    if not row.get("started_at") or not row.get("completed_at"):
+    if not (duration := iris_window_seconds(row.get("started_at"), row.get("completed_at"))):
         yield terminal, hours
         return
-    start, finish = (datetime.fromisoformat(row[field]) for field in ("started_at", "completed_at"))
-    duration = (finish - start).total_seconds()
-    if duration <= 0:
-        yield terminal, hours
-        return
-    cursor = start
+    cursor, finish = (datetime.fromisoformat(row[field]) for field in ("started_at", "completed_at"))
     while cursor < finish:
         week = _week(cursor)
         boundary = datetime.combine(datetime.fromisoformat(week).date() + timedelta(days=7), time.min, UTC)
@@ -100,13 +126,17 @@ def _reservation_weeks(row: dict, hours: float, terminal: str):
 
 
 def _weekly_resources(rows: list[dict]) -> dict:
-    weeks = defaultdict(lambda: defaultdict(float))
+    weeks: defaultdict[str, _Week] = defaultdict(
+        lambda: _Week(outcomes=defaultdict(lambda: [0.0, None]), measured_runs=0)
+    )
     storage = set()
     kept_bytes = 0
+    activity_totals = defaultdict(float)
     for row in sorted(rows, key=lambda row: _day(row) or "", reverse=True):
         if row["status"] == "running":
             continue
-        root, size = row.get("artifact_uri"), row.get("storage_bytes")
+        diagnostics = row.get("diagnostics") or {}
+        root, size = row.get("artifact_uri"), diagnostics.get("storage_bytes")
         if root and size is not None and root not in storage:
             storage.add(root)
             kept_bytes += size
@@ -114,24 +144,38 @@ def _weekly_resources(rows: list[dict]) -> dict:
             continue
         terminal = _week(datetime.fromisoformat(date))
         week = weeks[terminal]
-        reason = row.get("failure_reason")
+        if activity := diagnostics.get("inference_activity"):
+            weekly_activity = week.setdefault("inference_activity", defaultdict(float))
+            for key, seconds in activity.items():
+                weekly_activity[key] += seconds
+                activity_totals[key] += seconds
+        reason = diagnostics.get("failure")
         outcome = row["status"]
         if outcome == "failed" and reason in {"preempted", "cancelled"}:
             outcome = reason
-        week[outcome + " runs"] += 1
+        counts = week["outcomes"][outcome]
+        counts[0] = (counts[0] or 0) + 1
         compute = row.get("compute") or {}
         hours = compute.get("reserved_gpu_hours")
         factor = _H100_EQUIVALENT.get(compute.get("accelerator", ""))
         if hours is not None and factor is not None:
-            week["measured runs"] += 1
+            week["measured_runs"] += 1
             for reservation_week, reserved in _reservation_weeks(row, hours * factor, terminal):
-                weeks[reservation_week][outcome + " hours"] += reserved
-    return {"weeks": dict(weeks), "kept_bytes": kept_bytes if storage else None, "listed_roots": len(storage)}
+                entry = weeks[reservation_week]["outcomes"][outcome]
+                entry[1] = (entry[1] or 0) + reserved
+    return {
+        "weeks": dict(weeks),
+        "kept_bytes": kept_bytes if storage else None,
+        "listed_roots": len(storage),
+        **({"inference_activity": activity_totals} if activity_totals else {}),
+    }
 
 
 def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dict[_AttemptKey, dict]]) -> dict:
     """Project the current controls and per-attempt diagnostics for one preset."""
-    controls = completed_controls(AttemptSummary.model_construct(**row) for row in rows if row.get("is_control"))
+    main = [row for row in rows if is_main_control(AttemptSummary.model_construct(**row))]
+    main_keys = {_key(row) for row in main}
+    controls = completed_controls(AttemptSummary.model_construct(**row) for row in main)
     cohorts = defaultdict(list)
     for control in controls:
         cohorts[control.preset_version].append((control.run_id, control.attempt_id))
@@ -153,7 +197,7 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
         (
             row
             for row in rows
-            if row.get("preset_version") and row.get("branch") and (row["branch"] != "main" or row.get("is_control"))
+            if row.get("preset_version") and row.get("branch") and (row["branch"] != "main" or _key(row) in main_keys)
         ),
         key=lambda row: row.get("started_at") or _day(row) or "",
     )
@@ -186,9 +230,7 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
         initial = _scores(row, final=False)
         points = {}
         for metric, (value, protocol, step) in measurements[key].items():
-            point: dict[str, float | str | tuple[float, float, int] | None] = {}
-            if "/family/" in metric:
-                point.update(value=value, comparability=protocol)
+            point: dict[str, float | str | tuple[float, float, int] | None] = {"value": value, "comparability": protocol}
             ref = initial.get(metric)
             if step > 0 and ref and (ref[1] is None or ref[1] == protocol):
                 point["initial"] = ref[0]
@@ -199,12 +241,9 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
                     point["noise"] = (value - band[0]) / band[1]
             if (truncation := facts.get("truncation", {}).get(str(step))) is not None:
                 point["truncation"] = truncation
-            if point:
-                points[metric] = point
-        timing = facts.get("step_seconds")
-        if points or key in markers or timing:
-            trend.append((*key, points, markers.get(key), timing))
-    main = [row for row in rows if row.get("is_control") and row.get("branch") == "main" and row.get("dirty") is False]
+            points[metric] = point
+        if points or key in markers:
+            trend.append((*key, points, markers.get(key)))
     latest = max(
         (row for row in main if row.get("preset_version")),
         key=lambda row: row.get("started_at") or _day(row) or "",
@@ -218,14 +257,7 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
         seconds
         for row in main
         if row["status"] == "succeeded"
-        and row.get("started_at")
-        and row.get("completed_at")
-        and (
-            seconds := (
-                datetime.fromisoformat(row["completed_at"]) - datetime.fromisoformat(row["started_at"])
-            ).total_seconds()
-        )
-        > 0
+        and (seconds := iris_window_seconds(row.get("started_at"), row.get("completed_at")))
     ]
     normal = timedelta(seconds=2 * statistics.median(finished)) if len(finished) >= 2 else None
     overdue = (

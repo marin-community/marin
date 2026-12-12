@@ -155,19 +155,9 @@ def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations
 
     monkeypatch.setattr(skyrl_api, "_run_launcher", native)
     published = FakeMarina(monkeypatch).history
-    arguments = [
-        "--preset",
-        preset.name,
-        "--version",
-        recipe.RUN_ARTIFACT_VERSION,
-        "--run",
-        "--wait",
-        "--marina-url",
-        "http://127.0.0.1:55777",
-        "--max-concurrent",
-        "3",
-        *set_args,
-    ]
+    planning_args = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, *set_args]
+    placement_args = ["--marina-url", "http://127.0.0.1:55777", "--max-concurrent", "3"]
+    arguments = [*planning_args, "--run", "--wait", *placement_args]
     iris = FakeIris(monkeypatch, name="train-coordinator")
     default_module = snowball_model.__name__
     second_entry = "experiments.post_training.mochi_rl"
@@ -297,7 +287,6 @@ def test_train_long_reenters_the_model_module_and_reports_checkpoint_evaluations
     write_skyrl_run_record(
         source, step.name, step.version, fingerprint=step.fingerprint(), global_step=None, attempt_id=completed_id
     )
-    planning_args = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, *set_args]
     result = invoke_with_preflight_stub(
         snowball.command(table, argv=tuple(planning_args), init=initializer, forward_env=("HF_TEST_KEY",)),
         planning_args,

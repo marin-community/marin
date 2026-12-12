@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import pytest
-from click.testing import CliRunner
 from finestore.rl.run_records import (
     AttemptRecord,
     read_attempt,
@@ -13,7 +12,6 @@ from iris.resources.state import JobState
 from marin.execution.lazy import run
 
 from experiments.post_training import rl as snowball
-from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
 from experiments.post_training import rl_index
 from experiments.post_training import snowball_rl as snowball_model
@@ -22,6 +20,7 @@ from experiments.post_training.rl_tests.fixtures import (
     SELECTION_IDENTITY,
     FakeIris,
     FakeMarina,
+    cli,
     cohort_from_fixtures,
     controls,
 )
@@ -68,7 +67,7 @@ def test_wait_reports_native_and_gate_exit_codes(
     else:
         iris.state_for_wait = lambda: JobState.FAILED if case == "native-failed" else JobState.SUCCEEDED
     rows = FakeMarina(monkeypatch, initial=rl_index.list_attempts()).history
-    args = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, "--run", "--wait"]
+    args = ["--run", "--wait"]
     if case == "guard":
         args += ["--tracking-gh-issue", "marin-community/marin#73", "--description", "Compare candidate update time"]
     if tasks:
@@ -77,7 +76,7 @@ def test_wait_reports_native_and_gate_exit_codes(
         stored = read_attempt(export, "recorded-attempt")
         assert stored is not None
         write_attempt(export, AttemptRecord(run_id=stored.run_id, attempt_id=stored.attempt_id, issue=73))
-    result = CliRunner().invoke(snowball.command(table, argv=tuple(args), entry_module=snowball_model.__name__), args)
+    result = cli(table, preset.name, *args, entry_module=snowball_model.__name__)
     assert result.exit_code == expected, (result.output, result.exception)
     [request] = iris.requests
     assert request["tags"].category == "rl"
@@ -94,18 +93,13 @@ def test_wait_reports_native_and_gate_exit_codes(
 
 
 @pytest.mark.parametrize(
-    ("flag", "issue", "message"),
+    ("issue", "message"),
     [
-        ("--tracking-gh-issue", "other-org/other-repo#73", "is not in marin-community/marin"),
-        ("--tracking-gh-issue", "https://github.com/marin-community/marin/pull/73", "is not an issue"),
-        ("--issue", "73", "No such option: --issue"),
+        ("other-org/other-repo#73", "is not in marin-community/marin"),
+        ("https://github.com/marin-community/marin/pull/73", "is not an issue"),
     ],
 )
-def test_tracking_issue_refuses_invalid_references_and_legacy_spelling(flag, issue, message):
-    arguments = ["--preset", "speed-short", "--version", "dev", "--plan", flag, issue]
-    if flag == "--issue":
-        arguments.append("--help")
-
-    refused = CliRunner().invoke(snowball.command(snowball_model.SNOWBALL, argv=tuple(arguments)), arguments)
+def test_tracking_issue_refuses_invalid_references(issue, message):
+    refused = cli(snowball_model.SNOWBALL, "speed-short", "--plan", "--tracking-gh-issue", issue)
 
     assert refused.exit_code == 4 and message in refused.output

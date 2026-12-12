@@ -28,7 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import ProgrammingError
 
-from .analytics import configuration_changes, preset_view
+from .analytics import configuration_changes, preset_view, tracker_points
 
 _RETAINED_FIELDS = (
     "issue",
@@ -46,15 +46,14 @@ _RETAINED_FIELDS = (
     "compute",
     "diagnostics",
 )
-_TRACKER_STATISTICS = frozenset(("family_mean", "mean"))
-_TRACKER_COMPARISON_FIELDS = ("metric", "role", "control", "run", "delta_percent", "noise_percent", "passes")
-_ANALYSIS_FIELDS = (
+_TRACKER_FIELDS = (
     "run_id",
     "native_run_id",
     "attempt_id",
     "model",
     "series",
     "label",
+    "settings",
     "status",
     "branch",
     "commit",
@@ -66,15 +65,6 @@ _ANALYSIS_FIELDS = (
     "started_at",
     "completed_at",
     "run_date",
-    "compute",
-    "failure_reason",
-    "storage_bytes",
-    "elapsed_excluding_eval_seconds",
-    "optimizer_steps",
-    "timing_scope",
-)
-_TRACKER_FIELDS = (
-    *_ANALYSIS_FIELDS,
     "user",
     "pr_number",
     "issue",
@@ -84,18 +74,31 @@ _TRACKER_FIELDS = (
     "gate",
     "failed_facts",
     "planned_updates",
-    "elapsed_seconds",
 )
+_PROJECTION_VERSION = 4
+_COMPACT_RECORD = """CASE WHEN jsonb_typeof(record) = 'object'
+    THEN record - ARRAY['grader_report', 'launch_config', 'comparison_config'] ELSE record END AS record"""
 _RUNS = text(
-    """SELECT run_id, attempt_id,
-    CASE WHEN jsonb_typeof(record) = 'object' THEN record - ARRAY['grader_report', 'launch_config', 'comparison_config']
-         ELSE record END AS record,
+    f"""SELECT run_id, attempt_id, {_COMPACT_RECORD},
     COALESCE(record -> 'grader_report' <> 'null'::jsonb, false) AS has_grader_report,
-    CASE WHEN :tracker THEN record #> '{launch_config,iris,allocation}' END AS allocation,
+    CASE WHEN :tracker THEN record #> '{{launch_config,iris,allocation}}' END AS allocation,
     COALESCE(record -> 'launch_config' <> 'null'::jsonb, false) AS has_launch_config
     FROM rl_runs WHERE NOT :tracker OR tracker_imported_at IS DISTINCT FROM imported_at
     ORDER BY run_id, attempt_id"""
 )
+
+
+def _attempt_row(connection: Connection, columns: str, run_id: str, attempt_id: str):
+    return (
+        connection.execute(
+            text(f"SELECT {columns} FROM rl_runs WHERE run_id = :run_id AND attempt_id = :attempt_id"),
+            {"run_id": run_id, "attempt_id": attempt_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+
+
 _TRACKER_VERSION = text("SELECT count(*), max(imported_at) FROM rl_runs")
 _TRACKER_ROWS = text(
     """SELECT COALESCE(jsonb_agg(tracker ORDER BY run_id, attempt_id), '[]'::jsonb)
@@ -123,11 +126,14 @@ _UPSERT = text(
                                                   rl_runs.record -> key, 'null'::jsonb))
             FROM unnest(CAST(:retained_fields AS text[])) AS retained(key)
         ) || CASE
-            WHEN EXCLUDED.record -> 'diagnostics' IS NOT NULL
-                AND EXCLUDED.record #>> '{diagnostics,storage_bytes}' IS NULL
-                AND rl_runs.record #>> '{diagnostics,storage_bytes}' IS NOT NULL
-            THEN jsonb_build_object('diagnostics', jsonb_set(EXCLUDED.record -> 'diagnostics',
-                '{storage_bytes}', rl_runs.record #> '{diagnostics,storage_bytes}'))
+            WHEN jsonb_typeof(EXCLUDED.record -> 'diagnostics') = 'object'
+            THEN jsonb_build_object('diagnostics', EXCLUDED.record -> 'diagnostics' ||
+              jsonb_strip_nulls(jsonb_build_object(
+                'storage_bytes', COALESCE(NULLIF(EXCLUDED.record #> '{diagnostics,storage_bytes}', 'null'::jsonb),
+                    rl_runs.record #> '{diagnostics,storage_bytes}'),
+                'inference_activity', COALESCE(
+                    NULLIF(EXCLUDED.record #> '{diagnostics,inference_activity}', 'null'::jsonb),
+                    rl_runs.record #> '{diagnostics,inference_activity}'))))
             ELSE '{}'::jsonb END
       END
     RETURNING record"""
@@ -198,8 +204,9 @@ def migrate(connection: Connection) -> None:
         text(
             "UPDATE rl_runs SET tracker_imported_at = NULL "
             "WHERE tracker_imported_at IS NOT NULL AND NOT jsonb_exists(tracker, 'error') "
-            "AND tracker ->> 'projection_version' IS DISTINCT FROM '3'"
-        )
+            "AND tracker ->> 'projection_version' IS DISTINCT FROM :version"
+        ),
+        {"version": str(_PROJECTION_VERSION)},
     )
     projections = [
         {
@@ -261,45 +268,38 @@ def _compute(summary: AttemptSummary, allocation: object) -> dict | None:
 
 def _tracker_record(record: dict, summary: AttemptSummary, allocation: object) -> dict:
     result = {field: record[field] for field in _TRACKER_FIELDS if field in record}
-    result.update(projection_version=3, compute=_compute(summary, allocation))
-    diagnostics = summary.diagnostics
-    if diagnostics.failure:
-        result["failure_reason"] = diagnostics.failure
-    if diagnostics.rollout_archive:
-        result["rollout_archive"] = True
-    if diagnostics.storage_bytes is not None:
-        result["storage_bytes"] = diagnostics.storage_bytes
-    result["evaluations"] = [
-        {"run": evaluation.get("run"), "evaluation_score": evaluation["evaluation_score"]}
-        for evaluation in record.get("evaluations", ())
-        if (score := evaluation.get("evaluation_score")) and score["final"] and score["statistic"] in _TRACKER_STATISTICS
-    ]
-    if report := record.get("gate_result"):
-        result["gate_result"] = {
-            field: report[field] for field in ("verdict", "effect", "reason", "replicates", "invariants")
-        }
-        result["gate_result"]["comparisons"] = [
-            {field: row[field] for field in _TRACKER_COMPARISON_FIELDS if row.get(field) is not None}
-            for row in report["comparisons"]
-            if row["role"] != "slice"
-        ]
+    result.update(
+        projection_version=_PROJECTION_VERSION, compute=_compute(summary, allocation), points=tracker_points(record)
+    )
+    if diagnostics := summary.diagnostics.model_dump(
+        mode="json", include={"failure", "rollout_archive", "storage_bytes", "inference_activity"}, exclude_defaults=True
+    ):
+        result["diagnostics"] = diagnostics
+    if report := summary.gate_result:
+        objective = next((row.metric for row in report.comparisons if row.role == "objective"), None)
+        result["gate_result"] = {"verdict": report.verdict, "objective": objective}
     return result
 
 
 def _analysis_record(tracker: dict, summary: AttemptSummary | None) -> str | None:
     if summary is None:
         return None
-    analysis = {field: tracker[field] for field in _ANALYSIS_FIELDS if field in tracker}
-    analysis.update(
-        base_preset_version=summary.base_preset_version,
-        diagnostics=summary.diagnostics.model_dump(mode="json", include={"truncation", "step_seconds"}),
-        evaluations=[
-            {"evaluation_score": score.model_dump(mode="json"), "run": row.run}
-            for row in summary.evaluations
-            if (score := row.evaluation_score) and (score.final or score.step == 0)
-        ],
+    return json.dumps(
+        dict(
+            tracker,
+            base_preset_version=summary.base_preset_version,
+            elapsed_excluding_eval_seconds=summary.elapsed_excluding_eval_seconds,
+            optimizer_steps=summary.optimizer_steps,
+            timing_scope=summary.timing_scope,
+            diagnostics=summary.diagnostics.model_dump(mode="json", exclude_defaults=True),
+            evaluations=[
+                {"evaluation_score": score.model_dump(mode="json"), "run": row.run}
+                for row in summary.evaluations
+                if (score := row.evaluation_score) and (score.final or score.step == 0)
+            ],
+        ),
+        allow_nan=False,
     )
-    return json.dumps(analysis, allow_nan=False)
 
 
 def _records(connection: Connection, *, tracker: bool) -> Iterator[tuple[dict, AttemptSummary | None]]:
@@ -474,20 +474,7 @@ def create_api(services):
     @api.get("/attempt")
     def attempt(run_id: str, attempt_id: str):
         with engine.connect() as connection:
-            row = (
-                connection.execute(
-                    text(
-                        """SELECT run_id, attempt_id,
-                    CASE WHEN jsonb_typeof(record) = 'object'
-                         THEN record - ARRAY['grader_report', 'launch_config', 'comparison_config']
-                         ELSE record END AS record
-                    FROM rl_runs WHERE run_id = :run_id AND attempt_id = :attempt_id"""
-                    ),
-                    {"run_id": run_id, "attempt_id": attempt_id},
-                )
-                .mappings()
-                .one_or_none()
-            )
+            row = _attempt_row(connection, f"run_id, attempt_id, {_COMPACT_RECORD}", run_id, attempt_id)
             if row is None:
                 raise HTTPException(404, detail="No record for this attempt")
             try:
@@ -499,29 +486,16 @@ def create_api(services):
     @api.get("/configuration")
     def configuration(run_id: str, attempt_id: str):
         with engine.connect() as connection:
-            config = connection.execute(
-                text(
-                    "SELECT record -> 'launch_config' FROM rl_runs WHERE run_id = :run_id AND attempt_id = :attempt_id"
-                ),
-                {"run_id": run_id, "attempt_id": attempt_id},
-            ).scalar_one_or_none()
-        if config is None:
+            row = _attempt_row(connection, "record -> 'launch_config' AS config", run_id, attempt_id)
+        if row is None or row["config"] is None:
             raise HTTPException(404, detail="No configuration recorded for this attempt")
-        return config
+        return row["config"]
 
     @api.get("/graders")
     def graders(run_id: str, attempt_id: str):
         with engine.connect() as connection:
-            row = (
-                connection.execute(
-                    text(
-                        "SELECT record ->> 'label' AS label, record -> 'grader_report' AS report "
-                        "FROM rl_runs WHERE run_id = :run_id AND attempt_id = :attempt_id"
-                    ),
-                    {"run_id": run_id, "attempt_id": attempt_id},
-                )
-                .mappings()
-                .one_or_none()
+            row = _attempt_row(
+                connection, "record ->> 'label' AS label, record -> 'grader_report' AS report", run_id, attempt_id
             )
         if row is None:
             raise HTTPException(404, detail="Unknown native attempt")
@@ -567,7 +541,8 @@ def create_api(services):
         with engine.connect() as connection:
             rows = connection.execute(
                 text(
-                    """SELECT model, preset, projection -> 'health', report
+                    """SELECT model, preset, COALESCE(projection -> 'health', '{}'::jsonb),
+                    COALESCE(report, '{}'::jsonb), COALESCE(report ->> 'version', projection #>> '{health,version}')
                 FROM rl_tracker_views FULL JOIN rl_control_health USING (model, preset)
                 WHERE COALESCE(report ->> 'version', projection #>> '{health,version}') IS NOT NULL
                 ORDER BY model, preset"""
@@ -579,46 +554,25 @@ def create_api(services):
                     "model": model,
                     "preset": preset,
                     "version": version,
-                    "succeeded": min(CONTROL_COUNT, (view or {}).get("succeeded", {}).get(version, 0)),
-                    "failed": (view or {}).get("failed", {}).get(version, 0),
+                    "succeeded": min(CONTROL_COUNT, view.get("succeeded", {}).get(version, 0)),
+                    "failed": view.get("failed", {}).get(version, 0),
                     "target": CONTROL_COUNT,
-                    "pending": (report or {}).get("pending"),
-                    "nightly_at": (report or {}).get("nightly_at"),
-                    "nightly_result": (report or {}).get("nightly_result"),
-                    "stale": [
-                        item[:3] for item in (view or {}).get("stale_after", ()) if datetime.fromisoformat(item[3]) < now
-                    ],
+                    "pending": report.get("pending"),
+                    "nightly_at": report.get("nightly_at"),
+                    "nightly_result": report.get("nightly_result"),
+                    "stale": [item[:3] for item in view.get("stale_after", ()) if datetime.fromisoformat(item[3]) < now],
                 }
-                for model, preset, view, report in rows
-                if (version := (report or {}).get("version") or (view or {}).get("version")) is not None
+                for model, preset, view, report, version in rows
             ]
 
     @api.get("/compare")
     def compare(left_run: str, left_attempt: str, right_run: str, right_attempt: str):
         with engine.connect() as connection:
-            records = connection.execute(
-                text(
-                    """SELECT run_id, attempt_id, record - 'grader_report' AS record FROM rl_runs
-                WHERE (run_id, attempt_id) IN ((:left_run, :left_attempt), (:right_run, :right_attempt))"""
-                ),
-                {
-                    "left_run": left_run,
-                    "left_attempt": left_attempt,
-                    "right_run": right_run,
-                    "right_attempt": right_attempt,
-                },
-            ).mappings()
-            selected = {(row["run_id"], row["attempt_id"]): row["record"] for row in records}
-        left = selected.get((left_run, left_attempt))
-        right = selected.get((right_run, right_attempt))
+            columns = "record -> 'launch_config' AS launch_config, record -> 'comparison_config' AS comparison_config"
+            left = _attempt_row(connection, columns, left_run, left_attempt)
+            right = _attempt_row(connection, columns, right_run, right_attempt)
         if left is None or right is None:
             raise HTTPException(404, detail="No record for one of the selected attempts")
-        diff = configuration_changes(left, right)
-        for record in (left, right):
-            config = record.pop("launch_config", None)
-            record.pop("comparison_config", None)
-            summary = AttemptSummary.model_validate_json(json.dumps(record), strict=True)
-            record["compute"] = _compute(summary, iris_allocation(config))
-        return {"attempts": [left, right], "configuration_changes": diff}
+        return {"configuration_changes": configuration_changes(dict(left), dict(right))}
 
     return api

@@ -47,7 +47,6 @@ from experiments.post_training.rl_tests.fixtures import (
     append_metrics,
     cli,
     cohort_from_fixtures,
-    compose_steps,
     controls,
     fake_s3_checkpoint,
     printed_status,
@@ -215,10 +214,10 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
         sources = configs[name]["inputs"][key]
         (source,) = sources["eval_lite"] if key == "evaluation_data" else sources
         assert (source["uri"], source["relative_path"]) == (held_out.path(), FULL_VALIDATION_FILENAME)
-    learning = configs["learning-medium"]
-    callbacks = {row["type"] for row in learning["skyrl"]["trainer"]["callbacks"]}
-    assert "evaluation" in callbacks and callbacks.isdisjoint({"checkpoint", "best_checkpoint", "hf_model_save"})
-    assert not learning["run"]["export_hf"]
+    for config in (configs["learning-medium"], configs[mochi.name]):
+        callbacks = {row["type"] for row in config["skyrl"]["trainer"]["callbacks"]}
+        assert "evaluation" in callbacks and callbacks.isdisjoint({"checkpoint", "best_checkpoint", "hf_model_save"})
+        assert not config["run"]["export_hf"]
 
     # Archived train-long controls retain legacy task data keys.
     planned = configs["train-long"]
@@ -228,15 +227,9 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     del recorded["skyrl"]["trajectory_runner"]["max_concurrent_training_machine_tasks"]
     assert gate.config_version(recorded) == gate.config_version(planned)
 
-    config = configs[mochi.name]
-
-    (source,) = config["inputs"]["validation_data"]
+    (source,) = configs[mochi.name]["inputs"]["validation_data"]
     held_out = recipe.selection_artifact(mochi.held_out_tasks)
     assert (source["uri"], source["relative_path"]) == (held_out.path(), VALIDATION_FILENAME)
-    assert not config["run"]["export_hf"]
-    callbacks = {row["type"] for row in config["skyrl"]["trainer"]["callbacks"]}
-    assert "evaluation" in callbacks
-    assert callbacks.isdisjoint({"checkpoint", "best_checkpoint", "hf_model_save"})
 
 
 @pytest.mark.parametrize(("mode", "exit_code"), [("--plan", 0), ("--run", 4)])
@@ -465,9 +458,15 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
         learning, "trainer.policy.optimizer_config.lr=0.000002"
     )
     table = snowball_model.SNOWBALL
-    paths = (*repeated.runs[:2], run(learning, "trainer.policy.optimizer_config.lr=2e-6"))
+    steps = (*repeated.runs[:2], run(learning, "trainer.policy.optimizer_config.lr=2e-6"))
     provenance = replace(Provenance.capture(), branch=None)
-    configs = compose_steps(tmp_path, paths, prefix=recipe.artifact_prefix(learning.recipe.layout.cluster))
+    prefix = recipe.artifact_prefix(learning.recipe.layout.cluster)
+    paths = []
+    for index, step in enumerate(steps):
+        path = tmp_path / f"launch-{index}.yaml"
+        path.write_text(materialized_config(step, prefix).launch_config_yaml)
+        paths.append(str(path))
+    configs = gate.compose_configs(paths)
     first_index, repeated_index, changed_index = (
         snowball.run_index_identity(config, learning, table, provenance, user="test-user") for config in configs
     )

@@ -41,6 +41,13 @@ def test_control_spread_uses_eligible_comparable_replicates():
 
     population = [attempt(f"control-{i}", i / 10, i) for i in range(1, 6)]
     population.append(attempt("dirty", 0.9, 6, dirty=True))
+    population.extend(
+        [
+            attempt("failed-main", 0.1, 6) | {"status": "failed"},
+            attempt("failed-unpushed", 0.1, 8)
+            | {"status": "failed", "commit": "d" * 40, "preset_version": "unpublished"},
+        ]
+    )
     candidate = attempt("candidate", 0.5, 3, is_control=False)
     population.append(candidate)
 
@@ -48,12 +55,14 @@ def test_control_spread_uses_eligible_comparable_replicates():
         return {}
 
     view = preset_view(population, no_configs)
+    assert view["health"]["failed"] == {"existing": 1}
+    assert view["health"]["version"] == "existing"
     chart = {row[1]: row[2] for row in view["trend"]}
     assert chart["candidate"]["eval/mean"]["band"] == pytest.approx((0.3, sqrt(0.025), 5))
     assert chart["candidate"]["eval/mean"]["noise"] == pytest.approx(0.2 / sqrt(0.025))
     candidate["evaluations"][0]["evaluation_score"]["comparability"] = "tasks-b"
     candidate_points = next(row[2] for row in preset_view(population, no_configs)["trend"] if row[1] == "candidate")
-    assert "eval/mean" not in candidate_points
+    assert candidate_points["eval/mean"] == {"value": 0.5, "comparability": "tasks-b"}
     population.extend([attempt("new-version", 0.6, 7) | {"preset_version": "changed"}, attempt("rollback", 0.3, 8)])
     assert {row[1] for row in preset_view(population, no_configs)["trend"] if row[3]} == {
         "candidate",
@@ -85,8 +94,15 @@ def test_weekly_resources_count_attempts_and_kept_output_once():
             "artifact_uri": "s3://fixture/same-output",
             "completed_at": day,
             "compute": {"accelerator": "GB200", "reserved_gpu_hours": 2},
-            "failure_reason": "preempted" if outcome == "failed" else None,
-            "storage_bytes": size,
+            "diagnostics": {
+                "failure": "preempted" if outcome == "failed" else None,
+                "storage_bytes": size,
+                "inference_activity": (
+                    {"idle_seconds": 4, "ready_seconds": 10}
+                    if outcome == "failed"
+                    else {"idle_seconds": 6, "ready_seconds": 20}
+                ),
+            },
         }
         for key, outcome, day, size in (
             ("lost", "failed", "2026-12-01T00:00:00Z", 70),
@@ -97,10 +113,9 @@ def test_weekly_resources_count_attempts_and_kept_output_once():
     resources = preset_view(rows, dict.fromkeys)["resources"]
     assert (resources["kept_bytes"], resources["listed_roots"]) == (110, 1)
     assert resources["weeks"]["2026-11-30"] == {
-        "preempted runs": 1,
-        "succeeded runs": 1,
-        "preempted hours": 2.5,
-        "succeeded hours": 5,
-        "measured runs": 2,
+        "outcomes": {"preempted": [1, 2.5], "succeeded": [1, 5]},
+        "measured_runs": 2,
+        "inference_activity": {"idle_seconds": 10, "ready_seconds": 30},
     }
-    assert resources["weeks"]["2026-11-23"] == {"preempted hours": 2.5}
+    assert resources["weeks"]["2026-11-23"] == {"outcomes": {"preempted": [0, 2.5]}, "measured_runs": 0}
+    assert resources["inference_activity"] == {"idle_seconds": 10, "ready_seconds": 30}

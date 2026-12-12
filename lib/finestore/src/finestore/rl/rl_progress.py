@@ -114,6 +114,17 @@ class FailureReason(StrEnum):
     UNKNOWN = "unknown"
 
 
+class InferenceActivity(BaseModel):
+    ready_seconds: Annotated[FiniteFloat, Field(gt=0)]
+    idle_seconds: Seconds
+
+    @model_validator(mode="after")
+    def validate_elapsed(self):
+        if self.idle_seconds > self.ready_seconds:
+            raise ValueError("Idle time exceeds ready time")
+        return self
+
+
 class AttemptDiagnostics(BaseModel):
     failure: FailureReason | None = None
     error_line: str | None = None
@@ -121,6 +132,7 @@ class AttemptDiagnostics(BaseModel):
     step_seconds: dict[Literal["rollout", "training", "weight sync", "waiting"], Seconds] = Field(default_factory=dict)
     rollout_archive: bool = False
     storage_bytes: Count | None = None
+    inference_activity: InferenceActivity | None = None
 
 
 _EMPTY_DIAGNOSTICS = AttemptDiagnostics()
@@ -329,6 +341,21 @@ class AttemptSummary(BaseModel):
         return self
 
 
+def is_main_control(record: AttemptSummary) -> bool:
+    """Check that a control was launched from its recorded main commit."""
+    return bool(
+        record.is_control
+        and record.branch == "main"
+        and record.dirty is False
+        and record.base_commit
+        and record.commit
+        and (
+            record.commit == record.base_commit
+            or (re.fullmatch(r"[0-9a-f]{7,40}", record.commit) and record.base_commit.startswith(record.commit))
+        )
+    )
+
+
 def completed_controls(
     records: Iterable[AttemptSummary],
     *,
@@ -342,15 +369,7 @@ def completed_controls(
         (
             record
             for record in records
-            if record.is_control
-            and record.branch == "main"
-            and record.dirty is False
-            and record.base_commit is not None
-            and record.commit is not None
-            and (
-                record.commit == record.base_commit
-                or (re.fullmatch(r"[0-9a-f]{7,40}", record.commit) and record.base_commit.startswith(record.commit))
-            )
+            if is_main_control(record)
             and record.status == "succeeded"
             and record.artifact_uri
             and record.completed_at

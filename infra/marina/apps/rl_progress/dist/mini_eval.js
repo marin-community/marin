@@ -1,36 +1,24 @@
-import { h100Hours, svg } from './progress.js';
+import { fmt, h100Hours, plotFrame, svg } from './progress.js';
 
 const EVALDASH = '/a/04ce4ca4-6904-4de8-8a78-e7e86f8de615/api/runs';
 const MINI_VERSION = 'marin-2026-11-30-mini';
 
-function chart(rows, label, attempt) {
+function chart(rows, label, attempt, width) {
   const ordered = [...rows].sort((a, b) => a.rl_step - b.rl_step);
   const steps = ordered.map((row) => row.rl_step);
-  const values = ordered.map((row) => row.score);
-  const low = Math.min(...values), high = Math.max(...values);
-  const x = (step) => steps[0] === steps.at(-1) ? 260 : 55 + 410 * (step - steps[0]) / (steps.at(-1) - steps[0]);
-  const y = (value) => 123 - 93 * (value - low + .02) / (high - low + .04);
   const stepHours = (row) => {
     if (!attempt?.compute || row.rl_attempt_id !== attempt.attempt_id) return null;
     const hours = h100Hours(attempt.compute, attempt.compute.step_gpu_hours?.[row.rl_step]);
-    return hours == null ? null : `${hours.toFixed(1)} H100-h`;
+    return hours == null ? null : `${fmt.hours(hours)} H100-h`;
   };
-  const plot = svg('svg', { viewBox: '0 0 520 165', role: 'img', 'aria-label': `${label} by training step`, class: 'progress-chart' });
-  plot.append(svg('polyline', { points: ordered.map((row) => `${x(row.rl_step)},${y(row.score)}`).join(' '), class: 'history-chain', fill: 'none', stroke: 'var(--series-color)' }));
+  const ticks = [...new Set([ordered[0], ordered.at(-1)])].map((row) => [row.rl_step, `Step ${row.rl_step}`, stepHours(row)]);
+  const { chart: plot, x, y } = plotFrame(width, `${label} by training step`, steps, ordered.map((row) => row.score), fmt.pct, null, ticks);
+  plot.append(svg('polyline', { points: ordered.map((row) => `${x(row.rl_step)},${y(row.score)}`).join(' '), class: 'history-chain', fill: 'none' }));
   for (const row of ordered) {
-    const point = svg('circle', { cx: x(row.rl_step), cy: y(row.score), r: 4, class: 'history-chain' });
     const hours = stepHours(row);
-    point.append(svg('title', {}, `Step ${row.rl_step}${hours ? ` · ${hours}` : ''} · ${row.score.toFixed(4)}${row.count ? ` · ${row.count} evaluation${row.count === 1 ? '' : 's'}` : ''}`));
-    plot.append(point);
-  }
-  for (const value of new Set([low, high])) {
-    plot.append(svg('text', { x: 50, y: y(value) + 4, 'text-anchor': 'end' }, value.toFixed(3)));
-  }
-  for (const row of new Set([ordered[0], ordered.at(-1)])) {
-    const step = row.rl_step, hours = stepHours(row);
-    const tick = svg('text', { x: x(step), y: 144, 'text-anchor': 'middle' }, `Step ${step}`);
-    if (hours) tick.append(svg('tspan', { x: x(step), dy: 14 }, hours));
-    plot.append(tick);
+    const tip = `Step ${row.rl_step}${hours ? ` · ${hours}` : ''}\n${fmt.pct(row.score)}${row.count ? ` · ${row.count} evaluation${row.count === 1 ? '' : 's'}` : ''}`;
+    plot.append(svg('circle', { cx: x(row.rl_step), cy: y(row.score), r: 3.5, class: 'history-chain',
+      tabindex: 0, 'aria-label': tip, 'data-tooltip': tip }));
   }
   return plot;
 }
@@ -81,11 +69,17 @@ export async function loadMiniEval(runId, container, signal, stepCompute) {
       if (pooled.length) picker.add(new Option('Pooled mean of shared evaluations', ''));
       else status.textContent = 'No evaluation covers every recorded step.';
       for (const evaluation of [...byEvaluation.keys()].sort()) picker.add(new Option(evaluation, evaluation));
-      picker.onchange = () => figure.replaceChildren(chart(
-        picker.value ? [...byEvaluation.get(picker.value).values()] : pooled, picker.selectedOptions[0].text, attempt,
-      ));
-      picker.onchange();
       section.append(picker, figure);
+      const draw = () => {
+        if (!figure.clientWidth) return;
+        figure.replaceChildren(chart(picker.value ? [...byEvaluation.get(picker.value).values()] : pooled,
+          picker.selectedOptions[0].text, attempt, figure.clientWidth));
+      };
+      picker.onchange = draw;
+      const observer = new ResizeObserver(draw);
+      observer.observe(figure);
+      signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+      draw();
     }
     if (unknown.childElementCount) section.append(unknown);
   } catch (error) {

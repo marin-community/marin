@@ -1,9 +1,32 @@
 const SVG = 'http://www.w3.org/2000/svg';
-const score = (value) => `${(100 * value).toFixed(1)}%`;
-const trainerTime = 'Trainer seconds per optimizer update';
 const time = (run) => Date.parse(run.completed_at ?? run.started_at ?? run.run_date);
+const tooltipPoints = new WeakMap();
 const isControl = (run) => run.is_control === true && run.dirty === false
   && run.status === 'succeeded' && Number.isFinite(time(run));
+export const attemptKey = ({ run_id, attempt_id }) => JSON.stringify([run_id, attempt_id]);
+export const series = (run) => run.series ?? run.label;
+const digits = (maximumFractionDigits) => {
+  const format = new Intl.NumberFormat('en-US', { maximumFractionDigits }).format;
+  return (value) => Number.isFinite(value) ? format(value) : '—';
+};
+const stamp = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC' });
+const dayStamp = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+export const fmt = {
+  number: digits(2), score: digits(4), hours: digits(1), int: digits(0),
+  pct: (value) => Number.isFinite(value) ? `${(100 * value).toFixed(1)}%` : '—',
+  seconds: (value) => `${fmt.number(value)} s`,
+  date(value) {
+    const date = new Date(value ?? NaN);
+    return Number.isFinite(+date) ? `${stamp.format(date).replace(',', '')} UTC` : null;
+  },
+};
+export const idleShare = (activity) => activity?.ready_seconds > 0 ? activity.idle_seconds / activity.ready_seconds : null;
+export function metricDescriptor(key) {
+  if (key === 'trainer_seconds') return { label: 'Trainer seconds per optimizer update', format: fmt.seconds, lowerIsBetter: true };
+  if (key === 'inference_idle_share') return { label: 'Inference idle share', format: fmt.pct, lowerIsBetter: true };
+  if (key.startsWith('step_seconds/')) return { label: `Step time · ${key.split('/')[1]}`, format: fmt.seconds, lowerIsBetter: true };
+  return { label: key.replaceAll('/', ' · ').replaceAll('_', ' '), format: fmt.pct, lowerIsBetter: false };
+}
 
 export let gb200H100Equivalent;
 export function setGb200H100Equivalent(ratio) { gb200H100Equivalent = ratio; }
@@ -15,8 +38,6 @@ export function h100Hours(compute, hours) {
   return null;
 }
 
-const hoursLabel = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format;
-
 export function element(tag, text, attrs = {}) {
   const node = document.createElement(tag);
   if (text != null) node.textContent = text;
@@ -24,24 +45,64 @@ export function element(tag, text, attrs = {}) {
   return node;
 }
 
+export const external = (label, href) => element('a', label, { href, target: '_blank', rel: 'noopener noreferrer' });
+export function statusLabel(run) {
+  return element('span', (run.status ?? 'unknown').replace(/^./, (first) => first.toUpperCase()),
+    { class: 'chip', 'data-status': run.status ?? 'unknown' });
+}
+
+export function tableRow(tag, values, columns = []) {
+  const row = element('tr');
+  for (const [index, value] of values.entries()) {
+    const cell = element(tag, null, columns.includes(index) ? { class: 'num' } : {});
+    cell.append(value ?? '—');
+    row.append(cell);
+  }
+  return row;
+}
+
+export function table(headers, rows, { columns, className = '', regionClass = '', widths = [] } = {}) {
+  columns ??= headers.flatMap((_, index) => rows.length && rows.every((row) =>
+    /^[+-]?(?:[\d,.]+%?|—)$/.test(row[index]?.textContent ?? row[index] ?? '—')) ? [index] : []);
+  const region = element('div', null, { class: `table-scroll ${regionClass}` });
+  const node = element('table', null, { class: className });
+  if (widths.length) {
+    const cols = element('colgroup');
+    cols.append(...widths.map((name) => element('col', null, { class: name })));
+    node.append(cols);
+  }
+  node.createTHead().append(tableRow('th', headers, columns));
+  node.createTBody().append(...rows.map((row) => tableRow('td', row, columns)));
+  region.append(node);
+  return region;
+}
+
+export function themePreference() {
+  const picker = document.getElementById('theme');
+  const stored = localStorage.getItem('rl-progress-theme');
+  picker.value = ['dark', 'auto'].includes(stored) ? stored : 'light';
+  const apply = () => { document.documentElement.dataset.theme = picker.value; };
+  apply();
+  picker.onchange = () => { apply(); localStorage.setItem('rl-progress-theme', picker.value); };
+}
+
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes)) return '—';
   const magnitude = bytes < 1 ? 0 : Math.min(4, Math.floor(Math.log(bytes) / Math.log(1024)));
-  return `${hoursLabel(bytes / 1024 ** magnitude)} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][magnitude]}`;
+  return `${fmt.hours(bytes / 1024 ** magnitude)} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][magnitude]}`;
 }
 
-export const number = (value, digits = 4) => Number.isFinite(value) ? value.toFixed(digits) : '—';
-const percent = (value) => value == null ? 'unavailable' : `${number(value, 2)}%`;
-export const comparison = (row) => `${row.metric}: ${number(row.control)} → ${number(row.run)}, Δ ${percent(row.delta_percent)}, noise ±${percent(row.noise_percent)}${row.passes == null ? '' : row.passes ? ' · PASS' : ' · FAIL'}`;
+const percent = (value) => value == null ? 'unavailable' : `${fmt.number(value)}%`;
+export const comparison = (row) => `${row.metric}: ${fmt.score(row.control)} → ${fmt.score(row.run)}, Δ ${percent(row.delta_percent)}, noise ±${percent(row.noise_percent)}${row.passes == null ? '' : row.passes ? ' · PASS' : ' · FAIL'}`;
 export const invariant = (row) => `r${row.replicate} ${row.name}: ${row.value} ${row.comparator ?? '(comparator unknown)'} ${row.limit} · ${row.holds ? 'PASS' : 'FAIL'}`;
-export const failureReason = (run) => run.failure_reason ?? run.diagnostics?.failure
-  ?? (run.failed_facts?.[0] === 'native_attempt' ? null : run.failed_facts?.[0]);
+export const failureReason = (run) => (run.diagnostics?.failure
+  ?? (run.failed_facts?.[0] === 'native_attempt' ? null : run.failed_facts?.[0]))?.replaceAll('_', ' ');
 
 export function computeLabel(compute) {
   if (!compute) return '—';
   const format = (hours) => {
-    const native = `${hoursLabel(hours)} ${compute.accelerator}-h`;
-    return compute.accelerator === 'GB200' ? `${native} (${hoursLabel(h100Hours(compute, hours))} H100-h)` : native;
+    const native = `${fmt.hours(hours)} ${compute.accelerator}-h`;
+    return compute.accelerator === 'GB200' ? `${native} (${fmt.hours(h100Hours(compute, hours))} H100-h)` : native;
   };
   return [
     Number.isFinite(compute.training_gpu_hours) && `${format(compute.training_gpu_hours)} training`,
@@ -56,7 +117,7 @@ export function controlHistory(runs) {
     if (!run.branch || run.branch === 'main' && !run.is_main_control) continue;
     if (!branches.has(run.branch)) branches.set(run.branch, new Map());
     const outputs = branches.get(run.branch);
-    const key = run.branch === 'main' ? JSON.stringify([run.run_id, run.attempt_id]) : run.artifact_uri;
+    const key = run.branch === 'main' ? attemptKey(run) : run.artifact_uri;
     if (!outputs.has(key)) outputs.set(key, run);
   }
   return new Map([...branches].map(([branch, outputs]) => [
@@ -64,29 +125,7 @@ export function controlHistory(runs) {
   ]).filter(([, controls]) => controls.length));
 }
 
-function scores(run) {
-  const scores = new Map();
-  for (const row of run.evaluations ?? []) {
-    const coordinate = row.evaluation_score;
-    if (!Number.isFinite(row.run)) continue;
-    scores.set(`${coordinate.profile}/${coordinate.statistic}`, {
-      value: row.run, comparability: coordinate.comparability,
-    });
-  }
-  return scores;
-}
-
-function timing(run) {
-  const elapsed = run.elapsed_excluding_eval_seconds, updates = run.optimizer_steps;
-  if (run.status !== 'succeeded' || !Number.isFinite(elapsed) || elapsed <= 0 || !Number.isInteger(updates) || updates <= 0) return null;
-  return {
-    value: elapsed / updates,
-    comparability: run.preset_version && run.timing_scope
-      ? JSON.stringify([run.preset_version, run.timing_scope, updates]) : null,
-  };
-}
-
-const hasProgress = (run) => scores(run).size > 0 || timing(run) != null;
+const hasProgress = (run) => Object.keys(run.points ?? {}).length > 0;
 
 function comparable(previous, next) {
   return previous.comparability != null && previous.comparability === next.comparability;
@@ -101,40 +140,101 @@ export function svg(tag, attributes, label) {
   return node;
 }
 
-function plot(metric, controls, branches, route, options) {
+function niceTicks(low, high) {
+  const span = (high - low) || Math.max(Math.abs(high) * .2, .1);
+  const power = 10 ** Math.floor(Math.log10(span / 4));
+  const step = power * ([1, 2, 5, 10].find((factor) => factor >= span / (4 * power)) ?? 10);
+  const first = Math.floor(low / step), last = Math.max(first + 1, Math.ceil(high / step));
+  return Array.from({ length: last - first + 1 }, (_, index) => (first + index) * step);
+}
+
+export function plotFrame(width, label, coordinates, values, format, xLabel, ticks, scaledX = false) {
+  const left = 56, right = width - 16, top = 20, bottom = 158;
+  const chart = svg('svg', { viewBox: `0 0 ${width} 200`, width, height: 200, role: 'group', 'aria-label': label, class: 'progress-chart' });
+  const low = Math.min(...values), high = Math.max(...values), pad = Math.max(.01, (high - low) * .08);
+  const levels = niceTicks(low - pad, high + pad);
+  const y = (value) => bottom - (bottom - top) * (value - levels[0]) / (levels.at(-1) - levels[0]);
+  if (scaledX) ticks = niceTicks(Math.min(...coordinates), Math.max(...coordinates)).map((value) => [value, fmt.hours(value)]);
+  const positions = scaledX ? ticks.map(([value]) => value) : coordinates;
+  const min = Math.min(...positions), max = Math.max(...positions);
+  const x = (value) => min === max ? (left + right) / 2 : left + (right - left) * (value - min) / (max - min);
+  for (const value of levels) chart.append(
+    svg('line', { x1: left, x2: right, y1: y(value), y2: y(value), class: 'history-grid' }),
+    svg('text', { x: left - 6, y: y(value) + 4, 'text-anchor': 'end' }, format(value)),
+  );
+  for (const [value, text, hint] of ticks) {
+    const tick = svg('text', { x: x(value), y: 178, 'text-anchor': value === min ? 'start' : value === max ? 'end' : 'middle' }, text);
+    if (hint) tick.append(svg('tspan', { x: x(value), dy: 15 }, hint));
+    chart.append(tick);
+  }
+  if (xLabel) chart.append(svg('text', { x: (left + right) / 2, y: 196, 'text-anchor': 'middle' }, xLabel));
+  return { chart, x, y, left, right, top, bottom };
+}
+
+export function chartTooltips(tip) {
+  const point = (event) => event.target.closest?.('[data-tooltip], .progress-chart a');
+  const hide = () => { tip.hidden = true; };
+  const show = (node) => {
+    (node.closest('dialog') ?? document.body).append(tip);
+    tip.textContent = node.dataset.tooltip ?? pointTooltip(node, tooltipPoints.get(node));
+    tip.hidden = false;
+    const bounds = node.getBoundingClientRect();
+    tip.style.left = `${Math.max(8, Math.min(bounds.left, innerWidth - tip.offsetWidth - 8))}px`;
+    tip.style.top = `${Math.min(innerHeight - tip.offsetHeight - 8,
+      bounds.top > tip.offsetHeight + 8 ? bounds.top - tip.offsetHeight - 8 : bounds.bottom + 8)}px`;
+  };
+  for (const event of ['pointerover', 'focusin']) document.addEventListener(event, (e) => { if (point(e)) show(point(e)); });
+  for (const event of ['pointerout', 'focusout']) document.addEventListener(event, (e) => { if (point(e)) hide(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') hide(); });
+  let tapped;
+  document.addEventListener('click', (event) => {
+    const node = point(event);
+    if (event.pointerType !== 'touch' || !node || node === tapped && !tip.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    tapped = node;
+    show(node);
+  }, true);
+}
+
+function pointTooltip(node, [{ run, time, facts = {} }, lowerIsBetter]) {
+  return [node.getAttribute('aria-label'), `${fmt.date(time)} · ${run.attempt_id}`, provenance(run),
+    run.compute && computeLabel(run.compute),
+    facts.band && `${facts.band[2]} controls, ${lowerIsBetter ? 'lower' : 'higher'} is better`,
+    facts.noise != null && `${fmt.number(Math.abs(facts.noise))} SD ${facts.noise >= 0 ? 'above' : 'below'} the control mean`,
+    [facts.gain != null && `${(100 * facts.gain).toFixed(1)} points over step 0`,
+      facts.truncation != null && `${fmt.pct(facts.truncation)} truncated replies at evaluation`].filter(Boolean).join(' · '),
+  ].filter(Boolean).join('\n');
+}
+
+function plot(metric, controls, branches, route, options, width) {
   const { computeAxis, openVersion } = options;
-  const isTiming = metric === trainerTime || metric.startsWith('Step time · ');
-  const chart = svg('svg', { viewBox: '0 0 680 200', role: 'group', 'aria-label': metric, class: 'progress-chart' });
+  const { label: metricLabel, format, lowerIsBetter } = metricDescriptor(metric);
   const points = [...controls, ...branches].sort((a, b) => a.time - b.time);
   const values = points.flatMap(({ value, facts }) => [
     value,
     ...(facts?.band ? [facts.band[0] - facts.band[1], facts.band[0] + facts.band[1]] : []),
     ...(facts?.initial != null ? [facts.initial] : []),
   ]);
-  const low = Math.min(...values), high = Math.max(...values), padding = Math.max(.025, (high - low) * .12);
-  const timingDigits = high === low ? 1 : Math.max(1, Math.min(4, 1 - Math.floor(Math.log10(high - low))));
-  const format = isTiming ? (value) => `${value.toFixed(timingDigits)} s` : score;
-  const y = (value) => 160 - 130 * (value - low + padding) / (high - low + 2 * padding);
   const positions = new Map(points.map((point, index) => [point, index]));
-  const coordinates = points.map((point) => computeAxis ? point.hours : positions.get(point));
-  const start = Math.min(...coordinates), end = Math.max(...coordinates);
-  const xPosition = (value) => start === end ? 346 : 68 + 555 * (value - start) / (end - start);
-  const x = (point) => xPosition(computeAxis ? point.hours : positions.get(point));
+  const coordinate = (point) => computeAxis ? point.hours : positions.get(point);
+  const dates = width < 460 || points.length > 5 ? [points[0], points.at(-1)] : points;
+  const ticks = [...new Map(dates.map((point) => [dayStamp.format(point.time), [coordinate(point), dayStamp.format(point.time)]])).values()];
+  const { chart, x: xPosition, y, left, right, top, bottom } = plotFrame(width,
+    lowerIsBetter ? metricLabel : metric, points.map(coordinate), values, format,
+    computeAxis ? 'Training H100-hours' : 'Attempts by recorded time (UTC)', ticks, computeAxis);
+  const x = (point) => xPosition(coordinate(point));
   const line = (a, b, className) => chart.append(svg('line', {
     x1: x(a), y1: y(a.value), x2: x(b), y2: y(b.value), class: className,
     'data-from-attempt': a.run.attempt_id, 'data-to-attempt': b.run.attempt_id,
   }));
   const mark = (at, label, title = label, attrs = {}) => {
-    const marker = svg('line', { x1: at, y1: 20, x2: at, y2: 165, class: 'history-marker', 'aria-label': label, ...attrs });
-    marker.append(svg('title', {}, title));
+    const marker = svg('line', { x1: at, y1: top, x2: at, y2: bottom, class: 'history-marker', 'aria-label': label,
+      'data-tooltip': `${label}\n${title}`, ...attrs });
     chart.append(marker);
     return marker;
   };
 
-  for (const value of new Set([low, (low + high) / 2, high])) {
-    chart.append(svg('line', { x1: 55, x2: 650, y1: y(value), y2: y(value), class: 'history-grid' }),
-      svg('text', { x: 50, y: y(value) + 3, 'text-anchor': 'end' }, format(value)));
-  }
   if (points.some((point) => point.facts?.band)) {
     const ordered = computeAxis ? [...points].sort((a, b) => a.hours - b.hours) : points;
     for (const [index, point] of ordered.entries()) {
@@ -163,8 +263,8 @@ function plot(metric, controls, branches, route, options) {
     if (comparable(previous, point)) {
       line(previous, point, 'history-chain');
     } else if (!point.versionChange) {
-      mark(x(point), isTiming ? 'Timing comparability changed' : 'Evaluation comparability changed',
-        `${provenance(previous.run)} → ${provenance(point.run)}`, { 'data-attempt': point.run.attempt_id });
+      mark(x(point), lowerIsBetter ? 'Measurement comparability changed' : 'Evaluation comparability changed',
+        `${provenance(previous.run)} → ${provenance(point.run)}`, { class: 'history-marker comparability-marker', 'data-attempt': point.run.attempt_id, tabindex: '0' });
     }
   }
   if (options.markers.length) {
@@ -175,7 +275,7 @@ function plot(metric, controls, branches, route, options) {
       const later = point || computeAxis ? -1 : points.findIndex((item) => item.time >= time(run));
       const location = point ? x(point) : computeAxis ? null : xPosition(later < 0 ? points.length - .6 : later - .35);
       if (location == null) continue;
-      const key = location.toFixed(2);
+      const key = Math.max(left, Math.min(right, location)).toFixed(2);
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push([run, change]);
     }
@@ -183,13 +283,13 @@ function plot(metric, controls, branches, route, options) {
       changes.sort(([a], [b]) => time(a) - time(b));
       const label = `Preset version changed · ${changes.map(([run]) => run.preset_version).join(', ')}`;
       const marker = mark(location, label, changes.map(([run]) => provenance(run)).join('\n'), {
-        tabindex: '0', role: 'button', 'data-attempt': changes[0][0].attempt_id,
+        class: 'history-marker version-marker', tabindex: '0', role: 'button', 'aria-pressed': 'false', 'data-attempt': changes[0][0].attempt_id,
       });
-      marker.onclick = () => openVersion(changes);
+      marker.onclick = () => openVersion(changes, marker);
       marker.onkeydown = (event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
-          openVersion(changes);
+          marker.onclick();
         }
       };
     }
@@ -198,37 +298,11 @@ function plot(metric, controls, branches, route, options) {
     for (const point of rows) {
       const label = `${point.run.label} · ${format(point.value)}`;
       const link = svg('a', { href: route(point.run), 'aria-label': label });
-      const facts = point.facts ?? {};
-      const title = svg('title', {}, `${label} · ${provenance(point.run)} · ${new Date(point.time).toISOString()} · ${point.run.attempt_id}`
-          + (point.run.compute ? ` · ${computeLabel(point.run.compute)}` : '')
-          + (facts.band ? ` · ${facts.band[2]} controls, ${isTiming ? 'lower' : 'higher'} is better` : '')
-          + (facts.noise != null ? ` · ${Math.abs(facts.noise).toFixed(2)} SD ${facts.noise >= 0 ? 'above' : 'below'} the control mean` : '')
-          + (facts.gain != null ? ` · ${(100 * facts.gain).toFixed(1)} points over step 0` : '')
-          + (facts.truncation != null ? ` · ${score(facts.truncation)} truncated replies at evaluation` : ''));
-      link.append(svg('circle', { cx: x(point), cy: y(point.value), r: 4.5, class: className }), title);
+      tooltipPoints.set(link, [point, lowerIsBetter]);
+      link.append(svg('circle', { cx: x(point), cy: y(point.value), r: 3.5, class: className }));
       chart.append(link);
     }
   }
-  if (computeAxis) {
-    for (const value of new Set([start, (start + end) / 2, end])) {
-      chart.append(svg('text', { x: xPosition(value), y: 181, 'text-anchor': 'middle' }, hoursLabel(value)));
-    }
-    chart.append(svg('text', { x: 346, y: 198, 'text-anchor': 'middle' }, 'Training H100-hours'));
-    return chart;
-  }
-  const ticks = points.length <= 6 ? points : [points[0], points.at(-1)];
-  const dates = new Map(ticks.map((point) => [point, new Date(point.time).toISOString()]));
-  const sameDay = dates.get(ticks[0]).slice(0, 10) === dates.get(ticks.at(-1)).slice(0, 10);
-  const labels = new Map();
-  for (const [point, date] of dates) {
-    const label = sameDay ? date.slice(11, 19) : date.slice(5, 16).replace('T', ' ');
-    if (!labels.has(label)) labels.set(label, []);
-    labels.get(label).push(x(point));
-  }
-  for (const [label, columns] of labels) {
-    chart.append(svg('text', { x: (columns[0] + columns.at(-1)) / 2, y: 181, 'text-anchor': 'middle' }, label));
-  }
-  chart.append(svg('text', { x: 346, y: 198, 'text-anchor': 'middle' }, 'Attempts by recorded time (UTC)'));
   return chart;
 }
 
@@ -238,53 +312,43 @@ export function showProgress(container, runs, controls, showBranches, route, axi
     ? runs.filter((run) => run.branch && run.branch !== 'main' && run.is_control !== true && Number.isFinite(time(run))) : [];
   const rows = [...controls, ...branches];
   const hours = new Map(rows.map((run) => [run, h100Hours(run.compute, run.compute?.training_gpu_hours)]));
-  const recorded = (run) => options.trend?.get(JSON.stringify([run.run_id, run.attempt_id]));
+  const recorded = (run) => options.trend?.get(attemptKey(run));
   const markers = options.trend ? runs.flatMap((run) => {
     const change = recorded(run)?.marker;
     const selected = run.is_control ? run.branch === options.controlBranch : showBranches && run.branch !== 'main';
     return change && selected && Number.isFinite(time(run)) ? [[run, change]] : [];
   }) : [];
-  const evaluations = new Map(rows.map((run) => [run, scores(run)]));
-  if (options.trend) {
-    for (const run of rows) {
-      for (const [metric, point] of Object.entries(recorded(run)?.points ?? {})) {
-        if (Number.isFinite(point.value)) evaluations.get(run).set(metric, point);
-      }
-    }
-  }
   const familyOf = (metric) => metric.match(/\/family\/([^/]+)\/mean$/)?.[1] ?? '';
-  const allMetrics = [...new Set(rows.flatMap((run) => [...evaluations.get(run).keys()]))];
+  const allMetrics = [...new Set(rows.flatMap((run) => Object.keys(recorded(run)?.points ?? run.points ?? {})))];
   const families = [...new Set(allMetrics.map(familyOf).filter(Boolean))].sort();
   const family = families.includes(options.family) ? options.family : '';
-  const selected = allMetrics.filter((metric) => familyOf(metric) === family)
-    .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
-  if (rows.some((run) => !evaluations.get(run).size && timing(run) != null)) selected.push(trainerTime);
-  const speedPhases = [...new Set(rows.flatMap((run) => Object.keys(recorded(run)?.timing ?? {})))];
-  selected.push(...speedPhases.map((phase) => `Step time · ${phase}`));
+  const selected = allMetrics.filter((metric) => !familyOf(metric) || familyOf(metric) === family)
+    .filter((metric) => !family || familyOf(metric) || metricDescriptor(metric).lowerIsBetter)
+    .sort((a, b) => Number(metricDescriptor(a).lowerIsBetter) - Number(metricDescriptor(b).lowerIsBetter) || a.localeCompare(b));
   const points = (rows, metric) => rows.flatMap((run) => {
     const record = recorded(run);
-    const phase = metric.startsWith('Step time · ') ? metric.slice(12) : null;
-    const phaseSeconds = phase && record?.timing?.[phase];
-    const measurement = phase ? Number.isFinite(phaseSeconds) && { value: phaseSeconds, comparability: timing(run)?.comparability }
-      : metric === trainerTime ? timing(run) : evaluations.get(run).get(metric);
+    const facts = record?.points?.[metric];
+    const [value, comparability] = run.points?.[metric] ?? [];
+    const measurement = facts ?? { value, comparability };
     const trainingHours = hours.get(run);
-    return measurement && (!computeAxis || trainingHours != null)
-      ? [{ run, time: time(run), hours: trainingHours, facts: record?.points?.[metric],
+    return Number.isFinite(measurement.value) && (!computeAxis || trainingHours != null)
+      ? [{ run, time: time(run), hours: trainingHours, facts,
         versionChange: record?.marker, ...measurement }] : [];
   });
   const initialOnly = runs.some((run) => run.planned_updates === 0)
     && runs.every((run) => run.planned_updates == null || run.planned_updates === 0);
-  container.replaceChildren();
+  const figures = [];
   for (const metric of options.summary ? selected.slice(0, 1) : selected) {
     const controlPoints = points(controls, metric), branchPoints = points(branches, metric);
     if (!controlPoints.length && !branchPoints.length) continue;
-    const figure = document.createElement('figure');
-    const label = document.createElement('figcaption');
-    label.textContent = metric.replaceAll('/', ' · ').replaceAll('_', ' ');
-    if (initialOnly) label.textContent += ' · initializer inference';
-    figure.append(label, plot(metric, controlPoints, branchPoints, route, { ...options, computeAxis, markers }));
-    container.append(figure);
+    const figure = element('figure');
+    figure.append(element('figcaption', metricDescriptor(metric).label + (initialOnly ? ' · initializer inference' : '')));
+    figures.push({ figure, metric, controlPoints, branchPoints });
   }
+  container.replaceChildren(...figures.map(({ figure }) => figure));
+  const widths = figures.map(({ figure }) => Math.max(220, figure.clientWidth));
+  for (const [{ figure, metric, controlPoints, branchPoints }, width] of figures.map((row, index) => [row, widths[index]]))
+    figure.append(plot(metric, controlPoints, branchPoints, route, { ...options, computeAxis, markers }, width));
   return {
     hasMeasurements: container.childElementCount > 0,
     families,

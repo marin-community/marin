@@ -152,6 +152,7 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                     coordinator=submission.job,
                     interrupted=True,
                     allow_unprepared=True,
+                    iris_client=client,
                 )
                 print(result.model_dump_json(), flush=True)
                 if result.unserved_records:
@@ -204,19 +205,11 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                     cohort = completed_controls(records, model=model, preset=preset.name, version=version)
                     count = max(1, rl_gate.CONTROL_COUNT - len(cohort))
                 path = state_dir / f"{model}-{preset.name}.json"
-                module = [sys.executable, "-m", f"experiments.post_training.{model}_rl"]
-                options = ["--preset", preset.name, "--control", batch, "--replicates", str(count)]
-                options += ["--control-handoff", str(path)]
                 result = subprocess.run(
-                    [
-                        *module,
-                        *options,
-                        "--version",
-                        rl_compose.RUN_ARTIFACT_VERSION,
-                        "--run",
-                        "--tracking-category",
-                        JobCategory.CI_TESTING.value,
-                    ],
+                    [sys.executable, "-m", f"experiments.post_training.{model}_rl"]
+                    + ["--preset", preset.name, "--control", batch, "--replicates", str(count)]
+                    + ["--control-handoff", str(path), "--version", rl_compose.RUN_ARTIFACT_VERSION, "--run"]
+                    + ["--tracking-category", JobCategory.CI_TESTING.value],
                     check=False,
                 )
                 failed |= result.returncode != 0

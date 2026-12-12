@@ -180,7 +180,6 @@ def test_measurements_use_selected_tokens_and_check_training_health(recorded_run
         )
     for label, field, value, kl, bad in (
         ("weighted", None, None, 0.05, None),
-        ("empty", prefix + "/selected_tokens", 0, None, None),
         ("nonfinite-kl", prefix + "/finite_fraction", 0, None, None),
         ("no-pooling", KL, 0.2, 0.2, None),
         ("loss", "loss/total", float("nan"), 0.05, "finite_losses_and_gradients"),

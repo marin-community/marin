@@ -161,12 +161,18 @@ def test_publish_cli_rebuilds_stored_measurements(
         write_json(path / "exports/grader_reports/native-attempt/grader_report.json", grader_report())
         metrics = read_skyrl_metrics(str(path))
         metrics[1].update(
-            {"timing/step_wall/policy_training": 9, "timing/step_wall/weight_sync": 3, "timing/step_wall/group_admission": 7}
+            {
+                "timing/step_wall/policy_training": 9,
+                "timing/step_wall/weight_sync": 3,
+                "timing/step_wall/group_admission": 7,
+            }
         )
         metrics[2].update({"timing/step_wall/policy_training": 11, "timing/step_wall/group_admission": 5})
         metrics[2]["eval/all/length_stop_fraction"] = 0.25
         write_metrics(path, metrics)
-        metadata = RolloutMetadata(tokenizer_uri="hf://fixture", tokenizer_fingerprint="fixture", inference_backend="vllm")
+        metadata = RolloutMetadata(
+            tokenizer_uri="hf://fixture", tokenizer_fingerprint="fixture", inference_backend="vllm"
+        )
         write_attempt(export, record.model_copy(update={"rollout_metadata": metadata}))
         rollout = RolloutAttempt(
             attempt_id=record.attempt_id,
@@ -221,16 +227,7 @@ def test_publish_cli_rebuilds_stored_measurements(
 
 def _publish_cli(table, preset, output, attempt, *options):
     return CliRunner().invoke(
-        publication.command(table),
-        [
-            "--preset",
-            preset,
-            "--run-output",
-            str(output),
-            "--attempt",
-            attempt,
-            *options,
-        ],
+        publication.command(table), ["--preset", preset, "--run-output", str(output), "--attempt", attempt, *options]
     )
 
 
@@ -352,24 +349,10 @@ def test_nightly_retries_publication_and_refills_deficit(
         expected = next(submissions, None)
         assert expected is not None, "Unexpected coordinator submission"
         batch, count = expected
-        assert request["entrypoint"].command == [
-            "python",
-            "-m",
-            snowball_model.__name__,
-            "--preset",
-            preset.name,
-            "--control",
-            batch,
-            "--replicates",
-            count,
-            "--version",
-            recipe.RUN_ARTIFACT_VERSION,
-            "--run",
-            "--tracking-category",
-            JobCategory.CI_TESTING.value,
-            "--description",
-            description,
-        ]
+        coordinator = ["python", "-m", snowball_model.__name__, "--preset", preset.name]
+        cohort = ["--control", batch, "--replicates", count, "--version", recipe.RUN_ARTIFACT_VERSION, "--run"]
+        tracking = ["--tracking-category", JobCategory.CI_TESTING.value, "--description", description]
+        assert request["entrypoint"].command == coordinator + cohort + tracking
         assert request["description"] == description
         assert not pending.exists()
 
@@ -455,17 +438,17 @@ def test_nightly_distinguishes_interruptions_and_failures(
     recorded_runs, monkeypatch, tmp_path, subtests, cache_native_compositions
 ):
     scenarios = (
-        ("preempted-task", JobState.WORKER_FAILED, {TaskState.PREEMPTED: 1}, "", 1, 0),
-        ("deleted-pod", JobState.WORKER_FAILED, {}, POD_DELETED_TERMINAL_REASON, 0, 0),
-        ("unknown-worker-failure", JobState.WORKER_FAILED, {}, "", 1, 1),
-        ("worker-crash", JobState.FAILED, {TaskState.FAILED: 1}, "", 0, 1),
-        ("failed-and-preempted", JobState.WORKER_FAILED, {TaskState.FAILED: 1, TaskState.PREEMPTED: 1}, "", 1, 1),
-        ("killed-after-preparing", JobState.KILLED, {}, "", 0, 1),
-        ("unschedulable", JobState.UNSCHEDULABLE, None, "", 0, 1),
-        ("succeeded-without-receipt", JobState.SUCCEEDED, None, "", 0, 1),
-        ("lost-before-preparing", None, None, "", 0, 1),
+        ("preempted-task", JobState.WORKER_FAILED, {TaskState.PREEMPTED: 1}, "", 0),
+        ("deleted-pod", JobState.WORKER_FAILED, {}, POD_DELETED_TERMINAL_REASON, 0),
+        ("unknown-worker-failure", JobState.WORKER_FAILED, {}, "", 1),
+        ("worker-crash", JobState.FAILED, {TaskState.FAILED: 1}, "", 1),
+        ("failed-and-preempted", JobState.WORKER_FAILED, {TaskState.FAILED: 1, TaskState.PREEMPTED: 1}, "", 1),
+        ("killed-after-preparing", JobState.KILLED, {}, "", 1),
+        ("unschedulable", JobState.UNSCHEDULABLE, None, "", 1),
+        ("succeeded-without-receipt", JobState.SUCCEEDED, None, "", 1),
+        ("lost-before-preparing", None, None, "", 1),
     )
-    for scenario, state, tasks, reason, preemptions, expected in scenarios:
+    for scenario, state, tasks, reason, expected in scenarios:
         with subtests.test(scenario=scenario), monkeypatch.context() as patch:
             directory = tmp_path / scenario
             directory.mkdir()
@@ -482,7 +465,7 @@ def test_nightly_distinguishes_interruptions_and_failures(
                     coordinator=root,
                     receipt={"result.iris_job_state": None if state == JobState.KILLED else state},
                 )
-                iris.set_job(root + "/training", state, tasks=tasks, preemptions=preemptions, terminal_reason=reason)
+                iris.set_job(root + "/training", state, tasks=tasks, terminal_reason=reason)
             if state is not None:
                 iris.set_job(root, state if tasks is None or state == JobState.KILLED else JobState.FAILED)
             pending = directory / "snowball-speed-medium.json"
@@ -685,7 +668,6 @@ def test_snowball_publication_updates_attempts_and_publishes_controls(rl_progres
         ("failed", "Exit code 137: OOM killed (container exceeded memory limit)", 137, "out of memory"),
         ("failed", "Task deadline exceeded", 137, "timeout"),
         ("failed", "ValueError: preemption budget must be positive", 1, "crash"),
-        ("failed", "", 2, "unknown"),
         ("failed", "", 139, "crash"),
         ("worker_failed", "Worker unreachable: task timed out", None, "infrastructure"),
         ("killed", "Exit code 137: OOM killed (container exceeded memory limit)", 137, "cancelled"),

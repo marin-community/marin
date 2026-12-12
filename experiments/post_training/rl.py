@@ -722,24 +722,25 @@ def _watch_publication(
                 )
                 raise click.exceptions.Exit(EXIT_CODES[None])
             time.sleep(_PUBLICATION_POLL_SECONDS)
-    try:
-        publication = rl_publication.publish_runs(
-            watch.outputs,
-            preset,
-            table=table,
-            service_url=watch.service_url,
-            coordinator=watch.job,
-            cached_attempts=watch.cached_attempts,
-            interrupted=state != JobState.SUCCEEDED,
-            submitted_gate=watch.gate,
-            issue=watch.issue,
-        )
-    except Exception as error:
-        publication = rl_publication.PublicationOutcome(
-            unserved_records=list(watch.outputs),
-            errors=[str(error)],
-            retry="Repeat the original command with --wait.",
-        )
+        try:
+            publication = rl_publication.publish_runs(
+                watch.outputs,
+                preset,
+                table=table,
+                service_url=watch.service_url,
+                coordinator=watch.job,
+                cached_attempts=watch.cached_attempts,
+                interrupted=state != JobState.SUCCEEDED,
+                submitted_gate=watch.gate,
+                issue=watch.issue,
+                iris_client=client,
+            )
+        except Exception as error:
+            publication = rl_publication.PublicationOutcome(
+                unserved_records=list(watch.outputs),
+                errors=[str(error)],
+                retry="Repeat the original command with --wait.",
+            )
     return state, publication, publication.gate_path
 
 

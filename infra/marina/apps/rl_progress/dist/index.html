@@ -7,22 +7,21 @@
   <link rel="stylesheet" href="./style.css">
   <link rel="preload" href="./api/runs?tracker=true" as="fetch" crossorigin="anonymous">
   <link rel="modulepreload" href="./progress.js">
+  <link rel="modulepreload" href="./tracker_views.js">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
   <main>
-    <header><div><h1>RL iteration progress</h1><p>Native attempts and their recorded experiment results.</p></div><button id="refresh">Refresh</button></header>
-    <div class="tracker-nav">
-      <nav aria-label="Tracker views">
-        <button data-view="overview" aria-current="page">Overview</button><button data-view="presets">Presets</button>
-        <button data-view="runs">Runs</button><button data-view="compute">Compute</button>
-      </nav>
-    </div>
-    <p id="compare-status" role="status"></p>
+    <header><h1>RL iteration progress</h1><div class="actions"><label>Theme <select id="theme"><option value="light">Light</option><option value="dark">Dark</option><option value="auto">Auto</option></select></label><button id="refresh">Refresh</button></div></header>
+    <nav class="tracker-nav" aria-label="Tracker views">
+      <button data-view="overview" aria-current="page">Overview</button><button data-view="presets">Presets</button>
+      <button data-view="runs">Runs</button><button data-view="compute">Compute</button>
+    </nav>
+    <p id="compare-status" class="note" role="status"></p>
     <div id="error" role="alert" hidden></div>
     <div id="warnings" class="warning" role="status" hidden></div>
     <section class="panel" id="control-health" aria-label="Main controls" hidden></section>
-    <div class="toolbar" id="run-filters" aria-label="Run filters">
+    <div class="toolbar" id="run-filters" aria-label="Run filters" hidden>
       <label>Model <select id="model-filter"><option value="control-models">Main control models</option></select></label>
       <label>Kind <select id="kind-filter"><option value="">All kinds</option><option value="control">Control</option><option value="gated">Gated branch run</option><option value="other">Other experiment</option></select></label>
       <label>Status <select id="status-filter"><option value="">All statuses</option><option value="succeeded">Succeeded</option><option value="failed">Failed</option><option value="running">Running</option></select></label>
@@ -33,22 +32,36 @@
     </div>
     <section class="panel" id="progress-panel" hidden>
       <div class="panel-heading"><h2>Preset progress</h2><label>Preset <select id="progress-preset"></select></label><label>X axis <select id="progress-axis"><option value="time">Time</option><option value="compute">Training H100-hours</option></select></label><label id="control-branch-label" hidden>Control branch <select id="control-branch"></select></label><label><input id="show-branches" type="checkbox" checked> Show branch runs</label></div>
-      <div class="plot-options" id="plot-options" hidden>
+      <div class="actions plot-options note" id="plot-options" hidden>
         <label>Scores <select id="family-filter"><option value="">All tasks</option></select></label>
         <label><input id="control-band" type="checkbox"> Control mean ± 1 SD</label>
         <label><input id="start-line" type="checkbox"> Starting score</label>
         <button id="compare-plot" data-compare-action aria-pressed="false" hidden>Compare</button>
       </div>
-      <div class="progress-legend"><span class="history-chain" id="control-legend">Comparable controls</span><span class="history-global" id="global-legend">Global line</span><span class="history-branch">Branch run</span></div>
+      <div id="progress-legend" class="progress-legend actions note" aria-label="Chart legend">
+        <span class="history-chain" data-series="history-chain" id="control-legend">Comparable controls</span>
+        <span class="history-global" data-series="history-global">All controls</span>
+        <span class="history-branch" data-series="history-branch">Branch run</span>
+        <span class="band-swatch" data-series="control-band">Control mean ± 1 SD</span>
+        <span class="reference-swatch" data-series="start-line">Starting score</span>
+        <span class="version-swatch" data-series="version-marker">Preset version changed</span>
+        <span class="comparison-swatch" data-series="comparability-marker">Comparability changed</span>
+      </div>
       <p id="compute-caption" class="note" hidden></p>
       <p id="progress-empty" class="note" hidden></p>
       <div id="progress-charts"></div>
       <div id="version-detail" aria-live="polite"></div>
     </section>
-    <section class="panel" id="runs-panel" hidden><div class="panel-heading"><h2>Recorded runs</h2><span id="count"></span><label>Sort <select id="run-sort"><option value="">Newest</option><option value="storage">Most storage kept</option></select></label><button id="compare-runs" data-compare-action aria-pressed="false" hidden>Compare</button></div><div class="table-scroll"><table><thead><tr><th>Run / attempt</th><th>Model</th><th>Compute</th><th>Kept at completion</th><th>Objectives · control → run</th><th>Guards</th><th>Verdict</th></tr></thead><tbody id="attempts"></tbody></table></div><button id="show-more" hidden>Show more</button></section>
+    <section class="panel" id="runs-panel" hidden>
+      <div class="panel-heading"><h2>Recorded runs</h2><span id="count" class="note"></span><label>Sort <select id="run-sort"><option value="">Newest</option><option value="storage">Most storage kept</option></select></label><button id="compare-runs" data-compare-action aria-pressed="false" hidden>Compare</button></div>
+      <div id="run-table" class="table-scroll sticky-table"><table><thead><tr><th>Run / attempt</th><th>Model</th><th>Compute</th><th class="num">Kept at completion</th><th id="idle-heading" class="num" hidden>Inference idle</th><th>Gate</th></tr></thead><tbody id="attempts"></tbody></table></div>
+      <div class="empty" id="runs-empty" hidden><p>No runs match these filters.</p><button id="clear-filters">Clear filters</button></div>
+      <button id="show-more" hidden>Show more</button>
+    </section>
     <section class="panel" id="compute-panel" aria-label="Compute and storage" hidden></section>
   </main>
-  <dialog id="run-detail" aria-labelledby="detail-title"><div class="dialog-heading"><span class="eyebrow">RUN DETAILS</span><button id="close-detail" aria-label="Close run details">Close ×</button></div><div class="dialog-scroll"><h2 id="detail-title"></h2><div id="detail-body"></div></div></dialog>
+  <dialog id="run-detail" aria-labelledby="detail-title"><div class="dialog-heading"><h2 id="detail-title"></h2><button id="close-detail" aria-label="Close run details">Close ×</button></div><div class="dialog-scroll" id="detail-body"></div></dialog>
   <dialog id="compare-dialog" aria-labelledby="compare-title"><div class="dialog-heading"><h2 id="compare-title">Compare attempts</h2><form method="dialog"><button>Close ×</button></form></div><div class="dialog-scroll" id="compare-body"></div></dialog>
+  <div id="chart-tip" role="tooltip" hidden></div>
 </body>
 </html>

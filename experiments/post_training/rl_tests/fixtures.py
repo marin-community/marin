@@ -57,7 +57,7 @@ from iris.cluster.types import JobName
 from iris.resources.state import JobState
 from iris.rpc import controller_pb2
 from marin.execution.artifact import RECORD_FILENAME, ArtifactRecord, result_type_name
-from marin.execution.lazy import StepContext, materialized_config
+from marin.execution.lazy import StepContext
 from marin.rl.skyrl import SkyRLRun
 from marin.rl.skyrl_records import read_stored_skyrl_attempt
 from rigging.filesystem.storage_path import StoragePath
@@ -110,15 +110,6 @@ def write_json(path: Path, value) -> None:
 def cli(table, preset, *options, version=None, **kwargs):
     args = ("--preset", preset, "--version", version or recipe.RUN_ARTIFACT_VERSION, *options)
     return CliRunner().invoke(runner.command(table, argv=args, **kwargs), args)
-
-
-def compose_steps(directory, steps, *, prefix=None):
-    paths = []
-    for index, step in enumerate(steps):
-        path = directory / f"launch-{index}.yaml"
-        path.write_text(materialized_config(step, prefix or str(directory)).launch_config_yaml)
-        paths.append(str(path))
-    return gate.compose_configs(paths)
 
 
 def native_compositions():
@@ -229,15 +220,14 @@ class FakeIris:
         monkeypatch.setattr(runner, "open_iris_client", lambda **_: nullcontext(self))
         monkeypatch.setattr(rl_nightly_controls, "open_iris_client", lambda **_: nullcontext(self))
 
-    def set_job(self, name, state, *, tasks=None, preemptions=0, terminal_reason=""):
+    def set_job(self, name, state, *, tasks=None, terminal_reason=""):
         job = JobName.from_wire(name)
-        self.jobs[job] = SimpleNamespace(
-            job_id=job,
-            state=state,
-            task_state_counts=tasks or {},
-            preemption_count=preemptions,
+        self.jobs[job] = SimpleNamespace(job_id=job, state=state, task_state_counts=tasks or {})
+        attempts = (
+            (SimpleNamespace(attempt_number=0, attempt_uid=None, terminal_reason=terminal_reason),)
+            if terminal_reason
+            else ()
         )
-        attempts = (SimpleNamespace(attempt_number=0, terminal_reason=terminal_reason),) if terminal_reason else ()
         self.tasks[job] = [SimpleNamespace(current_attempt_number=0, attempts=attempts)]
         return job
 
@@ -261,6 +251,11 @@ class FakeIris:
 
     def list_tasks(self, job):
         return self.tasks[job]
+
+    def task_status(self, task):
+        if task.parent not in self.tasks:
+            raise ConnectError(Code.NOT_FOUND, f"Task {task} not found")
+        return self.tasks[task.parent][0]
 
     def list_jobs(self, *, state, prefix):
         return [

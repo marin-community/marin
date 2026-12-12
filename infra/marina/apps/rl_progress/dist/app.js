@@ -1,15 +1,17 @@
-import { gb200H100Equivalent, setGb200H100Equivalent, computeLabel, controlHistory, element, failureReason, formatBytes, showProgress, comparison, invariant } from './progress.js';
+import { attemptKey, chartTooltips, computeLabel, controlHistory, element, external, failureReason, fmt, formatBytes,
+  gb200H100Equivalent, idleShare, series, setGb200H100Equivalent, showProgress, statusLabel, themePreference } from './progress.js';
+import { configurationTable, readView, showComparison, showCompute, showHealth } from './tracker_views.js';
 
 const $ = (id) => document.getElementById(id);
 const CONTROL_MODELS = 'control-models';
 const REPOSITORY = 'https://github.com/marin-community/marin';
 const PAGE_SIZE = 25;
-const FILTERS = {
-  model: 'model-filter', kind: 'kind-filter', status: 'status-filter', user: 'user-filter',
-  q: 'search-filter', issue: 'issue-filter', within: 'age-filter',
+const URL_CONTROLS = {
+  model: ['model-filter', CONTROL_MODELS], kind: ['kind-filter'], status: ['status-filter'], user: ['user-filter'],
+  q: ['search-filter'], issue: ['issue-filter'], within: ['age-filter'], sort: ['run-sort'],
+  preset: ['progress-preset'], family: ['family-filter'], axis: ['progress-axis', 'time'],
+  band: ['control-band', '0'], initial: ['start-line', '0'], branches: ['show-branches', '1'],
 };
-const PLOT_OPTIONS = { band: 'control-band', initial: 'start-line' };
-const VIEW_KEYS = ['view', 'preset', 'axis', 'family', 'branches', 'sort', ...Object.keys(PLOT_OPTIONS)];
 let runs = [];
 let trackerEtag;
 let controlModels = new Set();
@@ -26,14 +28,12 @@ let tableRendered;
 let selectionVersion = 0;
 let viewRequest = 0;
 const sameValues = (left, right) => left?.length === right.length && left.every((value, index) => value === right[index]);
-const views = () => import('./tracker_views.js');
-const attemptKey = (run) => JSON.stringify([run.run_id, run.attempt_id]);
 const fetchView = (path) => {
   if (path.startsWith('trend?')) {
     for (const key of viewData.keys()) if (key.startsWith('trend?') && key !== path) viewData.delete(key);
   }
   if (!viewData.has(path)) {
-    const pending = views().then(({ readView }) => readView(path)).catch((error) => {
+    const pending = readView(path).catch((error) => {
       if (viewData.get(path) === pending) viewData.delete(path);
       throw error;
     });
@@ -41,7 +41,6 @@ const fetchView = (path) => {
   }
   return viewData.get(path);
 };
-const series = (run) => run.series ?? run.label;
 const attemptTime = (run) => Date.parse(run.started_at ?? run.run_date ?? run.completed_at) || 0;
 function groupedRuns(records) {
   const groups = new Map();
@@ -64,11 +63,12 @@ function viewRoute(view, preset) {
   return '#' + params;
 }
 function linkState(current) {
-  const params = new URLSearchParams([...current].filter(([key]) => VIEW_KEYS.includes(key) || Object.hasOwn(FILTERS, key)));
+  const params = new URLSearchParams([...current].filter(([key]) => key === 'view' || Object.hasOwn(URL_CONTROLS, key)));
   if (!params.has('view')) params.set('view', activeView);
   return params.toString();
 }
 const route = (run, state = linkState(hashParams())) => `#${attemptParams(run)}&${state}`;
+const readAttempt = (run, signal) => readView(`attempt?${new URLSearchParams({ run_id: run.run_id, attempt_id: run.attempt_id })}`, { signal });
 function replaceHash(params) {
   history.replaceState(null, '', location.pathname + location.search + (params.size ? `#${params}` : ''));
 }
@@ -83,7 +83,7 @@ function selectedFromHash() {
 }
 
 function configuration(run) {
-  const details = element('details');
+  const details = element('details', null, { id: 'attempt-configuration' });
   const content = element('pre');
   details.append(element('summary', 'Composed launch configuration'), content);
   details.addEventListener('toggle', async () => {
@@ -107,32 +107,37 @@ function configuration(run) {
 }
 function attemptLinks(run, { detail = false, config } = {}) {
   const links = element('div', null, { class: 'links' });
-  const external = (label, href) => links.append(element('a', label, { href, target: '_blank', rel: 'noopener noreferrer' }));
-  if (commitHash(run.commit)) external(detail ? 'Source commit' : 'Commit', `${REPOSITORY}/commit/${run.commit}`);
+  const link = (label, href) => links.append(external(label, href));
+  if (commitHash(run.commit)) link(detail ? 'Source commit' : 'Commit', `${REPOSITORY}/commit/${run.commit}`);
   if (detail) {
-    if (Number.isInteger(run.pr_number)) external(`PR #${run.pr_number}`, `${REPOSITORY}/pull/${run.pr_number}`);
-    else if (run.branch) external(run.branch, `${REPOSITORY}/tree/${encodeURIComponent(run.branch)}`);
+    if (Number.isInteger(run.pr_number)) link(`PR #${run.pr_number}`, `${REPOSITORY}/pull/${run.pr_number}`);
+    else if (run.branch) link(run.branch, `${REPOSITORY}/tree/${encodeURIComponent(run.branch)}`);
   }
-  if (/^https:\/\/wandb\.ai\//.test(run.wandb_url ?? '')) external('W&B', run.wandb_url);
-  if (/^https:\/\/grafana\.oa\.dev\//.test(run.grafana_url ?? '')) external('Grafana', run.grafana_url);
+  if (/^https:\/\/wandb\.ai\//.test(run.wandb_url ?? '')) link('W&B', run.wandb_url);
+  if (/^https:\/\/grafana\.oa\.dev\//.test(run.grafana_url ?? '')) link('Grafana', run.grafana_url);
   const irisJob = run.iris_job_id?.startsWith('/') ? run.iris_job_id : null;
   const hublotRun = run.native_run_id || irisJob;
   if (hublotRun) {
     const query = new URLSearchParams({ run: hublotRun });
     const started = Date.parse(run.started_at ?? '');
     if (Number.isFinite(started)) query.set('date', new Date(started).toISOString().slice(0, 10));
-    external('Hublot', `/hublot/?${query}`);
-    if (run.diagnostics?.rollout_archive || run.rollout_archive) {
+    link('Hublot', `/hublot/?${query}`);
+    if (run.diagnostics?.rollout_archive) {
       query.set('view', 'rollouts');
-      external('Rollouts', `/hublot/?${query}`);
+      link('Rollouts', `/hublot/?${query}`);
     }
   }
-  if (Number.isInteger(run.issue)) external(detail ? `Experiment #${run.issue}` : `Issue #${run.issue}`, `${REPOSITORY}/issues/${run.issue}`);
-  if (irisJob) external('Iris', `https://iris.oa.dev/#/job/${encodeURIComponent(irisJob)}`);
+  if (Number.isInteger(run.issue)) link(detail ? `Experiment #${run.issue}` : `Issue #${run.issue}`, `${REPOSITORY}/issues/${run.issue}`);
+  if (irisJob) link('Iris', `https://iris.oa.dev/#/job/${encodeURIComponent(irisJob)}`);
   if (config) {
-    const button = element('button', 'Config');
-    button.onclick = () => { config.open = true; config.scrollIntoView({ block: 'nearest' }); };
-    links.append(button);
+    const toggle = element('a', 'Config', { href: `#${config.id}` });
+    toggle.onclick = (event) => {
+      event.preventDefault();
+      config.open = true;
+      config.scrollIntoView({ block: 'nearest' });
+      config.querySelector('summary').focus();
+    };
+    links.append(toggle);
   }
   if (detail && run.has_grader_report) links.append(element('a', 'Grader stats', { href: './graders.html?' + attemptParams(run) }));
   if (detail) links.append(element('a', 'Link to this run', { href: route(run) }));
@@ -155,11 +160,7 @@ async function showDetails(run) {
   if (!dialog.open) dialog.showModal();
   dialog.querySelector('.dialog-scroll').scrollTop = 0;
   const miniEval = element('div');
-  const params = new URLSearchParams({ run_id: run.run_id, attempt_id: run.attempt_id });
-  const attempt = fetch(`./api/attempt?${params}`, { signal: request.signal }).then((response) => {
-    if (!response.ok) throw new Error(`Could not load details (${response.status}).`);
-    return response.json();
-  });
+  const attempt = readAttempt(run, request.signal);
   const stepCompute = attempt.then(({ attempt_id, compute }) => ({ attempt_id, compute }), () => null);
   const renderer = import('./details.js');
   const mini = run.native_run_id ? import('./mini_eval.js') : null;
@@ -188,7 +189,7 @@ function followHash() {
     params.set('view', 'runs');
     replaceHash(params);
   }
-  const view = params.get('view') ?? (Object.keys(FILTERS).some((key) => params.has(key)) ? 'runs' : 'overview');
+  const view = params.get('view') ?? (Object.entries(URL_CONTROLS).some(([key, [id]]) => params.has(key) && $(id).closest('#run-filters')) ? 'runs' : 'overview');
   activeView = ['presets', 'runs', 'compute'].includes(view) ? view : 'overview';
   document.body.dataset.view = activeView;
   if (comparisons && !['presets', 'runs'].includes(activeView)) setComparison(false);
@@ -197,15 +198,13 @@ function followHash() {
     if (button.dataset.view === activeView) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
-  for (const [key, id] of Object.entries(PLOT_OPTIONS)) $(id).checked = params.has(key);
-  $('show-branches').checked = params.get('branches') !== '0';
-  $('run-sort').value = params.get('sort') === 'storage' ? 'storage' : '';
-  $('progress-axis').value = params.get('axis') === 'compute' ? 'compute' : 'time';
-  for (const [key, id] of Object.entries(FILTERS)) {
+  for (const [key, [id, defaultValue = '']] of Object.entries(URL_CONTROLS)) {
     const input = $(id), before = input.value;
-    input.value = params.get(key) ?? (key === 'model' ? CONTROL_MODELS : '');
+    const value = params.get(key) ?? defaultValue;
+    if (input.type === 'checkbox') { input.checked = value === '1'; continue; }
+    input.value = value;
     if (input instanceof HTMLSelectElement && input.selectedIndex === -1) input.selectedIndex = 0;
-    if (input.value !== before) visibleLimit = PAGE_SIZE;
+    if (input.value !== before && (input.closest('#run-filters') || key === 'sort')) visibleLimit = PAGE_SIZE;
   }
   const run = selectedFromHash();
   if (run && selectedAttempts.get(run.run_id) !== run.attempt_id) {
@@ -255,18 +254,20 @@ function render() {
     && (!issue || String(run.issue) === issue) && (!age || Date.parse(run.started_at) >= earliest));
   renderRows(matching, sortByStorage);
 }
-async function openVersion(transitions) {
+function openVersion(transitions, marker) {
   const view = $('version-detail');
-  const { configurationTable } = await views();
+  for (const button of $('progress-charts').querySelectorAll('.history-marker[aria-pressed]'))
+    button.setAttribute('aria-pressed', String(button === marker));
   view.replaceChildren(...transitions.map(([run, marker]) => {
     const section = element('section');
     const links = element('div', null, { class: 'links' });
     links.append(element('a', `First recorded attempt · ${(run.started_at ?? run.run_date ?? '').slice(0, 10)} · ${run.attempt_id}`, { href: route(run) }));
     const link = compareCommits(marker.previous, run.commit);
-    if (link) links.append(element('a', 'Compare commits on GitHub', { href: link, target: '_blank', rel: 'noopener noreferrer' }));
+    if (link) links.append(external('Compare commits on GitHub', link));
     section.append(element('h3', `Preset version ${run.preset_version}`), links, configurationTable(marker.changes));
     return section;
   }));
+  view.scrollIntoView({ block: 'nearest' });
 }
 function renderPlots(history) {
   const params = hashParams(), preset = $('progress-preset').value;
@@ -287,18 +288,20 @@ function renderPlots(history) {
   const detailed = activeView === 'presets';
   $('version-detail').hidden = !detailed;
   const family = detailed ? params.get('family') ?? '' : '', showBranches = $('show-branches').checked;
-  const key = [branch.value, axis, family, showBranches, detailed ? trend : null];
+  const root = $('progress-charts');
+  const key = [branch.value, axis, family, showBranches, detailed ? trend : null, root.clientWidth];
   let chart = charts.get(activeView);
   if (detailed && !trend) chart = charts.get('overview') ?? chart;
   if ((!detailed || trend || !chart) && !sameValues(chart?.key, key)) {
     const container = element('div', null, { class: 'progress-group' });
+    for (const entry of charts.values()) entry.container.hidden = true;
+    if (charts.has(activeView)) charts.get(activeView).container.replaceWith(container);
+    else root.append(container);
     const state = linkState(params);
     const result = showProgress(container, history, controls.get(branch.value) ?? [], showBranches, (run) => route(run, state), axis, {
       family, trend: detailed ? trend : null, openVersion, controlBranch: branch.value,
       summary: !detailed || !trend,
     });
-    if (charts.has(activeView)) charts.get(activeView).container.replaceWith(container);
-    else $('progress-charts').append(container);
     chart = { key, container, ...result };
     charts.set(activeView, chart);
     $('version-detail').replaceChildren();
@@ -320,110 +323,128 @@ function renderPlots(history) {
   }
   $('compute-caption').hidden = !computeAxis;
   $('control-legend').textContent = computeAxis ? 'Controls' : 'Comparable controls';
-  $('global-legend').hidden = computeAxis;
+  for (const entry of $('progress-legend').children) entry.hidden = !chart.container.querySelector(`.${entry.dataset.series}`)
+    || (entry.dataset.series === 'control-band' && !params.has('band'))
+    || (entry.dataset.series === 'start-line' && !params.has('initial'));
   const empty = $('progress-empty'), { hasMeasurements, missing } = chart;
   empty.hidden = hasMeasurements && !missing;
   empty.textContent = missing ? `${missing} attempt${missing === 1 ? '' : 's'} without recorded training H100-hours.`
     : 'No measurements for the selected preset and branches.';
 }
 function renderRows(matching, sortByStorage) {
+  const storage = (run) => run.diagnostics?.storage_bytes ?? -1;
   const groups = groupedRuns(matching);
   const selected = [...groups.values()].map((attempts) => {
     const picked = selectedAttempts.get(attempts[0].run_id);
     return attempts.find((run) => run.attempt_id === picked) ?? (sortByStorage
-      ? attempts.reduce((largest, run) => (run.storage_bytes ?? -1) > (largest.storage_bytes ?? -1) ? run : largest)
+      ? attempts.reduce((largest, run) => storage(run) > storage(largest) ? run : largest)
       : attempts[0]);
   });
-  if (sortByStorage) selected.sort((a, b) => (b.storage_bytes ?? -1) - (a.storage_bytes ?? -1));
+  if (sortByStorage) selected.sort((a, b) => storage(b) - storage(a));
   const shown = selected.slice(0, visibleLimit);
   $('count').textContent = `${shown.length} of ${selected.length} runs · ${matching.length} recorded attempts`;
   $('show-more').hidden = shown.length === selected.length;
   $('compare-runs').hidden = !matching.length;
+  $('runs-empty').hidden = !!matching.length;
+  $('run-table').hidden = !matching.length;
+  const hasIdle = selected.some((run) => idleShare(run.diagnostics?.inference_activity) != null);
+  $('idle-heading').hidden = !hasIdle;
   $('attempts').replaceChildren(...shown.map((run) => {
     const tr = element('tr', null, { tabindex: '0', 'data-run-id': run.run_id });
     const open = () => { location.hash = route(run); };
     tr.onclick = (event) => { if (!event.target.closest('a, button, select')) open(); };
     tr.onkeydown = (event) => { if (event.target === tr && event.key === 'Enter') open(); };
-    const name = element('td'), button = element('button', 'Details', { 'aria-label': `Details for ${run.label}` });
-    button.onclick = open;
-    name.append(element('strong', run.label, { class: 'run-name' }), button);
+    const name = element('td', null, { class: 'run-cell' });
+    const heading = element('div', null, { class: 'run-title' });
+    heading.append(element('a', series(run), { class: 'run-name', href: route(run), 'aria-label': `Details for ${run.label}` }),
+      statusLabel(run), element('time', fmt.date(run.started_at ?? run.run_date ?? run.completed_at), { class: 'note' }));
+    const settings = run.settings?.join(' · ');
+    name.append(heading);
+    if (settings) name.append(element('div', settings, { class: 'run-settings mono', title: settings }));
     const attempts = element('select', null, { 'aria-label': `Attempt for ${run.label}` });
     for (const attempt of groups.get(run.run_id)) {
-      const option = element('option', `${attempt.started_at ?? attempt.run_date ?? attempt.completed_at ?? 'Time unavailable'} · ${attempt.attempt_id} · ${attempt.status}`, { value: attempt.attempt_id });
+      const when = fmt.date(attempt.started_at ?? attempt.run_date ?? attempt.completed_at) ?? 'Time unavailable';
+      const option = element('option', `${when} · ${attempt.status}`, { value: attempt.attempt_id });
       option.selected = attempt.attempt_id === run.attempt_id;
       attempts.append(option);
     }
     attempts.onchange = () => { location.hash = route(groups.get(run.run_id).find((attempt) => attempt.attempt_id === attempts.value)); };
-    const pick = element('button', 'Select to compare', { class: 'compare-pick', 'aria-label': `Compare ${run.label}` });
+    const pick = element('button', 'Select', { class: 'compare-pick text-link', 'aria-label': `Compare ${run.label}` });
     pick.onclick = () => pickAttempt(run);
     const reason = failureReason(run);
-    name.append(attempts, element('span', run.status === 'failed' ? ['Failed', reason].filter(Boolean).join(' · ') : run.status,
-      { class: run.status === 'failed' ? 'warning' : 'note' }), pick);
     const links = attemptLinks(run);
-    if (links.childElementCount) name.append(links);
+    if (groups.get(run.run_id).length > 1) links.append(attempts);
+    links.append(pick);
+    if (reason && run.status === 'failed') links.append(element('span', reason, { class: 'warning' }));
+    name.append(links);
     const report = run.gate_result;
     tr.append(name, element('td', run.model ?? 'Not recorded'), element('td', computeLabel(run.compute), { class: 'attempt-compute' }));
-    tr.append(element('td', formatBytes(run.storage_bytes)));
-    if (!report) {
-      const qualifier = run.is_control ? ' (control)' : expectsGate(run) ? '' : ' (ungated)';
-      tr.append(element('td', `No gate report${qualifier}`, { colspan: '3', class: 'note' }));
-      return tr;
+    tr.append(element('td', formatBytes(run.diagnostics?.storage_bytes), { class: 'num' }));
+    if (hasIdle) {
+      const value = idleShare(run.diagnostics?.inference_activity);
+      tr.append(element('td', value == null ? '—' : fmt.pct(value), { class: 'num' }));
     }
-    const objectives = element('td'), constraints = element('td'), verdict = element('td');
-    for (const row of report.comparisons) {
-      const cell = row.role === 'objective' ? objectives : constraints;
-      cell.append(element('p', comparison(row), { class: row.passes === false ? 'warning' : '' }));
+    const gate = element('td', report ? null : run.is_control ? 'Control' : expectsGate(run) ? 'No gate report' : '—');
+    if (report) {
+      gate.append(statusLabel({ status: report.verdict.toLowerCase() }));
+      if (report.objective) gate.append(element('span', report.objective, { class: 'note gate-objective' }));
     }
-    for (const row of report.invariants) constraints.append(element('p', invariant(row), { class: row.holds ? 'note' : 'warning' }));
-    objectives.append(element('span', `Report across ${report.replicates} replicate(s)`, { class: 'note' }));
-    verdict.append(element('strong', `${report.verdict}${report.effect ? ` · ${report.effect}` : ''}`));
-    if (report.reason) verdict.append(element('p', report.reason));
-    tr.append(objectives, constraints, verdict);
+    tr.append(gate);
     return tr;
   }));
 }
 async function loadView(refreshHealth = false) {
   const view = activeView, number = generation, request = ++viewRequest;
   const stillCurrent = () => view === activeView && number === generation && request === viewRequest;
+  const busy = (id, value) => { $(id).setAttribute('aria-busy', value); };
   try {
-    if (view === 'overview' && ($('control-health').hidden || refreshHealth)) {
-      const [data, { showHealth }] = await Promise.all([fetchView('control-health'), views()]);
+    if (view === 'overview' && (!$('control-health').childElementCount || refreshHealth)) {
+      $('control-health').hidden = false;
+      busy('control-health', true);
+      const data = await fetchView('control-health');
       if (stillCurrent()) {
         showHealth($('control-health'), data, route, (model, preset) => viewRoute('presets', JSON.stringify([model, preset])));
-        $('control-health').hidden = false;
       }
-    } else if (view === 'compute' && $('compute-panel').hidden) {
-      const [data, { showCompute }] = await Promise.all([fetchView('compute'), views()]);
+    } else if (view === 'compute' && !$('compute-panel').childElementCount) {
+      $('compute-panel').hidden = false;
+      busy('compute-panel', true);
+      const data = await fetchView('compute');
       if (stillCurrent()) {
         showCompute($('compute-panel'), data);
-        $('compute-panel').hidden = false;
       }
     } else if (view === 'presets' && plotted?.preset) {
       const preset = plotted.preset;
       const [model, name] = JSON.parse(preset);
+      busy('progress-panel', !plotted.trend);
+      $('plot-options').inert = !plotted.trend;
       const data = await fetchView('trend?' + new URLSearchParams({ model, preset: name }));
       if (stillCurrent() && plotted?.preset === preset && !plotted.trend) {
-        plotted.trend = new Map(data.map(([run, attempt, points, marker, timing]) =>
-          [JSON.stringify([run, attempt]), { points, marker, timing }]));
+        plotted.trend = new Map(data.map(([run_id, attempt_id, points, marker]) => [attemptKey({ run_id, attempt_id }), { points, marker }]));
         render();
       }
     }
   } catch (error) {
     if (stillCurrent()) { $('error').textContent = error.message; $('error').hidden = false; }
+  } finally {
+    const panel = { overview: 'control-health', presets: 'progress-panel', compute: 'compute-panel' }[view];
+    if (panel && (stillCurrent() || view !== activeView)) busy(panel, false);
+    if (view === 'presets' && stillCurrent()) $('plot-options').inert = false;
   }
 }
 function setComparison(active) {
   comparisons = active ? [] : null;
   document.body.classList.toggle('comparing', active);
   for (const button of document.querySelectorAll('[data-compare-action]')) button.setAttribute('aria-pressed', String(active));
-  document.querySelector('.compare-pick[aria-pressed="true"]')?.removeAttribute('aria-pressed');
+  const picked = document.querySelector('.compare-pick[aria-pressed="true"]');
+  if (picked) { picked.removeAttribute('aria-pressed'); picked.textContent = 'Select'; }
   $('compare-status').textContent = active ? 'Choose two attempts from the table or plot.' : '';
 }
 async function pickAttempt(run) {
   if (!comparisons || comparisons.some((picked) => attemptKey(run) === attemptKey(picked))) return;
   comparisons.push(run);
   if (comparisons.length === 1) {
-    document.activeElement?.closest('.compare-pick')?.setAttribute('aria-pressed', 'true');
+    const button = document.activeElement?.closest('.compare-pick');
+    if (button) { button.setAttribute('aria-pressed', 'true'); button.textContent = 'Selected'; }
     $('compare-status').textContent = `Selected ${run.label}. Choose the second attempt.`;
     return;
   }
@@ -436,15 +457,16 @@ async function pickAttempt(run) {
   dialog.showModal();
   const pending = target.firstChild;
   try {
-    const { readView, showComparison } = await views();
-    const data = await readView(`compare?${query}`);
-    if (pending === target.firstChild && dialog.open) showComparison(target, data, compareCommits);
+    const [data, a, b] = await Promise.all([readView(`compare?${query}`), readAttempt(left), readAttempt(right)]);
+    if (pending === target.firstChild && dialog.open) showComparison(target,
+      { ...data, attempts: [{ ...a, compute: left.compute }, { ...b, compute: right.compute }] }, compareCommits);
   } catch (error) {
     if (pending === target.firstChild) target.replaceChildren(element('p', error.message, { role: 'alert' }));
   }
 }
 async function refresh() {
   $('refresh').disabled = true; $('error').hidden = true;
+  document.querySelector('main').setAttribute('aria-busy', 'true');
   try {
     const response = await fetch('./api/runs?tracker=true', trackerEtag
       ? { cache: 'no-store', headers: { 'If-None-Match': trackerEtag } }
@@ -491,7 +513,7 @@ async function refresh() {
     $('warnings').textContent = (data.skipped_records ?? []).map((record) => `Skipped malformed record ${record.run_id}/${record.attempt_id}: ${record.error}`).join('\n');
     followHash();
   } catch (error) { $('error').textContent = error.message; $('error').hidden = false; }
-  finally { $('refresh').disabled = false; }
+  finally { $('refresh').disabled = false; document.querySelector('main').setAttribute('aria-busy', 'false'); }
 }
 $('refresh').onclick = refresh;
 $('show-more').onclick = () => { visibleLimit += PAGE_SIZE; render(); };
@@ -516,44 +538,27 @@ $('progress-charts').onclick = (event) => {
   const run = runs.find((row) => row.run_id === params.get('run') && row.attempt_id === params.get('attempt'));
   if (run) pickAttempt(run);
 };
-for (const [key, id] of Object.entries(FILTERS)) {
+for (const [key, [id, defaultValue = '']] of Object.entries(URL_CONTROLS)) {
   const input = $(id);
-  input.addEventListener(input instanceof HTMLInputElement ? 'input' : 'change', () => {
+  input.addEventListener(input.type === 'search' || input.type === 'number' ? 'input' : 'change', () => {
     const params = hashParams();
-    if (input.value === (key === 'model' ? CONTROL_MODELS : '')) params.delete(key);
-    else params.set(key, input.value);
+    const value = input.type === 'checkbox' ? input.checked ? '1' : '0' : input.value;
+    if (value === defaultValue) params.delete(key);
+    else params.set(key, value);
+    if (key === 'preset') params.delete('family');
     replaceHash(params);
-    visibleLimit = PAGE_SIZE;
+    if (input.closest('#run-filters') || key === 'sort') visibleLimit = PAGE_SIZE;
     render();
     loadView();
   });
 }
-$('progress-axis').onchange = () => {
+$('clear-filters').onclick = () => {
   const params = hashParams();
-  if ($('progress-axis').value === 'compute') params.set('axis', 'compute');
-  else params.delete('axis');
+  for (const [key, [id]] of Object.entries(URL_CONTROLS)) if ($(id).closest('#run-filters')) params.delete(key);
   replaceHash(params);
-  render();
-};
-function setOption(key, value) {
-  const params = hashParams();
-  if (value) params.set(key, value);
-  else params.delete(key);
-  replaceHash(params);
-  render();
-  loadView();
-}
-for (const [key, id] of Object.entries(PLOT_OPTIONS)) $(id).onchange = () => setOption(key, $(id).checked ? '1' : '');
-$('family-filter').onchange = () => setOption('family', $('family-filter').value);
-$('run-sort').onchange = () => { visibleLimit = PAGE_SIZE; setOption('sort', $('run-sort').value); };
-$('progress-preset').onchange = () => {
-  const params = hashParams();
-  params.delete('family');
-  replaceHash(params);
-  setOption('preset', $('progress-preset').value);
+  followHash();
 };
 $('control-branch').onchange = render;
-$('show-branches').onchange = () => setOption('branches', $('show-branches').checked ? '' : '0');
 function closeDetails() {
   const params = hashParams();
   params.delete('run');
@@ -573,4 +578,7 @@ $('run-detail').addEventListener('click', (event) => {
   if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeDetails();
 });
 window.addEventListener('hashchange', followHash);
+new ResizeObserver(() => { if (plotted && activeView !== 'runs' && activeView !== 'compute') render(); }).observe($('progress-charts'));
+themePreference();
+chartTooltips($('chart-tip'));
 refresh();

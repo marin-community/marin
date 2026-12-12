@@ -10,7 +10,7 @@ import logging
 import math
 import re
 import statistics
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from typing import cast
@@ -45,6 +45,7 @@ from finestore.rl.run_records import (
     write_attempt,
 )
 from finestore.store import DataStore
+from iris.client.client import IrisClient
 from marin.execution.artifact import read_record
 from marin.rl.skyrl_records import (
     RecordedLaunch,
@@ -60,6 +61,7 @@ from rigging.redaction import redact_string, redact_value
 from rolloutengine.agents.pi.agent import PI_HARNESS
 
 from experiments.post_training import rl_gate as gate
+from experiments.post_training import rl_inference_activity
 from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_command import ISSUE_REPOSITORY, attempt_grafana_url, issue_number, visible_setting
 from experiments.post_training.rl_index import publish_result
@@ -157,6 +159,16 @@ def _storage_bytes(root: str, attempt_id: str) -> int | None:
         return None
 
 
+def _own_metrics(metrics: Mapping[int, Mapping[str, object]], attempt_id: str) -> Iterator[tuple[int, dict[str, float]]]:
+    for step, row in metrics.items():
+        if isinstance(sources := row.get(METRIC_ATTEMPT_IDS), dict):
+            yield step, {
+                key: float(value)
+                for key, value in row.items()
+                if sources.get(key) == attempt_id and type(value) in (int, float) and math.isfinite(value) and value >= 0
+            }
+
+
 def _attempt_diagnostics(
     attempt: AttemptRecord, preset: presets.Preset, metrics: Mapping[int, Mapping[str, object]]
 ) -> AttemptDiagnostics:
@@ -176,18 +188,7 @@ def _attempt_diagnostics(
         "waiting": "timing/step_wall/group_admission",
     }
     observed: dict[str, list[float]] = {phase: [] for phase in timings}
-    for step, row in metrics.items():
-        sources = row.get(METRIC_ATTEMPT_IDS)
-        if not isinstance(sources, dict):
-            continue
-        own = {
-            key: float(value)
-            for key, value in row.items()
-            if sources.get(key) == attempt.attempt_id
-            and type(value) in (int, float)
-            and math.isfinite(value)
-            and value >= 0
-        }
+    for step, own in _own_metrics(metrics, attempt.attempt_id):
         truncation = own.get("eval/all/length_stop_fraction")
         if truncation is not None and truncation <= 1:
             diagnostics.truncation[str(step)] = truncation
@@ -222,25 +223,11 @@ def _attempt_compute(attempt: AttemptRecord, metrics: Mapping[int, Mapping[str, 
     )
     if compute is None:
         return None
-    metric = "async/performance/cycle_seconds"
-    resumed_step = attempt.resumed_step or 0
     seconds = 0.0
-    for step in sorted(metrics):
-        if step <= resumed_step:
-            continue
-        values = metrics[step]
-        sources = values.get(METRIC_ATTEMPT_IDS)
-        cycle = values.get(metric)
-        if (
-            not isinstance(sources, dict)
-            or sources.get(metric) != attempt.attempt_id
-            or not isinstance(cycle, (int, float))
-            or not math.isfinite(cycle)
-            or cycle < 0
-        ):
-            continue
-        seconds += cycle
-        compute.step_gpu_hours[step] = seconds * compute.devices / 3600
+    for step, own in sorted(_own_metrics(metrics, attempt.attempt_id)):
+        if step > (attempt.resumed_step or 0) and (cycle := own.get("async/performance/cycle_seconds")) is not None:
+            seconds += cycle
+            compute.step_gpu_hours[step] = seconds * compute.devices / 3600
     return compute
 
 
@@ -589,6 +576,7 @@ def publish_runs(
     interrupted: bool = False,
     submitted_gate: gate.GateAddress | None = None,
     allow_unprepared: bool = False,
+    iris_client: IrisClient | None = None,
 ) -> PublicationOutcome:
     """Rebuild and upsert terminal or interrupted attempts, isolating publication failures."""
     if coordinator is None and issue is not None and (len(outputs) != 1 or attempt_id is None):
@@ -678,6 +666,8 @@ def publish_runs(
                     export_root = recorded_launch(receipt).export_root
                     record.diagnostics.storage_bytes = _storage_bytes(path, selected_id)
                     record.diagnostics.rollout_archive = _has_agentic_rollouts(export_root, receipt)
+                    if iris_client is not None:
+                        record.diagnostics.inference_activity = rl_inference_activity.read_activity(iris_client, receipt)
                 if issue is not None:
                     assigned = assign_issue(recorded_launch(receipt).export_root, receipt.run_id, selected_id, issue)
                     record = record.model_copy(update={"issue": assigned})
