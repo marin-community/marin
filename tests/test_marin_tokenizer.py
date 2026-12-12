@@ -193,6 +193,7 @@ def test_tool_definitions_rendered(marin_chat_tokenizer: MarinTokenizer):
     assert "final_answer" in rendered
     assert "When you send a message containing Python code" in rendered
     assert "python_exec" in rendered
+    assert "pass a json object with function name and arguments within <tool_call> </tool_call> tags:" in rendered
 
 
 def test_chat_processor_renders_tool_calls(marin_chat_tokenizer: MarinTokenizer):
