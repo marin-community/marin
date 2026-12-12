@@ -16,7 +16,7 @@ import pytest
 from taskcompendium.models import TextMessage
 from taskcompendium.pipeline.models import ImportRejection
 
-from experiments.post_training.task_curation.datasets.lean import lean_grade, numina, proofs
+from experiments.post_training.task_curation.datasets.lean import auxspec, lean_grade, numina, proofs
 from experiments.post_training.task_curation.datasets.lean.check_statements import (
     failed_unexpectedly,
     replies_record,
@@ -290,6 +290,74 @@ def test_the_verdict_is_the_last_json_line_even_when_a_name_holds_a_line_separat
     output = "replaying\n" + json.dumps({"ok": True, "targets": [entry]}, ensure_ascii=False) + "\n"
     assert json.loads(verdict_line(output)) == {"ok": True, "targets": [entry]}
     assert verdict_line("no verdict\n") is None
+
+
+def auxspec_row(**fields):
+    return {
+        "task_id": "auxspec-test/is-zero/equivalence",
+        "problem_id": "is-zero",
+        "family_id": "zero",
+        "difficulty": "easy",
+        "known_issues": [],
+        "split": "train",
+        "kind": "equivalence",
+        "checker_simp_proves": True,
+        "problem_statement": "Check whether a number is zero.",
+        "lean_prefix": "import Mathlib\n\ndef checkZero (n : Nat) : Bool := n == 0",
+        "lean_statement": "theorem check_iff_spec (n : Nat) : checkZero n ↔ n = 0 :=",
+        "lean_target": "check_iff_spec",
+        "reference_proof": "```lean4\nby simp [checkZero]\n```",
+        **fields,
+    }
+
+
+def test_auxspec_keeps_the_fenced_proof_out_of_the_prompt_and_marks_original_test_problems():
+    recipe = auxspec.sources()[0].config
+    assert recipe.source.files == ("data/train.parquet",)
+    row = auxspec_row()
+    task = converted_task(recipe, row)
+    assert contract(task) == {key: row[f"lean_{key}"] for key in ("prefix", "statement", "target")}
+    prompt = task.context.events[0]
+    assert isinstance(prompt, TextMessage)
+    assert row["lean_statement"] + " by\n  sorry" in prompt.content
+    assert "by simp [checkZero]" not in prompt.content
+    golden = auxspec.reference_proof(task).event
+    assert isinstance(golden, TextMessage)
+    assert golden.content == row["reference_proof"]
+    assert task.labels == {
+        "auxspec.source": "auxspec-test",
+        "auxspec.kind": "equivalence",
+        "auxspec.family_id": "zero",
+        "auxspec.checker_simp": "proved",
+    }
+
+
+def test_auxspec_correctness_has_no_checker_simp_result():
+    row = auxspec_row(
+        task_id="auxspec-test/is-zero/correctness",
+        kind="correctness",
+        checker_simp_proves=None,
+        lean_statement="theorem is_zero_correct : checkZero 0 :=",
+        lean_target="is_zero_correct",
+        reference_proof="```lean4\nby rfl\n```",
+    )
+    task = converted_task(auxspec.sources()[0].config, row)
+    assert task.labels["auxspec.kind"] == "correctness"
+    assert "auxspec.checker_simp" not in task.labels
+
+
+@pytest.mark.parametrize(
+    "fields, reason",
+    [
+        ({"split": "test"}, "unexpected_split"),
+        ({"reference_proof": ""}, "missing_input"),
+        ({"lean_target": "wrong"}, "ambiguous_target"),
+    ],
+)
+def test_auxspec_rejects_held_out_or_incomplete_rows(fields, reason):
+    result = convert_row(auxspec.sources()[0].config, auxspec_row(**fields))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == reason
 
 
 def test_a_numina_row_freezes_its_theorem_and_keeps_the_human_proof_for_the_golden_control(tmp_path, monkeypatch):
