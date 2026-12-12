@@ -166,7 +166,9 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(model_filter).to_have_value("control-models")
     expect(journey.page.get_by_text("Qwen fixture", exact=True)).to_have_count(0)
     preset_filter = journey.page.get_by_role("combobox", name="Preset", exact=True)
-    expect(preset_filter.locator("option")).to_have_text(["snowball · ad-hoc-training", "snowball · legacy-native-training"])
+    expect(preset_filter.locator("option")).to_have_text(
+        ["snowball · ad-hoc-training", "snowball · legacy-native-training"]
+    )
     model_filter.select_option(label="All models")
     expect(journey.page.get_by_text("Qwen fixture", exact=True)).to_be_visible()
     model_filter.select_option(label="Main control models")
@@ -379,7 +381,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         "is_control": False,
         "status": "failed",
         "evaluations": [],
-        "diagnostics": {"failure": "out of memory", "error_line": "CUDA out of memory"},
+        "diagnostics": {"failure": "out of memory", "error_line": "CUDA out of memory", "storage_bytes": 1024},
     }
     for record in (
         *controls,
@@ -397,7 +399,6 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         response = journey.page.request.post(api, data=record)
         assert response.ok, response.text()
 
-    journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
     health = journey.page.request.post(
         api.replace("/runs", "/control-health"),
         data={
@@ -410,6 +411,12 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         },
     )
     assert health.ok, health.text()
+    pending = journey.page.request.post(
+        api.replace("/runs", "/control-health"),
+        data={"model": "snowball", "preset": "learning-medium", "pending": 0},
+    )
+    assert pending.ok, pending.text()
+    journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
     journey.page.get_by_role("combobox", name="Preset", exact=True).select_option(label="snowball · learning-medium")
     chart = journey.page.get_by_role("group", name=metric, exact=True)
     expect(chart.locator("line.history-global")).to_have_count(3)
@@ -526,7 +533,8 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     page.get_by_role("checkbox", name="Starting score").check()
     expect(chart.locator(".start-line")).to_have_count(1)
     page.get_by_role("checkbox", name="Truncated replies").check()
-    expect(chart.locator("circle.history-branch + title")).to_contain_text("17.0% truncated replies")
+    tooltip = chart.locator("circle.history-branch + title")
+    expect(tooltip).to_contain_text("1.41 control SD · 20.0 pp from step 0 · 17.0% truncated replies")
     page.get_by_role("combobox", name="Scores").select_option("code")
     expect(page.get_by_role("group", name="eval_lite/family/code/mean", exact=True)).to_be_visible()
     page.get_by_role("combobox", name="Scores").select_option("")
@@ -536,10 +544,15 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     page.get_by_role("combobox", name="Sort").select_option("storage")
     candidate_row = page.get_by_role("row").filter(has_text=branch["label"])
     expect(candidate_row).to_contain_text("1.9 GiB")
+    expect(page.locator("#attempts tr").first).to_contain_text(branch["label"])
     expect(candidate_row.get_by_role("link", name="Rollouts")).to_have_attribute("href", re.compile(r"view=rollouts$"))
     expect(page.get_by_role("row").filter(has_text=failed["label"])).to_contain_text("out of memory")
     candidate_row.get_by_role("button", name=f"Compare {branch['label']}").click()
     compare = page.get_by_role("dialog", name="Compare attempts")
+    expect(compare.get_by_role("columnheader", name="control-0 · control-0").first).to_be_visible()
+    expect(
+        compare.get_by_role("columnheader", name="branch-at-first-preset · branch-at-first-preset").first
+    ).to_be_visible()
     expect(compare.get_by_role("link", name="Compare commits on GitHub")).to_be_visible()
     expect(compare.locator("tr").filter(has_text="skyrl.trainer.seed")).to_be_visible()
     expect(compare.locator("tr").filter(has_text="skyrl.trainer.max_steps")).to_have_count(0)
@@ -549,5 +562,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     page.get_by_role("link", name="snowball · speed-medium").click()
     expect(page.get_by_role("group", name="Step time · waiting")).to_be_visible()
     page.get_by_role("button", name="Overview", exact=True).click()
-    expect(page.locator("#control-health")).to_contain_text("2/5")
-    expect(page.locator("#control-health")).to_contain_text("submitted · 2026-11-08")
+    health_row = page.locator("#control-health tr").filter(has_text="snowball · learning-medium")
+    expect(health_row.get_by_role("cell")).to_have_text(
+        ["snowball · learning-medium", controls[0]["preset_version"], "2/5", "submitted · 2026-11-08", "0", "0"]
+    )

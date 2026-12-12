@@ -282,36 +282,61 @@ function openVersion(run, marker) {
 }
 function renderPlots(history) {
   const params = hashParams(), preset = $('progress-preset').value;
-  const controls = controlHistory(history);
+  if (plotted?.preset !== preset || plotted?.history !== history) {
+    plotted = { preset, history, controls: controlHistory(history), charts: new Map() };
+    $('progress-charts').replaceChildren();
+  }
+  const { controls, charts, trend } = plotted;
   const branch = $('control-branch'), selectedBranch = branch.value;
   const availableBranches = ['main', ...[...controls.keys()].filter((name) => name !== 'main').sort()];
-  branch.replaceChildren(...availableBranches.map((value) => element('option', value, { value })));
-  if (availableBranches.includes(selectedBranch)) branch.value = selectedBranch;
+  if (!sameValues([...branch.options].map((option) => option.value), availableBranches)) {
+    branch.replaceChildren(...availableBranches.map((value) => element('option', value, { value })));
+    if (availableBranches.includes(selectedBranch)) branch.value = selectedBranch;
+  }
   $('control-branch-label').hidden = availableBranches.length === 1;
   const axis = $('progress-axis').value;
   const computeAxis = axis === 'compute';
   const detailed = activeView === 'presets';
-  const plotKey = [generation, preset, branch.value, axis, params.get('family'), detailed, $('show-branches').checked,
-    ...Object.keys(PLOT_OPTIONS).map((key) => params.has(key)), plotted?.preset === preset ? plotted.trend : null];
-  if (sameValues(plotted?.key, plotKey)) return;
-  const trend = plotKey.at(-1);
-  plotted = { key: plotKey, preset, trend };
-  const family = detailed ? params.get('family') ?? '' : '';
-  const { hasMeasurements, missing, families } = showProgress($('progress-charts'), history, controls.get(branch.value) ?? [],
-    $('show-branches').checked, route, axis, {
-      family, trend, openVersion, speed: detailed && JSON.parse(preset)[1].startsWith('speed-'),
-      showBand: detailed && params.has('band'), showInitial: detailed && params.has('initial'),
-      showTruncation: detailed && params.has('truncation'),
+  $('version-detail').hidden = !detailed;
+  const family = detailed ? params.get('family') ?? '' : '', showBranches = $('show-branches').checked;
+  const key = [branch.value, axis, family, showBranches, detailed ? trend : null];
+  let chart = charts.get(activeView);
+  if (!sameValues(chart?.key, key)) {
+    const container = element('div', null, { class: 'progress-group' });
+    const result = showProgress(container, history, controls.get(branch.value) ?? [], showBranches, route, axis, {
+      family, trend: detailed ? trend : null, openVersion,
+      speed: detailed && JSON.parse(preset)[1].startsWith('speed-'),
     });
-  const select = $('family-filter');
-  select.replaceChildren(element('option', 'Average', { value: '' }),
-    ...families.map((value) => element('option', value, { value })));
-  select.value = families.includes(family) ? family : '';
-  $('version-detail').replaceChildren();
+    if (chart) chart.container.replaceWith(container);
+    else $('progress-charts').append(container);
+    chart = { key, container, ...result };
+    charts.set(activeView, chart);
+    $('version-detail').replaceChildren();
+  }
+  for (const entry of charts.values()) entry.container.hidden = entry !== chart;
+  if (detailed) {
+    const select = $('family-filter');
+    if (!sameValues([...select.options].map((option) => option.value), ['', ...chart.families])) {
+      select.replaceChildren(element('option', 'Average', { value: '' }),
+        ...chart.families.map((value) => element('option', value, { value })));
+    }
+    select.value = chart.families.includes(family) ? family : '';
+    chart.container.classList.toggle('show-band', params.has('band'));
+    chart.container.classList.toggle('show-initial', params.has('initial'));
+    const truncation = params.has('truncation');
+    if (chart.truncation !== truncation) {
+      for (const title of chart.container.querySelectorAll('title[data-truncation]')) {
+        const suffix = title.dataset.truncation;
+        if (truncation) title.textContent += suffix;
+        else if (title.textContent.endsWith(suffix)) title.textContent = title.textContent.slice(0, -suffix.length);
+      }
+      chart.truncation = truncation;
+    }
+  }
   $('compute-caption').hidden = !computeAxis;
   $('control-legend').textContent = computeAxis ? 'Controls' : 'Comparable controls';
   $('global-legend').hidden = computeAxis;
-  const empty = $('progress-empty');
+  const empty = $('progress-empty'), { hasMeasurements, missing } = chart;
   empty.hidden = hasMeasurements && !missing;
   empty.textContent = missing ? `${missing} attempt${missing === 1 ? '' : 's'} without recorded training H100-hours.`
     : 'No measurements for the selected preset and branches.';

@@ -20,7 +20,7 @@
   font-size: 13px;
 }
 .progress-legend span { color: var(--series-color); }
-#progress-charts {
+.progress-group {
   display: grid;
   gap: 1rem;
   grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
@@ -56,6 +56,7 @@
 #compare-body td { overflow-wrap: anywhere; }
 .control-band { fill: #1f5c4a29; pointer-events: none; }
 .start-line { fill: none; stroke: #8a632d; stroke-dasharray: 6 3; stroke-width: 1.8; pointer-events: none; }
+.progress-group:not(.show-band) .control-band, .progress-group:not(.show-initial) .start-line { display: none; }
 .history-marker[role="button"] { cursor: pointer; pointer-events: stroke; stroke-width: 3; }
 body:not([data-view="runs"]) .storage-cell { display: none; }
 body[data-view="presets"] #run-filters label:not(:first-child) { display: none; }

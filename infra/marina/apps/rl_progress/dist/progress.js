@@ -100,14 +100,14 @@ export function svg(tag, attributes, label) {
 }
 
 function plot(metric, controls, branches, route, options) {
-  const { computeAxis, showBand, showInitial, showTruncation, openVersion } = options;
+  const { computeAxis, openVersion } = options;
   const isTiming = metric === trainerTime || metric.startsWith('Step time · ');
   const chart = svg('svg', { viewBox: '0 0 680 200', role: 'group', 'aria-label': metric, class: 'progress-chart' });
   const points = [...controls, ...branches].sort((a, b) => a.time - b.time);
   const values = points.flatMap(({ value, facts }) => [
     value,
-    ...(showBand && facts?.band ? [facts.band[0] - facts.band[1], facts.band[0] + facts.band[1]] : []),
-    ...(showInitial && facts?.initial != null ? [facts.initial] : []),
+    ...(facts?.band ? [facts.band[0] - facts.band[1], facts.band[0] + facts.band[1]] : []),
+    ...(facts?.initial != null ? [facts.initial] : []),
   ]);
   const low = Math.min(...values), high = Math.max(...values), padding = Math.max(.025, (high - low) * .12);
   const timingDigits = high === low ? 1 : Math.max(1, Math.min(4, 1 - Math.floor(Math.log10(high - low))));
@@ -127,7 +127,7 @@ function plot(metric, controls, branches, route, options) {
     chart.append(svg('line', { x1: 55, x2: 650, y1: y(value), y2: y(value), class: 'history-grid' }),
       svg('text', { x: 50, y: y(value) + 3, 'text-anchor': 'end' }, format(value)));
   }
-  if (showBand) {
+  if (points.some((point) => point.facts?.band)) {
     const ordered = computeAxis ? [...points].sort((a, b) => a.hours - b.hours) : points;
     for (const [index, point] of ordered.entries()) {
       if (!point.facts?.band) continue;
@@ -139,16 +139,14 @@ function plot(metric, controls, branches, route, options) {
         'aria-label': `Control mean ± one SD · ${count} attempts` }));
     }
   }
-  if (showInitial) {
-    const starting = points.filter((point) => point.facts?.initial != null);
-    if (starting.length) {
+  const starting = points.filter((point) => point.facts?.initial != null);
+  if (starting.length) {
       const coords = starting.map((point) => `${x(point)},${y(point.facts.initial)}`);
       if (starting.length === 1) {
         const point = starting[0], v = y(point.facts.initial);
         coords.splice(0, 1, `${x(point) - 8},${v}`, `${x(point) + 8},${v}`);
       }
       chart.append(svg('polyline', { points: coords.join(' '), class: 'start-line', 'aria-label': 'Starting score' }));
-    }
   }
   for (const [index, point] of (computeAxis ? [] : controls).entries()) {
     const previous = controls[index - 1];
@@ -186,12 +184,12 @@ function plot(metric, controls, branches, route, options) {
       const label = `${point.run.label} · ${format(point.value)}`;
       const link = svg('a', { href: route(point.run), 'aria-label': label });
       const facts = point.facts ?? {};
-      link.append(svg('circle', { cx: x(point), cy: y(point.value), r: 4.5, class: className }),
-        svg('title', {}, `${label} · ${provenance(point.run)} · ${new Date(point.time).toISOString()} · ${point.run.attempt_id}`
+      const title = svg('title', {}, `${label} · ${provenance(point.run)} · ${new Date(point.time).toISOString()} · ${point.run.attempt_id}`
           + (point.run.compute ? ` · ${computeLabel(point.run.compute)}` : '')
           + (facts.noise != null ? ` · ${((isTiming ? -1 : 1) * facts.noise).toFixed(2)} control SD` : '')
-          + (showInitial && facts.gain != null ? ` · ${(100 * facts.gain).toFixed(1)} pp from step 0` : '')
-          + (showTruncation && facts.truncation != null ? ` · ${score(facts.truncation)} truncated replies` : '')));
+          + (facts.gain != null ? ` · ${(100 * facts.gain).toFixed(1)} pp from step 0` : ''));
+      if (facts.truncation != null) title.dataset.truncation = ` · ${score(facts.truncation)} truncated replies`;
+      link.append(svg('circle', { cx: x(point), cy: y(point.value), r: 4.5, class: className }), title);
       chart.append(link);
     }
   }

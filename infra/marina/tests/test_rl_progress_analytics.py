@@ -48,6 +48,8 @@ def test_control_spread_uses_eligible_comparable_replicates():
     assert chart["candidate"]["eval/mean"]["noise"] == pytest.approx(0.2 / sqrt(0.02))
     candidate["evaluations"][0]["evaluation_score"]["comparability"] = "tasks-b"
     assert not any(row[1] == "candidate" for row in preset_view(population)["trend"])
+    population.extend([attempt("new-version", 0.6, 4) | {"preset_version": "changed"}, attempt("rollback", 0.3, 5)])
+    assert {row[1] for row in preset_view(population)["trend"] if row[3]} == {"new-version", "rollback"}
 
 
 def test_version_diff_preserves_missing_and_null_settings():
@@ -78,8 +80,8 @@ def test_weekly_resources_count_kept_output_once_and_weight_idle_time():
             },
         }
         for key, outcome, day, size, idle, observed in (
-            ("lost", "failed", "2026-12-01T00:00:00Z", 70, 3, 12),
-            ("finished", "succeeded", "2026-12-02T00:00:00Z", 110, 9, 12),
+            ("lost", "failed", "2026-12-01T00:00:00Z", 70, 1, 6),
+            ("finished", "succeeded", "2026-12-02T00:00:00Z", 110, 9, 18),
         )
     ]
     resources = preset_view(rows)["resources"]
@@ -90,6 +92,6 @@ def test_weekly_resources_count_kept_output_once_and_weight_idle_time():
         "preempted hours": 5,
         "succeeded hours": 5,
         "measured runs": 2,
-        "idle seconds": 12,
+        "idle seconds": 10,
         "observed seconds": 24,
     }

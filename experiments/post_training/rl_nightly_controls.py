@@ -188,6 +188,8 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
             status = "pending"
             try:
                 target = f"{model}/{preset.name}"
+                version = rl_gate.config_version(rl_gate.compose_preset(preset))
+                entry.version = version
                 if key in blocked:
                     print(f"Skipping {target}: pending record")
                     continue
@@ -196,8 +198,6 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                     print(f"Skipping {target}: active coordinator")
                     entry.pending = 1
                     continue
-                version = rl_gate.config_version(rl_gate.compose_preset(preset))
-                entry.version = version
                 if nightly and model == MOCHI.model:
                     count = 1
                 else:

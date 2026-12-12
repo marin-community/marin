@@ -136,14 +136,13 @@ def preset_view(rows: list[dict]) -> dict:
                 bands[version, metric] = (statistics.mean(values), statistics.stdev(values), protocols[0], len(values))
 
     history = sorted(
-        (by_key[(control.run_id, control.attempt_id)] for control in controls), key=lambda row: _day(row) or ""
+        (by_key[(control.run_id, control.attempt_id)] for control in controls if control.preset_version),
+        key=lambda row: row.get("started_at") or _day(row) or "",
     )
     markers = {}
-    first_by_version = {}
-    for row in history:
-        if row.get("preset_version"):
-            first_by_version.setdefault(row["preset_version"], row)
-    for before, after in pairwise(first_by_version.values()):
+    for before, after in pairwise(history):
+        if before["preset_version"] == after["preset_version"]:
+            continue
         changes = configuration_changes(
             _config_for_version(before.get("launch_config")), _config_for_version(after.get("launch_config"))
         )

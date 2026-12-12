@@ -647,7 +647,8 @@ def test_snowball_publication_updates_attempts_and_publishes_controls(rl_progres
         ("worker_failed", "Task preempted", None, "preempted"),
         ("failed", "Torch OutOfMemoryError: allocator", 1, "out of memory"),
         ("failed", "Task deadline exceeded", 137, "timeout"),
-        ("failed", "ValueError: shape mismatch", 2, "crash"),
+        ("failed", "ValueError: shape mismatch", None, "crash"),
+        ("failed", "", 2, "crash"),
         ("worker_failed", "Worker unreachable", None, "infrastructure"),
         ("killed", "", 137, "cancelled"),
         ("failed", "", 137, "unknown"),
@@ -657,8 +658,8 @@ def test_publication_classifies_recorded_terminal_evidence(state, error, code, r
     assert publication._failure_reason(state, error, code) == reason
 
 
-def test_terminal_storage_reuses_its_cached_listing():
-    root = "memory://tracker-fixture/run"
+def test_terminal_storage_reuses_its_cached_listing(tmp_path):
+    root = f"memory://tracker-fixture/{tmp_path.as_posix().strip('/')}/run"
     fs, path = url_to_fs(root)
     try:
         fs.pipe(f"{path}/checkpoint/tensor", b"x" * 31)
