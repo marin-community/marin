@@ -2,9 +2,8 @@
 
 The December 2026 post-training eval policy ([#12156](https://github.com/marin-community/marin/issues/12156)). It runs
 the same 23 benchmarks as [`configs/mini_2026_11_30/`](../../../configs/mini_2026_11_30/README.md) (17 chat and 6
-agentic benchmarks, complete item sets, full trial counts) across Marin's 14 comparison baselines, upgrading from the
-mini's 65,536 chat cap, legacy agent protocols, and `gpt-oss-120b` judge to 131,072 chat caps, `full-context` agent
-protocols, and `meta/muse-spark-open`.
+agentic benchmarks, complete item sets, full trial counts) across Marin's 14 comparison baselines, using 131,072 chat
+caps, `full-context` agent protocols, and OpenRouter `deepseek/deepseek-v4.1-flash-1017` as the single judge.
 
 ```bash
 uv run python -m experiments.evaluation.policy.cli show --policy marin-2026-12-10
@@ -40,7 +39,7 @@ than a policy-wide window cap:
   full output cap.
 - **Agent (6)**: Terminal-Bench 2.1 (3 trials), DS-1000, OT-TBLite (3 trials), SWE-bench Multilingual, SWE-bench Pro
   HARD, and SWE-bench Science, all under `full-context` (full served context window, 32,768-token per-turn reply cap).
-- **Judges**: OpenRouter `meta/muse-spark-open` (pinned to Fireworks, `reasoning_effort: low`, intentionally overriding
-  FrontierScience's default `high` judge effort) for SimpleQA Verified, FACTS Grounding v2, IMO-AnswerBench,
-  FrontierScience (Olympiad & Research), and MultiChallenge; OpenRouter `z-ai/glm-5.3-flash` (pinned to Together) for
-  IMO-ProofBench and PHYSICS-Verified. All judges authenticate with `secret:OPENROUTER_API_KEY`.
+- **Judges**: OpenRouter `deepseek/deepseek-v4.1-flash-1017` (pinned to `deepinfra/fp8`, `reasoning_effort: low`,
+  intentionally overriding FrontierScience's default `high` judge effort) across all 8 judged benchmarks (SimpleQA
+  Verified, FACTS Grounding v2, IMO-AnswerBench, IMO-ProofBench, PHYSICS-Verified, FrontierScience Olympiad & Research,
+  and MultiChallenge), authenticating with `secret:OPENROUTER_API_KEY`.
