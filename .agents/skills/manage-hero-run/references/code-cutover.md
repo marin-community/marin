@@ -65,7 +65,8 @@ Verify:
   checkpoint first. Never create another W&B fork for rollback.
 - Object-storage headroom, checked again right before requesting the handoff.
   Temporary checkpoints, which the hero writes hourly, go to `hero-checkpoints`
-  in US-EAST-08A (100 TiB quota); permanent checkpoints go to
+  in US-EAST-08A. That zone's quota also covers `marin-us-east-08a`, the shared
+  scratch bucket for every CoreWeave cluster. Permanent checkpoints go to
   `marin-us-east-02a` in US-EAST-02A, whose quota all Marin work shares. At
   quota CoreWeave suspends writes for the whole zone, and the hero's next save
   hangs without an error (#8506, 2026-09-23).
