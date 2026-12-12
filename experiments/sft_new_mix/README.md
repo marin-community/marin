@@ -40,3 +40,21 @@ see the dataset card for attribution and provenance details.
 
 This directory defines sources for a future matched-token control and candidate
 comparison using the Snowball SFT launcher.
+
+## Opt-in CoT looping filter
+
+`cot_looping.with_cot_looping_filter(sources)` replaces four leaves with
+copies that drop rows whose final reasoning loops
+([#12846](https://github.com/marin-community/marin/issues/12846)). The
+detector is `marin.datakit.cot_looping`.
+
+| Leaf | Rule | Tokens kept |
+|---|---|---:|
+| `science_v2/vendor` | prose screen (dense rechecking or repeated restarts) | about 5.6% |
+| `math_v3/train`, `math_v4/train`, `math_v2/high` | prose screen and final boxed answer found in the first half of the reasoning, then restated at least 5 times | about 88–90% |
+
+Each filtered source appends one step to the source's normalized output, so
+`all_sft_sources()`, `candidate_sft_sources_v1()` and their step identities
+are unchanged. The rough token count, and so the default mixing weight, is
+scaled by the measured share of tokens kept. Rows whose final turn has no
+closed reasoning block are kept and counted under `cot_looping/skipped/*`.
