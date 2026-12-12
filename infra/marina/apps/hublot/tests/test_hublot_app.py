@@ -542,6 +542,20 @@ def test_rollout_search_matches_json_encoded_provider_arguments(
     assert term.casefold() in match["snippet"].casefold()
 
 
+def test_rollout_search_uses_the_latest_conversation(api: TestClient, saved_archive: SimulatedS3) -> None:
+    updated = rollout_fixture("eval", "shared", size=350, task="Revised eval task", eval_step=50)
+    followup, initial = updated.conversations
+    initial = initial.model_copy(update={"messages": initial.messages[:-1]})
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([replace(updated, conversations=(followup, initial))], {})
+
+        page = rollout_page(api, sort="generated_tokens", order="desc")
+        assert page["rows"][0]["generated_tokens"] == 352
+        hits = rollout_page(api, q="STRASSE.PY", sort="generated_tokens", order="desc")
+    assert hits["total"] == 26
+    assert all(row["attempt_id"] != "eval" for row in hits["rows"])
+
+
 def test_rollout_detail_rejects_a_manifest_outside_the_archive(
     api: TestClient, saved_archive: SimulatedS3, tmp_path: Path
 ) -> None:
