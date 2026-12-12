@@ -41,7 +41,6 @@ from iris.client.client import IrisClient, IrisContext, iris_ctx
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import PROXY_TIMEOUT_METADATA_KEY, EndpointAccess, Entrypoint, EnvironmentSpec
 from iris.rpc import job_pb2
-from marin.datakit.chat_template import MARIN_CHAT_TEMPLATE
 from marin.external_dependencies import VLLM_GPU_RELEASE, VllmGpuRelease, VllmGpuWheel
 from marin.inference.backend import ModelSpec
 from marin.inference.chat_template_protocol import protocol_for_chat_template
@@ -65,6 +64,7 @@ from rigging.log_setup import configure_logging
 from rigging.network import interface_for_ipv4
 from rigging.secrets import resolve_secret_spec
 from rigging.timing import Duration
+from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
 logger = logging.getLogger(__name__)
 
