@@ -366,7 +366,6 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
-        replace(_TRAIN_LONG_AGENTIC, name="train-long-agentic-big-mochi", batch_mix=_BIG_MOCHI_BATCH_MIX),
         agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(
             _AGENTIC_UPDATES
         ),
