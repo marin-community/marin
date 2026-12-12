@@ -23,7 +23,7 @@ tab link for attempts with an archived agentic rollout. **Compute** groups reser
 compute and failures by terminal week and preset. Storage totals count each listed
 output root once. Missing storage, timing and inference telemetry appears as unavailable.
 
-The table starts with the newest 50 matching runs. **Show more** adds the next 50.
+The table starts with the newest 25 matching runs. **Show more** adds the next 25.
 Each row has an attempt picker and links to recorded W&B, Grafana, issue, commit,
 and Iris details. Click the row or press Enter to open its selected attempt.
 The detail dialog also links to the recorded branch or PR, composed configuration,

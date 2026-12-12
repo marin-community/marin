@@ -3,7 +3,7 @@ import { GB200_H100_EQUIVALENT, computeLabel, controlHistory, element, formatByt
 const $ = (id) => document.getElementById(id);
 const CONTROL_MODELS = 'control-models';
 const REPOSITORY = 'https://github.com/marin-community/marin';
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 25;
 const FILTERS = {
   model: 'model-filter', kind: 'kind-filter', status: 'status-filter', user: 'user-filter',
   q: 'search-filter', issue: 'issue-filter', within: 'age-filter',
