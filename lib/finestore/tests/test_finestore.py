@@ -154,7 +154,7 @@ def test_iter_rows_streams_latest_values_in_primary_key_order(archive_root):
     ]
 
 
-def test_projected_fragments_resolve_versions_across_compaction(archive_root):
+def test_shard_batches_resolve_versions_across_compaction(archive_root):
     with DataStore.open(archive_root, writer_id="w1") as store:
         store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
         with store.transaction() as transaction:
@@ -176,14 +176,14 @@ def test_projected_fragments_resolve_versions_across_compaction(archive_root):
     after = ReadView(archive_root)
 
     def scores(view: ReadView) -> list[dict]:
-        fragments = view.projected_fragments("samples", columns=["payload.list.element.score"], batch_size=1)
+        shards = view.shard_batches("samples", columns=["payload.list.element.score"], batch_size=1)
         outputs = []
-        for fragment in reversed(fragments):
-            with closing(fragment):
-                for rows, identity in fragment:
-                    payload = rows["payload"]
+        for shard in reversed(shards):
+            with closing(shard):
+                for batch in shard:
+                    payload = batch.rows["payload"]
                     assert payload.type.value_type.names == ["score"]
-                    output = identity.append_column("score", payload.values.field("score"))
+                    output = batch.identity.append_column("score", payload.values.field("score"))
                     outputs.append(pa.Table.from_batches([output]))
         return (
             newest_rows(pa.concat_tables(outputs, promote_options="permissive"), ("doc_id",))

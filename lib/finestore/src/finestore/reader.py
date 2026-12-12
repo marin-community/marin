@@ -16,7 +16,7 @@ from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
-from typing import BinaryIO, ClassVar, Protocol, TypeVar, cast
+from typing import BinaryIO, ClassVar, NamedTuple, Protocol, TypeVar, cast
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -49,6 +49,8 @@ from finestore.merge import key_values, merge_sorted_runs, newest_indices, sorte
 _SUPPORTED_OPS = frozenset({"==", "!=", "in"})
 MAX_DESCRIPTOR_READS = 4
 _READ_CACHE_BYTES = 64 * 1024 * 1024
+# Limit the compressed bytes held by each active shard iterator.
+_SHARD_BUFFER_BYTES = 32 * 1024 * 1024
 # An ordered read slices each decoded row group into tables of about this many bytes.
 _MERGE_BATCH_BYTES = 1024 * 1024
 # A shard reads row groups ahead up to this many decoded bytes: one full-width 4 MB group, or many
@@ -938,6 +940,13 @@ class _ReadOperations:
         return self.read_blob(ref.key)
 
 
+class ShardBatch(NamedTuple):
+    """Selected fields and their primary keys and versions, in matching row order."""
+
+    rows: pa.RecordBatch
+    identity: pa.RecordBatch
+
+
 class ReadView(_ReadOperations):
     """A read-only archive view pinned to one commit token."""
 
@@ -955,24 +964,16 @@ class ReadView(_ReadOperations):
         self._cache_bytes = cache_bytes
         self._filesystem_lock = threading.Lock()
 
-    def projected_fragments(
-        self, table: str, *, columns: Sequence[str], batch_size: int, max_shard_buffer_bytes: int = 0
-    ) -> tuple[Generator[tuple[pa.RecordBatch, pa.RecordBatch], None, None], ...]:
-        """Read selected fields from a pinned table.
+    def shard_batches(self, table: str, *, columns: Sequence[str], batch_size: int) -> Sequence[Generator[ShardBatch]]:
+        """Return one lazy iterator per shard in this snapshot.
 
-        Return one lazy iterator per shard. Each yields pairs of Arrow batches
-        with up to ``batch_size`` rows in the same order. The first batch contains
-        the requested fields present in the shard. The second contains primary
-        keys and row versions. Schemas can vary by shard. Use Parquet paths in
-        ``columns`` to select nested fields.
+        Each batch pairs up to ``batch_size`` rows with their keys and versions.
+        Use Parquet paths to select nested fields. Schemas can vary by shard.
+        Close any iterator you stop early.
 
-        The iterator applies the snapshot's history cutoff. It can yield
-        superseded rows. Attach one result per input row to its keys and versions
-        in the original row order. To select the current rows, combine the results
-        from all the iterators in this call and use ``finestore.merge.newest_rows``.
-
-        FineStore reads file ranges by default. Use ``max_shard_buffer_bytes`` to
-        read whole shards up to that size. Close any iterator you stop early.
+        The snapshot's history cutoff applies, but superseded rows can remain.
+        Attach each result to its identity in row order, then combine all shards
+        and call ``finestore.merge.newest_rows`` to select the latest row per key.
         """
         shards = self.list_shards(table)
         if not shards:
@@ -982,11 +983,13 @@ class ReadView(_ReadOperations):
         implicit = set(identity).difference(columns)
         filesystem = self._filesystem(table)
         history_floor = self._history_floor
+        buffer_limit = min(self._cache_bytes, _SHARD_BUFFER_BYTES)
 
-        def read(shard: Shard) -> Generator[tuple[pa.RecordBatch, pa.RecordBatch], None, None]:
+        def read(shard: Shard) -> Generator[ShardBatch]:
             with ExitStack() as stack:
                 source = stack.enter_context(filesystem.open_input_file(shard.path))
-                buffered = shard.size_bytes <= max_shard_buffer_bytes
+                # One GET avoids a round trip per column and row group on small shards.
+                buffered = shard.size_bytes <= buffer_limit
                 if buffered:
                     source = stack.enter_context(pa.BufferReader(source.read_buffer(shard.size_bytes)))
                 parquet = stack.enter_context(pq.ParquetFile(source, pre_buffer=not buffered))
@@ -1001,7 +1004,7 @@ class ReadView(_ReadOperations):
                     batch = _rows_above_history_floor(batch, history_floor)
                     rows = batch.select([name for name in batch.column_names if name not in implicit])
                     identity_batch = batch.select([name for name in identity if name in batch.column_names])
-                    yield rows, identity_batch
+                    yield ShardBatch(rows, identity_batch)
 
         return tuple(read(shard) for shard in shards)
 

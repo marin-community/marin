@@ -153,10 +153,12 @@ user commit for each primary key before applying filters on non-key columns. Com
 preserves each row's original commit sequence, so reorganizing files never makes an
 older value outrank a concurrent write.
 
-Use `ReadView.projected_fragments` to summarize wide rows in batches. For example,
-count tokens in each conversation and keep the count with its key and version.
-Call `finestore.merge.newest_rows` across all fragments to keep the latest result
-per key. [Projected read API](src/finestore/reader.py)
+Use [`ReadView.shard_batches`](src/finestore/reader.py) to summarize wide rows.
+For example, count tokens in each conversation in `batch.rows` and attach the
+counts to `batch.identity` in the same order. Combine the results from all shards
+and call `finestore.merge.newest_rows` to keep the latest result per key.
+This reader can fetch small shards in one request when they fit in the view’s
+cache. It reads selected ranges from larger shards.
 
 Each shard records the range of primary keys it holds when the key columns are
 strings and integers. A lookup with `==` on a prefix of the primary key, or `in` on its
