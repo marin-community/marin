@@ -7,9 +7,15 @@ import os
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from verifyit.grade import InvalidTask, Reward, Status, scored
+
+
+def grading_in_thread(grader, spec, candidate):
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(grader, spec, candidate).result()
 
 
 def grading_with_child(receipt: str, behavior: str):

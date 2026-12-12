@@ -20,6 +20,7 @@ from verifyit.grade import grade as dispatch
 from verifyit.modes import grade_math
 from verifyit.modes.grade_exact import grade_exact_candidate
 from verifyit.spec import ExactSpec, MathProfile, MathSpec, MathType, render_spec
+from verifyit.test_support import grading_in_thread
 
 
 def _answer(workspace: Path, text: str) -> None:
@@ -516,6 +517,35 @@ def test_math_grades_from_a_worker_thread(tmp_path):
     worker.start()
     worker.join()
     assert results[0].status == Status.SCORED and results[0].reward == 1.0
+
+
+@pytest.mark.parametrize("grader", [grade_math.grade_math_candidate, grade_math.grade_math_text_candidate])
+def test_threaded_symbolic_math_times_out_and_scores_failure(grader):
+    # This exact binomial requires unbounded integer arithmetic without a deadline.
+    # The outer worker also bounds the regression on the former implementation.
+    result = call_bounded(
+        grading_in_thread,
+        grader,
+        MathSpec(expected="1"),
+        r"\binom{1000000000}{500000000}",
+        timeout=15,
+    )
+    assert result.status == Status.SCORED
+    assert result.reward == 0.0
+    assert result.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE
+
+
+def test_threaded_symbolic_worker_preserves_valid_answers_and_invalid_references():
+    assert (
+        call_bounded(
+            grading_in_thread, grade_math.grade_math_candidate, MathSpec(expected="1/2"), "0.5", timeout=15
+        ).reward
+        == 1.0
+    )
+    with pytest.raises(InvalidTask):
+        call_bounded(
+            grading_in_thread, grade_math.grade_math_candidate, MathSpec(expected=r"\frac{1}{0}"), "1", timeout=15
+        )
 
 
 @pytest.mark.parametrize(

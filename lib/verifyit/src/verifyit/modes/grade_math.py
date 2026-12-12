@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from verifyit.compat import StrEnum
+from verifyit.execution.worker import call_bounded
 from verifyit.grade import (
     GradingInfraError,
     InvalidTask,
@@ -60,8 +61,7 @@ MATH_DEADLINE_COMPARISON = "comparison"
 """Which grading step ran out: the reference parse is a task property, while the
 candidate parse and the comparison follow the reply."""
 TIMEOUT = 5
-"""Seconds math-verify may spend parsing or comparing one expression. Its timeout arms
-``signal.alarm``, which only the main thread may do, so a worker thread runs without it."""
+"""Seconds for a symbolic operation, or the whole subprocess call from a worker thread."""
 
 
 def _timeout() -> int:
@@ -583,7 +583,20 @@ def validate_math(spec: MathSpec) -> None:
 
 def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
     """Score extracted math content under the task's parsing profile."""
+    if threading.current_thread() is not threading.main_thread():
+        return _bounded_math_grade(grade_math_candidate, spec, candidate)
     return _grade_extracted_math(spec, candidate, _parse)
+
+
+def _bounded_math_grade(function: Callable[[MathSpec, str], Reward], spec: MathSpec, candidate: str) -> Reward:
+    try:
+        return call_bounded(function, spec, candidate, timeout=TIMEOUT)
+    except TimeoutError:
+        return scored(0.0, reason="math_verifier_timeout", code=MATH_VERIFIER_DEADLINE, phase="worker")
+    except GradingInfraError as error:
+        if error.detail.get("code") != MATH_VERIFIER_DEADLINE:
+            raise
+        return scored(0.0, reason="math_verifier_timeout", **error.detail)
 
 
 def _grade_extracted_math(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
@@ -782,6 +795,8 @@ def _grade_symbolic(spec: MathSpec, workspace: Path) -> Reward:
 
 def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     """Extract math under the task's parsing profile and grade the result."""
+    if threading.current_thread() is not threading.main_thread():
+        return _bounded_math_grade(grade_math_text_candidate, spec, text)
     if spec.profile is MathProfile.RAW:
         return grade_math_candidate(spec, text)
     if BOXED in text:

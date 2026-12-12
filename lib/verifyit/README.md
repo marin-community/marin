@@ -105,6 +105,11 @@ explicitly states those symbols are positive. If ordinary comparison fails, the 
 whether the parsed scalar expressions simplify to exactly the same value under those assumptions.
 The default is an empty list, so unrestricted variables keep their usual comparison.
 
+Calls to symbolic math grading from a worker thread run in a subprocess with a five-second
+wall-clock budget, including startup. On expiry, the process group is killed and the answer
+receives score zero with a `math_verifier_deadline` detail. Valid results and invalid-reference
+errors retain their normal meaning. Main-thread callers retain math-verify's per-operation alarms.
+
 Numeric `expected` is a required literal string; `tolerance_abs` and `tolerance_rel`
 are required finite nonnegative floats. For example, `expected = "1/2"`, `tolerance_abs = 0.0`,
 `tolerance_rel = 0.0` accepts both `1/2` and `0.5` without losing integer or decimal precision.
