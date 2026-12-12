@@ -150,7 +150,8 @@
   gap: 9px;
   font-variant-numeric: tabular-nums;
 }
-.rollout-failures > :last-child { font-size: .8rem; color: var(--muted); }
+.rollout-failures small { font-size: .8rem; color: var(--muted); }
+.rollout-invalid { grid-column: 1 / -1; }
 .rollout-fraction { background: #e4eaf0; border-radius: 3px; overflow: hidden; }
 .rollout-fraction > span { display: block; height: 6px; background: #c46a25; }
 

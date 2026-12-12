@@ -350,19 +350,25 @@ def test_task_summary_separates_samples_retries_and_evaluations(api: TestClient,
         exception_type="AgentTimeoutError", category=ErrorCategory.AGENT, retry_disposition=RetryDisposition.PERMANENT
     )
     other = rollout_fixture("other", "first", task=task, size=10)
+    other.attempt.policy_step = 10
+    other.attempt.outcome = RolloutOutcome(status=GradeStatus.SUBMISSION_FAILURE, reward=0)
     evaluation = rollout_fixture("eval", "first", task=task, size=90, eval_step=5)
+    evaluation.attempt.outcome = RolloutOutcome(status=GradeStatus.UNAVAILABLE, reward=None)
     with closing(RolloutLog(ARCHIVE)) as archive:
         archive.write([first, retry, zero, timeout, other, evaluation], {})
 
-    tasks = rollout_page(api, "/rollout-tasks", limit=1)
-    assert tasks["total"] == 30
-    [worst] = tasks["rows"]
+    tasks = rollout_page(api, "/rollout-tasks", q="shared")
+    assert tasks["total"] == 2
+    worst, ungraded = tasks["rows"]
     assert (worst["task_id"], worst["phase"], worst["longest_response_tokens"]) == (task, "train", 80)
-    assert (worst["failures"], worst["attempts"], worst["retries"], worst["samples"]) == (2, 5, 1, 4)
+    assert (worst["failures"], worst["attempts"], worst["retries"], worst["samples"]) == (3, 5, 1, 4)
+    assert worst["submission_failures"] == 1
+    assert ungraded["failures"] == 0
     assert worst["conversation_seconds"] is None
     assert not tasks["has_timing"]
     attempts = rollout_page(api, task=task, phase="train", sort="sample", order="asc")
     assert attempts["total"] == 5
+    assert [r["step"] for r in attempts["rows"]] == [2, 2, 2, 2, 10]
     pairs = {(r["attempt_id"], r["rollout_id"]): r for r in attempts["rows"]}
     assert pairs["run", "first"]["sample"] == pairs["run", "retry"]["sample"]
     assert len({r["sample"] for r in attempts["rows"]}) == 4
@@ -431,6 +437,7 @@ def test_rollout_detail_uses_the_snapshot_shown_in_the_table(
     )
     assert response.status_code == 200
     detail = response.json()
+    assert detail["commit_id"] == page["commit_id"]
     assert detail["record"]["attempt"]["task_id"] == first["task_id"]
     assert detail["counts"]["longest_response_tokens"] == first["longest_response_tokens"]
 

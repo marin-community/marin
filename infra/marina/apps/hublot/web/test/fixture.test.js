@@ -5,10 +5,18 @@ import {
   createDetailSeries, createMeasurements, createSampledSeries, createSummarySeries, cumulativeRate, sampleEnds, waitShare,
 } from '../src/measurements.js';
 import {
-  canceledAttemptCount, cardsWithSamples, promptOccupancyAtLongestWait, recordedNodeSettings, timingDistribution,
+  canceledAttemptCount, cardsWithSamples, promptOccupancyAtLongestWait, recordedNodeSettings, timingDistribution, toolArguments,
 } from '../src/display.js';
 import { driverPhases, driverSetup } from '../src/phases.js';
 import { attemptLink, listParams, rolloutRequest, taskLink, tasksLink } from '../src/rolloutLinks.js';
+
+test('tool arguments show multiline commands and preserve incomplete payloads', () => {
+  const command = 'cd /tmp\nprintf "done"';
+  const args = JSON.stringify({ command });
+  assert.equal(toolArguments(JSON.stringify(args)), 'command: ' + command);
+  assert.equal(toolArguments(args), 'command: ' + command);
+  assert.equal(toolArguments(JSON.stringify('{"command":')), '{"command":');
+});
 
 test('a match on another page links back to the pinned sample list and task ranking', () => {
   const tasks = 'view=rollouts&group=tasks&rank=retries&direction=desc&tasksPage=3&filter=math';

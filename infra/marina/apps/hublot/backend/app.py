@@ -743,8 +743,10 @@ def create_api(_services: Services) -> FastAPI:
             record = archive.read_rollout(view, attempt_id=attempt, rollout_id=rollout)
             if record is None:
                 raise RunError(404, "This rollout was not found in the selected archive.")
+            assert view.token is not None
             return JSONResponse(
                 {
+                    "commit_id": view.token.commit_id,
                     "record": {
                         "attempt": record.attempt.model_dump(mode="json"),
                         "conversations": [chat.model_dump(mode="json") for chat in record.conversations],
