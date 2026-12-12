@@ -46,7 +46,7 @@ const FAILED_TERMINAL_STATES = new Set(['failed', 'worker_failed', 'cosched_fail
 // -- State --
 
 const job = ref<JobStatus | null>(null)
-const hublot = computed(() => hublotLink(window.location.hostname, props.jobId))
+const hublot = computed(() => hublotLink(window.location.hostname, props.jobId, timestampMs(job.value?.startedAt)))
 const jobRequest = ref<LaunchJobRequest | null>(null)
 const tasks = ref<TaskStatus[]>([])
 // Distilled log highlights for the failed job's root-cause task (see below).
