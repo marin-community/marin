@@ -27,7 +27,7 @@ ALWAYS_EXCLUDE = re.compile(
     | (^|/)__pycache__(/|$)         # pycache at any depth
     | (^|/)\.git(/|$)               # .git at any depth
     | (^|/)gha-creds-[^/]+\.json$   # GitHub Actions credentials
-    | (^|/)\.env$                   # local credentials, including without git
+    | (^|/)\.env(\.[^/]*)?$         # local credentials and their copies, including without git
     | ~$                            # editor backup and undo files
     | (^|/)(\#[^/]*\#|\.\#[^/]*)$  # editor autosave and lock files
     | (^|/)\.[^/]*\.sw[a-p]$        # editor swap files
