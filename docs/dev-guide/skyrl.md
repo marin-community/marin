@@ -164,6 +164,19 @@ runtime buffer. Static preference pairs use the sampled trajectory sink.
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.
 
+## Grug ShortConv
+
+To fuse four-tap ShortConv on the Megatron policy, set
+`+trainer.policy.megatron_config.transformer_config_kwargs.grug_fused_sconv=true`.
+Set the same option under `trainer.ref` to enable it on a separate reference model.
+
+Grug normally uses grouped `conv1d` for multi-tap kernels. With this option,
+PyTorch compiles the four shifted products and their oldest-first FP32 sum
+on CUDA. Document boundaries, context-parallel communication and other kernel
+widths stay unchanged. Scoring and training can each incur a first-call
+compilation cost. Compare cold and warm timings separately, especially for
+short sequences. Gradient rounding can differ from `conv1d`.
+
 ## Grug activation storage
 
 With full/uniform recomputation and pipeline parallelism, Grug can store saved

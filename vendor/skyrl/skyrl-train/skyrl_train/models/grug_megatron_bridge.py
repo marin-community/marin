@@ -53,6 +53,7 @@ class GrugModelProvider(GPTModelProvider):
     grug_global_kv_heads: int = 1
     grug_num_shared_experts: int = 1
     grug_sconv_kernel: int = 4
+    grug_fused_sconv: bool = False
     grug_sconv_sites: tuple[str, ...] = ()
     grug_hero: bool = False
     grug_checkpoint_cpu_offload: bool = False

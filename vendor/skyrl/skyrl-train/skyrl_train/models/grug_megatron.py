@@ -415,6 +415,7 @@ class GrugShortConv(nn.Module):
         super().__init__()
         self.pg_collection = pg_collection
         self.channel_parallel = channel_parallel
+        self.fused = config.grug_fused_sconv
         self.sequence_parallel = config.sequence_parallel and not channel_parallel
         self.weight = nn.Parameter(
             torch.zeros(
@@ -448,7 +449,7 @@ class GrugShortConv(nn.Module):
         if packed_seq_params is not None and packed_seq_params.qkv_format == "thd":
             cumulative = _first_present(packed_seq_params.cu_seqlens_q_padded, packed_seq_params.cu_seqlens_q)
             lengths = tuple((cumulative[1:] - cumulative[:-1]).tolist())
-        result = causal_short_conv(hidden_states, self.weight, lengths, self.pg_collection.cp)
+        result = causal_short_conv(hidden_states, self.weight, lengths, self.pg_collection.cp, fused=self.fused)
         if self.sequence_parallel:
             result = tensor_parallel.scatter_to_sequence_parallel_region(result, group=self.pg_collection.tp)
         return result
