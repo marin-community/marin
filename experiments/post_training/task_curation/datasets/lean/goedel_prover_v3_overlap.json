@@ -1,0 +1,41 @@
+{
+ "inputs": {
+  "iter1/train.parquet": {
+   "url": "https://huggingface.co/datasets/PrincetonPLI/Goedel-Prover-V3-train/resolve/2205e193110016515f81a5a799e2526910159add/iter1/train.parquet",
+   "sha256": "2b9a3280c5fdc95a6c6fe5a8a0bf475f149f479c82fd157f7ce14bafe7e4a16d"
+  },
+  "iter2/train.parquet": {
+   "url": "https://huggingface.co/datasets/PrincetonPLI/Goedel-Prover-V3-train/resolve/2205e193110016515f81a5a799e2526910159add/iter2/train.parquet",
+   "sha256": "94428e3cfd49a97f81c8dd8d6c565d038ae3cb1aa5d6742bf7ed7ef2adab4e2c"
+  },
+  "train-00000-of-00001.parquet": {
+   "url": "https://huggingface.co/datasets/project-numina/NuminaMath-LEAN/resolve/51fa67f1f647ae1ecd81eef9f19306aa8a7b3a94/data/train-00000-of-00001.parquet",
+   "sha256": "cddeac3b98ad642b53e41b1751ceb7ab34ad22019d8e542b403de67ecf337bc9"
+  },
+  "Test.lean": {
+   "url": "https://raw.githubusercontent.com/google-deepmind/miniF2F/f0a20e14c1eeccd859d51bb4c2b3ee487889c303/MiniF2F/Test.lean",
+   "sha256": "8e135204947654a6f5234ee3da830ea7b72337f33dc29229fd8be6c69ac1c0b7"
+  },
+  "Valid.lean": {
+   "url": "https://raw.githubusercontent.com/google-deepmind/miniF2F/f0a20e14c1eeccd859d51bb4c2b3ee487889c303/MiniF2F/Valid.lean",
+   "sha256": "57fd247dd3539ce91e6c9659d00490c5b473b4d1aafae53f46455c92419b8850"
+  },
+  "proofnet-verified.jsonl": {
+   "url": "https://huggingface.co/datasets/marcusm117/ProofNet-Verified/resolve/08d4c516eb92d2c1442612a1e5afd5d25d86f4e4/proofnet-verified.jsonl",
+   "sha256": "31c73fc4a235e7f85ac992a25f9e759729f673af3d59c9b149f5fc9cfb3b6d04"
+  },
+  "putnam.json": {
+   "url": "https://raw.githubusercontent.com/trishullab/PutnamBench/f423c173cef31a61fc3e69cbe606c8bc31fcb229/informal/putnam.json",
+   "sha256": "b2be6223c8790076e50735ef8f99e5b31c3ec9fe60d87dee00cec820b0a9c7d1"
+  },
+  "lean_proof_bench_v2.csv": {
+   "url": "https://raw.githubusercontent.com/google-deepmind/superhuman/80b2527a0b4e4bfc6a8b28825fadbdcfdd6048a1/imobench/lean_proof_bench_v2.csv",
+   "sha256": "ffc48aecb1290a90582c1b0634f40ea38b86c15891ce081011c5c55905e1c2f3"
+  }
+ },
+ "threshold": 0.2,
+ "reviewed": {},
+ "overlapping": [
+  "numina/0b2f6c64-fb4a-5f57-bc8f-ab8b534a5d9f"
+ ]
+}

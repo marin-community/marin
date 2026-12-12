@@ -25,6 +25,7 @@ import json
 import re
 import unicodedata
 from collections import defaultdict
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pyarrow.parquet as pq
@@ -41,8 +42,10 @@ from experiments.post_training.task_curation.datasets.lean.proofs import PROOFNE
 MINIF2F_REVISION = "f0a20e14c1eeccd859d51bb4c2b3ee487889c303"
 PUTNAMBENCH_REVISION = "f423c173cef31a61fc3e69cbe606c8bc31fcb229"
 IMO_BENCH_REVISION = "80b2527a0b4e4bfc6a8b28825fadbdcfdd6048a1"
+NUMINA_TRAIN_FILE = "train-00000-of-00001.parquet"
+
 PINNED_INPUTS = {
-    "train-00000-of-00001.parquet": (
+    NUMINA_TRAIN_FILE: (
         f"https://huggingface.co/datasets/project-numina/NuminaMath-LEAN/resolve/{NUMINA_REVISION}/{NUMINA_FILE}"
     ),
     "Test.lean": f"https://raw.githubusercontent.com/google-deepmind/miniF2F/{MINIF2F_REVISION}/MiniF2F/Test.lean",
@@ -171,22 +174,46 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=EVAL_OVERLAP_FILE)
     args = parser.parse_args()
     rows = [row for row in pq.read_table(args.numina).to_pylist() if is_human_proof_row(row, None)]
-    found = overlaps(rows, eval_problems(args.minif2f, args.proofnet, args.putnam, args.imo))
+    scan(
+        rows,
+        eval_problems(args.minif2f, args.proofnet, args.putnam, args.imo),
+        [args.numina, *args.minif2f, args.proofnet, args.putnam, args.imo],
+        PINNED_INPUTS,
+        args.output,
+        reviewed=REVIEWED_OVERLAPS,
+    )
+
+
+def scan(
+    rows: list[dict],
+    problems: list[dict],
+    inputs: list[Path],
+    pinned: Mapping[str, str],
+    output: Path,
+    *,
+    input_key: Callable[[Path], str] = Path.name,
+    reviewed: Mapping[str, str] = {},
+) -> list[dict]:
+    """Print every (row, eval problem) match and write the pinned-input record; return the matches.
+
+    ``input_key`` names each input in the record; pass it when several inputs share a basename.
+    """
+    found = overlaps(rows, problems)
     for match in found:
         print(json.dumps(match))
-    inputs = [args.numina, *args.minif2f, args.proofnet, args.putnam, args.imo]
-    if unknown := [path.name for path in inputs if path.name not in PINNED_INPUTS]:
-        parser.error(f"not a pinned input: {unknown}")
+    if unknown := [path for path in inputs if input_key(path) not in pinned]:
+        raise SystemExit(f"not a pinned input: {[str(path) for path in unknown]}")
     record = {
         "inputs": {
-            path.name: {"url": PINNED_INPUTS[path.name], "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            input_key(path): {"url": pinned[input_key(path)], "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
             for path in inputs
         },
         "threshold": THRESHOLD,
-        "reviewed": REVIEWED_OVERLAPS,
-        "overlapping": sorted({match["uuid"] for match in found} | REVIEWED_OVERLAPS.keys()),
+        "reviewed": dict(reviewed),
+        "overlapping": sorted({match["uuid"] for match in found} | reviewed.keys()),
     }
-    args.output.write_text(json.dumps(record, indent=1) + "\n")
+    output.write_text(json.dumps(record, indent=1) + "\n")
+    return found
 
 
 if __name__ == "__main__":
