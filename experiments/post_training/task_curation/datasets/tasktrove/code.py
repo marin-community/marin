@@ -47,6 +47,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio
     SOLUTION_COMMAND,
     case_files,
     hidden_case_rejection,
+    multi_answer_rejection,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.taco import convert_taco
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.verifyit_build import verifyit_build_context
@@ -154,6 +155,32 @@ def convert_taco_task(row: RawRow, _context: ConversionContext) -> NormalizedTas
     return source_stdio_task(row, convert_taco)
 
 
+CHAT_PROTOCOL_BLOCK = (
+    "You are a helpful and harmless assistant. You should think step-by-step before responding "
+    "to the instruction below.\n\n"
+    "Please use python programming language only.\n\n"
+    "You must use ```python for just the final solution code block with the following format:\n"
+    "```python\n"
+    "# Your code here\n"
+    "```\n"
+)
+"""The source's chat-answer protocol, superseded by the file contract in the same instruction."""
+
+
+def chat_protocol_outcome(instruction: str) -> tuple[str, Rejected | None]:
+    """The instruction with the stale chat-answer protocol dropped, and the multi-answer rejection.
+
+    The drop keeps the workspace contract and the problem; a tail that does not carry the
+    block passes through unchanged.
+    """
+    head, separator, tail = instruction.partition("---\n")
+    stripped_tail = tail.lstrip() if separator else ""
+    if not stripped_tail.startswith(CHAT_PROTOCOL_BLOCK):
+        return instruction, multi_answer_rejection(instruction)
+    stripped = head + separator + "\n" + stripped_tail[len(CHAT_PROTOCOL_BLOCK) :].lstrip()
+    return stripped, multi_answer_rejection(stripped)
+
+
 def convert_competitive_coding(task: TaskFiles) -> ConvertedTask | Rejected:
     """The source's aligned input/output pairs, run with the solution command and compared exactly."""
     data = json.loads(task.text(VERIFIER_DATA))
@@ -163,7 +190,9 @@ def convert_competitive_coding(task: TaskFiles) -> ConvertedTask | Rejected:
     if not all(isinstance(value, str) for value in [*inputs, *outputs]):
         return Rejected(ConvertStatus.NULL_GRADER, "Inputs and outputs must be strings")
     cases = case_files(inputs, outputs)
-    instruction = task.text(INSTRUCTION)
+    instruction, rejection = chat_protocol_outcome(task.text(INSTRUCTION))
+    if rejection is not None:
+        return rejection
     rejection = hidden_case_rejection(cases, instruction)
     if rejection is not None:
         return rejection
@@ -211,6 +240,10 @@ def stdio_source(
             grader=grader,
         ),
     )
+
+
+COMPETITIVE_CODING_VERSION = "3"
+"""The competitive-coding converter's revision, and the repaired rows' ``importer_revision``."""
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -261,7 +294,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             "laion__nemotron-gym-competitive-coding-v2",
             convert_competitive_coding_task,
             COMPETITIVE_CODING_RUBRIC,
-            version="2",
+            version=COMPETITIVE_CODING_VERSION,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__nemotron-gym-competitive-coding-v2",
