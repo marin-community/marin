@@ -155,23 +155,25 @@ def test_iter_rows_streams_latest_values_in_primary_key_order(archive_root):
 
 
 def test_projected_fragments_resolve_versions_across_compaction(archive_root):
-    flush_interval = 3600
-    with DataStore.open(archive_root, writer_id="w1", flush_interval=flush_interval) as store:
-        table = store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
-        table.extend(
-            [{"doc_id": key, "payload": [{"score": score, "text": "detail"}]} for key, score in [("a", 10), ("b", 20)]]
-        )
-        store.flush()
-        table.append({"doc_id": "a", "payload": [{"score": 30, "text": "updated"}]})
-        store.flush()
+    with DataStore.open(archive_root, writer_id="w1") as store:
+        store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
+        with store.transaction() as transaction:
+            transaction.table("samples").extend(
+                [
+                    {"doc_id": key, "payload": [{"score": score, "text": "detail"}]}
+                    for key, score in [("a", 10), ("b", 20)]
+                ]
+            )
+        with store.transaction() as transaction:
+            transaction.table("samples").add({"doc_id": "a", "payload": [{"score": 30, "text": "updated"}]})
         before = ReadView(archive_root)
 
     compact_table(archive_root, "samples")
-    with DataStore.open(archive_root, writer_id="w2", flush_interval=flush_interval) as store:
-        table = store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
-        table.append({"doc_id": "a", "payload": [{"score": 40, "text": "latest"}]})
-        store.flush()
-        after = ReadView(archive_root)
+    with DataStore.open(archive_root, writer_id="w2") as store:
+        store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
+        with store.transaction() as transaction:
+            transaction.table("samples").add({"doc_id": "a", "payload": [{"score": 40, "text": "latest"}]})
+    after = ReadView(archive_root)
 
     def scores(view: ReadView) -> list[dict]:
         fragments = view.projected_fragments("samples", columns=["payload.list.element.score"], batch_size=1)

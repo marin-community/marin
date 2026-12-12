@@ -517,6 +517,10 @@ def _resolved_version_columns(rows: _ArrowRows, commit_sequence: int, generation
     return cast(_ArrowRows, result)
 
 
+def _rows_above_history_floor(rows: _ArrowRows, history_floor: int) -> _ArrowRows:
+    return rows.filter(pc.greater(rows[SystemColumns.COMMIT], history_floor)) if history_floor else rows
+
+
 def _sorted_shard_run(shard: _ReadableShard, plan: _ReadPlan, prefetch: Executor) -> Generator[pa.Table, None, None]:
     """Yield one shard's matching rows in primary-key order, a slice at a time when the shard is sorted."""
     groups = iter_shard_row_groups(
@@ -599,9 +603,7 @@ def _scan_plan(
         parts.append(_resolved_version_columns(part, commit_sequence, generation))
 
     combined = parts[0] if len(parts) == 1 else pa.concat_tables(parts, promote_options="permissive")
-    if history_floor:
-        combined = combined.filter(pc.greater(combined[SystemColumns.COMMIT], history_floor))
-    combined = _deduplicate(combined, plan.primary_key)
+    combined = _deduplicate(_rows_above_history_floor(combined, history_floor), plan.primary_key)
     if plan.post_dedup_where:
         combined = pds.dataset(combined).to_table(filter=_build_filter(plan.post_dedup_where))
     if columns is not None:
@@ -708,8 +710,7 @@ class _ReadOperations:
             prefetch = stack.enter_context(ThreadPoolExecutor(max_workers=workers))
             runs = [stack.enter_context(closing(_sorted_shard_run(shard, plan, prefetch))) for shard in plan.shards]
             for rows in merge_sorted_runs(runs, plan.primary_key):
-                if self._history_floor:
-                    rows = rows.filter(pc.greater(rows[SystemColumns.COMMIT], self._history_floor))
+                rows = _rows_above_history_floor(rows, self._history_floor)
                 if plan.post_dedup_where:
                     rows = rows.filter(_build_filter(plan.post_dedup_where))
                 if columns is None:
@@ -959,15 +960,16 @@ class ReadView(_ReadOperations):
     ) -> tuple[Generator[tuple[pa.RecordBatch, pa.RecordBatch], None, None], ...]:
         """Read projected Parquet fields and row identities from independent shards.
 
-        Each iterator yields pairs of Arrow batches in the same row order. The
-        first contains the requested Parquet paths present in that shard. The
-        second contains primary keys and versions, including superseded rows.
-        To get current results, attach one result per input row in its original
-        order to the identity batch, then use ``finestore.merge.newest_rows``
-        across all fragments.
+        Each iterator yields two aligned Arrow batches. The first contains the
+        requested Parquet paths present in the shard. The second contains
+        primary keys and row versions. Schemas can vary by shard. Rows above
+        the pinned snapshot's history floor can include superseded versions.
 
-        ``max_shard_buffer_bytes`` allows a whole-file read for shards up to
-        that size. Other shards coalesce range reads one row group at a time.
+        Keep one result per input row in order. Attach results to their identity
+        batch and use ``finestore.merge.newest_rows`` across all fragments from
+        this call to select the latest row per key.
+
+        Use ``max_shard_buffer_bytes`` to buffer whole files up to that size.
         Close each iterator if stopping before it is exhausted.
         """
         shards = self.list_shards(table)
@@ -994,11 +996,10 @@ class ReadView(_ReadOperations):
                 )
                 for batch in batches:
                     batch = _resolved_version_columns(batch, shard.commit_sequence, shard.generation)
-                    if history_floor:
-                        batch = batch.filter(pc.greater(batch[SystemColumns.COMMIT], history_floor))
+                    batch = _rows_above_history_floor(batch, history_floor)
                     rows = batch.select([name for name in batch.column_names if name not in implicit])
-                    keys = batch.select([name for name in identity if name in batch.column_names])
-                    yield rows, keys
+                    identity_batch = batch.select([name for name in identity if name in batch.column_names])
+                    yield rows, identity_batch
 
         return tuple(read(shard) for shard in shards)
 
