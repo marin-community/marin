@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import {
   BACKGROUND_READ_PAUSE_MS, DISPATCH_DETAIL_CARD, FLEET_CARD, inferenceTabGroups, MAX_OVERVIEW_DAYS, metricCards,
   METRIC_POINTS, metricSignals, MIN_WINDOW_MS, RAW_METRIC_WINDOW_MS, ROLLOUT_CARD, ROLLOUT_COLUMNS,
-  ROLLOUT_PAGE_SIZE, ROLLOUT_SEARCH_MAX_LENGTH, rolloutSignals,
+  ROLLOUT_PAGE_SIZE, ROLLOUT_SEARCH_MAX_LENGTH, ROLLOUT_TASK_COLUMNS, rolloutSignals,
   SAMPLE_BATCH_SIZE, SAMPLE_SLICE_MS, signals, SPAN_LOOKAHEAD_MS,
 } from './src/contracts.js';
 import { BUCKET_MS, MAX_COUNTER_GAP_MS, MAX_SCRAPE_SKEW_MS, MIN_SUMMARY_BUCKET_MS } from './src/measurements.js';
@@ -95,6 +95,10 @@ class RolloutBucketSignal(NamedTuple):
 
 class RolloutSort(StrEnum):
 ${ROLLOUT_COLUMNS.map(({ id }) => '    ' + id.toUpperCase() + ' = ' + JSON.stringify(id)).join('\n')}
+
+
+class RolloutTaskSort(StrEnum):
+${ROLLOUT_TASK_COLUMNS.map(({ id }) => '    ' + id.toUpperCase() + ' = ' + JSON.stringify(id)).join('\n')}
 
 
 MAX_OVERVIEW_MS = ${MAX_OVERVIEW_DAYS * 86_400_000}

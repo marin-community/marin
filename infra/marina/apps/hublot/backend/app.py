@@ -58,6 +58,7 @@ from .query_contract import (
     SAMPLE_SLICE_MS,
     SPAN_LOOKAHEAD_MS,
     RolloutSort,
+    RolloutTaskSort,
 )
 
 logger = logging.getLogger(__name__)
@@ -586,7 +587,7 @@ def create_api(_services: Services) -> FastAPI:
     slot = process_cache.get_or_create("hublot.read_slot", (), lambda: threading.BoundedSemaphore(1))
     # Keep a plain, typed record that all loaded app revisions can share.
     pace = process_cache.get_or_create("hublot.sample_pace", (url,), lambda: ReadPace(next_start=0.0))
-    indexes = process_cache.get_or_create("hublot.rollout_indexes.v2", (url,), rollouts.RolloutIndexes)
+    indexes = process_cache.get_or_create("hublot.rollout_indexes.v3", (url,), rollouts.RolloutIndexes)
 
     @contextmanager
     def finelog_reader(*, background: bool = False) -> Iterator[ReadRows]:
@@ -650,33 +651,61 @@ def create_api(_services: Services) -> FastAPI:
             root = _rollout_archive_path(read, match, int(time.time() * 1000))
         return rollouts.open_archive(root, commit_id=commit_id) if root is not None else None
 
+    def prepare_rollouts(run: str, date: str | None, commit_id: str | None) -> rollouts.RolloutSummary | JSONResponse:
+        run = _validated_run_lookup(run)
+
+        def build() -> rollouts.RolloutSummary | None:
+            with _archive_errors():
+                view = resolve_archive_view(run, date, commit_id=commit_id)
+                return rollouts.RolloutSummary(view) if view is not None else None
+
+        pending, selected = indexes.start((run, date, commit_id), build)
+        # Keep CPU available to the index builder on request-billed Marina instances.
+        wait([pending], timeout=INDEX_WAIT)
+        if not selected or not pending.done():
+            return JSONResponse({"state": "loading"}, status_code=202, headers=NO_STORE)
+        if pending.exception() is not None:
+            indexes.forget(pending)
+        index = pending.result()
+        if index is None:
+            return JSONResponse({"state": "absent"}, headers=NO_STORE)
+        return index
+
+    @api.get("/rollout-tasks")
+    def get_rollout_tasks(
+        run: str = "",
+        date: str | None = None,
+        commit_id: str | None = Query(None, min_length=1, max_length=1024),
+        q: str = Query("", max_length=ROLLOUT_SEARCH_MAX_LENGTH),
+        sort: RolloutTaskSort = RolloutTaskSort.FAILURES,
+        order: Literal["asc", "desc"] = "desc",
+        offset: int = Query(0, ge=0, le=2**53 - 1),
+        limit: int = Query(ROLLOUT_PAGE_SIZE, ge=1, le=100),
+    ) -> JSONResponse:
+        index = prepare_rollouts(run, date, commit_id)
+        if isinstance(index, JSONResponse):
+            return index
+        with _archive_errors():
+            page = rollouts.task_page(index.path, term=q, sort=sort, order=order, offset=offset, limit=limit)
+            return JSONResponse({**page, "commit_id": index.commit_id, "has_timing": index.has_timing}, headers=NO_STORE)
+
     @api.get("/rollouts")
     def get_rollouts(
         run: str = "",
         date: str | None = None,
+        commit_id: str | None = Query(None, min_length=1, max_length=1024),
+        task: str | None = None,
+        phase: Literal["train", "eval"] = "train",
+        evaluation: str | None = None,
         q: str = Query("", max_length=ROLLOUT_SEARCH_MAX_LENGTH),
         sort: RolloutSort = RolloutSort.FINISHED_AT_MS,
         order: Literal["asc", "desc"] = "desc",
         offset: int = Query(0, ge=0, le=2**53 - 1),
         limit: int = Query(ROLLOUT_PAGE_SIZE, ge=1, le=100),
     ) -> JSONResponse:
-        lookup = (_validated_run_lookup(run), date)
-
-        def build() -> rollouts.RolloutSummary | None:
-            with _archive_errors():
-                view = resolve_archive_view(*lookup)
-                return rollouts.RolloutSummary(view) if view is not None else None
-
-        pending, selected = indexes.start(lookup, build)
-        # Keep CPU available to the index builder on request-billed Marina instances.
-        wait([pending], timeout=INDEX_WAIT)
-        if not selected or not pending.done():
-            return JSONResponse({"state": "loading"}, status_code=202, headers=NO_STORE)
-        if pending.exception() is not None:
-            indexes.forget(lookup, pending)
-        index = pending.result()
-        if index is None:
-            return JSONResponse({"state": "absent"}, headers=NO_STORE)
+        index = prepare_rollouts(run, date, commit_id)
+        if isinstance(index, JSONResponse):
+            return index
         with _archive_errors():
             matches = None
             if term := q.casefold():
@@ -687,10 +716,11 @@ def create_api(_services: Services) -> FastAPI:
                 if search.exception() is not None:
                     index.forget_search(term, search)
                 matches = search.result()
-            page = rollouts.rollout_page(index.path, matches=matches, sort=sort, order=order, offset=offset, limit=limit)
-            token = index.view.token
-            assert token is not None
-            return JSONResponse({**page, "commit_id": token.commit_id}, headers=NO_STORE)
+            selected_task = rollouts.TaskKey(task, phase, evaluation) if task is not None else None
+            page = rollouts.rollout_page(
+                index.path, matches=matches, sort=sort, order=order, offset=offset, limit=limit, task=selected_task
+            )
+            return JSONResponse({**page, "commit_id": index.commit_id, "has_timing": index.has_timing}, headers=NO_STORE)
 
     @api.get("/rollout")
     def get_rollout(
@@ -700,11 +730,11 @@ def create_api(_services: Services) -> FastAPI:
         run: str = "",
         date: str | None = None,
     ) -> JSONResponse:
-        lookup = (_validated_run_lookup(run), date)
+        run = _validated_run_lookup(run)
         with _archive_errors():
-            view = indexes.prepared_view(lookup, commit_id=commit_id)
+            view = indexes.prepared_view((run, date, commit_id))
             if view is None:
-                view = resolve_archive_view(*lookup, commit_id=commit_id)
+                view = resolve_archive_view(run, date, commit_id=commit_id)
                 if view is None:
                     raise RunError(404, "No FineStore rollout archive was found for this run.")
             record = rollouts.read_rollout(view, attempt_id=attempt, rollout_id=rollout)
@@ -717,6 +747,7 @@ def create_api(_services: Services) -> FastAPI:
                         "conversations": [chat.model_dump(mode="json") for chat in record.conversations],
                     },
                     "counts": asdict(rollouts.rollout_counts(record.conversations)),
+                    "conversation_seconds": rollouts.conversation_seconds(record.attempt),
                 },
                 headers=NO_STORE,
             )

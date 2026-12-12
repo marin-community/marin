@@ -19,11 +19,13 @@ class RolloutBucketSignal(NamedTuple):
 
 class RolloutSort(StrEnum):
     TASK_ID = "task_id"
+    SAMPLE = "sample"
     STEP = "step"
     OUTCOME = "outcome"
     REWARD = "reward"
     GENERATED_TOKENS = "generated_tokens"
     LONGEST_RESPONSE_TOKENS = "longest_response_tokens"
+    CONVERSATION_SECONDS = "conversation_seconds"
     TOOL_CALLS = "tool_calls"
     PHASE = "phase"
     EVALUATION = "evaluation"
@@ -31,6 +33,15 @@ class RolloutSort(StrEnum):
     RETRY_INDEX = "retry_index"
     STOP_REASON = "stop_reason"
     FINISHED_AT_MS = "finished_at_ms"
+
+
+class RolloutTaskSort(StrEnum):
+    TASK_ID = "task_id"
+    FAILURES = "failures"
+    SAMPLES = "samples"
+    RETRIES = "retries"
+    LONGEST_RESPONSE_TOKENS = "longest_response_tokens"
+    CONVERSATION_SECONDS = "conversation_seconds"
 
 
 MAX_OVERVIEW_MS = 604800000

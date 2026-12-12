@@ -333,11 +333,13 @@ export const ROLLOUT_PAGE_SIZE = 25;
 export const ROLLOUT_SEARCH_MAX_LENGTH = 512;
 export const ROLLOUT_COLUMNS = [
   { id: 'task_id', label: 'Task', format: 'text' },
+  { id: 'sample', label: 'Sample', format: 'number' },
   { id: 'step', label: 'Step' },
   { id: 'outcome', label: 'Outcome', format: 'text' },
   { id: 'reward', label: 'Reward', format: 'reward' },
   { id: 'generated_tokens', label: 'Generated tokens', format: 'number' },
   { id: 'longest_response_tokens', label: 'Longest response (tokens)', format: 'number' },
+  { id: 'conversation_seconds', label: 'Conversation time', format: 'duration' },
   { id: 'tool_calls', label: 'Tool calls', format: 'number' },
   { id: 'phase', label: 'Phase', format: 'text', optional: true },
   { id: 'evaluation', label: 'Evaluation', format: 'text', optional: true },
@@ -345,6 +347,14 @@ export const ROLLOUT_COLUMNS = [
   { id: 'retry_index', label: 'Retry index', optional: true },
   { id: 'stop_reason', label: 'Stop reason', format: 'text', optional: true },
   { id: 'finished_at_ms', label: 'Finished', format: 'utc', optional: true },
+];
+export const ROLLOUT_TASK_COLUMNS = [
+  { id: 'task_id', label: 'Task', format: 'text' },
+  { id: 'failures', label: 'Failures / attempts', format: 'number' },
+  { id: 'samples', label: 'Samples', format: 'number' },
+  { id: 'retries', label: 'Retries', format: 'number' },
+  { id: 'longest_response_tokens', label: 'Longest response (tokens)', format: 'number' },
+  { id: 'conversation_seconds', label: 'Slowest conversation', format: 'duration' },
 ];
 export const DISPATCH_DETAIL_CARD = 'dispatchDetail';
 export const rolloutSignals = Object.entries(signals).filter(([, signal]) =>

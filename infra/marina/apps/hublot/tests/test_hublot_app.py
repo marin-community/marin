@@ -27,8 +27,10 @@ from finestore.rl.rollouts import (
     ModelGeneration,
     RolloutAttempt,
     RolloutConversation,
+    RolloutFailure,
     RolloutLog,
     RolloutMessage,
+    RolloutMetric,
     RolloutOutcome,
     RolloutRecord,
     RolloutToolCall,
@@ -38,6 +40,7 @@ from iris.cluster.stats.tables import CONTROLLER_TASK_ATTEMPT_NAMESPACE
 from marin.rollouts.catalog import ROLLOUT_RUNS_NAMESPACE, RolloutRunKind, RolloutRunRecord, rollout_run_record
 from marina.testing import SourceServices
 from rigging.filesystem.storage_path import StoragePath
+from rigging.task_errors import ErrorCategory, RetryDisposition
 from rigging.timing import Duration, ExponentialBackoff
 
 from infra.marina.apps.hublot.backend import app, queries, rollouts
@@ -295,12 +298,12 @@ def archive_storage() -> Iterator[SimulatedS3]:
         yield storage
 
 
-def rollout_page(api: TestClient, **params) -> dict:
+def rollout_page(api: TestClient, path: str = "/rollouts", **params) -> dict:
     page = None
 
     def response_arrived() -> bool:
         nonlocal page
-        response = api.get("/rollouts", params={"run": "iris:fixture", **params})
+        response = api.get(path, params={"run": "iris:fixture", **params})
         assert response.status_code in (200, 202), response.text
         page = response.json()
         return response.status_code == 200
@@ -332,6 +335,80 @@ def test_rollouts_page_loads_lazily_and_sorts_all_saved_attempts(api: TestClient
     assert [row["generated_tokens"] for row in tail["rows"]] == [4, 3, 0]
     failure = tail["rows"][-1]
     assert (failure["outcome"], failure["retry_index"], failure["reward"]) == ("infra_error", 1, None)
+
+
+def test_task_summary_separates_samples_retries_and_evaluations(api: TestClient, saved_archive: SimulatedS3) -> None:
+    task = "shared/task #1"
+    first = rollout_fixture("run", "first", task=task, size=0)
+    retry = rollout_fixture("run", "retry", task=task, size=80, retry_index=1)
+    zero = rollout_fixture("run", "second", task=task, size=15)
+    zero.attempt.repetition_index = 1
+    zero.attempt.outcome.reward = 0
+    timeout = rollout_fixture("run", "third", task=task, size=20)
+    timeout.attempt.group_id = "other"
+    timeout.attempt.failure = RolloutFailure(
+        exception_type="AgentTimeoutError", category=ErrorCategory.AGENT, retry_disposition=RetryDisposition.PERMANENT
+    )
+    other = rollout_fixture("other", "first", task=task, size=10)
+    evaluation = rollout_fixture("eval", "first", task=task, size=90, eval_step=5)
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([first, retry, zero, timeout, other, evaluation], {})
+
+    tasks = rollout_page(api, "/rollout-tasks", limit=1)
+    assert tasks["total"] == 30
+    [worst] = tasks["rows"]
+    assert (worst["task_id"], worst["phase"], worst["longest_response_tokens"]) == (task, "train", 80)
+    assert (worst["failures"], worst["attempts"], worst["retries"], worst["samples"]) == (2, 5, 1, 4)
+    assert worst["conversation_seconds"] is None
+    assert not tasks["has_timing"]
+    attempts = rollout_page(api, task=task, phase="train", sort="sample", order="asc")
+    assert attempts["total"] == 5
+    pairs = {(r["attempt_id"], r["rollout_id"]): r for r in attempts["rows"]}
+    assert pairs["run", "first"]["sample"] == pairs["run", "retry"]["sample"]
+    assert len({r["sample"] for r in attempts["rows"]}) == 4
+    assert pairs["run", "third"]["error_type"] == "AgentTimeoutError"
+    assert pairs["run", "second"]["reward"] == 0
+    [panel] = rollout_page(api, task=task, phase="eval", evaluation="fixture-check")["rows"]
+    assert panel["attempt_id"] == "eval"
+
+
+def test_measured_duration_sort_keeps_zero_and_pages_into_pinned_failures(
+    api: TestClient, saved_archive: SimulatedS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    zero = rollout_fixture("train", "zero", task="Timed", size=7)
+    zero.attempt.metrics = [RolloutMetric(name="timing/conversation", value=0.0)]
+    slow = rollout_fixture("train", "slow", task="Timed", size=1)
+    slow.attempt.metrics = [RolloutMetric(name="timing/conversation", value=92.5)]
+    failure = rollout_fixture("train", "failed", task="Timed", size=0)
+    failure.attempt.metrics = [RolloutMetric(name="timing/grading", value=999.0)]
+    failure.attempt.outcome.reason = "Worker lost"
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([slow, zero, failure], {})
+    tasks = rollout_page(api, "/rollout-tasks", sort="conversation_seconds", limit=1)
+    [timed] = tasks["rows"]
+    assert (timed["task_id"], timed["conversation_seconds"], timed["measured"]) == ("Timed", 92.5, 2)
+    params = dict(task="Timed", phase="train", commit_id=tasks["commit_id"], sort="conversation_seconds", order="asc")
+    page = rollout_page(api, **params, limit=2)
+    assert [r["conversation_seconds"] for r in page["rows"]] == [0, 92.5]
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([rollout_fixture("train", "failed", task="Replaced", size=4)], {})
+    monkeypatch.setattr(rollouts, "INDEX_IDLE_TIMEOUT", 0)
+    tail = rollout_page(api, **params, offset=2)
+    assert tail["commit_id"] == tasks["commit_id"]
+    [row] = tail["rows"]
+    assert row["conversation_seconds"] is None
+    response = api.get(
+        "/rollout",
+        params={
+            "run": "iris:fixture",
+            "attempt": row["attempt_id"],
+            "rollout": row["rollout_id"],
+            "commit_id": tail["commit_id"],
+        },
+    )
+    record = response.json()["record"]
+    assert record["attempt"]["outcome"]["reason"] == "Worker lost"
+    assert record["conversations"] == []
 
 
 def test_rollouts_without_catalog_or_startup_record_are_unavailable(api: TestClient) -> None:
