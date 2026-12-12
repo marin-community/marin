@@ -1,6 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+from datetime import datetime
+from types import SimpleNamespace
+
+import duckdb
 import pytest
 from finestore.rl.run_records import (
     AttemptRecord,
@@ -10,6 +14,7 @@ from finestore.rl.run_records import (
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
 from marin.execution.lazy import run
+from rigging.timing import Timestamp
 
 from experiments.post_training import rl as snowball
 from experiments.post_training import rl_gate as gate
@@ -76,6 +81,54 @@ def test_wait_reports_native_and_gate_exit_codes(
         stored = read_attempt(export, "recorded-attempt")
         assert stored is not None
         write_attempt(export, AttemptRecord(run_id=stored.run_id, attempt_id=stored.attempt_id, issue=73))
+        native = stored.native.result
+        start, finish = [
+            Timestamp.from_seconds(datetime.fromisoformat(value).timestamp())
+            for value in (native.started_at, native.finished_at)
+        ]
+        training_job = job.child("training")
+        iris.tasks[training_job] = [
+            SimpleNamespace(
+                current_attempt_number=1,
+                attempts=(
+                    SimpleNamespace(attempt_uid="receipt-execution", started_at=start, finished_at=finish),
+                    SimpleNamespace(
+                        attempt_uid="later-retry", started_at=finish.add_ms(100), finished_at=finish.add_ms(1000)
+                    ),
+                ),
+            )
+        ]
+
+        def query_finelog(sql, *, max_rows):
+            assert max_rows == 1
+            with duckdb.connect() as db:
+                db.execute("CREATE MACRO json_get(payload, name) AS json_extract_string(payload, name)")
+                db.execute(
+                    """CREATE TABLE "telemetry_v1.marinskyrl" (
+                    service VARCHAR, run_id VARCHAR, job_id VARCHAR, execution_uid VARCHAR, timestamp_ms BIGINT,
+                    attributes_json VARCHAR, unit VARCHAR, name VARCHAR, value DOUBLE)"""
+                )
+                db.executemany(
+                    'INSERT INTO "telemetry_v1.marinskyrl" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [
+                        (
+                            "marinskyrl",
+                            stored.index_run_id,
+                            str(training_job),
+                            uid,
+                            start.epoch_ms() + 1000,
+                            '{"metric_source":"vllm","engine":"engine-a"}',
+                            "s",
+                            name,
+                            value,
+                        )
+                        for uid, ready, idle in (("iris:receipt-execution", 120, 30), ("iris:later-retry", 60, 55))
+                        for name, value in (("ready_seconds", ready), ("idle_seconds", idle))
+                    ],
+                )
+                return db.execute(sql).to_arrow_table()
+
+        monkeypatch.setattr(iris, "query_finelog", query_finelog, raising=False)
     result = cli(table, preset.name, *args, entry_module=snowball_model.__name__)
     assert result.exit_code == expected, (result.output, result.exception)
     [request] = iris.requests
@@ -87,6 +140,8 @@ def test_wait_reports_native_and_gate_exit_codes(
         assert row.optimizer_steps == (0 if case == "data-short" else preset.updates)
         if case == "data-short":
             assert row.evaluation_data_identity
+            assert row.diagnostics.inference_activity is not None
+            assert row.diagnostics.inference_activity.model_dump() == {"ready_seconds": 120, "idle_seconds": 30}
         else:
             assert request["description"] == "Compare candidate update time"
             assert row.gate_result.verdict == "fail"

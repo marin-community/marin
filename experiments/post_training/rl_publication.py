@@ -165,7 +165,11 @@ def _own_metrics(metrics: Mapping[int, Mapping[str, object]], attempt_id: str) -
             yield step, {
                 key: float(value)
                 for key, value in row.items()
-                if sources.get(key) == attempt_id and type(value) in (int, float) and math.isfinite(value) and value >= 0
+                if sources.get(key) == attempt_id
+                and isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                and value >= 0
             }
 
 

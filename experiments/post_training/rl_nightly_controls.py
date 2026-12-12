@@ -206,10 +206,14 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                     count = max(1, rl_gate.CONTROL_COUNT - len(cohort))
                 path = state_dir / f"{model}-{preset.name}.json"
                 result = subprocess.run(
-                    [sys.executable, "-m", f"experiments.post_training.{model}_rl"]
-                    + ["--preset", preset.name, "--control", batch, "--replicates", str(count)]
-                    + ["--control-handoff", str(path), "--version", rl_compose.RUN_ARTIFACT_VERSION, "--run"]
-                    + ["--tracking-category", JobCategory.CI_TESTING.value],
+                    [
+                        sys.executable,
+                        "-m",
+                        f"experiments.post_training.{model}_rl",
+                        *("--preset", preset.name, "--control", batch, "--replicates", str(count)),
+                        *("--control-handoff", str(path), "--version", rl_compose.RUN_ARTIFACT_VERSION, "--run"),
+                        *("--tracking-category", JobCategory.CI_TESTING.value),
+                    ],
                     check=False,
                 )
                 failed |= result.returncode != 0

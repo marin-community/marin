@@ -220,9 +220,11 @@ class FakeIris:
         monkeypatch.setattr(runner, "open_iris_client", lambda **_: nullcontext(self))
         monkeypatch.setattr(rl_nightly_controls, "open_iris_client", lambda **_: nullcontext(self))
 
-    def set_job(self, name, state, *, tasks=None, terminal_reason=""):
+    def set_job(self, name, state, *, tasks=None, terminal_reason="", preemptions=0):
         job = JobName.from_wire(name)
-        self.jobs[job] = SimpleNamespace(job_id=job, state=state, task_state_counts=tasks or {})
+        self.jobs[job] = SimpleNamespace(
+            job_id=job, state=state, task_state_counts=tasks or {}, preemption_count=preemptions
+        )
         attempts = (
             (SimpleNamespace(attempt_number=0, attempt_uid=None, terminal_reason=terminal_reason),)
             if terminal_reason

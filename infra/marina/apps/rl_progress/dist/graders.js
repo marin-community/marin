@@ -14,9 +14,10 @@ const successColumns = [
 
 const subset = (row) => row.subset_id ?? row.data_source ?? row.environment;
 const source = (row) => row.data_sources?.join(', ') || row.data_source;
+const sourceColumn = ['Task source', source];
 const subsetColumns = [
   ['Subset', (row) => { const id = subset(row); return id && element('span', id.split('/').at(-1), { title: id }); }],
-  ['Task source', source],
+  sourceColumn,
   ...successColumns,
   ['Grader failures', (row) => counts(row.grading_failures)],
   ['Rollout failures', (row) => counts(row.rollout_failures)],
@@ -44,7 +45,7 @@ function latency(row, key) {
 const failureCount = (row) => Object.values(row.grading_failures ?? {}).reduce((total, value) => total + value, 0);
 
 function resultsTable(rows, columns) {
-  const selected = columns.filter(([label]) => label !== 'Task source' || rows.some((row) => source(row) !== subset(row)));
+  const selected = rows.some((row) => source(row) !== subset(row)) ? columns : columns.filter((column) => column !== sourceColumn);
   return table(selected.map(([label]) => label), rows.map((row) => selected.map(([, value]) => value(row))),
     { className: 'grader-table' });
 }

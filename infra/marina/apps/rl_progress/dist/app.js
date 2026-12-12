@@ -318,14 +318,14 @@ function renderPlots(history) {
     $('compare-plot').hidden = !chart.container.querySelector('svg a[href]');
     $('start-line').parentElement.hidden = !chart.container.querySelector('.start-line');
     $('control-band').parentElement.hidden = !chart.container.querySelector('.control-band');
-    chart.container.classList.toggle('show-band', params.has('band'));
-    chart.container.classList.toggle('show-initial', params.has('initial'));
+    chart.container.classList.toggle('show-band', $('control-band').checked);
+    chart.container.classList.toggle('show-initial', $('start-line').checked);
   }
   $('compute-caption').hidden = !computeAxis;
   $('control-legend').textContent = computeAxis ? 'Controls' : 'Comparable controls';
   for (const entry of $('progress-legend').children) entry.hidden = !chart.container.querySelector(`.${entry.dataset.series}`)
-    || (entry.dataset.series === 'control-band' && !params.has('band'))
-    || (entry.dataset.series === 'start-line' && !params.has('initial'));
+    || (entry.dataset.series === 'control-band' && !$('control-band').checked)
+    || (entry.dataset.series === 'start-line' && !$('start-line').checked);
   const empty = $('progress-empty'), { hasMeasurements, missing } = chart;
   empty.hidden = hasMeasurements && !missing;
   empty.textContent = missing ? `${missing} attempt${missing === 1 ? '' : 's'} without recorded training H100-hours.`
@@ -364,7 +364,7 @@ function renderRows(matching, sortByStorage) {
     const attempts = element('select', null, { 'aria-label': `Attempt for ${run.label}` });
     for (const attempt of groups.get(run.run_id)) {
       const when = fmt.date(attempt.started_at ?? attempt.run_date ?? attempt.completed_at) ?? 'Time unavailable';
-      const option = element('option', `${when} · ${attempt.status}`, { value: attempt.attempt_id });
+      const option = element('option', `${when} · ${attempt.status} · ${attempt.attempt_id}`, { value: attempt.attempt_id });
       option.selected = attempt.attempt_id === run.attempt_id;
       attempts.append(option);
     }
@@ -458,8 +458,15 @@ async function pickAttempt(run) {
   const pending = target.firstChild;
   try {
     const [data, a, b] = await Promise.all([readView(`compare?${query}`), readAttempt(left), readAttempt(right)]);
-    if (pending === target.firstChild && dialog.open) showComparison(target,
-      { ...data, attempts: [{ ...a, compute: left.compute }, { ...b, compute: right.compute }] }, compareCommits);
+    if (pending === target.firstChild && dialog.open) {
+      const snapshots = [left, right];
+      const attempts = [a, b].map((attempt, index) => {
+        const snapshot = snapshots[index];
+        const sameState = attempt.status === snapshot.status && attempt.completed_at === snapshot.completed_at;
+        return { ...attempt, compute: sameState ? snapshot.compute : null };
+      });
+      showComparison(target, { ...data, attempts }, compareCommits);
+    }
   } catch (error) {
     if (pending === target.firstChild) target.replaceChildren(element('p', error.message, { role: 'alert' }));
   }

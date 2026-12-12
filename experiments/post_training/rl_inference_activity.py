@@ -12,6 +12,7 @@ from finestore.rl.rl_progress import InferenceActivity
 from finestore.rl.run_records import AttemptRecord
 from iris.client.client import IrisClient
 from iris.cluster.types import JobName
+from pydantic import ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -48,24 +49,42 @@ def activity_query(run_id: str, job: str, execution_uid: str, start_ms: int, fin
 
 
 def read_activity(client: IrisClient, attempt: AttemptRecord) -> InferenceActivity | None:
-    """Read the rank-zero task execution associated with the terminal receipt."""
+    """Return idle and ready engine-seconds for a receipt with complete Finelog observations."""
     result = attempt.native.result
     if not result.iris_job_id or not result.started_at or not result.finished_at:
         return None
     try:
         job = JobName.from_wire(result.iris_job_id)
-        task = client.task_status(job.task(0))
-        uid = next(
-            (entry.attempt_uid for entry in task.attempts if entry.attempt_number == task.current_attempt_number), None
-        )
-        if not uid:
-            return None
+        rank_zero = job.task(0)
         start, finish = (
             int(datetime.fromisoformat(value).timestamp() * 1000) for value in (result.started_at, result.finished_at)
         )
-        query = activity_query(attempt.index_run_id, str(job), f"iris:{uid}", start, finish)
-        [totals] = client.query_finelog(query, max_rows=1).to_pylist()
-        return InferenceActivity.model_validate(totals) if totals["ready_seconds"] is not None else None
-    except (ConnectError, StatsError, OSError, ValueError) as error:
+        metrics_start = (
+            int(datetime.fromisoformat(attempt.metrics_started_at).timestamp() * 1000)
+            if attempt.metrics_started_at
+            else None
+        )
+    except ValueError:
+        logger.warning("Invalid Iris job identity or time window for %s", attempt.attempt_id)
+        return None
+    try:
+        windows = []
+        for entry in client.task_status(rank_zero).attempts:
+            if not (entry.attempt_uid and entry.started_at and entry.finished_at):
+                continue
+            first, last = max(start, entry.started_at.epoch_ms()), min(finish, entry.finished_at.epoch_ms())
+            if first < last and (metrics_start is None or first <= metrics_start <= last):
+                windows.append((entry.attempt_uid, first, last))
+        if len(windows) != 1:
+            return None
+        uid, first, last = windows[0]
+        query = activity_query(attempt.index_run_id, str(job), f"iris:{uid}", first, last)
+        totals = client.query_finelog(query, max_rows=1).to_pylist()
+        return (
+            InferenceActivity.model_validate(totals[0])
+            if totals and totals[0].get("ready_seconds") is not None
+            else None
+        )
+    except (ConnectError, StatsError, OSError, ValidationError) as error:
         logger.warning("Inference activity unavailable for %s: %s", attempt.attempt_id, type(error).__name__)
         return None

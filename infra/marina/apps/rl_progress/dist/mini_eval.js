@@ -9,7 +9,7 @@ function chart(rows, label, attempt, width) {
   const stepHours = (row) => {
     if (!attempt?.compute || row.rl_attempt_id !== attempt.attempt_id) return null;
     const hours = h100Hours(attempt.compute, attempt.compute.step_gpu_hours?.[row.rl_step]);
-    return hours == null ? null : `${fmt.hours(hours)} H100-h`;
+    return hours == null ? null : `${fmt.oneDecimal(hours)} H100-h`;
   };
   const ticks = [...new Set([ordered[0], ordered.at(-1)])].map((row) => [row.rl_step, `Step ${row.rl_step}`, stepHours(row)]);
   const { chart: plot, x, y } = plotFrame(width, `${label} by training step`, steps, ordered.map((row) => row.score), fmt.pct, null, ticks);

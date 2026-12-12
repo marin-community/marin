@@ -104,10 +104,13 @@ const lastTruncation = (run) => Object.values(run.diagnostics?.truncation ?? {})
 
 export function showComparison(container, { attempts, configuration_changes: changes }, compareLink) {
   const values = (label, transform) => [label, ...attempts.map(transform), '—'];
-  const numeric = (label, [a, b], format = fmt.number, factor = 1) => {
-    const diff = Number.isFinite(a) && Number.isFinite(b) ? (b - a) * factor : null;
+  const numeric = (label, [a, b], format = fmt.number, factor = 1, comparable = true) => {
+    const diff = comparable && Number.isFinite(a) && Number.isFinite(b) ? (b - a) * factor : null;
     return [label, format(a), format(b), diff == null ? '—' : `${diff > 0 ? '+' : ''}${fmt.number(diff)}`];
   };
+  const [left, right] = attempts;
+  const comparableTiming = Boolean(left.timing_scope && left.preset_version && left.optimizer_steps
+    && ['timing_scope', 'preset_version', 'optimizer_steps'].every((key) => left[key] === right[key]));
   const scores = attempts.map(scoreRows);
   const metrics = new Set(scores.flatMap((rows) => [...rows.keys()]));
   const rows = [
@@ -117,7 +120,7 @@ export function showComparison(container, { attempts, configuration_changes: cha
     values('Outcome', (run) => { const chip = statusLabel(run); chip.append(...[failureReason(run), run.gate_result?.verdict].filter(Boolean)); return chip; }),
     numeric('Truncated replies', attempts.map(lastTruncation), fmt.pct, 100),
     numeric('Trainer seconds per update', attempts.map((run) => run.optimizer_steps && run.elapsed_excluding_eval_seconds != null
-      ? run.elapsed_excluding_eval_seconds / run.optimizer_steps : null)),
+      ? run.elapsed_excluding_eval_seconds / run.optimizer_steps : null), fmt.number, 1, comparableTiming),
     ...['Training', 'Reserved'].map((label) => numeric(`${label} H100-hours`, attempts.map((run) =>
       h100Hours(run.compute, run.compute?.[`${label.toLowerCase()}_gpu_hours`])))),
     ...[...metrics].sort().map((metric) => numeric(metric, scores.map((row) => row.get(metric)), fmt.pct, 100)),
@@ -132,16 +135,16 @@ export function showComparison(container, { attempts, configuration_changes: cha
   }
   container.replaceChildren(comparison, el('h3', 'Configuration differences'));
   if (link) container.prepend(external('Compare commits on GitHub', link));
-  container.append(configurationTable(changes, label));
+  container.append(configurationTable(changes, label, true));
 }
 
-export function configurationTable(changes, labels = ['Before', 'After']) {
+export function configurationTable(changes, labels = ['Before', 'After'], compare = false) {
   const display = (path, value, present) => {
     if (!present) return '—';
-    const text = /_bytes$/.test(path) && Number.isFinite(value) ? formatBytes(value) : JSON.stringify(value);
+    const text = /_bytes$/.test(path) && Number.isFinite(value) ? formatBytes(value)
+      : typeof value === 'string' && value ? value : JSON.stringify(value);
     return el('code', text.length > 180 ? `${text.slice(0, 130)}…${text.slice(-45)}` : text, { class: 'mono', title: text });
   };
-  const compare = labels[0].startsWith('A · ');
   return changes?.length
     ? table(['Setting', ...labels, ...(compare ? [''] : [])], changes.map(([path, before, after, left, right]) =>
       [el('code', path, { class: 'mono' }), display(path, before, left), display(path, after, right), ...(compare ? [''] : [])]),

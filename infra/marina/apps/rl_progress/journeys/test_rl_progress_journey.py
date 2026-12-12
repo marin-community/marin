@@ -114,8 +114,11 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     assert journey.page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "light"
     mini = dialog.get_by_role("combobox", name="Mini-eval series")
     points = dialog.locator("svg[aria-label^='Pooled mean'] circle")
-    expect(points.first).to_have_attribute("data-tooltip", "Step 0\n25.0% · 1 evaluation")
-    expect(points.last).to_have_attribute("data-tooltip", "Step 25 · 150 H100-h\n50.0% · 1 evaluation")
+    points.first.hover()
+    expect(dialog.get_by_role("tooltip")).to_contain_text("25.0% · 1 evaluation")
+    points.last.focus()
+    expect(dialog.get_by_role("tooltip")).to_contain_text("Step 25 · 150 H100-h")
+    expect(dialog.get_by_role("tooltip")).to_contain_text("50.0% · 1 evaluation")
     expect(dialog.locator("svg[aria-label^='Pooled mean'] tspan")).to_have_text("150 H100-h")
     mini.select_option("code")
     expect(dialog.locator("svg[aria-label='code by training step'] circle")).to_have_attribute(
@@ -357,7 +360,9 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
             final | {"run": 0.65, "evaluation_score": final["evaluation_score"] | {"statistic": "family/code/mean"}},
         )
     )
-    for row, training in ((controls[0], 10), (controls[1], 37), (branch, 30)):
+    controls[0]["launch_config"]["iris"] = {"allocation": {"gpu_variant": "H100", "gpus_per_node": 8, "num_nodes": 5}}
+    controls[0].update(timing_scope="native_job_start_to_finish", elapsed_excluding_eval_seconds=900)
+    for row, training in ((controls[1], 37), (branch, 30)):
         row["compute"] = {
             "accelerator": "H100",
             "devices": 40,
@@ -593,6 +598,9 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     compare = page.get_by_role("dialog", name="Compare attempts")
     expect(compare.get_by_role("columnheader", name="A · control-0").first).to_be_visible()
     expect(compare.get_by_role("columnheader", name="B · branch-at-first-preset").first).to_be_visible()
+    expect(compare.get_by_role("row").filter(has_text="Training H100-hours").get_by_role("cell")).to_have_text(
+        ["Training H100-hours", "10", "30", "+20"]
+    )
     expect(compare.get_by_role("link", name="Compare commits on GitHub")).to_be_visible()
     expect(compare.locator("tr").filter(has_text="skyrl.trainer.seed")).to_be_visible()
     expect(compare.locator("tr").filter(has_text="skyrl.trainer.max_steps")).to_have_count(0)
@@ -624,6 +632,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         assert response.ok, response.text()
     page.reload(wait_until="domcontentloaded")
     page.get_by_role("button", name="Presets", exact=True).click()
+    expect(chart.locator(".control-band").first).to_be_hidden()
     page.get_by_role("checkbox", name="Control mean ± 1 SD").check()
     expect(chart.locator(".control-band").first).to_be_visible()
     theme = page.get_by_role("combobox", name="Theme")
@@ -632,5 +641,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(theme).to_have_value("dark")
     assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "dark"
     theme.select_option("auto")
+    page.emulate_media(color_scheme="dark")
+    assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "dark"
     page.emulate_media(color_scheme="light")
     assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "light"

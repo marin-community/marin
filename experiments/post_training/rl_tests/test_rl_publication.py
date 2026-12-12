@@ -465,7 +465,13 @@ def test_nightly_distinguishes_interruptions_and_failures(
                     coordinator=root,
                     receipt={"result.iris_job_state": None if state == JobState.KILLED else state},
                 )
-                iris.set_job(root + "/training", state, tasks=tasks, terminal_reason=reason)
+                iris.set_job(
+                    root + "/training",
+                    state,
+                    tasks=tasks,
+                    terminal_reason=reason,
+                    preemptions=int(scenario == "unknown-worker-failure"),
+                )
             if state is not None:
                 iris.set_job(root, state if tasks is None or state == JobState.KILLED else JobState.FAILED)
             pending = directory / "snowball-speed-medium.json"

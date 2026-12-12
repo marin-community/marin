@@ -40,6 +40,16 @@ class _Week(TypedDict):
     inference_activity: NotRequired[defaultdict[str, float]]
 
 
+class _TrendPoint(TypedDict):
+    value: float
+    comparability: str | None
+    initial: NotRequired[float]
+    gain: NotRequired[float]
+    band: NotRequired[tuple[float, float, int]]
+    noise: NotRequired[float]
+    truncation: NotRequired[float]
+
+
 def configuration_changes(before: dict, after: dict) -> list[tuple] | None:
     """Return leaf paths and values where two recorded configurations disagree."""
     left, right = before.get("comparison_config"), after.get("comparison_config")
@@ -81,7 +91,12 @@ def _scores(row: dict, final: bool) -> dict[str, tuple[float, str | None, int]]:
     if final:
         scope, version = row.get("timing_scope"), row.get("preset_version")
         protocol = json.dumps([version, scope, updates]) if version and scope and updates else None
-        if not results and row["status"] == "succeeded" and elapsed and updates:
+        if (
+            not any("/family/" not in metric for metric in results)
+            and row["status"] == "succeeded"
+            and elapsed
+            and updates
+        ):
             results[_TRAINER_TIME] = (elapsed / updates, protocol, 0)
         diagnostics = row.get("diagnostics") or {}
         for phase, seconds in diagnostics.get("step_seconds", {}).items():
@@ -230,7 +245,7 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
         initial = _scores(row, final=False)
         points = {}
         for metric, (value, protocol, step) in measurements[key].items():
-            point: dict[str, float | str | tuple[float, float, int] | None] = {"value": value, "comparability": protocol}
+            point = _TrendPoint(value=value, comparability=protocol)
             ref = initial.get(metric)
             if step > 0 and ref and (ref[1] is None or ref[1] == protocol):
                 point["initial"] = ref[0]

@@ -12,7 +12,7 @@ const digits = (maximumFractionDigits) => {
 const stamp = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC' });
 const dayStamp = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 export const fmt = {
-  number: digits(2), score: digits(4), hours: digits(1), int: digits(0),
+  number: digits(2), score: digits(4), oneDecimal: digits(1), int: digits(0),
   pct: (value) => Number.isFinite(value) ? `${(100 * value).toFixed(1)}%` : '—',
   seconds: (value) => `${fmt.number(value)} s`,
   date(value) {
@@ -22,9 +22,10 @@ export const fmt = {
 };
 export const idleShare = (activity) => activity?.ready_seconds > 0 ? activity.idle_seconds / activity.ready_seconds : null;
 export function metricDescriptor(key) {
-  if (key === 'trainer_seconds') return { label: 'Trainer seconds per optimizer update', format: fmt.seconds, lowerIsBetter: true };
-  if (key === 'inference_idle_share') return { label: 'Inference idle share', format: fmt.pct, lowerIsBetter: true };
-  if (key.startsWith('step_seconds/')) return { label: `Step time · ${key.split('/')[1]}`, format: fmt.seconds, lowerIsBetter: true };
+  const efficiency = { group: 'efficiency', lowerIsBetter: true };
+  if (key === 'trainer_seconds') return { label: 'Trainer seconds per optimizer update', format: fmt.seconds, ...efficiency };
+  if (key === 'inference_idle_share') return { label: 'Inference idle share', format: fmt.pct, ...efficiency };
+  if (key.startsWith('step_seconds/')) return { label: `Step time · ${key.split('/')[1]}`, format: fmt.seconds, ...efficiency };
   return { label: key.replaceAll('/', ' · ').replaceAll('_', ' '), format: fmt.pct, lowerIsBetter: false };
 }
 
@@ -78,18 +79,25 @@ export function table(headers, rows, { columns, className = '', regionClass = ''
 }
 
 export function themePreference() {
+  const storageKey = 'rl-progress-theme';
   const picker = document.getElementById('theme');
-  const stored = localStorage.getItem('rl-progress-theme');
+  let stored;
+  try { stored = localStorage.getItem(storageKey); }
+  catch (error) { if (error.name !== 'SecurityError') throw error; }
   picker.value = ['dark', 'auto'].includes(stored) ? stored : 'light';
   const apply = () => { document.documentElement.dataset.theme = picker.value; };
   apply();
-  picker.onchange = () => { apply(); localStorage.setItem('rl-progress-theme', picker.value); };
+  picker.onchange = () => {
+    apply();
+    try { localStorage.setItem(storageKey, picker.value); }
+    catch (error) { if (!['SecurityError', 'QuotaExceededError'].includes(error.name)) throw error; }
+  };
 }
 
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes)) return '—';
   const magnitude = bytes < 1 ? 0 : Math.min(4, Math.floor(Math.log(bytes) / Math.log(1024)));
-  return `${fmt.hours(bytes / 1024 ** magnitude)} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][magnitude]}`;
+  return `${fmt.oneDecimal(bytes / 1024 ** magnitude)} ${['B', 'KiB', 'MiB', 'GiB', 'TiB'][magnitude]}`;
 }
 
 const percent = (value) => value == null ? 'unavailable' : `${fmt.number(value)}%`;
@@ -101,8 +109,8 @@ export const failureReason = (run) => (run.diagnostics?.failure
 export function computeLabel(compute) {
   if (!compute) return '—';
   const format = (hours) => {
-    const native = `${fmt.hours(hours)} ${compute.accelerator}-h`;
-    return compute.accelerator === 'GB200' ? `${native} (${fmt.hours(h100Hours(compute, hours))} H100-h)` : native;
+    const native = `${fmt.oneDecimal(hours)} ${compute.accelerator}-h`;
+    return compute.accelerator === 'GB200' ? `${native} (${fmt.oneDecimal(h100Hours(compute, hours))} H100-h)` : native;
   };
   return [
     Number.isFinite(compute.training_gpu_hours) && `${format(compute.training_gpu_hours)} training`,
@@ -154,7 +162,7 @@ export function plotFrame(width, label, coordinates, values, format, xLabel, tic
   const low = Math.min(...values), high = Math.max(...values), pad = Math.max(.01, (high - low) * .08);
   const levels = niceTicks(low - pad, high + pad);
   const y = (value) => bottom - (bottom - top) * (value - levels[0]) / (levels.at(-1) - levels[0]);
-  if (scaledX) ticks = niceTicks(Math.min(...coordinates), Math.max(...coordinates)).map((value) => [value, fmt.hours(value)]);
+  if (scaledX) ticks = niceTicks(Math.min(...coordinates), Math.max(...coordinates)).map((value) => [value, fmt.oneDecimal(value)]);
   const positions = scaledX ? ticks.map(([value]) => value) : coordinates;
   const min = Math.min(...positions), max = Math.max(...positions);
   const x = (value) => min === max ? (left + right) / 2 : left + (right - left) * (value - min) / (max - min);
@@ -322,9 +330,10 @@ export function showProgress(container, runs, controls, showBranches, route, axi
   const allMetrics = [...new Set(rows.flatMap((run) => Object.keys(recorded(run)?.points ?? run.points ?? {})))];
   const families = [...new Set(allMetrics.map(familyOf).filter(Boolean))].sort();
   const family = families.includes(options.family) ? options.family : '';
+  const order = (metric) => metric === 'inference_idle_share' ? 2 : metricDescriptor(metric).group === 'efficiency' ? 1 : 0;
   const selected = allMetrics.filter((metric) => !familyOf(metric) || familyOf(metric) === family)
-    .filter((metric) => !family || familyOf(metric) || metricDescriptor(metric).lowerIsBetter)
-    .sort((a, b) => Number(metricDescriptor(a).lowerIsBetter) - Number(metricDescriptor(b).lowerIsBetter) || a.localeCompare(b));
+    .filter((metric) => !family || familyOf(metric) || metricDescriptor(metric).group === 'efficiency')
+    .sort((a, b) => order(a) - order(b) || a.localeCompare(b));
   const points = (rows, metric) => rows.flatMap((run) => {
     const record = recorded(run);
     const facts = record?.points?.[metric];
@@ -338,12 +347,13 @@ export function showProgress(container, runs, controls, showBranches, route, axi
   const initialOnly = runs.some((run) => run.planned_updates === 0)
     && runs.every((run) => run.planned_updates == null || run.planned_updates === 0);
   const figures = [];
-  for (const metric of options.summary ? selected.slice(0, 1) : selected) {
+  for (const metric of selected) {
     const controlPoints = points(controls, metric), branchPoints = points(branches, metric);
     if (!controlPoints.length && !branchPoints.length) continue;
     const figure = element('figure');
     figure.append(element('figcaption', metricDescriptor(metric).label + (initialOnly ? ' · initializer inference' : '')));
     figures.push({ figure, metric, controlPoints, branchPoints });
+    if (options.summary) break;
   }
   container.replaceChildren(...figures.map(({ figure }) => figure));
   const widths = figures.map(({ figure }) => Math.max(220, figure.clientWidth));
