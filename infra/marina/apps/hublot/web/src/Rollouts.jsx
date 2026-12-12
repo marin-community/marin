@@ -282,8 +282,8 @@ function useRolloutRequest(path, query, read, mode) {
   const loading = current?.loading && (!current.checked || following || current.manual);
   const immediate = !current || (retry !== current.retry && (mode !== 'paused' || !current.checked));
   const key = immediate || following || loading ? path + query + ':' + retry : null;
-  usePoll(key, loading ? buildPollMs : 10000, load, immediate);
-  return { current, reload: () => setRetry((count) => count + 1) };
+  const reading = usePoll(key, loading ? buildPollMs : 10000, load, immediate);
+  return { current, refreshing: reading || loading, reload: () => setRetry((count) => count + 1) };
 }
 
 export default function Rollouts({ run, date, ended, runError, setRolloutLocation, urlSearch: search, read, navigate, followLink }) {
@@ -296,7 +296,7 @@ export default function Rollouts({ run, date, ended, runError, setRolloutLocatio
   const inspect = Boolean(term) || request.page > 0 || task !== null;
   const hold = paused || pinned || detail || inspect;
   const mode = paused ? 'paused' : hold || ended ? 'once' : 'follow';
-  const { current, reload } = useRolloutRequest(path, query, read, mode);
+  const { current, refreshing, reload } = useRolloutRequest(path, query, read, mode);
   useEffect(() => { setInput(term); }, [term, path, task]);
   const data = current?.data;
   if (data?.commit_id) location.set('commit_id', data.commit_id);
@@ -335,7 +335,7 @@ export default function Rollouts({ run, date, ended, runError, setRolloutLocatio
   return <>
     <LiveStatus ended={ended} paused={hold} checked={current?.checked} once={inspect}
       error={runError || current?.error} finished={data?.latest_finish_ms}
-      loading={!data || data.state === 'loading'} waiting={!data?.total}
+      loading={!data || data.state === 'loading'} waiting={!data?.total} refreshing={refreshing}
       onPause={() => setPaused(true)} onResume={latest}>
       <span>A finished attempt may wait for its group and grading before it appears.</span>
     </LiveStatus>

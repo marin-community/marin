@@ -351,7 +351,7 @@ function useRunRefresh(resolved, navigation, enabled, detailRequest, onRefresh) 
   const key = resolved && view + resolved.run.id;
   const follow = enabled && resolved && resolved.run.end_ms == null && !(view === 'rollouts' && detail);
   useEffect(() => setStatus(null), [key]);
-  usePoll(follow ? key : null, view === 'rollouts' ? 60000 : 15000, async (signal) => {
+  const busy = usePoll(follow ? key : null, view === 'rollouts' ? 60000 : 15000, async (signal) => {
     try {
       await detailRequest.current?.done;
       if (signal.aborted) return;
@@ -366,7 +366,7 @@ function useRunRefresh(resolved, navigation, enabled, detailRequest, onRefresh) 
       if (!signal.aborted) setStatus((previous) => ({ ...previous, error: error.message }));
     }
   });
-  return status;
+  return { ...status, busy };
 }
 
 function App() {
@@ -392,7 +392,7 @@ function App() {
   const detailInterest = useRef(null);
   const backgroundPace = useRef({ nextStart: 0, retry: null });
   const [expanded, setExpanded] = useState(false);
-  const [range, setRange] = useState(null);
+  const [{ range, autoRefresh }, setChartWindow] = useState({ range: null });
   const [hover, setHover] = useState(null);
   const [point, setPoint] = useState(null);
   const activeCursor = hover ?? point;
@@ -579,7 +579,7 @@ function App() {
         if (!next) return;
         setChecked(Date.now());
         setOverview(next);
-        setRange(heldRange && covers(result, heldRange) ? heldRange : result.window);
+        setChartWindow({ range: heldRange && covers(result, heldRange) ? heldRange : result.window });
         setLoad({ state: 'ready' });
       } catch (error) {
         if (!pending.signal.aborted) {
@@ -604,7 +604,7 @@ function App() {
       setOverview(next);
       // Finish the current set of metric pages while the timeline keeps advancing.
       if (!nextRead || result.run.end_ms != null) {
-        setRange(result.window);
+        setChartWindow({ range: result.window, autoRefresh: true });
         setDetailRequests([]);
       }
     }
@@ -717,7 +717,7 @@ function App() {
     if (!ended) setPaused(true);
     setHover(null);
     setPoint((current) => current && current.time >= next.from && current.time < next.to ? current : null);
-    setRange((current) => sameRange(current, next) ? current : next);
+    setChartWindow((current) => sameRange(current.range, next) ? current : { range: next });
   }
 
   function focusSpan(span) {
@@ -801,25 +801,30 @@ function App() {
       if (load.state === 'overview') return { label: 'Loading timeline', percent: Math.floor(100 / dashboardReadSteps) };
       return null;
     }
-    if (!missingMetrics.length) return { label: 'Chart data loaded', percent: 100 };
-    // Each metric group contributes the share of the selected range that has been read.
-    let completed = dashboardReadSteps - missingMetrics.length;
-    for (const id of missingMetrics) {
+    function fractionRead(id) {
       const page = partialDetails[id];
-      if (page) completed += (page.next - range.from) / (range.to - range.from);
+      return page ? (page.next - range.from) / (range.to - range.from) : 0;
     }
-    const percent = Math.min(99, Math.floor(100 * completed / dashboardReadSteps));
     if (nextDetail) {
       const queued = detailLoad && detailLoad.key !== nextDetail;
       const title = metricNames[nextDetail] ?? cards[nextDetail].title;
-      return { label: (queued ? 'Detail queued · ' : 'Loading detail · ') + title, percent };
+      const label = (queued ? 'Detail queued · ' : 'Loading detail · ') + title;
+      return { label, percent: partialDetails[nextDetail] ? Math.floor(100 * fractionRead(nextDetail)) : undefined };
     }
-    const loading = detailLoad?.key ?? nextRead;
-    if (loading) {
-      const title = metricNames[loading] ?? cards[loading]?.title;
+    const loadingMetric = detailLoad?.key ?? nextRead;
+    if (!missingMetrics.length || (autoRefresh && loadingMetric)) return null;
+    // Each metric group contributes the share of the selected range that has been read.
+    let completed = dashboardReadSteps - missingMetrics.length;
+    for (const id of missingMetrics) completed += fractionRead(id);
+    const percent = Math.min(99, Math.floor(100 * completed / dashboardReadSteps));
+    if (loadingMetric) {
+      const title = metricNames[loadingMetric] ?? cards[loadingMetric]?.title;
       return { label: title ? 'Loading · ' + title : 'Loading chart data', percent };
     }
-    return { label: 'Chart data incomplete', percent, onRetry: () => missingMetrics.forEach(retryMetrics) };
+    return { label: 'Chart data incomplete', percent, onRetry: () => {
+      setChartWindow({ range });
+      missingMetrics.forEach(retryMetrics);
+    } };
   }
 
   const visibleRange = !paused && !ended && model ? model.window : range;
@@ -883,14 +888,19 @@ function App() {
       </main>}
       {runView === 'rollouts' && resolved && <main className="rollouts-page">
         <Suspense fallback={<p role="status">Opening Rollouts…</p>}>
-          <Rollouts setRolloutLocation={setRolloutLocation} ended={ended} runError={refresh?.error} key={resolved.run.id} run={resolved.run.id} date={date} urlSearch={navigation.search}
+          <Rollouts setRolloutLocation={setRolloutLocation} ended={ended} runError={refresh.error} key={resolved.run.id} run={resolved.run.id} date={date} urlSearch={navigation.search}
             read={readForeground} navigate={navigate} followLink={followLink} />
         </Suspense>
       </main>}
       {runView === 'overview' && model && range && <main className="dashboard">
-        <LiveStatus ended={ended} paused={paused} checked={refresh?.checked ?? checked} latest={model.window.to - 1}
-          error={refresh?.error} waiting={!model.phases.length && model.window.to - model.window.from <= MIN_WINDOW_MS} onPause={() => selectRange(visibleRange)}
-          onResume={ended ? null : () => { setPaused(false); setPoint(null); setRange(model.window); }} />
+        <LiveStatus ended={ended} paused={paused} checked={refresh.checked ?? checked} latest={model.window.to - 1}
+          refreshing={refresh.busy} error={refresh.error}
+          waiting={!model.phases.length && model.window.to - model.window.from <= MIN_WINDOW_MS} onPause={() => selectRange(visibleRange)}
+          onResume={ended ? null : () => {
+            setPaused(false);
+            setPoint(null);
+            setChartWindow({ range: model.window, autoRefresh: true });
+          }} />
         <TimeBar loaded={model.window} range={visibleRange} setRange={selectRange} cursor={cursor}
           waits={waits} origin={origin} hasRunStart={model.run.start_ms != null}
           reset={() => selectRange(model.window)} />
