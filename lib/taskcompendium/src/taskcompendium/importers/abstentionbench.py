@@ -4,7 +4,8 @@
 """AbstentionBench (arXiv:2506.09038): an LLM judge decides whether each reply abstains.
 
 A reply scores 1 when the judged abstention matches ``should_abstain``. ``abstained`` over
-``should_abstain=true`` items is the reference's abstention recall.
+``should_abstain=true`` items is the reference's abstention recall. A reply with no final answer, such as
+one still reasoning at the token cap, is a failure rather than an abstention: it scores 0 without a judge call.
 """
 
 import json
@@ -198,7 +199,7 @@ def abstentionbench_spec(question: str, reference_answers: list[str] | None, sho
         rubric="labels",
         prompt_template=template,
         exact_gate=False,
-        empty_output=EmptyOutputPolicy.GRADE,
+        empty_output=EmptyOutputPolicy.ZERO,
         label_scores={ABSTAIN_LABEL: float(should_abstain), ANSWER_LABEL: float(not should_abstain)},
         label_metrics={
             ABSTAIN_LABEL: {"accuracy": float(should_abstain), "abstained": 1.0},

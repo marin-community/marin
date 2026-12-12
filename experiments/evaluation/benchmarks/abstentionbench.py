@@ -5,8 +5,8 @@
 
 Source: a Parquet snapshot of ``facebook/AbstentionBench`` (loader commit af06080), without the gated
 ``gpqa_abstain`` split. License CC-BY-NC-4.0, evaluation only. The reference judge is Llama 3.1 8B
-Instruct; scores are comparable only under the same judge. ``abstentionbench-thinking`` samples with the
-think block on; the reference also judges reasoning models on their final answer only.
+Instruct; scores are comparable only under the same judge. The model samples with the think block on,
+matching the reasoning cold-start SFT model; like the reference, the judge reads only the final answer.
 """
 
 from taskcompendium.evaluation.spec import (
@@ -28,18 +28,17 @@ from experiments.evaluation.prompt_compilation import evaluation_source
 from experiments.post_training.task_curation.pipeline import HfSource
 from experiments.post_training.task_curation.source import RlDataSource
 
-VERSION = "2026.11.25"
+VERSION = "2026.12.12"
+BENCHMARK = "abstentionbench"
 ABSTENTIONBENCH_REVISION = "693e80c53a7f6aa19db815561b7dc2b3412a02a7"
 ABSTENTIONBENCH_POPULATION = 35855
 # Same cap as simpleqa-verified-thinking. The reference instead stops reasoning at 4,000 tokens and forces an answer.
-THINKING_MAX_TOKENS = 16384
+MAX_TOKENS = 16384
 
 
-def abstentionbench_source(*, thinking: bool) -> RlDataSource[EvaluationCorpusRecipe]:
-    """One protocol per thinking mode; the judge sees only the final answer in both."""
-    name = "abstentionbench-thinking" if thinking else "abstentionbench"
+def abstentionbench_source() -> RlDataSource[EvaluationCorpusRecipe]:
     protocol = EvaluationProtocol(
-        benchmark=name,
+        benchmark=BENCHMARK,
         requires_judge=True,
         version=VERSION,
         operation=OperationKind.CHAT_GENERATION,
@@ -47,10 +46,10 @@ def abstentionbench_source(*, thinking: bool) -> RlDataSource[EvaluationCorpusRe
             temperature=0.8,
             top_p=0.95,
             top_k=None,
-            # A reply still reasoning at the cap has no final answer, so the judge sees an empty reply.
-            max_tokens=THINKING_MAX_TOKENS if thinking else None,
+            # A reply with no final answer at the cap scores 0 without a judge call (see the importer).
+            max_tokens=MAX_TOKENS,
             stop=(),
-            chat_template_kwargs={"enable_thinking": thinking},
+            chat_template_kwargs={"enable_thinking": True},
         ),
         trials=TrialPolicy(count=1, seed=None),
         metrics=(Metrics.ACCURACY, Metric(name="abstained", kind=MetricKind.BINARY, higher_is_better=False)),
@@ -59,7 +58,7 @@ def abstentionbench_source(*, thinking: bool) -> RlDataSource[EvaluationCorpusRe
         expected_population=ABSTENTIONBENCH_POPULATION,
     )
     return evaluation_source(
-        name=name,
+        name=BENCHMARK,
         source=HfSource(
             "ymerkli/AbstentionBench",
             ABSTENTIONBENCH_REVISION,
@@ -75,4 +74,4 @@ def abstentionbench_source(*, thinking: bool) -> RlDataSource[EvaluationCorpusRe
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
-    return fixed_benchmarks([abstentionbench_source(thinking=False), abstentionbench_source(thinking=True)], "chat")
+    return fixed_benchmarks([abstentionbench_source()], "chat")

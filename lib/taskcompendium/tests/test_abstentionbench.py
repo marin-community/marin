@@ -76,6 +76,14 @@ def test_verdict_scores_agreement_with_label(judge_server, connection, should_ab
     assert verdict.detail["metrics"] == {"accuracy": accuracy, "abstained": abstained}
 
 
+def test_reply_without_final_answer_is_a_failure_not_an_abstention(judge_server, connection):
+    judge_server.reply = "Yes"
+    verdict = grade_judge_candidate(abstentionbench_spec("Q?", None, True), "", connection=connection)
+    assert verdict.reward == 0.0
+    assert "metrics" not in verdict.detail
+    assert judge_server.requests == []
+
+
 def test_unparseable_verdict_is_a_judge_failure_not_a_score(judge_server, connection):
     judge_server.reply = "The answer is an abstention."
     with pytest.raises(GradingInfraError):
