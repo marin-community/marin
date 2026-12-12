@@ -743,6 +743,11 @@ The limit defaults to `None`. When it fires, the recorder keeps the last
 tool results and refuses the next model request with `repeat_stall`. The
 engine grades the resulting state.
 
+When a model reports `stop_reason="repetition"`, the recorder completes
+the sampled turn and stops the harness before it executes any action from
+that turn. The completion retains its tokens and log probabilities. Final
+grading receives the state and conversation through the cutoff.
+
 `RolloutInterrupted` retains the failed operation, served token evidence, and original exception cause.
 Its `rollout` field contains the retained record. Its `operation` field identifies the failed operation:
 `prepare` when the harness failed or returned before its first model turn, and `advance` after one. A limit, or a

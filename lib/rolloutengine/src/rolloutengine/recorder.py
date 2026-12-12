@@ -23,6 +23,7 @@ from rolloutengine.models import (
     LENGTH_STOP_REASON,
     MAX_TURNS_STOP_REASON,
     REPEAT_STALL_STOP_REASON,
+    REPETITION_STOP_REASON,
     TOTAL_TURN_TIMEOUT_STOP_REASON,
     TRACE_METRIC,
     ContextRecovery,
@@ -463,7 +464,12 @@ class _Recorder:
             conversation.unanswered_request = model_request
             self.model_error = outcome
             raise RolloutEnded("The model request failed") from outcome
-        turn = outcome
+        return self._accept_turn(conversation, model_request, outcome, started)
+
+    def _accept_turn(
+        self, conversation: _Conversation, model_request: ModelRequest, turn: ModelTurn, started: float
+    ) -> ModelTurn:
+        """Record a sampled turn and apply its stop reason before the harness uses it."""
         try:
             if self.limits.max_total_tokens is not None and turn.usage is None and not turn.prompt_token_ids:
                 raise RolloutContractError("A token budget needs ModelTurn.usage or prompt token IDs from the model")
@@ -493,6 +499,11 @@ class _Recorder:
         )
         self.turns += 1
         self.turn_ended = time.monotonic()
+        if turn.stop_reason == REPETITION_STOP_REASON:
+            # A cutoff completes the sampled turn before the harness can execute a partial action.
+            self._end_step(done=True, observations=(), token_ids=None, waited=0.0)
+            self.stopped = True
+            raise LimitReached(self.stop_reason)
         self._set_tool_deadline(self.limits.tool_turn_timeout)
         return turn
 

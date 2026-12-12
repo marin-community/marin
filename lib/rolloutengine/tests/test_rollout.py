@@ -944,7 +944,7 @@ async def test_session_replays_exact_initial_tokens_and_rejects_transport_change
         assert (result.rollout.conversations[-1].loss_mask, result.rollout.conversations[-1].logprobs) == ((0, 0), None)
 
 
-@pytest.mark.parametrize("stop_reason", ["stop", "length"])
+@pytest.mark.parametrize("stop_reason", ["stop", "length", "repetition"])
 async def test_reasoning_only_response_grades_missing_answer_or_existing_files(stop_reason):
     empty = {"role": "assistant", "content": None, "reasoning": "Still working."}
 
@@ -973,6 +973,12 @@ async def test_reasoning_only_response_grades_missing_answer_or_existing_files(s
         verifier_machine=machine_runtime(),
     )
     assert (submitted.grade.status, submitted.grade.reward) == (Outcome.GRADED, 1.0)
+    conversation = submitted.rollout.conversations[-1]
+    assert submitted.rollout.stop_reason == stop_reason
+    assert conversation.response_token_ids == (20, 90, 91, 21)
+    assert conversation.logprobs == (-0.5, 0.0, 0.0, -0.5)
+    assert conversation.loss_mask == (1, 0, 0, 1)
+    assert conversation.steps[-1].transition.done
 
 
 @pytest.mark.parametrize("answer,reward", [("12", 1.0), ("13", 0.0)])
