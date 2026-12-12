@@ -18,8 +18,11 @@ from finestore.rl.rollouts import (
     RolloutConversation,
     RolloutRecord,
 )
+from rigging.filesystem import factory
 from rigging.filesystem.storage_path import StoragePath
 
+_MAX_PARENT_READS = 16
+_LARGE_SHARD_BYTES = 32 * 1024 * 1024
 _CLOUD_BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]+")
 
 
@@ -53,13 +56,17 @@ def _require_archive_member(root: StoragePath, uri: str) -> None:
         raise ValueError("FineStore reference must be inside the selected archive.")
 
 
-def open_archive(root: StoragePath, *, commit_id: str | None = None) -> ReadView | None:
+def open_archive(
+    root: StoragePath, *, commit_id: str | None = None, previous: ReadView | None = None
+) -> ReadView | None:
     """Pin a snapshot and check that its files belong to the selected archive."""
     layout = FineStoreLayout(str(root))
     head = None
     if commit_id is None:
         try:
-            head = HeadMetadata.model_validate_json(StoragePath(layout.head_path).read_bytes())
+            # One GET avoids racing a publication between stat and read.
+            fs, path = factory.url_to_fs(layout.head_path)
+            head = HeadMetadata.model_validate_json(fs.cat_file(path))
         except FileNotFoundError:
             validate_archive(layout)
             return None
@@ -70,6 +77,8 @@ def open_archive(root: StoragePath, *, commit_id: str | None = None) -> ReadView
     if head is not None and head.manifest_path != manifest_path:
         raise ValueError("FineStore HEAD must reference the manifest for its commit.")
     _require_archive_member(root, manifest_path)
+    if previous is not None and previous.root == str(root) and previous.token and previous.token.commit_id == commit_id:
+        return previous
     snapshot = read_snapshot_at(layout, commit_id)
     if snapshot.manifest.commit_id != commit_id or (head is not None and snapshot.manifest.sequence != head.sequence):
         raise ValueError("FineStore manifest does not match the selected commit.")
@@ -78,6 +87,38 @@ def open_archive(root: StoragePath, *, commit_id: str | None = None) -> ReadView
         for shard in table.shards:
             _require_archive_member(root, shard.path)
     return ReadView(layout.root, snapshot)
+
+
+def before_compaction(view: ReadView, table: str, through: int) -> ReadView | None:
+    """Find smaller input shards when compaction mixed a few new rows into a large file."""
+    if through < 0 or view.token is None:
+        return None
+    mixed = [
+        shard.commit_sequence
+        for shard in view.list_shards(table)
+        if shard.size_bytes > _LARGE_SHARD_BYTES
+        and shard.min_row_commit is not None
+        and shard.min_row_commit <= through < shard.row_commit_upper_bound
+    ]
+    if not mixed:
+        return None
+    target = min(mixed) - 1
+    if view.token.sequence - target > _MAX_PARENT_READS:
+        return None
+    layout = FineStoreLayout(view.root)
+    root = StoragePath(view.root)
+    commit = view.token.commit_id
+    try:
+        for _ in range(view.token.sequence - target):
+            _require_archive_member(root, layout.manifest_path(commit))
+            parent = read_snapshot_at(layout, commit).manifest.parent_commit_id
+            if not parent:
+                return None
+            commit = parent
+        return open_archive(root, commit_id=commit)
+    except FileNotFoundError:
+        # A bucket lifecycle rule may have expired the old manifest.
+        return None
 
 
 def read_rollout(view: ReadView, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:

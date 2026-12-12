@@ -741,3 +741,28 @@ body:has(.chart-dialog[open]) { overflow: hidden; }
   .chart-legend { gap: 7px; }
   .flow-foot span:last-child { display: none; }
 }
+
+.live-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  color: var(--muted);
+  font-size: .81rem;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 0 12px;
+}
+.live-strip strong { color: var(--navy); }
+.live-strip [data-state="Live"] { color: #09664a; }
+.live-strip [data-state="Live"]::before { content: '● '; }
+.live-strip [data-state="Stale"], .live-strip [role="alert"] { color: #983d10; }
+.live-strip button {
+  margin-left: auto;
+  color: var(--blue);
+  font-weight: 600;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #f7fafc;
+  padding: 5px 10px;
+}
+.rollouts-page { padding-top: 0; }

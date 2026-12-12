@@ -11,7 +11,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, NamedTuple, NotRequired, TypedDict, cast
@@ -22,13 +22,14 @@ from finestore.merge import newest_rows
 from finestore.reader import ReadView, ShardBatch
 from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_TABLE, RolloutAttempt
 
+from .archive import before_compaction
 from .query_contract import RolloutSort, RolloutTaskSort
 
 INDEX_IDLE_TIMEOUT = 30 * 60
 INDEX_MAX_PAGES = 393_216  # 1.5 GiB at SQLite's 4 KiB page size.
 SEARCH_COUNT = 3
-_CONVERSATION_BATCH_SIZE = 64
-_CONVERSATION_READERS = 4
+_BATCH_SIZE = 64
+_SHARD_READERS = 4
 SNIPPET_CONTEXT = 55
 _MESSAGE_PREFIX = "messages.list.element."
 _COUNT_COLUMNS = (
@@ -278,10 +279,35 @@ def _conversation_counts(rows: pa.RecordBatch) -> pa.RecordBatch:
     )
 
 
-def _summarize_conversations(
-    view: ReadView, columns: Sequence[str], summarize: Callable[[pa.RecordBatch], pa.RecordBatch]
+def _summary_rows(
+    view: ReadView,
+    table: str,
+    columns: Sequence[str],
+    summarize: Callable[[pa.RecordBatch], pa.RecordBatch],
+    previous: "RolloutSummary | None" = None,
 ) -> pa.Table | None:
-    shards = view.shard_batches(ROLLOUT_CONVERSATIONS_TABLE, columns=columns, batch_size=_CONVERSATION_BATCH_SIZE)
+    # Compaction preserves row versions. A newer shard can contain corrections
+    # alongside old rows, so include the cached winners in the same version merge.
+    parts = []
+    through = -1
+    if previous is not None:
+        old = previous.view.table_content_version(table)
+        new = view.table_content_version(table)
+        if replace(old, row_commit_upper_bound=new.row_commit_upper_bound) == new and (
+            old.row_commit_upper_bound <= new.row_commit_upper_bound
+        ):
+            prior = previous.tables[table]
+            if old == new:
+                return prior
+            if prior is not None:
+                parts.append(prior)
+            through = old.row_commit_upper_bound
+
+    def changed_shards(source: ReadView, after: int) -> Iterator[Generator[ShardBatch]]:
+        batches = source.shard_batches(table, columns=columns, batch_size=_BATCH_SIZE)
+        for shard, batch in zip(source.list_shards(table), batches, strict=True):
+            if shard.row_commit_upper_bound > after:
+                yield batch
 
     def summarize_shard(shard: Generator[ShardBatch]) -> pa.Table | None:
         compact = []
@@ -296,24 +322,36 @@ def _summarize_conversations(
                 )
         return pa.Table.from_batches(compact) if compact else None
 
-    with ThreadPoolExecutor(max_workers=_CONVERSATION_READERS) as executor:
-        parts = [part for part in executor.map(summarize_shard, shards) if part is not None]
+    with ThreadPoolExecutor(max_workers=_SHARD_READERS) as executor:
+        earlier = before_compaction(view, table, through)
+        if earlier is not None:
+            middle = earlier.table_content_version(table)
+            end = view.table_content_version(table)
+            if (
+                through < middle.row_commit_upper_bound <= end.row_commit_upper_bound
+                and replace(middle, row_commit_upper_bound=end.row_commit_upper_bound) == end
+            ):
+                parts.extend(filter(None, executor.map(summarize_shard, changed_shards(earlier, through))))
+                through = middle.row_commit_upper_bound
+        parts.extend(filter(None, executor.map(summarize_shard, changed_shards(view, through))))
     if not parts:
         return None
-    return newest_rows(
-        pa.concat_tables(parts, promote_options="permissive"), view.primary_key(ROLLOUT_CONVERSATIONS_TABLE)
-    )
+    return newest_rows(pa.concat_tables(parts, promote_options="permissive"), view.primary_key(table))
 
 
-def _build_summary(view: ReadView, db: sqlite3.Connection) -> None:
+def _build_summary(tables: dict[str, pa.Table | None], db: sqlite3.Connection) -> None:
     db.execute("PRAGMA page_size = 4096")
     db.execute(f"PRAGMA max_page_count = {INDEX_MAX_PAGES}")
     db.executescript(_SCHEMA)
-    conversations = _summarize_conversations(view, _COUNT_COLUMNS, _conversation_counts)
+    attempts = tables[ROLLOUT_ATTEMPTS_TABLE]
+    conversations = tables[ROLLOUT_CONVERSATIONS_TABLE]
+    if attempts is None:
+        return
     with db:
         ids = {
             (row["attempt_id"], row["rollout_id"]): _index_attempt(db, RolloutAttempt.model_validate(row))
-            for row in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE)
+            for batch in attempts.to_batches(max_chunksize=_BATCH_SIZE)
+            for row in batch.to_pylist()
         }
         if conversations is not None:
             db.executemany(
@@ -369,7 +407,9 @@ def _conversation_matches(rows: pa.RecordBatch, term: str) -> pa.RecordBatch:
 
 
 def _find_rollout_matches(view: ReadView, term: str) -> tuple[SearchHit, ...]:
-    conversations = _summarize_conversations(view, _TEXT_COLUMNS, lambda rows: _conversation_matches(rows, term))
+    conversations = _summary_rows(
+        view, ROLLOUT_CONVERSATIONS_TABLE, _TEXT_COLUMNS, lambda rows: _conversation_matches(rows, term)
+    )
     if conversations is None:
         return ()
     matches: dict[tuple[str, str], SearchHit] = {}
@@ -481,17 +521,30 @@ def rollout_page(
 class RolloutSummary:
     """Keep a pinned snapshot, its compact summary, and recent search matches."""
 
-    def __init__(self, view: ReadView):
+    def __init__(self, view: ReadView, previous: "RolloutSummary | None" = None):
         self.view = view
         assert view.token is not None
         self.commit_id = view.token.commit_id
+        attempt_fields = [
+            name
+            for name in RolloutAttempt.model_fields
+            if name not in ("attempt_id", "rollout_id", "input_row", "grades", "artifacts")
+        ]
+        self.tables = {
+            ROLLOUT_ATTEMPTS_TABLE: _summary_rows(
+                view, ROLLOUT_ATTEMPTS_TABLE, attempt_fields, lambda rows: rows, previous
+            ),
+            ROLLOUT_CONVERSATIONS_TABLE: _summary_rows(
+                view, ROLLOUT_CONVERSATIONS_TABLE, _COUNT_COLUMNS, _conversation_counts, previous
+            ),
+        }
         self.directory = TemporaryDirectory(prefix="hublot-rollouts-")
         self.path = Path(self.directory.name) / "index.sqlite3"
         self._search_lock = threading.Lock()
         self._searches: OrderedDict[str, Future[tuple[SearchHit, ...]]] = OrderedDict()
         try:
             with closing(sqlite3.connect(self.path)) as db:
-                _build_summary(view, db)
+                _build_summary(self.tables, db)
                 self.has_timing = (
                     db.execute("SELECT 1 FROM attempts WHERE conversation_seconds IS NOT NULL LIMIT 1").fetchone()
                     is not None
@@ -549,33 +602,39 @@ class RolloutIndexes:
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hublot-rollouts")
         self.search_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hublot-rollout-search")
-        self._current: _IndexBuild | None = None
+        self._pending: _IndexBuild | None = None
+        self._ready: _IndexBuild | None = None
 
     def start(
-        self, key: RunLookup, build: Callable[[], RolloutSummary | None]
+        self, key: RunLookup, build: Callable[[RolloutSummary | None], RolloutSummary | None]
     ) -> tuple[Future[RolloutSummary | None], bool]:
         """Return the active future and whether it belongs to the requested snapshot."""
         with self._lock:
             now = time.monotonic()
-            current = self._current
-            if current is not None:
-                if not current.future.done():
-                    return current.future, current.key == key
-                if now - current.accessed < INDEX_IDLE_TIMEOUT and current.matches(key):
+            current = self._ready
+            previous = None
+            if current and now - current.accessed < INDEX_IDLE_TIMEOUT and current.key[:2] == key[:2]:
+                if key.commit_id is not None and current.matches(key):
                     current.accessed = now
                     return current.future, True
-            self._current = _IndexBuild(key, self._executor.submit(build), now)
-            return self._current.future, True
+                previous = current.prepared()
+            if self._pending is not None:
+                return self._pending.future, self._pending.key == key
+            self._pending = _IndexBuild(key, self._executor.submit(build, previous), now)
+            return self._pending.future, True
+
+    def finish(self, started: Future[RolloutSummary | None]) -> None:
+        """Keep the last successful index available through slow or failed refreshes."""
+        with self._lock:
+            if self._pending and self._pending.future is started:
+                if started.exception() is None:
+                    self._ready = self._pending
+                self._pending = None
 
     def prepared_view(self, key: RunLookup) -> ReadView | None:
         with self._lock:
-            current = self._current
+            current = self._ready
             if current and time.monotonic() - current.accessed < INDEX_IDLE_TIMEOUT and current.matches(key):
                 if index := current.prepared():
                     return index.view
         return None
-
-    def forget(self, started: Future[RolloutSummary | None]) -> None:
-        with self._lock:
-            if self._current and self._current.future is started:
-                self._current = None

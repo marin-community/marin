@@ -168,6 +168,8 @@ def activity_sql(run: str, search: Window) -> str:
         CAPACITY_EVENT,
         PHASE_WINDOW_EVENT,
         "rollout_queue_depth",
+        "generation_tokens_total",
+        TRAINING_METRIC_EVENT,
         "weight_sync_completed",
         "work_completed",
     )
