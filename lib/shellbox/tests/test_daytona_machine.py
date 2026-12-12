@@ -65,7 +65,9 @@ from shellbox.backends.daytona.machine import (
     _delete_named_sandbox,
 )
 from shellbox.backends.daytona.snapshot import (
+    SnapshotClassification,
     SnapshotRequest,
+    classify_snapshot,
     list_snapshots,
     purge_stale_snapshots,
     snapshot_name,
@@ -2194,12 +2196,18 @@ def test_daytona_failed_snapshot_closes_client_without_starting_sandbox() -> Non
     assert client.closed
 
 
-def _account_snapshot(name: str, *, last_used_at, general: bool = False) -> SimpleNamespace:
+def _account_snapshot(
+    name: str,
+    *,
+    last_used_at,
+    general: bool = False,
+    state=SnapshotState.ACTIVE,
+) -> SimpleNamespace:
     return SimpleNamespace(
         name=name,
         general=general,
         last_used_at=last_used_at,
-        state=SnapshotState.ACTIVE,
+        state=state,
         cpu=2,
         mem=4,
         disk=10,
@@ -2314,6 +2322,46 @@ def test_purge_stale_snapshots_deletes_only_stale_account_entries() -> None:
     assert report.unclassified == ("unknown",)
     assert report.remaining == ()
     assert set(account.snapshots) == {"boundary", "fresh", "general", "unknown"}
+
+
+@pytest.mark.parametrize(
+    "state, expected",
+    [
+        (SnapshotState.ERROR, SnapshotClassification.FAILED),
+        (SnapshotState.BUILD_FAILED, SnapshotClassification.FAILED),
+        (SnapshotState.INACTIVE, SnapshotClassification.UNCLASSIFIED),
+        (SnapshotState.BUILDING, SnapshotClassification.UNCLASSIFIED),
+        (SnapshotState.ACTIVE, SnapshotClassification.UNCLASSIFIED),
+    ],
+)
+def test_classification_treats_failed_builds_as_deletable_without_last_use_evidence(state, expected) -> None:
+    snapshot = _account_snapshot("snapshot", last_used_at=None, state=state)
+
+    assert classify_snapshot(snapshot, now=datetime(2026, 1, 1, 12, tzinfo=UTC)) is expected
+
+
+def test_classification_keeps_a_failed_general_snapshot_out_of_cleanup_scope() -> None:
+    snapshot = _account_snapshot("snapshot", last_used_at=None, general=True, state=SnapshotState.ERROR)
+
+    assert classify_snapshot(snapshot, now=datetime(2026, 1, 1, 12, tzinfo=UTC)) is SnapshotClassification.GENERAL
+
+
+def test_purge_deletes_failed_builds_and_keeps_inactive_ones_without_last_use_evidence() -> None:
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    account = SnapshotAccount(
+        [
+            _account_snapshot("errored", last_used_at=None, state=SnapshotState.ERROR),
+            _account_snapshot("build-failed", last_used_at=None, state=SnapshotState.BUILD_FAILED),
+            _account_snapshot("inactive", last_used_at=None, state=SnapshotState.INACTIVE),
+            _account_snapshot("failed-general", last_used_at=None, general=True, state=SnapshotState.ERROR),
+        ]
+    )
+
+    report = asyncio.run(purge_stale_snapshots(SimpleNamespace(snapshot=account, list=SandboxLister()), now=now))
+
+    assert report.deleted == ("errored", "build-failed")
+    assert report.unclassified == ("inactive",)
+    assert set(account.snapshots) == {"inactive", "failed-general"}
 
 
 def test_purge_revalidates_last_use_before_deleting() -> None:

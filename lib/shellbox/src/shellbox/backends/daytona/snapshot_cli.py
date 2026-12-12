@@ -4,7 +4,8 @@
 """Operate Daytona snapshots without ad-hoc scripts.
 
 ``shellbox-daytona-snapshots`` compares an account inventory with supplied
-snapshot specs and reclaims stale storage before submitting a campaign.
+snapshot specs and reclaims stale and failed-build snapshots before submitting
+a campaign.
 """
 
 import argparse
@@ -157,19 +158,23 @@ async def _ensure(client: AsyncDaytona, requests: list[SnapshotRequest]) -> None
 async def _purge_dry_run(client: AsyncDaytona, *, now: datetime, minimum_idle: timedelta) -> None:
     referenced = await referenced_snapshots(client)
     classes = classify_inventory(await list_snapshots(client), now=now, minimum_idle=minimum_idle)
-    stale = [name for name, classification in classes.items() if classification is SnapshotClassification.STALE]
+    deletable = [
+        (name, "failed build")
+        for name, classification in classes.items()
+        if classification is SnapshotClassification.FAILED
+    ] + [(name, "idle") for name, classification in classes.items() if classification is SnapshotClassification.STALE]
     unclassified = [
         name for name, classification in classes.items() if classification is SnapshotClassification.UNCLASSIFIED
     ]
-    for name in stale:
+    for name, reason in deletable:
         if name in referenced:
             print(f"referenced {name} (live sandbox)")
         else:
-            print(f"would delete {name}")
+            print(f"would delete {name} ({reason})")
     for name in unclassified:
         print(f"unclassified {name} (missing last-use evidence)")
-    if not stale and not unclassified:
-        print("no stale snapshots")
+    if not deletable and not unclassified:
+        print("no deletable snapshots")
 
 
 async def _purge_apply(client: AsyncDaytona, *, now: datetime, minimum_idle: timedelta) -> None:
@@ -185,7 +190,7 @@ async def _purge_apply(client: AsyncDaytona, *, now: datetime, minimum_idle: tim
     for name in report.remaining:
         print(f"removal pending {name}")
     if not report.deleted:
-        print("no stale snapshots deleted")
+        print("no stale or failed snapshots deleted")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -223,7 +228,7 @@ def _parser() -> argparse.ArgumentParser:
             help="Snapshot-spec JSON file; use - to read stdin.",
         )
 
-    purge = commands.add_parser("purge", help="Delete every stale account snapshot.")
+    purge = commands.add_parser("purge", help="Delete every stale or failed-build account snapshot.")
     purge.add_argument(
         "--apply",
         action="store_true",
