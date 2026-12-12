@@ -638,7 +638,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         response = page.request.post(api, data=record)
         assert response.ok, response.text()
     page.reload(wait_until="domcontentloaded")
-    narrow_width = chart.locator("svg:visible").first.evaluate("(plot) => plot.viewBox.baseVal.width")
+    narrow_width = chart.evaluate("(plot) => plot.viewBox.baseVal.width")
     trend_requests = []
     trend_url = "**/api/trend?*"
     page.route(trend_url, trend_requests.append)
