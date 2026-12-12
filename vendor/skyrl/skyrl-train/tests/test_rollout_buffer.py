@@ -15,6 +15,8 @@ from skyrl_train.rollouts.buffer import (
 )
 from skyrl_train.telemetry import GeneratedWork
 
+BUFFER_TEST_TIMEOUT = 5
+
 
 async def commit(
     buffer: RolloutBuffer, lease: RolloutLease, *, rejected: bool = False, family: str | None = None
@@ -45,7 +47,7 @@ async def test_family_leases_fill_batches_reject_wrong_family_and_reopen_slots()
         )
     )
 
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
         await buffer.publish(1)
         first, rejected, *later = [await buffer.acquire_lease() for _ in range(4)]
         assert (first.family, rejected.family) == ("agentic", "math")
@@ -72,7 +74,7 @@ async def test_family_leases_fill_batches_reject_wrong_family_and_reopen_slots()
 @pytest.mark.asyncio
 async def test_rolling_fills_each_family_in_commit_order():
     buffer = RolloutBuffer(RolloutBufferConfig(4, 4, 1, BatchPolicy.ROLLING, None, None, {"a": 2, "b": 2}))
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
         await buffer.publish(1)
         a1, slow_b, a2, b2 = [await buffer.acquire_lease() for _ in range(4)]
         for lease in (a2, b2, a1):
@@ -100,7 +102,7 @@ async def test_rolling_fills_each_family_in_commit_order():
 @pytest.mark.asyncio
 async def test_rolling_expires_slow_group_when_its_family_fills_the_window():
     buffer = RolloutBuffer(RolloutBufferConfig(3, 3, 1, BatchPolicy.ROLLING, None, None, {"a": 1, "b": 2}))
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
         await buffer.publish(1)
         slow_a, b1, b2 = [await buffer.acquire_lease() for _ in range(3)]
         await commit(buffer, b1)
@@ -131,7 +133,7 @@ async def test_rolling_expires_slow_group_when_its_family_fills_the_window():
 async def test_rolling_refills_rejection_and_restores_assigned_batches():
     config = RolloutBufferConfig(2, None, 2, BatchPolicy.ROLLING, None, None, {"a": 1, "b": 1})
     buffer = RolloutBuffer(config)
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
         await buffer.publish(1)
         a1, b1, a2, rejected, a3, b3 = [await buffer.acquire_lease() for _ in range(6)]
         await commit(buffer, rejected, rejected=True)
@@ -152,7 +154,7 @@ async def test_rolling_refills_rejection_and_restores_assigned_batches():
 @pytest.mark.asyncio
 async def test_rolling_zero_staleness_refills_only_the_rejected_family():
     buffer = RolloutBuffer(RolloutBufferConfig(2, None, 0, BatchPolicy.ROLLING, None, None, {"a": 1, "b": 1}))
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
         await buffer.publish(1)
         a, b = [await buffer.acquire_lease() for _ in range(2)]
         await commit(buffer, b)

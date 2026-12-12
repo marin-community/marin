@@ -602,19 +602,15 @@ class RolloutBuffer:
         self._stats: collections.defaultdict[int, _SelectionStats] = collections.defaultdict(_SelectionStats)
         self._changed = asyncio.Condition()
 
-    def _family(self, rollout: ReadyRollout) -> str | None:
-        return rollout.prompt[FAMILY_COLUMN] if self.config.groups_per_family else None
-
     def _lease_slot(self) -> tuple[int, str | None] | None:
         if self._policy_step == 0:
             return None
         if self.config.max_in_flight is not None and len(self._leases) >= self.config.max_in_flight:
             return None
+        # Publish and commit drain ready groups under the same lock before leasing can resume.
         occupancy = {family: counts.copy() for family, counts in self._admitted_counts.items()}
         for lease in self._leases.values():
             occupancy[lease.family][lease.batch_id] += 1
-        for rollout in self._ready:
-            occupancy[self._family(rollout)][rollout.batch_id] += 1
 
         # Fill the earliest batch first, rotating among families that can contribute to it.
         slot = None
@@ -847,7 +843,7 @@ class RolloutBuffer:
         open_batch = self._policy_step + int(self._batch_taken)
         for rollout in self._ready:
             verdict = rollout.verdict
-            family = self._family(rollout)
+            family = rollout.prompt[FAMILY_COLUMN] if self.config.groups_per_family else None
             admitted = self._admitted_counts[family]
             batch_id = self._policies[family].train_batch(rollout, open_batch, admitted)
             if batch_id is None:
