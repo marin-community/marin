@@ -106,8 +106,8 @@ def test_hinted_gsm8k_rows_cover_each_level_with_the_plain_exemplars():
 
 
 # Each reference ends before the first box, drops a dangling relation, and closes the math the cut leaves open.
-# The $$ case is a bug hit during development, where an unpaired $$ kept part of the answer. The single-block
-# derivation follows MATH-500 test/algebra/2253, which dropping open math reduced to "We have".
+# The $$ case checks that an unpaired $$ keeps no part of the answer. The single-block derivation follows
+# MATH-500 test/algebra/2253 and must keep its steps.
 SOLUTIONS = [
     ("So the answer is $\\boxed{5}$.", "So the answer is"),
     ("First, $x+1=6$. Therefore, the domain is $\\boxed{[2,5)}$.", "First, $x+1=6$. Therefore, the domain is"),

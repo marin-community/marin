@@ -469,8 +469,7 @@ _BLANK_RUN = re.compile(r"\n{3,}")
 def olympiad_document(row: Mapping[str, Any]) -> dict[str, Any]:
     """One OlympiadBench row as a Minerva document: its first worked solution and its final answer.
 
-    The answer drops the LaTeX ``$`` delimiters and a trailing period. The grading document wraps it in
-    ``\\boxed{}`` so the Minerva scorer reads it as the reference answer.
+    The answer drops the LaTeX ``$`` delimiters and a trailing period.
     """
     answer = row["final_answer"][0].replace("$", "").strip().rstrip(".").strip()
     return {
@@ -504,6 +503,7 @@ def olympiad_rows(
             answer=document["answer"],
             solution=document["solution"],
         )
+        # The Minerva scorer reads the boxed answer as the reference.
         grading = {"document": {"solution": f"$\\boxed{{{document['answer']}}}$"}}
         yield from _minerva_rows(document, target, grading, method, source_row_prefix=source_row_prefix)
 
