@@ -607,6 +607,11 @@ def validate_trajectory_batch(num_prompts: int, trajectory_batch: TrajectoryBatc
         )
 
 
+def is_truncated_response(response_ids: Sequence[int], eos_token_id: int) -> bool:
+    """Return whether DAPO overlong filtering treats a response as truncated."""
+    return not response_ids or response_ids[-1] != eos_token_id
+
+
 def apply_overlong_filtering(
     loss_masks: List[List[int]],
     response_ids: List[List[int]],
@@ -621,7 +626,7 @@ def apply_overlong_filtering(
     """
     assert len(loss_masks) == len(response_ids), "loss_masks and response_ids must have the same length"
     return [
-        [0] * len(mask) if not response or response[-1] != eos_token_id else mask
+        [0] * len(mask) if is_truncated_response(response, eos_token_id) else mask
         for mask, response in zip(loss_masks, response_ids)
     ]
 

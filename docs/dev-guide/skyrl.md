@@ -598,10 +598,24 @@ set the job's `environment.task_sessions.remote_judge` session (`base_url` and
 translation. The launch also derives the trace root as
 `<ctx.output_path>/trace_jobs/loop_judge_traces`; the recipe never sets it.
 
-**Which rows are judged:** each verified failure with a nonpositive raw outcome
-and an eligible loss mask, individually — including failures inside mixed
-pass/fail groups. Passes, baseline-excluded rows, and eval rows are never
-judged (eval rows record verdicts without changing rewards).
+**Which rows are judged:** the judge checks verified failures with nonpositive
+raw outcomes and trainable tokens that count toward the group baseline. This
+includes failures in mixed pass/fail groups. During evaluation, the judge
+records verdicts and preserves the existing rewards.
+
+**Masked wall-clock timeouts:** Set `judge_masked_timeouts` explicitly when
+enabling the judge. Setting it to `true` adds failed, masked `total_turn_timeout`
+rows with trainable transcripts and any required behavior logprobs. This requires
+`AgentTimeoutError`'s effective training treatment to be mask — the same
+classification the projection applies, so listing the exception in
+`error_handling.passthrough_exceptions` as well as `mask_exceptions` is rejected
+— plus whole-trajectory projection. A run with `apply_overlong_filtering` keeps
+a timeout whose response does not end in EOS unjudged, because the overlong
+filter would strip its tokens. A flagged training verdict restores the loss
+mask, returns the row to the group baseline, refreshes
+`generate/tis/aligned_tokens` by the restored tokens, and applies the loop
+penalty to its zero task reward. Clean verdicts, failed calls, and evaluation
+preserve the mask.
 
 **Effect:** a `looping` or `rambling` verdict applies `-penalty` to the row's
 terminal reward (down to `reward_floor`, default −2.0, `0` disables); the
@@ -615,6 +629,8 @@ Every attempted call writes a JSON trace (input, verdict, reply, usage,
 latency, error) to the trace root before any penalty applies.
 
 **Metrics:** per-step `generate/loop_judge/` counters sum calls, flags,
-failures, token counts, latency, and penalties; `latency_total / calls` is the
-mean call latency. `max_concurrent` (default 4) bounds concurrent calls per
-worker; a group's admission waits for its verdicts.
+failures, token counts, latency, and penalties; `timeouts_judged`,
+`timeouts_flagged`, and `timeouts_unmasked` count the masked-timeout policy's
+effect. `latency_total / calls` is the mean call latency. `max_concurrent`
+(default 4) bounds concurrent calls per worker; a group's admission waits for
+its verdicts.

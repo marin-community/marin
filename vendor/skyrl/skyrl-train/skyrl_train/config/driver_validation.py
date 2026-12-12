@@ -6,6 +6,9 @@ import os
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rigging.secrets import require_secret
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
+from skyrl_train.error_treatment import ErrorTreatment
+from skyrl_train.task_error_handling import ErrorHandlingConfig, effective_failure_treatment
 
 from marinskyrl.distillation import (
     compile_distillation_plan_from_config,
@@ -190,6 +193,31 @@ def require_worker_batch_config(cfg: DictConfig, *, check_runtime_resources: boo
             raise ValueError(f"trainer.batch_builder=worker does not support {reason}")
 
 
+def validate_loop_judge_config(cfg: DictConfig) -> None:
+    """Reject a masked-timeout judge policy whose companions are missing."""
+    judge = cfg.generator.get("loop_judge") or {}
+    if not bool(judge.get("judge_masked_timeouts", False)):
+        return
+    if not bool(judge.get("enabled", False)):
+        raise ValueError(
+            "generator.loop_judge.judge_masked_timeouts requires generator.loop_judge.enabled; "
+            "no verdict ever arrives for a masked timeout otherwise"
+        )
+    error_handling = ErrorHandlingConfig.from_mapping(OmegaConf.to_container(cfg.generator.error_handling))
+    timeout_treatment = effective_failure_treatment(AGENT_TIMEOUT_ERROR, error_handling)
+    if timeout_treatment is not ErrorTreatment.MASK:
+        raise ValueError(
+            "generator.loop_judge.judge_masked_timeouts requires AgentTimeoutError's effective "
+            f"training treatment to be mask; the error-handling overrides resolve it to "
+            f"{timeout_treatment.value}, so no judged timeout row is ever masked"
+        )
+    if bool(cfg.trainer.step_wise_training):
+        raise ValueError(
+            "generator.loop_judge.judge_masked_timeouts requires whole-trajectory projection; "
+            "step-wise training would un-mask only the deadline turn of a masked timeout"
+        )
+
+
 def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     if BatchBuilder(cfg.trainer.batch_builder) is BatchBuilder.WORKER:
         require_worker_batch_config(cfg, check_runtime_resources=check_runtime_resources)
@@ -225,6 +253,7 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     validate_objective(cfg, loss_spec=spec)
     resolve_weight_sync_pause_policy(cfg.generator)
     validate_generator_cfg(cfg, check_runtime_resources=check_runtime_resources)
+    validate_loop_judge_config(cfg)
     validate_batch_invariant_config(cfg)
     validate_hf_export_config(cfg)
     try:

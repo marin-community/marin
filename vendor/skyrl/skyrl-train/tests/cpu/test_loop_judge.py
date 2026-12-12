@@ -7,12 +7,21 @@ import threading
 
 import pytest
 from omegaconf import DictConfig, OmegaConf
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
 from skyrl_gym.verification import VerificationResult
+from skyrl_train.config.driver_validation import validate_loop_judge_config
+from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
+from skyrl_train.metric_names import TIS_ALIGNED_TOKENS_METRIC
 from skyrl_train.rollouts import loop_judge
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig, METRIC_PREFIX, judge_context
 from skyrl_train.rollouts.task_worker import TaskRolloutWorkerSpec
-from skyrl_train.trajectory_runners.types import BatchMetadata, PreferenceRequestBatch, TrajectoryID
+from skyrl_train.trajectory_runners.types import (
+    JUDGE_TIMEOUT_LOSS_MASKS_KEY,
+    BatchMetadata,
+    PreferenceRequestBatch,
+    TrajectoryID,
+)
 from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics
 from verifyit.modes.grade_judge import JudgeReply
 
@@ -53,6 +62,23 @@ def batch(scores, *, phase="train", token_rewards=False):
 
 def traces(path):
     return [json.loads(p.read_text()) for p in path.rglob("*.json")]
+
+
+def masked_timeout_batch(*, phase="train", token_rewards=False):
+    """A judged wall-clock timeout: withheld loss mask, baseline exclusion, zero task reward."""
+    request, output = batch([0.0], phase=phase, token_rewards=token_rewards)
+    output["loss_masks"] = [[0, 0]]
+    output["exclude_from_baseline"] = [True]
+    output[JUDGE_TIMEOUT_LOSS_MASKS_KEY] = [[1, 1]]
+    output["stop_reasons"] = ["total_turn_timeout"]
+    return request, output
+
+
+def timeout_callback(tmp_path, **overrides):
+    return LoopJudgeCallback(
+        LoopJudgeConfig(enabled=True, trace_root=str(tmp_path), judge_masked_timeouts=True, **overrides),
+        Tokenizer(),
+    )
 
 
 @pytest.mark.asyncio
@@ -132,6 +158,101 @@ async def test_reward_floor_clamps_judged_failures_without_touching_components(t
     assert output["rewards"] == ([[0.0, -2.5]] if token_rewards else [-2.5])
     assert output["reward_shaping_components"][0]["loop_judge"] == 0.0
     assert output["rollout_metrics"][METRIC_PREFIX + "floor_clipped_delta"] == -1.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token_rewards", [False, True])
+async def test_flagged_masked_timeout_rejoins_training_on_the_loop_penalty(tmp_path, monkeypatch, token_rewards):
+    monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(verdict(looping=True)), {}))
+    request, output = masked_timeout_batch(token_rewards=token_rewards)
+    await timeout_callback(tmp_path, penalty=0.7).apply(request, output)
+    assert output["loss_masks"] == [[1, 1]]
+    assert output["exclude_from_baseline"] == [False]
+    assert output["rewards"] == ([[0.0, -0.7]] if token_rewards else [-0.7])
+    assert output["reward_shaping_components"][0]["loop_judge"] == -0.7
+    metrics = output["rollout_metrics"]
+    assert metrics[METRIC_PREFIX + "timeouts_judged"] == 1
+    assert metrics[METRIC_PREFIX + "timeouts_flagged"] == 1
+    assert metrics[METRIC_PREFIX + "timeouts_unmasked"] == 1
+    assert metrics[METRIC_PREFIX + "penalty_total"] == -0.7
+    assert JUDGE_TIMEOUT_LOSS_MASKS_KEY not in output
+    (trace,) = traces(tmp_path)
+    assert trace["penalty"] == -0.7
+
+
+@pytest.mark.asyncio
+async def test_unmasked_timeout_refreshes_the_alignment_metric(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(verdict(looping=True)), {}))
+    # Finalization counts alignment from the pre-judge masks, where the masked
+    # timeout contributes nothing; the verdict restores two trainable tokens.
+    request, output = masked_timeout_batch()
+    output["rollout_metrics"] = {TIS_ALIGNED_TOKENS_METRIC: 0.0}
+    await timeout_callback(tmp_path).apply(request, output)
+    assert output["rollout_metrics"][TIS_ALIGNED_TOKENS_METRIC] == 2.0
+    # A clean verdict keeps the metric exactly as finalization recorded it.
+    monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(verdict()), {}))
+    request, output = masked_timeout_batch()
+    output["rollout_metrics"] = {TIS_ALIGNED_TOKENS_METRIC: 3.0}
+    await timeout_callback(tmp_path).apply(request, output)
+    assert output["rollout_metrics"][TIS_ALIGNED_TOKENS_METRIC] == 3.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["clean", "transport", "parse"])
+async def test_unflagged_or_failed_masked_timeout_stays_masked(tmp_path, monkeypatch, fault):
+    def reply(*args):
+        if fault == "transport":
+            raise RuntimeError("provider unavailable")
+        return JudgeReply("not JSON" if fault == "parse" else json.dumps(verdict()), {})
+
+    monkeypatch.setattr(loop_judge, "judge_reply", reply)
+    request, output = masked_timeout_batch()
+    await timeout_callback(tmp_path).apply(request, output)
+    assert output["loss_masks"] == [[0, 0]]
+    assert output["exclude_from_baseline"] == [True]
+    assert output["rewards"] == [0.0]
+    assert output["reward_shaping_components"][0].get("loop_judge", 0.0) == 0.0
+    metrics = output["rollout_metrics"]
+    assert metrics[METRIC_PREFIX + "timeouts_judged"] == 1
+    assert metrics[METRIC_PREFIX + "timeouts_flagged"] == 0
+    assert metrics[METRIC_PREFIX + "timeouts_unmasked"] == 0
+    assert len(traces(tmp_path)) == 1
+
+
+@pytest.mark.asyncio
+async def test_flagged_masked_timeout_records_an_eval_verdict_without_unmasking(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(verdict(looping=True)), {}))
+    request, output = masked_timeout_batch(phase="eval")
+    await timeout_callback(tmp_path).apply(request, output)
+    assert output["loss_masks"] == [[0, 0]]
+    assert output["exclude_from_baseline"] == [True]
+    assert output["rewards"] == [0.0]
+    assert traces(tmp_path)[0]["result"]["verdict"]["looping"]["flag"]
+    metrics = output["rollout_metrics"]
+    assert metrics[METRIC_PREFIX + "timeouts_judged"] == 1
+    assert metrics[METRIC_PREFIX + "timeouts_flagged"] == 1
+    assert metrics[METRIC_PREFIX + "timeouts_unmasked"] == 0
+
+
+@pytest.mark.asyncio
+async def test_unmasked_timeout_counts_toward_the_group_admission_floor(tmp_path, monkeypatch):
+    monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(verdict(looping=True)), {}))
+    # One prompt with a passing row and a timeout that failed grading. The
+    # minimum-baseline-eligible floor is two, so the group is short while the
+    # timeout stays masked and admitted once the verdict restores it.
+    request, output = batch([1.0, 0.0])
+    output["loss_masks"] = [[1, 1], [0, 0]]
+    output["exclude_from_baseline"] = [False, True]
+    output[JUDGE_TIMEOUT_LOSS_MASKS_KEY] = [None, [1, 1]]
+    policy = GroupAdmissionPolicy(
+        GroupAdvantageInvariant.minimum_baseline_eligible(physical_group_size=2, minimum_group_size=2),
+        rollout_logprobs_required=False,
+    )
+    (before,) = policy.evaluate_batch(output, ["prompt", "prompt"])
+    assert before.decision.rejections == (AdmissionRejection.BELOW_MINIMUM_GROUP_SIZE,)
+    await timeout_callback(tmp_path).apply(request, output)
+    (after,) = policy.evaluate_batch(output, ["prompt", "prompt"])
+    assert after.decision.accepted
 
 
 @pytest.mark.asyncio
@@ -297,3 +418,34 @@ def test_worker_build_rejects_judging_without_a_remote_judge_session(monkeypatch
     spec = TaskRolloutWorkerSpec(config(False), [])
     with pytest.raises(ValueError, match="remote_judge"):
         spec.build(Tokenizer(), None)
+
+
+def test_judge_opt_in_requires_the_effective_timeout_treatment_to_be_mask():
+    def config(error_handling: dict) -> DictConfig:
+        return OmegaConf.create(
+            {
+                "generator": {
+                    "loop_judge": {"enabled": True, "judge_masked_timeouts": True},
+                    "error_handling": error_handling,
+                },
+                "trainer": {"step_wise_training": False},
+            }
+        )
+
+    # Passthrough precedence wins over mask_exceptions, so a launch that lists
+    # AgentTimeoutError in both never produces a masked timeout to judge.
+    both = {
+        "enable_error_classification": True,
+        "mask_exceptions": [AGENT_TIMEOUT_ERROR],
+        "passthrough_exceptions": [AGENT_TIMEOUT_ERROR],
+    }
+    with pytest.raises(ValueError, match="effective training treatment to be mask"):
+        validate_loop_judge_config(config(both))
+
+    # Dropping the passthrough override restores the mask treatment.
+    masked = {"enable_error_classification": True, "mask_exceptions": [AGENT_TIMEOUT_ERROR]}
+    validate_loop_judge_config(config(masked))
+
+    # With classification disabled the projection masks every failure, so the
+    # overrides need not name the timeout at all.
+    validate_loop_judge_config(config({"enable_error_classification": False}))

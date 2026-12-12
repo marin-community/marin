@@ -682,6 +682,9 @@ class LoopJudge(Section):
     reward_floor: float = field(-2.0)
     "Terminal-reward floor for judged failed rows; 0 disables the floor."
     max_concurrent: PositiveInt = field(4)
+    judge_masked_timeouts: bool = field(False)
+    """Judge a masked wall-clock timeout and un-mask it when the verdict flags a loop; requires whole-trajectory
+    projection."""
 
 
 class Family(Section):
