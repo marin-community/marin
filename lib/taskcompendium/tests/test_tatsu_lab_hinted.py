@@ -227,3 +227,23 @@ def test_olympiad_truncation_hint_masks_an_answer_stated_first():
     )
     shortest = next(row for row in rows if row["hint_level"] == 0.2)
     assert shortest["hint_text"] == "The answer is <mask>."
+
+
+# OlympiadBench writes answers in spaced LaTeX more often than MATH does; these forms come from problems
+# 1614, 2603 and 1929 of the pinned split.
+@pytest.mark.parametrize(
+    ("text", "answer", "expected"),
+    [
+        ("so the answer is $2 n-2$.", "2n-2", "so the answer is $<mask>$."),
+        (r"giving \mathbf{1 9 1 3 3}.", "19133", r"giving \mathbf{<mask>}."),
+        (r"the pairs are $\{(1,1),(3,2)\}$", "(1,1), (3,2)", r"the pairs are $\{<mask>\}$"),
+    ],
+)
+def test_math_redaction_matches_answers_across_spacing_and_dollar_signs(text, answer, expected):
+    assert redact_math_answer(text, answer) == expected
+
+
+def test_olympiad_masking_hints_never_show_an_answer_stated_first():
+    row = olympiad_row("The answer is 2. We first show that two moves suffice, then that one does not.", "2")
+    rows = olympiad_rows([olympiad_document(row)], HintMethod.MASKING, max_reference_chars=10**6, source_row_prefix="o")
+    assert all("2" not in row["hint_text"] for row in rows)

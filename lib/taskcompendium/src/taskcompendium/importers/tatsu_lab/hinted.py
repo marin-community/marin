@@ -136,18 +136,26 @@ def _grouped_digits(digits: str) -> str:
     return ",".join([digits, *groups])
 
 
-def _answer_pattern(answer: str) -> str:
-    """Numeric answers match their plain and comma-grouped spellings; others, such as LaTeX, match verbatim."""
+def _answer_variants(answer: str) -> set[str]:
+    """Numeric answers have their plain and comma-grouped spellings; others, such as LaTeX, have one."""
     stripped = answer.strip()
-    if _NUMERIC_ANSWER.fullmatch(stripped):
-        plain = stripped.replace(",", "").replace("$", "")
-        variants = {plain}
-        sign, digits = (plain[0], plain[1:]) if plain.startswith("-") else ("", plain)
-        if digits.isdigit() and len(digits) > 3:
-            variants.add(sign + _grouped_digits(digits))
-    else:
-        variants = {stripped}
-    return "|".join(re.escape(variant) for variant in sorted(variants, key=len, reverse=True))
+    if not _NUMERIC_ANSWER.fullmatch(stripped):
+        return {stripped}
+    plain = stripped.replace(",", "").replace("$", "")
+    variants = {plain}
+    sign, digits = (plain[0], plain[1:]) if plain.startswith("-") else ("", plain)
+    if digits.isdigit() and len(digits) > 3:
+        variants.add(sign + _grouped_digits(digits))
+    return variants
+
+
+def _answer_pattern(answer: str) -> str:
+    return "|".join(re.escape(variant) for variant in sorted(_answer_variants(answer), key=len, reverse=True))
+
+
+def _spacing_tolerant(text: str) -> str:
+    """A pattern for ``text`` that also matches it with whitespace or ``$`` between its characters."""
+    return r"[\s$]*".join(re.escape(char) for char in text if not char.isspace() and char != "$")
 
 
 def redact_answer(text: str, answer: str) -> str:
@@ -162,16 +170,19 @@ def redact_answer(text: str, answer: str) -> str:
 def redact_math_answer(text: str, answer: str) -> str:
     """Like ``redact_answer``, but also masks an answer followed by a period that does not start a decimal.
 
-    A list of integers such as ``1,3,5`` masks each element. A comma-grouped number such as ``2,125``,
-    where every group after the first has three digits, stays one number.
+    The answer matches with any whitespace or ``$`` between its characters, so ``2n-2`` also masks
+    ``$2 n-2$`` and ``19133`` masks the digits of ``\\mathbf{1 9 1 3 3}``. A list of integers such as
+    ``1,3,5`` masks each element. A comma-grouped number such as ``2,125``, where every group after the
+    first has three digits, stays one number.
     """
     stripped = answer.strip()
     parts = [part.strip() for part in stripped.split(",")]
     if len(parts) > 1 and all(_INTEGER.fullmatch(part) for part in parts) and not _GROUPED.fullmatch(stripped):
-        pattern = "|".join(re.escape(part) for part in sorted(set(parts), key=len, reverse=True))
+        variants = set(parts)
     else:
-        pattern = _answer_pattern(answer)
-    return re.sub(rf"(?<![\d.])(?:{pattern})(?!\d|\.\d)", REDACTION, text)
+        variants = _answer_variants(answer)
+    patterns = sorted((_spacing_tolerant(variant) for variant in variants), key=len, reverse=True)
+    return re.sub(rf"(?<![\d.])(?:{'|'.join(patterns)})(?!\d|\.\d)", REDACTION, text)
 
 
 Redact = Callable[[str, str], str]
@@ -490,8 +501,9 @@ def olympiad_rows(
 ) -> Iterator[dict[str, Any]]:
     """Yield four-shot Minerva prompts for OlympiadBench, skipping problems whose solution exceeds the cap.
 
-    Both hint methods use the whole first solution as the reference. Truncation masks matches of the
-    answer pattern. Masking can retain the final answer.
+    OlympiadBench solutions have no boxed answer to cut before and often state the answer first, so the
+    reference is the whole first solution with every match of the answer masked before either hint
+    method degrades it.
     """
     for document in documents:
         if len(document["solution"]) > max_reference_chars:
@@ -499,7 +511,7 @@ def olympiad_rows(
         target = HintedExample(
             problem_id=document["unique_id"],
             question=document["problem"],
-            reference=document["solution"],
+            reference=redact_math_answer(document["solution"], document["answer"]),
             answer=document["answer"],
             solution=document["solution"],
         )

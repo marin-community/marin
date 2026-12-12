@@ -54,7 +54,9 @@ from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import HfSource, RecipeSource
 from experiments.post_training.task_curation.source import RlDataSource
 
-VERSION = "2026.11.30"
+GSM8K_VERSION = "2026.11.30"
+# Masks the answer in each reference before either hint method, matching it across whitespace and $.
+OLYMPIAD_VERSION = "2026.12.12"
 PROTOCOL = "hinted"
 GSM8K_POOL_FILE = "main/train-00000-of-00001.parquet"
 GSM8K_STOPS = ("Question:", "</s>", "<|im_end|>")
@@ -86,6 +88,7 @@ OLYMPIAD_MAX_REFERENCE_CHARS = 5000
 def hinted_protocol(
     *,
     benchmark: str,
+    version: str,
     method: HintMethod,
     trials: int,
     metrics: tuple[Metric, ...],
@@ -95,7 +98,7 @@ def hinted_protocol(
 ) -> EvaluationProtocol:
     return EvaluationProtocol(
         benchmark=benchmark,
-        version=VERSION,
+        version=version,
         operation=OperationKind.TEXT_GENERATION,
         sampling=Sampling(
             temperature=HINTED_TEMPERATURE,
@@ -128,7 +131,7 @@ def hinted_source(
         source=source,
         inputs=inputs,
         convert=convert,
-        version=VERSION + "-" + scorer_revision,
+        version=protocol.version + "-" + scorer_revision,
         protocol=protocol,
         item_builder=hinted_item,
         grader=grader,
@@ -157,6 +160,7 @@ def gsm8k_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 grader=BASIC_GRADER,
                 protocol=hinted_protocol(
                     benchmark=benchmark,
+                    version=GSM8K_VERSION,
                     method=method,
                     trials=trials,
                     metrics=GSM8K_METRICS,
@@ -191,6 +195,7 @@ def olympiad_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 grader=MATH_GRADER,
                 protocol=hinted_protocol(
                     benchmark=benchmark,
+                    version=OLYMPIAD_VERSION,
                     method=method,
                     trials=trials,
                     metrics=MINERVA_METRICS,
