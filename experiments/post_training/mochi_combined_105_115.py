@@ -92,7 +92,7 @@ _COMBINED_SERVING = RecipePatch(
     generator=sections.Generator(
         vllm_attention_backend="FLASHINFER",
         max_num_batched_tokens=2048,
-        gpu_memory_utilization=0.775,
+        gpu_memory_utilization=0.954,
         engine_init_kwargs={
             "moe_backend": "triton",
             "all2all_backend": "allgather_reducescatter",
