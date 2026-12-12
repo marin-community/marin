@@ -504,12 +504,7 @@ class DirectModelClient:
                 selected = choice.get(CHOICE_TOPK_KEY)
                 if selected is None:
                     raise ValueError("Native chat omitted compact response top-K evidence")
-                expected_shape = (len(response_ids), requested_top_k)
-                if (
-                    len(selected.sampled_logprobs) != len(response_ids)
-                    or selected.topk_indices.shape != expected_shape
-                    or selected.topk_logprobs.shape != expected_shape
-                ):
+                if not selected.aligned(len(response_ids), requested_top_k):
                     raise ValueError("Compact chat top-K rows must align with exact response token IDs")
                 response_logprobs = selected.sampled_logprobs
             token_budget = chat_options.get("max_completion_tokens")

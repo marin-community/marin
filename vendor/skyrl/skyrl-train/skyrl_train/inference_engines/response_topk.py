@@ -34,6 +34,13 @@ class ResponseTopK(NamedTuple):
     topk_indices: np.ndarray
     topk_logprobs: np.ndarray
 
+    def aligned(self, tokens: int, width: int) -> bool:
+        return (
+            len(self.sampled_logprobs) == tokens
+            and self.topk_indices.shape == (tokens, width)
+            and self.topk_logprobs.shape == (tokens, width)
+        )
+
 
 def select_flat_response_topk(
     flat: FlatResponseLogprobs | None,

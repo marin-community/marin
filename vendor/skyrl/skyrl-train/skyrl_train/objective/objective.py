@@ -90,7 +90,7 @@ def build_objective_micro_batch(
     candidates: CandidateScores | None = None,
     structural: FTPOAuxiliaryBatch | None = None,
 ) -> ObjectiveMicroBatch:
-    """Prepare finite values at masked positions, retaining correction gradients."""
+    """Mask sampled scores here. Score centering masks candidate padding inside its correction."""
     valid = loss_mask > 0
 
     def sanitize(value: torch.Tensor) -> torch.Tensor:

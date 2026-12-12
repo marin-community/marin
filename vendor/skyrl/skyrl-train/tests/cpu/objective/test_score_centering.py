@@ -56,14 +56,9 @@ def test_score_evidence_survives_collation_serialization_and_microbatching(tmp_p
     experiences = list(TrainingBatchIterator(restored, sample_batch_size=1))
     assert len(experiences) == 2
     for row, experience in enumerate(experiences):
-        for name, expected in (
-            ("score_topk_indices", ids),
-            ("score_old_logprobs", old),
-            ("score_behavior_logprobs", behavior),
-        ):
-            torch.testing.assert_close(
-                getattr(experience, name), expected[row : row + 1], atol=0, rtol=0, equal_nan=True
-            )
+        experience.to_device(torch.device("cpu"))
+        for actual, expected in zip(experience.score_evidence, (ids, old, behavior), strict=True):
+            torch.testing.assert_close(actual, expected[row : row + 1], atol=0, rtol=0, equal_nan=True)
 
 
 def test_sub_micro_tail_matches_dense_ppo_with_only_current_policy_gradients():

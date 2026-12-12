@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import numpy as np
 import pytest
-from omegaconf import OmegaConf
+from skyrl_train.config.utils import get_default_config
 from skyrl_train.inference_engines.base import CHOICE_POLICY_STEPS_KEY, InferenceEngineInput, InferenceEngineOutput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.response_topk import CHAT_TOPK_WIDTH_KEY, CHOICE_TOPK_KEY, ResponseTopK
@@ -22,7 +22,7 @@ from skyrl_train.trajectory_runners.selected_topk import align_student_topk
         ([1, 0, 1], [[3, 7], [-1, -1], [4, 8]], [[-1.0, -2.0], [0.0, 0.0], [-3.0, -4.0]]),
     ],
 )
-def test_numeric_heads_remain_aligned_across_masked_response_positions(mask, expected_ids, expected_scores):
+def test_numeric_candidates_remain_aligned_across_masked_response_positions(mask, expected_ids, expected_scores):
     response_ids = [11, 12] if len(mask) == 2 else [11, 99, 12]
     ids = np.array([[3, 7], [4, 8]], dtype=np.int32)
     scores = np.array([[-1, -2], [-3, -4]], dtype=np.float32)
@@ -30,23 +30,6 @@ def test_numeric_heads_remain_aligned_across_masked_response_positions(mask, exp
     np.testing.assert_array_equal(result.indices, expected_ids)
     np.testing.assert_array_equal(result.topk_logprobs, expected_scores)
     assert align_student_topk(response_ids, mask, [12, 11], ids, scores) is None
-
-
-def _make_min_cfg():
-    return OmegaConf.create(
-        {
-            "trainer": {
-                "policy": {"model": {"path": "dummy-model"}},
-            },
-            "generator": {
-                "backend": "vllm",
-                "enable_http_endpoint": False,
-                "http_endpoint_host": "127.0.0.1",
-                "http_endpoint_port": 0,
-                "weight_sync_pause_timeout_seconds": 30.0,
-            },
-        }
-    )
 
 
 @pytest.mark.asyncio
@@ -68,7 +51,7 @@ async def test_generate_preserves_response_topk_across_engine_routing():
     client = InferenceEngineClient(
         engines=[TopKEngine() for _ in range(num_engines)],
         tokenizer=object(),
-        full_config=_make_min_cfg(),
+        full_config=get_default_config(),
     )
     output = await client.generate(
         InferenceEngineInput(prompt_token_ids=[[base] for base in range(num_prompts)], sampling_params={"logprobs": 2})
@@ -85,7 +68,7 @@ async def test_generate_preserves_response_topk_across_engine_routing():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("compact", [False, True])
-async def test_chat_retries_preserve_exact_prefix_heads_and_policy_stamps(compact):
+async def test_chat_retries_preserve_exact_prefix_candidates_and_policy_stamps(compact):
     class Engine:
         def __init__(self):
             self.calls = []
@@ -116,7 +99,7 @@ async def test_chat_retries_preserve_exact_prefix_heads_and_policy_stamps(compac
             }
 
     engine = Engine()
-    client = InferenceEngineClient([engine], object(), _make_min_cfg())
+    client = InferenceEngineClient([engine], object(), get_default_config())
     request = {
         "json": {
             "model": "dummy-model",

@@ -15,6 +15,9 @@ from skyrl_train.inference_engines.response_topk import (
 )
 
 
+CHAT_COMPLETIONS_ENDPOINT = "/chat/completions"
+
+
 def chat_capture_width(payload: dict, endpoint: str) -> int | None:
     """Validate the private option before vLLM parses the public OpenAI body."""
     width = payload.get(CHAT_TOPK_WIDTH_KEY)
@@ -22,9 +25,10 @@ def chat_capture_width(payload: dict, endpoint: str) -> int | None:
         return None
     body = payload["json"]
     if (
-        type(width) is not int
+        isinstance(width, bool)
+        or not isinstance(width, int)
         or width <= 0
-        or endpoint != "/chat/completions"
+        or endpoint != CHAT_COMPLETIONS_ENDPOINT
         or body.get(EXACT_PROMPT_TOKEN_IDS_KEY) is None
         or body.get("stream")
         or body.get("use_beam_search")
