@@ -56,6 +56,7 @@ from experiments.post_training.rl_tests.fixtures import (
     edit_metrics,
     edit_receipt,
     evaluation_task_rows,
+    pin_fixture_manifest,
     write_metrics,
     write_receipt,
 )
@@ -653,6 +654,7 @@ def test_task_set_content_hash_is_order_independent_and_checked(recorded_runs):
         ).model_dump(mode="json")
     )
     pq.write_table(pa.Table.from_pylist(annotations, schema=arrow_schema(SelectionTaskRow)), manifest_path)
+    pin_fixture_manifest(panel_root.parent.name, panel_root)
     pq.write_table(pa.Table.from_pylist([*pool, {"task_spec": json.dumps(inactive)}]), panel_root / pool_filename)
     summary["selection_strata"]["task_files"] = [pool_filename]
     summary_path.write_text(json.dumps(summary))

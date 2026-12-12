@@ -81,6 +81,7 @@ from experiments.post_training.task_curation.selection import (
     curriculum_holdout_step,
 )
 from experiments.post_training.task_curation.swesmith_training import SWESMITH_DATASET, native_swesmith_selection
+from experiments.post_training.task_sets import check_content
 
 REPO_ROOT = find_project_root(Path(__file__))
 SELECTION_ROOT = str(StoragePath(CANONICAL_ARTIFACT_ROOT) / SELECTION_PREFIX)
@@ -143,7 +144,17 @@ _DSPARK_PROPOSALS = 4
 
 
 def selection_summary(selection: ArtifactStep) -> dict:
-    return json.loads((StoragePath(selection.path()) / SUMMARY_FILENAME).read_text())
+    panel = StoragePath(selection.path())
+    context = click.get_current_context(silent=True)
+    checked = context.meta.setdefault("verified_selection_content", set()) if context else set()
+    key = (selection.name, selection.version, str(panel))
+    if key not in checked:
+        try:
+            check_content(selection.name.rsplit("/", 1)[-1], selection.version, panel)
+        except ValueError as error:
+            raise click.BadParameter(str(error)) from error
+        checked.add(key)
+    return json.loads((panel / SUMMARY_FILENAME).read_text())
 
 
 def evaluation_answer_count(evaluation: Evaluation, tasks: ArtifactStep) -> int:

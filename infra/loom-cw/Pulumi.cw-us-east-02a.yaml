@@ -31,7 +31,7 @@ config:
     slack.effort: agent-default
     slack.profile: slack
   # Public OAuth clients of the connector. People enter these ids in claude.ai
-  # and Claude Code, so never rename one; see infra/loom/README.md.
+  # and Claude Code, so never rename one.
   marin-loom-cw:oauthClients:
     claude-ai:
       name: claude.ai

@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 from iris.cluster.setup_scripts import default_setup_script
+from iris.rpc import job_pb2
 from levanter.compat.hf_checkpoints import load_tokenizer
 from openai import AsyncOpenAI
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -23,7 +24,8 @@ from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
-from shellbox.machine import NetworkPolicy
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.evaluation.spec import EpisodeAgent, PiAgent
 from transformers import PreTrainedTokenizerBase
@@ -143,6 +145,13 @@ def worker_setup_script(config: EvaluationRunConfig) -> str:
         packages=("marin-core", "marin-shellbox"),
         extras=config.deployment.extras(),
         python_version=WORKER_PYTHON,
+    )
+
+
+def worker_container_profile(deployment: ShellboxConfig) -> job_pb2.ContainerProfile:
+    """Request USERNS when the deployment uses in-pod bubblewrap."""
+    return (
+        job_pb2.CONTAINER_PROFILE_USERNS if Backend.LOCAL in deployment.order else job_pb2.CONTAINER_PROFILE_UNSPECIFIED
     )
 
 

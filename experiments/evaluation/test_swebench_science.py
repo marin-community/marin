@@ -12,11 +12,15 @@ import pytest
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.importers.harbor.dockerfile import dockerfile_images
 from taskcompendium.models import GraderMachine, MissingArtifactPolicy, ScriptGrader, Source
+from taskcompendium.pipeline.conversion import row_task_id
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 
 from experiments.evaluation.benchmarks import swebench_science
+from experiments.evaluation.benchmarks.harbor import FULL_CONTEXT_PROTOCOL
+from experiments.evaluation.preparation import prepare_evaluation
 from experiments.post_training.task_curation.harbor_packages import package_archive
+from experiments.post_training.task_curation.pipeline import source_recipe
 
 # Task 002's MIT-licensed manifest and collection hook are copied from DATASET at REVISION.
 FIXTURE = Path(__file__).parent / "fixtures/harbor/swebench_science"
@@ -138,3 +142,17 @@ def test_native_collect_includes_committed_and_untracked_candidate_changes(tmp_p
     git("apply", "--binary", str(artifacts / "model.patch"))
     assert (repo / "source.py").read_text() == "candidate\n"
     assert (repo / "new.bin").read_bytes() == b"\x00candidate\xff"
+
+
+def test_full_context_keeps_task_ids_and_separates_corpus_identity(local_graph):
+    root, options = local_graph
+    (root / "tasks").mkdir()
+    (root / "tasks/task_002.tar.gz").write_bytes(b"package")
+    [benchmark] = swebench_science.benchmarks()
+    [capped] = benchmark.resolve("pi-xhigh")
+    [uncapped] = benchmark.resolve(FULL_CONTEXT_PROTOCOL)
+    assert benchmark.resolve() == (capped,)
+    assert row_task_id(source_recipe(capped.config.recipe, {}, None), ROW.source) == row_task_id(
+        source_recipe(uncapped.config.recipe, {}, None), ROW.source
+    )
+    assert prepare_evaluation(capped, options).name != prepare_evaluation(uncapped, options).name
