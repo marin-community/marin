@@ -29,12 +29,13 @@ function draw(mini, gate, label, attempt, width, axis, band) {
   for (const [index, rows] of series.entries()) {
     if (!rows.length) continue;
     const className = index ? 'score-gate' : 'history-chain';
-    const segments = rows.map((row, index) => {
-      const command = index && rows[index - 1].rl_attempt_id === row.rl_attempt_id ? 'L' : 'M';
-      return `${command}${x(coordinate(row))} ${y(row.score)}`;
-    });
-    chart.append(svg('path', { d: segments.join(' '), class: className }));
+    const lines = new Map();
     for (const row of rows) {
+      if (row.rl_attempt_id) {
+        const commands = lines.get(row.rl_attempt_id) ?? [];
+        commands.push(`${commands.length ? 'L' : 'M'}${x(coordinate(row))} ${y(row.score)}`);
+        lines.set(row.rl_attempt_id, commands);
+      }
       const compute = hours(row) > 0 ? ` · ${fmt.oneDecimal(hours(row))} H100-h` : '';
       const other = row.rl_attempt_id && row.rl_attempt_id !== attempt.attempt_id;
       const tip = `Step ${row.rl_step}${compute}\n${fmt.pct(row.score)}${row.count ? ` · ${row.count} evaluation${row.count === 1 ? '' : 's'}` : ''}`
@@ -42,6 +43,7 @@ function draw(mini, gate, label, attempt, width, axis, band) {
       chart.append(svg('circle', { cx: x(coordinate(row)), cy: y(row.score), r: 3.5, class: className,
         tabindex: 0, 'aria-label': tip, 'data-tooltip': tip }));
     }
+    if (lines.size) chart.append(svg('path', { d: [...lines.values()].flat().join(' '), class: className, 'pointer-events': 'none' }));
   }
   return chart;
 }

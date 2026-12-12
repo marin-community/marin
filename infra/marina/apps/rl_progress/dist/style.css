@@ -62,6 +62,7 @@ button:hover, select:hover { border-color: var(--accent); }
 .reserved-bar { --fill: var(--band); }
 .phase-rollout { --fill: var(--phase-rollout); } .phase-training { --fill: var(--phase-training); }
 .phase-weight-sync { --fill: var(--phase-sync); } .phase-waiting { --fill: var(--phase-wait); }
+.phase-unattributed { --fill: var(--muted); }
 .week-key::before { content: ''; display: inline-block; width: .8em; height: .8em; margin-inline-end: .35em; }
 #weekly summary { padding-block: var(--s2); }
 #weekly summary .stacked-bar { display: inline-flex; width: min(35vw, 26rem); margin-inline: var(--s2); }

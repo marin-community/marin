@@ -19,33 +19,17 @@ function ranges(values) {
   }
   return runs.map(([first, last]) => first === last ? String(first) : `${first}–${last}`).join(', ') || null;
 }
-export function renderDetails(run, body, trend, summary, scores) {
-  body.replaceChildren();
+export function renderDetails(run, body, scores) {
   const idle = idleShare(run.diagnostics?.inference_activity);
   const metric = resultMetric(run), info = metricDescriptor(metric ?? '');
-  const score = trend?.points?.[metric], result = score?.value ?? run.points?.[metric]?.[0];
-  const comparisonRow = run.gate_result?.comparisons?.find((row) => row.metric === metric);
-  const controlDeviation = score?.noise ?? (comparisonRow?.sd > 0 && Number.isFinite(comparisonRow.run) && Number.isFinite(comparisonRow.control)
-    ? (comparisonRow.run - comparisonRow.control) / comparisonRow.sd : null);
+  const report = run.gate_result?.comparisons?.find((row) => row.metric === metric);
   const train = h100Hours(run.compute, run.compute?.training_gpu_hours), reserved = h100Hours(run.compute, run.compute?.reserved_gpu_hours);
   const seconds = run.points?.trainer_seconds?.[0] ?? (run.optimizer_steps && run.elapsed_excluding_eval_seconds != null
     ? run.elapsed_excluding_eval_seconds / run.optimizer_steps : null);
   const kept = run.diagnostics?.storage_bytes;
-  const tiles = element('div', null, { class: 'tiles' });
-  tiles.append(tile('Result', info.format(result), deviation(controlDeviation, info.lowerIsBetter)),
-    tile('Seconds per update', fmt.number(seconds), deviation(trend?.points?.trainer_seconds?.noise, true)),
-    tile('Reserved H100-h', fmt.number(reserved), meter(train, reserved, `${fmt.number(train)} training`)));
-  if (idle != null) tiles.append(tile('Inference idle', fmt.pct(idle), meter(idle, 1, '')));
-  if (kept != null) tiles.append(tile('Kept storage', formatBytes(kept), meter(kept, summary?.kept_bytes, '')));
-  body.append(tiles, scores);
+  const tiles = element('div', null, { class: 'tiles' }), speed = element('div'), evaluations = element('section');
+  body.replaceChildren(tiles, scores, speed);
   if (run.status === 'failed') body.append(element('p', failureReason(run) ?? 'Run failed', { class: 'warning' }));
-  const phases = [[run.diagnostics?.step_seconds, 'This run'], [summary?.step_seconds, 'Control median']];
-  if (phases.some(([values]) => Object.keys(values ?? {}).length)) {
-    const maximum = Math.max(...phases.map(([values]) => PHASES.reduce((sum, phase) => sum + (values?.[phase] ?? 0), 0)));
-    body.append(element('h3', 'Speed by phase'));
-    for (const [values, label] of phases) body.append(element('small', label, { class: 'note' }),
-      stackedBar(PHASES.map((phase) => [phaseClass(phase), values?.[phase], phase]), maximum, fmt.seconds));
-  }
   const factsBody = element('details');
   factsBody.append(element('summary', 'Attempt facts'));
   const groups = {
@@ -88,16 +72,32 @@ export function renderDetails(run, body, trend, summary, scores) {
     for (const row of run.gate_result.invariants) body.append(element('p', invariant(row), { class: row.holds ? 'note' : 'warning' }));
     if (run.gate_result.reason) body.append(element('p', run.gate_result.reason));
   }
-  if (run.evaluations?.length) {
-    body.append(element('h3', 'Evaluations'), table(['Metric', 'Value', 'Tasks', 'Gain', 'Truncated', 'vs controls'],
-      run.evaluations.map((row) => {
-        const score = row.evaluation_score, value = score?.final && trend?.points?.[`${score.profile}/${score.statistic}`];
-        return [row.metric, row.run == null ? null : fmt.score(row.run), row.tasks, fmt.pct(value?.gain),
-          fmt.pct(value?.truncation), deviation(value?.noise, false)];
-      }), { className: 'evaluation-table' }));
-  }
+  if (run.evaluations?.length) body.append(evaluations);
   const evidence = element('ul', null, { class: 'evidence' });
   for (const text of run.evidence ?? []) evidence.append(element('li', text));
   if (evidence.childElementCount) factsBody.append(element('h3', 'Evidence and caveats'), evidence);
   body.append(factsBody);
+  return (trend, summary) => {
+    const score = trend?.points?.[metric], result = score?.value ?? run.points?.[metric]?.[0];
+    const controlDeviation = score?.noise ?? (report?.sd > 0 && Number.isFinite(report.run) && Number.isFinite(report.control)
+      ? (report.run - report.control) / report.sd : null);
+    tiles.replaceChildren(tile('Result', info.format(result), deviation(controlDeviation, info.lowerIsBetter)),
+      tile('Seconds per update', fmt.number(seconds), deviation(trend?.points?.trainer_seconds?.noise, true)),
+      tile('Reserved H100-h', fmt.number(reserved), meter(train, reserved, `${fmt.number(train)} training`)));
+    if (idle != null) tiles.append(tile('Inference idle', fmt.pct(idle), meter(idle, 1, '')));
+    if (kept != null) tiles.append(tile('Kept storage', formatBytes(kept), meter(kept, summary?.kept_bytes, '')));
+    const phases = [[run.diagnostics?.step_seconds, 'This run'], [summary?.step_seconds, 'Control median']];
+    if (phases.some(([values]) => Object.keys(values ?? {}).length)) {
+      const maximum = Math.max(...phases.map(([values]) => PHASES.reduce((sum, phase) => sum + (values?.[phase] ?? 0), 0)));
+      speed.replaceChildren(element('h3', 'Speed by phase'));
+      for (const [values, label] of phases) speed.append(element('small', label, { class: 'note' }),
+        stackedBar(PHASES.map((phase) => [phaseClass(phase), values?.[phase], phase]), maximum, fmt.seconds));
+    }
+    if (run.evaluations?.length) evaluations.replaceChildren(element('h3', 'Evaluations'),
+      table(['Metric', 'Value', 'Tasks', 'Gain', 'Truncated', 'vs controls'], run.evaluations.map((row) => {
+        const score = row.evaluation_score, fact = score?.final && trend?.points?.[`${score.profile}/${score.statistic}`];
+        return [row.metric, row.run == null ? null : fmt.score(row.run), row.tasks, fmt.pct(fact?.gain),
+          fmt.pct(fact?.truncation), deviation(fact?.noise, false)];
+      }), { className: 'evaluation-table' }));
+  };
 }

@@ -326,7 +326,7 @@ function drawProgress(rows, metric, width, axis, options, initialOnly) {
           if (initialOnly || !row.phases.some(Number.isFinite)) return [['training-bar', 0, initialOnly ? row.wall : row.seconds]];
           let total = 0;
           const measured = row.phases.flatMap((seconds, index) => Number.isFinite(seconds) ? [[phaseClass(PHASES[index]), total, total += seconds]] : []);
-          if (row.seconds > total) measured.push(['training-bar', total, row.seconds]);
+          if (row.seconds > total) measured.push(['phase-unattributed', total, row.seconds]);
           return measured;
         }],
       ['Compute', 'H100-equivalent hours · training within reserved', (row) => Math.max(row.reserved ?? 0, row.training ?? 0),
@@ -338,7 +338,7 @@ function drawProgress(rows, metric, width, axis, options, initialOnly) {
       const panel = svg('g', { role: 'group', 'aria-label': title, 'data-panel': title.toLowerCase() });
       caption(panel, start, title, meaning);
       const data = rows.map(maximum).filter(Number.isFinite);
-      if (title === 'Speed') for (const row of rows) data.push(row.phases.reduce((sum, value) => sum + (value ?? 0), 0));
+      if (title === 'Speed' && !initialOnly) for (const row of rows) data.push(row.phases.reduce((sum, value) => sum + (value ?? 0), 0));
       const scale = grid(panel, left, right, start, end, data, bars ? fmt.number : fmt.pct, true);
       if (bars) panelBars(panel, rows, x, scale, barWidth, bars);
       else rows.filter((row) => row.idle != null).forEach((row) =>

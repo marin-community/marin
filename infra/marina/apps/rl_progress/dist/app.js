@@ -226,8 +226,9 @@ async function showDetails(run) {
   try {
     const [record, { renderDetails }] = await Promise.all([attempt, renderer]);
     if (!request.signal.aborted) {
+      const showMeasurements = renderDetails({ ...run, ...record }, details, miniEval);
       const show = (facts) => {
-        renderDetails({ ...run, ...record }, details, facts?.trend?.get(attemptKey(run)), facts?.resources?.summary, miniEval);
+        showMeasurements(facts?.trend?.get(attemptKey(run)), facts?.resources?.summary);
         if (facts?.error) details.prepend(element('p', 'Preset comparison is unavailable.', { role: 'status' }));
       };
       show(known);
@@ -782,7 +783,8 @@ new ResizeObserver(([entry]) => {
   const width = entry.target.clientWidth;
   if (width && plotted && plotted.width !== width && activeView !== 'runs') requestAnimationFrame(render);
 }).observe($('progress-charts'));
-for (const phase of PHASES) $('progress-legend').append(element('span', phase, { class: phaseClass(phase), 'data-series': phaseClass(phase), hidden: '' }));
+for (const phase of [...PHASES, 'unattributed'])
+  $('progress-legend').append(element('span', phase, { class: phaseClass(phase), 'data-series': phaseClass(phase), hidden: '' }));
 themePreference();
 chartTooltips($('chart-tip'));
 refresh();

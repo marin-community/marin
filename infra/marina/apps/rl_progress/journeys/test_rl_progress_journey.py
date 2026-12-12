@@ -123,9 +123,10 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(dialog.get_by_role("tooltip")).to_contain_text("50.0% · 1 evaluation")
     expect(dialog.locator("svg[aria-label^='Pooled mean'] tspan")).to_have_text("150 H100-h")
     mini.select_option("code")
-    expect(dialog.locator("svg[aria-label='code by training step'] circle.history-chain")).to_have_attribute(
-        "data-tooltip", "Step 25\n75.0% · attempt older-attempt"
-    )
+    dialog.locator("svg[aria-label='code by training step'] circle.history-chain").hover()
+    prior_attempt = dialog.get_by_role("tooltip")
+    expect(prior_attempt).to_contain_text("attempt older-attempt")
+    expect(prior_attempt).not_to_contain_text("H100-h")
     mini.select_option("")
     dialog.get_by_role("button", name="H100-h", exact=True).click()
     expect(dialog.get_by_role("button", name="H100-h", exact=True)).to_have_attribute("aria-pressed", "true")
@@ -159,9 +160,10 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(legacy.get_by_role("link", name="Hublot", exact=True)).to_have_count(0)
     expect(row.get_by_role("link", name="snowball · ad-hoc-training", exact=True)).to_be_visible()
     expect(row.get_by_text("60\N{MULTIPLICATION SIGN}GB200", exact=True)).to_be_visible()
-    expect(journey.page.get_by_role("columnheader", name="Reserved H100-h")).to_be_visible()
-    expect(row.get_by_role("cell").nth(4)).to_have_text("245")
-    expect(row.get_by_role("cell").nth(5)).to_have_text("445")
+    for column, hours in (("Training H100-h", "245"), ("Reserved H100-h", "445")):
+        header = journey.page.get_by_role("columnheader", name=column)
+        index = header.evaluate("(header) => header.cellIndex")
+        expect(row.get_by_role("cell").nth(index)).to_have_text(hours)
     for metric, value in (("family/small", "0.25"), ("aai_category/coding", "0.375"), ("difficulty/hard", "0.5")):
         evaluation = dialog.get_by_role("row").filter(has_text=f"eval_lite_100@25/{metric}/mean")
         expect(evaluation.get_by_role("cell", name=value, exact=True)).to_be_visible()
@@ -809,6 +811,7 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
     assert bottom == pytest.approx(end)
     assert length < height
     page.get_by_role("button", name="Date", exact=True).click()
+    expect(page.get_by_role("button", name="Date", exact=True)).to_have_attribute("aria-pressed", "true")
     assert parse_qs(urlsplit(page.url).fragment)["axis"] == ["date"]
     page.reload(wait_until="domcontentloaded")
     expect(page.get_by_role("button", name="Date", exact=True)).to_have_attribute("aria-pressed", "true")
