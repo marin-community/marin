@@ -338,12 +338,18 @@ trainer:
 
 With three math groups and one code group ready, the batch waits for a second code group.
 The third math group goes to the next batch. A code group leased for that next batch can
-fill the current one. A late group joins the earliest batch with room in its family or returns
-for regeneration under `max_stale_retries` if that batch is too far ahead. A rejection frees
-capacity in the same family. With zero staleness, both policies fill only the current batch.
+fill the current one. This can shorten the wait, but faster groups within a family can train
+more often. With zero staleness, both policies fill only the current batch.
 
-For Mochi’s `train-long-agentic` preset, pass `--set trainer.rollout_buffer.batch_policy=rolling`.
-The runner derives the counts from the preset’s batch mix and batch size.
+A late group joins the earliest batch with room in its family. If that batch is more than
+`max_staleness_steps` steps past the group’s policy step, the buffer discards the group.
+The loader retries its prompt up to `trainer.rollout_buffer.max_stale_retries` times in a row.
+After that the prompt waits for its next turn in the prompt order. A rejection frees capacity
+in the same family.
+
+For Mochi’s `train-long-agentic` preset, [pass a setting](../recipes/rl-experiments.md#change-one-input)
+with `--set trainer.rollout_buffer.batch_policy=rolling`. The runner derives the counts from
+the preset’s batch mix and batch size.
 
 Each family draws prompts from its own seeded passes. Checkpoints retain the position in each
 family’s order. Omit the family counts to use the configured prompt order, including curriculum sampling.

@@ -445,7 +445,7 @@ class RolloutBuffer(Section):
     """How committed groups form batches when max_staleness_steps > 0. full_batch trains each step on exactly the
     groups leased for it, waiting for the slowest, so training never favors rollouts that finish quickly. rolling
     fills slots in commit order within each family when groups_per_family is set, or across the whole batch
-    otherwise. It regenerates groups that miss the staleness window, so quick rollouts can train more often."""
+    otherwise. This favors quick rollouts. The loader retries prompts that miss the staleness window."""
     max_stale_retries: int = field(1)
     """How many times in a row rolling regenerates a prompt whose group missed the staleness window; after that the
     prompt waits until the prompt order offers it again."""

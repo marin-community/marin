@@ -498,8 +498,8 @@ class AsyncRolloutPolicy(Protocol):
     def lease_batch(self, step: int, occupancy: collections.Counter[int]) -> int | None:
         """The batch a lease granted now generates for, or None when generation may not run further ahead.
 
-        ``occupancy`` counts the leased, committed, and admitted groups of each batch id, including the batch the
-        trainer has taken until the next publish.
+        ``occupancy`` counts outstanding leases and admitted groups by batch id for this policy.
+        It includes the batch the trainer has taken until the next publish.
         """
         ...
 
