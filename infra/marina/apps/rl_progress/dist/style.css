@@ -119,7 +119,7 @@ dialog::backdrop { background: var(--backdrop); }
 figcaption { font-weight: 600; }
 .progress-chart { display: block; max-width: 100%; overflow: visible; }
 .progress-chart text { fill: var(--muted); font: var(--xs) system-ui, sans-serif; font-variant-numeric: tabular-nums; }
-.progress-chart :is(line, polyline) { fill: none; stroke: var(--series-color, var(--border)); }
+.progress-chart :is(line, polyline, path) { fill: none; stroke: var(--series-color, var(--border)); }
 .progress-chart circle { fill: var(--series-color); }
 .history-chain { --series-color: var(--accent); stroke-width: 2; }
 .history-global { --series-color: var(--muted); stroke-width: 1; stroke-dasharray: 5 3; }

@@ -461,11 +461,14 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(journey.page.locator("#run-filters")).to_be_hidden()
     journey.page.get_by_role("combobox", name="Preset", exact=True).select_option(label="snowball · learning-medium")
     chart = journey.page.get_by_role("group", name=metric, exact=True)
-    expect(chart.locator("line.history-global")).to_have_count(3)
-    chain = chart.locator("line.history-chain")
-    expect(chain).to_have_count(1)
-    expect(chain).to_have_attribute("data-from-attempt", "control-0")
-    expect(chain).to_have_attribute("data-to-attempt", "control-1")
+    points = [
+        chart.get_by_role("link", name=re.compile(rf"^control-{index} · ")).locator("circle")
+        for index in range(4)
+    ]
+    positions = [f"{point.get_attribute('cx')} {point.get_attribute('cy')}" for point in points]
+    segments = [f"M{start}L{end}" for start, end in zip(positions[:-1], positions[1:], strict=True)]
+    expect(chart.locator("path.history-global")).to_have_attribute("d", " ".join(segments))
+    expect(chart.locator("path.history-chain")).to_have_attribute("d", segments[0])
     expect(chart.locator("line.history-marker")).to_have_count(2)
     for attempt_id in ("control-2", "control-3"):
         expect(chart.locator(f'line.history-marker[data-attempt="{attempt_id}"]')).to_have_count(1)
@@ -491,7 +494,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(journey.page.get_by_role("tooltip")).to_contain_text(
         f"{branch['branch']} · commit {branch['commit']} · preset {branch['preset_version']}"
     )
-    expect(chart.locator("line.history-global")).to_have_count(3)
+    expect(chart.locator("path.history-global")).to_have_attribute("d", " ".join(segments))
     journey.shoot("preset-branch-runs")
     chart.get_by_role("link", name="branch-at-first-preset · 55.0%").click()
     dialog = journey.page.get_by_role("dialog")
@@ -528,8 +531,10 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(first).to_have_attribute("href", re.compile("^#run=speed-control-0&attempt=speed-control-0(?:&|$)"))
     expect(second).to_have_attribute("href", re.compile("^#run=speed-control-1&attempt=speed-control-1(?:&|$)"))
     assert first.locator("circle").get_attribute("cx") != second.locator("circle").get_attribute("cx")
-    expect(timing.locator("line.history-chain")).to_have_count(1)
-    expect(journey.page.get_by_role("group", name="Step time · waiting").locator("line.history-chain")).to_have_count(1)
+    one_segment = re.compile(r"^M[^M]+$")
+    expect(timing.locator("path.history-chain")).to_have_attribute("d", one_segment)
+    waiting = journey.page.get_by_role("group", name="Step time · waiting")
+    expect(waiting.locator("path.history-chain")).to_have_attribute("d", one_segment)
     expect(timing.get_by_role("link")).to_have_count(2)
     toggle.check()
     expect(timing.get_by_role("link", name="speed-candidate · 90.5 s", exact=True)).to_be_visible()

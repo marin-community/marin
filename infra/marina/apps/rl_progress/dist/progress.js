@@ -237,10 +237,6 @@ function plot(metric, controls, branches, options, width) {
     lowerIsBetter ? metricLabel : metric, coordinates, values, format,
     computeAxis ? 'Training H100-hours' : 'Attempts by recorded time (UTC)', ticks, computeAxis);
   const x = (point) => xPosition(point.position);
-  const line = (a, b, className) => chart.append(svg('line', {
-    x1: x(a), y1: y(a.value), x2: x(b), y2: y(b.value), class: className,
-    'data-from-attempt': a.run.attempt_id, 'data-to-attempt': b.run.attempt_id,
-  }));
   const mark = (at, label, title = label, attrs = {}) => {
     const marker = svg('line', { x1: at, y1: top, x2: at, y2: bottom, class: 'history-marker', 'aria-label': label,
       'data-tooltip': `${label}\n${title}`, ...attrs });
@@ -269,16 +265,20 @@ function plot(metric, controls, branches, options, width) {
       }
       chart.append(svg('polyline', { points: coords.join(' '), class: 'start-line', 'aria-label': 'Starting score' }));
   }
-  for (const [index, point] of (computeAxis ? [] : controls).entries()) {
-    const previous = controls[index - 1];
-    if (!previous) continue;
-    line(previous, point, 'history-global');
-    if (comparable(previous, point)) {
-      line(previous, point, 'history-chain');
-    } else if (!point.versionChange) {
+  if (!computeAxis) {
+    const all = [], same = [], transitions = [];
+    for (let index = 1; index < controls.length; index++) {
+      const previous = controls[index - 1], point = controls[index];
+      const segment = `M${x(previous)} ${y(previous.value)}L${x(point)} ${y(point.value)}`;
+      all.push(segment);
+      if (comparable(previous, point)) same.push(segment);
+      else if (!point.versionChange) transitions.push([previous, point]);
+    }
+    if (all.length) chart.append(svg('path', { d: all.join(' '), class: 'history-global' }));
+    if (same.length) chart.append(svg('path', { d: same.join(' '), class: 'history-chain' }));
+    for (const [previous, point] of transitions)
       mark(x(point), lowerIsBetter ? 'Measurement comparability changed' : 'Evaluation comparability changed',
         `${provenance(previous.run)} → ${provenance(point.run)}`, { class: 'history-marker comparability-marker', 'data-attempt': point.run.attempt_id, tabindex: '0' });
-    }
   }
   if (options.markers.length) {
     const plotted = new Map(points.map((point) => [point.run, point]));
