@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 
 import draccus
 from evalrecords.policy_release import PolicyRelease, ReleasedRun
-from evalrecords.policy_runs import PolicyRunId, Verdict, effective_context_window, run_base
+from evalrecords.policy_runs import PolicyRunId, Verdict, effective_context_window, reply_token_budget, run_base
 from evalrecords.records import (
     CW_RECORDS_PREFIX,
     DEFAULT_RECORDS_PREFIX,
@@ -30,6 +30,7 @@ from marin.evaluation.serving_config import checkpoint_digest, inference_build_s
 from marin.execution.step_status import StatusFile
 from rigging.filesystem.step_status import STATUS_RUNNING, STATUS_SUCCESS
 from rigging.filesystem.storage_path import prefix_join
+from taskcompendium.evaluation.spec import OutputFit
 
 from experiments.evaluation.curated import (
     CURATED_EVAL_RUNTIME,
@@ -155,12 +156,33 @@ def _incompatibility(model: ModelConfig, evaluation: EvaluationSelection) -> str
         protocol_window=protocol_window,
         agent_max_input_tokens=variant.agent.max_input_tokens if variant.agent is not None else None,
     )
+    context_policy = variant.protocol.context_policy
     if (
-        evaluation.run.max_tokens is not None
+        context_policy is not None
+        and context_policy.output_fit is OutputFit.REQUIRE
+        and served_window is not None
         and effective_window is not None
-        and evaluation.run.max_tokens >= effective_window
     ):
-        return f"output limit {evaluation.run.max_tokens} does not fit in context {effective_window}"
+        sampling = variant.protocol.sampling
+        protocol_cap = sampling.max_tokens if sampling is not None else None
+        if context_policy.output_budget is not None:
+            run_cap = reply_token_budget(
+                served_window,
+                settings_max_tokens=evaluation.run.max_tokens,
+                model_max_gen_tokens=model.generation.max_gen_toks,
+            )
+            cap = min(run_cap, protocol_cap) if protocol_cap is not None else run_cap
+            min_required = context_policy.output_budget.multiplier * context_policy.output_budget.minimum
+            if min_required > cap or min_required + context_policy.context_reserve >= effective_window:
+                return f"output limit {min_required} does not fit in context {effective_window}"
+        else:
+            # Omit reply_token_budget's (served_window - 1) clamp so unset/full-window caps on
+            # context_reserve=0 REQUIRE benchmarks (e.g. genomeqa) fail at plan time instead of
+            # leaving 1 token for the prompt.
+            caps = [b for b in (evaluation.run.max_tokens, model.generation.max_gen_toks, protocol_cap) if b is not None]
+            requested = min(caps, default=served_window)
+            if requested + context_policy.context_reserve >= effective_window:
+                return f"output limit {requested} does not fit in context {effective_window}"
     return None
 
 
@@ -237,7 +259,6 @@ def plan_evaluations(
                 inputs_digest=digest,
                 base=run_base(policy.version, model.name, evaluation.name, digest),
                 protocol_context_window=variant.protocol.context_window,
-                agent_max_input_tokens=variant.agent.max_input_tokens if variant.agent is not None else None,
             )
         )
     return tuple(planned)

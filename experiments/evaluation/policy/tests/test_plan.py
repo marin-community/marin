@@ -12,7 +12,7 @@ from types import MappingProxyType, SimpleNamespace
 
 import pytest
 from evalrecords.policy_runs import PolicyRunId, Verdict
-from evalrecords.records import RunStatus, ServingParams, read_record
+from evalrecords.records import EvaluationSelection, RunStatus, ServingParams, read_record
 from marin.evaluation import runner as evaluation_runner
 from marin.evaluation.runner import _record, run_evaluation_steps
 from marin.execution.step_status import StatusFile
@@ -63,12 +63,48 @@ def test_supplied_model_auto_excludes_incompatible_benchmarks(qwen):
     assert "mrcr-32k" in {evaluation.name for evaluation in selected.evaluations}
 
 
-def test_output_limit_exceeding_context_is_rejected_for_baseline(qwen):
-    target = EVALUATIONS["aime24"]
-    capped = with_run_overrides(target, max_tokens=80_000)
-    policy = replace(POLICY, evaluations=tuple(capped if e is target else e for e in POLICY.evaluations))
-    with pytest.raises(ValueError, match="aime24"):
-        select_evaluations(policy, qwen, baseline=True)
+def test_output_limit_compatibility_mirrors_output_fit(qwen):
+    window = qwen.serve.max_model_len
+    assert window is not None
+
+    # SHRINK benchmarks clamp per item to the served context window, so max_tokens >= context_window is valid.
+    shrink_target = EVALUATIONS["aime24"]
+    shrink_capped = with_run_overrides(shrink_target, max_tokens=window)
+    shrink_policy = replace(
+        POLICY, evaluations=tuple(shrink_capped if e is shrink_target else e for e in POLICY.evaluations)
+    )
+    selected = select_evaluations(shrink_policy, qwen, baseline=True, names={"aime24"})
+    assert [e.name for e in selected.evaluations] == ["aime24"]
+
+    # REQUIRE benchmarks without a per-item output_budget reject caps (or unset caps) that leave no prompt room.
+    require_capped = with_run_overrides(EvaluationSelection(benchmark="genomeqa"), max_tokens=window)
+    require_policy = replace(POLICY, evaluations=(*POLICY.evaluations, require_capped))
+    with pytest.raises(ValueError, match="genomeqa"):
+        select_evaluations(require_policy, qwen, baseline=True, names={"genomeqa"})
+
+    require_unset = EvaluationSelection(benchmark="genomeqa")
+    unset_policy = replace(POLICY, evaluations=(*POLICY.evaluations, require_unset))
+    with pytest.raises(ValueError, match="genomeqa"):
+        select_evaluations(unset_policy, qwen, baseline=True, names={"genomeqa"})
+
+    # A supplied model whose generation.max_gen_toks fits inside the window is compatible with REQUIRE.
+    model_capped = replace(
+        qwen,
+        name="qwen-8k-gen",
+        generation=replace(qwen.generation, max_gen_toks=8_192),
+    )
+    accepted = select_evaluations(require_policy, model_capped, baseline=False, names={"genomeqa"})
+    assert [e.name for e in accepted.evaluations] == ["genomeqa"]
+    assert not accepted.excluded
+
+    # REQUIRE benchmarks with an OutputBudget reject windows below their minimum required output + reserve.
+    graphwalks_policy = replace(POLICY, evaluations=(*POLICY.evaluations, EvaluationSelection(benchmark="graphwalks")))
+    tiny = replace(model_with_window(qwen, 8_192), name="qwen-8k")
+    tiny_selected = select_evaluations(graphwalks_policy, tiny, baseline=False, names={"graphwalks"})
+    assert "graphwalks" in tiny_selected.excluded
+    larger = replace(model_with_window(qwen, 16_384), name="qwen-16k")
+    larger_selected = select_evaluations(graphwalks_policy, larger, baseline=False, names={"graphwalks"})
+    assert [e.name for e in larger_selected.evaluations] == ["graphwalks"]
 
 
 def test_server_groups_split_only_on_distinct_judge_keys():

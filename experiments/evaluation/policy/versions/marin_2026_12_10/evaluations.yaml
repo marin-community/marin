@@ -1,0 +1,158 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+# Full evaluations for the marin-2026-12-10 policy: the same 23 benchmarks (17 chat, 6 agent) as
+# configs/mini_2026_11_30/, run on complete item sets with full trial counts, 131k chat caps,
+# full-context agent protocols, and OpenRouter DeepSeek-V4.1-Flash-1017 judge.
+
+# DeepSeek-V4.1-Flash-1017 through OpenRouter, pinned to DeepInfra FP8 at low reasoning effort.
+deepseek_judge: &deepseek_judge
+  deployment: openrouter
+  models:
+    deepseek/deepseek-v4.1-flash-1017: provider-managed:deepseek/deepseek-v4.1-flash-1017
+  default_model: deepseek/deepseek-v4.1-flash-1017
+  extra_body:
+    provider:
+      only: [deepinfra/fp8]
+      allow_fallbacks: false
+    reasoning_effort: low
+
+# Reasoning chat cap; OutputFit.SHRINK benchmarks clamp per item to the served context window.
+reply_cap: &reply_cap 131072
+openrouter_endpoint: &openrouter_endpoint https://openrouter.ai/api/v1
+openrouter_key: &openrouter_key
+- secret:OPENROUTER_API_KEY
+
+evaluations:
+  # Chat evaluations (17).
+  gpqa-diamond:
+    benchmark: gpqa-diamond
+    run:
+      max_tokens: *reply_cap
+  arc-agi-2:
+    benchmark: arc-agi-2
+    run:
+      max_tokens: *reply_cap
+  simpleqa-verified:
+    benchmark: simpleqa-verified
+    run:
+      judge: *deepseek_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
+  facts-grounding-v2:
+    benchmark: facts-grounding-v2
+    run:
+      judge: *deepseek_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
+  imo-answerbench:
+    benchmark: imo-answerbench
+    run:
+      max_tokens: *reply_cap
+      judge: *deepseek_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
+  imo-proofbench:
+    benchmark: imo-proofbench
+    run:
+      max_tokens: *reply_cap
+      judge: *deepseek_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
+  genomeqa:
+    benchmark: genomeqa
+    # GenomeQA uses OutputFit.REQUIRE, so 65536 leaves prompt room on 131k-window baselines.
+    run:
+      max_tokens: 65536
+  physics-verified:
+    benchmark: physics-verified
+    run:
+      max_tokens: *reply_cap
+      judge: *deepseek_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
+  pdbthink:
+    benchmark: pdbthink
+    run:
+      max_tokens: *reply_cap
+  frontierscience-olympiad:
+    benchmark: frontierscience-olympiad
+    # Overrides the benchmark's default high judge effort to low via deepseek_judge.extra_body.
+    run:
+      max_tokens: *reply_cap
+      judge: *deepseek_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
+  frontierscience-research:
+    benchmark: frontierscience-research
+    # Overrides the benchmark's default high judge effort to low via deepseek_judge.extra_body.
+    run:
+      max_tokens: *reply_cap
+      judge: *deepseek_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
+  ifbench:
+    benchmark: ifbench
+    run:
+      max_tokens: *reply_cap
+  livecodebench-sample:
+    benchmark: livecodebench-sample
+    run:
+      max_tokens: *reply_cap
+  mrcr:
+    benchmark: mrcr
+  longbench-v2:
+    benchmark: longbench-v2
+    protocol: thinking
+  multichallenge:
+    benchmark: multichallenge
+    run:
+      max_tokens: *reply_cap
+      judge: *deepseek_judge
+      judge_endpoint: *openrouter_endpoint
+      judge_api_key: *openrouter_key
+  supergpqa-2500:
+    benchmark: supergpqa-2500
+    run:
+      max_tokens: *reply_cap
+
+  # Agent evaluations (6).
+  tb2:
+    benchmark: terminal-bench-2.1
+    protocol: full-context
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
+  ds-1000:
+    benchmark: ds-1000
+    protocol: full-context
+    run:
+      concurrency: 32
+  ot-tblite:
+    benchmark: ot-tblite
+    protocol: full-context
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
+  swebench-multilingual:
+    benchmark: swebench-multilingual-100
+    protocol: full-context
+    run:
+      concurrency: 32
+      task_machine:
+        image_build: declarative
+  swebench-pro-hard:
+    benchmark: swebench-pro-hard
+    protocol: full-context
+    run:
+      concurrency: 10
+      task_machine:
+        image_build: declarative
+  swebench-science:
+    benchmark: swebench-science
+    protocol: full-context
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative

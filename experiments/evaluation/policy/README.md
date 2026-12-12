@@ -29,7 +29,7 @@ POLICY = Policy(
 
 - **Baselines** are [model catalog](../serve/models/README.md) keys whose Hugging Face weight and tokenizer commits are pinned. Any other model can run the policy as a supplied model.
 - **Evaluations** are [benchmark catalog](../catalog.py) selections. Benchmarks own their context windows, prompts, thinking mode, trials, output caps, and metrics; models own their `serve.max_model_len`.
-- **Compatibility**: a baseline whose served window is below a benchmark's declared `protocol.context_window` (or whose output limit exceeds the context) fails unless excluded in `exclusions`. Supplied models auto-exclude incompatible benchmarks.
+- **Compatibility**: a baseline whose served window is below a benchmark's declared `protocol.context_window` (or whose required fixed output limit does not fit in the context) fails unless excluded in `exclusions`. Supplied models auto-exclude incompatible benchmarks.
 - **Thresholds**: `ComplianceThresholds` sets `max_length_stop_fraction` (default `0.10`) and `min_scored_fraction` (default `0.95`) per policy version.
 
 ## Running

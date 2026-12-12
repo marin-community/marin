@@ -194,8 +194,6 @@ def _release_record_violations(
             record,
             expected_model_window=model_config.serve.max_model_len,
             protocol_context_window=format_spec.protocol_context_window if format_spec is not None else None,
-            agent_max_input_tokens=format_spec.agent_max_input_tokens if format_spec is not None else None,
-            max_tokens=curated.settings.max_tokens,
             full_run=True,
             step_succeeded=(record.step_status == STATUS_SUCCESS),
             require_archive_window=require_archive_window,
