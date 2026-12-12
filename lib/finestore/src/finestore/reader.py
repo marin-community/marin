@@ -518,7 +518,7 @@ def _resolved_version_columns(rows: _ArrowRows, commit_sequence: int, generation
 
 
 def _rows_above_history_floor(rows: _ArrowRows, history_floor: int) -> _ArrowRows:
-    return rows.filter(pc.greater(rows[SystemColumns.COMMIT], history_floor)) if history_floor else rows
+    return rows.filter(pc.greater(rows.column(SystemColumns.COMMIT), history_floor)) if history_floor else rows
 
 
 def _sorted_shard_run(shard: _ReadableShard, plan: _ReadPlan, prefetch: Executor) -> Generator[pa.Table, None, None]:
