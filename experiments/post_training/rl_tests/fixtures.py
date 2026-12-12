@@ -107,8 +107,8 @@ def write_json(path: Path, value) -> None:
     path.write_text(json.dumps(value))
 
 
-def cli(table, preset, *options, **kwargs):
-    args = ("--preset", preset, "--version", recipe.RUN_ARTIFACT_VERSION, *options)
+def cli(table, preset, *options, version=None, **kwargs):
+    args = ("--preset", preset, "--version", version or recipe.RUN_ARTIFACT_VERSION, *options)
     return CliRunner().invoke(runner.command(table, argv=args, **kwargs), args)
 
 
