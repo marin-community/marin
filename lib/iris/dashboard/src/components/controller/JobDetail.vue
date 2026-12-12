@@ -14,7 +14,8 @@ import {
 } from '@/types/rpc'
 import { timestampMs, formatTimestamp, formatDuration, formatRelativeTime, formatBytes, formatCpuMillicores, formatDeviceConfig, bandDisplayName, bandColor, egressPolicyName, formatEgressRule } from '@/utils/formatting'
 import { decodeArrowIpc } from '@/utils/arrow'
-import { getLeafJobName, hublotLink } from '@/utils/jobTree'
+import { getLeafJobName } from '@/utils/jobTree'
+import { hublotLink } from './hublot'
 import { batchSummarySql } from '@/utils/taskStatus'
 import { openSpeedscopeWindow } from '@/utils/speedscope'
 import PageShell from '@/components/layout/PageShell.vue'
@@ -45,7 +46,7 @@ const FAILED_TERMINAL_STATES = new Set(['failed', 'worker_failed', 'cosched_fail
 // -- State --
 
 const job = ref<JobStatus | null>(null)
-const hublot = computed(() => hublotLink(props.jobId))
+const hublot = computed(() => hublotLink(window.location.hostname, props.jobId))
 const jobRequest = ref<LaunchJobRequest | null>(null)
 const tasks = ref<TaskStatus[]>([])
 // Distilled log highlights for the failed job's root-cause task (see below).

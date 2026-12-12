@@ -18,13 +18,6 @@ export function getLeafJobName(jobName: string): string {
   return lastSlash >= 0 ? jobName.slice(lastSlash + 1) : jobName
 }
 
-// SkyRL names each training job <run ID>-<attempt ID> in marin/rl/skyrl.py.
-// The controller can omit the launch command for jobs on peer clusters.
-export function hublotLink(jobId: string): string | null {
-  if (!/-a[0-9a-f]{11}$/.test(jobId)) return null
-  return `https://marina.oa.dev/hublot/?run=${encodeURIComponent(jobId)}`
-}
-
 export function flattenJobTree(
   jobList: JobStatus[],
   expandedJobNames: ReadonlySet<string>,
