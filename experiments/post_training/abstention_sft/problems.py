@@ -45,7 +45,7 @@ PROBLEM_SCHEMA = pa.schema(
 _NON_WORD = re.compile(r"\W+")
 
 
-def normalized_question(text: str) -> str:
+def normalized_text(text: str) -> str:
     return _NON_WORD.sub(" ", text.lower()).strip()
 
 
@@ -60,7 +60,7 @@ def nemotron_problems(rows: Iterable[dict[str, Any]], eval_questions: set[str]) 
             "accepted": True,
         }
         for row in rows
-        if normalized_question(row["question"]) not in eval_questions
+        if normalized_text(row["question"]) not in eval_questions
     ]
 
 
@@ -68,7 +68,7 @@ def _abstentionbench_questions() -> set[str]:
     """Every question in every Parquet split of the pinned AbstentionBench snapshot."""
     files = HfApi().list_repo_files(ABSTENTIONBENCH_DATASET, repo_type="dataset", revision=ABSTENTIONBENCH_REVISION)
     return {
-        normalized_question(row["question"])
+        normalized_text(row["question"])
         for file in files
         if file.startswith("data/") and file.endswith(".parquet")
         for row in load_parquet(

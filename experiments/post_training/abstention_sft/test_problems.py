@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from experiments.post_training.abstention_sft.problems import nemotron_problems, normalized_question
+from experiments.post_training.abstention_sft.problems import nemotron_problems, normalized_text
 
 
 def _row(**overrides):
@@ -18,7 +18,7 @@ def _row(**overrides):
 def test_overlapping_question_is_dropped():
     kept = _row(id="kept", question="Who wrote Hamlet?")
     shared = _row(id="shared", question="What is the capital of France?")
-    eval_questions = {normalized_question("what is the CAPITAL of France")}
+    eval_questions = {normalized_text("what is the CAPITAL of France")}
     assert [problem["request_id"] for problem in nemotron_problems([kept, shared], eval_questions)] == ["kept"]
 
 

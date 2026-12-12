@@ -63,7 +63,7 @@ def chat_rows(
             reasoning, content = split
             row = reasoning_chat_row(request_id, problem, content, reasoning)
         elif label["label"] == Label.ABSTAIN:
-            if answer_in_question(by_id[request_id]):
+            if answer_in_question(by_id[request_id]["problem"], by_id[request_id]["answer"]):
                 continue
             row = reasoning_chat_row(request_id, problem, abstain_replies[request_id], "")
         else:
@@ -93,7 +93,11 @@ def build_rows(
     """Write abstain replies, then the train and held-out chat rows and a manifest of label counts."""
     by_id = {problem["request_id"]: problem for problem in problems}
     abstain_ids = [label["request_id"] for label in labels if label["label"] == Label.ABSTAIN]
-    abstaining = [request_id for request_id in abstain_ids if not answer_in_question(by_id[request_id])]
+    abstaining = [
+        request_id
+        for request_id in abstain_ids
+        if not answer_in_question(by_id[request_id]["problem"], by_id[request_id]["answer"])
+    ]
     with ThreadPoolExecutor(CONCURRENT_REQUESTS) as pool:
         replies = list(
             pool.map(

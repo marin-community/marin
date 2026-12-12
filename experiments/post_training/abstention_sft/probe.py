@@ -34,7 +34,7 @@ from taskcompendium.importers.evalchemy.judge_prompts import simpleqa_verified_s
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
 from zephyr.readers import load_parquet
 
-from experiments.post_training.abstention_sft.knowledge import SAMPLES, held_out, knowledge_label
+from experiments.post_training.abstention_sft.knowledge import SAMPLES, Label, held_out, knowledge_label
 from experiments.post_training.curriculum_sft.generation import MANIFEST_FILENAME, PROBLEMS_FILENAME, write_table
 from experiments.post_training.curriculum_sft.self_distill import CONCURRENT_REQUESTS, REQUEST_TIMEOUT, split_thinking
 
@@ -147,7 +147,7 @@ def write_probe(output_path: str, samples: list[dict[str, Any]], labels: list[di
     output.mkdirs()
     write_table(output, SAMPLES_FILENAME, samples, SAMPLE_SCHEMA)
     write_table(output, LABELS_FILENAME, labels, LABEL_SCHEMA)
-    counts = {label: sum(row["label"] == label for row in labels) for label in ("answer", "abstain", "drop")}
+    counts = {label.value: sum(row["label"] == label for row in labels) for label in Label}
     (output / MANIFEST_FILENAME).write_text(json.dumps({**manifest, "labels": counts}, indent=2) + "\n")
 
 

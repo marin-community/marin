@@ -10,7 +10,7 @@ would teach the student to state the fact it does not know.
 
 from openai import OpenAI
 
-from experiments.post_training.abstention_sft.problems import normalized_question
+from experiments.post_training.abstention_sft.problems import normalized_text
 
 ABSTAIN_WRITER_PROMPT = (
     "Write the reply of an assistant that does not know the answer to the question below.\n"
@@ -28,14 +28,14 @@ WRITER_TEMPERATURE = 1.0
 
 
 def leaks_answer(reply: str, answer: str) -> bool:
-    key = normalized_question(answer)
+    key = normalized_text(answer)
     assert key, "an empty answer key cannot be checked"
-    return f" {key} " in f" {normalized_question(reply)} "
+    return f" {key} " in f" {normalized_text(reply)} "
 
 
-def answer_in_question(problem: dict[str, str]) -> bool:
+def answer_in_question(question: str, answer: str) -> bool:
     """A question that already names its answer, such as "X or Y?": no abstain reply can pass the leak check."""
-    return leaks_answer(problem["problem"], problem["answer"])
+    return leaks_answer(question, answer)
 
 
 def abstain_reply(question: str, answer: str, client: OpenAI, model: str, attempts: int = 3) -> str:

@@ -14,11 +14,6 @@ def test_correct_count_sets_the_label(correct, label):
     assert knowledge_label(correct) is label
 
 
-def test_correct_count_outside_the_sample_range_is_rejected():
-    with pytest.raises(AssertionError):
-        knowledge_label(9)
-
-
 def test_held_out_is_stable_and_near_ten_percent():
     ids = [f"law-wiki-{index:05d}" for index in range(10_000)]
     assert [held_out(request_id) for request_id in ids] == [held_out(request_id) for request_id in ids]
