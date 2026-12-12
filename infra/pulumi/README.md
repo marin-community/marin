@@ -50,11 +50,6 @@ Cluster infrastructure comes from the per-cluster Iris config
   identities to `get`, `list`, and `watch` on Nodes and NodePools; the standard
   CoreWeave `read` group omits these cluster-inventory resources. Retain both
   identities during a token rotation.
-- Loom's CoreWeave Managed Auth usernames from
-  `provisioning.coreweave.loom_session_rbac`. CoreWeave's CKS Viewer role
-  supplies namespaced read access, including `get` on `pods/log`. The stack
-  adds only `create` on `pods/exec` and `pods/portforward` in that cluster's
-  Iris namespace.
 - Kueue's controller-manager memory request and limit default to `8Gi`, and its
   Kubernetes API client defaults to `1000` QPS and `2000` burst.
   `manager_memory_limit` accepts per-cluster values at or above `2Gi`, and
@@ -162,20 +157,6 @@ A Grafana token rotation creates a new Managed Auth username (`cwtoken-…`).
 Append it to `grafana_observer_rbac.usernames` in all monitored cluster configs
 and preview/apply each stack before switching Grafana to the new token. Remove
 the old username and re-apply only after Grafana passes its checks.
-
-For Loom's CoreWeave token, assemble a kubeconfig containing the four contexts
-matching each Iris config's `platform.coreweave.kube_context`:
-
-- `marin-gpu_US-EAST-02A` (`cw-us-east-02a`)
-- `marin-us-east-08a_US-EAST-08A` (`cw-us-east-08a`)
-- `marin-rn02a_RNO2A` (`cw-rno2a`)
-- `marin_US-WEST-04A` (`cw-us-west-04a`)
-
-Keep both the current and replacement Managed Auth usernames in
-`loom_session_rbac.usernames` across all four configs and apply all four stacks
-before storing the replacement kubeconfig in OpenBao for `infra/loom-cw`.
-Verify a new Loom session before removing the old username and revoking the old
-CoreWeave token.
 
 ### Backend
 
