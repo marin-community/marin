@@ -82,7 +82,6 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
             status=RunStatus.SUCCEEDED,
             evaluation=evaluation,
             results_path=name,
-            model=SimpleNamespace(config=None),
             provenance=SimpleNamespace(git_sha="a123"),
         )
         benchmarks[name] = {
@@ -103,10 +102,10 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
         deployment="openrouter", models={"fixture": "fixture"}, extra_body={"provider": {"only": ["together"]}}
     )
 
-    def score(step):
+    def score(step, *, temperature=0.6):
         policy = Path(policy_export_path(export_root, step))
         policy.mkdir(parents=True)
-        (policy / "generation_config.json").write_text('{"temperature": 0.6, "top_p": 0.95}')
+        (policy / "generation_config.json").write_text(json.dumps({"temperature": temperature, "top_p": 0.95}))
         artifact = SkyRLRun.model_construct(attempt_id="a123", global_step=step, hf_model_uri=str(policy))
         rl_mini_scoring.record_terminal_score(
             export_root, artifact, [SimpleNamespace(records_prefix="", run_ids=tuple(records))], 12.0
@@ -138,6 +137,9 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
         selected = json.loads(best.read_text())
         assert selected["settings_key"] == different_commit["settings_key"]
         assert selected["score_path"] == str(score_root / "a123" / "28.json")
+        different_sampling = score(29, temperature=0.7)
+        assert different_sampling["settings_key"] != different_commit["settings_key"]
+        assert json.loads(best.read_text())["step"] == 29
 
 
 def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_path, monkeypatch):

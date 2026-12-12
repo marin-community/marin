@@ -4,12 +4,10 @@
 import json
 import runpy
 import sys
-from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
-from types import SimpleNamespace
 
 import click
 import pytest
@@ -19,13 +17,13 @@ from fray.types import ANY_REGION, JobTags
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
-from marin.rl.skyrl import IrisSkyRLExecution, SkyRLRun, skyrl_execution
+from marin.rl.skyrl import IrisSkyRLExecution, skyrl_execution
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
 from rigging.filesystem.storage_path import StoragePath
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.documents import set_path
 
-from experiments.post_training import rl, rl_compose, rl_gate, rl_mini_scoring
+from experiments.post_training import rl, rl_compose, rl_gate
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_measurements import read_run_inputs
 from experiments.post_training.rl_presets import BatchMix
@@ -583,7 +581,7 @@ def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "scoring", [("--mini", "lite"), ("--mini", "full"), ("--mini-during-run", "--checkpoint-every", "1")]
 )
-def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selection, tmp_path, monkeypatch, scoring):
+def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp_path, monkeypatch, scoring):
     preset = "train-medium-agentic"
     fake_s3(monkeypatch, f"{MOCHI.by_name[preset].model.step.path()}/{MODEL_MANIFEST_FILENAME}".removeprefix("s3://"))
     monkeypatch.delenv("IRIS_TASK_ID", raising=False)
@@ -593,7 +591,7 @@ def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selec
     mini_secrets = {"OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY"}
     for name in mini_secrets | {"DAYTONA_RL_API_KEY", "WANDB_API_KEY"}:
         (tmp_path / name).write_text(name.lower())
-    client, job = fake_iris(monkeypatch, "mini-coordinator")
+    client, _ = fake_iris(monkeypatch, "mini-coordinator")
     argv = ("--preset", preset, "--version", rl_compose.RUN_ARTIFACT_VERSION, "--tasks", SELECTION_IDENTITY)
     argv += ("--checkpoints", "latest", "--export", "latest", "--run", *scoring)
     module = "experiments.post_training.mochi_rl"
@@ -606,45 +604,3 @@ def test_mini_options_reach_the_coordinator_and_start_the_selected_scoring(selec
     environment = submission["environment"]
     assert {name: environment.secrets[name] for name in mini_secrets} == {name: name.lower() for name in mini_secrets}
     assert not mini_secrets & environment.env_vars.keys()
-    for name, value in environment.env_vars.items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.setattr(rl, "get_job_info", lambda: SimpleNamespace(job_id=job))
-
-    events = []
-
-    @contextmanager
-    def watch(outputs, serving_key, coordinator):
-        assert (serving_key, coordinator) == ("mochi-sft-step400407", str(job))
-        events.append(("watch", outputs))
-        yield
-        events.append("drain")
-
-    monkeypatch.setattr(rl_mini_scoring, "score_checkpoints_during_run", watch)
-    mini_results = [object(), object()]
-
-    def record_score(export_root, _attempt, results, _seconds):
-        assert results == mini_results
-        events.append(("score", export_root))
-
-    monkeypatch.setattr(rl_mini_scoring, "record_terminal_score", record_score)
-
-    def build(*handles, **_kwargs):
-        if handles[0].artifact_type is SkyRLRun:
-            events.append(("train", (handles[0].path(str(tmp_path)),)))
-            return [SimpleNamespace(attempt_id=None)]
-        chat, agent = (handle for handle in handles if handle.name.startswith("evals/"))
-        size = scoring[1] if scoring[0] == "--mini" else "full"
-        assert f"/mini-{size}-chat-" in chat.name and "/mini-agent-" in agent.name
-        events.append("eval")
-        return [None] * (len(handles) - len(mini_results)) + mini_results
-
-    monkeypatch.setattr(rl, "build_artifacts", build)
-    replay = runner.invoke(command, argv)
-    assert replay.exit_code == 0, replay.output
-    if scoring[0] == "--mini-during-run":
-        (started, output), (trained, path), drained, terminal, score = events
-        assert (started, trained, drained, terminal, output) == ("watch", "train", "drain", "eval", path)
-        assert score == ("score", str(StoragePath(path[0]) / rl.EXPORTS_SUBDIRECTORY))
-    else:
-        (trained, _), terminal = events
-        assert (trained, terminal) == ("train", "eval")

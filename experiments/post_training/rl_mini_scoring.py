@@ -46,20 +46,13 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str) -> d
             path = record_path(result.records_prefix, run_id)
             record = read_record(path)
             name = record.evaluation.name
-            if name not in MINI_LITE_EVALUATIONS:
+            if name not in MINI_LITE_EVALUATIONS or record.status is not RunStatus.SUCCEEDED:
                 continue
             curated = record.evaluation.curated
             if curated is None:
-                if record.status is not RunStatus.SUCCEEDED:
-                    continue
                 raise ValueError(f"Mini evaluation {run_id} has no curated record")
             judge = curated.settings.judge
-            model = record.model.config
-            overrides = model.generation.extra_gen_kwargs if model is not None else {}
-            sampling = {key: overrides.get(key, value) for key, value in defaults.items()}
-            settings[name] = (record.provenance.git_sha, judge.model_dump(mode="json") if judge else None, sampling)
-            if record.status is not RunStatus.SUCCEEDED:
-                continue
+            settings[name] = (record.provenance.git_sha, judge.model_dump(mode="json") if judge else None, defaults)
             (benchmark,) = benchmark_scores(ReadView(record.results_path)).values()
             metric = benchmark.protocol.primary_metric
             value = benchmark.metrics.get(metric)

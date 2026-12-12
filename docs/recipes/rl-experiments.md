@@ -549,8 +549,9 @@ Lite keeps the original rows and settings for its selected evaluations. Both use
 `--mini-during-run` requires periodic checkpoints and `--export latest`. It runs mini-lite during training
 and derives the final checkpoint's lite score from the full mini on the completed export. A failed full mini
 runs again when you relaunch. Scores go beside the run's export directory at
-`checkpoint-scores/<attempt>/<step>.json`. Among checkpoints where every lite evaluation completed,
+`checkpoint-scores/<attempt>/<step>.json`. Among checkpoints with complete lite results under the current settings key,
 `checkpoint-scores/best.json` names the export with the highest unweighted mean of the lite primary metrics.
+The key covers the Marin revision, judge identities, and the export's sampling defaults.
 If the coordinator is killed during a scoring export, the checkpoint can stay protected until another attempt starts.
 
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation
