@@ -159,6 +159,7 @@ def main() -> None:
     fit.add_argument("--learning-rate", type=float, required=True)
     fit.add_argument("--accumulation", type=int, required=True)
     fit.add_argument("--eval-steps", type=int, required=True)
+    fit.add_argument("--save-steps", type=int, required=True)
     args = parser.parse_args()
     local_rank = int(os.environ["LOCAL_RANK"])
     torch.cuda.set_device(local_rank)
@@ -235,13 +236,13 @@ def main() -> None:
         eval_strategy="steps",
         eval_steps=args.eval_steps,
         save_strategy="steps",
-        save_steps=args.eval_steps,
+        save_steps=args.save_steps,
         save_total_limit=2,
         load_best_model_at_end=True,
         metric_for_best_model="eval_loss",
         greater_is_better=False,
         logging_steps=10,
-        dataloader_num_workers=2,
+        dataloader_num_workers=0,
         report_to=[],
         seed=args.seed,
     )
@@ -256,6 +257,21 @@ def main() -> None:
         callbacks=[RegionalCheckpoints(args.output)],
     )
     training = trainer.train()
+    final = work / "final"
+    trainer.save_model(str(final))
+    if rank == 0:
+        tokenizer.save_pretrained(str(final))
+        shutil.copyfile(weights / "LICENSE", final / "LICENSE")
+        publish_checkpoint(final, args.output + "/model")
+        fs, key = filesystem_for(args.output)
+        fs.pipe(
+            key + "/TRAINING.json",
+            json.dumps(
+                {"metrics": training.metrics, "arguments": vars(args), "versions": versions}, allow_nan=False, indent=2
+            ).encode(),
+        )
+        print("Training complete; model and TRAINING.json published before validation", flush=True)
+    dist.barrier()
     prediction = trainer.predict(validation)
     if rank == 0:
         values = np.asarray(prediction.predictions).reshape(-1)
@@ -297,11 +313,6 @@ def main() -> None:
             "world_size": dist.get_world_size(),
             "code_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         }
-        final = work / "final"
-        trainer.save_model(str(final))
-        tokenizer.save_pretrained(str(final))
-        shutil.copyfile(weights / "LICENSE", final / "LICENSE")
-        publish_checkpoint(final, args.output + "/model")
         fs, key = filesystem_for(args.output)
         fs.pipe(key + "/RESULTS.json", json.dumps(result, allow_nan=False, indent=2).encode())
         predictions = [

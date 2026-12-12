@@ -1035,7 +1035,10 @@ one regression output; its text backbone and scalar head train while the unused
 vision tower stays frozen. Inputs contain trace text alone.
 
 Checkpoints and their completion receipts are published to the configured S3
-root. `RESULTS.json` reports validation MSE, sign accuracy at zero, Pearson and
+root. Specify checkpoint and evaluation intervals separately with `--save-steps`
+and `--eval-steps`. The final model and `TRAINING.json` are published before the
+final validation pass, preserving trained weights if evaluation fails.
+`RESULTS.json` reports validation MSE, sign accuracy at zero, Pearson and
 Spearman correlations, per-series metrics, constant and length-only baselines,
 ten sign disagreements when available, and length-exclusion counts. Shared
 series memberships overlap in these per-series summaries.
