@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from finelog.client.log_client import LOG_NAMESPACE
 from iris.cluster.stats.tables import CONTROLLER_TASK_ATTEMPT_NAMESPACE
 
 from .query_contract import (
@@ -37,13 +38,19 @@ from .query_contract import (
 NAMESPACE = "telemetry_v1.marinskyrl"
 CHOICE_LIMIT = 8
 DRIVER_LIMIT = 4096
+ARCHIVE_MATCH_LIMIT = 16
+ROLLOUT_CATALOG = "marin.rollout_runs"
+ARCHIVE_LOG_MARKER = "[rl-iris] Run records: "
+ARCHIVE_JOB_MARKER = "[rl-iris] Job:"
+TASK_ZERO_SUFFIX = "/0:"
 SETTINGS_LIMIT = 64
 PAGE_ROWS = 24_000
 PHASES_VIEW = "phases"
 
 _CLUSTER = "coalesce(nullif(cluster, ''), 'local')"
 _JOB = "coalesce(job_id, '')"
-_UID = r"iris:[a-zA-Z0-9_.-]+"
+_IRIS_PREFIX = "iris:"
+_UID = rf"{_IRIS_PREFIX}[a-zA-Z0-9_.-]+"
 _UID_PATTERN = re.compile(_UID)
 _RUN_LINK = re.compile(rf"([a-z0-9-]+)@({_UID})(?:@(.*))?")
 _SERVICE_FILTER = "service = 'marinskyrl'"
@@ -131,7 +138,7 @@ def attempt_bounds_sql(run: str, search: Window) -> str:
 SELECT CAST(EXTRACT(EPOCH FROM min(started_at)) * 1000 AS BIGINT) AS start_ms,
        CAST(EXTRACT(EPOCH FROM max(finished_at)) * 1000 AS BIGINT) AS end_ms
 FROM "{CONTROLLER_TASK_ATTEMPT_NAMESPACE}"
-WHERE attempt_uid = {_literal(uid.removeprefix("iris:"))}
+WHERE attempt_uid = {_literal(uid.removeprefix(_IRIS_PREFIX))}
   AND ts >= to_timestamp_millis({search.start}) AND ts < to_timestamp_millis({search.end})"""
 
 
@@ -447,8 +454,44 @@ def sampled_summary_sql(execution: Execution, windows: list[Window], card: str, 
 def driver_sql(execution: Execution, search: Window) -> str:
     return f"""
 SELECT key, epoch_ms, seq, substr(data, 1, 360) AS line
-FROM "log"
+FROM "{LOG_NAMESPACE}"
 WHERE epoch_ms >= {search.start} AND epoch_ms <= {search.end} AND cluster = {_literal(execution.cluster)}
-  AND prefix(key, {_literal(execution.job + '/0:')})
+  AND prefix(key, {_literal(execution.job + TASK_ZERO_SUFFIX)})
   AND ({DRIVER_MARKERS})
 ORDER BY epoch_ms, seq LIMIT {DRIVER_LIMIT}"""
+
+
+def rollout_catalog_sql(execution: Execution, search: Window) -> str:
+    attempt_ids = f"{_literal(execution.uid)}, {_literal(execution.uid.removeprefix(_IRIS_PREFIX))}"
+    uri = "CASE WHEN storage_format = 'finestore' THEN rollout_uri ELSE json_get(attributes, 'run_records_uri') END"
+    return f"""
+SELECT DISTINCT {uri} AS uri
+FROM "{ROLLOUT_CATALOG}"
+WHERE timestamp_ms >= {search.start} AND timestamp_ms < {search.end}
+  AND attempt_id IN ({attempt_ids})
+  AND ({uri}) IS NOT NULL
+LIMIT {ARCHIVE_MATCH_LIMIT}"""
+
+
+def rollout_submission_sql(execution: Execution, search: Window) -> str:
+    return f"""
+SELECT max(submitted_at_ms) AS submitted_ms
+FROM "{CONTROLLER_TASK_ATTEMPT_NAMESPACE}"
+WHERE attempt_uid = {_literal(execution.uid.removeprefix(_IRIS_PREFIX))}
+  AND cluster = {_literal(execution.cluster)} AND job_id = {_literal(execution.job)}
+  AND ts >= to_timestamp_millis({search.start}) AND ts < to_timestamp_millis({search.end})"""
+
+
+def rollout_startup_sql(execution: Execution, search: Window) -> str:
+    markers = f"contains(data, {_literal(ARCHIVE_LOG_MARKER)})"
+    keys = f'prefix("key", {_literal(execution.job + TASK_ZERO_SUFFIX)})'
+    coordinator = execution.job.rsplit("/", 1)[0]
+    if coordinator.count("/") >= 2:
+        keys += f' OR prefix("key", {_literal(coordinator + TASK_ZERO_SUFFIX)})'
+        markers += f" OR contains(data, {_literal(ARCHIVE_JOB_MARKER)})"
+    return f"""
+SELECT "key" AS log_key, substr(data, 1, 4096) AS line
+FROM "{LOG_NAMESPACE}"
+WHERE epoch_ms >= {search.start} AND epoch_ms < {search.end}
+  AND cluster = {_literal(execution.cluster)} AND ({keys}) AND ({markers})
+ORDER BY epoch_ms, seq LIMIT {ARCHIVE_MATCH_LIMIT}"""
