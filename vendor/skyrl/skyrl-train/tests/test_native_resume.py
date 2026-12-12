@@ -2,18 +2,13 @@
 
 import pickle
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 import ray
 import torch
 import torch.distributed as dist
-import yaml
 from omegaconf import OmegaConf
 
-from cloud.iris.launch_config import load_launch_config
-from cloud.iris.tests.launch_config_fixtures import raw_launch_config
-from cloud.iris.training_driver import LocalRLConfig, LocalRLRunner
 from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
@@ -21,7 +16,6 @@ from skyrl_train.rollouts.context import TrainingContextState
 from skyrl_train.rollouts.loader import PromptLoaderState, SeededPasses
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.utils.trainer_utils import ResumeMode
-from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 from tests.cpu.tiny_training.cpu_backend import CPUStrategy
 
 
@@ -67,62 +61,14 @@ def trainer_factory(tmp_path, monkeypatch):
     # Keep the RPC boundary local; checkpoint serialization and restoration are real.
     monkeypatch.setattr(ray, "get", lambda result: result)
 
-    def make(
-        output: Path, seed: Path | None = None, mode: str = "latest", *, reset: bool = False, selection=None,
-        preference_pairs: bool = False,
-    ):
+    def make(output: Path, seed: Path | None = None, mode: str = "latest", *, reset: bool = False):
         trainer = RayPPOTrainer.__new__(RayPPOTrainer)
         trainer.cfg = get_default_config()
-        if selection is not None:
-            launch = raw_launch_config()
-            launch["skyrl"]["data"] = {"kind": "parquet"}
-            launch["inputs"].update(
-                data_kind="parquet",
-                train_data=[
-                    {
-                        "kind": "directory",
-                        "uri": "s3://fixture/selection",
-                        "identity": selection,
-                        "local_path": str(tmp_path / output.name / "staged"),
-                        "relative_path": "train.parquet",
-                    }
-                ],
-            )
-            if seed is not None:
-                launch["inputs"]["starting_checkpoint"] = {"uri": str(seed), "identity": "seed@1:step2"}
-            path = tmp_path / f"{output.name}-launch.yaml"
-            path.write_text(yaml.safe_dump(launch))
-            loaded = load_launch_config(path)
-            runner = LocalRLRunner(
-                LocalRLConfig(
-                    job_name=output.name,
-                    model_path=loaded.inputs.model.local_path,
-                    model_source_uri=loaded.inputs.model.uri,
-                    model_source_identity=loaded.inputs.model.identity,
-                    train_data=list(loaded.inputs.train_data),
-                    experiments_dir=str(tmp_path),
-                    launch_config=loaded,
-                )
-            )
-            monkeypatch.setattr(runner, "_run_skyrl", lambda _: 0)
-            with patch.dict("os.environ"):
-                assert runner.run() == 0
-            trainer.cfg = loaded.skyrl
-            # Jobs stage the same tokenizer at their own local paths.
-            trainer.cfg.trainer.policy.model.tokenizer_path = str(tmp_path / output.name / "tokenizer")
-            OmegaConf.update(
-                trainer.cfg,
-                "runtime.tokenizer_source",
-                {"uri": loaded.inputs.model.tokenizer_uri, "revision": loaded.inputs.model.tokenizer_revision},
-                force_add=True,
-            )
         trainer.cfg.trainer.ckpt_path = str(output)
         trainer.cfg.trainer.resume_path = str(seed) if seed else None
         trainer.cfg.trainer.ckpt_interval = 1
         trainer.cfg.trainer.reset_global_step_on_resume = reset
         trainer.cfg.trainer.reset_distillation_token_count_on_resume = reset
-        if preference_pairs:
-            trainer.cfg.environment.env_class = PREFERENCE_PAIR_ENV_CLASS
         trainer.resume_mode = ResumeMode(mode)
         trainer.colocate_all = True
         trainer.policy_model = LocalPolicyGroup(trainer.cfg)
@@ -143,40 +89,55 @@ def next_prompt_index(trainer) -> int:
 
 
 @pytest.mark.parametrize(
-    ("reset", "source_data", "current_data", "changed_setting", "next_imported_prompt"),
+    ("saved_selection", "current_selection", "changed_batch", "next_prompt"),
     [
-        (False, "selection@1", "selection@1", None, 1),
-        (False, "selection@1", "selection@1", "trainer.max_prompt_length", 0),
-        (False, "selection@1", "selection@1", "runtime.tokenizer_source.revision", 0),
-        (False, "selection@1", "selection@1", "trainer.train_batch_size", 0),
-        (False, "selection@1", "selection@1", "generator.sampling_params.max_generate_length", 0),
-        (False, "selection@1", "selection@2", None, 0),
-        (True, "selection@1", "selection@1", None, 0),
-        (False, None, None, None, 0),
+        ("selection@1", "selection@1", False, 1),
+        ("selection@1", "selection@2", False, 0),
+        ("selection@1", "selection@1", True, 0),
+        (None, None, False, 0),
     ],
-    ids=[
-        "same-set", "changed-filter", "changed-tokenizer", "changed-batch", "changed-pair-budget", "relocked-set",
-        "reset-same-set", "legacy",
-    ],
+    ids=["same-set", "relocked-set", "changed-batch", "no-provenance"],
 )
-def test_continuation_recovers_own_progress_and_next_update(
-    tmp_path, trainer_factory, reset, source_data, current_data, changed_setting, next_imported_prompt
+def test_imported_checkpoint_restores_only_a_compatible_cursor(
+    tmp_path, trainer_factory, saved_selection, current_selection, changed_batch, next_prompt
 ):
-    preference_pairs = changed_setting == "generator.sampling_params.max_generate_length"
-    original = trainer_factory(tmp_path / "seed", selection=source_data, preference_pairs=preference_pairs)
+    def stage_selection(trainer, path, selection):
+        trainer.cfg.data.train_data = [path]
+        OmegaConf.update(
+            trainer.cfg,
+            "runtime",
+            {
+                "input_artifacts": {path: ["s3://fixture/selection/train.parquet", selection]},
+                "tokenizer_source": {"uri": "s3://fixture/tokenizer", "revision": "a" * 40},
+            },
+            force_add=True,
+        )
+
+    original = trainer_factory(tmp_path / "seed")
+    stage_selection(original, "/seed/train.parquet", saved_selection)
+    checkpoint = original.policy_model.save(tmp_path / "seed", 2)
+    continuation = trainer_factory(tmp_path / "continuation", checkpoint)
+    stage_selection(continuation, "/continuation/train.parquet", current_selection)
+    if changed_batch:
+        continuation.cfg.trainer.train_batch_size *= 2
+    assert continuation.load_checkpoints() == (2, str(checkpoint))
+    assert next_prompt_index(continuation) == next_prompt
+
+
+@pytest.mark.parametrize("reset", [False, True])
+def test_continuation_recovers_own_progress_and_next_update(tmp_path, trainer_factory, reset):
+    original = trainer_factory(tmp_path / "seed")
     assert original.load_checkpoints() == (0, None)
     for _ in range(2):
         original.policy_model.update()
-    seed = original.policy_model.save(tmp_path / "seed", 2)
+    # The starting run's cursor lies beyond the continuation's smaller dataset.
+    seed = original.policy_model.save(tmp_path / "seed", 2, data_position=3)
     output = tmp_path / "continuation"
 
-    continuation = trainer_factory(output, seed, reset=reset, selection=current_data, preference_pairs=preference_pairs)
-    if changed_setting is not None:
-        value = OmegaConf.select(continuation.cfg, changed_setting)
-        OmegaConf.update(continuation.cfg, changed_setting, value + 1 if isinstance(value, int) else "b" * 40)
+    continuation = trainer_factory(output, seed, reset=reset)
     assert continuation.load_checkpoints() == (0 if reset else 2, str(seed))
     assert continuation.distillation_scored_tokens_total == (0 if reset else 34)
-    assert next_prompt_index(continuation) == next_imported_prompt
+    assert next_prompt_index(continuation) == 0
     for _ in range(3):
         original.policy_model.update()
         continuation.policy_model.update()

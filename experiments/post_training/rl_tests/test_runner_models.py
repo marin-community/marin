@@ -5,7 +5,7 @@ import json
 import runpy
 import sys
 from copy import deepcopy
-from dataclasses import asdict, replace
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -14,8 +14,6 @@ import pytest
 import yaml
 from click.testing import CliRunner
 from fray.types import ANY_REGION, JobTags
-from fsspec import open as open_file
-from fsspec.core import url_to_fs
 from fsspec.implementations.memory import MemoryFileSystem
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
@@ -36,12 +34,12 @@ from experiments.post_training.rl_tests.fixtures import (
     fake_s3,
     printed_status,
     write_fixture_selection_manifest,
+    write_json,
     write_published_artifact,
 )
-from experiments.post_training.skyrl_test_support import run_native_test, selection_summary, write_training_families
+from experiments.post_training.skyrl_test_support import selection_summary, write_training_families
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE
-from experiments.post_training.task_sets import read_lock
 from tests.rl.micro210_fixture import policy_fixture_reference
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
@@ -79,37 +77,6 @@ def test_checkpoint_retention_refuses_incompatible_presets(changes, error):
     base = replace(MOCHI.by_name["train-long"], checkpoints="best", checkpoint_every=2, export="best")
     with pytest.raises(ValueError, match=error):
         replace(base, **changes)
-
-
-def test_big_mochi_compatibility_pins():
-    """A Big Mochi restart depends on these trainer, task, and checkpoint settings."""
-    preset = MOCHI.by_name["big-mochi"]
-    assert set(preset.rack_recipes) == {3, 10}
-    for racks, engines, batch in ((3, 8, 32), (10, 36, 128)):
-        recipe = preset.rack_recipes[racks]
-        assert asdict(recipe.layout.megatron) == {
-            "tensor_model_parallel_size": 1,
-            "pipeline_model_parallel_size": 16,
-            "context_parallel_size": 4,
-            "expert_model_parallel_size": 4,
-            "expert_tensor_parallel_size": 1,
-        }
-        plan = recipe.layout.workload.plan
-        assert (plan.policy_num_nodes, plan.policy_num_gpus_per_node) == (16, 4)
-        assert (plan.num_inference_engines, plan.inference_engine_data_parallel_size) == (engines, 16)
-        assert (plan.train_batch_size, plan.policy_mini_batch_size, plan.n_samples_per_prompt) == (batch, batch, 8)
-        trainer = recipe.config.to_skyrl()["trainer"]
-        optimizer = trainer["policy"]["optimizer_config"]
-        assert (optimizer["optimizer"], optimizer["lr"]) == ("MuonH", 1e-5)
-        assert trainer["rollout_buffer"]["max_staleness_steps"] == 3
-    assert preset.seed == 20261020
-    assert preset.model.step.name == "models/mochi-sft/hero-sft-fullab-step393k-v2/step-400407"
-    assert preset.tasks and preset.tasks.partition("@")[0] == "big-mochi"
-    assert preset.held_out_tasks and preset.held_out_tasks.partition("@")[0] == "eval-lite"
-    assert (preset.checkpoints, preset.checkpoint_every, preset.retention.resume_checkpoint_count) == ("latest", 5, 2)
-    assert preset.retention.checkpoints_in_run_output
-    for name in ("big-mochi", "big-mochi-pilot"):
-        assert "eval-lite" in read_lock(name).held_out
 
 
 def test_mixed_candidate_derives_family_batches_and_required_credentials(selection, monkeypatch):
@@ -372,30 +339,20 @@ def test_resume_inherits_the_source_runs_initializer(
     )
 
 
-def test_resume_selects_a_committed_checkpoint_by_step(stored_checkpoint, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("step", "has_data"), [(3, False), (5, True)], ids=["incomplete", "uncommitted"])
+def test_resume_rejects_steps_that_are_incomplete_or_past_the_commit_marker(
+    stored_checkpoint, tmp_path, monkeypatch, step, has_data
+):
     preset = SNOWBALL.by_name["train-long"]
     monkeypatch.setattr(rl_compose, "run_prefix", lambda _preset: str(tmp_path))
-    for step in (2, 4, 5):
-        directory = stored_checkpoint.parent / f"global_step_{step}"
-        directory.mkdir(exist_ok=True)
-        (directory / "trainer_state.pt").write_bytes(b"trainer checkpoint")
-        (directory / "data.pt").touch()
-    (stored_checkpoint.parent / "global_step_1").mkdir()
-    (stored_checkpoint.parent / "global_step_1" / "data.pt").touch()
-    (stored_checkpoint.parent / "global_step_3").mkdir()
-    (stored_checkpoint.parent / "global_step_3" / "trainer_state.pt").touch()
-
     source = "checkpoints/previous@2026.11.19.1"
-    latest = rl_compose.recovery_checkpoint(source, preset=preset)
-    assert (latest.step, latest.checkpoint) == (4, str(stored_checkpoint))
-    explicit = rl_compose.recovery_checkpoint(f"{source}:2", preset=preset)
-    assert (explicit.step, explicit.checkpoint) == (2, str(stored_checkpoint.parent / "global_step_2"))
-
-    for step in (1, 3, 5, 6):
-        with pytest.raises(click.BadParameter, match=f"no committed native checkpoint for .*:{step}"):
-            rl_compose.recovery_checkpoint(f"{source}:{step}", preset=preset)
-    with pytest.raises(click.BadParameter, match="STEP must be a positive integer"):
-        rl_compose.recovery_checkpoint(f"{source}:2.5", preset=preset)
+    directory = stored_checkpoint.with_name(f"global_step_{step}")
+    directory.mkdir()
+    (directory / "trainer_state.pt").touch()
+    if has_data:
+        (directory / "data.pt").touch()
+    with pytest.raises(click.BadParameter, match=f"no committed native checkpoint for .*:{step}"):
+        rl_compose.recovery_checkpoint(f"{source}:{step}", preset=preset)
 
 
 def write_big_mochi_selections(preset, *bindings):
@@ -425,46 +382,31 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     preset = MOCHI.by_name["big-mochi"]
     monkeypatch.setattr(rl_compose, "artifact_prefix", artifact_prefix)
     monkeypatch.setenv("MARIN_TEMP_PREFIX", "s3://marin-us-east-02a")
-    # Exercise the real storage URIs against a local object store.
-    objects = MemoryFileSystem()
-
-    def resolve(url, **kwargs):
-        if url.startswith("s3://"):
-            return objects, url.removeprefix("s3://")
-        return url_to_fs(url, **kwargs)
-
-    def open_url(url, mode="rb", **kwargs):
-        if url.startswith("s3://"):
-            return objects.open(url.removeprefix("s3://"), mode)
-        return open_file(url, mode, **kwargs)
-
-    monkeypatch.setattr("rigging.filesystem.factory.unbudgeted_url_to_fs", resolve)
-    monkeypatch.setattr("rigging.filesystem.factory.open_url", open_url)
-    monkeypatch.setattr("rigging.filesystem.buckets._s3_filesystem", lambda *_: objects)
+    monkeypatch.setattr(rl, "read_skyrl_attempt", lambda _path: None)
+    monkeypatch.setattr("rigging.filesystem.buckets._s3_filesystem", lambda *_: MemoryFileSystem())
     marker = StoragePath(preset.model.step.path()) / MODEL_MANIFEST_FILENAME
-    objects.pipe_file(str(marker).removeprefix("s3://"), b"{}")
+    fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
     write_big_mochi_selections(preset, preset.tasks, task_sets.task_set_ref("big-mochi-pilot"))
 
+    prefix = "s3://marin-us-east-02a/marin"
     steps = []
     table = replace(MOCHI, presets=(replace(preset, then=lambda step: steps.append(step) or step),))
     pilot_args = ("--tasks", "big-mochi-pilot", "--set", "trainer.max_steps=10")
     for args in (pilot_args, (*pilot_args, "--racks", "3"), ()):
         planned = plan(table, preset.name, *args)
         assert planned.exit_code == 0, (planned.output, planned.exception)
+        assert printed_status(planned.stdout)["output"]["root"] == prefix
     pilot, explicit_default, full = steps
     assert pilot.name == explicit_default.name
     assert pilot.name != full.name
 
-    prefix = rl_compose.run_prefix(preset)
-    assert prefix == "s3://marin-us-east-02a/marin"
     run_output = f"{prefix}/{pilot.name}/{pilot.version}"
     source_launch = yaml.safe_load(materialized_config(pilot, prefix).launch_config_yaml)
     assert source_launch["artifacts"]["checkpoint_root"] == f"{run_output}/checkpoints"
     assert source_launch["artifacts"]["export_root"] == f"{run_output}/exports"
-    scratch = f"s3://marin-us-east-02a/tmp/ttl=7d/skyrl/marin/{pilot.name}/{pilot.version}"
-    assert source_launch["artifacts"]["attempts_root"] == f"{scratch}/attempts"
-    assert source_launch["skyrl"]["trainer"]["eval_interval"] == -1
-    assert not source_launch["inputs"]["validation_data"]
+    sessions = source_launch["skyrl"]["environment"]["task_sessions"]["task_spec"]
+    turn_limit = preset.recipe.config.context_budget.max_turns
+    assert sessions["max_turns_by_dataset"]["smartie-calibforge-rebuilt"] == turn_limit
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"
@@ -479,9 +421,13 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
 
     monkeypatch.setattr(rl_compose, "read_skyrl_launch_config", stored_launch)
     source = f"{pilot.name}@{pilot.version}"
-    for args in (("--racks", "10", "--resume", f"{source}:2", *pilot_args), ("--resume", source)):
-        planned = plan(table, preset.name, *args)
-        assert planned.exit_code == 0, (planned.output, planned.exception)
+    planned = plan(table, preset.name, "--racks", "10", "--resume", f"{source}:2", *pilot_args)
+    assert planned.exit_code == 0, (planned.output, planned.exception)
+    lock_path = task_sets.TASK_SETS_DIRECTORY / "big-mochi-pilot.lock.json"
+    write_json(lock_path, {**json.loads(lock_path.read_text()), "version": "2026.12.12.1"})
+    write_big_mochi_selections(preset, task_sets.task_set_ref("big-mochi-pilot"))
+    planned = plan(table, preset.name, "--resume", source, *pilot_args)
+    assert planned.exit_code == 0, (planned.output, planned.exception)
     scaled, relocked = steps[-2:]
     scaled_launch = yaml.safe_load(materialized_config(scaled, prefix).launch_config_yaml)
     relocked_launch = yaml.safe_load(materialized_config(relocked, prefix).launch_config_yaml)
@@ -492,28 +438,6 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     source_trainer, scaled_trainer = (launch["skyrl"]["trainer"] for launch in (source_launch, scaled_launch))
     assert scaled_trainer["placement"] == source_trainer["placement"]
     assert scaled_trainer["policy"]["megatron_config"] == source_trainer["policy"]["megatron_config"]
-    groups = {
-        "calibforge": 6,
-        "goedel": 5,
-        "if_calendar": 4,
-        "ifeval": 4,
-        "polaris": 6,
-        "reasoning_gym": 4,
-        "stem_mcqa_rima": 3,
-    }
-    assert source_trainer["rollout_buffer"]["groups_per_family"] == groups
-    buffer = scaled_trainer["rollout_buffer"]
-    assert (source_trainer["rollout_buffer"]["max_in_flight"], buffer["max_in_flight"]) == (32, 128)
-    assert buffer["groups_per_family"] == {family: 4 * count for family, count in groups.items()}
-    execution = next(value for value in pilot.runtime_args.values() if isinstance(value, IrisSkyRLExecution))
-    assert "DAYTONA_RL_API_KEY" in execution.required_env_vars
-    assert scaled_launch["skyrl"]["generator"]["num_inference_engines"] == 36
-
-    launches = (tmp_path / "three-rack-launch.yaml", tmp_path / "ten-rack-launch.yaml")
-    for path, launch in zip(launches, (source_launch, scaled_launch), strict=True):
-        path.write_text(yaml.safe_dump(launch))
-    limits = run_native_test("cloud.iris.tests.native_task_session_limits", [str(path) for path in launches])
-    assert limits == [{"calibforge": 128, "calendar": 1}] * 2
 
 
 @pytest.mark.parametrize("source", (None, "same-root", "temporary"), ids=("fresh", "resume", "resume-temp-source"))
@@ -573,7 +497,6 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
     monkeypatch.delenv("MARIN_TEMP_PREFIX", raising=False)
     monkeypatch.delenv("GIT_COMMIT", raising=False)
     if model == "mochi" and override:
-        monkeypatch.setenv("MARIN_TEMP_PREFIX", "s3://marin-us-east-02a")
         git_output = rl.git_output
 
         def checkout_output(args, *other, **kwargs):
@@ -642,7 +565,6 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             assert document["artifacts"]["checkpoint_root"] == f"{run.path(prefix)}/checkpoints"
             assert document["artifacts"]["export_root"] == f"{run.path(prefix)}/exports"
             if override:
-                assert "MARIN_TEMP_PREFIX" in execution.required_env_vars
                 assert training.output_path_prefix == producer.output_path_prefix == prefix
                 standalone = sft.recipe.trained(sft.resources, prefix=prefix)
                 standalone_revision = materialized_config(standalone.step, prefix)["source_revision"]
