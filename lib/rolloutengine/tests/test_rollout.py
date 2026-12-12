@@ -1545,6 +1545,41 @@ def tool_message(*calls: tuple[str, str, str]) -> dict:
     }
 
 
+@pytest.mark.parametrize(
+    "batches,reason,turns",
+    [
+        ((("echo a", "echo b"),) * 2, REPEAT_STALL_STOP_REASON, 3),
+        ((("echo a", "echo b"), ("echo b", "echo a")), "stop", 4),
+        ((("sleep 0", "cat /workspace/answer"),) * 2, REPEAT_STALL_STOP_REASON, 3),
+    ],
+    ids=["same-order", "swapped-order", "wait-and-action"],
+)
+async def test_shell_stalls_compare_whole_tool_turns(batches, reason, turns):
+    actions = [shell_call("echo 12 > /workspace/answer")]
+    for turn, commands in enumerate(batches):
+        actions.append(
+            tool_message(
+                *(
+                    (f"{turn}-{index}", "shell", json.dumps({"command": command}))
+                    for index, command in enumerate(commands)
+                )
+            )
+        )
+    model = ReplayModel([*actions, {"role": "assistant", "content": "Done."}])
+    result = await engine(model, {"local": FixtureImageFactory()}, harnesses=shell_harnesses()).run_task(
+        rollout_spec(
+            file_task(),
+            machine=machine_runtime(),
+            verifier_machine=machine_runtime(),
+            max_turns=5,
+            repeat_stall_copies=2,
+        )
+    )
+
+    assert (result.rollout.stop_reason, result.grade.reward) == (reason, 1.0)
+    assert len(model.requests) == turns
+
+
 async def test_shell_and_provider_calls_share_one_dispatch_and_a_done_result_ends_the_rollout():
     task = file_task(
         environment_requirements=file_task().environment_requirements.model_copy(

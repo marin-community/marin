@@ -6,6 +6,8 @@
 from collections import deque
 from dataclasses import dataclass
 
+# The 16-copy Mochi replay caught cycles of up to five tool turns. Eight leaves
+# room for longer cycles while bounding the history.
 MAX_TOOL_PERIOD = 8
 
 
