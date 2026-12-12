@@ -1,10 +1,12 @@
 """Carry native chat candidates through the public engine interface."""
 
+from __future__ import annotations
+
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import aclosing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Protocol, Self
+from typing import TYPE_CHECKING, Any
 
 from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
 from skyrl_train.inference_engines.response_topk import (
@@ -13,6 +15,12 @@ from skyrl_train.inference_engines.response_topk import (
     ResponseTopK,
     select_flat_response_topk,
 )
+
+
+if TYPE_CHECKING:
+    from vllm.engine.protocol import EngineClient
+    from vllm.outputs import RequestOutput
+    from vllm.sampling_params import SamplingParams
 
 
 CHAT_COMPLETIONS_ENDPOINT = "/chat/completions"
@@ -39,13 +47,6 @@ def chat_capture_width(payload: dict, endpoint: str) -> int | None:
     ):
         raise ValueError("Candidate capture requires one exact-token chat response without display logprobs")
     return width
-
-
-class ChatSamplingParams(Protocol):
-    logprobs: int | None
-    flat_logprobs: bool
-
-    def clone(self) -> Self: ...
 
 
 @dataclass
@@ -77,7 +78,7 @@ class CompactChatEngineClient:
     flat numeric rows. Other requests pass through unchanged.
     """
 
-    def __init__(self, engine: Any):
+    def __init__(self, engine: EngineClient):
         # Forward vLLM's wider client surface without importing its optional CUDA
         # stack on CPU. Chat serving also consumes attributes through __getattr__.
         self._engine = engine
@@ -101,8 +102,8 @@ class CompactChatEngineClient:
             self._capture.reset(token)
 
     async def generate(
-        self, prompt: Any, sampling_params: ChatSamplingParams, request_id: str, **kwargs: Any
-    ) -> AsyncGenerator:
+        self, prompt: Any, sampling_params: SamplingParams, request_id: str, **kwargs: Any
+    ) -> AsyncGenerator[RequestOutput, None]:
         capture = self._capture.get()
         if capture is not None:
             sampling_params = sampling_params.clone()

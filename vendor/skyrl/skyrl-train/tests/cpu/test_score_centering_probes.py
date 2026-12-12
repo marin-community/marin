@@ -108,9 +108,9 @@ async def _ignore(groups: list[RolloutGroup]) -> None:
     pass
 
 
-def _context(config, workers, tmp_path, size):
+def _context(config, workers, tmp_path, size, staleness=0):
     uids = [str(index) for index in range(16)]
-    buffer_config = RolloutBufferConfig(size, size, 1 if size == 1 else 0, BatchPolicy.FULL_BATCH, None, None)
+    buffer_config = RolloutBufferConfig(size, size, staleness, BatchPolicy.FULL_BATCH, None, None)
     return TrainingContext(
         PromptLoader(
             _Prompts(uids),
@@ -156,7 +156,7 @@ async def test_resume_with_probes_disabled_ignores_queued_positions(monkeypatch,
             ready.set()
             return 2
 
-    context = _context(config, Workers(), tmp_path, size=1)
+    context = _context(config, Workers(), tmp_path, size=1, staleness=1)
     context.start()
     try:
         await context.publish(1)
@@ -166,7 +166,7 @@ async def test_resume_with_probes_disabled_ignores_queued_positions(monkeypatch,
     finally:
         await context.close()
     config.trainer.algorithm.score_centering_probe.interval = 0
-    restored = _context(config, Workers(), tmp_path, size=1)
+    restored = _context(config, Workers(), tmp_path, size=1, staleness=1)
     await restored.load_state_dict(state)
     restored.start()
     try:
@@ -379,7 +379,7 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
             metrics = trainer.all_metrics
             prefix = "score_centering_probe/"
             # At current=old, min(p, 2*q)=[.25,.25] and the proportional tail
-            # cancels p. The first head entry leaves -.25*log(.5) per unit A.
+            # cancels p. The first candidate leaves -.25*log(.5) per unit A.
             unit = float(-0.25 * torch.tensor(0.5, dtype=torch.float64).log())
             assert metrics[prefix + "unit_advantage_loss_abs_mean"] == pytest.approx(unit, abs=1e-7)
             assert metrics[prefix + "hypothetical_loss_mean"] == pytest.approx(
@@ -435,3 +435,35 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
     torch.testing.assert_close(observed[2], baseline[2], atol=0, rtol=0)
     if not flat_rewards:
         assert baseline[2][1].abs().sum() > 0
+
+
+def test_probe_counts_each_response_once_and_rejects_future_samples():
+    from skyrl_train.objective.score_centering_probe import hypothetical_score_probe
+
+    # Two positions in the long response and only one in the short response.
+    scores = torch.full((2, 2), -1.0)
+    steps = torch.tensor([[3, 3], [2, -1]])
+    valid = steps >= 0
+
+    def measure():
+        return hypothetical_score_probe(
+            scores.unsqueeze(-1),
+            scores.unsqueeze(-1),
+            scores,
+            scores,
+            torch.ones_like(scores),
+            valid,
+            steps,
+            response_positions=torch.tensor([[0, 99], [0, 0]]),
+            response_lengths=torch.tensor([100, 2]),
+            training_step=3,
+            loss_tokens=102,
+            tis_cap=2,
+            eps_clip_low=0.2,
+            eps_clip_high=0.2,
+        )
+
+    assert measure()["score_centering_probe/sampled_response_length_mean"] == 51
+    steps[1, 0] = 4
+    with pytest.raises(ValueError, match="ahead of the learner"):
+        measure()

@@ -100,7 +100,7 @@ async def test_training_task_retains_candidates(topk, probe_tokens):
         assert batch.get("student_topk_indices") is None
 
 
-def test_score_centering_uses_tis_and_requests_candidates_only_when_enabled():
+def test_score_centering_requires_token_tis_and_uses_default_candidate_width():
     config = get_default_config()
     algorithm = config.trainer.algorithm
     algorithm.off_policy_correction = "tis"

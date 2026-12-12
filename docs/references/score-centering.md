@@ -75,11 +75,10 @@ the same mask, policy data weights and whole-step reduction to both terms.
 
 ## Chat and generate
 
-Native exact-token chat asks for K candidates with one private request option.
-Both chat and generate read vLLM's separate sampled column and K candidate
-columns. They sort by decreasing probability and break ties by token ID.
-Numeric scores use float32 transport and preserve
-values below the display floor. Chat retries append evidence in response order
+Native exact-token chat and generate return the same K candidates for the
+same sampler output. Both order candidates by decreasing probability and
+break ties by token ID. Both preserve numeric log probabilities below the
+display floor. Chat retries append evidence in response order
 and check the exact prompt prefix and token IDs. Public OpenAI logprobs and
 echo use vLLM's normal formatting and prompt scoring.
 

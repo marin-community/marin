@@ -134,21 +134,6 @@ def hypothetical_score_probe(
     behavior_mass = behavior_candidates[valid].float().exp().sum(-1)
     delta = (student_sampled - behavior_sampled)[valid]
     values = advantages[valid] * unit_advantage
-    age = training_step - source_steps[valid]
-    known = source_steps[valid] >= 0
-    lengths = response_lengths.unsqueeze(-1).expand_as(valid)[valid]
-    positions = response_positions[valid]
-    long_response = lengths >= LONG_RESPONSE_TOKENS
-    metrics.update(
-        sampled_response_length_mean=float(lengths.float().mean()),
-        sampled_response_length_max=float(lengths.max()),
-        first256_tokens=float((positions < POSITION_WINDOW).sum()),
-        last256_tokens=float((positions >= lengths - POSITION_WINDOW).sum()),
-        long_response_tokens=float(long_response.sum()),
-        long_responses=float((valid.any(-1) & (response_lengths >= LONG_RESPONSE_TOKENS)).sum()),
-    )
-    if torch.any(age[known] < 0):
-        raise ValueError("score probe source version is astudent_candidates of the learner snapshot")
     ordinary = -advantages[valid] * delta.clamp(max=math.log(tis_cap)).exp()
     p = student_candidates[valid].to(unit_advantage.dtype).exp()
     total = residual.sum(-1)
@@ -177,6 +162,40 @@ def hypothetical_score_probe(
     )
     if ordinary_logit_l1.sum() > 0:
         metrics["logit_correction_l1_ratio"] = float(logit_l1.sum() / ordinary_logit_l1.sum())
+    metrics.update(
+        _coverage_by_position_and_source(
+            valid, response_positions, response_lengths, training_step, source_steps, delta, values
+        )
+    )
+    return {f"score_centering_probe/{name}": value for name, value in metrics.items()}
+
+
+def _coverage_by_position_and_source(
+    valid: torch.Tensor,  # [B, S]
+    response_positions: torch.Tensor,  # [B, S]
+    response_lengths: torch.Tensor,  # [B]
+    training_step: int,
+    source_steps: torch.Tensor,  # [B, S]
+    delta: torch.Tensor,  # [valid tokens] student minus behavior log probabilities
+    values: torch.Tensor,  # [valid tokens] hypothetical loss corrections
+) -> dict[str, float]:
+    """Describe which response offsets and behavior policy versions contributed."""
+    metrics = {}
+    age = training_step - source_steps[valid]
+    known = source_steps[valid] >= 0
+    lengths = response_lengths.unsqueeze(-1).expand_as(valid)[valid]
+    positions = response_positions[valid]
+    long_response = lengths >= LONG_RESPONSE_TOKENS
+    metrics.update(
+        sampled_response_length_mean=float(response_lengths[valid.any(-1)].float().mean()),
+        sampled_response_length_max=float(lengths.max()),
+        first256_tokens=float((positions < POSITION_WINDOW).sum()),
+        last256_tokens=float((positions >= lengths - POSITION_WINDOW).sum()),
+        long_response_tokens=float(long_response.sum()),
+        long_responses=float((valid.any(-1) & (response_lengths >= LONG_RESPONSE_TOKENS)).sum()),
+    )
+    if torch.any(age[known] < 0):
+        raise ValueError("score probe source version is ahead of the learner snapshot")
     for name, selected in (("fresh", known & (age == 0)), ("stale", known & (age > 0)), ("unknown", ~known)):
         metrics[f"{name}_source_tokens"] = float(selected.sum())
         if selected.any():
@@ -191,4 +210,4 @@ def hypothetical_score_probe(
         metrics["source_age_max"] = float(age[known].max())
         metrics["source_policy_step_min"] = float(source_steps[valid][known].min())
         metrics["source_policy_step_max"] = float(source_steps[valid][known].max())
-    return {f"score_centering_probe/{name}": value for name, value in metrics.items()}
+    return metrics

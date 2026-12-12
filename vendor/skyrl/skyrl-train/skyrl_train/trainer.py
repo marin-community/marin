@@ -2391,6 +2391,38 @@ class RayPPOTrainer:
         return training_input
 
     @torch.no_grad()
+    def _finish_score_probe(self, training_input: TrainingInputBatch) -> None:
+        positions = training_input.pop("score_probe_positions")
+        valid = (training_input.pop("score_topk_indices") >= 0).all(-1)
+        valid &= training_input["loss_mask"].gather(1, positions).bool()
+        metrics = hypothetical_score_probe(
+            training_input.pop("score_old_logprobs"),
+            training_input.pop("score_behavior_logprobs"),
+            training_input["action_log_probs"].gather(1, positions),
+            training_input["rollout_logprobs"].gather(1, positions),
+            training_input["advantages"].gather(1, positions),
+            valid,
+            training_input.pop("score_probe_source_steps"),
+            response_positions=positions,
+            response_lengths=training_input["response_mask"].sum(-1),
+            training_step=self.global_step,
+            loss_tokens=int(training_input["loss_mask"].bool().sum()),
+            tis_cap=score_centering_tis_cap(self.cfg.trainer.algorithm),
+            eps_clip_low=self.cfg.trainer.algorithm.eps_clip_low,
+            eps_clip_high=self.cfg.trainer.algorithm.eps_clip_high,
+        )
+        if valid.any():
+            now = time.monotonic()
+            if self._last_score_probe_time is not None and self._last_score_probe_step is not None:
+                metrics["score_centering_probe/seconds_since_previous"] = now - self._last_score_probe_time
+                metrics["score_centering_probe/steps_since_previous"] = float(
+                    self.global_step - self._last_score_probe_step
+                )
+            self._last_score_probe_time = now
+            self._last_score_probe_step = self.global_step
+        self.all_metrics.update(metrics)
+
+    @torch.no_grad()
     def postprocess_trajectory_batch(
         self, trajectory_batch: TrajectoryBatch, uids: List[str], *, facts: tuple[RowFacts, ...] | None = None
     ) -> TrajectoryBatch:
@@ -2615,38 +2647,6 @@ class RayPPOTrainer:
                 else:
                     new_training_input.metadata[key] = copy.deepcopy(value)
         return new_training_input
-
-    @torch.no_grad()
-    def _finish_score_probe(self, training_input: TrainingInputBatch) -> None:
-        positions = training_input.pop("score_probe_positions")
-        valid = (training_input.pop("score_topk_indices") >= 0).all(-1)
-        valid &= training_input["loss_mask"].gather(1, positions).bool()
-        metrics = hypothetical_score_probe(
-            training_input.pop("score_old_logprobs"),
-            training_input.pop("score_behavior_logprobs"),
-            training_input["action_log_probs"].gather(1, positions),
-            training_input["rollout_logprobs"].gather(1, positions),
-            training_input["advantages"].gather(1, positions),
-            valid,
-            training_input.pop("score_probe_source_steps"),
-            response_positions=positions,
-            response_lengths=training_input["response_mask"].sum(-1),
-            training_step=self.global_step,
-            loss_tokens=int(training_input["loss_mask"].bool().sum()),
-            tis_cap=score_centering_tis_cap(self.cfg.trainer.algorithm),
-            eps_clip_low=self.cfg.trainer.algorithm.eps_clip_low,
-            eps_clip_high=self.cfg.trainer.algorithm.eps_clip_high,
-        )
-        if metrics["score_centering_probe/observed"]:
-            now = time.monotonic()
-            if self._last_score_probe_time is not None and self._last_score_probe_step is not None:
-                metrics["score_centering_probe/seconds_since_previous"] = now - self._last_score_probe_time
-                metrics["score_centering_probe/steps_since_previous"] = float(
-                    self.global_step - self._last_score_probe_step
-                )
-            self._last_score_probe_time = now
-            self._last_score_probe_step = self.global_step
-        self.all_metrics.update(metrics)
 
     @torch.no_grad()
     def fwd_logprobs_values_reward(
