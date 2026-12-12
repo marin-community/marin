@@ -17,7 +17,7 @@ Use ``--batch-size`` for one-off batch comparisons. The step count and compute-s
 recomputed from the override unless ``--num-steps`` is also set.
 
 Later stages of a rung (``launch_h100_ladder_lce.py``, ``launch_h100_ladder_sft.py``) keep this schedule's
-optimizer and data stages; ``mochiko.py`` chains them.
+optimizer and data stages.
 """
 
 import dataclasses

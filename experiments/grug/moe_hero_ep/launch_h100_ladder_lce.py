@@ -19,8 +19,6 @@ phases left unread. The 262K phase reads Mochi's long-context mix (cooldown weig
 upweighted 4x) and uses Mochi's 262K attention: qk_mult 1.66 with log scaling of global-layer queries from
 65,536 visible keys. Every phase clips the global gradient norm at 1.0, as Mochi did from late in its 16K
 phase onward, and evaluates four times at its context length.
-
-``mochiko.py`` chains the phases.
 """
 
 import dataclasses
