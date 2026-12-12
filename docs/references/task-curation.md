@@ -119,6 +119,26 @@ and any source pins, evaluation pins, skip lists, and row counts. Existing pins 
 Full selection and EvalLite locks record a manifest hash that the launcher verifies before use.
 Matching inputs keep the version. Skip lists apply after sampling. Launch with `--tasks NAME`.
 
+### Build for an RL preset
+
+Pass the target model and preset when building a training selection. For an agentic
+selection, start with the [Snowball 100K agentic definition](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k-agentic.json).
+
+```bash
+uv run python -m experiments.post_training.task_sets.lock NAME \
+  --corpus "$CORPUS_URI" --for-preset snowball/train-long-agentic
+```
+
+The builder inherits the default training selection's development holdout and excludes
+the full pool of the preset's pinned EvalLite release before sampling. Use
+`--for-preset` when refreshing the lock. The lock records the resolved development
+selection and evaluation pins.
+
+For an ungated preset that evaluates EvalLite, `--allow-train-on-test` permits
+overlap with that exact release. The builder applies the development holdout. The
+lock, selection, and run record the release as `allowed_eval_overlap`. EvalLite scores
+from those runs are excluded from held-out comparisons.
+
 ### Checkpoint evaluation cohorts
 
 A definition with `kind: "harbor_cohort"` pins 30 distinct Harbor package names.
@@ -130,7 +150,8 @@ is `rl-harbor-subcategories-20261117-v1`.
 Use FULL admitted sources and match the Snowball development panel in `heldout` or record the
 default selection's `full_validation.parquet` in `exclusions`.
 [Snowball 100K](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k.json) pins the development panel.
-[Snowball 100K agentic](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k-agentic.json) pins EvalLite.
+Use `held_out_sets` to pin named evaluation locks directly, or derive the EvalLite exclusion
+with `--for-preset`.
 Optional `source_limits` must cover the sources and sum to the family quotas.
 The launcher checks the candidate's development panel and the preset's full EvalLite exclusion.
 
