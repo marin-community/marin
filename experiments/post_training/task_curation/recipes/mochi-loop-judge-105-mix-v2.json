@@ -1,0 +1,87 @@
+{
+  "admitted_graders": [
+    "in_process",
+    "package",
+    "image",
+    "remote_judge",
+    "harness"
+  ],
+  "exclusions": [
+    {
+      "format": "task_spec",
+      "rows": 384,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/protocol-panel/mochi-closure-115/2026.12.04.2/protocol_full.parquet",
+      "version": "2026.12.04.2"
+    }
+  ],
+  "family_limits": {
+    "calibforge": null,
+    "curriculum_easy": null,
+    "polaris": null,
+    "reasoning_gym": null,
+    "swe_rebench": null
+  },
+  "heldout": [],
+  "name": "mochi-loop-judge-105",
+  "released": [
+    {
+      "agentic": true,
+      "family": "calibforge",
+      "format": "lowered",
+      "license": "other",
+      "rows": 1347,
+      "sha256": "7c27917f314aed49ddf6b69fd0136fab9d406b322c7151f5765b04d18b8cea86",
+      "uri": "hf://datasets/open-athena/calibforge-v3-rebuilt-taskcompendium-20261204@41eb4e300b959ab388d6788619dcb896aa6dd79d/tasks.parquet",
+      "version": "2026.12.04.2",
+      "source_id": "TaskTrove:smartie-calibforge-rebuilt-v1"
+    },
+    {
+      "agentic": true,
+      "family": "curriculum_easy",
+      "format": "task_spec",
+      "license": "apache-2.0",
+      "rows": 457,
+      "sha256": "aa68c5e7c05a7800d2caa1558927ab0c87bec1cae7f78cb618797cb74b59807b",
+      "uri": "hf://datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-4940c584-retained-1614816729be6ecc3dc49e6e269d875ebbd5f628@e8ca80f279b277e089a66ff274e2b927b8852bb8/tasks.parquet",
+      "version": "2026.12.04.1",
+      "source_id": "TaskTrove:DCAgent__exp_rpt_curriculum-easy"
+    },
+    {
+      "agentic": false,
+      "family": "polaris",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 51767,
+      "sha256": "931c83a5737f1834db42942bb4eaf93847e6c0b5807bc36c617b47e025ebe228",
+      "uri": "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v7-20261204-v1@50a68c9be84f3c208ce9000d4ac7fda99eeb60fc/tasks.parquet",
+      "version": "2026.12.04.1",
+      "source_id": "POLARIS-Project:Polaris-Dataset-53K"
+    },
+    {
+      "agentic": true,
+      "family": "reasoning_gym",
+      "format": "task_spec",
+      "license": "cc-by-4.0",
+      "rows": 2064,
+      "sha256": "967e290cd981789ca2c237e2ccf2ccf65248159e79fdff7829602844afd79ab2",
+      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261204-v1@6642249ad2ed0a92cb9c328ee9091361624148d7/tasks.parquet",
+      "version": "2026.12.04.1",
+      "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_reasoning_gym"
+    },
+    {
+      "agentic": true,
+      "family": "swe_rebench",
+      "format": "task_spec",
+      "license": "cc-by-4.0",
+      "rows": 7207,
+      "sha256": "5134a5ac7cd86b5ab7f8f570c7b6459d3afc198c6347f2733f07973fee1a9e1d",
+      "uri": "hf://datasets/open-athena/swe-rebench-v2-1-repaired-release-20261126-v1@adaba5629b54ca31f8e6055ae2ae680d5555fd49/tasks.parquet",
+      "version": "2026.11.26.1",
+      "source_id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124"
+    }
+  ],
+  "seed": 20261204,
+  "sources": {},
+  "validation_per_family": 1,
+  "version": "2026.12.06.1"
+}

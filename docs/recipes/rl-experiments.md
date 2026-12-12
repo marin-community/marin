@@ -168,6 +168,7 @@ matching base rows. `--release FILE` compares repaired content for the current l
 Earlier lists still apply to their stored digests. Refresh the repaired source pin and
 [lock the task set](../references/task-curation.md#define-and-lock-a-task-set)
 to apply the lists after sampling and record the skipped IDs in the summary.
+Released inputs may optionally include an Atlas `source_id`; selection logs a non-blocking warning if that source is not `Available` in Atlas.
 
 ## The loop
 

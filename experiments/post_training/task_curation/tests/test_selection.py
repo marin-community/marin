@@ -3,7 +3,9 @@
 
 import hashlib
 import json
+import logging
 import shutil
+import sqlite3
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
@@ -59,8 +61,10 @@ from experiments.post_training.task_curation.datasets.nemo_tool_calls import sou
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from experiments.post_training.task_curation.driver import _write_corpus, main
+from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec, MachineShape
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.selection import (
+    ATLAS_DATABASE_URL_ENV_VARS,
     FAMILY_CATEGORIES,
     FULL_VALIDATION_FILENAME,
     HELDOUT_BLEND,
@@ -77,10 +81,13 @@ from experiments.post_training.task_curation.selection import (
     HeldoutSource,
     PanelFormat,
     ReleasedSource,
+    SelectionConfig,
     SelectionRecipe,
+    atlas_source_statuses,
     eval_lite_step,
     task_selection_step,
     validation_task,
+    write_training,
 )
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.task_health import ATTEMPT_SCHEMA, SKIP_PREFIX, publish_skip_list
@@ -90,6 +97,7 @@ from experiments.post_training.task_sets import lock as lock_command
 from experiments.post_training.task_sets.lock import lock_problems, lock_task_set
 
 FAMILIES = (*HELDOUT_FAMILIES.values(), STRUCTURAL_FAMILY)
+ZERO_SHA256 = "0" * 64
 
 
 @pytest.fixture(autouse=True)
@@ -447,6 +455,25 @@ def released_recipe(release: ReleasedSource, **options) -> SelectionRecipe:
     ).model_copy(update=options)
 
 
+def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
+    """Write a release in the lowered envelope form: one row per lowered_task_spec envelope."""
+    rows = [
+        {LOWERED_TASK_SPEC_COLUMN: json.dumps(LoweredSpec(task, MachineShape(), MachineShape()).envelope())}
+        for task in tasks
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    return ReleasedSource(
+        uri=str(path),
+        version="2026.11.04",
+        rows=len(tasks),
+        format=PanelFormat.LOWERED,
+        family="agentic",
+        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        agentic=True,
+        license="Apache-2.0",
+    )
+
+
 @pytest.mark.parametrize(
     ("setup_suffix", "existing_commands", "error"),
     [
@@ -543,7 +570,7 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
         one_turn: admitted_source(tmp_path / "curated", [one_turn_task, skipped_admitted], task_json=schema_030_json)
     }
     step = task_selection_step(curated, settings)
-    changed = settings.model_copy(update={"released": (release.model_copy(update={"sha256": "0" * 64}),)})
+    changed = settings.model_copy(update={"released": (release.model_copy(update={"sha256": ZERO_SHA256}),)})
     assert step.fingerprint() != task_selection_step(curated, changed).fingerprint()
 
     replacement = task_file(
@@ -967,7 +994,7 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, fault, message):
     if fault in ("harness", "harness-without-tag"):
         task = harness_task(("harbor",) if fault == "harness" else ())
     release = released_training(tmp_path / "release.parquet", task)
-    update = {"digest": {"sha256": "0" * 64}, "count": {"rows": 2}, "tag": {"agentic": False}}
+    update = {"digest": {"sha256": ZERO_SHA256}, "count": {"rows": 2}, "tag": {"agentic": False}}
     release = release.model_copy(update=update.get(fault, {}))
     settings = released_recipe(
         release,
@@ -980,37 +1007,12 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, fault, message):
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
-def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
-    """Write a release in the lowered envelope form: one task per [path, lowered_task_spec] row."""
-    rows = [
-        {
-            "lowered_task_spec": json.dumps(
-                {"task": task.model_dump(mode="json"), "runtime": {"task_machine": None, "verifier_machine": None}}
-            )
-        }
-        for task in tasks
-    ]
-    pq.write_table(pa.Table.from_pylist(rows), path)
-    return ReleasedSource(
-        uri=str(path),
-        version="2026.11.04",
-        rows=len(tasks),
-        format=PanelFormat.LOWERED,
-        family="agentic",
-        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-        agentic=True,
-        license="Apache-2.0",
-    )
-
-
 def test_selection_reads_lowered_releases(tmp_path):
     tasks = tuple(source_task(f"lowered-{index}") for index in range(3))
     release = lowered_release(tmp_path / "lowered.parquet", *tasks)
     step = task_selection_step({}, released_recipe(release, family_limits={"agentic": 1}))
     root = Path(run(step)[0].path)
-    selected = [
-        TaskSpec.model_validate_json(row["task_spec"]) for row in pq.read_table(root / TRAIN_FILENAME).to_pylist()
-    ]
+    selected = read_tasks(root / TRAIN_FILENAME)
     assert len(selected) == 1
     assert selected[0].id.startswith("lowered-")
     assert "agentic" in selected[0].tags
@@ -1066,6 +1068,35 @@ def test_agent_machine_grader_rejects_a_task_environment_without_a_machine_sourc
     assert "Task has no runnable grader" in error_chain(error.value)
 
 
+def test_selection_all_eligible_retains_pool_after_alias_exclusions_and_cross_family_dedup(tmp_path):
+    excluded = source_task("excluded")
+    shared = source_task("shared")
+    settings = recipe(tmp_path).model_copy(
+        update={
+            "sources": {"fixture:first": "calibforge", "fixture:second": "terminal_pivot"},
+            "family_limits": {"calibforge": None, "terminal_pivot": None},
+            "heldout": (),
+            "exclusions": (task_file(tmp_path / "excluded.parquet", [excluded]),),
+        }
+    )
+    curated = {
+        "fixture:first": admitted_source(
+            tmp_path / "first",
+            [source_task("a"), shared, excluded, excluded.model_copy(update={"id": "excluded-alias"})],
+        ),
+        "fixture:second": admitted_source(
+            tmp_path / "second", [source_task("b"), shared.model_copy(update={"id": "shared-alias"})]
+        ),
+    }
+    output = Path(run(task_selection_step(curated, settings))[0].path)
+    assert {task.id for task in read_tasks(output / TRAIN_FILENAME)} == {"a", "b", "shared"}
+    summary = json.loads((output / "summary.json").read_text())
+    assert summary["training_rows"] == 3
+    assert summary["training_family_counts"] == {"calibforge": 2, "terminal_pivot": 1}
+    assert summary["source_counts"]["fixture:first"]["excluded"] == 2
+    assert summary["source_counts"]["fixture:second"]["duplicate"] == 1
+
+
 def test_grader_admission_preserves_published_selection_fingerprints():
     def historical_fields(name, version):
         definition = json.loads((TASK_SETS_DIRECTORY / f"{name}.json").read_text())
@@ -1103,6 +1134,12 @@ def test_grader_admission_preserves_published_selection_fingerprints():
             for index, name in enumerate(sorted(set(sources)))
         }
 
+    for path in (Path(__file__).parents[1] / "recipes").glob("*.json"):
+        selection = SelectionRecipe.model_validate_json(path.read_text())
+        # Building the step validates family coverage and the AAII category for each release.
+        task_selection_step(curated(selection.sources), selection)
+    task_selection_step(curated(agentic.sources), agentic)
+
     training_sources = curated(training.sources)
     assert "released" not in training.model_dump(mode="json")
     # The recipe's historical source keys resolve through the alias table before the step
@@ -1112,7 +1149,6 @@ def test_grader_admission_preserves_published_selection_fingerprints():
     assert task_selection_step(training_sources, explicit).fingerprint() != "7fb51836"
     evaluation_sources = curated(part.source_id for part in evaluation.sources)
     assert eval_lite_step(evaluation_sources, evaluation).fingerprint() == "4fd3f893"
-    task_selection_step(curated(agentic.sources), agentic)
 
 
 @pytest.mark.parametrize("shared_id", ["shared-unsampled", "shared-alias"])
@@ -1728,3 +1764,73 @@ def test_eval_lite_publication_refuses_bad_sources_overlaps_shortfalls_and_rate_
         edit_tool_call(tmp_path, lambda task: task.model_copy(update={"id": excluded.id}))
     with pytest.raises(PanelRefused, match=cause):
         publish_eval_lite(settings, tmp_path)
+
+
+def test_atlas_source_statuses_queries_current_and_pinned_load(tmp_path: Path) -> None:
+    db_path = tmp_path / "atlas_v2.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("CREATE TABLE atlas_v2_current (load_id TEXT NOT NULL)")
+        conn.execute(
+            "CREATE TABLE atlas_v2_load_sources (load_id TEXT NOT NULL, source_id TEXT NOT NULL, status TEXT NOT NULL)"
+        )
+        conn.execute("INSERT INTO atlas_v2_current (load_id) VALUES ('load-current')")
+        conn.executemany(
+            "INSERT INTO atlas_v2_load_sources (load_id, source_id, status) VALUES (?, ?, ?)",
+            [
+                ("load-current", "AI-MO:numina_math", "Available"),
+                ("load-current", "demo/pending", "Pending"),
+                ("load-pinned", "demo/pinned-only", "Available"),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    url = f"sqlite:///{db_path}"
+    assert atlas_source_statuses(["AI-MO:numina_math", "demo/pending"], database_url=url) == {
+        "AI-MO:numina_math": "Available",
+        "demo/pending": "Pending",
+    }
+    assert atlas_source_statuses(["AI-MO:numina_math", "demo/pinned-only"], load_id="load-pinned", database_url=url) == {
+        "demo/pinned-only": "Available"
+    }
+
+
+@pytest.mark.parametrize(
+    ("statuses", "warns"),
+    [
+        pytest.param({"AI-MO:numina_math": "Available"}, False, id="available"),
+        pytest.param({"AI-MO:numina_math": "Pending"}, True, id="pending"),
+        pytest.param({}, True, id="missing-source"),
+        pytest.param(None, True, id="missing-database-url"),
+    ],
+)
+def test_released_source_writes_training_with_atlas_checks(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    statuses: dict[str, str] | None,
+    warns: bool,
+) -> None:
+    source_id = "AI-MO:numina_math"
+    tasks = tuple(source_task(f"atlas-task-{i}") for i in range(3))
+    release = released_training(tmp_path / "released.parquet", *tasks).model_copy(
+        update={"source_id": source_id, "agentic": False}
+    )
+    settings = released_recipe(release, family_limits={release.family: 2})
+    config = SelectionConfig(sources=(), recipe=settings, heldout=(), output_path=str(tmp_path / "out"), exclusions=())
+    destination = tmp_path / TRAIN_FILENAME
+
+    if statuses is None:
+        for var in ATLAS_DATABASE_URL_ENV_VARS:
+            monkeypatch.delenv(var, raising=False)
+    lookup = None if statuses is None else lambda _source_ids, _load_id: statuses
+
+    with caplog.at_level(logging.WARNING, logger=selection_module.__name__):
+        write_training(config, (), (), destination, atlas_statuses=lookup)
+
+    assert len(read_tasks(destination)) == 2
+    warnings = [record for record in caplog.records if record.name == selection_module.__name__]
+    assert bool(warnings) == warns
+    assert all(record.levelno == logging.WARNING and source_id in record.getMessage() for record in warnings)

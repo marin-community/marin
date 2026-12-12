@@ -101,6 +101,14 @@ Postgres refresh is independent of model execution and Marina rollout.
 
 Save definitions in `experiments/post_training/task_sets/NAME.json`. The filename and lock supply the name and version.
 For `kind: "selection"`, declare `sources`, `family_limits`, `heldout`, `validation_per_family`, and `seed`.
+A `released` input adds a pre-published task release instead of a curation artifact: its rows are
+pinned by SHA-256 and may carry a canonical Atlas `source_id`; selection logs a non-blocking
+warning if that source is not `Available` in Atlas, and a release in the `lowered` envelope form
+carries one task per `[path, lowered_task_spec]` row. Set a family's `family_limits` value to
+`null` to retain every eligible task after exclusions and deduplication — this mode does not
+combine with `source_limits`, and the summary's `training_family_counts` records every family in
+`family_limits` with the rows actually written for it (a family emptied by exclusions and skip
+lists appears with `0`).
 Use `held_out_sets` for named evaluation locks and `skip` for up to 50 failing task IDs with reasons.
 A task's `topic` and `difficulty` labels are copied into the set's columns.
 

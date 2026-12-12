@@ -11,6 +11,41 @@ reviewed SAMPLE/FULL campaigns and artifact outputs.
 from a FULL campaign's admitted corpus. The definition records selection policy,
 and the lock pins source manifests and the version used by the RL launcher.
 
+The #105 loop-judge mix (see [marin-logbooks #105](https://github.com/marin-community/marin-logbooks/issues/105))
+is pinned in `recipes/mochi-loop-judge-105-mix-v2.json`: five released families — calibforge
+(lowered), curriculum_easy, polaris, reasoning_gym and swe_rebench —
+each declared with its canonical Atlas `source_id`, with the frozen
+`mochi-closure-115` protocol panel (64 tasks per family) excluded from the
+final mix. Every family retains its full post-exclusion pool; the training
+arms weight steps per family at rollout time rather than sampling the pool.
+
+Build provenance for the pinned inputs. The release declarations carry the
+per-release notes; the exact build code for several inputs is checked in on
+this repository's branches at a pinned revision and, as of the 2026.12.06
+recipe pin, is not merged into `main`:
+
+- `mochi-closure-115` protocol panel (the 384-row `exclusions` pin): written by
+  `experiments/post_training/structure_closure/mix_v2.py` at `e58dc1b057` on
+  `math-tir-e2e` from the six-family recipe checked in at the same revision. That
+  revision still carries the math_tir family this five-family recipe drops, so the
+  builder is not on `main` as of the pin; the panel is a frozen artifact consumed by
+  SHA-256.
+- `calibforge`: rebuilt by `experiments/post_training/task_curation/calibforge_rebuild.py`
+  at `b23070b880` (closed PR #12758); `main` carries an older producer, and the
+  declaration in `datasets/campaign_releases.py` records the pinned rebuild revision.
+- `curriculum_easy`, `polaris` and `reasoning_gym` (2026.12.04.1): minted by
+  `experiments/post_training/task_curation/scripts/release_mint.py` at `71f91c2cd0` on
+  `atlas-env-audit` (not on `main` as of the pin) from the
+  `datasets/tasktrove/python_tests.py`, `datasets/polaris/tasks.py` and
+  `datasets/nemotron_ultra/` converters; the pinned `tasks.parquet` records its parent
+  lineage in the release manifest that script writes. The curriculum_easy and
+  reasoning_gym declarations on `main` (`datasets/tasktrove/python_tests.py`,
+  `datasets/nemotron_ultra/components.py`) name the same mint revision.
+- `swe_rebench`: the 7,207-row decision-c cut of the 7,484 sealed rows is the canonical
+  filtration recorded by `experiments/post_training/task_curation/datasets/repair_releases.py`
+  at `71f91c2cd0` on `atlas-env-audit`; `datasets/swe_rebench_v2/sealed.py` consumes the
+  published cut and binds its receipts.
+
 ## EvalLite
 
 [EvalLite](../../../docs/references/task-curation.md#evallite) is a heldout panel
