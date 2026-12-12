@@ -360,3 +360,60 @@ a copy.
   characters with no whitespace, digit, punctuation or non-Latin letter whose body is not plain ASCII
   (fullwidth letters, combining marks, or LaTeX commands with nothing between them). There, H hits cost
   O(H * L * log L) for a stretch of length L (`marin.datakit.decon_keys.Reading`).
+
+## Targeted semantic pass (`semantic.py`)
+
+Text-overlap keys cannot catch paraphrased or translated copies. In the set-30 embedding audit
+([logbook #81](https://github.com/marin-community/marin-logbooks/issues/81)), `BAAI/bge-m3` retrieval over
+2M records found that stage-1 misses concentrate in SFT and synthetic data (led by `stem_sft` with 6/25
+confirmed copies). Embedding all 19B catalog records would cost ~60,000 H100-hours, so `semantic.py` runs
+as a targeted pass over selected SFT and synthetic sources:
+
+| Source tier | Records | Est. H100-hr (`bge-m3`, 60 chunks/rec) | Est. H100-hr (`--chunk-strategy prefix --max-chunks 8`, measured 482k rec/hr) |
+|---|---:|---:|---:|
+| Post-training SFT (`sft/*`, `numinamath*`, `superior-reasoning`) | ~5.7M | ~17 | ~12 |
+| `nemotron_pretraining_specialized_v1/stem_sft` (#1 set-30 copy source) | 20.9M | ~64 | ~43 |
+| All 4 Nemotron pretraining SFT splits (`sft_math`, `sft_code`, `sft_general`, `stem_sft`) | 320.2M | ~974 | ~664 |
+| Nemotron-CC synthetic web splits (`nemotron_cc_v2*/synthetic*`, `diverse_qa`) | 9.16B | ~27,856 | infeasible at full scale |
+
+End-to-end 1-H100 smoke check (`/rav/iris-run-job-20261210-115549`, `/rav/iris-run-job-20261210-121300`):
+embedding all 1,557,701 production eval items took 814s (1,913 items/s); retrieving 5,000 `stem_sft` records
+(39,846 chunks, `--chunk-strategy prefix --max-chunks 8`) took 37.3s (134 rec/s = 482k rec/H100-hr) and
+yielded 958 candidate pairs across 467 records; `score-and-gate` with production `encoder-it16-s{0,1}` took
+64.4s and gated 24 records (0.48%) for judging (`17` `sim_high`, `7` `model`).
+
+Workflow (four resumable subcommands):
+
+1. `embed-items`: embed the item table (question + up to 10 lettered choices, no passage) with `BAAI/bge-m3`
+   (CLS pooling, L2-normalized fp16) into `items.npy` and `items.parquet`.
+2. `retrieve`: chunk records (`1000` chars, stride `500`, capped at `--max-chunks`; use `--chunk-strategy prefix`
+   on SFT conversations to focus on prompts), retrieve top-5 unseen items per record with cosine similarity
+   `>= 0.78` (skipping pairs already emitted by stage 1 when `--stage1-pairs-dir` is given).
+3. `score-and-gate`: score retrieved candidates with production `decon_models()` (iteration-16 seeds 0 and 1),
+   gate the best pair per `(shard, record)` entering either `model` (`score >= 0.6`, set-30 copy share 0.110 —
+   too low for direct removal) or `sim_high` (`score < 0.6` and `sim >= 0.85`, catching paraphrases and
+   translations that stage 2 misses), and write judge task batches for `judge.py`.
+4. `merge-judged`: join dual-judge outputs (`glm-5.3` and `deepseek-v4.1-flash`) and emit confirmed removals
+   where both judges agree on `COPY` or `EDITED`.
+
+```bash
+GPU=(--extra=gpu --gpu H100x1 --enable-extra-resources --memory 64GB --cpu 8 --disk 100GB -e TOKENIZERS_PARALLELISM false)
+iris --cluster=marin job run --region US-EAST-02A $GPU -- \
+  python -m experiments.datakit.decontam.encoder.semantic embed-items \
+    --items $ITEMS/items --output $T/semantic/item-emb
+
+iris --cluster=marin job run --region US-EAST-02A $GPU -- \
+  python -m experiments.datakit.decontam.encoder.semantic retrieve \
+    --input-dir s3://marin-us-east-02a/marin/normalized/sft/numinamath-1.5_a4842451/outputs/main \
+    --item-embeddings $T/semantic/item-emb --output $T/semantic/numinamath \
+    --chunk-strategy prefix --max-chunks 8 --part 0 --parts 1
+
+iris --cluster=marin job run --region US-EAST-02A $GPU -- \
+  python -m experiments.datakit.decontam.encoder.semantic score-and-gate \
+    --candidates $T/semantic/numinamath --items $ITEMS/items --output $T/semantic/numinamath
+
+# Judge with judge.py on $T/semantic/numinamath/judge_tasks, then merge confirmed removals:
+python -m experiments.datakit.decontam.encoder.semantic merge-judged \
+  --pairs $T/semantic/numinamath/judge_tasks/pairs.parquet \
+  --labels $T/semantic/numinamath/judge_out --output $T/semantic/numinamath/final
+```
