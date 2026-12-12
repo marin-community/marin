@@ -44,6 +44,13 @@ def test_mcq_candidate_scores_extracted_option(candidate, expected_reward, detai
         ("Answer:C", 1.0),
         ("Answer : C", 1.0),
         ("Answer: B\n", 0.0),
+        # GenomeQA prompts mostly instruct an uppercase ANSWER: label; accept any case.
+        ("ANSWER: C\n", 1.0),
+        ("answer: C\n", 1.0),
+        ("ANSWER: B\n", 0.0),
+        ("answer: b\n", 0.0),
+        # 'Answer: answer C' states no letter: the lookahead skips a repeated answer word.
+        ("Answer: answer C\n", 0.0),
         # Half of the Nemotron prompts ask for a boxed letter; models also decorate the line.
         ("Answer: \\boxed{C}\n", 1.0),
         ("**Answer:** C\n", 1.0),
