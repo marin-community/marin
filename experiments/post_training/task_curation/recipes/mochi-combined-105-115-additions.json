@@ -33,9 +33,9 @@
       "format": "task_spec",
       "license": "other",
       "rows": 505,
-      "sha256": "6e09e347d3eb064e0b17f086a9d0ec1d681df7a8b75656b947645b616dc403a9",
-      "uri": "hf://datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1@7a71017f7c78bfc7938a42e28709467fa0b08908/tasks.parquet",
-      "version": "7a71017f7c78bfc7938a42e28709467fa0b08908"
+      "sha256": "0b3a8ef7c904ed76a34c16e3605d67c22870d1dcd67c3ea859eef11590a154bd",
+      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/curriculum-easy-daytona-20261212-v3/tasks.parquet",
+      "version": "curriculum-easy-daytona-20261212-v3"
     },
     {
       "agentic": false,
@@ -51,5 +51,5 @@
   "seed": 20261207,
   "sources": {},
   "validation_per_family": 1,
-  "version": "2026.12.12.2"
+  "version": "2026.12.12.3"
 }

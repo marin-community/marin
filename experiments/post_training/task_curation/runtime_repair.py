@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Repair the combined mix's image and package-local shell declarations."""
+"""Repair the combined mix's runtime and source-judge declarations."""
 
 import base64
 import hashlib
@@ -10,6 +10,7 @@ import shlex
 from collections.abc import Mapping
 
 import tomlkit
+from shellbox.image import DockerBuildContext
 from taskcompendium.models import TaskResource, TaskSpec
 from taskcompendium.runtime.resources import resource_bytes
 
@@ -24,6 +25,20 @@ REASONING_GYM_LOCK = (
     "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/"
     "images/env-e5891dc7192e1b35/2026.10.08/requirements.lock"
 )
+CURRICULUM_EASY_LOCK = "s3://marin-us-east-02a/marin/images/env-278169f50750da36/2026.10.08/requirements.lock"
+
+
+def curriculum_easy_daytona(task_json: str, build: DockerBuildContext) -> str:
+    """Move the frozen curriculum verifier lock into its equivalent Daytona build."""
+    task = TaskSpec.model_validate_json(task_json).model_dump(mode="json")
+    if not task["id"].startswith("tasktrove-curriculum_easy-"):
+        raise ValueError(f"Expected a curriculum_easy task: {task['id']}")
+    environment = task["grader"]["placement"]["environment"]
+    if environment["packages_lock"] != CURRICULUM_EASY_LOCK:
+        raise ValueError(f"Unexpected curriculum_easy verifier lock: {task['id']}")
+    environment.update(packages_lock=None, docker_build=build.model_dump(mode="json"), required_backend="daytona")
+    TaskSpec.model_validate(task)
+    return json.dumps(task, separators=(",", ":"), ensure_ascii=False)
 
 
 def substitute_reply_judge(task_json: str, original_model: str, substitute_model: str) -> str:

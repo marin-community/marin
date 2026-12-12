@@ -19,8 +19,22 @@ import pytest
 from click.testing import CliRunner
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.models import TaskSpec
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    GraderMachine,
+    PlainText,
+    Source,
+    TaskSpec,
+    TextMessage,
+)
 from taskcompendium.runtime.local import local_runtime
+from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import PytestSpec
 
 from experiments.evaluation.benchmarks.environments import MATH_GRADER, PYTHON_GRADER
 from experiments.post_training.mochi_combined_105_115 import MOCHI_COMBINED_CONTROL
@@ -37,7 +51,11 @@ from experiments.post_training.task_curation.images.build import (
     environment_artifact,
     identity_digest,
 )
-from experiments.post_training.task_curation.runtime_repair import reasoning_gym_daytona
+from experiments.post_training.task_curation.runtime_repair import (
+    CURRICULUM_EASY_LOCK,
+    curriculum_easy_daytona,
+    reasoning_gym_daytona,
+)
 from experiments.post_training.task_curation.tests.image_builds import (
     COMPILED_LOCK,
     DATA_FILES,
@@ -308,6 +326,42 @@ def test_frozen_reasoning_gym_image_routes_grading_to_daytona_without_changing_t
     for name, task in [("before", original), ("after", revised)]:
         path = tmp_path / f"{name}.parquet"
         pq.write_table(pa.Table.from_pylist([{"task_spec": task.model_dump_json(), "family": "reasoning_gym"}]), path)
+        routes.append(task_backend_routes(StoragePath(str(path)), sessions))
+    assert routes[0]["effective"]["verifier"] == {"local": 1}
+    assert routes[1]["effective"]["verifier"] == {"daytona": 1}
+
+
+def test_curriculum_verifier_build_replaces_host_route_without_changing_grading(tmp_path):
+    original = TaskSpec(
+        id="tasktrove-curriculum_easy-fixture",
+        context=ConversationInput(events=(TextMessage(role="user", content="Implement the requested function."),)),
+        answer_type=AnswerType.WORKSPACE_STATE,
+        answer_format=PlainText(),
+        environment_requirements=EnvironmentRequirements(
+            docker_image="python:3.12.12-slim@sha256:" + "a" * 64,
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+        ),
+        grader=verifyit_package(
+            PytestSpec(paths=("/tests/test_curriculum.py",), timeout=600),
+            placement=GraderMachine(
+                environment=EnvironmentRequirements(
+                    command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock=CURRICULUM_EASY_LOCK
+                )
+            ),
+        ).grader,
+        source=Source(dataset="curriculum-easy", revision="fixture", row="0", importer_revision="1"),
+    )
+    build = DockerBuildContext(
+        files=(inline_resource("Dockerfile", ("FROM python:3.12.12-slim@sha256:" + "b" * 64 + "\n").encode()),)
+    )
+    revised = TaskSpec.model_validate_json(curriculum_easy_daytona(original.model_dump_json(), build))
+    assert revised.model_copy(update={"grader": original.grader}) == original
+    assert revised.grader.model_copy(update={"placement": original.grader.placement}) == original.grader
+    routes = []
+    sessions = MOCHI_COMBINED_CONTROL.recipe.config.to_skyrl()["environment"]["task_sessions"]
+    for name, task in [("before", original), ("after", revised)]:
+        path = tmp_path / f"curriculum-{name}.parquet"
+        pq.write_table(pa.Table.from_pylist([{"task_spec": task.model_dump_json(), "family": "curriculum_easy"}]), path)
         routes.append(task_backend_routes(StoragePath(str(path)), sessions))
     assert routes[0]["effective"]["verifier"] == {"local": 1}
     assert routes[1]["effective"]["verifier"] == {"daytona": 1}
