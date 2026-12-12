@@ -458,6 +458,20 @@ class Controller(_message.Message):
         expiration: str
         session_token: str
         def __init__(self, access_key_id: _Optional[str] = ..., secret_access_key: _Optional[str] = ..., expiration: _Optional[str] = ..., session_token: _Optional[str] = ...) -> None: ...
+    class MintOpenBaoTokenRequest(_message.Message):
+        __slots__ = ()
+        def __init__(self) -> None: ...
+    class MintOpenBaoTokenResponse(_message.Message):
+        __slots__ = ("openbao_jwt", "openbao_addr", "auth_path", "secret_refs")
+        OPENBAO_JWT_FIELD_NUMBER: _ClassVar[int]
+        OPENBAO_ADDR_FIELD_NUMBER: _ClassVar[int]
+        AUTH_PATH_FIELD_NUMBER: _ClassVar[int]
+        SECRET_REFS_FIELD_NUMBER: _ClassVar[int]
+        openbao_jwt: str
+        openbao_addr: str
+        auth_path: str
+        secret_refs: _containers.RepeatedScalarFieldContainer[str]
+        def __init__(self, openbao_jwt: _Optional[str] = ..., openbao_addr: _Optional[str] = ..., auth_path: _Optional[str] = ..., secret_refs: _Optional[_Iterable[str]] = ...) -> None: ...
     class RegisterEndpointResponse(_message.Message):
         __slots__ = ("endpoint_id", "lease_duration")
         ENDPOINT_ID_FIELD_NUMBER: _ClassVar[int]

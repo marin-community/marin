@@ -30,6 +30,7 @@ IRIS_SLICE_COUNT = "IRIS_SLICE_COUNT"
 IRIS_TASKS_PER_SLICE = "IRIS_TASKS_PER_SLICE"
 IRIS_ATTEMPT_UID_ENV = "IRIS_ATTEMPT_UID"
 # Bearer token the task's Iris client presents to the controller as the job's owner.
+IRIS_CONTROLLER_ADDRESS_ENV = "IRIS_CONTROLLER_ADDRESS"
 IRIS_TASK_TOKEN_ENV = "IRIS_TASK_TOKEN"
 IRIS_NODE_NAME_ENV = "IRIS_NODE_NAME"
 IRIS_NAMESPACE_ENV = "IRIS_NAMESPACE"
@@ -284,7 +285,7 @@ def build_common_iris_env(
 
     # Controller connectivity
     if controller_address:
-        env["IRIS_CONTROLLER_ADDRESS"] = controller_address
+        env[IRIS_CONTROLLER_ADDRESS_ENV] = controller_address
         env["IRIS_CONTROLLER_URL"] = controller_address
     if task_token:
         env[IRIS_TASK_TOKEN_ENV] = task_token

@@ -16,6 +16,7 @@ KEY_LIKE_RE = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Z
 _CLASSIC_GITHUB_PAT_RE = re.compile(r"(?<![A-Za-z0-9_-])ghp_[A-Za-z0-9]{36,}(?![A-Za-z0-9_-])")
 PREFIXED_SECRET_RE = re.compile(
     _CLASSIC_GITHUB_PAT_RE.pattern + r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----"
+    r"|(?<![A-Za-z0-9_.-])[sbr]\.[A-Za-z0-9]{24,}(?![A-Za-z0-9_-])"
     r"|(?<![A-Za-z0-9_-])(?:"
     r"sk-[A-Za-z0-9_-]{20,}"
     r"|AKIA[0-9A-Z]{16}"
@@ -26,6 +27,7 @@ PREFIXED_SECRET_RE = re.compile(
     r"|api_org_[A-Za-z]{34}"
     r"|xox[abprs]-[A-Za-z0-9-]{10,}"
     r"|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    r"|hv[sbr]\.[A-Za-z0-9._-]{16,}"
     r")(?![A-Za-z0-9_-])"
 )
 _GITHUB_CREDENTIAL_NAMES = frozenset({"GH_TOKEN", "GITHUB_TOKEN", "GH_PAT", "GITHUB_PAT"})

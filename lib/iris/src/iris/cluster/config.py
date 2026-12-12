@@ -29,6 +29,7 @@ from typing import Annotated, Any, ClassVar, Literal
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, field_validator, model_validator
 from rigging.cw_oidc import DEFAULT_CW_OBJECT_ENDPOINT, DEFAULT_CW_ORG_ID, DEFAULT_CW_TTL_SECONDS
+from rigging.openbao_secrets import validate_openbao_addr, validate_secret_group
 from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.secrets import (
     as_secret_spec,
@@ -728,6 +729,27 @@ class AuthConfig(_OneofConfig):
     # is never a valid federation submitter regardless of this list.
     allowed_submitters: list[str] = Field(default_factory=list)
     storage_credentials_broker: StorageCredentialsBrokerConfig | None = None
+    # Non-secret OpenBao API base URL for this cluster's task secret fetch
+    # (e.g. "https://openbao.oa.dev"). Empty disables OpenBao task secret refs.
+    openbao_api_addr: str = ""
+    # Team secret group membership policy: maps a team group name (e.g. "research")
+    # to allow-policy submitter patterns (e.g. ["*@openathena.ai"]). Fail closed:
+    # groups absent or empty admit no submitters.
+    secret_group_members: dict[str, list[str]] = Field(default_factory=dict)
+
+    @field_validator("openbao_api_addr")
+    @classmethod
+    def _validate_openbao_api_addr(cls, value: str) -> str:
+        if not value:
+            return ""
+        return validate_openbao_addr(value)
+
+    @field_validator("secret_group_members")
+    @classmethod
+    def _validate_secret_group_members(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        for group in value:
+            validate_secret_group(group)
+        return value
 
     @field_validator("trusted_cidrs")
     @classmethod
@@ -740,7 +762,8 @@ class AuthConfig(_OneofConfig):
         return self._selected_arm()
 
     def require_resolved_identities(self) -> None:
-        identities = (*self.user_roles, *self.admin_users, *self.allowed_submitters)
+        group_members = (member for members in self.secret_group_members.values() for member in members)
+        identities = (*self.user_roles, *self.admin_users, *self.allowed_submitters, *group_members)
         if any(user.startswith(PRINCIPAL_REFERENCE_PREFIX) for user in identities):
             raise ValueError("Auth config contains unresolved principal references")
 

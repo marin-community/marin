@@ -56,8 +56,8 @@ OPENBAO_REPLICAS = 3
 
 # CoreWeave remote-spoke public egress CIDRs (`cw-rno2a`, `cw-us-east-08a`).
 # Intentionally excludes `10.0.0.0/8` (hub workloads use cluster-internal
-# cluster-internal `openbao-active:8200`, avoiding a fail-open SNAT trap if
-# Traefik's `externalTrafficPolicy` ever changed) and never sets `ipStrategy`
+# `openbao-active:8200`, avoiding a fail-open SNAT trap if Traefik's
+# `externalTrafficPolicy` ever changed) and never sets `ipStrategy`
 # so Traefik checks TCP RemoteAddr directly rather than spoofable XFF headers.
 COREWEAVE_SPOKE_IP_RANGES: tuple[str, ...] = (
     "192.112.160.0/20",
@@ -72,13 +72,20 @@ HUB_COLOCATED_SPOKE_KV_EXCLUDED_PREFIXES: tuple[str, ...] = (
 )
 
 # Strict HTTPS-only, method-pinned machine/CLI API routes on `openbao.oa.dev`.
-# Split into CoreWeave-spoke-only routes (gated by `openbao-cw-spokes-ipallowlist`)
-# and global routes (CoreWeave WIF discovery, human CLI OIDC + S3).
-# Blocks `/ui/*`, `/v1/sys/*` (outside spoke-only `GET /v1/sys/seal-status`),
-# `/v1/pki*`, `/v1/auth/kubernetes/*`, auth/identity `/config` & `/role/*` & `/key/*`,
-# hub-only OIDC roles (`cw-iris-hub`, `cw-finelog-hub`, `cw-openbao-backup`), and
-# hub/admin KV paths at Traefik before reaching OpenBao. Operators access the UI
-# and admin APIs over `kubectl -n openbao port-forward svc/openbao-active 8200:8200`.
+# Split into CoreWeave-spoke-only routes (gated by `openbao-cw-spokes-ipallowlist`,
+# including spoke K8s logins and spoke KV/OIDC reads) and global routes
+# (CoreWeave WIF discovery, human CLI OIDC + S3, short-lived EdDSA Iris task JWT
+# login under `auth/iris-jwt-<cluster>/login` so hub-cluster pods on `cw-us-east-02a`
+# hairpinning via TLS do not hit the spoke IP allowlist, per-user task KV CRUD under
+# `secret/{data,metadata}/tasks/users/*`, read-only team task KV under
+# `secret/data/tasks/teams/*`, and `bao kv` mount discovery under
+# `/v1/sys/internal/ui/mounts/secret/tasks/{users,teams}/*`).
+# Blocks `/ui/*`, `/v1/sys/*` (outside spoke-only `GET /v1/sys/seal-status` and
+# task-KV mount discovery), `/v1/pki*`, `/v1/auth/kubernetes/*`, auth/identity
+# `/config` & `/role/*` & `/key/*`, hub-only OIDC roles (`cw-iris-hub`,
+# `cw-finelog-hub`, `cw-openbao-backup`), and hub/admin KV paths at Traefik before
+# reaching OpenBao. Operators access the UI and admin APIs over
+# `kubectl -n openbao port-forward svc/openbao-active 8200:8200`.
 OPENBAO_SPOKE_GET_EXACT_PATHS: tuple[str, ...] = (
     "/v1/sys/seal-status",
     "/v1/secret/data/shared/principal-directory",
@@ -99,10 +106,26 @@ OPENBAO_PUBLIC_GET_EXACT_PATHS: tuple[str, ...] = (
     "/v1/auth/token/lookup-self",
     "/v1/identity/oidc/token/cw-human",
 )
+OPENBAO_PUBLIC_GET_PATH_PREFIXES: tuple[str, ...] = (
+    "/v1/secret/data/tasks/users/",
+    "/v1/secret/metadata/tasks/users/",
+    "/v1/secret/data/tasks/teams/",
+    "/v1/sys/internal/ui/mounts/secret/tasks/users/",
+    "/v1/sys/internal/ui/mounts/secret/tasks/teams/",
+)
 OPENBAO_PUBLIC_WRITE_EXACT_PATHS: tuple[str, ...] = (
     "/v1/auth/oidc/oidc/auth_url",
     "/v1/auth/token/renew-self",
     "/v1/auth/token/revoke-self",
+)
+OPENBAO_PUBLIC_WRITE_PATH_PREFIXES: tuple[str, ...] = (
+    "/v1/secret/data/tasks/users/",
+    "/v1/secret/metadata/tasks/users/",
+)
+OPENBAO_PUBLIC_WRITE_PATH_REGEXPS: tuple[str, ...] = (r"^/v1/auth/iris-jwt-[a-z0-9-]+/login$",)
+OPENBAO_PUBLIC_DELETE_PATH_PREFIXES: tuple[str, ...] = (
+    "/v1/secret/data/tasks/users/",
+    "/v1/secret/metadata/tasks/users/",
 )
 
 VSO_ALLOWED_NAMESPACES: tuple[str, ...] = (
@@ -339,17 +362,28 @@ def build_openbao_api_routes(*, host: str = OPENBAO_PUBLIC_HOST) -> list[dict[st
     # Vault/OpenBao Go SDK Logical().Write sends PUT; CLI/urllib clients send POST.
     spoke_write_rule = f"Host(`{host}`) && (Method(`POST`) || Method(`PUT`)) && ({spoke_write_paths})"
 
-    public_get_paths = _join_path_matchers(exact=OPENBAO_PUBLIC_GET_EXACT_PATHS)
+    public_get_paths = _join_path_matchers(
+        exact=OPENBAO_PUBLIC_GET_EXACT_PATHS,
+        prefixes=OPENBAO_PUBLIC_GET_PATH_PREFIXES,
+    )
     public_get_rule = f"Host(`{host}`) && Method(`GET`) && ({public_get_paths})"
 
-    public_write_paths = _join_path_matchers(exact=OPENBAO_PUBLIC_WRITE_EXACT_PATHS)
+    public_write_paths = _join_path_matchers(
+        exact=OPENBAO_PUBLIC_WRITE_EXACT_PATHS,
+        prefixes=OPENBAO_PUBLIC_WRITE_PATH_PREFIXES,
+        regexps=OPENBAO_PUBLIC_WRITE_PATH_REGEXPS,
+    )
     public_write_rule = f"Host(`{host}`) && (Method(`POST`) || Method(`PUT`)) && ({public_write_paths})"
+
+    public_delete_paths = _join_path_matchers(prefixes=OPENBAO_PUBLIC_DELETE_PATH_PREFIXES)
+    public_delete_rule = f"Host(`{host}`) && Method(`DELETE`) && ({public_delete_paths})"
 
     return [
         {"match": spoke_get_rule, "kind": "Rule", "middlewares": spoke_middlewares, "services": backend},
         {"match": spoke_write_rule, "kind": "Rule", "middlewares": spoke_middlewares, "services": backend},
         {"match": public_get_rule, "kind": "Rule", "services": backend},
         {"match": public_write_rule, "kind": "Rule", "services": backend},
+        {"match": public_delete_rule, "kind": "Rule", "services": backend},
     ]
 
 

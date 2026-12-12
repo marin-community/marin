@@ -45,6 +45,11 @@ class PeerStatus(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     PEER_STATUS_SYNCED: _ClassVar[PeerStatus]
     PEER_STATUS_REJECTED: _ClassVar[PeerStatus]
 
+class SecretBehavior(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    SECRET_BEHAVIOR_INHERIT: _ClassVar[SecretBehavior]
+    SECRET_BEHAVIOR_ISOLATE: _ClassVar[SecretBehavior]
+
 class ConstraintOp(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     CONSTRAINT_OP_EQ: _ClassVar[ConstraintOp]
@@ -129,6 +134,8 @@ PEER_STATUS_PENDING_SCHEDULING: PeerStatus
 PEER_STATUS_ASSIGNED: PeerStatus
 PEER_STATUS_SYNCED: PeerStatus
 PEER_STATUS_REJECTED: PeerStatus
+SECRET_BEHAVIOR_INHERIT: SecretBehavior
+SECRET_BEHAVIOR_ISOLATE: SecretBehavior
 CONSTRAINT_OP_EQ: ConstraintOp
 CONSTRAINT_OP_NE: ConstraintOp
 CONSTRAINT_OP_EXISTS: ConstraintOp
@@ -630,7 +637,7 @@ class ResourceSpecProto(_message.Message):
     def __init__(self, cpu_millicores: _Optional[int] = ..., memory_bytes: _Optional[int] = ..., disk_bytes: _Optional[int] = ..., device: _Optional[_Union[DeviceConfig, _Mapping]] = ...) -> None: ...
 
 class EnvironmentConfig(_message.Message):
-    __slots__ = ("env_vars", "secrets", "setup_scripts")
+    __slots__ = ("env_vars", "secrets", "setup_scripts", "secret_refs", "secret_behavior")
     class EnvVarsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -648,10 +655,14 @@ class EnvironmentConfig(_message.Message):
     ENV_VARS_FIELD_NUMBER: _ClassVar[int]
     SECRETS_FIELD_NUMBER: _ClassVar[int]
     SETUP_SCRIPTS_FIELD_NUMBER: _ClassVar[int]
+    SECRET_REFS_FIELD_NUMBER: _ClassVar[int]
+    SECRET_BEHAVIOR_FIELD_NUMBER: _ClassVar[int]
     env_vars: _containers.ScalarMap[str, str]
     secrets: _containers.ScalarMap[str, str]
     setup_scripts: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, env_vars: _Optional[_Mapping[str, str]] = ..., secrets: _Optional[_Mapping[str, str]] = ..., setup_scripts: _Optional[_Iterable[str]] = ...) -> None: ...
+    secret_refs: _containers.RepeatedScalarFieldContainer[str]
+    secret_behavior: SecretBehavior
+    def __init__(self, env_vars: _Optional[_Mapping[str, str]] = ..., secrets: _Optional[_Mapping[str, str]] = ..., setup_scripts: _Optional[_Iterable[str]] = ..., secret_refs: _Optional[_Iterable[str]] = ..., secret_behavior: _Optional[_Union[SecretBehavior, str]] = ...) -> None: ...
 
 class CommandEntrypoint(_message.Message):
     __slots__ = ("argv",)
