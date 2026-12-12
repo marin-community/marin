@@ -5,6 +5,7 @@ import math
 import re
 from copy import deepcopy
 from datetime import UTC, datetime
+from itertools import pairwise
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
@@ -467,18 +468,18 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         return plot.locator(f"path.{series}").evaluate("(path) => path.getTotalLength()")
 
     points = [
-        chart.get_by_role("link", name=re.compile(rf"^control-{index} · ")).locator("circle")
-        for index in range(4)
+        chart.get_by_role("link", name=re.compile(rf"^control-{index} · ")).locator("circle") for index in range(4)
     ]
     positions = [point.evaluate("(point) => [point.cx.baseVal.value, point.cy.baseVal.value]") for point in points]
-    total_length = sum(math.dist(start, end) for start, end in zip(positions[:-1], positions[1:], strict=True))
-    assert path_length(chart, "history-global") == pytest.approx(total_length, abs=0.01)
-    assert path_length(chart, "history-chain") == pytest.approx(math.dist(*positions[:2]), abs=0.01)
+    total_length = sum(math.dist(start, end) for start, end in pairwise(positions))
+    geometry_tolerance = 0.01
+    assert path_length(chart, "history-global") == pytest.approx(total_length, abs=geometry_tolerance)
+    assert path_length(chart, "history-chain") == pytest.approx(math.dist(*positions[:2]), abs=geometry_tolerance)
     chain_endpoints = chart.locator("path.history-chain").evaluate(
         "(path) => [0, path.getTotalLength()].flatMap((length) => {"
         "const point = path.getPointAtLength(length); return [point.x, point.y]; })"
     )
-    assert chain_endpoints == pytest.approx([*positions[0], *positions[1]], abs=0.01)
+    assert chain_endpoints == pytest.approx([*positions[0], *positions[1]], abs=geometry_tolerance)
     expect(chart.locator("line.history-marker")).to_have_count(2)
     for attempt_id in ("control-2", "control-3"):
         expect(chart.locator(f'line.history-marker[data-attempt="{attempt_id}"]')).to_have_count(1)
@@ -504,7 +505,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(journey.page.get_by_role("tooltip")).to_contain_text(
         f"{branch['branch']} · commit {branch['commit']} · preset {branch['preset_version']}"
     )
-    assert path_length(chart, "history-global") == pytest.approx(total_length, abs=0.01)
+    assert path_length(chart, "history-global") == pytest.approx(total_length, abs=geometry_tolerance)
     journey.shoot("preset-branch-runs")
     chart.get_by_role("link", name="branch-at-first-preset · 55.0%").click()
     dialog = journey.page.get_by_role("dialog")
