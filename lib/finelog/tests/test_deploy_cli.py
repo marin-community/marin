@@ -37,13 +37,10 @@ from finelog.errors import SchemaValidationError
 from finelog.policy import StoragePolicy
 from finelog.rpc import finelog_stats_pb2 as stats_pb2
 from finelog.schema import Column, Schema
-from rigging import credentials as rigging_credentials
 from rigging.auth import (
     CF_ACCESS_CLIENT_ID_ENV,
     CF_ACCESS_CLIENT_SECRET_ENV,
-    MARIN_DESKTOP_OAUTH_CLIENT,
     CfAccessLoginRequired,
-    IapServiceAccountTokenProvider,
 )
 from rigging.connect import DirectTransport, Endpoint
 
@@ -260,25 +257,11 @@ def test_register_namespace_views_empty_filter_skips_view(tmp_path: Path) -> Non
         conn.execute("SELECT * FROM log").fetchall()
 
 
-def test_iap_client_mints_a_service_account_token_without_a_cached_login(monkeypatch) -> None:
-    """With no cached desktop login, the IAP client mints its edge token for the
-    Marin desktop client id. open_client used to raise IapLoginRequired here, so
-    an unattended caller could not reach an IAP-fronted deployment at all."""
-    monkeypatch.setattr(rigging_credentials, "load_credentials", lambda cluster: None)
-    minted_for: list[str] = []
-
-    class _RecordingProvider(IapServiceAccountTokenProvider):
-        def __init__(self, audience: str) -> None:
-            minted_for.append(audience)
-            super().__init__(audience)
-
-    monkeypatch.setattr(rigging_credentials, "IapServiceAccountTokenProvider", _RecordingProvider)
-    monkeypatch.setattr(deploy_connect.LogClient, "connect", lambda url, **kw: _FakeLogClient())
-
-    with deploy_connect.open_client(load_finelog_config("marin"), "marin"):
-        pass
-
-    assert minted_for == [MARIN_DESKTOP_OAUTH_CLIENT.client_id]
+def test_open_client_rejects_gcp_deployments() -> None:
+    """GCP/IAP finelog deployments must be refused rather than contacting GCP."""
+    with pytest.raises(ValueError, match="uses GCP, which is disabled"):
+        with deploy_connect.open_client(load_finelog_config("marin"), "marin"):
+            pass
 
 
 def test_marin_cw_client_uses_cloudflare_access_instead_of_iap(monkeypatch) -> None:

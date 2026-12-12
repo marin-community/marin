@@ -1,131 +1,114 @@
 # Pulumi patterns across `infra/`
 
-`infra/` hosts independent Pulumi projects for infrastructure, application
-deploys, and SaaS resources. They share a state backend and Python environment,
-but their resources have different owners and lifecycles.
+`infra/` hosts independent Pulumi projects for CoreWeave infrastructure,
+application deploys, and SaaS resources. Active projects share the CoreWeave S3
+state backend (`s3://marin-iac-state`), OpenBao-backed passphrase encryption,
+and Python environment, while separating ownership and deployment lifecycles.
 
 Add a stack when the same Pulumi program manages another instance of the same
 resource graph, with the same ownership and lifecycle. Create a directory and
 project when the resource graph, owner, or deployment lifecycle differs. Each
-project has its own `Pulumi.yaml` `name:`. For example, cluster stacks share the
-`infra/pulumi` program, while Grafana has a separate project because it has its
-own image and deployment lifecycle.
+project has its own `Pulumi.yaml` `name:`. For example, CoreWeave CKS cluster
+stacks share `infra/pulumi`, while the shared control plane lives in
+`infra/control-plane` and Loom lives in `infra/loom-cw`.
 
 ## The three patterns
 
-### 1. Infrastructure (`infra/pulumi`, project `marin-iac`)
+### 1. Infrastructure (`infra/pulumi`, `infra/control-plane`, `infra/buckets`)
 
-This project provisions cluster prerequisites and shared GCP infrastructure.
-Cluster-scoped resources use one stack per cluster, with configuration in
-`Pulumi.<cluster>.yaml`. Shared GCP resources, including IAM grants, belong to
-the `marin` stack. Cross-cloud data
-buckets are the exception: `infra/buckets` owns the GCS, CoreWeave, R2, and Hugging Face
-buckets in a manually operated project because its provider credentials are not
-available to CI. Bucket-scoped GCP IAM remains in `marin`.
+- **`infra/pulumi` (`marin-iac`)** provisions per-cluster CoreWeave CKS
+  prerequisites (RBAC, reserved NodePools, Kueue, Traefik/cert-manager,
+  federation ingress and Cloudflare CNAMEs). Each cluster has a stack with
+  configuration in `Pulumi.<cluster>.yaml` (`cw-us-east-02a`, `cw-rno2a`,
+  `cw-us-east-08a`, `cw-us-west-04a`).
+- **[`infra/control-plane`](control-plane/README.md) (`marin-control-plane`)** provisions the shared
+  control-plane substrate on `cw-us-east-02a`: tainted Genoa NodePool,
+  isolated namespaces and NetworkPolicies, 3-node OpenBao HA + VSO, Raft S3
+  snapshots, Iris Hub (`iris.oa.dev`), cert-manager ClusterIssuers, and
+  Cloudflare Zero Trust Access / DNS.
+- **`infra/openbao-config`** declares OpenBao policies, auth roles, CoreWeave
+  WIF OIDC roles, and PKI roles against the live OpenBao cluster.
+- **`infra/buckets`** owns the shared CoreWeave AI Object Storage, Cloudflare
+  R2, and Hugging Face buckets in a manually operated project.
 
-The `marin` stack is the sole repository owner of IAM grants on
-`hai-gcp-models`, including project, service-account, Secret Manager, KMS,
-bucket, and Cloud Run IAP grants. Declare grants in
-`infra/pulumi/src/iac/gcp/iam_data.yaml` or the adjacent Echo, EvalDash, Grafana,
-and Loom modules; application stacks and deployment scripts must not declare or
-mutate them. This central ownership is the policy boundary required for
-authoritative IAM reconciliation. Each `*IAMBinding` resource owns the complete
-member set for one role and optional condition on its target. Pulumi removes
-undeclared members from managed bindings while leaving other roles untouched.
-Audit live policy before adopting a binding so its declaration includes every
-intended member.
+Resources often exist before a cluster resource is brought under Pulumi. Use
+the Program-first import command in [infra/pulumi/README.md](pulumi/README.md)
+for one-time adoption: it generates a mode-`0600` transaction file outside the
+repository from the program's create preview, then validates and imports only
+the reviewed subset. The normal program never attaches import options.
 
-When a grant targets a resource owned by another stack, create that resource
-before applying the global IAM stack. Omit code-declared grants that the
-live-policy audit cannot find and record them for separate review; importing the
-inventory must not create them.
-
-Resources often exist before a cluster or GCP resource is brought under Pulumi.
-Use the Program-first import command in `infra/pulumi/README.md` for a one-time
-adoption. It generates a mode-`0600` transaction file outside the repository
-from the program's create preview, then validates and imports only the reviewed
-subset. The normal program never attaches import options. Provider IDs live
-beside their declarations, including all GCP `*IAMBinding` grants, so a new
-binding can be imported without putting already-tracked resources into import mode.
-
-`infra/pulumi/src/iac` contains reusable components imported by other projects.
-For example, application projects use `iac.gcp.cloud_run.CloudRunService`
-instead of declaring Cloud Run resources independently. Add a component here
-when multiple projects need the same resource lifecycle.
+`infra/pulumi/src/iac` contains reusable components imported by other projects
+(such as `iac.kubernetes.finelog`). Add a component there when multiple
+projects share the same resource lifecycle.
 
 ### 2. Application deploys
 
-Each deployed service lives in a separate directory and project. Prefer a thin
-leaf that configures a shared `iac` component. For example, `infra/grafana`
-constructs `iac.gcp.cloud_run.CloudRunService` with Grafana's image, runtime
-configuration, and dependencies.
+Each CoreWeave-deployed service lives in its own directory and project when it
+has an independent image and rollout lifecycle:
 
-A small internal web app (a browser UI over a database or an API, used by the
-team) does not need its own project at all: keep its source under
-`infra/marina/apps/` and release its package with
-`marina release`. The `marin-marina` stack deploys the shared base runtime; it
-does not publish application code (see `infra/marina/README.md`).
+- **`infra/finelog`** deploys the Finelog hub (`marin-cw`) and regional
+  CoreWeave senders (`cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a`) via
+  `iac.kubernetes.finelog` and `marin-deploy finelog rollout`.
+- **`infra/loom-cw`** deploys `loom.oa.dev` on `cw-us-east-02a` with VSO-synced
+  OpenBao secrets and isolated DinD sessions.
+- **`infra/grafana/k8s/cw-us-east-02a.yaml`** holds the CoreWeave Kubernetes
+  manifest for Grafana (`grafana.oa.dev`, currently turned down).
 
-Use a bespoke program only when a shared component cannot express the
-deployment. `infra/loom` is one example: it builds an image, writes the image
-digest and runtime configuration to a durable VM, and runs its own readiness
-activation step.
+Small internal web apps under `infra/marina/apps/` release packages with
+`marina release` rather than adding a new Pulumi project.
+
+The inactive GCP Pulumi projects (`infra/cloudsql`, `infra/ducky`,
+`infra/grafana`, `infra/loom`, `infra/marina`, `infra/shellsim`, `infra/xprof`)
+keep their state backend disabled (`file:///dev/null/marin-iac-disabled`).
 
 ### 3. SaaS resource declarations
 
-SaaS projects record resources outside GCP. For example,
-`infra/pulumi/github` declares repository policy, manages GitHub-encrypted
-Actions secret ciphertext, and records other Actions secret metadata as
-external resources. Use lookup/external resources when Pulumi should review the
-declaration but another system owns the resource contents.
+SaaS projects manage external services outside CoreWeave Kubernetes. For
+example, [`infra/pulumi/github`](pulumi/github/README.md) declares GitHub
+repository policy, manages GitHub-encrypted Actions secret ciphertext, and
+records other Actions secret metadata as read-only external lookups.
 
 ## Shared conventions
 
-All projects share these conventions:
+All active projects share these conventions (see
+[CoreWeave operations](../docs/ops/coreweave-operations.md#2-running-pulumi-against-coreweave-s3)
+for copy-paste environment setup):
 
 - **State backend.** Active projects use the dedicated CoreWeave S3 backend,
   `s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2`
   (virtual-hosted style; do not set `s3ForcePathStyle=true`), committed as
-  `backend.url` in `Pulumi.yaml`. Set `AWS_ENDPOINT_URL_S3=https://cwobject.com`,
-  `AWS_REGION=us-east-02a`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` in
-  the operator/CI environment. The CLI and CI read the project setting directly;
-  do not add `pulumi login` steps or CI `cloud-url` overrides.
-- **Secrets provider.** Active stacks use Pulumi's `passphrase` secrets provider
-  backed by OpenBao (`secret/marin/pulumi`, key `passphrase`), exported via
+  `backend.url` in `Pulumi.yaml`. Export `AWS_ENDPOINT_URL_S3=https://cwobject.com`,
+  `AWS_REGION=us-east-02a`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY`.
+  The CLI reads `backend.url` directly; do not run `pulumi login` overrides.
+- **Canonical secret store and secrets provider.** OpenBao on the CoreWeave
+  control plane is Marin's canonical secret store (see
+  [infra/control-plane/README.md](control-plane/README.md)). Store and read
+  secrets with `bao kv put secret/<path> key=value` and
+  `bao kv get -field=key secret/<path>`. Active stacks use Pulumi's
+  `passphrase` secrets provider backed by OpenBao (`secret/marin/pulumi`, key
+  `passphrase`), exported via
   `export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"`
-  and configured per-stack in `Pulumi.<stack>.yaml`.
+  and configured per stack with `--secrets-provider=passphrase`.
 - **Shared virtualenv.** Leaf projects pin `runtime.options.virtualenv` to the
   repository `.venv` so Pulumi reuses the repository dependency closure.
-  `infra/pulumi` uses the plain `python` runtime and runs under the repository
-  uv environment.
+  `infra/pulumi` uses the plain `python` runtime with
+  `PULUMI_PYTHON_CMD="$PWD/.venv/bin/python"`.
 - **Cross-project data.** Read another project's outputs with
-  `pulumi.StackReference`; for example, `infra/grafana` reads outputs from the
-  Cloud SQL stack. Do not duplicate outputs in another project's config.
-- **Secret values never enter state.** Keep values out of Pulumi config,
-  resource arguments, and outputs. Pass Secret Manager references or external
-  resource metadata instead. The runtime mechanism depends on the project:
-  Loom passes a pinned version identifier to its VM, Cloud Run mounts the
-  version named by `SecretEnv` (use an explicit numeric version when a deploy
-  must remain pinned across rotations), Cloud SQL creates empty secret
-  containers whose values are added out of band, and the GitHub project records
-  recovery metadata without dereferencing it. The GitHub project may manage an
-  environment-sealed Actions ciphertext together with its public-key ID; the
-  plaintext must never enter Pulumi config, arguments, or state.
-
-  The `marin` stack publishes the `iris-principal-directory` secret in Secret Manager.
-  Its payload is marked with `pulumi.Output.secret`, so previews redact it and the
-  stack's KMS secrets provider encrypts the payload stored in Pulumi state. IAM
-  bindings already record principal email addresses in state as identity metadata.
-  Secret-level read grants are assigned to the Iris controller and deployment CI
-  accounts; project-level IAM permissions can also allow other principals to read
-  the secret.
+  `pulumi.StackReference` instead of duplicating outputs across stack configs.
+- **Secret values never enter state.** Keep plaintext values out of Pulumi
+  config, resource arguments, and outputs. Sync runtime secrets from OpenBao
+  via Vault Secrets Operator (`VaultStaticSecret`) or pass ambient environment
+  credentials (such as `CLOUDFLARE_API_TOKEN`) to providers. In
+  `infra/pulumi/github`, only GitHub-sealed ciphertext and its public-key ID
+  may be committed.
 
 ## Picking a pattern for new work
 
-1. Add cluster-scoped or shared GCP infrastructure to `infra/pulumi`. Put
-   shared GCP configuration in `Pulumi.marin.yaml`. Keep the cross-cloud data
-   bucket graph in `infra/buckets`.
-2. Give a deployed service its own directory and project. Configure a shared
-   `iac` component unless the service needs a different deployment lifecycle.
-3. Put third-party resources in a SaaS project that matches their provider and
-   ownership model.
+1. Add per-cluster CoreWeave CKS substrate to `infra/pulumi`, shared
+   control-plane resources to `infra/control-plane`, OpenBao policies/roles to
+   `infra/openbao-config`, and data buckets to `infra/buckets`.
+2. Give a CoreWeave-deployed service its own directory and project (like
+   `infra/finelog` or `infra/loom-cw`), reusing shared components from
+   `infra/pulumi/src/iac` where applicable.
+3. Put third-party resources in a SaaS project (like `infra/pulumi/github`)
+   that matches their provider and ownership model.

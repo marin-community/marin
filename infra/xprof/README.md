@@ -36,12 +36,6 @@ Levanter, including its asynchronous profile download.
 
 ## Deploy
 
-Changes deploy automatically from `main` through
-`.github/workflows/ops-pulumi-rollout.yaml`. Dispatch that workflow to redeploy the
-current `main` revision with its GitHub-held credentials. A local deploy is for an
-unmerged checkout and requires `CW_KEY_ID` and `CW_KEY_SECRET` in the operator
-environment:
-
-```bash
-uv run --all-packages --extra deploy marin-deploy xprof rollout
-```
+The Pulumi stack in `infra/xprof/Pulumi.yaml` has its state backend disabled
+(`file:///dev/null/marin-iac-disabled`). See [`infra/pulumi.md`](../pulumi.md)
+for active CoreWeave Pulumi projects.

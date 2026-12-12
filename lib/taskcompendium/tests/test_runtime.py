@@ -7,6 +7,7 @@ import asyncio
 import io
 import json
 import os
+import socket
 import sys
 import tarfile
 import tomllib
@@ -17,6 +18,7 @@ import httpx
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.context import ShellboxContext
+from shellbox.http_service import HttpRequest, HttpResponse, serve_http
 from shellbox.image import DockerBuildContext
 from shellbox.machine import (
     Backend,
@@ -78,7 +80,14 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, RawRow
 from taskcompendium.pipeline.verification import verify_task
-from taskcompendium.runtime.grading import SPEC_PATH, STAGING_ARCHIVE, grade_empty_in_sandbox, grade_in_sandbox
+from taskcompendium.runtime import grading as grading_runtime
+from taskcompendium.runtime.grading import (
+    SPEC_PATH,
+    STAGING_ARCHIVE,
+    _relay_script_judge,
+    grade_empty_in_sandbox,
+    grade_in_sandbox,
+)
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.shell import CONTROL_PATH, OUTPUT_PATH
@@ -896,3 +905,75 @@ async def test_grader_setup_cannot_overwrite_captured_candidate_files(shell_task
         GRADER_MACHINE,
     )
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
+
+
+@pytest.mark.asyncio
+async def test_script_judge_relay_rewrites_reasoning_effort_for_chat_and_responses(tmp_path, monkeypatch):
+    def free_port() -> int:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    upstream_port = free_port()
+    received: list[tuple[str, dict]] = []
+
+    async def upstream(request: HttpRequest) -> HttpResponse:
+        received.append((request.path, json.loads(request.body)))
+        return HttpResponse(200, b'{"ok":true}')
+
+    machine = LocalGradingMachine(root=tmp_path, workdir="/")
+    async with (
+        asyncio.TaskGroup() as services,
+        serve_http(machine, upstream, task_group=services, port=upstream_port) as upstream_url,
+    ):
+        relay_port = free_port()
+        monkeypatch.setattr(grading_runtime, "JUDGE_RELAY_PORT", relay_port)
+        connection = JudgeConnection(
+            upstream_url + "/v1",
+            "secret-key",
+            extra_body={"provider": {"only": ["fireworks"], "allow_fallbacks": False}, "reasoning_effort": "low"},
+        )
+        async with (
+            _relay_script_judge(machine, connection, request_timeout=10),
+            httpx.AsyncClient(trust_env=False) as client,
+        ):
+            relay_url = f"http://127.0.0.1:{relay_port}/v1"
+            chat = await client.post(
+                f"{relay_url}/chat/completions",
+                json={
+                    "model": "meta/muse-spark-open",
+                    "reasoning_effort": "high",
+                    "reasoning": {"max_tokens": 2000},
+                    "messages": [],
+                },
+            )
+            responses = await client.post(
+                f"{relay_url}/responses",
+                json={
+                    "model": "meta/muse-spark-open",
+                    "reasoning": {"effort": "high", "max_tokens": 2000, "summary": "auto"},
+                    "input": "grade this",
+                },
+            )
+            assert (chat.status_code, responses.status_code) == (200, 200)
+
+    assert received == [
+        (
+            "/v1/chat/completions",
+            {
+                "model": "meta/muse-spark-open",
+                "reasoning_effort": "low",
+                "messages": [],
+                "provider": {"only": ["fireworks"], "allow_fallbacks": False},
+            },
+        ),
+        (
+            "/v1/responses",
+            {
+                "model": "meta/muse-spark-open",
+                "reasoning": {"effort": "low", "summary": "auto"},
+                "input": "grade this",
+                "provider": {"only": ["fireworks"], "allow_fallbacks": False},
+            },
+        ),
+    ]

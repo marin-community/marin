@@ -1188,11 +1188,15 @@ def command(
             raise click.UsageError(f"missing required environment variables: {', '.join(missing)}")
         provenance = _provenance(control=bool(control))
         from_launcher = get_job_info() is None
-        if tasks_name is not None and "@" not in tasks_name:
+        if tasks_name is not None:
             try:
-                tasks_name = task_set_ref(tasks_name)
+                locked = task_set_ref(tasks_name.partition("@")[0])
             except ValueError as error:
                 raise click.BadParameter(str(error), param_hint="--tasks") from error
+            if "@" not in tasks_name:
+                tasks_name = locked
+            elif tasks_name != locked:
+                click.echo(f"Using requested task set {tasks_name}. The checkout locks {locked}.", err=True)
         run = build_experiment(
             preset,
             table=table,

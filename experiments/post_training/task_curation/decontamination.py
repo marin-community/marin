@@ -10,8 +10,8 @@ matcher (:mod:`marin.datakit.decon_shingles`), which drops each source's generat
 before comparing; a task's text is its user messages.
 
 The step writes ``flagged.parquet`` (source, task ID, task digest, overlap, and the evals and item IDs it matched) and
-``summary.json``; selection drops the flagged digests before sampling. Only the curation driver imports this
-module, so RL launch code that imports :mod:`selection` does not load the Data Kit eval code.
+``summary.json``; selection drops the flagged digests before sampling. Only the task-set lock command imports
+this module, so RL launch code that imports :mod:`selection` does not load the Data Kit eval code.
 """
 
 import json

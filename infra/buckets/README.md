@@ -38,39 +38,22 @@ operations but does not include these zone permissions.
 
 ## Credentials
 
-Install the Pulumi providers and authenticate to GCP from the repository root:
+Install the Pulumi providers and export the CoreWeave S3 Pulumi backend
+environment (`AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`) and `PULUMI_CONFIG_PASSPHRASE` from OpenBao (see
+[CoreWeave operations](../../docs/ops/coreweave-operations.md#2-running-pulumi-against-coreweave-s3)):
 
 ```bash
 uv sync --package marin-buckets
-gcloud auth application-default login
-gcloud auth application-default set-quota-project hai-gcp-models
-```
-
-Export a current CoreWeave API token only in the operator process:
-
-```bash
 export COREWEAVE_API_TOKEN=<coreweave-object-storage-token>
+export CLOUDFLARE_API_TOKEN=<cloudflare-r2-and-zone-token>
 ```
 
-The provider exchanges this token for temporary S3 credentials. It does not use
-`CW_KEY_ID` and `CW_KEY_SECRET`, which authenticate direct S3 access through `fsutil`.
-The managed CoreWeave token is stored in the `loom-coreweave-iris-kubeconfig` secret in
-`hai-gcp-models`, under `users[].user.token`. Use the latest secret version when a stale
-environment token returns `401` during the credential exchange.
-
-Cloudflare account tokens are stored in GCP Secret Manager. Use the read token for previews and
-the write token for updates:
-
-```bash
-export CLOUDFLARE_API_TOKEN="$(gcloud secrets versions access latest \
-  --project=hai-gcp-models --secret=cloudflare-r2-pulumi-read-token)"
-
-export CLOUDFLARE_API_TOKEN="$(gcloud secrets versions access latest \
-  --project=hai-gcp-models --secret=cloudflare-r2-pulumi-write-token)"
-```
-
-The provider credentials remain in the process environment. They are not Pulumi configuration,
-resource inputs, or stack outputs. GitHub Actions and `pulumi-ci` have no access to them.
+`COREWEAVE_API_TOKEN` is exchanged by the CoreWeave provider for temporary S3
+credentials; it does not use `CW_KEY_ID` / `CW_KEY_SECRET`. Use a read-only
+`CLOUDFLARE_API_TOKEN` for previews and a write token for updates. Keep
+provider credentials in the operator process environment only (never in Pulumi
+config, resource inputs, or stack outputs).
 
 Hugging Face creation uses `HF_TOKEN` or the operator's saved `hf auth login` token.
 The token must have permission to create buckets under `open-athena`. Keep it in
