@@ -17,9 +17,10 @@ tatsu-lab/hinted-scaling-laws at ``c0490e53ba8eae58bf5375f6b56956f0d57dad30``
   standalone occurrences of the final answer with ``<mask>``. Masking keeps a seeded random
   ``ceil(H * words)`` words, replaces the others with ``<mask>`` and does not redact the answer.
 
-The paper evaluates GSM8K only. OlympiadBench applies the same construction to the Minerva four-shot
-prompt: the MATH demonstrations' references stop before their boxed answers, and each OlympiadBench
-target, whose solutions have no box, uses its whole first solution.
+The paper evaluates GSM8K only. OlympiadBench uses the hint-block format with the Minerva four-shot
+prompt. The MATH demonstrations' references stop before their boxed answers. Each OlympiadBench
+target, whose solutions have no box, uses its whole first solution with the answer masked wherever it
+appears, matched across whitespace and ``$``, before either hint method degrades it.
 """
 
 import hashlib
