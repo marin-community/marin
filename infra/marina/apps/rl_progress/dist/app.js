@@ -313,6 +313,8 @@ function renderPlots(history) {
     select.value = chart.families.includes(family) ? family : '';
     select.parentElement.hidden = !chart.families.length;
     $('compare-plot').hidden = !chart.container.querySelector('svg a[href]');
+    $('start-line').parentElement.hidden = !chart.container.querySelector('.start-line');
+    $('control-band').parentElement.hidden = !chart.container.querySelector('.control-band');
     chart.container.classList.toggle('show-band', params.has('band'));
     chart.container.classList.toggle('show-initial', params.has('initial'));
   }

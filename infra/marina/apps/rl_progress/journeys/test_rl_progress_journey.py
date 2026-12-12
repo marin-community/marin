@@ -547,7 +547,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(page.locator("#version-detail tr").filter(has_text="max_steps").get_by_role("cell")).to_have_text(
         ["skyrl.trainer.max_steps", "25", "35"]
     )
-    page.get_by_role("checkbox", name="Control mean ± 1 SD").check()
+    expect(page.get_by_label("Control mean ± 1 SD")).to_be_hidden()
     expect(chart.locator(".control-band")).to_have_count(0)
     page.get_by_role("checkbox", name="Starting score").check()
     expect(chart.locator(".start-line")).to_have_count(1)

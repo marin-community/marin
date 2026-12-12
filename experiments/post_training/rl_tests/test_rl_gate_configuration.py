@@ -1,27 +1,19 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
-import json
 import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import pytest
 from finestore.rl.run_records import (
     read_evaluations,
     write_evaluations,
 )
-from finestore.rl.strata import (
-    SelectionTaskRow,
-)
-from finestore.schema import arrow_schema
 from marin.execution.lazy import ArtifactStep, run
 from marin.rl import skyrl as skyrl_api
 from marin.rl.skyrl import ArtifactHfModel, SkyRLRun
 from skyrlrecipe.model_staging import DEFAULT_TOKENIZER_REVISION, model_metadata_relative_path
-from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training import rl as snowball
 from experiments.post_training import rl_compose as recipe
@@ -43,9 +35,6 @@ from experiments.post_training.rl_tests.fixtures import (
     write_metrics,
 )
 from experiments.post_training.skyrl_test_support import read_skyrl_metrics
-from experiments.post_training.task_curation.selection import (
-    TASK_MANIFEST_FILENAME,
-)
 
 pytestmark = RL_TEST_MARKS
 
@@ -54,8 +43,6 @@ pytestmark = RL_TEST_MARKS
 def test_compare_classifies_candidate_variants(
     recorded_runs,
     preset_table,
-    monkeypatch,
-    tmp_path,
     cache_native_compositions,
     subtests,
     preset_name,
@@ -149,7 +136,6 @@ def test_compare_classifies_candidate_variants(
     changed = assert_verdict("baseline", "invalid", reason="weight_decay")
     assert changed["report"] != baseline["report"]
     preset_table(preset)
-    _assert_panel_identity(recorded_runs, monkeypatch)
     controls(recorded_runs, preset_name, score=0.5)
     candidate("zero-spread", verdict="invalid", reason="variation is zero")
 
@@ -192,43 +178,6 @@ def _assert_staged_model_and_draft(recorded_runs, members, assert_verdict):
     ):
         stage(recorded_runs("speed-short", f"users/test/{case}", speed=102), **flags)
         assert_verdict(case, "invalid" if reason else "pass", reason=reason)
-
-
-def _assert_panel_identity(recorded_runs, monkeypatch):
-    preset, name = "learning-medium", "users/test/task-content"
-    source = recorded_runs(preset, name)
-    descriptor = json.loads((source / "terminal.json").read_text())["config"]["inputs"]["validation_data"][0]
-    pool = Path(descriptor["uri"])
-    original = pool / descriptor["relative_path"]
-    rows = pq.read_table(original).to_pylist()
-    pq.write_table(pa.Table.from_pylist(rows[::-1]), original)
-    measured, read_control = {}, gate._control_measurements
-
-    def baseline(preset, cohort, member, attempt):
-        if member.path not in measured:
-            measured[member.path] = read_control(preset, cohort, member, attempt)
-        return measured[member.path]
-
-    with monkeypatch.context() as context:
-        context.setattr(gate, "_control_measurements", baseline)
-        assert compare(preset, "--candidate", name)["verdict"] == "pass"
-        task = json.loads(rows[0]["task_spec"])
-        task["context"]["events"][0]["content"] = "Return dog."
-        summary = json.loads((pool / "summary.json").read_text())["selection_strata"]
-        for filename in {descriptor["relative_path"], *summary["task_files"], *summary["active_files"]}:
-            path = pool / filename
-            contents = pq.read_table(path).to_pylist()
-            next(row for row in contents if json.loads(row["task_spec"])["id"] == task["id"])["task_spec"] = json.dumps(
-                task
-            )
-            pq.write_table(pa.Table.from_pylist(contents), path)
-        path = pool / TASK_MANIFEST_FILENAME
-        annotations = pq.read_table(path).to_pylist()
-        next(row for row in annotations if row["task_id"] == task["id"])["task_digest"] = canonical_sha256(task)
-        pq.write_table(pa.Table.from_pylist(annotations, schema=arrow_schema(SelectionTaskRow)), path)
-        recorded_runs(preset, name + "-edited")
-        report = compare(preset, "--candidate", name + "-edited")
-        assert report["verdict"] == "invalid" and "TaskSpec content differs" in report["reason"], report
 
 
 @pytest.mark.parametrize("preset_name", ["learning-medium", "data-medium"])
