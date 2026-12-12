@@ -5,7 +5,8 @@
 
 Submits a single Iris job that boots a serving backend on a TPU slice or GPU allocation and
 registers a browser dashboard + OpenAI-compatible endpoint through the controller proxy. The job
-stops itself after ``--timeout-hours`` so a forgotten server frees its slice.
+stops itself after ``--timeout-hours`` so a forgotten server frees its slice; ``--no-timeout``
+keeps a persistent endpoint up until the job is cancelled.
 
 Examples::
 
@@ -47,16 +48,21 @@ import click
 import requests
 from click.core import ParameterSource
 from fray.iris_backend import FrayIrisClient, convert_constraints, convert_resources, resolve_coscheduling
-from fray.types import ANY_REGION, GpuConfig, ResourceConfig, create_environment
+from fray.types import ANY_REGION, GpuConfig, JobTags, ResourceConfig, create_environment
 from iris.cli.connect import connect_controller
 from iris.cli.job import build_tpu_alternatives, parse_gpu_spec
+from iris.cli.tracking import description_option, tracking_options
 from iris.client.client import IrisClient, Job
+from iris.cluster.controller.auth import MAX_ENDPOINT_TOKEN_TTL_SECONDS
 from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
     Entrypoint,
     EnvironmentSpec,
+    JobCategory,
     is_job_finished,
 )
+from iris.rpc import job_pb2
+from iris.rpc.proto_display import priority_band_value
 from rigging.config_discovery import find_project_root
 from rigging.connect import capability_path, proxy_path
 from rigging.secrets import resolve_secret_spec
@@ -64,6 +70,7 @@ from rigging.timing import Duration
 
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
+    VLLM_DATA_PARALLEL_SIZE_FLAGS,
     WORKER_PYTHON_VERSION,
     BrokerConfig,
     InferenceProxyConfig,
@@ -77,6 +84,8 @@ from marin.inference.config import (
     VllmRouterConfig,
     VllmSource,
     load_vllm_metric_family_additions,
+    normalize_vllm_option,
+    parse_tokenizer_spec,
 )
 from marin.inference.iris import IrisServiceConfig, run_iris_service
 from marin.inference.iris_tpu_vllm import RAY_PORTS
@@ -94,6 +103,16 @@ _LEVANTER_GPU_EXTRAS = ("gpu",)
 _ENDPOINT_READY_POLL_SECONDS = 5.0
 _BROKER_WORKER_TIMEOUT_FRACTION = 0.9
 _BROKER_LEASE_TIMEOUT_FRACTION = 0.95
+_MAX_CAPABILITY_TTL_HOURS = MAX_ENDPOINT_TOKEN_TTL_SECONDS / 3600
+
+# vLLM flags whose values belong to a top-level serving option. Passing one through
+# --vllm-arg leaves the matching ServedModelConfig field unset, so vLLM and the serving
+# worker disagree about the model name or tokenizer.
+_VLLM_ARG_OWNED_OPTIONS = {
+    "--served-model-name": "Use --served-model-name, not --vllm-arg=--served-model-name.",
+    "--tokenizer": "Use --tokenizer, not --vllm-arg=--tokenizer.",
+    "--tokenizer-revision": "Use --tokenizer, not --vllm-arg=--tokenizer-revision.",
+}
 
 # Options that only mean something to one backend, by Click parameter name. Passing one to the
 # other backend is a mistake worth failing on, but several carry non-None defaults, so only a
@@ -121,6 +140,14 @@ def reject_backend_options(backend: str, options: dict[str, str]) -> None:
     typed = [flag for name, flag in options.items() if ctx.get_parameter_source(name) == ParameterSource.COMMANDLINE]
     if typed:
         raise click.ClickException(f"{', '.join(typed)} cannot be used with --backend {backend}.")
+
+
+def parse_tokenizer_option(spec: str | None) -> tuple[str | None, str | None]:
+    """Parse a ``--tokenizer`` value, reporting an invalid spec as a CLI error."""
+    try:
+        return parse_tokenizer_spec(spec)
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
 
 
 @dataclass(frozen=True)
@@ -157,8 +184,8 @@ def _resolve_serving_plan(
     """
     if vllm_source is VllmSource.MARIN_FORK and (gpu is None or backend != "vllm"):
         raise click.ClickException("--vllm-source marin-fork requires --gpu with the vLLM backend.")
-    if vllm.router is not None and (gpu is None or backend != "vllm"):
-        raise click.ClickException("--session-router requires --gpu with the vLLM backend")
+    if vllm.router is not None and backend != "vllm":
+        raise click.ClickException("--session-router requires the vLLM backend")
     if gpu is not None:
         if not in_checkout:
             raise click.ClickException(
@@ -205,6 +232,49 @@ def _resolve_serving_plan(
     return ServingPlan(vllm, ("tpu", *extras), tpu_types=tpu_types)
 
 
+def _apply_data_parallel_size(
+    plan: ServingPlan,
+    *,
+    backend: str,
+    tensor_parallel_size: int | None,
+    data_parallel_size: int | None,
+) -> tuple[ServingPlan, ServingGeometry | None]:
+    if data_parallel_size is None:
+        return plan, None
+    if backend != "vllm" or tensor_parallel_size is None:
+        raise click.ClickException("--data-parallel-size requires --backend vllm and --tensor-parallel-size")
+    if tensor_parallel_size < 1:
+        raise click.ClickException("--tensor-parallel-size must be positive")
+    if plan.gpu_count is not None:
+        return (
+            plan,
+            ServingGeometry(
+                tensor_parallel_size=tensor_parallel_size,
+                data_parallel_size=data_parallel_size,
+                pipeline_parallel_size=1,
+                gpus_per_task=plan.gpu_count,
+            ),
+        )
+    if data_parallel_size > 1 and any(get_tpu_topology(tpu_type).vm_count > 1 for tpu_type in plan.tpu_types):
+        raise click.ClickException("multi-host TPU serving does not support --data-parallel-size > 1")
+    chips_needed = tensor_parallel_size * data_parallel_size
+    for tpu_type in plan.tpu_types:
+        chips = get_tpu_topology(tpu_type).chip_count
+        if chips_needed > chips:
+            raise click.ClickException(
+                f"--tensor-parallel-size x --data-parallel-size needs {chips_needed} chips, but {tpu_type} has {chips}"
+            )
+    assert isinstance(plan.engine, VllmEngineConfig)
+    dp_flag = VLLM_DATA_PARALLEL_SIZE_FLAGS[0]
+    if any(normalize_vllm_option(arg.partition("=")[0]) == dp_flag for arg in plan.engine.extra_args):
+        raise click.ClickException("pass --data-parallel-size directly, not also in --vllm-arg")
+    updated = replace(
+        plan,
+        engine=replace(plan.engine, extra_args=(dp_flag, str(data_parallel_size), *plan.engine.extra_args)),
+    )
+    return updated, None
+
+
 def _default_job_name(model: str) -> str:
     slug = re.sub(r"[^a-z0-9-]+", "-", model.rsplit("/", 1)[-1].lower()).strip("-")[:24]
     suffix = uuid.uuid4().hex[:6]
@@ -238,6 +308,7 @@ def _prepared_direct_service(
     workspace_dir: Path | None,
     client: IrisClient,
     secrets: dict[str, str],
+    tags: JobTags,
 ) -> IrisServiceConfig:
     regions = placement.regions
     if not placement.target_cluster and (
@@ -253,6 +324,8 @@ def _prepared_direct_service(
     environment = create_environment(
         workspace=str(workspace_dir or Path.cwd()),
         setup_scripts=setup_scripts,
+        # Xet transfers can hang indefinitely on TPU-host CPU workers; plain HTTP downloads do not.
+        env_vars={"HF_HUB_DISABLE_XET": "1"},
         secrets={name: value for name, value in secrets.items() if name == "HF_TOKEN"},
     )
     click.echo("Preparing Hugging Face weights on CPU before reserving accelerators...")
@@ -263,6 +336,7 @@ def _prepared_direct_service(
             replace(service.iris, worker_resources=placement),
             client=FrayIrisClient.from_iris_client(client),
             environment=environment,
+            tags=tags,
         )
     except ModelPreparationError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -341,7 +415,7 @@ def _wait_and_report_endpoint(
     wait_timeout: float,
     proxy_url: str,
     dashboard_url: str | None,
-    timeout_hours: float,
+    timeout_hours: float | None,
 ) -> None:
     """Wait, mint the scoped URL, and hold the tunnel independently of submission planning."""
     click.echo("Waiting for the model to load and register (Ctrl-C to detach; the job keeps running) …")
@@ -354,7 +428,9 @@ def _wait_and_report_endpoint(
     click.echo("")
     # Mint after the endpoint registers (the controller resolves the row for owner authz),
     # so the token is bound to a live endpoint.
-    _mint_and_print_capability_url(client, endpoint, dashboard_url, timeout_hours)
+    # A persistent server outlives any token; ask for the longest one the controller allows.
+    ttl_hours = _MAX_CAPABILITY_TTL_HOURS if timeout_hours is None else timeout_hours
+    _mint_and_print_capability_url(client, endpoint, dashboard_url, ttl_hours)
     click.echo("Tunnel held open; press Ctrl-C to detach (the server stays up on Iris).")
     with contextlib.suppress(KeyboardInterrupt):
         while True:
@@ -396,6 +472,14 @@ def _wait_and_report_endpoint(
 @click.option("--endpoint-name", default=None, help="Endpoint name to register (default: /serve/<job-name>).")
 @click.option("--chat-template", default=None, help="Jinja chat template: local file path or http(s) URL.")
 @click.option(
+    "--tokenizer",
+    default=None,
+    metavar="ORG/TOKENIZER[@REVISION]",
+    help="Tokenizer to load instead of the weights directory: an HF repo id or workspace-relative directory, "
+    "optionally pinned with @revision. Use for exports that ship without tokenizer files; it also supplies "
+    "the tool chat template.",
+)
+@click.option(
     "--max-model-len",
     type=int,
     default=None,
@@ -420,7 +504,7 @@ def _wait_and_report_endpoint(
     "--data-parallel-size",
     type=click.IntRange(min=1),
     default=None,
-    help="Total native GPU DP ranks; ranks per task are GPUs per task divided by TP size.",
+    help="Total native DP ranks (GPU ServingGeometry or single-host TPU multiprocess DP).",
 )
 @click.option("--session-router", is_flag=True, help="Route stable X-Session-ID values to native DP ranks.")
 @click.option(
@@ -435,6 +519,12 @@ def _wait_and_report_endpoint(
     "--no-cache", is_flag=True, default=False, help="Skip the GCS model cache; always download from HuggingFace."
 )
 @click.option("--timeout-hours", type=float, default=24.0, help="Wall-clock lifetime before the server self-stops.")
+@click.option(
+    "--no-timeout",
+    is_flag=True,
+    default=False,
+    help="Keep the server up until the job is cancelled (for a persistent endpoint); overrides --timeout-hours.",
+)
 @click.option(
     "--proxy-timeout",
     type=float,
@@ -452,12 +542,28 @@ def _wait_and_report_endpoint(
 @click.option("--memory", default="64g")
 @click.option("--disk", default="100g")
 @click.option("--max-retries-preemption", type=int, default=10)
+@click.option(
+    "--priority",
+    type=click.Choice(["production", "interactive", "batch"]),
+    default=None,
+    help="Iris priority band for the serve job (default: inherit, normally interactive). production needs admin rights.",
+)
+@click.option(
+    "--preemptible/--no-preemptible",
+    default=True,
+    help="--no-preemptible requires non-preemptible capacity (on marin, the reserved v4 pool) for the serving workers.",
+)
 @click.option("--instances", type=click.IntRange(min=1), default=1, help="Number of Iris inference instances.")
 @click.option(
     "--broker",
     is_flag=True,
     default=False,
     help="Use the request broker for one instance; multiple instances always use it.",
+)
+@click.option(
+    "--served-model-name",
+    default=None,
+    help="Model name clients send to the OpenAI API and the dashboard uses (default: the model path).",
 )
 @click.option("--vllm-arg", "vllm_args", multiple=True, help="Extra raw flag forwarded to `vllm serve` (repeatable).")
 @click.option(
@@ -510,6 +616,8 @@ def _wait_and_report_endpoint(
     help="Seconds the client waits for the endpoint to register; on --backend vllm it also bounds "
     "the in-job server boot.",
 )
+@tracking_options
+@description_option
 def main(
     model: str,
     backend: str,
@@ -521,6 +629,7 @@ def main(
     name: str | None,
     endpoint_name: str | None,
     chat_template: str | None,
+    tokenizer: str | None,
     max_model_len: int | None,
     max_num_batched_tokens: int,
     max_seqs: int,
@@ -534,14 +643,18 @@ def main(
     cache_ttl_days: int,
     no_cache: bool,
     timeout_hours: float,
+    no_timeout: bool,
     proxy_timeout: float,
     region: str | None,
     cpu: float,
     memory: str,
     disk: str,
     max_retries_preemption: int,
+    preemptible: bool,
+    priority: str | None,
     instances: int,
     broker: bool,
+    served_model_name: str | None,
     vllm_args: tuple[str, ...],
     vllm_metrics_config: Path | None,
     vllm_version: str,
@@ -552,6 +665,9 @@ def main(
     dry_run: bool,
     wait: bool,
     wait_timeout: float,
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
+    description: str | None,
 ) -> None:
     """Serve MODEL (an HF id or gs:// path) on an Iris TPU or GPU slice."""
     logging.basicConfig(level=logging.INFO, format="[marin-serve] %(message)s")
@@ -577,8 +693,16 @@ def main(
         raise click.ClickException("--endpoint-name cannot contain '.' (it breaks controller proxy routing).")
     if proxy_timeout <= 0:
         raise click.ClickException("--proxy-timeout must be positive.")
+    if not no_timeout and timeout_hours <= 0:
+        raise click.ClickException("--timeout-hours must be positive; use --no-timeout for a persistent endpoint.")
+    server_timeout_hours = None if no_timeout else timeout_hours
+    for arg in vllm_args:
+        guidance = _VLLM_ARG_OWNED_OPTIONS.get(normalize_vllm_option(arg.partition("=")[0]))
+        if guidance is not None:
+            raise click.ClickException(guidance)
 
     extra_metric_families = load_vllm_metric_family_additions(vllm_metrics_config)
+    tokenizer_source, tokenizer_revision = parse_tokenizer_option(tokenizer)
 
     vllm_source_enum = VllmSource.MARIN_FORK if vllm_source == "marin-fork" else VllmSource.UPSTREAM
     plan = _resolve_serving_plan(
@@ -613,18 +737,12 @@ def main(
         assert isinstance(plan.engine, VllmEngineConfig)
         plan = replace(plan, engine=replace(plan.engine, release=load_vllm_gpu_release(vllm_release)))
 
-    geometry = None
-    if data_parallel_size is not None:
-        if plan.gpu_count is None or backend != "vllm" or tensor_parallel_size is None:
-            raise click.ClickException("native DP geometry requires --gpu, --backend vllm and --tensor-parallel-size")
-        if tensor_parallel_size < 1:
-            raise click.ClickException("--tensor-parallel-size must be positive")
-        geometry = ServingGeometry(
-            tensor_parallel_size=tensor_parallel_size,
-            data_parallel_size=data_parallel_size,
-            pipeline_parallel_size=1,
-            gpus_per_task=plan.gpu_count,
-        )
+    plan, geometry = _apply_data_parallel_size(
+        plan,
+        backend=backend,
+        tensor_parallel_size=tensor_parallel_size,
+        data_parallel_size=data_parallel_size,
+    )
 
     brokered = broker or instances > 1
     if brokered and any(get_tpu_topology(tpu_type).vm_count > 1 for tpu_type in plan.tpu_types):
@@ -655,6 +773,7 @@ def main(
             image=task_image,
             regions=worker_regions,
             replicas=geometry.task_count if geometry is not None else 1,
+            preemptible=preemptible,
         )
     else:
         worker_resources = ResourceConfig.with_tpu(
@@ -664,6 +783,7 @@ def main(
             disk=disk,
             image=task_image,
             regions=worker_regions,
+            preemptible=preemptible,
         )
 
     setup_scripts = None
@@ -676,6 +796,9 @@ def main(
     )
     model_config = ServedModelConfig(
         weights=model,
+        api_model=served_model_name,
+        tokenizer=tokenizer_source,
+        tokenizer_revision=tokenizer_revision,
         dtype=dtype,
         max_model_len=max_model_len,
         tensor_parallel_size=tensor_parallel_size,
@@ -688,6 +811,7 @@ def main(
         endpoint_ready_timeout_seconds=wait_timeout,
         max_retries_preemption=max_retries_preemption,
         serving_geometry=geometry,
+        priority=job_pb2.PRIORITY_BAND_INHERIT if priority is None else priority_band_value(priority),
     )
     service = IrisServiceConfig(
         model=model_config,
@@ -696,7 +820,7 @@ def main(
         endpoint_name=endpoint,
         instances=instances,
         broker=broker_config,
-        timeout_hours=timeout_hours,
+        timeout_hours=server_timeout_hours,
         controller_proxy_timeout_seconds=proxy_timeout,
     )
 
@@ -740,6 +864,8 @@ def main(
         click.echo(f"ports (Iris allocates values per host): {ports}")
         return
 
+    # The preparation jobs and the service job are all root jobs, so each is given the launch's tags.
+    tags = JobTags(category=tracking_category or JobCategory.INFERENCE, gh_issue=tracking_gh_issue)
     endpoint_cluster = cluster if controller is None else None
     with connect_controller(cluster_name=endpoint_cluster, controller_url=controller) as endpoint_info:
         controller_url = endpoint_info.url
@@ -747,7 +873,7 @@ def main(
         click.echo(f"Using controller {controller_url}")
         with IrisClient.remote(controller_url, workspace=workspace_dir, credentials=endpoint_info.credentials) as client:
             if not brokered:
-                service = _prepared_direct_service(service, submission_resources, workspace_dir, client, secrets)
+                service = _prepared_direct_service(service, submission_resources, workspace_dir, client, secrets, tags)
             job = client.submit(
                 entrypoint=Entrypoint.from_callable(run_iris_service, service),
                 name=job_name,
@@ -760,6 +886,9 @@ def main(
                 max_retries_failure=0,
                 max_retries_preemption=max_retries_preemption,
                 task_image=None if brokered else task_image,
+                priority_band=iris_config.priority,
+                tags=job_pb2.JobTags(category=tags.category, gh_issue=tags.gh_issue),
+                description=description,
             )
             proxy_url = client.resolve_endpoint(endpoint)
             click.echo("")
@@ -780,7 +909,7 @@ def main(
                 click.echo(f"  share url    {dashboard_url.rstrip('/')}{proxy_path(endpoint)}/")
             else:
                 click.echo(f"  proxy path   {proxy_path(endpoint)}/")
-            click.echo(f"  timeout      {timeout_hours:g}h")
+            click.echo(f"  timeout      {'none (runs until cancelled)' if no_timeout else f'{timeout_hours:g}h'}")
             click.echo(f"  req timeout  {proxy_timeout:g}s  (per-request proxy budget)")
             if controller is None and cluster:
                 click.echo(f"  cancel with  iris --cluster {cluster} job cancel {job}")
@@ -799,7 +928,7 @@ def main(
                 wait_timeout,
                 proxy_url,
                 dashboard_url,
-                timeout_hours,
+                server_timeout_hours,
             )
 
 

@@ -14,6 +14,7 @@ import io
 import json
 import logging
 import os
+import platform
 import pwd
 import re
 import resource
@@ -23,38 +24,44 @@ import sys
 import tarfile
 import tempfile
 from collections.abc import Awaitable, Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from enum import StrEnum
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import cast
 
 from shellbox.backends.local import launch, nix
-from shellbox.backends.local.cgroup import MachineCgroup, check_cgroup_parent, delegated_cgroup_parent
-from shellbox.backends.local.images import PreparedLocalImage, prepare_local_image
+from shellbox.backends.local.cgroup import (
+    LocalCgroupPool,
+    MachineCgroup,
+    check_cgroup_parent,
+    delegated_cgroup_parent,
+)
+from shellbox.backends.local.images import ROOT_IMAGE_USERS, PreparedLocalImage, prepare_local_image
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
-from shellbox.image import PreparedImage, RegistryImage, process_image_cache
+from shellbox.image import PreparedImage, RegistryImage, UnsupportedImagePlatform, process_image_cache
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
-    CommandSemantics,
-    ExecutionRequirements,
     ExitReason,
     HostImage,
+    MachineCapability,
     MachineSpec,
+    MachineStartupRefused,
     MachineTerminated,
     Mount,
     NetworkPolicy,
     PackageSpec,
+    ProcessMachine,
     Result,
     UnsupportedMachineSpec,
-    check_execution_requirements,
+    matches_execution_requirements,
 )
 from shellbox.process_session import SubprocessSession, acquire_owned, await_cleanup, finish_owned, own_cleanup
-from shellbox.task import Task, TaskSpec, single_container_task
+from shellbox.task import MachineFactory, Task, TaskSpec, single_container_task
 
 logger = logging.getLogger(__name__)
 
@@ -63,10 +70,36 @@ DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # or working directory becomes a failed command (127 or 126 for the program) rather than an exception.
 RUN_SCRIPT = 'cd "$1" || exit; shift; exec "$@"'
 LAUNCH_SOURCE = Path(launch.__file__).read_text()
+KEEPER_PAYLOAD = """\
+read -r ready && [ "$ready" = shellbox-ready ] || exit 1
+command -v sleep >/dev/null || { echo "The machine's keeper needs sleep" >&2; exit 1; }
+while :
+do
+    sleep 2147483647 &
+    keeper=$!
+    wait "$keeper" 2>/dev/null
+    while kill -0 "$keeper" 2>/dev/null
+    do
+        sleep 1
+        wait "$keeper" 2>/dev/null
+    done
+done
+"""
+"""The guest PID namespace's init, which ``--as-pid-1`` makes PID 1.
+
+The init owns the machine's lifecycle and reaps its orphans. Guest processes
+whose parents exit reparent to PID 1, so only the init can collect them, and
+guest code observes a dead daemon through ``kill -0`` and ``/proc`` just as it
+does on the Docker backend's ``--init``. The init also keeps the sleeper
+``sleep 2147483647`` running: grading quiesces spare the machine's PID 1 and
+spare exactly that argv, and an init that would exit when the sleeper dies
+would close the machine mid-grading.
+"""
 NPROC_HEADROOM = 256
 """Tasks a command may add beyond the host's task count when it starts; RLIMIT_NPROC counts all of a user's tasks."""
 FILE_SIZE_LIMIT = 1 << 30
 PROCESS_STOP_TIMEOUT = 1
+MAX_IDLE_CGROUPS = 1024
 # Reserve program directories and private configuration paths from caller-supplied mounts.
 SYSTEM_DIRECTORIES = (
     "/bin",
@@ -96,6 +129,15 @@ RUNTIME_CONFIGURATION = (
     "/etc/ssl/certs",
 )
 MOUNTINFO = Path("/proc/self/mountinfo")
+# A prepared image's commands run as uid 0 without capabilities, so they cannot change user.
+# APT drops privileges to ``_apt`` for downloads unless this setting keeps it as root. APT reads
+# apt.conf.d in name order and the last value wins, so this file sorts after the image's own files.
+APT_SANDBOX_SCRIPT = "if [ -d /etc/apt/apt.conf.d ]; then cat > /etc/apt/apt.conf.d/99shellbox-sandbox-user; fi"
+APT_SANDBOX_CONFIG = b'APT::Sandbox::User "root";\n'
+# A prepared image gets the host resolver, as in a container runtime. The image's
+# own file can be a symlink or name a resolver that the host cannot reach.
+HOST_RESOLVER = Path("/etc/resolv.conf")
+RESOLVER_SCRIPT = "mkdir -p /etc && rm -f /etc/resolv.conf && cat > /etc/resolv.conf"
 # Transfers that reach an overlaid directory pass through the sandbox as a tar stream, so they see the machine's
 # layer. A file that is a symlink is archived as the file it leads to inside the sandbox, not as the link.
 EXTRACT_SCRIPT = 'mkdir -p -- "$1" && exec tar -xof - -C "$1"'
@@ -115,12 +157,19 @@ CONTROL_ENVIRONMENT = {"PATH": "/usr/bin:/bin", "HOME": str(HOME), "LANG": "C.UT
 ROOT_MODE = 0o755
 """Lets a command that runs as another user traverse the machine's root directory."""
 STICKY_WORLD_WRITABLE = 0o1777
-PROBE_TIMEOUT = 30
+KEEPER_STARTUP_TIMEOUT = 30
 NS_GET_USERNS = 0xB701
 
 
-class SandboxUnavailable(RuntimeError):
-    """No bwrap executable can build a command sandbox on this host."""
+class SandboxUnavailable(MachineStartupRefused):
+    """The host cannot start a local sandbox."""
+
+
+class LocalImageMode(StrEnum):
+    """Which sources a Local deployment permits."""
+
+    HOST_ONLY = "host_only"
+    HOST_AND_OCI = "host_and_oci"
 
 
 class SystemDirectories(StrEnum):
@@ -229,15 +278,21 @@ def _sandbox_argv(
     mounts: Iterable[Mount],
     network: NetworkPolicy,
 ) -> list[str]:
-    """The bwrap invocation that runs a program over ``root`` with the system directories and ``mounts``.
+    """The bwrap invocation that runs the machine's keeper program over ``root``.
 
     The system directories are read-only, or, with ``layers``, overlaid by the machine's layer of each.
     The program runs without capabilities; as root, bwrap needs no user namespace for its own.
+    ``--as-pid-1`` makes the payload the guest PID namespace's PID 1: the machine's lifecycle
+    keeper must be PID 1, because grading quiesces kill every process outside their ancestry
+    except PID 1, and a keeper below PID 1 dies with them, closing the machine mid-grading.
+    The payload (``KEEPER_PAYLOAD``) is an init that keeps the sleeper ``sleep 2147483647``
+    running as its child, for graders that spare machines by that exact argv, and reaps the
+    guest's orphaned processes, which reparent to PID 1.
     """
     argv = [str(bwrap), "--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-cgroup-try"]
     if network == NetworkPolicy.DENY:
         argv.append("--unshare-net")
-    argv += ["--new-session", "--die-with-parent", "--cap-drop", "ALL"]
+    argv += ["--as-pid-1", "--new-session", "--die-with-parent", "--cap-drop", "ALL"]
     argv += ["--bind", str(root), "/"]
     overlaid = () if layers is None else _overlaid_directories()
     for path in SYSTEM_DIRECTORIES:
@@ -270,71 +325,12 @@ def _bwrap_candidates(bwrap: Path | None) -> tuple[Path, ...]:
     from bubblewrap_bin import bwrap_path  # noqa: PLC0415
 
     if bwrap is not None:
-        return (bwrap,)
+        executable = shutil.which(bwrap)
+        if executable is None:
+            raise SandboxUnavailable(f"Cannot execute bubblewrap at {bwrap}")
+        return (Path(executable),)
     system = shutil.which("bwrap")
     return (bwrap_path(), *(() if system is None else (Path(system),)))
-
-
-def _prepare_sandbox(
-    bwrap: Path, system_directories: SystemDirectories, mounts: tuple[Mount, ...], environment: dict[str, str]
-) -> str | None:
-    """Return why namespace creation or command entry fails, or None when both work."""
-
-    async def probe() -> str | None:
-        root, layers = _machine_directories(None, copy_on_write=system_directories is SystemDirectories.COPY_ON_WRITE)
-        machine = LocalMachine(
-            MachineSpec(HostImage(), workdir="/"),
-            bwrap=bwrap,
-            root=root,
-            layers=layers,
-            mounts=mounts,
-            environment=environment,
-        )
-        try:
-            try:
-                async with asyncio.timeout(PROBE_TIMEOUT):
-                    await machine._start_keeper()
-                    result = await machine._control("exit 0", PurePosixPath("/"))
-            finally:
-                await machine.close()
-        except (OSError, RuntimeError, TimeoutError) as error:
-            if machine._keeper is not None:
-                assert machine._keeper.stderr is not None
-                stderr = (await machine._keeper.stderr.read()).decode(errors="replace").strip()
-                if stderr:
-                    return stderr
-            return str(error) or type(error).__name__
-        if result.exit_code == 0:
-            return None
-        return result.stderr.decode(errors="replace").strip() or f"exit status {result.exit_code}"
-
-    # Factory construction is synchronous and may run inside an existing event loop.
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        return executor.submit(asyncio.run, probe()).result()
-
-
-def _working_bwrap(
-    candidates: Iterable[Path],
-    system_directories: SystemDirectories,
-    mounts: tuple[Mount, ...],
-    environment: dict[str, str],
-) -> Path:
-    errors = []
-    for candidate in candidates:
-        error = _prepare_sandbox(candidate, system_directories, mounts, environment)
-        if error is None:
-            return candidate
-        errors.append(f"{candidate}: {error}")
-    overlay = (
-        "Copy-on-write system directories also need overlayfs and a temporary directory that is not on overlayfs. "
-        if system_directories == SystemDirectories.COPY_ON_WRITE
-        else ""
-    )
-    raise SandboxUnavailable(
-        "No bwrap can sandbox commands on this host. A root process needs CAP_SYS_ADMIN, CAP_NET_ADMIN, no "
-        "AppArmor confinement and a seccomp filter that allows pivot_root; another user needs unprivileged "
-        "user namespaces. " + overlay + "; ".join(errors)
-    )
 
 
 def _resource_limits() -> list[tuple[int, int]]:
@@ -389,6 +385,36 @@ def _archive(source: Path, name: str) -> bytes:
     with tarfile.open(fileobj=stream, mode="w") as archive:
         archive.add(os.path.realpath(source), arcname=name)
     return stream.getvalue()
+
+
+async def _wait_for_pidfd(pidfd: int) -> None:
+    loop = asyncio.get_running_loop()
+    exited = asyncio.Event()
+    loop.add_reader(pidfd, exited.set)
+    try:
+        await exited.wait()
+    finally:
+        loop.remove_reader(pidfd)
+
+
+async def _reap_orphaned_init(pidfd: int) -> None:
+    """Try to reap the adopted guest init within ``PROCESS_STOP_TIMEOUT``.
+
+    Orphans reparent to the nearest subreaper or the container's PID 1, which is
+    often this worker. Left unreaped, each init stays a zombie that pins its
+    machine's removed cgroups and their per-CPU memory.
+    """
+    flags = os.WEXITED | os.WNOHANG
+    try:
+        if os.waitid(os.P_PIDFD, pidfd, flags) is not None:
+            return
+        async with asyncio.timeout(PROCESS_STOP_TIMEOUT):
+            await _wait_for_pidfd(pidfd)
+        os.waitid(os.P_PIDFD, pidfd, flags)
+    except ChildProcessError:
+        pass  # Another process reaps the init.
+    except TimeoutError:
+        logger.warning("Timed out waiting to reap orphaned guest init")
 
 
 def _pin_init(pid: int, namespace: int) -> int:
@@ -454,7 +480,7 @@ class LocalProcessScope:
         self.machine._scopes.discard(self)
 
 
-class LocalMachine:
+class LocalMachine(ProcessMachine):
     """A persistent bubblewrap member, with commands entering pinned namespaces."""
 
     def __init__(
@@ -468,7 +494,7 @@ class LocalMachine:
         environment: dict[str, str],
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
-        cgroup_parent: Path | None = None,
+        cgroup_pool: LocalCgroupPool | None = None,
     ):
         self.spec = spec
         self.root = root
@@ -476,7 +502,7 @@ class LocalMachine:
         self.mounts = mounts
         self.image = image
         self._bundle = bundle
-        self._cgroup_parent = cgroup_parent
+        self._cgroup_pool = cgroup_pool
         self._cgroup: MachineCgroup | None = None
         self._command_cgroups: set[MachineCgroup] = set()
         self._background_cgroups: set[MachineCgroup] = set()
@@ -504,8 +530,11 @@ class LocalMachine:
             raise MachineTerminated("Machine is closed")
 
     async def _start_keeper(self, peer: "LocalMachine | None" = None) -> None:
-        if self._cgroup_parent is not None:
-            self._cgroup = MachineCgroup.create(self._cgroup_parent, cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
+        if self._cgroup_pool is not None:
+            try:
+                self._cgroup = self._cgroup_pool.acquire(cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
+            except OSError as error:
+                raise SandboxUnavailable("Cannot allocate a Local machine cgroup") from error
             self._keeper_cgroup = self._cgroup.create_child()
         elif self.spec.cpus is not None or self.spec.memory_mb is not None:
             logger.warning(
@@ -513,6 +542,7 @@ class LocalMachine:
                 self.spec.cpus,
                 self.spec.memory_mb,
             )
+
         if self.image is None:
             arguments = _sandbox_argv(
                 self._bwrap,
@@ -533,6 +563,7 @@ class LocalMachine:
                 "--unshare-pid",
                 "--unshare-uts",
                 "--unshare-cgroup-try",
+                "--as-pid-1",
                 "--new-session",
                 "--die-with-parent",
                 "--cap-drop",
@@ -600,7 +631,7 @@ class LocalMachine:
                 self._environment["PATH"],
                 "/bin/sh",
                 "-c",
-                'read -r ready && [ "$ready" = shellbox-ready ] || exit 1; exec sleep 2147483647',
+                KEEPER_PAYLOAD,
             ]
             prefix = () if peer is None else peer._network_namespaces
             config = {
@@ -626,7 +657,9 @@ class LocalMachine:
                     start_new_session=True,
                 )
                 self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
-            async with asyncio.timeout(PROBE_TIMEOUT):
+            expected = self.root.stat()
+            expected_uid = 0 if self.image is not None else os.geteuid()
+            async with asyncio.timeout(KEEPER_STARTUP_TIMEOUT):
                 while True:
                     # The inherited file description shares bwrap's write
                     # offset; seeking here can corrupt its multi-write JSON.
@@ -634,21 +667,24 @@ class LocalMachine:
                     if payload:
                         try:
                             status = json.loads(payload)
-                            pid = status["child-pid"]
-                            if self._init_pidfd is None:
-                                self._init_pidfd = _pin_init(pid, status["pid-namespace"])
-                            # info-fd is written before bwrap finishes mounting
-                            # and pivoting. Pinning root earlier would capture
-                            # the host root rather than the guest root.
-                            expected = self.root.stat()
-                            actual = os.stat(f"/proc/{pid}/root")
-                            expected_uid = 0 if self.image is not None else os.geteuid()
-                            mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
-                            final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
-                            if final_user and (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino):
-                                break
                         except json.JSONDecodeError:
                             pass  # bwrap may still be writing its single status document.
+                        else:
+                            pid = status["child-pid"]
+                            try:
+                                if self._init_pidfd is None:
+                                    self._init_pidfd = _pin_init(pid, status["pid-namespace"])
+                                # info-fd is written before bwrap finishes mounting
+                                # and pivoting. Pinning root earlier would capture
+                                # the host root rather than the guest root.
+                                actual = os.stat(f"/proc/{pid}/root")
+                                mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
+                            except (FileNotFoundError, ProcessLookupError):
+                                pass  # The child already exited; the keeper's exit below reports why.
+                            else:
+                                final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
+                                if final_user and (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino):
+                                    break
                     if self._keeper.returncode is not None:
                         assert self._keeper.stderr is not None
                         error = (await self._keeper.stderr.read()).decode(errors="replace")
@@ -684,18 +720,9 @@ class LocalMachine:
     async def _watch_keeper(self, descriptor: int) -> None:
         # Process.wait also waits for stderr EOF. Watch process death directly:
         # an orphaned init can keep that pipe open until our cleanup kills it.
-        loop = asyncio.get_running_loop()
-        exited = loop.create_future()
-
-        def ready() -> None:
-            loop.remove_reader(descriptor)
-            exited.set_result(None)
-
-        loop.add_reader(descriptor, ready)
         try:
-            await exited
+            await _wait_for_pidfd(descriptor)
         finally:
-            loop.remove_reader(descriptor)
             os.close(descriptor)
         if not self._closed:
             await self.close()
@@ -790,10 +817,15 @@ class LocalMachine:
         *,
         stdin: bytes = b"",
         output_limit_bytes: int = DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
+        timeout: float | None = None,
     ) -> Result:
         return await self._execute(
             Command(
-                ("/bin/sh", "-c", script, "sh", str(path)), cwd="/", stdin=stdin, output_limit_bytes=output_limit_bytes
+                ("/bin/sh", "-c", script, "sh", str(path)),
+                cwd="/",
+                stdin=stdin,
+                timeout=timeout,
+                output_limit_bytes=output_limit_bytes,
             ),
             {**CONTROL_ENVIRONMENT, "PATH": self._environment["PATH"]},
         )
@@ -805,7 +837,7 @@ class LocalMachine:
         if command.output_limit_bytes < 0:
             raise ValueError("Output limit must be nonnegative")
         if self.image is not None:
-            if command.user not in (None, "0", "0:0"):
+            if command.user not in (None, *ROOT_IMAGE_USERS):
                 raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
             account = None
         else:
@@ -830,7 +862,7 @@ class LocalMachine:
         if self._cgroup is None:
             return None
         for group in tuple(self._background_cgroups):
-            if group.remove_if_empty():
+            if group.close_if_empty():
                 self._background_cgroups.discard(group)
                 self._command_cgroups.discard(group)
                 self._run_commands.pop(group, None)
@@ -1031,18 +1063,29 @@ class LocalMachine:
             self._closing = asyncio.create_task(self._destroy())
         await asyncio.shield(self._closing)
 
+    async def _reap_guest_init(self) -> None:
+        if self._init_pidfd is None:
+            return
+        assert self._keeper is not None
+        try:
+            signal.pidfd_send_signal(self._init_pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            async with asyncio.timeout(PROCESS_STOP_TIMEOUT):
+                await self._keeper.wait()
+        except TimeoutError:
+            logger.warning("Timed out waiting for the guest launcher to reap init; forcing cleanup")
+
     async def _destroy(self) -> None:
         await asyncio.gather(*(scope.terminate() for scope in tuple(self._scopes)))
+        # Killing the launcher with the cgroup can orphan init before bwrap reaps it.
+        await self._reap_guest_init()
         if self._cgroup is not None:
-            self._cgroup.kill()
-        # Kill the verified, pinned guest init before its host launcher. An
-        # immediate close can otherwise race bwrap's parent-death setup and
-        # leave the init holding the launcher's stderr pipe open.
-        for descriptor in (self._init_pidfd, self._keeper_pidfd):
-            if descriptor is None:
-                continue
+            self._cgroup.kill_processes()
+        if self._keeper_pidfd is not None:
             try:
-                signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+                signal.pidfd_send_signal(self._keeper_pidfd, signal.SIGKILL)
             except ProcessLookupError:
                 pass
 
@@ -1056,15 +1099,20 @@ class LocalMachine:
                 pending.create_task(self._keeper.wait())
             for process in tuple(self._commands):
                 pending.create_task(process.wait())
+        # Forced teardown can orphan init to this worker. Reap it before
+        # releasing its cgroup for reuse.
+        if self._init_pidfd is not None:
+            try:
+                await _reap_orphaned_init(self._init_pidfd)
+            finally:
+                os.close(self._init_pidfd)
         if self._cgroup is not None:
             await asyncio.gather(*(group.close() for group in tuple(self._command_cgroups)))
             if self._keeper_cgroup is not None:
                 await self._keeper_cgroup.close()
-            await self._cgroup.remove()
+            await self._cgroup.close()
         if self._keeper_pidfd is not None:
             os.close(self._keeper_pidfd)
-        if self._init_pidfd is not None:
-            os.close(self._init_pidfd)
         # Prefix descriptors belong to the first member and are closed by it.
         for descriptor in self._owned_namespaces:
             os.close(descriptor)
@@ -1102,6 +1150,8 @@ def _check_spec(spec: MachineSpec) -> HostImage | PackageSpec | PreparedImage | 
         raise UnsupportedMachineSpec("The local backend does not provide disk quotas or GPU allocations")
     if spec.memory_mb is not None and spec.memory_mb <= 0:
         raise ValueError("Local memory_mb must be positive")
+    if isinstance(spec.source, PreparedImage | RegistryImage) and platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise UnsupportedMachineSpec("The local backend currently runs OCI images on amd64 hosts")
     if (
         isinstance(spec.source, RegistryImage)
         and re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", spec.source.reference) is None
@@ -1110,27 +1160,60 @@ def _check_spec(spec: MachineSpec) -> HostImage | PackageSpec | PreparedImage | 
     return spec.source
 
 
-def check_local_environment(
-    requirements: ExecutionRequirements, spec: MachineSpec, *, cgroup_parent: Path | None = None
-) -> None:
+def matches_local_environment(spec: MachineSpec) -> bool:
     """Check local execution support without acquiring a bubblewrap sandbox."""
-    source = _check_spec(spec)
-    origin = source.source if isinstance(source, PreparedImage) else source
-    reference = origin.reference if isinstance(origin, RegistryImage) else None
-    capabilities = LINUX_PROCESS_CAPABILITIES
-    if cgroup_parent is not None:
-        check_cgroup_parent(cgroup_parent)
-        capabilities = capabilities | {"retained_command_cancellation", "process_scope"}
-    check_execution_requirements(
-        requirements,
-        spec,
-        semantics=CommandSemantics.LINUX_PROCESS,
-        capabilities=capabilities,
-        image_reference=reference,
-    )
+    try:
+        source = _check_spec(spec)
+        origin = source.source if isinstance(source, PreparedImage) else source
+        reference = origin.reference if isinstance(origin, RegistryImage) else None
+        capabilities = LINUX_PROCESS_CAPABILITIES | MachineCapability.RETAINED_COMMAND_CANCELLATION
+        if spec.network is NetworkPolicy.DENY:
+            capabilities |= MachineCapability.ISOLATED_LOOPBACK
+        user = spec.required_command_user
+        if user is not None:
+            if isinstance(source, HostImage | PackageSpec):
+                _command_account(user)
+                capabilities = capabilities | MachineCapability.CUSTOM_USER
+            elif user in ROOT_IMAGE_USERS:
+                capabilities = capabilities | MachineCapability.CUSTOM_USER
+        return matches_execution_requirements(
+            spec,
+            capabilities=capabilities,
+            image_reference=reference,
+            backend=Backend.LOCAL,
+        )
+    except UnsupportedMachineSpec:
+        return False
 
 
-class LocalMachineFactory:
+def _check_task(spec: TaskSpec) -> None:
+    if len(spec.containers) > 1 and spec.network is not NetworkPolicy.DENY:
+        raise UnsupportedMachineSpec("Local multi-container tasks require denied external networking")
+    if any(re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", container.name) is None for container in spec.containers):
+        raise UnsupportedMachineSpec("Local container names must match [a-z][a-z0-9_-]{0,62}")
+    primary = spec.primary_container
+    if primary.entrypoint is not None or primary.arguments is not None:
+        raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
+
+
+async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> None:
+    """Write the task aliases, the host resolver and the APT sandbox user into the guest, then create its workdir."""
+    root = PurePosixPath("/")
+    steps: list[tuple[str, str, PurePosixPath, bytes]] = []
+    if aliases is not None:
+        steps.append(("task aliases", "mkdir -p /etc && cat > /etc/hosts", root, aliases.encode()))
+    # On a host without a resolver the image keeps its own, as host-program machines do.
+    if HOST_RESOLVER.exists():
+        steps.append(("the task resolver", RESOLVER_SCRIPT, root, HOST_RESOLVER.read_bytes()))
+    steps.append(("the APT sandbox user", APT_SANDBOX_SCRIPT, root, APT_SANDBOX_CONFIG))
+    steps.append(("the image workdir", 'mkdir -p -- "$1"', _absolute_path(machine.spec.workdir), b""))
+    for purpose, script, path, stdin in steps:
+        result = await machine._control(script, path, stdin=stdin)
+        if result.exit_code != 0:
+            raise RuntimeError(f"Cannot prepare {purpose}: {result.stderr.decode(errors='replace')}")
+
+
+class LocalMachineFactory(MachineFactory):
     """Run trusted commands on this host in bubblewrap sandboxes, any number of machines at a time.
 
     A machine's commands see the host's programs and private runtime configuration as
@@ -1150,14 +1233,14 @@ class LocalMachineFactory:
     there. When the scope directly contains the worker's processes, discovery moves them into a child
     leaf group so the scope can enable controllers for children; sandbox groups become siblings of
     that leaf and never reach a parent above the container. Unavailable limits produce warnings.
-    ``cgroup_parent`` overrides discovery. Disk quotas remain unsupported.
+    ``cgroup_parent`` overrides discovery. ``max_idle_cgroups`` bounds retained empty machine cgroups
+    per factory. Use zero for factories scoped to a single trial. Disk quotas remain unsupported.
 
     ``bwrap`` names the executable to use. By default the factory takes the first of the bundled bwrap
-    and any bwrap on ``PATH`` that can build a sandbox on this host, and raises ``SandboxUnavailable``
-    when none can.
+    and any bwrap on ``PATH`` that starts the requested sandbox.
 
     Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
-    must be digest pinned. Only numeric root image users are supported. ``ttl`` bounds the lifetime of
+    must be digest pinned. Only root image users are supported. ``ttl`` bounds the lifetime of
     a task. With delegated cgroups, command interruption preserves the task;
     without delegation it closes every container in the task.
     """
@@ -1180,13 +1263,17 @@ class LocalMachineFactory:
         policy: Path | None = None,
         umoci: Path = Path("umoci"),
         cgroup_parent: Path | None = None,
+        max_idle_cgroups: int = MAX_IDLE_CGROUPS,
+        image_mode: LocalImageMode = LocalImageMode.HOST_AND_OCI,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
+        if max_idle_cgroups < 0:
+            raise ValueError("The idle cgroup limit must be nonnegative")
         self.ttl = ttl
-        self.cgroup_parent = delegated_cgroup_parent() if cgroup_parent is None else cgroup_parent.resolve()
-        if self.cgroup_parent is not None:
-            check_cgroup_parent(self.cgroup_parent)
+        self._cgroup_parent = cgroup_parent
+        self._max_idle_cgroups = max_idle_cgroups
+        self._image_mode = image_mode
         self.image_cache = process_image_cache(image_cache or Path.home() / ".cache/shellbox/images", authfile, policy)
         self.umoci = umoci
         self.read_only = tuple(directory.absolute() for directory in read_only)
@@ -1198,17 +1285,40 @@ class LocalMachineFactory:
         self.package_cache = package_cache if package_cache is not None else Path.home() / ".cache/shellbox/python"
         self.python_version = python_version
         self.system_directories = system_directories
-        candidates = _bwrap_candidates(bwrap)
-        self._system_mounts, self._system_bin_dirs = nix.system_programs()
-        environment = {
-            **CONTROL_ENVIRONMENT,
-            "PATH": os.pathsep.join((DEFAULT_PATH, *map(str, self._system_bin_dirs))),
-        }
-        self.bwrap = _working_bwrap(candidates, system_directories, self._system_mounts, environment)
-        logger.info("Local backend sandboxes commands with %s, system directories %s", self.bwrap, system_directories)
+        self._bwrap_override = bwrap
+        self._selected_bwrap: Path | None = None
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        check_local_environment(requirements, spec, cgroup_parent=self.cgroup_parent)
+    @cached_property
+    def _system_programs(self) -> tuple[tuple[Mount, ...], tuple[Path, ...]]:
+        return nix.system_programs()
+
+    @cached_property
+    def cgroup_parent(self) -> Path | None:
+        """Resolve cgroup delegation on the executing worker."""
+        if self._cgroup_parent is None:
+            return delegated_cgroup_parent()
+        parent = self._cgroup_parent.resolve()
+        check_cgroup_parent(parent)
+        return parent
+
+    @cached_property
+    def _cgroup_pool(self) -> LocalCgroupPool | None:
+        parent = self.cgroup_parent
+        return None if parent is None else LocalCgroupPool(parent, self._max_idle_cgroups)
+
+    def matches(self, spec: MachineSpec) -> bool:
+        if self._image_mode is LocalImageMode.HOST_ONLY and not isinstance(spec.source, HostImage | PackageSpec):
+            return False
+        return matches_local_environment(spec)
+
+    def matches_task(self, spec: TaskSpec) -> bool:
+        if any(not self.matches(container.machine) for container in spec.containers):
+            return False
+        try:
+            _check_task(spec)
+        except UnsupportedMachineSpec:
+            return False
+        return True
 
     async def create(self, spec: MachineSpec) -> LocalMachine:
         task = await self.create_task(single_container_task(spec))
@@ -1218,13 +1328,13 @@ class LocalMachineFactory:
         """Start named containers with private filesystems and one network."""
         for container in spec.containers:
             _check_spec(container.machine)
-        if len(spec.containers) > 1 and spec.network is not NetworkPolicy.DENY:
-            raise UnsupportedMachineSpec("Local multi-container tasks require denied external networking")
-        if any(re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", container.name) is None for container in spec.containers):
-            raise UnsupportedMachineSpec("Local container names must match [a-z][a-z0-9_-]{0,62}")
+        _check_task(spec)
         primary = spec.primary_container
-        if primary.entrypoint is not None or primary.arguments is not None:
-            raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
+        if self._cgroup_pool is None and any(
+            MachineCapability.RETAINED_COMMAND_CANCELLATION in container.machine.capabilities
+            for container in spec.containers
+        ):
+            raise SandboxUnavailable("Local requires delegated cgroups for retained command cancellation")
         members: list[LocalMachine] = []
         monitors: list[asyncio.Task[Result]] = []
         expiry: asyncio.Task[None] | None = None
@@ -1241,13 +1351,15 @@ class LocalMachineFactory:
 
         try:
             aliases = "127.0.0.1 localhost " + " ".join(container.name for container in spec.containers) + "\n"
-            primary_machine = await self._create(primary.machine, aliases=aliases)
+            primary_machine = await self._create_primary(primary.machine, aliases)
             members.append(primary_machine)
             containers = {primary.name: primary_machine}
             for container in spec.containers:
                 if container.name == primary.name:
                     continue
-                member = await self._create(container.machine, peer=primary_machine, aliases=aliases)
+                member = await self._create(
+                    container.machine, primary_machine._bwrap, peer=primary_machine, aliases=aliases
+                )
                 members.append(member)
                 containers[container.name] = member
             task = Task(containers, spec, close)
@@ -1275,15 +1387,35 @@ class LocalMachineFactory:
                 expiry = asyncio.create_task(_expire(task.close, self.ttl))
             return task
         except BaseException:
-            await asyncio.shield(asyncio.gather(*(member._close_local() for member in members)))
+            await finish_owned(own_cleanup(close()))
             raise
 
+    async def _create_primary(self, spec: MachineSpec, aliases: str) -> LocalMachine:
+        candidates = _bwrap_candidates(self._bwrap_override)
+        if self._selected_bwrap is not None:
+            candidates = tuple(dict.fromkeys((self._selected_bwrap, *candidates)))
+        refusal = None
+        for bwrap in candidates:
+            try:
+                machine = await self._create(spec, bwrap, aliases=aliases)
+            except SandboxUnavailable as error:
+                refusal = error
+            else:
+                self._selected_bwrap = bwrap
+                return machine
+        assert refusal is not None
+        raise refusal
+
     async def _create(
-        self, spec: MachineSpec, peer: LocalMachine | None = None, aliases: str | None = None
+        self,
+        spec: MachineSpec,
+        bwrap: Path,
+        peer: LocalMachine | None = None,
+        aliases: str | None = None,
     ) -> LocalMachine:
         source = _check_spec(spec)
         if isinstance(source, (PreparedImage, RegistryImage)):
-            return await self._create_image(spec, source, peer, aliases)
+            return await self._create_image(spec, source, bwrap, peer, aliases)
 
         host = source if isinstance(source, HostImage) else HostImage()
         if isinstance(source, PackageSpec) and source.pypi_packages is not None:
@@ -1296,7 +1428,7 @@ class LocalMachineFactory:
         mounts = tuple(
             dict.fromkeys(
                 (
-                    *self._system_mounts,
+                    *self._system_programs[0],
                     *(Mount(directory, PurePosixPath(directory)) for directory in read_only),
                     *(Mount(mount.host.absolute(), mount.guest) for mount in host.mounts),
                 )
@@ -1322,7 +1454,7 @@ class LocalMachineFactory:
                     *(str(directory.absolute()) for directory in host.bin_dirs),
                     *map(str, self.bin_dirs),
                     DEFAULT_PATH,
-                    *map(str, self._system_bin_dirs),
+                    *map(str, self._system_programs[1]),
                 ]
             ),
             "HOME": str(HOME),
@@ -1332,16 +1464,16 @@ class LocalMachineFactory:
             environment["PYTHONHASHSEED"] = self.hash_seed
         machine = LocalMachine(
             spec,
-            bwrap=self.bwrap,
+            bwrap=bwrap,
             root=root,
             layers=layers,
             mounts=mounts,
             environment=environment,
-            cgroup_parent=self.cgroup_parent,
+            cgroup_pool=self._cgroup_pool,
         )
         tools = source.tools if isinstance(source, PackageSpec) else ()
         try:
-            await machine._start_keeper(peer)
+            await _start_and_enter(machine, peer)
             await _start(machine, workdir if overlaid_workdir else None, tools)
         except BaseException:
             await machine.close()
@@ -1349,7 +1481,12 @@ class LocalMachineFactory:
         return machine
 
     async def _create_image(
-        self, spec: MachineSpec, source: PreparedImage | RegistryImage, peer: LocalMachine | None, aliases: str | None
+        self,
+        spec: MachineSpec,
+        source: PreparedImage | RegistryImage,
+        bwrap: Path,
+        peer: LocalMachine | None,
+        aliases: str | None,
     ) -> LocalMachine:
         if self.read_only or self.bin_dirs or self.system_directories is not SystemDirectories.READ_ONLY:
             raise UnsupportedMachineSpec("Prepared local images cannot use host program mounts or overlays")
@@ -1358,40 +1495,37 @@ class LocalMachineFactory:
         machine = None
 
         async def prepare() -> PreparedLocalImage:
-            prepared = (
-                source
-                if isinstance(source, PreparedImage)
-                else await asyncio.to_thread(self.image_cache.prepare, source)
-            )
-            return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
+            try:
+                prepared = (
+                    source
+                    if isinstance(source, PreparedImage)
+                    else await asyncio.to_thread(self.image_cache.prepare, source)
+                )
+                return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
+            except UnsupportedImagePlatform as error:
+                raise UnsupportedMachineSpec(str(error)) from error
+            except FileNotFoundError as error:
+                if error.filename == "skopeo":
+                    raise MachineStartupRefused("Local image preparation requires skopeo") from error
+                raise
 
         preparation = asyncio.create_task(prepare())
         try:
             image = await asyncio.shield(preparation)
-            if image.user not in (None, "", "0", "0:0"):
-                raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
             effective = replace(spec, workdir=spec.workdir or image.workdir)
             machine = LocalMachine(
                 effective,
-                bwrap=self.bwrap,
+                bwrap=bwrap,
                 root=image.root,
                 layers=None,
                 mounts=(),
                 environment={"PATH": DEFAULT_PATH, "HOME": "/root", **image.environment},
                 image=image,
                 bundle=parent,
-                cgroup_parent=self.cgroup_parent,
+                cgroup_pool=self._cgroup_pool,
             )
-            await machine._start_keeper(peer)
-            if aliases is not None:
-                hosts = await machine._control(
-                    "mkdir -p /etc && cat > /etc/hosts", PurePosixPath("/"), stdin=aliases.encode()
-                )
-                if hosts.exit_code != 0:
-                    raise RuntimeError(f"Cannot prepare task aliases: {hosts.stderr.decode(errors='replace')}")
-            result = await machine._control('mkdir -p -- "$1"', _absolute_path(effective.workdir))
-            if result.exit_code != 0:
-                raise RuntimeError(f"Cannot create image workdir: {result.stderr.decode(errors='replace')}")
+            await _start_and_enter(machine, peer)
+            await _prepare_image_guest(machine, aliases)
             return machine
         except BaseException as error:
             # A cancelled to_thread still writes its bundle. Reclaim it only
@@ -1448,6 +1582,27 @@ def _machine_directories(workdir: PurePosixPath | None, *, copy_on_write: bool) 
             _remove(layers)
         raise
     return root, layers
+
+
+async def _start_and_enter(machine: LocalMachine, peer: LocalMachine | None) -> None:
+    """Verify command entry into the sandbox that will execute the task."""
+    try:
+        await machine._start_keeper(peer)
+        result = await machine._control("exit 0", PurePosixPath("/"), timeout=KEEPER_STARTUP_TIMEOUT)
+    except SandboxUnavailable:
+        raise
+    except (OSError, RuntimeError) as error:
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise
+        keeper = machine._keeper
+        detail = ""
+        if keeper is not None and keeper.returncode is not None and keeper.stderr is not None:
+            detail = (await keeper.stderr.read()).decode(errors="replace").strip()
+        raise SandboxUnavailable(f"Cannot enter the bubblewrap sandbox: {detail or error}") from error
+    if result.exit_code != 0:
+        detail = result.stderr.decode(errors="replace").strip()
+        raise SandboxUnavailable(f"Cannot enter the bubblewrap sandbox: {detail or result.reason.value}")
 
 
 async def _start(machine: LocalMachine, overlaid_workdir: PurePosixPath | None, tools: tuple[str, ...]) -> None:

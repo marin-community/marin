@@ -5,7 +5,7 @@
 
 Usage:
     iris --config cluster.yaml job run -- python train.py --epochs 10
-    iris --config cluster.yaml job run --tpu v5litepod-16 -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+    iris --config cluster.yaml job run --tpu v5litepod-16 -- python train.py
 """
 
 import difflib
@@ -30,6 +30,7 @@ from tabulate import tabulate
 from iris.cli.connect import iris_client_for_ctx, require_controller_url
 from iris.cli.logs import echo_workload_logs, workload_log_options
 from iris.cli.targets import collect_resource_ids
+from iris.cli.tracking import description_option, tracking_options
 from iris.client.client import IrisClient, JobFailedError
 from iris.client.workload import JobStatus, TaskStatus
 from iris.cluster.constraints import (
@@ -58,6 +59,7 @@ from iris.cluster.types import (
     gpu_device,
     tpu_device,
 )
+from iris.preemption import MAX_RPC_TERMINATION_GRACE, MAX_TERMINATION_GRACE
 from iris.resources.state import TERMINAL_TASK_STATES, JobState
 from iris.rpc import job_pb2
 from iris.rpc.errors import format_connect_error
@@ -605,6 +607,8 @@ def run_iris_job(
     extra_bundle_includes: Sequence[str] = (),
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
+    tags: job_pb2.JobTags | None = None,
+    description: str | None = None,
 ) -> int:
     """Core job submission logic.
 
@@ -734,6 +738,8 @@ def run_iris_job(
         task_image=task_image,
         bundle_exclude=bundle_exclude,
         extra_bundle_includes=extra_bundle_includes,
+        tags=tags,
+        description=description,
     )
 
 
@@ -767,6 +773,8 @@ def _submit_and_wait_job(
     extra_bundle_includes: Sequence[str] = (),
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
+    tags: job_pb2.JobTags | None = None,
+    description: str | None = None,
 ) -> int:
     """Submit job and optionally wait for completion.
 
@@ -808,6 +816,8 @@ def _submit_and_wait_job(
         egress_allow=egress_allow,
         submit_argv=submit_argv,
         task_image=task_image,
+        tags=tags,
+        description=description,
     )
 
     logger.info(f"Job submitted: {job.job_id}")
@@ -875,9 +885,9 @@ Examples:
   iris --config cluster.yaml job run -- python script.py
 
   \b
-  # TPU job with environment variables
+  # TPU job with a W&B project override
   iris --config cluster.yaml job run --tpu v5litepod-16 \\
-    -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+    -e WANDB_PROJECT my-project -- python train.py
 
   \b
   # Submit and detach
@@ -899,7 +909,7 @@ Examples:
     "secret_sources",
     multiple=True,
     type=(str, str),
-    help="Deliver a named secret as a file (NAME SOURCE), e.g. --secret SERVICE_KEY env:SERVICE_KEY. Can be repeated.",
+    help="Deliver a named secret as a file (NAME SOURCE), e.g. --secret SERVICE_KEY file:/path/to/key. Can be repeated.",
 )
 @click.option(
     "--secret-behavior",
@@ -950,7 +960,10 @@ Examples:
     "--termination-grace",
     type=int,
     default=None,
-    help="Graceful SIGTERM shutdown budget in seconds (1-110; default: controller setting).",
+    help=(
+        f"Graceful SIGTERM shutdown budget in seconds (Kubernetes: 1-{MAX_TERMINATION_GRACE.to_seconds():g}, "
+        f"RPC workers: 1-{MAX_RPC_TERMINATION_GRACE.to_seconds():g}; default: controller setting)."
+    ),
 )
 @click.option("--region", multiple=True, help="Restrict to region(s) (e.g., --region us-central2). Can be repeated.")
 @click.option("--zone", type=str, help="Restrict to zone (e.g., --zone us-central2-b).")
@@ -994,7 +1007,7 @@ Examples:
     "--priority",
     type=click.Choice(PRIORITY_BAND_NAMES, case_sensitive=False),
     default=None,
-    help="Priority band for scheduling (default: interactive).",
+    help="Priority band for scheduling (default: interactive, or your max band if it is lower).",
 )
 @click.option(
     "--system-reason",
@@ -1027,8 +1040,10 @@ Examples:
     default=None,
     help=(
         "Container security profile (default: CONTAINER_PROFILE_DEFAULT). RESTRICTED hardens "
-        "the container; SANDBOX runs under the cluster's sandbox runtime with only the job's -e variables and no "
-        "workspace bundle; DOCKER_ACCESS and PRIVILEGED are elevated and require admin."
+        "the container; USERNS isolates the pod in an unprivileged Kubernetes user namespace for nested "
+        "bubblewrap sandboxes (CPU-only, Kubernetes-only); SANDBOX runs under the cluster's sandbox "
+        "runtime with only the job's -e variables and no workspace bundle; DOCKER_ACCESS and PRIVILEGED "
+        "are elevated and require admin."
     ),
 )
 @click.option(
@@ -1057,6 +1072,8 @@ Examples:
         "EGRESS_POLICY_ALLOWLIST, by default or by --egress-policy."
     ),
 )
+@tracking_options
+@description_option
 @click.option(
     "--cancel-on-exit/--no-cancel-on-exit",
     default=True,
@@ -1115,6 +1132,9 @@ def run(
     container_profile: str | None,
     egress_policy: str | None,
     egress_allow: tuple[str, ...],
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
+    description: str | None,
     cancel_on_exit: bool,
     include: tuple[str, ...],
     exclude: tuple[str, ...],
@@ -1189,6 +1209,12 @@ def run(
             dashboard_url=dashboard_url or None,
             bundle_exclude=bundle_exclude,
             extra_bundle_includes=include,
+            tags=(
+                job_pb2.JobTags(category=tracking_category, gh_issue=tracking_gh_issue)
+                if tracking_category or tracking_gh_issue
+                else None
+            ),
+            description=description,
         )
     except Exception:
         bundle = ctx.obj.get("provider_bundle")

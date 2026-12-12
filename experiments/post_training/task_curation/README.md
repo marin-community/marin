@@ -5,26 +5,23 @@ Data Atlas through [all_sources()](sources.py). See the
 [reference](../../../docs/references/task-curation.md) for source fields, grading,
 reviewed SAMPLE/FULL campaigns and artifact outputs.
 
-## Final task selection
+## Task sets
 
-Pass `--selection RECIPE.json` to a FULL campaign to append a
-`rl-data/task-selection/<name>/<version>` artifact after source admission.
-The recipe names the source IDs, assigns them to selection families, sets
-family quotas and pins the complete heldout inputs in retained storage.
-The step filters heldout overlap and cross-source duplicates before sampling,
-then writes canonical `task_spec` Parquet for training and evaluation.
-See [task selection](../../../docs/references/task-curation.md#final-task-selection) for the recipe and
-resume commands, and [train on a Snowball selection](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
-for the handoff to [Snowball RL experiments](../../../docs/recipes/rl-experiments.md).
+[Define and lock a task set](../../../docs/references/task-curation.md#define-and-lock-a-task-set)
+from a FULL campaign's admitted corpus. The definition records selection policy,
+and the lock pins source manifests and the version used by the RL launcher.
 
 ## EvalLite
 
-`--corpus <converted-corpus.json> --eval-lite
-experiments/post_training/task_curation/recipes/eval-lite.json`
-builds the EvalLite: 1,500 evaluation-only benchmark tasks that RL
-runs grade without containers or judges, and a 100-task fast subset. The
-[panel reference](../../../docs/references/task-curation.md#evallite)
-lists its parts and how to change them.
+[EvalLite](../../../docs/references/task-curation.md#evallite) is a heldout panel
+graded during RL runs. Its published manifest records its sources, active
+membership and reference-model measurements.
+
+## Snowball training selections
+
+Snowball and Mochi read the Snowball 100K training lock and the EvalLite
+evaluation lock. The [mixed selection's release record](https://github.com/marin-community/marin/pull/11728)
+includes its run evidence.
 
 ## Local conversion loop
 
@@ -106,7 +103,7 @@ location. Review requests are cached under `CACHE_DIR/review-cache` unless
 `--review-cache` selects another location. `GLM_BULK_TOKEN` supplies credentials.
 Package-backed and image graders retain their normal environment prerequisites.
 `--image-backend daytona` selects a remote image grader for local curation.
-`--image-backend gvisor` requires an authenticated Iris driver inside the
+`--image-backend iris` requires an authenticated Iris driver inside the
 execution cluster with Pod networking; a controller URL alone is insufficient.
 Worker-image and coordinator flags apply only to Iris execution.
 Use `--input-root`, `--input-file` or `--input` only when deliberately replacing
@@ -133,18 +130,6 @@ The default assessment sample is 100 admitted tasks and up to 20 excluded rows.
 or model configuration reuses prepared packets; source changes use the ordinary
 upstream pipeline key. Implementation changes require explicit stage version
 bumps. Python source files do not enter assessment identity.
-
-The grading pass has two artifact stages: Zephyr prepares bounded packets from
-selected TaskSpecs and curation sidecars, then GLM emits one structured judgment
-per packet. Publication joins these outputs by task ID, checks coverage and
-archives packets and request/response traces in FineStore. Atlas loads the typed
-records and packets into Postgres; SQL computes cohort labels and counts.
-
-Malformed or unavailable responses use finite retries. Remaining failures retain
-partial grades and fail the stage. Repeated runs reuse successful exact requests.
-Changing the rubric or `--assessment-model-revision` reuses curation and prepared
-packets. Ordinary source changes invalidate their downstream artifacts; shared
-stage implementation changes require an explicit version bump.
 
 Chat transport allows up to 64 requests per worker process, selected with
 `--review-concurrency`. Eight concurrently grading sources at 64 requests each
@@ -186,17 +171,6 @@ their declarations and grades without executing their pipelines. Inventory-only
 sources take their declarations from the current code at every publication. Older attempts
 are ignored per source, and removing a declaration does not retire its published entry.
 After publication, run the Atlas loader to refresh Postgres; no inference is repeated.
-
-### Spiral rollout
-
-Start with AIME24 and SVAMP and a small SAMPLE panel in the local cache above.
-Inspect task packets, rejected rows, provider failures and runtime. Repeat the
-same command to check cache reuse; change only the grading rubric to check that
-curation stays cached. Fix failures before increasing either the source set or
-sample size. Move to FULL on these sources, then expand by source family and
-measure throughput, retries, packet sizes and publication time at each step.
-Run large remote campaigns in the data's storage region. Load Atlas after the
-campaign and catalog are complete.
 
 ### Harbor compatibility view
 
@@ -333,8 +307,8 @@ The [Atlas loader](../../../docs/references/rl-data-atlas.md#curriculum-coverage
 imports those statistics, samples and curriculum entries into Postgres.
 Full task and vector outputs stay in object storage.
 
-See the [pipeline diagram and module links](../../../docs/references/task-curation.md#pipeline-overview)
-for the complete graph and implementation details.
+See the [pipeline overview](../../../docs/references/task-curation.md#pipeline-overview)
+for the graph and implementation.
 
 ### Complete converted corpus
 
@@ -376,7 +350,7 @@ uv run iris --cluster=marin job run --target-cluster YOUR-CW-REGION \
 ```
 
 For optional rewrites, pass the credential to the Iris job with
-`-e GLM_BULK_TOKEN VALUE` before `--`.
+`--secret GLM_BULK_TOKEN file:/path/to/glm-key` before `--`.
 The driver prints the final artifact `root` and `paths`; the Atlas manifest is
 `<root>/release.json` after publication. It checks source-manifest hashes before
 processing. The default `--representation direct` skips model rewrites. For rewrite

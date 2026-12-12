@@ -46,6 +46,7 @@ from marin.inference.iris_vllm import iris_vllm_launch
 from marin.inference.vllm_backend import VllmBackend
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import require_secret
 
 logger = logging.getLogger(__name__)
 
@@ -204,8 +205,7 @@ def run_relay_job(output: str, dataset: str, path_in_repo: str) -> None:
 
 
 def relay(args: argparse.Namespace) -> None:
-    if not os.environ.get("HF_TOKEN"):
-        raise ValueError("relay uploads with the submitter's HF_TOKEN; export it first")
+    require_secret("HF_TOKEN")
     request = JobRequest(
         name=f"mlx-export-relay-{os.urandom(4).hex()}",
         entrypoint=Entrypoint.from_callable(run_relay_job, args=[args.output, args.dataset, args.path_in_repo]),

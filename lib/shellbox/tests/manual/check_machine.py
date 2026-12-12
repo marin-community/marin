@@ -12,7 +12,8 @@ from pathlib import Path
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.qemu.image import load_qemu_bundle
 from shellbox.backends.qemu.machine import Acceleration, QemuMachineFactory
-from shellbox.machine import Command, DockerImage, ExitReason, MachineFactory, MachineSpec
+from shellbox.machine import Command, DockerImage, ExitReason, MachineSpec
+from shellbox.task import MachineFactory
 
 
 async def check(factory: MachineFactory, spec: MachineSpec) -> None:

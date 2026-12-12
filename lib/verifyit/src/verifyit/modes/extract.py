@@ -17,6 +17,51 @@ _FENCE = re.compile(r"```(?:[a-zA-Z0-9_+-]*)?\s*(.*?)```", re.DOTALL)
 _WHITESPACE = re.compile(r"\s+")
 # Longest-first: ``$$`` must be tried before ``$``.
 _MATH_DELIMITERS = ((r"\[", r"\]"), (r"\(", r"\)"), ("$$", "$$"), ("$", "$"))
+_DOLLAR_CONTENT = re.compile(r"(?:\\.|[^\\$])*", re.DOTALL)
+_LATEX_BRACE = re.compile(r"\\.|[{}]")
+
+CLAIM_QUALIFIERS = r"(?:the\s+)?(?:final\s+)?"
+_CLAIM_VERB = r"\s+(?:is|equals)(?:\b|(?=__))"
+_CLAIM_MARKER = rf"(?:{_CLAIM_VERB}(?:\s*:)?|\s*:)"
+_BOLD_MARKERS = (r"\*\*", "__")
+_BOLD_DELIMITER = "|".join(_BOLD_MARKERS)
+
+
+def _claim_prefix(subject: str) -> str:
+    plain = subject + _CLAIM_MARKER
+    bold = "|".join(
+        rf"{marker}{subject}(?:{marker}{_CLAIM_MARKER}|{_CLAIM_VERB}{marker}\s*:|{_CLAIM_MARKER}{marker})"
+        for marker in _BOLD_MARKERS
+    )
+    return rf"(?:{plain}|{bold})"
+
+
+def _punctuation_gap(punctuation: str) -> str:
+    boundaries = "|".join(rf"(?<={punctuation}{marker})" for marker in ("", *_BOLD_MARKERS))
+    return rf"(?:{boundaries})\s+"
+
+
+_ANSWER_PREFIX = _claim_prefix(rf"{CLAIM_QUALIFIERS}(?:correct\s+)?answer")
+_RESULT_PREFIX = _claim_prefix(rf"{CLAIM_QUALIFIERS}result")
+_CLAIM_PREFIX = rf"(?:{_ANSWER_PREFIX}|{_RESULT_PREFIX}|####(?=\s|$))"
+_SENTENCE_GAP = _punctuation_gap(r"\.")
+_CLAIM_GAP = _punctuation_gap(r"[.?!,;]")
+_CORRECTION_LABEL = r"(?:correction|(?:in\s+)?conclusion|(?:wait,\s+)?i\s+(?:was\s+wrong|made\s+an\s+error))"
+_BOLD_CORRECTION = "|".join(rf"{marker}{_CORRECTION_LABEL}(?:\s*:{marker}|{marker}\s*:)" for marker in _BOLD_MARKERS)
+_CORRECTION_INTRO = rf"(?:{_CORRECTION_LABEL}\s*:|{_BOLD_CORRECTION})"
+_FINAL_CLAIM = re.compile(
+    rf"(?:(?:^|{_CLAIM_GAP})(?:{_CORRECTION_INTRO}\s*)?|(?P<colon>(?<=:)\s*))"
+    rf"(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
+    rf"(?:{_CLAIM_PREFIX}\s+)*(?:{_CLAIM_PREFIX}|(?P<claim_bold>{_BOLD_DELIMITER}){_CLAIM_PREFIX})",
+    re.IGNORECASE,
+)
+_CLAIM_EXPLANATION = re.compile(
+    rf"(?:,\s*|\s+)(?:because|since)\b|,\s*which\b|{_SENTENCE_GAP}(?=(?:this|that|it|the|i|we)\s)",
+    re.IGNORECASE,
+)
+_ANSWER_RESTATEMENT = re.compile(rf"(?<!\w)(?:{_BOLD_DELIMITER})?{_ANSWER_PREFIX}", re.IGNORECASE)
+_COUNTING_ANSWER = re.compile(r"there\s+(?:is|are)\s+(.+?)\s+ways?", re.IGNORECASE)
+_BOLD_ANSWER = re.compile(rf"(?P<marker>{_BOLD_DELIMITER})(?P<value>(?:(?!(?P=marker)).)+)(?P=marker)(?:\s*\.)?")
 
 ANSWER_HEADING = re.compile(r"(?im)^#{1,6}\s*answer\s*$")
 NEXT_SECTION = re.compile(r"(?m)^(?:#{1,6}\s|---\s*$|```)")
@@ -68,6 +113,67 @@ def last_line(text: str) -> str | None:
     return None
 
 
+def _outside_braces(text: str) -> str:
+    """Mask LaTeX groups while retaining the offsets of surrounding prose."""
+    if "{" not in text:
+        return text
+    result = list(text)
+    depth = start = 0
+    for token in _LATEX_BRACE.finditer(text):
+        if token[0] == "{":
+            if depth == 0:
+                start = token.start()
+            depth += 1
+        elif token[0] == "}" and depth:
+            depth -= 1
+            if depth == 0:
+                result[start : token.end()] = "\0" * (token.end() - start)
+    if depth:
+        result[start:] = "\0" * (len(text) - start)
+    return "".join(result)
+
+
+def _unwrap_bold_answer(text: str) -> str:
+    value = text.strip()
+    bold = _BOLD_ANSWER.fullmatch(value)
+    return bold["value"].strip() if bold else value
+
+
+def _last_explicit_claim(text: str) -> re.Match[str] | None:
+    claim = None
+    for match in _FINAL_CLAIM.finditer(text):
+        # After a claim, a colon in prose can introduce an incidental value.
+        if match["colon"] is not None and claim:
+            continue
+        claim = match
+    return claim
+
+
+def final_math_claim(line: str) -> str:
+    """Read a labelled claim, counting reply, or bare expression from the final line."""
+    line = _unwrap_bold_answer(line)
+    outside = _outside_braces(line)
+    if claim := _last_explicit_claim(outside):
+        if marker := claim["claim_bold"]:
+            closing = outside.find(marker, claim.end())
+            if closing == -1:
+                return ""
+            # Remove the closing marker from both views so trailing text stays in the candidate.
+            after = closing + len(marker)
+            line = line[:closing] + line[after:]
+            outside = outside[:closing] + outside[after:]
+        explanation = _CLAIM_EXPLANATION.search(outside, claim.end())
+        end = explanation.start() if explanation else len(line)
+        # A later answer label outside the supported claim boundaries can retract the value.
+        if _ANSWER_RESTATEMENT.search(outside, end):
+            return ""
+        line = line[claim.end() : end]
+    elif counting := _COUNTING_ANSWER.fullmatch(outside.removesuffix(".")):
+        line = line[counting.start(1) : counting.end(1)]
+
+    return _unwrap_bold_answer(line).removesuffix(".").rstrip()
+
+
 def collapse_whitespace(text: str) -> str:
     """Every run of whitespace becomes a single space, and the result is stripped."""
     return _WHITESPACE.sub(" ", text).strip()
@@ -88,11 +194,10 @@ def strip_math_delimiters(text: str) -> str:
                 continue
             if not (value.startswith(left) and value.endswith(right)):
                 continue
-            if left == "$$" and value.count("$") != 4:
+            content = value[len(left) : -len(right)]
+            if left.startswith("$") and _DOLLAR_CONTENT.fullmatch(content) is None:
                 continue
-            if left == "$" and value.count("$") != 2:
-                continue
-            value = value[len(left) : -len(right)].strip()
+            value = content.strip()
             changed = True
             break
     return value

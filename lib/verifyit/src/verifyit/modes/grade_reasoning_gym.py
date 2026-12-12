@@ -11,6 +11,8 @@ library does not know, or an entry file that is missing or not an entry, is a ta
 """
 
 import json
+import re
+import string
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -21,17 +23,37 @@ from reasoning_gym.factory import DATASETS
 from verifyit.file_ops.read import read_text
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
 from verifyit.json_objects import unique_object
-from verifyit.modes.extract import extract_markdown_answer
-from verifyit.modes.reasoning_gym_scorers import score_reasoning_gym_reply
+from verifyit.modes.extract import (
+    ANSWER_HEADING,
+    BOXED,
+    NEXT_SECTION,
+    extract_boxed,
+    extract_markdown_answer,
+    last_line,
+    unwrap_enclosing_fence,
+)
+from verifyit.modes.reasoning_gym_scorers import GAME_OF_LIFE, score_reasoning_gym_reply
 from verifyit.spec import EmptyOutputPolicy, ReasoningGymSpec
 
 CANDIDATE_DETAIL_CHARS = 200
 PRIME_FACTORIZATION = "prime_factorization"
 # What the pinned scorers raise while parsing a reply: TypeError and AttributeError (boxnet, JSON that is
-# not a list of plans), KeyError (game_of_life, an empty object), OverflowError (coin_flip,
-# calendar_arithmetic and time_intervals, a number too large for a float), RecursionError
-# (propositional_logic, 5,000 nested parentheses) and ValueError (prime_factorization, prose).
+# not a list of plans), OverflowError (coin_flip, calendar_arithmetic and time_intervals,
+# a number too large for a float), RecursionError (propositional_logic, 5,000 nested parentheses),
+# and ValueError (prime_factorization, prose).
 MALFORMED_REPLY_ERRORS = (AttributeError, KeyError, OverflowError, RecursionError, TypeError, ValueError)
+AB_DATASET = "ab"
+ANSWER_TAG_OPEN = "<answer>"
+ANSWER_TAG_CLOSE = "</answer>"
+CODE_FENCE = "```"
+SENTENCE_SUFFIX = string.whitespace + ".!?"
+ANSWER_LABEL = r"(?:final[ \t]+(?:answer|state|result)|answer)[ \t]*:"
+ANSWER_MARKER = re.compile(
+    rf"{ANSWER_HEADING.pattern}|{ANSWER_TAG_OPEN}|{re.escape(BOXED)}"
+    rf"|(?<!\w)(?:\*\*{ANSWER_LABEL}\*\*|__{ANSWER_LABEL}__|{ANSWER_LABEL})"
+)
+AB_TOKEN = re.compile(r"(?<!\w)(?:#[AB]|[AB]#)(?!\w)")
+GRID_START = re.compile(r"\[\s*(?:\[|-?\d)")
 
 
 def load_entry(path: Path) -> dict:
@@ -137,12 +159,89 @@ def _checked_score(dataset: str, score: object) -> float:
     return float(score)
 
 
+def _contains_answer_syntax(dataset: str, text: str) -> bool:
+    if dataset == AB_DATASET:
+        return AB_TOKEN.search(text) is not None
+    return dataset == GAME_OF_LIFE and GRID_START.search(text) is not None
+
+
+def _explicit_answer(dataset: str, text: str, marker: re.Match[str]) -> str | None:
+    prefix = text[: marker.start()]
+    if CODE_FENCE in prefix or _contains_answer_syntax(dataset, prefix):
+        return None
+    if marker[0].lower() == ANSWER_TAG_OPEN or marker[0] == BOXED:
+        return text[marker.start() :]
+    if prefix.rpartition("\n")[2].strip():
+        return None
+    value = text[marker.end() :].strip()
+    if ANSWER_HEADING.fullmatch(marker[0]):
+        if ANSWER_HEADING.search(value):
+            return None
+        boundary = NEXT_SECTION.search(value)
+        if boundary:
+            if boundary[0] == CODE_FENCE:
+                return value
+            suffix = value[boundary.start() :]
+            if CODE_FENCE in suffix or ANSWER_MARKER.search(suffix) or _contains_answer_syntax(dataset, suffix):
+                return None
+        return extract_markdown_answer(text)
+    return value
+
+
+def _unwrap_answer_wrappers(text: str) -> str | None:
+    while True:
+        if text.startswith(CODE_FENCE):
+            answer = unwrap_enclosing_fence(text).strip()
+            if answer == text:
+                return None
+            text = answer
+        elif text.lower().startswith(ANSWER_TAG_OPEN):
+            answer, closing, suffix = text[len(ANSWER_TAG_OPEN) :].partition(ANSWER_TAG_CLOSE)
+            if not closing or suffix.strip().strip(SENTENCE_SUFFIX):
+                return None
+            text = answer.strip()
+        elif text.startswith(BOXED):
+            text = text.rstrip(SENTENCE_SUFFIX).rstrip()
+            boxed = extract_boxed(text)
+            if boxed is None or not text.endswith("}") or text[len(BOXED) : -1].strip() != boxed:
+                return None
+            text = boxed
+        else:
+            return None if CODE_FENCE in text or ANSWER_MARKER.search(text) else text
+
+
+def _reply_candidate(dataset: str, reply: str) -> str | None:
+    """Return candidate text, including an empty answer, or None for an ambiguous reply."""
+    if reply.count(CODE_FENCE) not in (0, 2):
+        return None
+    text = unwrap_enclosing_fence(reply).strip()
+    if marker := ANSWER_MARKER.search(text):
+        text = _explicit_answer(dataset, text, marker)
+    return _unwrap_answer_wrappers(text) if text is not None else None
+
+
+def _score_reply(dataset: str, entry: dict, reply: str, score_answer: Callable[[str, dict], float]) -> tuple[float, str]:
+    answer = _reply_candidate(dataset, reply)
+    if answer is None:
+        return 0.0, reply.strip()
+    reward = _score_candidate(dataset, entry, answer, score_answer)
+    if reward == 0.0 and dataset == AB_DATASET and (line := last_line(answer)) and line != answer:
+        # An earlier A::B token can be a competing state, even when it appears in prose.
+        if not _contains_answer_syntax(dataset, answer.removesuffix(line)):
+            return _score_candidate(dataset, entry, line, score_answer), line
+    return reward, answer
+
+
 def score_reasoning_gym_answer(dataset: str, entry: dict, answer: str) -> float:
-    """Score a raw answer, with 0.0 for a reply the scorer cannot parse."""
+    """Score one reply, returning zero for blank, ambiguous or malformed answers."""
     spec = ReasoningGymSpec(dataset=dataset)
     score_answer = _score_answer(dataset, None)
     _validate_entry(spec, entry)
-    return _score_candidate(dataset, entry, answer, score_answer)
+    if not answer.strip():
+        # Several upstream scorers give any reply, even a blank one, a small format reward.
+        return 0.0
+    reward, _ = _score_reply(dataset, entry, answer, score_answer)
+    return reward
 
 
 def _grade_candidate(
@@ -151,13 +250,12 @@ def _grade_candidate(
     policy = empty_output_policy(spec)
     if candidate is None or (not candidate.strip() and policy is EmptyOutputPolicy.ZERO):
         return scored(0.0, reason="no_output")
-    answer = extract_markdown_answer(candidate) or candidate.strip()
     metadata = entry["metadata"]
     output = metadata.get("output")
     if isinstance(output, list) and all(isinstance(row, list) for row in output):
         # JSON turns tuple grids into lists, while the grid scorers parse replies into tuples.
         entry = {**entry, "metadata": {**metadata, "output": tuple(tuple(row) for row in output)}}
-    score = _score_candidate(spec.dataset, entry, answer, score_answer)
+    score, answer = _score_reply(spec.dataset, entry, candidate, score_answer)
     return scored(score, dataset=spec.dataset, answer=answer[:CANDIDATE_DETAIL_CHARS])
 
 

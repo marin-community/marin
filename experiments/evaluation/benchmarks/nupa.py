@@ -5,6 +5,7 @@
 
 from functools import partial
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
     Metric,
@@ -23,7 +24,7 @@ from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmar
 from experiments.evaluation.benchmarks.environments import BASIC_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, UrlSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 NUPA_REVISION = "01e3831ec00dfd618a77d9f6fe7fc0d327ad16d7"
 PANEL_SHA256 = "27f122972d76dc2a1170a3d105a9856b55beedabe037f697c1a1aa2baeb67036"
@@ -32,9 +33,9 @@ PANEL_SOURCE_COMMIT = "623134de90723e7f189036da005067f36817b6e7"
 
 def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     result = []
-    for name, rows, reader in (
-        ("NUPA-Loose", 238926, read_nupa_sample),
-        ("NUPA5K-Loose", 5000, read_nupa_panel),
+    for name, reader in (
+        ("NUPA-Loose", read_nupa_sample),
+        ("NUPA5K-Loose", read_nupa_panel),
     ):
         inputs = (
             {
@@ -52,12 +53,14 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
         result.append(
             RlDataSource(
                 info=SourceInfo(
-                    id="Evalchemy:" + name,
-                    title=name,
-                    origin="Evalchemy",
+                    data_restriction=DataRestriction.OPEN,
+                    upstream_dataset=name,
+                    upstream_name=name,
+                    subset=None,
+                    build_path="Evalchemy",
+                    origin=SourceOrigin.EVALCHEMY,
                     family="numeric-representation",
                     tags=("eval", "source:evalchemy", "single-turn", "benchmark", "family:numeric-representation"),
-                    count=rows,
                 ),
                 config=EvaluationCorpusRecipe(
                     recipe=CurationRecipe(
@@ -73,7 +76,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                     ),
                     protocol=EvaluationProtocol(
                         benchmark=name,
-                        version="2026.11.02",
+                        version="2026.11.24",
                         operation=OperationKind.CHAT_GENERATION,
                         sampling=Sampling(
                             temperature=None,
@@ -104,7 +107,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                         ),
                         primary_metric="exact_match",
                         summary=SummaryKind.MEAN,
-                        expected_population=rows,
                         context_window=73664 if name == "NUPA5K-Loose" else None,
                     ),
                     item_builder=nupa_item,

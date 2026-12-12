@@ -15,7 +15,7 @@ import re
 import shlex
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -25,11 +25,11 @@ from typing import NamedTuple
 from finelog.client.log_client import Table
 from google.protobuf import json_format
 from rigging.secrets import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
     AWS_CREDENTIALS_FILENAME,
     COREWEAVE_SECRET_NAMES,
     SECRETS_DIR,
     SECRETS_DIR_ENV,
-    secret_file_contents,
     secret_file_environment,
     validate_secret_name,
 )
@@ -103,6 +103,7 @@ from iris.cluster.platforms.k8s.types import (
     IRIS_PRIORITY_CLASS_BATCH,
     IRIS_PRIORITY_CLASS_INTERACTIVE,
     IRIS_PRIORITY_CLASS_PRODUCTION,
+    IRIS_PRIORITY_CLASS_SCAVENGER,
     IRIS_PRIORITY_CLASS_SYSTEM,
     IRIS_RUNTIME_LABEL,
     IRIS_TASK_CONTAINER_NAME,
@@ -116,6 +117,7 @@ from iris.cluster.platforms.k8s.types import (
 from iris.cluster.procfs import stat_fields_after_comm
 from iris.cluster.runtime.env import (
     IRIS_NODE_NAME_ENV,
+    IRIS_WORKER_REGION_ENV,
     OUTPUT_MOUNT,
     TASK_OUTPUT_FINALIZING_STATUS,
     VENV_PATH,
@@ -139,7 +141,7 @@ from iris.cluster.runtime.profile import (
 )
 from iris.cluster.runtime.sandbox import TaskNetwork, task_isolation
 from iris.cluster.runtime.types import ACCELERATOR_SHM_FALLBACK_BYTES, MountKind, MountSpec
-from iris.cluster.secrets import task_secret_values
+from iris.cluster.secrets import AWS_STORAGE_CREDENTIALS_FILENAME, task_secret_files, task_secret_values
 from iris.cluster.stats.emitter import PeriodicEmitter
 from iris.cluster.stats.tables import (
     IrisProfile,
@@ -158,21 +160,48 @@ from iris.time_proto import timestamp_to_proto
 
 logger = logging.getLogger(__name__)
 
-COREWEAVE_ACCESS_KEYS_URL = "https://console.coreweave.com/object-storage/access-keys"
+# Submitter credentials are provisioned automatically via OpenBao OIDC -> CoreWeave WIF.
 
 _ARM64_ARCHITECTURES = frozenset({b"aarch64", b"arm64"})
 
+# The NVIDIA plugin supplies IDs as a comma-separated list or as mount names.
+# Keep numeric accelerator IDs for existing launchers that consume ordinals.
+_PRIVILEGED_GPU_SETUP = r"""iris_set_cuda_devices() {
+    local allocation=${NVIDIA_VISIBLE_DEVICES:-void}
+    local path id inventory pci index uuid ordinal=0
+    local -a assigned=() visible=()
 
-def validate_coreweave_credentials(env: Mapping[str, str]) -> str | None:
-    """Check the submitted storage keys and explain how to supply missing credentials."""
-    missing = [name for name in COREWEAVE_SECRET_NAMES if not env.get(name)]
-    if not missing:
-        return None
-    return (
-        f"CoreWeave jobs require your own object-storage credentials. Missing: {', '.join(missing)}. "
-        f"Create an access key at {COREWEAVE_ACCESS_KEYS_URL}, "
-        "then export CW_KEY_ID and CW_KEY_SECRET before submitting, or supply both in EnvironmentSpec.secrets."
-    )
+    case "$allocation" in
+        all|none|void) allocation=/var/run/nvidia-container-devices ;;
+    esac
+    if [[ $allocation == /* ]]; then
+        for path in "$allocation"/*; do
+            [[ -e $path && ! -d $path ]] && assigned+=("${path##*/}")
+        done
+    else
+        IFS=, read -r -a assigned <<< "$allocation"
+    fi
+    [[ ${#assigned[@]} -eq $1 ]] || return 1
+
+    inventory=$(
+        set -o pipefail
+        env -u CUDA_VISIBLE_DEVICES nvidia-smi --query-gpu=pci.bus_id,index,uuid --format=csv,noheader | LC_ALL=C sort
+    ) || return 1
+    while IFS=', ' read -r pci index uuid; do
+        [[ -n $pci && -n $index && -n $uuid ]] || return 1
+        for id in "${assigned[@]}"; do
+            [[ $id == "$index" || $id == "$uuid" ]] || continue
+            visible+=("$ordinal")
+            break
+        done
+        ordinal=$((ordinal + 1))
+    done <<< "$inventory"
+    [[ ${#visible[@]} -eq $1 ]] || return 1
+
+    local IFS=,
+    export CUDA_DEVICE_ORDER=PCI_BUS_ID
+    export CUDA_VISIBLE_DEVICES="${visible[*]}"
+}"""
 
 
 class PodManifestError(ValueError):
@@ -201,6 +230,7 @@ _SANDBOX_STORAGE_LIMIT_ANNOTATION = "iris.sandbox_storage_limit_bytes"
 
 # Runtime identifier for pods created by K8sTaskProvider.
 _RUNTIME_LABEL_VALUE = IRIS_KUBERNETES_RUNTIME
+_POD_PHASE_RUNNING = "Running"
 _JOB_SECRET_VOLUME_NAME = "job-secrets"
 _JOB_STORAGE_VOLUME_NAME = "job-storage-secrets"
 
@@ -345,6 +375,7 @@ _DEFAULT_PRIORITY_CLASS_NAMES: dict[int, str] = {
     job_pb2.PRIORITY_BAND_PRODUCTION: IRIS_PRIORITY_CLASS_PRODUCTION,
     job_pb2.PRIORITY_BAND_INTERACTIVE: IRIS_PRIORITY_CLASS_INTERACTIVE,
     job_pb2.PRIORITY_BAND_BATCH: IRIS_PRIORITY_CLASS_BATCH,
+    job_pb2.PRIORITY_BAND_SCAVENGER: IRIS_PRIORITY_CLASS_SCAVENGER,
 }
 
 
@@ -372,15 +403,26 @@ def _pod_group_name(task_id: JobName, attempt_id: int) -> str:
     return f"iris-pg-{_task_hash(_job_path(task_id))}-{attempt_id}"
 
 
-def _constraints_to_node_selector(
+def _constraints_to_node_placement(
     constraints: Sequence[job_pb2.Constraint],
-) -> dict[str, str]:
-    """Map Iris constraints to k8s nodeSelector entries.
+) -> tuple[dict[str, str], dict]:
+    """Map placement constraints to Kubernetes selectors and required affinity.
 
-    Unknown keys are silently skipped. Known keys require EQ with a value.
+    Unknown keys are silently skipped. Node-selector keys require EQ with a
+    value; NVLink-domain exclusions require a hard NE constraint.
     """
     node_selector: dict[str, str] = {}
+    domain_expressions = []
     for c in constraints:
+        if c.key == COSCHEDULE_NVLINK_DOMAIN:
+            if c.mode != job_pb2.CONSTRAINT_MODE_REQUIRED or c.op != job_pb2.CONSTRAINT_OP_NE:
+                raise PodManifestError("NVLink domain exclusions require a hard NE constraint")
+            if not c.HasField("value") or not c.value.string_value:
+                raise PodManifestError("NVLink domain exclusions require a nonempty domain")
+            domain_expressions.append(
+                {"key": CW_LABEL_NVLINK_DOMAIN, "operator": "NotIn", "values": [c.value.string_value]}
+            )
+            continue
         label_key = _CONSTRAINT_KEY_TO_NODE_LABEL.get(c.key)
         if label_key is None:
             continue
@@ -391,7 +433,16 @@ def _constraints_to_node_selector(
                 f"Unsupported constraint op={c.op} for key={c.key!r}: "
                 f"only CONSTRAINT_OP_EQ is supported for nodeSelector mapping"
             )
-    return node_selector
+    affinity = {}
+    if domain_expressions:
+        affinity = {
+            "nodeAffinity": {
+                "requiredDuringSchedulingIgnoredDuringExecution": {
+                    "nodeSelectorTerms": [{"matchExpressions": domain_expressions}]
+                }
+            }
+        }
+    return node_selector, affinity
 
 
 def _region_constraint_error(constraints: Sequence[job_pb2.Constraint], regions: Sequence[str]) -> str | None:
@@ -588,9 +639,9 @@ class PodConfig:
     sandbox_runtime_class: str = DEFAULT_SANDBOX_RUNTIME_CLASS
     host_network: bool = False
     controller_address: str | None = None
+    log_server_address: str | None = None
     managed_label: str = ""
     task_env: dict[str, str] = field(default_factory=dict)
-    require_coreweave_credentials: bool = False
     task_outputs: TaskOutputPolicy | None = None
     # Kueue LocalQueue for coscheduled gang admission. Coscheduled jobs REQUIRE
     # this: dispatching one with no LocalQueue configured raises (Kueue or
@@ -608,9 +659,21 @@ class PodConfig:
     egress_allowlist: EgressAllowlistConfig | None = None
 
 
-def _build_task_script(run_req: job_pb2.RunTaskRequest) -> str:
+def _build_task_script(run_req: job_pb2.RunTaskRequest, privileged_gpu_count: int) -> str:
     """Build a shell script that runs the setup steps then the run_command."""
-    lines = ["set -e", "ulimit -c 0", "mkdir -p /app", "cd /app"]
+    lines = ["set -e", "ulimit -c 0"]
+    if privileged_gpu_count:
+        lines.extend(
+            [
+                _PRIVILEGED_GPU_SETUP,
+                f"if ! iris_set_cuda_devices {privileged_gpu_count}; then",
+                "    echo '[iris] Could not match the NVIDIA device plugin allocation to "
+                f"{privileged_gpu_count} requested GPUs' >&2",
+                "    exit 1",
+                "fi",
+            ]
+        )
+    lines.extend(['mkdir -p "$IRIS_WORKDIR"', 'cd "$IRIS_WORKDIR"'])
     lines.extend(render_setup_steps(run_req.entrypoint.setup_commands))
     # Activate the venv the setup script populated. Conditional on it existing so
     # a custom or no-setup script that brings its own environment runs as-is.
@@ -706,6 +769,8 @@ def _build_logship_sidecar(
     task_id_wire: str,
     controller_address: str | None,
     logship_image: str,
+    *,
+    log_server_address: str | None = None,
 ) -> dict:
     """Build the native log-shipping sidecar container spec.
 
@@ -714,9 +779,9 @@ def _build_logship_sidecar(
     the pod still reaches Succeeded/Failed when only the task container exits,
     and the kubelet terminates the sidecar after it. The sidecar tails the task
     container's CRI log file from the node (mounted read-only via the
-    ``varlogpods`` hostPath) and pushes lines to finelog. It resolves the log
-    server via the controller and pushes unauthenticated — the finelog log
-    service performs no auth, matching the controller's own writes.
+    ``varlogpods`` hostPath) and pushes lines to finelog. When
+    ``log_server_address`` is set, the sidecar connects directly to finelog
+    without querying the controller's authenticated EndpointService.
 
     Runs ``logship_image`` (the iris controller image) rather than the task
     image, which lacks the iris package until the task's own dependency sync.
@@ -728,6 +793,8 @@ def _build_logship_sidecar(
     ]
     if controller_address:
         env.append({"name": "IRIS_CONTROLLER_ADDRESS", "value": controller_address})
+    if log_server_address:
+        env.append({"name": "IRIS_LOG_SERVER_URL", "value": log_server_address})
     return {
         "name": _LOGSHIP_CONTAINER_NAME,
         "image": logship_image,
@@ -849,6 +916,19 @@ def _security_context(profile: int, has_tpu: bool) -> dict:
             "seccompProfile": {"type": "RuntimeDefault"},
         }
 
+    if resolved == job_pb2.CONTAINER_PROFILE_USERNS:
+        # All capabilities stay confined to the pod's unprivileged user
+        # namespace (spec.hostUsers=False). Unconfined seccomp and AppArmor are
+        # needed on CoreWeave nodes so bubblewrap can call pivot_root and write
+        # uid_map inside nested sandboxes.
+        return {
+            "procMount": "Unmasked",
+            "allowPrivilegeEscalation": False,
+            "capabilities": {"add": ["SYS_PTRACE", "SYS_ADMIN", "NET_ADMIN"]},
+            "seccompProfile": {"type": "Unconfined"},
+            "appArmorProfile": {"type": "Unconfined"},
+        }
+
     # DEFAULT and PRIVILEGED keep the profiling cap; TPU adds the memlock cap.
     capabilities = ["SYS_PTRACE"]
     if has_tpu:
@@ -918,10 +998,13 @@ def _validate_locality_groups(
 def _uses_host_network(config: PodConfig, run_req: job_pb2.RunTaskRequest, network: TaskNetwork) -> bool:
     """Whether the task pod joins its node's network, when the cluster enables host networking.
 
-    CLUSTER pods do. Legacy GVISOR pods need the CNI-created interface and routes
-    for cluster egress.
+    CLUSTER pods do, except legacy GVISOR (which needs CNI routes) and USERNS
+    (Kubernetes rejects hostUsers: false with hostNetwork: true).
     """
-    if not config.host_network or run_req.container_profile == job_pb2.CONTAINER_PROFILE_GVISOR:
+    if not config.host_network or run_req.container_profile in (
+        job_pb2.CONTAINER_PROFILE_GVISOR,
+        job_pb2.CONTAINER_PROFILE_USERNS,
+    ):
         return False
     return network is TaskNetwork.CLUSTER
 
@@ -939,6 +1022,8 @@ def _needs_task_policy(run_req: job_pb2.RunTaskRequest, network: TaskNetwork) ->
 def _build_pod_manifest(
     run_req: job_pb2.RunTaskRequest,
     config: PodConfig,
+    *,
+    worker_region: str | None,
 ) -> dict:
     """Build a Pod manifest dict from a RunTaskRequest and cluster config."""
     task_id = JobName.from_wire(run_req.task_id)
@@ -979,31 +1064,16 @@ def _build_pod_manifest(
     )
     cluster_env = config.task_env if isolation.include_cluster_env else {}
     job_secrets = task_secret_values(run_req.environment)
-    if config.require_coreweave_credentials and isolation.include_cluster_env:
-        storage_error = validate_coreweave_credentials(job_secrets)
-        if storage_error:
-            raise PodManifestError(storage_error)
     job_env = dict(run_req.environment.env_vars)
     combined = {**cluster_env, **job_env, **iris_env}
+    # Location comes from the dispatch backend, never from inherited or user env.
+    combined.pop(IRIS_WORKER_REGION_ENV, None)
+    if worker_region is not None:
+        combined[IRIS_WORKER_REGION_ENV] = worker_region
     if job_secrets:
         combined[SECRETS_DIR_ENV] = str(SECRETS_DIR)
         for name, value in secret_file_environment(job_secrets).items():
             combined.setdefault(name, value)
-    env_list: list[dict] = [{"name": k, "value": v} for k, v in combined.items()]
-    # Pod IP via downward API -- not expressible as a static value.
-    env_list.append(
-        {
-            "name": "IRIS_ADVERTISE_HOST",
-            "valueFrom": {"fieldRef": {"fieldPath": "status.podIP"}},
-        }
-    )
-    env_list.append(
-        {
-            "name": IRIS_NODE_NAME_ENV,
-            "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}},
-        }
-    )
-
     # Parse resources first so device info is known before building volumes.
     resources: dict = {}
     gpu_count = 0
@@ -1051,6 +1121,18 @@ def _build_pod_manifest(
             resources.setdefault("requests", {})["ephemeral-storage"] = disk_quantity
             resources.setdefault("limits", {})["ephemeral-storage"] = disk_quantity
 
+    privileged_gpu_count = gpu_count if run_req.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED else 0
+    if privileged_gpu_count:
+        # Kubelet injects this value from the plugin after assigning the GPUs.
+        combined.pop("NVIDIA_VISIBLE_DEVICES", None)
+    env_list: list[dict] = [{"name": k, "value": v} for k, v in combined.items()]
+    env_list.extend(
+        [
+            {"name": "IRIS_ADVERTISE_HOST", "valueFrom": {"fieldRef": {"fieldPath": "status.podIP"}}},
+            {"name": IRIS_NODE_NAME_ENV, "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}},
+        ]
+    )
+
     is_gang = bool(run_req.coscheduling.group_by)
     has_accelerator = gpu_count > 0 or has_tpu
     shm_limit_bytes = memory_limit_bytes
@@ -1071,7 +1153,7 @@ def _build_pod_manifest(
         "env": env_list,
         "workingDir": WORKDIR_MOUNT.container_path,
         "volumeMounts": vol_mounts,
-        "command": ["bash", "-lc", _build_task_script(run_req)],
+        "command": ["bash", "-lc", _build_task_script(run_req, privileged_gpu_count)],
         # Without this, a non-zero exit leaves containerStatuses[].state.terminated
         # with an empty message and a bare "Error" reason, burying the actual
         # crash (JAX traceback, fatal-error banner, OOM abort, ...) in logs the
@@ -1111,7 +1193,7 @@ def _build_pod_manifest(
     }
     if run_req.attempt_uid:
         labels[_LABEL_ATTEMPT_UID] = run_req.attempt_uid
-    node_selector = _constraints_to_node_selector(run_req.constraints)
+    node_selector, node_affinity = _constraints_to_node_placement(run_req.constraints)
     if managed_label:
         labels[managed_label] = "true"
     if network is not TaskNetwork.CLUSTER:
@@ -1202,7 +1284,12 @@ def _build_pod_manifest(
     init_containers: list[dict] = []
     if sidecars:
         init_containers.append(
-            _build_logship_sidecar(iris_env["IRIS_TASK_ID"], config.controller_address, config.logship_image)
+            _build_logship_sidecar(
+                iris_env["IRIS_TASK_ID"],
+                config.controller_address,
+                config.logship_image,
+                log_server_address=config.log_server_address,
+            )
         )
         volumes.append(
             {
@@ -1223,7 +1310,10 @@ def _build_pod_manifest(
                     "secret": {
                         "secretName": _task_secret_name(pod_name),
                         "defaultMode": SECRET_FILE_MODE,
-                        "items": [{"key": AWS_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME}],
+                        "items": [
+                            {"key": AWS_STORAGE_CREDENTIALS_FILENAME, "path": AWS_CREDENTIALS_FILENAME},
+                            {"key": AWS_CREDENTIAL_PROCESS_FILENAME, "path": AWS_CREDENTIAL_PROCESS_FILENAME},
+                        ],
                     },
                 }
             )
@@ -1252,6 +1342,8 @@ def _build_pod_manifest(
     # securityContext (see _security_context).
     if run_req.container_profile in (job_pb2.CONTAINER_PROFILE_GVISOR, job_pb2.CONTAINER_PROFILE_SANDBOX):
         spec["runtimeClassName"] = config.sandbox_runtime_class
+    if run_req.container_profile == job_pb2.CONTAINER_PROFILE_USERNS:
+        spec["hostUsers"] = False
     if not isolation.include_service_account:
         spec["automountServiceAccountToken"] = False
         spec["enableServiceLinks"] = False
@@ -1260,6 +1352,8 @@ def _build_pod_manifest(
         node_selector[managed_label] = "true"
     if node_selector:
         spec["nodeSelector"] = node_selector
+    if node_affinity:
+        spec["affinity"] = node_affinity
 
     if gpu_count > 0:
         spec.setdefault("tolerations", []).append(NVIDIA_GPU_TOLERATION)
@@ -1485,7 +1579,7 @@ def _task_update_from_pod(
             **identity,
         )
 
-    if phase == "Running":
+    if phase == _POD_PHASE_RUNNING:
         return TaskUpdate(
             attempt_uid=AttemptUid(entry.attempt_uid),
             task_id=task_id,
@@ -2692,9 +2786,7 @@ class K8sTaskProvider:
                 )
             except ValueError as error:
                 return str(error)
-        if not self.pods.require_coreweave_credentials or request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
-            return None
-        return validate_coreweave_credentials(task_secret_values(request.environment))
+        return None
 
     def egress_allowlist_mode(self, request: controller_pb2.Controller.LaunchJobRequest) -> EgressAllowlistMode:
         allowlist = self.pods.egress_allowlist
@@ -2899,9 +2991,18 @@ class K8sTaskProvider:
     ) -> worker_pb2.Worker.ExecInContainerResponse:
         """Execute a command in a running task pod via kubectl exec."""
         command = list(request.command)
-        pod_name = self._live_pod_name(target)
         effective_timeout: float | None = timeout_seconds if timeout_seconds >= 0 else None
         try:
+            pod_name = self._live_pod_name(target)
+            pod = self.kubectl.get_json(K8sResource.PODS, pod_name)
+            phase = pod.get("status", {}).get("phase", "unknown") if pod is not None else "missing"
+            if phase != _POD_PHASE_RUNNING:
+                return worker_pb2.Worker.ExecInContainerResponse(
+                    error=(
+                        f"Task {target.task_id} attempt {target.attempt_id} has no live container "
+                        f"(pod {pod_name}: {phase})"
+                    )
+                )
             result = self.kubectl.exec(pod_name, command, container="task", timeout=effective_timeout)
             return worker_pb2.Worker.ExecInContainerResponse(
                 exit_code=result.returncode,
@@ -2947,11 +3048,10 @@ class K8sTaskProvider:
 
     def _apply_pod(self, run_req: job_pb2.RunTaskRequest) -> None:
         """Create or update the Pod for a task attempt."""
-        if error := _region_constraint_error(
-            run_req.constraints, sorted(self.descriptor.advertised_attributes.get(WellKnownAttribute.REGION, ()))
-        ):
+        regions = sorted(self.descriptor.advertised_attributes.get(WellKnownAttribute.REGION, ()))
+        if error := _region_constraint_error(run_req.constraints, regions):
             raise PodManifestError(error)
-        manifest = _build_pod_manifest(run_req, self.pods)
+        manifest = _build_pod_manifest(run_req, self.pods, worker_region=regions[0] if len(regions) == 1 else None)
 
         task_id_name = JobName.from_wire(run_req.task_id)
         pod_name = _pod_name(task_id_name, run_req.attempt_id, run_req.attempt_uid)
@@ -3058,7 +3158,9 @@ class K8sTaskProvider:
                 "type": "Opaque",
                 "data": {
                     name: base64.b64encode(value.encode()).decode()
-                    for name, value in secret_file_contents(job_secrets).items()
+                    for name, value in task_secret_files(
+                        job_secrets, storage_directory=Path(STORAGE_SECRETS_DIR)
+                    ).items()
                 },
             }
         )
@@ -3501,7 +3603,7 @@ class K8sTaskProvider:
             )
             updates.append(update)
             phase = pod.get("status", {}).get("phase", "")
-            if phase == "Running":
+            if phase == _POD_PHASE_RUNNING:
                 profile_targets[task_key] = _ProfileTarget(
                     task_id=entry.task_id.to_wire(),
                     attempt_id=entry.attempt_id,

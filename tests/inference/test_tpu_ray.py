@@ -15,7 +15,7 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from fray.types import ResourceConfig, create_environment
 from marin.inference import iris as serving
-from marin.inference import iris_tpu_vllm, iris_vllm, tpu_ray_runtime
+from marin.inference import iris_tpu_vllm, iris_vllm, tpu_ray_runtime, vllm_cache
 from marin.inference.config import (
     IrisConfig,
     RemoteInferenceConfig,
@@ -23,6 +23,7 @@ from marin.inference.config import (
     VllmEngineConfig,
     VllmLauncherType,
 )
+from marin.inference.vllm_cache import VllmCompilationCache, VllmCompilationCacheReference, VllmCompileIdentity
 
 
 def _config(cpu: float = 8):
@@ -46,8 +47,8 @@ def test_failed_ray_supervisor_reports_its_log(tmp_path):
         gang.check_alive()
 
 
-@pytest.mark.parametrize("transient", [False, True])
-def test_iris_follower_only_starts_ray_and_does_not_publish_endpoint(monkeypatch, transient):
+def _run_tpu_follower(monkeypatch, coordinator, on_ray_stop=None) -> tuple[list[dict], MagicMock]:
+    """Run a follower ``run_iris_service`` with a fake coordinator and no real Ray."""
     config = _config(cpu=6.5)
     service = serving.IrisServiceConfig(
         model=config.model, engine=config.engine, iris=config.iris, endpoint_name="/serve/test"
@@ -61,23 +62,18 @@ def test_iris_follower_only_starts_ray_and_does_not_publish_endpoint(monkeypatch
     )
     registry = MagicMock()
     context = SimpleNamespace(registry=registry, resolver=object())
-    coordinator = MagicMock()
-    coordinator.vllm_primary_address.return_value = "127.0.0.1:12000"
-    coordinator.shutdown_requested.side_effect = (
-        [ConnectError(Code.UNAVAILABLE, "temporary outage"), True] if transient else [True]
-    )
-    coordinator.follower_stopped.side_effect = (
-        [ConnectError(Code.NOT_FOUND, "temporary resolver gap"), None] if transient else [None]
-    )
     monkeypatch.setattr(iris_vllm, "_POLL_SECONDS", 0.001)
     process = MagicMock()
     process.poll.return_value = None
+    process.terminate.side_effect = on_ray_stop
     commands = []
     real_popen = subprocess.Popen
 
+    ray_runtime = str(Path(tpu_ray_runtime.__file__).resolve())
+
     def start_process(command, **kwargs):
-        # The vLLM backend imports GitPython lazily, which probes the git executable.
-        if Path(command[0]).name == "git":
+        # Other subprocesses (GitPython's git probe, cache transfer helpers) run for real.
+        if ray_runtime not in command:
             return real_popen(command, **kwargs)
         # Exercise the actual constructed script invocation through argparse.
         # Without safe-path mode, sibling types.py shadows stdlib types before
@@ -104,6 +100,29 @@ def test_iris_follower_only_starts_ray_and_does_not_publish_endpoint(monkeypatch
     monkeypatch.setattr(iris_tpu_vllm.subprocess, "Popen", start_process)
 
     serving.run_iris_service(service)
+    registry.registered.assert_not_called()
+    return commands, process
+
+
+@pytest.mark.parametrize("transient", [False, True])
+def test_iris_follower_only_starts_ray_and_does_not_publish_endpoint(monkeypatch, transient):
+    coordinator = MagicMock()
+    coordinator.vllm_primary_address.return_value = "127.0.0.1:12000"
+    # The leader has no managed compilation cache, so the follower skips restore.
+    coordinator.compilation_cache.return_value = (True, None)
+    outages = [ConnectError(Code.UNAVAILABLE, "temporary outage")] if transient else []
+
+    def state():
+        if outages:
+            raise outages.pop()
+        return iris_vllm._GangState.STOPPING
+
+    coordinator.state.side_effect = state
+    coordinator.follower_stopped.side_effect = (
+        [ConnectError(Code.NOT_FOUND, "temporary resolver gap"), None] if transient else [None]
+    )
+
+    commands, process = _run_tpu_follower(monkeypatch, coordinator)
 
     assert len(commands) == 1
     ray_start = tpu_ray_runtime.ray_start_command(
@@ -111,10 +130,65 @@ def test_iris_follower_only_starts_ray_and_does_not_publish_endpoint(monkeypatch
     )
     # Ray gets the CPUs Iris granted (6.5 rounded down), not a fixed count.
     assert ray_start[ray_start.index("--num-cpus") + 1] == "6"
-    registry.registered.assert_not_called()
+    coordinator.compilation_cache_restored.assert_not_called()
     assert coordinator.follower_stopped.call_count == (2 if transient else 1)
     coordinator.follower_stopped.assert_called_with(1)
     process.terminate.assert_called()
+
+
+def _publish_leader_cache(tmp_path, monkeypatch) -> tuple[VllmCompilationCacheReference, Path]:
+    """Publish a leader cache with one compiled entry; return its reference and the entry's local path."""
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "marin"))
+    monkeypatch.setattr(vllm_cache, "_LOCAL_CACHE_ROOT", tmp_path / "local")
+    leader = VllmCompilationCache.prepare(
+        launcher_identity="tpu",
+        compile_identity=VllmCompileIdentity(model_name_or_path="test/model", extra_cli_args=()),
+        environment={},
+    )
+    entry = Path(leader.environment()["JAX_COMPILATION_CACHE_DIR"]) / "compiled.bin"
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(b"compiled by the leader")
+    leader.publish()
+    reference = leader.reference()
+    assert reference is not None
+    # The leader runs on another host; free this host's workspace for the follower.
+    leader.close()
+    assert not entry.exists()
+    return reference, entry
+
+
+def test_iris_follower_restores_leader_cache_and_removes_it_after_ray_stops(monkeypatch, tmp_path):
+    reference, entry = _publish_leader_cache(tmp_path, monkeypatch)
+    coordinator = iris_vllm.VllmCoordinatorActor("127.0.0.1:12000")
+    coordinator.share_compilation_cache(reference.model_dump_json())
+    events = []
+    record_restore = coordinator.compilation_cache_restored
+    record_stop = coordinator.follower_stopped
+
+    def acknowledge_restore(task_index, restored):
+        events.append(("restore acknowledged", restored, entry.read_bytes()))
+        record_restore(task_index, restored)
+        # The leader serves until shutdown; shut down once this follower restored.
+        coordinator.request_shutdown()
+
+    def acknowledge_stop(task_index):
+        events.append(("follower stopped", entry.exists()))
+        record_stop(task_index)
+
+    monkeypatch.setattr(coordinator, "compilation_cache_restored", acknowledge_restore)
+    monkeypatch.setattr(coordinator, "follower_stopped", acknowledge_stop)
+
+    _run_tpu_follower(monkeypatch, coordinator, on_ray_stop=lambda: events.append(("ray stopped", entry.exists())))
+
+    # Ray workers on this host may read the cache until the gang stops them, so the
+    # cache is removed only after Ray stops and before the leader hears of the stop.
+    assert events == [
+        ("restore acknowledged", True, b"compiled by the leader"),
+        ("ray stopped", True),
+        ("follower stopped", False),
+    ]
+    assert coordinator.compilation_cache_restores() == {1: True}
+    assert coordinator.followers_stopped((1,))
 
 
 def test_ray_head_failure_interrupts_blocked_initialization(monkeypatch, tmp_path):

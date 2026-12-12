@@ -3,6 +3,7 @@
 
 """remote_inference mirrors uncached Hugging Face weights on CPU before reserving accelerators."""
 
+import io
 import os
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
@@ -17,6 +18,7 @@ import pytest
 from click.testing import CliRunner
 from fray.types import ANY_REGION, CpuConfig, JobStatus, ResourceConfig, create_environment
 from iris.resources.state import JobState
+from iris.rpc import job_pb2
 from levanter.model_cache import DEFAULT_COMPLETE_MARKER
 from marin.evaluation.runner import _inference_session, _prepare_all, _RoleStartupError
 from marin.inference.config import (
@@ -32,6 +34,7 @@ from marin.inference.iris import InferenceStartupPhase, RemoteInferenceStartupEr
 from marin.inference.model_preparation import resolve_model_path
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import secret_file_contents, secret_file_environment
+from rigging.timing import Duration
 
 REVISION = "a" * 40
 DRAFT_REVISION = "b" * 40
@@ -129,11 +132,15 @@ def _seed(model: str, revision: str, ttl: int = 14) -> StoragePath:
 
 
 def test_cold_model_is_mirrored_on_cpu_before_the_accelerator_job(serving, monkeypatch):
-    with remote_inference(_config(REVISION)):
+    config = _config(REVISION)
+    timeout = Duration.from_hours(72)
+    config = replace(config, iris=replace(config.iris, task_timeout=timeout))
+    with remote_inference(config):
         pass
 
     assert serving.events == ["prepare", "gpu"]
     (request,) = serving.requests
+    assert request.timeout == timeout
     assert isinstance(request.resources.device, CpuConfig)
     assert request.resources.regions == ["us-east1"]
     assert request.resources.target_cluster == "cw-rno2a"
@@ -331,9 +338,12 @@ def test_cli_prepares_only_a_pinned_cache_before_accelerator_submission(serving,
         def cancel(self):
             serving.events.append("prepare stopped")
 
+    submitted_tags = []
+
     def submit(**kwargs):
         prepare = kwargs["name"].startswith("prepare-model-")
         serving.events.append("prepare" if prepare else "gpu")
+        submitted_tags.append(kwargs["tags"])
         return Job(kwargs["entrypoint"])
 
     client = SimpleNamespace(submit=submit, resolve_endpoint=lambda _endpoint: "https://controller/proxy/serve.test")
@@ -348,7 +358,12 @@ def test_cli_prepares_only_a_pinned_cache_before_accelerator_submission(serving,
 
     monkeypatch.setattr(cli_module, "connect_controller", connect)
     monkeypatch.setattr(cli_module.IrisClient, "remote", remote)
-    result = CliRunner().invoke(cli_module.main, ["org/candidate", "--no-wait", *placement])
+    tracking = ["--tracking-category", "evaluation", "--tracking-gh-issue", "Marin-Community/marin#7"]
+    result = CliRunner().invoke(cli_module.main, ["org/candidate", "--no-wait", *placement, *tracking])
+    # Preparation jobs are root jobs like the service job, so each carries the launch's tags.
+    launch_tags = job_pb2.JobTags(category="evaluation", gh_issue="https://github.com/marin-community/marin/issues/7")
+    submissions = int(prepares) + int(not (prepares and fail))
+    assert submitted_tags == [launch_tags] * submissions
     if prepares and fail:
         assert result.exit_code != 0
         assert serving.events == ["prepare", "prepare stopped"]
@@ -390,19 +405,18 @@ def test_cli_private_model_uses_explicit_secret_through_preparation(monkeypatch,
         events.append("list")
         return [huggingface_hub.RepoFile(path="config.json", size=2, oid="0" * 40)]
 
-    def download(repo, filename, *, revision, local_dir):
-        assert huggingface_hub.get_token() == token
-        assert repo == "org/private" and revision == REVISION
-        events.append("download")
-        if failure == "download":
-            raise OSError("private download access denied")
-        path = Path(local_dir) / filename
-        path.write_text("{}")
-        return str(path)
+    class Hub:
+        def open(self, path, mode="rb", *, revision, block_size):
+            assert huggingface_hub.get_token() == token
+            assert path == "org/private/config.json" and revision == REVISION
+            events.append("download")
+            if failure == "download":
+                raise OSError("private download access denied")
+            return io.BytesIO(b"{}")
 
     monkeypatch.setattr("levanter.model_cache.model_info", model_info)
     monkeypatch.setattr("levanter.model_cache.list_repo_tree", list_repo_tree)
-    monkeypatch.setattr("levanter.model_cache.hf_hub_download", download)
+    monkeypatch.setattr("levanter.model_cache.HfFileSystem", Hub)
 
     class Job:
         job_id = "/test/private-prepare"

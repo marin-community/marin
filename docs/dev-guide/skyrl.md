@@ -10,6 +10,11 @@ Marin invokes the nested `marinskyrl` executable in an isolated child process:
 uv run --isolated --project vendor/skyrl --frozen --extra cpu --no-group dev marinskyrl --help
 ```
 
+`--isolated` builds the environment once in the shared uv cache; without it, uv
+materializes a `vendor/skyrl/.venv` (about 2 GB with the `cpu` extra) in every
+checkout. The `cpu` extra runs on macOS. The `vllm` and `megatron` extras and
+GPU torch builds do not run on macOS; run GPU work through Iris.
+
 The launcher clears the parent's Python environment selection. SkyRL installs
 Marin libraries and Harbor as editable dependencies from this checkout, using
 the paths in `vendor/skyrl/pyproject.toml`. Marin calls SkyRL through the executable.
@@ -17,10 +22,13 @@ See [launching RL experiments](../references/rl-launching.md)
 for the artifact entry point, launch document, and resource configuration.
 For model-owned preset selection, experiment status and saved results, see the
 [RL experiments recipe](../recipes/rl-experiments.md).
+See [Serving Numerical Parity](../references/serving-parity.md) for SkyRL,
+Megatron, and vLLM numerical-parity knobs (router replay, batch invariance, and
+FP32 LM heads).
 
-The Marin CLI uses SkyRL's `cpu` extra. Set `environment.task_sessions.local: {}`
-to enable the local task backend, which probes Linux bubblewrap before task
-admission. Omitting this key or setting it to `null` disables the backend.
+The Marin CLI uses SkyRL's `cpu` extra. Include `local` in
+`environment.task_sessions.factory_order` to enable the local task backend.
+The backend probes Linux bubblewrap during sandbox startup.
 The launcher forwards `iris.container_profile` to the coordinator and trainer;
 local execution requires a successful sandbox capability check.
 
@@ -79,10 +87,79 @@ results.
 The launcher lock targets Linux x86_64, Linux aarch64, and macOS ARM64.
 The pinned Ray release has no Intel macOS wheel.
 
+## Task errors
+
+[rigging.task_errors](https://github.com/marin-community/marin/blob/main/lib/rigging/src/rigging/task_errors.py)
+owns `ErrorCategory`, `RetrySettings` and names shared by task producers and SDKs.
+Each framework owns its remaining categories: Shellbox owns machine and Daytona
+errors, Harbor owns its native errors, and SkyRL owns its rollout errors.
+SkyRL composes the shared, Shellbox and SkyRL maps. Composition rejects names
+assigned by more than one owner.
+
+With error classification enabled, `skyrl_train.task_error_handling` maps
+infrastructure failures to masking, agent failures to zero reward, and passthrough
+failures to the available verifier reward; without it, the projection masks all
+failed rollouts. Unknown names use the configured fallback and emit an error log.
+
+Add a new persisted exception name to its producer's category map. Put a name
+used by several producers in the shared map once. Per-name training overrides
+belong in `ErrorHandlingConfig`.
+
+The shared `ErrorIdentity` records the task error name, category, provider cause, operation,
+provider status, and retry disposition. Native Harbor exception records extend this identity with
+message and traceback details, TaskCompendium grades preserve it, and evaluation JSONL exports it
+under `failure`. Consumers use its stored category and disposition without loading the producer
+framework; structured provider status and permanent causes take precedence.
+
+Configure task retries at `environment.task_sessions.retry`; the settings apply to every task kind
+with a base budget of zero. Mixed-task Snowball and Mochi recipes select one retry for every task
+kind, and checkpoint-evaluation recipes default to one retry unless a launch sets its own. The budget
+counts retries after the first attempt; backoff starts at `min_wait_sec`, grows by `wait_multiplier`
+to `max_wait_sec`, then applies proportional `jitter`. `exclude_exceptions` names never retry, for
+example `[AgentTimeoutError, VerifierTimeoutError]`.
+
+`rigging.task_errors.retry_delay` makes the retry decision for the task worker: only transient
+dispositions retry; permanent and unknown dispositions stay terminal. An authored setup command
+classifies itself at raise time: a timed-out or signal-killed command retries on a fresh machine,
+while a normal non-zero exit is the task's own failure. The worker retries only attempts with no
+recorded rollout steps and confirmed cleanup, and it keeps passthrough results terminal so retries
+do not discard usable verifier output; failures after sampled work retain their original retry
+disposition but do not restart the task.
+
 ## Run records
 
 Native receipts and numeric metrics use the [FineStore run-record contract](https://github.com/marin-community/marin/blob/main/lib/finestore/README.md#package-boundary).
 See [RL launching](../references/rl-launching.md) for checkpoint continuation and retry procedures.
+
+Native task workers commit completed train and evaluation rollouts under
+`<export_path>/run-records` before buffer admission. Evaluation answers link
+to `rollout_attempts` by rollout ID. A retry has its own rollout ID and
+records the same group and repetition with a higher retry index.
+
+`rollout_conversations` stores one transcript per row. Read it with
+`finestore.rl.rollouts.read_rollout_conversation` using the catalog's FineStore
+URI and the attempt ID, rollout ID and conversation index. Each transcript
+holds ordered messages with plain text in `content` and structured content in
+`content_json`. Generations keep the exact request options and token IDs, with
+sampled log probabilities and per-token policy steps when the engine supplies
+them. Grades for a specific response sit with that response. Attempt rows
+hold the input artifact and pre-filter row index, the worker's outcome, and the
+attempt-level grader results with captured process streams and truncation flags.
+FineStore commits both tables with the captured file blobs.
+The attempt's `policy_step` identifies the training lease. For an evaluation,
+`evaluation_step` identifies its checkpoint in the evaluation table.
+The archive keeps the grader's captured streams as emitted by the capture layer.
+
+`finestore.rl.run_records.read_attempt(export_path, attempt_id)` returns shared
+metadata in `rollout_metadata`. The tokenizer source, revision, and vocabulary
+fingerprint identify the vocabulary for decoding token IDs. The record also
+identifies the inference backend. Use the input row to recover each task's
+grader configuration and the resolved launch config for run-wide settings.
+
+Pass the catalog's FineStore URI, attempt ID, and group ID to
+`finestore.rl.rollouts.read_rollout_group` to assemble the group's records,
+including masked and rejected rollouts. SkyRL keeps optimizer rows in its
+runtime buffer. Static preference pairs use the sampled trajectory sink.
 
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.
@@ -149,6 +226,40 @@ The driver builds batches by default. Recipes that support policy-worker slicing
 
 Outcome estimators and SFT/uniform support scalar and per-turn token rewards. Unexpected loop, teacher or route metadata reports its group uid. Worker mismatch metrics omit p95/p99/p999, ESS, KL/chi-square and collapse-tail statistics, plus rollout/train probability-difference standard deviation. Two-phase payload sharing precedes rank reads and assembly (`timing/load_worker_batch`). Resume rebuilds per-row summaries with bounded parallel reads for either builder. Checkpoints work in either mode.
 
+## S3 checkpoint staging
+
+SkyRL assigns checkpoint records to policy ranks before copying them into CPU
+memory. Each rank streams its assigned records to S3 and releases buffer space
+as it serializes them. Training can resume after all ranks have copied their
+records and Megatron has written its small local control files. The resume
+marker is published after all shards and trainer state have committed.
+
+`trainer.policy.megatron_config.checkpoint_max_staged_host_bytes` sets the per-policy-rank budget. The default is 16 GiB.
+When the largest rank's share fits in its buffer, the remaining upload
+can overlap the next update. If a share exceeds the buffer, staging waits as
+records drain. A single record larger than the budget runs alone. Leave room on
+each node for the buffers of all its ranks and their separate multipart upload
+buffers. Each rank logs its assigned bytes and peak staged bytes.
+
+With `fully_reshardable` optimizer checkpoints, Megatron gathers optimizer
+state on DP rank zero for each model slice before staging. That rank can
+dominate the save, and its gathered state consumes host memory in addition to
+the staging budget. Mochi uses `dp_reshardable`, which leaves optimizer shards
+on their owning ranks and supports changing DP geometry on restore. Changing
+TP, PP, CP, or EP geometry while preserving optimizer state requires a checkpoint
+saved in a compatible format.
+
+If a native resume fails after a layout change, restore the saved layout to
+recover training state. To use a new layout with a fresh optimizer, start a new
+run from the checkpoint's Hugging Face policy export with
+`trainer.resume_mode=none`. Mochi's MuonH loader uses the configured optimizer
+format to interpret the saved state. Changing that setting during resume does
+not convert a saved checkpoint.
+
+`timing/save_checkpoints` includes rollout-state collection, snapshot
+preparation, and the staging wait. `timing/checkpoint_upload_blocking`
+measures the later wait when a complete checkpoint is required.
+
 ## CI checks
 
 The `skyrl-wheel` unit lane checks the independent lock and runs the packaging,
@@ -170,11 +281,7 @@ Check the lock locally with:
 uv lock --project vendor/skyrl --check
 ```
 
-`Marin - SkyRL Nightly` runs on-policy distillation, Grug/Megatron training and
-serving checks, and asynchronous GPU CatCount at 09:00 UTC from the checked-out
-Marin revision. Its Grug CUTLASS kernel check runs weekly or by manual selection;
-see [the workflow](https://github.com/marin-community/marin/blob/main/.github/workflows/marin-skyrl-nightly.yaml)
-for the selected tests. `Marin - SkyRL CPU Nightly` runs CatCount
+`Marin - SkyRL CPU Nightly` runs CatCount
 learning and checkpoint/resume gates at 06:00 UTC using the nested lock.
 
 ## Grug training communication
@@ -260,7 +367,7 @@ generator:
     enable_return_routed_experts: true
     compilation_config:
       mode: 3
-      cudagraph_mode: PIECEWISE
+      cudagraph_mode: FULL_AND_PIECEWISE
       splitting_ops:
         - vllm::unified_attention_with_output
         - vllm::unified_kv_cache_update
@@ -375,18 +482,26 @@ generator:
       moe_backend: triton
 ```
 
-The four-GPU gate is
-`skyrl-train/tests/gpu/test_grug_megatron.py::test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_two_updates`.
-It runs an initial publication and two train/sleep/wake/publication/generation cycles.
+The four-GPU gate runs an initial publication and two train/sleep/wake/publication/generation cycles.
 After each update it exports the policy checkpoint, then compares the serving ranks'
 dense and expert tensors byte-for-byte with a fresh vLLM load of that export. Fixed-input
 prompt log-probabilities use a maximum absolute tolerance of `2e-3` for BF16 kernel-order
-variation; stale or swapped experts must still fail the exact tensor comparison. Run this
-gate on four H100s before relying on a new runtime revision for colocated training:
+variation. Stale or swapped experts must still fail the exact tensor comparison.
+
+Submit the test from the root of your local Marin checkout using your Iris login.
+The example requests four H100s on one node in `cw-rno2a`. Use your H100 cluster
+as the target if it differs.
 
 ```bash
-gh workflow run marin-skyrl-nightly.yaml --ref <branch> \
-  -f grug_tests='skyrl-train/tests/gpu/test_grug_megatron.py::test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_two_updates'
+test_file=skyrl-train/tests/gpu/test_grug_megatron.py
+test_name=test_grug_megatron_four_gpu_colocated_expert_block_matches_fresh_load_after_two_updates
+uv run iris --cluster=marin job run --target-cluster cw-rno2a \
+  --tracking-category ci-testing --description "Check SkyRL colocated expert-block weight sync" \
+  --enable-extra-resources --gpu H100x4 --cpu 32 --memory 256GB --disk 200GB --timeout 7200 \
+  --no-sync --include 'vendor/skyrl/skyrl-train/tests/**/*' \
+  -e GRUG_MEGATRON_TESTS "${test_file}::${test_name}" \
+  -- env -u PYTHONPATH -u UV_PROJECT_ENVIRONMENT -u UV_WORKING_DIRECTORY -u VIRTUAL_ENV \
+  bash vendor/skyrl/skyrl-train/ci/marin_nightly/run_grug_megatron.sh
 ```
 
 ## Train, resume, and evaluate through Marin
@@ -441,12 +556,12 @@ recipe = SkyRLRecipe(
 Serialize `recipe.to_skyrl()` to YAML for `SkyRLSpec.config_yaml`. Supply the seed and checkpoint
 retention through the launch envelope. Closed sections reject unknown and launcher-owned fields;
 open mappings also check owned paths. `merge` and `with_settings` apply explicit overrides.
-An explicit empty mapping is retained, including `environment.task_sessions.local: {}`.
+Set the enabled task backends with `environment.task_sessions.factory_order`.
 
 After changing SkyRL YAML or group options, regenerate the author classes from the nested environment:
 
 ```bash
-uv run --project vendor/skyrl --frozen --extra cpu --no-group dev python vendor/skyrl/scripts/generate_recipe_schema.py
+uv run --isolated --frozen --project vendor/skyrl --extra cpu --no-group dev python vendor/skyrl/scripts/generate_recipe_schema.py
 ```
 
 Types and open mappings that YAML cannot express belong in `vendor/skyrl/scripts/recipe_schema_sidecar.py`.
@@ -473,3 +588,33 @@ correctness, better generated answers, or preserved behavior. The callback does
 not select checkpoints, enforce preservation gates, or stop training.
 Missing or misaligned scores fail that step's scoring: the trainer logs a
 warning, omits the step's reference metrics and JSONL, and continues training.
+
+## Outcome-gated loop judge
+
+`generator.loop_judge.enabled=true` (default off) enables the frozen-rubric LLM
+loop judge in TaskCompendium rollout workers. Judging needs a judge endpoint:
+set the job's `environment.task_sessions.remote_judge` session (`base_url` and
+`api_key_env`) — a launch with judging enabled and no session fails at launch
+translation. The launch also derives the trace root as
+`<ctx.output_path>/trace_jobs/loop_judge_traces`; the recipe never sets it.
+
+**Which rows are judged:** each verified failure with a nonpositive raw outcome
+and an eligible loss mask, individually — including failures inside mixed
+pass/fail groups. Passes, baseline-excluded rows, and eval rows are never
+judged (eval rows record verdicts without changing rewards).
+
+**Effect:** a `looping` or `rambling` verdict applies `-penalty` to the row's
+terminal reward (down to `reward_floor`, default −2.0, `0` disables); the
+charge is recorded under the row's `reward_shaping_components.loop_judge`, on
+top of existing shaping. Raw verifier rewards remain in `unshaped_rewards`.
+
+**Failure behavior:** judge transport or parse failures apply no penalty and
+count under `generate/loop_judge/fail_closed_transport` / `fail_closed_parse`.
+Trace-storage errors fail the run rather than train on an unrecorded verdict.
+Every attempted call writes a JSON trace (input, verdict, reply, usage,
+latency, error) to the trace root before any penalty applies.
+
+**Metrics:** per-step `generate/loop_judge/` counters sum calls, flags,
+failures, token counts, latency, and penalties; `latency_total / calls` is the
+mean call latency. `max_concurrent` (default 4) bounds concurrent calls per
+worker; a group's admission waits for its verdicts.

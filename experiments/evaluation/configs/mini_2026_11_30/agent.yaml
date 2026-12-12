@@ -1,0 +1,126 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+# The marin-2026-11-30 mini's agent evaluations, served apart from the chat ones so that chat load does not use up
+# the episodes' time limits. README.md says how the items were chosen and how to launch them.
+
+evaluations:
+  tb2:
+    benchmark: terminal-bench-2.1
+    protocol: full-context
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
+      source_rows:
+        - "tasks/0a2b4de73bc67c68ee26f339deaee2efa580f134c2c33edb536a5dbff9a85f9d.tar.gz:0"
+        - "tasks/5d5b77f2390a8412a7a07defbd3274e2aade7506fb29c90eb8026bea4ce5bcfa.tar.gz:0"
+        - "tasks/68dba98dd95e0254eafd015549a2de2f8dd44a814bb817b6042125102188289c.tar.gz:0"
+        - "tasks/d7f1af298c217bbc18bf0b2a53118a43edebf4ec551985e5aef9e40912a3659b.tar.gz:0"
+        - "tasks/eb892fe405a48306158559317db22be7a418b4dc36fda04e9f6388f2566e49aa.tar.gz:0"
+        - "tasks/ed471dec462952f642b961f66b3176b973e9c00c63acf56f32a087921d02910e.tar.gz:0"
+  ds-1000:
+    benchmark: ds-1000
+    protocol: full-context
+    run:
+      concurrency: 32
+      source_rows:
+        - "tasks/114.tar.gz:0"
+        - "tasks/159.tar.gz:0"
+        - "tasks/163.tar.gz:0"
+        - "tasks/166.tar.gz:0"
+        - "tasks/196.tar.gz:0"
+        - "tasks/203.tar.gz:0"
+        - "tasks/224.tar.gz:0"
+        - "tasks/257.tar.gz:0"
+        - "tasks/300.tar.gz:0"
+        - "tasks/344.tar.gz:0"
+        - "tasks/387.tar.gz:0"
+        - "tasks/389.tar.gz:0"
+        - "tasks/405.tar.gz:0"
+        - "tasks/429.tar.gz:0"
+        - "tasks/479.tar.gz:0"
+        - "tasks/517.tar.gz:0"
+        - "tasks/558.tar.gz:0"
+        - "tasks/574.tar.gz:0"
+        - "tasks/580.tar.gz:0"
+        - "tasks/6.tar.gz:0"
+        - "tasks/616.tar.gz:0"
+        - "tasks/671.tar.gz:0"
+        - "tasks/677.tar.gz:0"
+        - "tasks/692.tar.gz:0"
+        - "tasks/704.tar.gz:0"
+        - "tasks/73.tar.gz:0"
+        - "tasks/736.tar.gz:0"
+        - "tasks/754.tar.gz:0"
+        - "tasks/759.tar.gz:0"
+        - "tasks/773.tar.gz:0"
+        - "tasks/781.tar.gz:0"
+        - "tasks/824.tar.gz:0"
+        - "tasks/841.tar.gz:0"
+        - "tasks/854.tar.gz:0"
+        - "tasks/89.tar.gz:0"
+        - "tasks/899.tar.gz:0"
+        - "tasks/956.tar.gz:0"
+        - "tasks/983.tar.gz:0"
+        - "tasks/99.tar.gz:0"
+        - "tasks/990.tar.gz:0"
+  ot-tblite:
+    benchmark: ot-tblite
+    protocol: full-context
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
+      source_rows:
+        - "tasks/book-portfolio-analysis.tar.gz:0"
+        - "tasks/breast-cancer-mlflow.tar.gz:0"
+        - "tasks/cpp-daemon-sighup-segfault.tar.gz:0"
+        - "tasks/publisher-market-analysis-v2.tar.gz:0"
+        - "tasks/scan-linux-persistence-artifacts.tar.gz:0"
+        - "tasks/sign-vector-game.tar.gz:0"
+  swebench-multilingual:
+    benchmark: swebench-multilingual-100
+    protocol: full-context
+    run:
+      concurrency: 32
+      task_machine:
+        image_build: declarative
+      source_rows:
+        - "tasks/apache__druid-16875.tar.gz:0"
+        - "tasks/apache__lucene-12212.tar.gz:0"
+        - "tasks/briannesbitt__carbon-3073.tar.gz:0"
+        - "tasks/fluent__fluentd-3608.tar.gz:0"
+        - "tasks/fmtlib__fmt-1683.tar.gz:0"
+        - "tasks/laravel__framework-53914.tar.gz:0"
+        - "tasks/micropython__micropython-13039.tar.gz:0"
+        - "tasks/nushell__nushell-13246.tar.gz:0"
+  swebench-pro-hard:
+    benchmark: swebench-pro-hard
+    protocol: full-context
+    run:
+      concurrency: 10
+      task_machine:
+        image_build: declarative
+      source_rows:
+        - "tasks/instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e.tar.gz:0"
+        - "tasks/instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59.tar.gz:0"
+        - "tasks/instance_element-hq__element-web-772df3021201d9c73835a626df8dcb6334ad9a3e-vnan.tar.gz:0"
+        - "tasks/instance_flipt-io__flipt-cd18e54a0371fa222304742c6312e9ac37ea86c1.tar.gz:0"
+        - "tasks/instance_internetarchive__openlibrary-322d7a46cdc965bfabbf9500e98fde098c9d95b2-v13642507b4fc1f8d234172bf8129942da2c2ca26.tar.gz:0"
+        - "tasks/instance_protonmail__webclients-e65cc5f33719e02e1c378146fb981d27bc24bdf4.tar.gz:0"
+  swebench-science:
+    benchmark: swebench-science
+    protocol: full-context
+    run:
+      concurrency: 16
+      task_machine:
+        image_build: declarative
+      source_rows:
+        - "tasks/task_007.tar.gz:0"
+        - "tasks/task_017.tar.gz:0"
+        - "tasks/task_027.tar.gz:0"
+        - "tasks/task_029.tar.gz:0"
+        - "tasks/task_057.tar.gz:0"
+        - "tasks/task_081.tar.gz:0"
+        - "tasks/task_098.tar.gz:0"
+        - "tasks/task_101.tar.gz:0"

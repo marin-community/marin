@@ -18,7 +18,7 @@ from levanter.trainer_state import TrainerState
 from levanter.testing.helpers import skip_if_no_torch
 
 
-def test_eval_lm():
+def test_eval_lm(local_gpt2_tokenizer_path):
     # just testing if eval_lm has a pulse
     # save a checkpoint
     model_config = LlamaConfig(
@@ -31,7 +31,7 @@ def test_eval_lm():
 
     with tempfile.TemporaryDirectory() as f:
         try:
-            data_config, _ = tiny_corpus.construct_small_data_cache(f)
+            data_config, _ = tiny_corpus.construct_small_data_cache(f, tokenizer=local_gpt2_tokenizer_path)
             tok = data_config.the_tokenizer
             Vocab = haliax.Axis("vocab", len(tok))
             model = LlamaLMHeadModel.init(Vocab, model_config, key=jax.random.PRNGKey(0))

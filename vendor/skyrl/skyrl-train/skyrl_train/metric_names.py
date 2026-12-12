@@ -7,7 +7,14 @@ ENVIRONMENT_METRIC_PREFIX = "environment/"
 GENERATE_OUTCOME_METRIC_PREFIX = "generate/outcome/"
 EVAL_OUTCOME_METRIC_PREFIX = "eval/all/outcome/"
 IDENTITY_AWARE_REWARD_METRIC_PREFIX = "generate/reward_shaping/identity_aware"
+LOOP_JUDGE_METRIC_PREFIX = "generate/loop_judge/"
 TASK_ROLLOUT_METRIC_PREFIX = "generate/task_rollout/"
+# Masked-timeout counts: they sum across batches, and the fraction is derived
+# from the summed counts at aggregation. Emitting the counts and the derived
+# fraction under the same prefix keeps them discoverable together.
+MASKED_TIMEOUTS_METRIC = f"{TASK_ROLLOUT_METRIC_PREFIX}masked_timeouts"
+TIMEOUTS_METRIC = f"{TASK_ROLLOUT_METRIC_PREFIX}timeouts"
+MASKED_TIMEOUT_FRACTION_METRIC = f"{TASK_ROLLOUT_METRIC_PREFIX}masked_timeout_fraction"
 TIS_ALIGNED_TOKENS_METRIC = "generate/tis/aligned_tokens"
 TIS_METRIC_PREFIX = TIS_ALIGNED_TOKENS_METRIC.removesuffix("aligned_tokens")
 TIS_EXACT_MATCH_FRACTION_METRIC = "generate/tis/exact_match_fraction"

@@ -5,13 +5,14 @@
 
 import json
 
+from shellbox.image import TaskResource
 from verifyit.closure_scoring import ClosureFormat
 from verifyit.json_objects import unique_object
 from verifyit.spec import StructureClosureSpec
 
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import ConversationInput, Source, TaskResource, TaskSpec, TextMessage
+from taskcompendium.models import ConversationInput, Source, TaskSpec, TextMessage
 from taskcompendium.pipeline.models import ImportRejection, NormalizationChange, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 

@@ -61,7 +61,6 @@ def convert_facts_grounding(row: RawRow, context: ConversionContext) -> TaskSpec
         transport_budget=JUDGE_TRANSPORT_BUDGET,
     )
     environment = required_grader_environment(context)
-    environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})
     task = conversation_task(
         row,
         events=(TextMessage(role="user", content=row.data["full_prompt"]),),

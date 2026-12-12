@@ -32,7 +32,7 @@ from cloud.iris.launch_config import load_launch_config
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 from cloud.iris.tests.model_snapshot_fixtures import memory_model_snapshot
 from marinskyrl.speculative_decoding import SpeculatorModelConfig
-from marinskyrl.hf_model import HuggingFaceModelCache
+from skyrlrecipe.model_staging import HuggingFaceModelCache
 from marinskyrl.resource_locator import RolloutModelLoading
 
 
@@ -189,8 +189,12 @@ def test_model_only_artifact_uses_independently_validated_pinned_tokenizer(
 
 def test_staged_models_are_written_as_structured_config(tmp_path, monkeypatch) -> None:
     identity = "sha256:" + "a" * 64
-    policy = task_runtime.PreparedPolicyModel("s3://models/policy", identity, "/tmp/policy-metadata")
-    tokenizer = task_runtime.PreparedPolicyTokenizer("/tmp/tokenizer-metadata")
+    policy = task_runtime.PreparedPolicyModel(
+        source_uri="s3://models/policy", source_identity=identity, local_path="/tmp/policy-metadata"
+    )
+    tokenizer = task_runtime.PreparedPolicyTokenizer(
+        source_uri="org/tokenizer", revision="b" * 40, local_path="/tmp/tokenizer-metadata"
+    )
     draft = SpeculatorModelConfig(
         source_uri="s3://models/tmp/ttl=14d/draft",
         source_identity=identity,
@@ -208,7 +212,7 @@ def test_staged_models_are_written_as_structured_config(tmp_path, monkeypatch) -
                     "engine_init_kwargs": {"served_model_name": "policy"},
                     "speculative_decoding": {"model": {"source_uri": "old", "source_identity": "old"}},
                 },
-                "data": {"train_data": [], "val_data": [], "terminal_bench_data": []},
+                "data": {"train_data": [], "val_data": []},
             },
         }
     )
@@ -222,6 +226,7 @@ def test_staged_models_are_written_as_structured_config(tmp_path, monkeypatch) -
     assert resolved.skyrl.trainer.policy.model.source_uri == "s3://models/policy"
     assert resolved.skyrl.trainer.policy.model.tokenizer_path == "/tmp/tokenizer-metadata"
     assert resolved.skyrl.trainer.policy.model.tokenizer_revision is None
+    assert resolved.skyrl.runtime.tokenizer_source == {"uri": "org/tokenizer", "revision": "b" * 40}
     assert resolved.skyrl.trainer.ref.model.tokenizer_path == "/tmp/tokenizer-metadata"
     assert resolved.skyrl.trainer.ref.model.tokenizer_revision is None
     assert resolved.skyrl.generator.speculative_decoding.model.source_uri == draft.source_uri
@@ -256,6 +261,7 @@ def test_staged_policy_model_supplies_its_embedded_tokenizer(tmp_path, monkeypat
     assert tokenizer is None
     path = _write_final_config(launch_config, policy_model=policy, policy_tokenizer=tokenizer, draft_model=None)
     resolved = OmegaConf.load(path)
+    assert resolved.skyrl.runtime.tokenizer_source == {"uri": policy.source_uri, "revision": None}
     for role in ("policy", "ref"):
         model = resolved.skyrl.trainer[role].model
         assert model.path == policy.local_path

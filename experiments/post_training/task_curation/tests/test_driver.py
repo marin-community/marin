@@ -1,7 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import asyncio
 import json
 import os
 import shutil
@@ -14,31 +13,31 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from finestore.rl.curation import CurationCatalog
+from finestore.rl.status_taxonomy import DataRestriction
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.machine import Command, HostImage, Mount, NetworkPolicy
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from shellbox.machine import HostImage, Mount, NetworkPolicy
+from taskcompendium.pipeline.controls import control_machine_spec
 from taskcompendium.pipeline.inputs import SourceFormat
-from taskcompendium.runtime.environment import prepare_machine_spec
+from taskcompendium.runtime.environment import resolve_host_environment
 from taskcompendium.runtime.local import LocalRuntime, local_runtime
 from zephyr.readers import load_parquet
 
 from experiments.post_training.glm import GLM_BULK_TOKEN_ENV
 from experiments.post_training.task_curation import pipeline as processor
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
-from experiments.post_training.task_curation.driver import main
+from experiments.post_training.task_curation.driver import corpus_sources, main
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.images.build import environment_artifact
 from experiments.post_training.task_curation.pipeline import (
-    CampaignMachines,
     CurationRecipe,
     HfSource,
     environment_requirements,
     process_rows,
 )
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 from experiments.post_training.task_curation.tests.image_builds import (
     DATA_PATH,
     REPOSITORY,
@@ -62,7 +61,13 @@ def catalog(monkeypatch, tmp_path):
             **{
                 name: RlDataSource(
                     pipeline=process_rows,
-                    info=SourceInfo(id=f"fixture:{name}", title=name, origin="fixture"),
+                    info=SourceInfo(
+                        data_restriction=DataRestriction.OPEN,
+                        upstream_dataset=name,
+                        upstream_name=name,
+                        build_path="test",
+                        origin=SourceOrigin.MARIN,
+                    ),
                     config=pipeline,
                 )
                 for name, pipeline in pipelines.items()
@@ -125,11 +130,6 @@ def test_local_canary_cannot_write_an_explicit_production_catalog(tmp_path, cata
 def test_local_environments_grade_in_the_worker_with_the_runtime_built_from_their_lock(tmp_path, monkeypatch, request):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "prefix"))
     install_fake_build_tools(tmp_path, monkeypatch)
-    # The factory probes for a working bubblewrap; CI hosts cannot build sandboxes.
-    monkeypatch.setattr(
-        "shellbox.backends.local.machine._working_bwrap",
-        lambda candidates, system_directories, mounts, environment: Path("/usr/bin/bwrap"),
-    )
     environment = Environment(
         requirements=REQUIREMENTS,
         files={DATA_PATH: install_fake_archive(monkeypatch)},
@@ -137,10 +137,9 @@ def test_local_environments_grade_in_the_worker_with_the_runtime_built_from_thei
     )
     (artifact,) = run(environment_artifact(environment, REPOSITORY))
     monkeypatch.setattr(LocalRuntime, "ensure_built", lambda self: self.root.mkdir(parents=True))
-    machines = CampaignMachines()
     requirements = environment_requirements(environment, artifact)
-    factory, spec = machines.machine(requirements, 2048)
-    spec = prepare_machine_spec(requirements, factory, spec, {})
+
+    spec = resolve_host_environment(requirements, control_machine_spec(requirements, 2048), {})
     runtime = local_runtime(artifact.lock_url)
     request.addfinalizer(lambda: shutil.rmtree(runtime.root, ignore_errors=True))
     assert runtime.root.is_dir()
@@ -162,14 +161,6 @@ def test_remote_planning_uses_cw_instead_of_ambient_gcs(tmp_path, catalog, monke
     plan = json.loads(result.output)
     assert plan["chunk_storage_prefix"] == f"{root or 's3://marin-us-east-02a/marin'}/.zephyr/rl-data-campaign"
     assert os.environ["MARIN_PREFIX"] == previous
-    assert not (tmp_path / "report.json").exists()
-
-
-def test_gvisor_image_backend_requires_an_in_cluster_driver(tmp_path, catalog, monkeypatch):
-    monkeypatch.setattr("experiments.post_training.task_curation.driver.get_job_info", lambda: None)
-    options = [*arguments(tmp_path), "--image-backend", "gvisor"]
-    missing = CliRunner().invoke(main, options)
-    assert missing.exit_code == 2
     assert not (tmp_path / "report.json").exists()
 
 
@@ -258,7 +249,7 @@ def test_dataset_cli_runs_own_ingestion_without_review_controller_or_build_setti
     runner = CliRunner()
     planned = runner.invoke(main, options)
     assert planned.exit_code == 0, planned.output
-    assert len(json.loads(planned.output)["sources"]) == 1
+    assert len(json.loads(planned.stdout)["sources"]) == 1
     assert not report.exists()
     assert not (tmp_path / "downloads").exists()
     assert not (tmp_path / "artifacts").exists()
@@ -267,6 +258,7 @@ def test_dataset_cli_runs_own_ingestion_without_review_controller_or_build_setti
         with set_current_client(client):
             executed = runner.invoke(main, [*options, "--run"])
         assert executed.exit_code == 0, executed.output
+        assert not (report.parent / "corpus.json").exists()
         outcome = json.loads(report.read_text())["sources"][0]
         result = outcome["result"]
         assert json.loads(StoragePath(result["outputs"]["numbers"]).read_text()) == expected
@@ -355,21 +347,6 @@ def test_recipe_cli_requires_model_settings_only_when_review_is_chosen(tmp_path,
         assert [row["source_row"] for row in rows] == ["rows.jsonl:0"]
     finally:
         client.shutdown()
-
-
-def test_shell_only_campaign_does_not_load_ports_catalog(tmp_path):
-    machines = CampaignMachines(simulator_catalog=(tmp_path / "absent-catalog.json").as_uri())
-    factory, spec = machines.machine(EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR), 2048)
-
-    async def check():
-        machine = await factory.create(spec)
-        try:
-            result = await machine.run(Command(("sh", "-c", "echo hello > answer; cat answer")))
-            assert (result.exit_code, result.stdout) == (0, b"hello\n")
-        finally:
-            await machine.close()
-
-    asyncio.run(check())
 
 
 def test_local_sample_reviews_selected_tasks_and_reuses_request_cache(tmp_path, monkeypatch, review_server):
@@ -541,3 +518,8 @@ def test_full_campaign_grades_incomplete_curation_before_reporting_failure(tmp_p
     recovered = json.loads((cache / "campaigns/campaign.json").read_text())
     assert recovered["sources"][0]["status"] == "completed"
     assert recovered["sources"][0]["path"] != outcome["path"]
+
+    corpus = corpus_sources(str(cache / "campaigns/corpus.json"))
+    assert corpus.population == "admitted"
+    assert corpus.roots.keys() == {source.info.id}
+    assert list((Path(corpus.roots[source.info.id]) / "final").glob("*.parquet"))

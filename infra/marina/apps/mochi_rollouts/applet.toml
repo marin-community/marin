@@ -1,0 +1,6 @@
+applet_id = "4e4b5c39-f669-4d7c-bc16-89eefd8c1df4"
+source_paths = ["infra/marina/apps/evaldash/web", "infra/marina/web"]
+title = "Mochi rollouts"
+description = "Browse retained Mochi training rollouts or open rollout data from object storage."
+python_entrypoint = "server.app:create_api"
+build_command = "npm ci --prefix ../evaldash/web --no-audit --no-fund && node ../evaldash/web/node_modules/vue-tsc/bin/vue-tsc.js --project web/tsconfig.json && node web/build.mjs"

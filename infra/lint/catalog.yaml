@@ -209,6 +209,7 @@ lanes:
   - ml-guard-after-error
   - ml-naive-path-join
   - ml-raw-fsspec-io
+  - ml-raw-path-training-data
 - name: cruft
   prompt: |-
     # Marin lint rules — Cruft lane
@@ -264,6 +265,7 @@ lanes:
   - ml-stale-inline-comment
   - ml-docstring-contradicts-impl
   - ml-rotting-historical-ref
+  - ml-doc-impl-bloat
 - name: meta
   prompt: |-
     # Marin lint rules — Meta lane
@@ -285,8 +287,10 @@ lanes:
       overloaded function, a swallowed exception), stay silent — its lane will catch
       it. Fire only where a hunk-scoped pass structurally cannot see the problem: it
       spans files, lives in an unchanged file, or is a property of the whole change.
-    - **This lane runs only on larger diffs** (>100 changed lines). On small PRs it
-      does not run at all, so do not worry about tiny changes here.
+    - **Start at a consumer.** Work out what it needs before assessing the shape
+      the diff gives it.
+      When context could settle a design concern, trace a real use before
+      deciding whether to report it.
 
     These rules are higher-judgment than the local lanes; lean hard on each rule's
     confidence floor and its suppressors, and where a rule says so, phrase the finding
@@ -297,6 +301,8 @@ lanes:
   min_diff_lines: 100
   rules:
   - ml-there-must-be-a-better-way
+  - ml-conflated-pr-scope
+  - ml-concept-sprawl
   - ml-data-clump-threaded
   - ml-shotgun-surgery
   - ml-echo-across-files

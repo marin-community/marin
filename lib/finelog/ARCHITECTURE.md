@@ -226,12 +226,12 @@ A process claims each table's fence at recovery (or at first commit for a runtim
 Recovery is metadata-only: load each table's durable state, claim the fence, rebuild the SQLite projection when it is behind HEAD, and seed the sequence allocator past the published high-water mark — no data objects are downloaded, and cache contents never create visibility. Two states need recognition rather than rebuild:
 
 - A durable state whose active and desired versions are both the legacy version 0 (an aborted first migration) selects the legacy path as authority. Recovery keeps the claimed fence, rebuilds nothing, and the retained HEAD neither blocks the boot nor prevents re-registering the table.
-- A version-0 segment entry whose source points into the legacy archive rather than the object layout (an archive-only row retained until retirement) is rollback bookkeeping; cold recovery skips it, because its bytes are not in the object layout.
+- A version-0 segment entry whose source points into the legacy archive rather than the object layout (an archive-only row retained until retirement) is rollback bookkeeping; cold recovery skips it, because its bytes are not in the object layout. Retirement does not release its archive key, because the table never deletes archive files; collection prunes an archive key that an older state released, without deleting the file.
 - A remote root holding catalog documents but no HEAD marks the table degraded (see "Durable state" above): serving and local accumulation continue, publication is refused until an operator restores HEAD and restarts.
 
 ## Migration: legacy table → object-native
 
-The only trigger is a `RegisterTable` RPC carrying a `TableSpec` (`server/stats_service.rs`). There is no migration service, no activation RPC, and no startup automation. A table opts in via `operating_policy.l0_mode = L0_MODE_OBJECT_STORE`; the default remains `LEGACY_LOCAL`.
+A table opts in via a `RegisterTable` RPC carrying a `TableSpec` with `operating_policy.l0_mode = L0_MODE_OBJECT_STORE` (`server/stats_service.rs`). There is no migration service and no activation RPC. Under object-store acknowledgement, a new table registered without a `TableSpec` gets a version-1 object-backed one, and startup gives one to each version-0 table that was never written and has no forwarding cursor (`Store::convert_unwritten_legacy_tables`). Otherwise the default remains `LEGACY_LOCAL`, and a version-0 table with rows needs the migration below.
 
 Registration classifies the change (`store/table_spec.rs::definition_requires_rewrite`):
 
@@ -275,22 +275,12 @@ Separately, `finelog-migrate` (in the image) is the older one-off `telemetry_v1`
 2. **Shadow mode over a copied store**: copy a real store's *local* directory (catalog SQLite + newest segments + `.fidx` sidecars — not the bucket, which holds no index bundles), then boot `finelog-server --mode shadow --log-dir <copy>`. Shadow runs no maintenance — nothing compacts, evicts, migrates, or publishes — so the copy is a pure read rehearsal. The server refuses shadow with a `gs://`/`s3://` remote or forwarding configured. The benchmark harnesses (`finelog.benchmarks.query_measurement`, `log_query_bench`, `grafana_dashboard_bench`) run result-digest and latency comparisons against such a copy; `--debug-admin` additionally exposes `/debug/maintain`, `/debug/segments`, and `/debug/backdate` for parity harnesses (never in production).
 3. **Migration rehearsal on the copy**: boot the copy in *live* mode with `--remote-log-dir` pointing at a disposable prefix (a local directory or a `ttl=1d` GCS path), register the object-backed TableSpec, and let maintenance run the version-0 import end to end — backfill, activation, observation, retirement — comparing row counts, sequence coverage, and order-independent per-column query digests against the shadow baseline before migration, after migration, after compaction, and again from a second server cold-recovering the remote layout into an empty local store.
 
-### marin-dev
+### Production (CoreWeave)
 
-`marin-dev` is the natural staging target: its own archive (`gs://marin-us-central2/finelog/marin-dev`), cidr-only auth, no forwarding.
-
-1. Build and publish the image (`ops-docker-images.yaml` or `finelog build-image`).
-2. `uv run python lib/finelog/scripts/safe_deploy.py rollout marin-dev` — records the old digest, health-checks (`/health` body: `ok` vs `degraded`), auto-rolls-back on failure.
-3. Register **one** table with an object-backed TableSpec; watch the migration phases through `/api/segments` and the stats introspection; verify queries and dashboards against pre-migration digests.
-4. Rehearse the escape hatches on that table: `AbortTableMigration` mid-backfill, and rollback during the observation window.
-5. Restart the service after activation to prove metadata-only recovery against the real bucket (no eager downloads, sequence continuity).
-
-### Production
-
-1. **Order**: hub before senders (`OPS.md` rule) — `safe_deploy rollout marin` for the GCE hub, then per CoreWeave cluster `finelog deploy sync-secret <cluster>` + `uv run marin-deploy finelog rollout <cluster>` (captures the Deployment revision, `pulumi up`, verifies ingest health, restores the ReplicaSet on failure; `Recreate` strategy keeps the single-writer invariant).
+1. **Order**: hub before senders (`OPS.md` rule) — `uv run marin-deploy finelog rollout marin-cw` for the CoreWeave hub (`finelog-hub` on `cw-us-east-02a`), then per regional CoreWeave cluster `uv run marin-deploy finelog rollout <cluster>` (captures the Deployment revision, runs `pulumi up`, verifies ingest health, and restores the ReplicaSet on failure; `Recreate` strategy keeps the single-writer invariant).
 2. **Binary first, migration second.** The new binary serves legacy tables unchanged; nothing migrates until a TableSpec is registered. Roll the fleet, observe, then canary the object-backed spec on one production table.
 3. **Canary gates**: the fencing design makes a botched rollout safe by construction — an old pod that comes back cannot advance HEAD once the new pod claims the fence. `retain_orphans` suppresses legacy-archive orphan deletion while a version-0 import is in flight.
-4. **Rollback**: `safe_deploy rollback` / `marin-deploy finelog rollback --to-revision N` for the binary; `AbortTableMigration` or the observation-window rollback for a table-level retreat. Binary rollback is safe only before the new binary's first boot applies its ordered catalog schema migrations — an older binary refuses a newer catalog version — so after first boot the binary path is roll-forward. Table-level retreat stays available through each table's observation window either way.
+4. **Rollback**: `uv run marin-deploy finelog rollback <cluster> --to-revision N` for the binary; `AbortTableMigration` or the observation-window rollback for a table-level retreat. Binary rollback is safe only before the new binary's first boot applies its ordered catalog schema migrations — an older binary refuses a newer catalog version — so after first boot the binary path is roll-forward. Table-level retreat stays available through each table's observation window either way.
 
 ### What retires when
 

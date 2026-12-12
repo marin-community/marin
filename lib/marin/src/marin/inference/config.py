@@ -8,23 +8,30 @@ Accelerator-heavy serving implementations translate them inside worker jobs.
 """
 
 import json
+import re
 import tomllib
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, ResourceConfig, TpuConfig
+from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, JobTags, ResourceConfig, TpuConfig
+from iris.cluster.types import JobCategory
 from rigging.filesystem.storage_path import StoragePath
+from rigging.timing import Duration
 
 from marin.external_dependencies import VllmGpuRelease
+from marin.inference.vllm_release_schema import CUDA_TOOLCHAIN_VERSION_BY_BACKEND
 
 # Worker and isolated vLLM environments use one Python version so cloudpickle
 # and the launched callable stay compatible.
 WORKER_PYTHON_VERSION = "3.12"
+# Iris job tags of every job the inference launcher submits: servers, broker
+# workers, the broker and weight preparation.
+INFERENCE_JOB_TAGS = JobTags(category=JobCategory.INFERENCE)
 # Stock CUDA vLLM runs in an isolated uv-tool environment and does not
 # participate in Marin's workspace dependency resolution.
-DEFAULT_CUDA_VLLM_VERSION = "0.25.1"
+DEFAULT_CUDA_VLLM_VERSION = "0.34.0"
 VLLM_METRIC_PREFIX = "vllm:"
 VLLM_DATA_PARALLEL_SIZE_FLAGS = ("--data-parallel-size", "--data_parallel_size", "-dp")
 VLLM_TOPOLOGY_ALIASES = {
@@ -165,10 +172,11 @@ class EffectiveServing:
 
 
 # This standard set includes families consumed by Marin's inference dashboards or needed for
-# basic serving diagnosis: request volume, latency, scheduler pressure, KV-cache use, and
-# preemption. Selection is made per complete Prometheus family and was sized against Marin's
-# pinned GPU and TPU vLLM definitions using representative label cardinalities. Add a family
-# only for a concrete consumer, and recheck that the complete selected scrape fits the limit.
+# basic serving diagnosis: request volume, latency, scheduler pressure, KV-cache use, prefix-cache
+# hit rate (hits / queries, both counted in tokens), and preemption. Selection is made per complete
+# Prometheus family and was sized against Marin's pinned GPU and TPU vLLM definitions using
+# representative label cardinalities. Add a family only for a concrete consumer, and recheck that
+# the complete selected scrape fits the limit.
 STANDARD_VLLM_METRIC_FAMILIES = frozenset(
     {
         "vllm:e2e_request_latency_seconds",
@@ -178,6 +186,8 @@ STANDARD_VLLM_METRIC_FAMILIES = frozenset(
         "vllm:num_preemptions",
         "vllm:num_requests_running",
         "vllm:num_requests_waiting",
+        "vllm:prefix_cache_hits",
+        "vllm:prefix_cache_queries",
         "vllm:prompt_tokens",
         "vllm:request_queue_time_seconds",
         "vllm:request_success",
@@ -217,6 +227,43 @@ class VllmLauncherType(StrEnum):
     PREINSTALLED = "preinstalled"
     CUDA = "cuda"
     TPU = "tpu"
+
+
+UPSTREAM_VLLM_WHEEL_INDEX_BASE = "https://wheels.vllm.ai"
+_GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+@dataclass(frozen=True)
+class UpstreamVllmNightly:
+    """An upstream vLLM main commit whose per-commit wheel index supplies the pinned ``vllm_version``.
+
+    ``torch_backend`` is the CUDA build the commit's wheels were compiled against, for example
+    ``cu132``; it selects the matching PyTorch index. ``cuda_toolchain_version`` pins the CUDA
+    compiler packages to the toolkit that PyTorch build requires, for example ``13.2.78``.
+    """
+
+    commit: str
+    torch_backend: str
+    cuda_toolchain_version: str
+
+    def __post_init__(self) -> None:
+        if not _GIT_COMMIT.fullmatch(self.commit):
+            raise ValueError(f"vLLM nightly commit must be a full 40-character lowercase SHA, got {self.commit!r}")
+        if self.torch_backend not in CUDA_TOOLCHAIN_VERSION_BY_BACKEND:
+            raise ValueError(
+                f"vLLM nightly torch_backend must be one of {sorted(CUDA_TOOLCHAIN_VERSION_BY_BACKEND)}, "
+                f"got {self.torch_backend!r}"
+            )
+        cuda_minor = CUDA_TOOLCHAIN_VERSION_BY_BACKEND[self.torch_backend].rsplit(".", 1)[0]
+        if not self.cuda_toolchain_version.startswith(f"{cuda_minor}."):
+            raise ValueError(
+                f"vLLM nightly cuda_toolchain_version {self.cuda_toolchain_version!r} does not match "
+                f"{self.torch_backend} (CUDA {cuda_minor})"
+            )
+
+    @property
+    def index_url(self) -> str:
+        return f"{UPSTREAM_VLLM_WHEEL_INDEX_BASE}/{self.commit}/"
 
 
 class VllmSource(StrEnum):
@@ -278,6 +325,30 @@ class SpeculativeServingConfig:
             },
             separators=(",", ":"),
         )
+
+
+_TOKENIZER_SPEC_USAGE = "--tokenizer {spec!r} must be 'org/tokenizer' or 'org/tokenizer@revision'."
+
+
+def parse_tokenizer_spec(spec: str | None) -> tuple[str | None, str | None]:
+    """Split ``org/tokenizer@revision`` into its source and optional pinned revision.
+
+    Raises:
+        ValueError: If ``spec`` is not a valid repository reference.
+    """
+    if spec is None:
+        return None, None
+    # Keep Levanter's JAX and Transformers imports out of this config module, which CPU
+    # coordinators and CLI processes import directly.
+    from levanter.compat.hf_checkpoints import RepoRef  # noqa: PLC0415
+
+    try:
+        reference = RepoRef.from_string(spec)
+    except ValueError as error:
+        raise ValueError(_TOKENIZER_SPEC_USAGE.format(spec=spec)) from error
+    if not reference.model_name_or_path or reference.revision == "":
+        raise ValueError(_TOKENIZER_SPEC_USAGE.format(spec=spec))
+    return reference.model_name_or_path, reference.revision
 
 
 @dataclass(frozen=True)
@@ -352,7 +423,8 @@ class VllmRouterConfig:
 class VllmEngineConfig:
     """vLLM runtime and native arguments.
 
-    Iris geometry owns topology in multi-task and routed deployments.
+    Iris serving geometry supplies GPU topology when configured.
+    Single-host TPU deployments pass data-parallel size in ``extra_args``.
     Single-task serving without a router allows native overrides.
     vLLM YAML ``--config`` is unsupported.
     """
@@ -360,6 +432,7 @@ class VllmEngineConfig:
     launcher: VllmLauncherType = VllmLauncherType.PREINSTALLED
     source: VllmSource = VllmSource.UPSTREAM
     version: str | None = None
+    nightly: UpstreamVllmNightly | None = None
     release: VllmGpuRelease | None = None
     extra_requirements: tuple[str, ...] = ()
     compilation_cache: VllmCompilationCacheMode = VllmCompilationCacheMode.MANAGED
@@ -382,8 +455,8 @@ class VllmEngineConfig:
             raise ValueError("the Marin vLLM fork source requires the CUDA launcher")
         if self.release is not None and self.source is not VllmSource.MARIN_FORK:
             raise ValueError("a vLLM release pin requires the Marin CUDA fork")
-        if self.router is not None and self.launcher is VllmLauncherType.TPU:
-            raise ValueError("session routing is supported by CUDA vLLM")
+        if self.nightly is not None and (self.source is not VllmSource.UPSTREAM or self.version is None):
+            raise ValueError("a vLLM nightly pin requires upstream vLLM and an exact version")
         extra_metric_families = _normalize_vllm_metric_families(
             self.extra_metric_families,
             source="VllmEngineConfig.extra_metric_families",
@@ -495,6 +568,8 @@ class IrisConfig:
 
     worker_resources: ResourceConfig
     worker_environment: EnvironmentConfig
+    task_timeout: Duration | None = None
+    """Deadline for each preparation/serving task and the preparation batch wait."""
     serving_geometry: ServingGeometry | None = None
     cache_ttl_days: int = 14
     endpoint_ready_timeout_seconds: float = 1800.0
@@ -535,7 +610,7 @@ class IrisConfig:
 class RemoteInferenceConfig:
     """Remote serving; ``instances`` counts independent servers.
 
-    Multi-task geometry uses one coordinated vLLM group and stream loading.
+    Multi-task geometry uses one coordinated vLLM group; with local staging, each task stages its own copy.
     Session routing requires ``instances=1``, ``broker=None``.
     """
 
@@ -569,12 +644,10 @@ class RemoteInferenceConfig:
         native_group = uses_native_vllm_group(geometry)
         if native_group or session_routing:
             if not isinstance(self.engine, VllmEngineConfig):
-                raise ValueError("native GPU serving requires the vLLM backend")
+                raise ValueError("native serving and session routing require the vLLM backend")
             if geometry is not None:
                 validate_serving_geometry_args(self.engine.extra_args)
         else:
             return
-        if native_group and self.model.object_store_load_mode is not ObjectStoreLoadMode.STREAM:
-            raise ValueError("multi-task GPU serving requires shared weights with stream loading")
         if self.instances != 1 or self.broker is not None:
-            raise ValueError("native GPU serving requires one instance and no broker")
+            raise ValueError("native multi-task or session-routed serving requires one instance and no broker")

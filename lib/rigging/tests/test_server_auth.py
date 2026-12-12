@@ -1,16 +1,23 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import time
 from dataclasses import dataclass
 from unittest.mock import Mock, patch
 
+import jwt
 import pytest
 from connectrpc._headers import Headers
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from cryptography.hazmat.primitives.asymmetric import rsa
 from rigging.server_auth import (
     ANONYMOUS_ADMIN,
+    CF_ACCESS_ASSERTION_HEADER,
+    CF_ACCESS_COOKIE_NAME,
     AuthRequest,
+    CfAccessAssertionVerifier,
+    CfAccessServiceToken,
     CidrAuthenticator,
     IapAssertionVerifier,
     PolicyAuthInterceptor,
@@ -19,7 +26,6 @@ from rigging.server_auth import (
     _extract_cookie,
     _verified_identity,
     get_verified_identity,
-    get_verified_user,
     is_trusted_loopback,
     require_identity,
     resolve_auth,
@@ -66,7 +72,7 @@ def test_policy_interceptor_passes_valid_token(interceptor):
     captured_user = []
 
     def handler(req, ctx):
-        captured_user.append(get_verified_user())
+        captured_user.append(get_verified_identity().user_id)
         return "ok"
 
     result = interceptor.intercept_unary_sync(handler, "request", ctx)
@@ -79,7 +85,7 @@ def test_policy_interceptor_accepts_session_cookie(interceptor):
     captured_user = []
 
     def handler(req, ctx):
-        captured_user.append(get_verified_user())
+        captured_user.append(get_verified_identity().user_id)
         return "ok"
 
     result = interceptor.intercept_unary_sync(handler, "request", ctx)
@@ -97,7 +103,7 @@ def test_policy_interceptor_prefers_bearer_over_cookie(interceptor):
     captured_user = []
 
     def handler(req, ctx):
-        captured_user.append(get_verified_user())
+        captured_user.append(get_verified_identity().user_id)
         return "ok"
 
     interceptor.intercept_unary_sync(handler, "request", ctx)
@@ -131,14 +137,13 @@ def test_policy_interceptor_cleans_up_context_on_handler_error(interceptor):
     ctx = _make_ctx({"authorization": "Bearer valid-token-alice"})
 
     def failing_handler(req, ctx):
-        assert get_verified_user() == "alice"
+        assert get_verified_identity().user_id == "alice"
         raise RuntimeError("handler failed")
 
     with pytest.raises(RuntimeError, match="handler failed"):
         interceptor.intercept_unary_sync(failing_handler, "request", ctx)
 
-    # Verified user should be cleaned up after handler exits
-    assert get_verified_user() is None
+    assert get_verified_identity() is None
 
 
 # --- IAP signed-header assertion -> implicit read-only dashboard identity -----
@@ -415,7 +420,7 @@ def test_different_users_get_different_identities(interceptor):
     users = []
 
     def capture_handler(req, ctx):
-        users.append(get_verified_user())
+        users.append(get_verified_identity().user_id)
         return "ok"
 
     ctx_alice = _make_ctx({"authorization": "Bearer valid-token-alice"})
@@ -503,3 +508,180 @@ def test_require_identity_raises_unauthenticated():
     with pytest.raises(ConnectError) as exc_info:
         require_identity()
     assert exc_info.value.code == Code.UNAUTHENTICATED
+
+
+# ---------------------------------------------------------------------------
+# Cloudflare Access RS256 assertion verification
+# ---------------------------------------------------------------------------
+
+_CF_TEAM_DOMAIN = "openathena.cloudflareaccess.com"
+_CF_ISSUER = f"https://{_CF_TEAM_DOMAIN}"
+_CF_AUDIENCE = "test-cf-access-aud-tag"
+
+
+class _StaticJwkClient(jwt.PyJWKClient):
+    """In-memory PyJWKClient serving a fixed RS256 public key by kid (no network)."""
+
+    def __init__(self, keys: dict[str, rsa.RSAPublicKey]):
+        self._keys = keys
+
+    def get_signing_key_from_jwt(self, token: bytes | str) -> jwt.PyJWK:
+        header = jwt.get_unverified_header(token)
+        kid = header.get("kid")
+        if kid not in self._keys:
+            raise jwt.PyJWKClientError(f"unknown kid: {kid!r}")
+        return jwt.PyJWK.from_dict(
+            {**jwt.algorithms.RSAAlgorithm.to_jwk(self._keys[kid], as_dict=True), "kid": kid, "alg": "RS256"}
+        )
+
+
+@pytest.fixture(scope="module")
+def cf_rsa_keys():
+    primary = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rogue = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return primary, rogue
+
+
+def _sign_cf_jwt(
+    private_key: rsa.RSAPrivateKey,
+    *,
+    claims: dict,
+    kid: str = "k1",
+) -> str:
+    now = int(time.time())
+    payload = {
+        "iss": _CF_ISSUER,
+        "aud": [_CF_AUDIENCE],
+        "iat": now - 10,
+        "exp": now + 600,
+        **claims,
+    }
+    return jwt.encode(payload, private_key, algorithm="RS256", headers={"kid": kid})
+
+
+def _make_cf_verifier(
+    public_key: rsa.RSAPublicKey,
+    *,
+    user_roles: dict[str, str] | None = None,
+    allowed_domains: tuple[str, ...] = (),
+    service_tokens: dict[str, CfAccessServiceToken] | None = None,
+    domain_role: str = "user",
+) -> CfAccessAssertionVerifier:
+    roles = user_roles or {}
+    return CfAccessAssertionVerifier(
+        team_domain=_CF_TEAM_DOMAIN,
+        audience=_CF_AUDIENCE,
+        role_resolver=lambda identity: roles.get(identity),
+        jwks_client=_StaticJwkClient({"k1": public_key}),
+        allowed_domains=allowed_domains,
+        service_tokens=service_tokens,
+        domain_role=domain_role,
+    )
+
+
+def test_cf_access_verifier_accepts_email_in_user_roles_and_normalizes_case(cf_rsa_keys):
+    primary, _ = cf_rsa_keys
+    verifier = _make_cf_verifier(primary.public_key(), user_roles={"alice@example.com": "admin"})
+    token = _sign_cf_jwt(primary, claims={"email": "Alice@Example.COM"})
+    identity = verifier.identity_from_headers({CF_ACCESS_ASSERTION_HEADER: token})
+    assert identity == VerifiedIdentity(user_id="alice@example.com", role="admin")
+
+
+def test_cf_access_verifier_accepts_email_in_allowed_domains(cf_rsa_keys):
+    primary, _ = cf_rsa_keys
+    verifier = _make_cf_verifier(
+        primary.public_key(),
+        allowed_domains=("openathena.ai",),
+        domain_role="user",
+    )
+    token = _sign_cf_jwt(primary, claims={"email": "bob@OpenAthena.ai"})
+    identity = verifier.identity_from_headers({CF_ACCESS_ASSERTION_HEADER: token})
+    assert identity == VerifiedIdentity(user_id="bob@openathena.ai", role="user")
+
+
+def test_cf_access_verifier_rejects_unauthorized_email_fail_closed(cf_rsa_keys):
+    primary, _ = cf_rsa_keys
+    verifier = _make_cf_verifier(primary.public_key(), allowed_domains=("openathena.ai",))
+    token = _sign_cf_jwt(primary, claims={"email": "stranger@untrusted.example"})
+    with pytest.raises(ValueError, match="caller not authorized"):
+        verifier.identity_from_headers({CF_ACCESS_ASSERTION_HEADER: token})
+
+
+def test_cf_access_verifier_accepts_known_service_token_and_rejects_unknown(cf_rsa_keys):
+    primary, _ = cf_rsa_keys
+    verifier = _make_cf_verifier(
+        primary.public_key(),
+        allowed_domains=("openathena.ai",),
+        service_tokens={
+            "b0e517057fc3832af4f804ee2c1e0c2f.access": CfAccessServiceToken(user_id="iris-ci", role="admin")
+        },
+    )
+    valid_token = _sign_cf_jwt(primary, claims={"common_name": "b0e517057fc3832af4f804ee2c1e0c2f.access"})
+    assert verifier.identity_from_headers({CF_ACCESS_ASSERTION_HEADER: valid_token}) == VerifiedIdentity(
+        user_id="iris-ci", role="admin"
+    )
+
+    unknown_token = _sign_cf_jwt(primary, claims={"common_name": "rogue-bot"})
+    with pytest.raises(ValueError, match="service token not authorized"):
+        verifier.identity_from_headers({CF_ACCESS_ASSERTION_HEADER: unknown_token})
+
+
+def test_cf_access_verifier_rejects_missing_email_and_common_name(cf_rsa_keys):
+    primary, _ = cf_rsa_keys
+    verifier = _make_cf_verifier(primary.public_key(), allowed_domains=("openathena.ai",))
+    token = _sign_cf_jwt(primary, claims={"sub": "opaque-subject"})
+    with pytest.raises(ValueError, match="missing email and common_name"):
+        verifier.identity_from_headers({CF_ACCESS_ASSERTION_HEADER: token})
+
+
+def test_cf_access_verifier_supports_cookie_fallback(cf_rsa_keys):
+    primary, _ = cf_rsa_keys
+    verifier = _make_cf_verifier(primary.public_key(), user_roles={"alice@openathena.ai": "user"})
+    token = _sign_cf_jwt(primary, claims={"email": "alice@openathena.ai"})
+    identity = verifier.identity_from_headers({"cookie": f"other=1; {CF_ACCESS_COOKIE_NAME}={token}"})
+    assert identity == VerifiedIdentity(user_id="alice@openathena.ai", role="user")
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["expired", "wrong_aud", "wrong_iss", "forged_sig"],
+)
+def test_cf_access_verifier_rejects_invalid_jwt(cf_rsa_keys, case):
+    primary, rogue = cf_rsa_keys
+    verifier = _make_cf_verifier(primary.public_key(), allowed_domains=("openathena.ai",))
+    if case == "expired":
+        token = _sign_cf_jwt(primary, claims={"email": "alice@openathena.ai", "exp": int(time.time()) - 60})
+    elif case == "wrong_aud":
+        token = _sign_cf_jwt(primary, claims={"email": "alice@openathena.ai", "aud": ["wrong-aud"]})
+    elif case == "wrong_iss":
+        token = _sign_cf_jwt(
+            primary, claims={"email": "alice@openathena.ai", "iss": "https://evil.cloudflareaccess.com"}
+        )
+    else:
+        token = _sign_cf_jwt(rogue, claims={"email": "alice@openathena.ai"})
+    with pytest.raises(ValueError, match="CF Access assertion verification failed"):
+        verifier.identity_from_headers({CF_ACCESS_ASSERTION_HEADER: token})
+
+
+def test_resolve_auth_cf_access_enforcing_chain(cf_rsa_keys):
+    primary, _ = cf_rsa_keys
+    cf_verifier = _make_cf_verifier(primary.public_key(), allowed_domains=("openathena.ai",))
+    policy = RequestAuthPolicy.enforcing(
+        verifier=MockVerifier({"worker-jwt": "system:worker"}),
+        cf_access_assertion_verifier=cf_verifier,
+    )
+    valid_token = _sign_cf_jwt(primary, claims={"email": "alice@openathena.ai"})
+    assert policy.resolve(None, headers={CF_ACCESS_ASSERTION_HEADER: valid_token}) == VerifiedIdentity(
+        user_id="alice@openathena.ai", role="user"
+    )
+    # Unauthorized CF assertion rejects even on loopback (never downgraded).
+    unauthorized_token = _sign_cf_jwt(primary, claims={"email": "mallory@evil.example"})
+    with pytest.raises(ValueError, match="caller not authorized"):
+        policy.resolve(
+            None,
+            headers={CF_ACCESS_ASSERTION_HEADER: unauthorized_token},
+            client_address="127.0.0.1:54321",
+        )
+    # Absent assertion on non-loopback is rejected.
+    with pytest.raises(ValueError, match="Missing authentication"):
+        policy.resolve(None, headers={})

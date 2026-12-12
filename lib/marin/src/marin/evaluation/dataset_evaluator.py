@@ -9,16 +9,21 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from evalrecords.records import CuratedSettings, RunStatus
+from evalrecords.policy_runs import reply_token_budget
+from evalrecords.records import CuratedAgentRef, CuratedSettings, RunStatus, TaskMachineSettings
 from iris.client.client import JobFailedError, iris_ctx
-from iris.cluster.setup_scripts import default_setup_script
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from openai import OpenAI
 from rigging.timing import Duration
+from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
+from rolloutengine.agents.pi.agent import PiThinkingFormat
 from rolloutengine.models import RolloutLimits
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend, NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec
 
-from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
+from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.runner import (
     BACKEND_POLL_SECONDS,
@@ -35,14 +40,72 @@ from marin.evaluation.task_worker import (
     JUDGE_ENDPOINT,
     SOLVER_API_KEY,
     SOLVER_ENDPOINT,
-    WORKER_PYTHON,
     WORKER_TIMEOUT,
     execution_config,
     run_worker,
+    worker_container_profile,
+    worker_setup_script,
 )
 from marin.inference.iris import RemoteInferenceSession
 from marin.inference.types import InferenceBackendState
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity
+
+RUN_CLEANUP_TIMEOUT = 60
+VERIFIER_TIMEOUT = 600
+CURATED_IMAGE_BACKENDS = (Backend.DAYTONA, Backend.DOCKER, Backend.LOCAL)
+
+
+PI_THINKING_FORMAT = "thinking_format"
+MINI_SWE_MODEL_FORMAT = "model_format"
+TERMINUS_INTERLEAVED_THINKING = "interleaved_thinking"
+AGENT_BOOLEANS = {"true": True, "false": False}
+AGENT_EXTRA_BODY = "extra_body"
+
+
+def run_max_tokens(context: int, settings: CuratedSettings, model: ModelConfig) -> int:
+    """The run's reply budget under a served context window."""
+    return reply_token_budget(
+        context,
+        settings_max_tokens=settings.max_tokens,
+        model_max_gen_tokens=model.generation.max_gen_toks,
+    )
+
+
+def pi_thinking_format(model: ModelConfig) -> PiThinkingFormat | None:
+    """How Pi switches this model's thinking, from the ``thinking_format`` agent argument."""
+    value = model.agent.agent_kwargs.get(PI_THINKING_FORMAT)
+    return None if value is None else PiThinkingFormat(value)
+
+
+def mini_swe_model_format(model: ModelConfig) -> MiniSweModelFormat:
+    """How mini-swe-agent formats this model's history, from the ``model_format`` agent argument, as in Harbor."""
+    return MiniSweModelFormat(model.agent.agent_kwargs.get(MINI_SWE_MODEL_FORMAT, MiniSweModelFormat.OPENAI))
+
+
+def terminus_interleaved_thinking(model: ModelConfig) -> bool:
+    """Whether Terminus resends each reply's reasoning, from Harbor's ``interleaved_thinking`` agent argument."""
+    value = model.agent.agent_kwargs.get(TERMINUS_INTERLEAVED_THINKING, "false").lower()
+    if value not in AGENT_BOOLEANS:
+        raise ValueError(f"{model.name}: agent argument {TERMINUS_INTERLEAVED_THINKING} must be true or false")
+    return AGENT_BOOLEANS[value]
+
+
+def evaluation_deployment(settings: TaskMachineSettings | None) -> ShellboxConfig:
+    """Bind curated evaluation settings to Shellbox's deployment schema."""
+    if settings is None:
+        return ShellboxConfig(order=(Backend.LOCAL,))
+    backend = Backend(settings.backend)
+    if backend not in CURATED_IMAGE_BACKENDS:
+        raise ValueError(f"The curated evaluation launcher does not configure the {backend} image backend")
+    options = settings.model_dump(mode="json", include={"image_build"}, exclude_none=True)
+    if backend is Backend.DAYTONA:
+        options["api_key_env"] = DAYTONA_EVAL_API_KEY_ENV
+    if backend is Backend.LOCAL:
+        return ShellboxConfig(order=(backend,), options={backend: options})
+    return ShellboxConfig(
+        order=(backend, Backend.LOCAL),
+        options={backend: options, Backend.LOCAL: {"image_mode": "host_only"}},
+    )
 
 
 def runtime_config(
@@ -67,24 +130,44 @@ def runtime_config(
             context_window=context,
             serving={"max_model_len": str(context)},
         ),
-        max_tokens=min(settings.max_tokens or context, model.generation.max_gen_toks or context, context - 1),
+        max_tokens=run_max_tokens(context, settings, model),
         generation_extra_body={key: json.loads(value) for key, value in model.generation.extra_gen_kwargs.items()},
         chat_template_kwargs=dict(model.generation.chat_template_kwargs),
         thinking_off_template_kwargs=dict(model.generation.thinking_off_template_kwargs),
+        agent_extra_body=json.loads(model.agent.agent_kwargs.get(AGENT_EXTRA_BODY, "{}")),
+        pi_thinking_format=pi_thinking_format(model),
+        mini_swe_model_format=mini_swe_model_format(model),
+        terminus_interleaved_thinking=terminus_interleaved_thinking(model),
         concurrency=settings.concurrency,
         source_limit=settings.source_limit,
+        source_rows=settings.source_rows,
         seed=settings.seed,
         judge=settings.judge,
         task_evidence=settings.task_evidence,
         limits=RolloutLimits(
             max_turns=1,
             max_total_tokens=None,
-            model_turn_timeout=EVALUATION_REQUEST_TIMEOUT_SECONDS,
+            model_turn_timeout=model.evaluation_request_timeout,
             tool_turn_timeout=None,
-            total_turn_timeout=EVALUATION_REQUEST_TIMEOUT_SECONDS,
-            attempt_timeout=2400,
-            verifier_timeout=600,
-            cleanup_timeout=60,
+            total_turn_timeout=model.evaluation_request_timeout,
+            attempt_timeout=model.evaluation_request_timeout + VERIFIER_TIMEOUT,
+            verifier_timeout=VERIFIER_TIMEOUT,
+            cleanup_timeout=RUN_CLEANUP_TIMEOUT,
+        ),
+        deployment=evaluation_deployment(settings.task_machine),
+        task_machine=(
+            MachineRuntimeSpec(
+                # Agent episodes replace the network policy and GPUs with each task's own.
+                network=NetworkPolicy.DENY,
+                cpus=settings.task_machine.cpus,
+                memory_mb=settings.task_machine.memory_mb,
+                storage_mb=settings.task_machine.storage_mb,
+                gpus=0,
+                startup_timeout=settings.task_machine.startup_timeout,
+                cleanup_timeout=RUN_CLEANUP_TIMEOUT,
+            )
+            if settings.task_machine is not None
+            else None
         ),
     )
 
@@ -97,6 +180,10 @@ class DatasetEvaluator:
     model: ModelConfig
     settings: CuratedSettings
     judge_endpoint: str | None = None
+    agent: CuratedAgentRef | None = None
+    """The recorded agent plan, whose budgets assume the server runs ``serve.max_model_len``."""
+    task_secrets: tuple[str, ...] = ()
+    """Launch variables that task machines read through ``${NAME}``; the worker receives them as secrets."""
 
     def __call__(
         self,
@@ -120,21 +207,30 @@ class DatasetEvaluator:
                         JUDGE_API_KEY: judge.model.endpoint.api_key or "local-judge",
                     }
                 )
-        config = runtime_config(self.model, self.settings, session)
+        secrets.update({name: env_vars[name] for name in self.task_secrets})
+        config = execution_config(
+            runtime_config(self.model, self.settings, session).model_copy(update={"task_secrets": self.task_secrets})
+        )
+        if self.agent is not None and config.model.context_window != self.model.serve.max_model_len:
+            raise ValueError(
+                f"Server context {config.model.context_window} differs from the planned agent window "
+                f"{self.model.serve.max_model_len}"
+            )
+        secrets.update({name: env_vars[name] for name in config.deployment.credentials()})
         job = iris_ctx().client.submit(
-            entrypoint=Entrypoint.from_callable(
-                run_worker, self.datasets, output_dir, execution_config(config), DEFAULT_MAX_ATTEMPTS
-            ),
+            entrypoint=Entrypoint.from_callable(run_worker, self.datasets, output_dir, config, DEFAULT_MAX_ATTEMPTS),
             name=f"curated-eval-{uuid.uuid4().hex[:8]}",
             resources=ResourceSpec(cpu=8, memory="12g", disk="64g"),
             environment=EnvironmentSpec(
-                setup_scripts=(default_setup_script(packages=("marin-core",), python_version=WORKER_PYTHON),),
+                setup_scripts=(worker_setup_script(config),),
                 secrets=secrets,
-                env_vars=dict(env_vars),
+                env_vars={key: value for key, value in env_vars.items() if key not in secrets},
             ),
-            container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
+            egress_allow=config.deployment.egress(),
+            container_profile=worker_container_profile(config.deployment),
             timeout=Duration.from_seconds(WORKER_TIMEOUT),
             max_retries_failure=0,
+            tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
         )
         try:
             while True:

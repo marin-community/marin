@@ -4,7 +4,11 @@ An explicit rollout request authorizes only its named cluster set. Process one c
 
 Never run `iris cluster restart`. A controller restart deploys the current working tree, including uncommitted files, and causes brief control-plane downtime without stopping workers.
 
-Use the helper for every gate:
+Authenticate Docker to GHCR with `write:packages` access before preflight. See
+`lib/iris/docs/image-push.md#authentication`.
+
+Use the helper for every gate on CoreWeave spokes (`plan` orders spokes smallest-first
+and excludes the `marin` hub):
 
 ```bash
 uv run python scripts/iris/rollout_controllers.py plan [--clusters a,b]
@@ -14,7 +18,13 @@ uv run python scripts/iris/rollout_controllers.py verify --cluster <name> --base
 uv run python scripts/iris/rollout_controllers.py smoke --cluster <name>
 ```
 
-`preflight` checks the tree, credentials, Docker, SSH, Kubernetes context, and injected secrets. Stop on every failure. A dirty/ahead/behind tree requires approval for that exact tree before this rerun; never add the flag automatically:
+`preflight` checks the tree, credentials, Docker, Kubernetes context, and injected secrets.
+Production CoreWeave spokes set `controller.coreweave.synced_secrets`: the
+deploy mounts the Secrets that VSO syncs from OpenBao and reads them through the
+operator's kubeconfig. Restart preflight stops before any change when a Secret or
+key is missing. Never run Iris cluster commands with `--cluster=marin`; after
+all spokes pass, roll the `marin` hub per
+[CoreWeave operations](../../../../docs/ops/coreweave-operations.md#hub). Stop on every failure. A dirty/ahead/behind tree requires approval for that exact tree before this rerun; never add the flag automatically:
 
 ```bash
 uv run python scripts/iris/rollout_controllers.py preflight \

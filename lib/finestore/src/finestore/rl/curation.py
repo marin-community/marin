@@ -157,15 +157,26 @@ class SourceOrigin(StrEnum):
     CODEPARROT = "CodeParrot"
     ELEUTHERAI = "EleutherAI"
     EVALCHEMY = "Evalchemy"
+    FACET_TERMINAL = "FACET-Terminal"
     FWEINDEL = "FWeindel"
+    GOEDEL_LM = "GoedelLM"
+    GOOGLE_DEEPMIND = "google-deepmind"
     GPQA = "GPQA"
     GRETEL = "Gretel"
+    HARBOR = "Harbor"
     HARBOR_HUB = "Harbor Hub"
     HUGGINGFACEH4 = "HuggingFaceH4"
+    IMOBENCH = "IMOBench"
+    LEGO_X = "Lego-X"
+    LITE_CODER = "Lite-Coder"
     LM_EVAL = "lm-eval"
+    LIVECODEBENCH = "LiveCodeBench"
+    LIVECODEBENCH_PRO = "LiveCodeBench-Pro"
     MARCUSM117 = "marcusm117"
     MARIN = "Marin"
+    MARIN_COMMUNITY = "marin-community"
     NEMOTRON = "Nemotron"
+    NVIDIA = "Nvidia"
     OPEN_R1 = "Open-R1"
     OPENAI = "OpenAI"
     OPENATHENA = "OpenAthena"
@@ -176,18 +187,28 @@ class SourceOrigin(StrEnum):
     PROJECT_NUMINA = "project-numina"
     REASONING_GYM = "Reasoning Gym"
     RST = "RST"
+    SCALE_AI = "ScaleAI"
+    SWE_REBENCH = "SWE-rebench"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"
     TEVATRON = "Tevatron"
+    TRISHULLAB = "trishullab"
+    TERMINALWORLD = "TerminalWorld"
     AGENTICA_ORG = "agentica-org"
     CYBENCH = "CyBench"
     DI_ZHANG_FDU = "di-zhang-fdu"
+    ECONEVALS = "EconEvals"
     GPUMODE = "GPUMODE"
     HAL = "HAL"
     MAI_GYM = "MAI-Gym"
     MIROVERSE = "MiroVerse"
     OPENGCUA = "OpenGCUA"
     PAFITIS = "pafitis"
+
+
+def huggingface_dataset_url(repo: str, revision: str) -> str:
+    """The canonical tree URL of one pinned Hugging Face dataset revision."""
+    return f"https://huggingface.co/datasets/{repo}/tree/{revision}"
 
 
 class DatasetRelease(CatalogRecord):
@@ -203,7 +224,7 @@ class DatasetRelease(CatalogRecord):
         if host == "huggingface.co" or self.repo.startswith("open-athena/"):
             if re.fullmatch(r"[0-9a-f]{40}", self.revision) is None:
                 raise ValueError("Hugging Face current_release requires an immutable commit")
-            if self.url != f"https://huggingface.co/datasets/{self.repo}/tree/{self.revision}":
+            if self.url != huggingface_dataset_url(self.repo, self.revision):
                 raise ValueError("Hugging Face current_release URL must match its repository and revision")
         return self
 
@@ -858,7 +879,6 @@ class SourceDeclaration(CatalogRecord):
     origin: str
     family: str
     tags: list[str]
-    task_count: int | None
     notes: str
     dataset_id: str | None
     dataset_revision: str | None
@@ -868,6 +888,19 @@ class SourceDeclaration(CatalogRecord):
     is_benchmark: bool
     kind: str
     status: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_declared_count(cls, value: Any) -> Any:
+        """Rows published before the measured count carried a hand-written count on the declaration.
+
+        That value was never a measurement; dropping it on read keeps every legacy
+        row readable while it publishes as not measured.
+        """
+        if isinstance(value, dict):
+            value.pop("task_count", None)
+        return value
+
     pipeline: PipelineReference | None
     independent_qc: IndependentQC | None = None
     # Non-agentic sources never provision Daytona sandboxes; an agentic source stays
@@ -1168,6 +1201,14 @@ class SnapshotSource(CatalogRecord):
     latest_attempt_status: AssessmentStatus
     reason: str | None
     curation: CurationSummary | None = None
+    measured_task_count: int | None = None
+    """The raw population a COMPLETE attempt measured at this row's dataset pin.
+
+    Publication fills it only when the attempt's curation document names the
+    same dataset revision and recipe version the declaration publishes. Rows
+    published before the measured count carry ``None``: a legacy declaration's
+    hand-written count is not a measurement and never publishes as one.
+    """
     diagnostics: list[ArchivedFile] = Field(default_factory=list)
 
 

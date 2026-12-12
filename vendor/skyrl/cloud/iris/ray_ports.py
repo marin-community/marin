@@ -1,12 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Ray endpoints allocated by Iris for each task on a shared host."""
+"""Resolve Ray listener ports for each Iris task."""
 
-import os
+from collections.abc import Iterable, Mapping
 from enum import StrEnum
 
-from iris.cluster.platforms.types import find_free_port
+from rigging.port_lease import allocate_tcp_port
 
 
 class RayPort(StrEnum):
@@ -21,22 +21,16 @@ class RayPort(StrEnum):
     OBJECT_MANAGER = "ray_object_manager"
 
 
-def allocated_ray_port(port: RayPort) -> int:
-    """Return the task's required scheduler allocation for a Ray endpoint."""
-    return int(os.environ[f"IRIS_PORT_{port.value.upper()}"])
+RAY_WORKER_PORTS = tuple(port for port in RayPort if port not in (RayPort.HEAD, RayPort.DASHBOARD, RayPort.CLIENT))
+# Ray 2.51 binds these listeners directly at port zero and reports their ports.
+_RAY_BINDS_PORT_ZERO = (RayPort.DASHBOARD, RayPort.NODE_MANAGER, RayPort.OBJECT_MANAGER)
 
 
-def resolve_ray_ports() -> None:
-    """Resolve Iris's task-allocated port placeholders before Ray bootstrap."""
-    ports = {port: allocated_ray_port(port) for port in RayPort}
-    reserved = set(ports.values()) - {0}
+def resolve_ray_ports(assigned_ports: Mapping[str, int], names: Iterable[RayPort] = RayPort) -> dict[RayPort, int]:
+    """Resolve Ray endpoints from Iris assignments, native binds, or process-lifetime leases."""
+    ports = {port: assigned_ports.get(port, 0) for port in names}
+    assigned = {port for port in ports.values() if port}
     for port, value in ports.items():
-        if value:
-            continue
-        # Kubernetes supplies zero placeholders; worker-backed tasks supply
-        # concrete allocations. Use the same kernel selection as Iris's JAX launcher.
-        value = find_free_port()
-        while value in reserved:
-            value = find_free_port()
-        reserved.add(value)
-        os.environ[f"IRIS_PORT_{port.value.upper()}"] = str(value)
+        if not value and port not in _RAY_BINDS_PORT_ZERO:
+            ports[port] = allocate_tcp_port(excluded=assigned)
+    return ports

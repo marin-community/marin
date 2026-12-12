@@ -32,23 +32,23 @@ import functools
 import logging
 import os
 import re
+import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Protocol
 
 import google.auth
-from evalrecords.eval_policy import record_policy_violations
 from evalrecords.eval_stats import (
     DEFAULT_MIN_COVERAGE,
     Completeness,
     MissingPolicy,
     SelectionRequest,
-    declared_protocols,
 )
+from evalrecords.policy_release import NO_RELEASES, RELEASES_PREFIX, RecordOrigin, ReleaseAdmission, load_releases
 from evalrecords.records import (
     DEFAULT_SCAN_PREFIXES,
     EvalRunRecord,
@@ -72,15 +72,29 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import playground_reports, review, samples
+from .catalog import (
+    CatalogFacets,
+    CatalogFilters,
+    CatalogPage,
+    LaunchMember,
+    LaunchRow,
+    LaunchWithMembers,
+    ModelCatalogRow,
+    RunCatalog,
+    RunRow,
+)
 from .db_migrations import apply_migrations
 from .metrics import (
     ALL_COHORTS,
     RUN_FACETS,
+    ComparisonModels,
+    PanelMetadata,
+    ScoredRecords,
     build_comparison,
     build_meta,
     build_model_detail,
     build_panel,
-    dashboard_measurements,
+    comparison_models,
     display_status,
     panel_request,
     record_headline,
@@ -93,19 +107,24 @@ from .results_db import (
     fetch_archived_models,
     fetch_snapshot,
     mark_prefix_failed,
+    mark_releases_failed,
     prefix_statuses,
     prune_untracked_records,
     reconcile_prefix,
+    releases_status,
     set_model_archived,
     source_states,
+    store_releases,
     verify_schema,
 )
 
 logger = logging.getLogger(__name__)
 
 CATALOG_CHECK_INTERVAL = 10.0
-DEFAULT_RUNS_LIMIT = 200
+DEFAULT_LEGACY_LIST_LIMIT = 200
 MAX_RUNS_LIMIT = 1000
+DEFAULT_CATALOG_LIMIT = 50
+DEFAULT_MODEL_CATALOG_LIMIT = 24
 DEFAULT_LOG_TAIL = 200
 MAX_LOG_TAIL = 5000
 DEFAULT_SAMPLE_LIMIT = 50
@@ -123,6 +142,7 @@ DEFAULT_REVIEW_MODEL = "claude-haiku-4-5-20251001"
 
 PREFIXES_ENV = "RECORDS_PREFIXES"
 REPORT_PREFIXES_ENV = "PLAYGROUND_REPORT_PREFIXES"
+RELEASES_PREFIX_ENV = "POLICY_RELEASES_PREFIX"
 STORE_ENV = "EVALDASH_STORE"
 INGEST_INTERVAL_ENV = "EVALDASH_INGEST_INTERVAL"
 REVALIDATE_AFTER_ENV = "EVALDASH_REVALIDATE_AFTER"
@@ -289,6 +309,7 @@ class EvaldashConfig:
 
     prefixes: tuple[str, ...]
     report_prefixes: tuple[str, ...]
+    releases_prefix: str | None
     store: StoreMode
     ingest_interval: float
     revalidate_after: float
@@ -309,9 +330,11 @@ class EvaldashConfig:
         mode = StoreMode(store)
         if mode is StoreMode.POSTGRES and INGEST_INTERVAL_ENV in environ:
             raise ValueError(f"{INGEST_INTERVAL_ENV} is only supported with {StoreMode.LOCAL.value!r} storage")
+        releases_prefix = environ.get(RELEASES_PREFIX_ENV) or (RELEASES_PREFIX if mode is StoreMode.POSTGRES else None)
         return cls(
             prefixes=tuple(part.strip() for part in raw_prefixes.split(",") if part.strip()),
             report_prefixes=tuple(part.strip() for part in raw_report_prefixes.split(",") if part.strip()),
+            releases_prefix=releases_prefix,
             store=mode,
             ingest_interval=float(environ.get(INGEST_INTERVAL_ENV, DEFAULT_INGEST_INTERVAL)),
             revalidate_after=float(environ.get(REVALIDATE_AFTER_ENV, DEFAULT_REVALIDATE_AFTER)),
@@ -359,36 +382,6 @@ def _deduplicate_records(records: list[EvalRunRecord]) -> list[EvalRunRecord]:
     return list(by_id.values())
 
 
-def record_to_row(record: EvalRunRecord) -> dict:
-    """Flatten one record to the canonical API run-row shape (ISO ``created_at``, task list, jobs map).
-
-    The single definition of that shape, so the run list is identical whichever store produced it.
-    """
-    return {
-        "run_id": record.run_id,
-        "group_id": record.group_id,
-        "created_at": record.created_at,
-        "version": record.version,
-        "user_name": record.user,
-        "model_name": record.model.name,
-        "model_location": record.model.location,
-        "eval_name": record.evaluation.name,
-        "mechanism": record.evaluation.mechanism,
-        "backend": record.model.backend,
-        "platform": record.hardware.platform,
-        "accelerator": record.hardware.accelerator,
-        "region": record.hardware.region_or_cluster,
-        "status": display_status(record),
-        "step_status": record.step_status,
-        "results_path": record.results_path,
-        "git_sha": record.provenance.git_sha,
-        "image_digest": record.provenance.eval_runtime,
-        "error": record.error,
-        "tasks": [task.name for task in record.evaluation.tasks],
-        "jobs": dict(record.jobs),
-    }
-
-
 def _group_sibling_row(record: EvalRunRecord) -> dict:
     """One sibling run in a group, for the run-detail group panel."""
     return {
@@ -400,46 +393,76 @@ def _group_sibling_row(record: EvalRunRecord) -> dict:
     }
 
 
+class _RecordSnapshot:
+    def __init__(self, records: list[EvalRunRecord], admission: ReleaseAdmission = NO_RELEASES) -> None:
+        self.records = records
+        self.admission = admission
+        self.by_id = {record.run_id: record for record in records}
+        self.catalog = RunCatalog(records)
+        self._metadata: PanelMetadata | None = None
+        self._metadata_lock = threading.Lock()
+        self._scored: ScoredRecords | None = None
+        self._scored_without_archived: tuple[frozenset[str], ScoredRecords] | None = None
+        self._scored_lock = threading.Lock()
+
+    def meta(self) -> PanelMetadata:
+        # Panel metadata scans scores. Build it only for callers of /meta.
+        with self._metadata_lock:
+            if self._metadata is None:
+                self._metadata = build_meta(self.records, scored=self.scored())
+            return self._metadata.copy()
+
+    def scored(self, excluded_models: frozenset[str] = frozenset()) -> ScoredRecords:
+        with self._scored_lock:
+            if self._scored is None:
+                self._scored = ScoredRecords(self.records, admission=self.admission)
+            if not excluded_models:
+                return self._scored
+            filtered = self._scored_without_archived
+            if filtered is None or filtered[0] != excluded_models:
+                filtered = (excluded_models, self._scored.without_models(excluded_models))
+                self._scored_without_archived = filtered
+            return filtered[1]
+
+
 class RecordStore:
     """Expose dashboard query views over one consistent in-memory record snapshot."""
 
     backend = "memory"
 
     def __init__(self) -> None:
-        self._records: list[EvalRunRecord] = []
-        self._by_id: dict[str, EvalRunRecord] = {}
-        self._metadata = build_meta([])
+        self._current = _RecordSnapshot([])
         self._archived: set[str] = set()
         self._lock = threading.Lock()
 
-    def _set_snapshot(self, records: list[EvalRunRecord]) -> None:
-        by_id = {record.run_id: record for record in records}
-        metadata = build_meta(records)
+    def _set_snapshot(self, records: list[EvalRunRecord], admission: ReleaseAdmission = NO_RELEASES) -> None:
+        snapshot = _RecordSnapshot(records, admission)
         with self._lock:
-            self._records = records
-            self._by_id = by_id
-            self._metadata = metadata
+            self._current = snapshot
 
-    def _snapshot(self) -> tuple[list[EvalRunRecord], dict[str, EvalRunRecord]]:
+    def _snapshot(self) -> _RecordSnapshot:
         with self._lock:
-            return self._records, self._by_id
+            return self._current
 
     def store_info(self) -> StoreInfo:
-        records, _by_id = self._snapshot()
         return StoreInfo(
             backend=self.backend,
             instance=None,
             database=None,
-            record_count=len(records),
+            record_count=len(self._snapshot().records),
             catalog_generation=None,
             snapshot_updated_at=None,
             catalog_error=None,
         )
 
-    def refresh(self, records: list[EvalRunRecord]) -> None:
+    def admission(self) -> ReleaseAdmission:
+        """Return the released policy admission rules active on the current snapshot."""
+        return self._snapshot().admission
+
+    def refresh(self, records: list[EvalRunRecord], admission: ReleaseAdmission = NO_RELEASES) -> None:
         """Replace the direct-scan snapshot used by the local store."""
         records = [normalize_repeat_record(record) for record in _deduplicate_records(records)]
-        self._set_snapshot(records)
+        self._set_snapshot(records, admission)
         logger.info("memory store refreshed: %d records", len(records))
 
     def archived_models(self) -> set[str]:
@@ -455,41 +478,49 @@ class RecordStore:
                 self._archived.discard(model_name)
 
     def get_record(self, run_id: str) -> dict | None:
-        _records, by_id = self._snapshot()
-        record = by_id.get(run_id)
+        record = self._snapshot().by_id.get(run_id)
         return (
             {**record.model_dump(mode="json", by_alias=True), "comparison_model": record.model.name}
             if record is not None
             else None
         )
 
-    def fetch_runs(
-        self,
-        *,
-        model: str | None = None,
-        eval_name: str | None = None,
-        user: str | None = None,
-        status: str | None = None,
-        group: str | None = None,
-        version: str | None = None,
-        accelerator: str | None = None,
-        limit: int = DEFAULT_RUNS_LIMIT,
-    ) -> list[dict]:
-        records, _by_id = self._snapshot()
-        rows = [record_to_row(record) for record in records]
-        rows = [
-            row
-            for row in rows
-            if (model is None or row["model_name"] == model)
-            and (eval_name is None or row["eval_name"] == eval_name)
-            and (user is None or row["user_name"] == user)
-            and (status is None or row["status"] == status)
-            and (group is None or row["group_id"] == group)
-            and (version is None or row["version"] == version)
-            and (accelerator is None or row["accelerator"] == accelerator)
+    def catalog_runs(self, filters: CatalogFilters, offset: int, limit: int) -> CatalogPage[RunRow]:
+        return self._snapshot().catalog.run_page(filters, offset, limit)
+
+    def catalog_launches(self, filters: CatalogFilters, offset: int, limit: int) -> CatalogPage[LaunchRow]:
+        launches = self._snapshot().catalog.matching_launches(filters)
+        rows = [launch.row() for launch in launches[offset : offset + limit]]
+        return CatalogPage(rows, len(launches), limit)
+
+    def launches_with_members(self, filters: CatalogFilters, limit: int) -> list[LaunchWithMembers]:
+        """Return matching launches newest first, with eval members oldest first and available headline scores."""
+        snapshot = self._snapshot()
+        launches = snapshot.catalog.matching_launches(filters)
+        return [
+            {
+                **launch.row(),
+                "evals": [_group_member(run.record, snapshot.admission) for run in reversed(launch.members)],
+            }
+            for launch in launches[:limit]
         ]
-        rows.sort(key=lambda row: row["created_at"] or "", reverse=True)
-        return rows[:limit]
+
+    def catalog_facets(self) -> CatalogFacets:
+        return {"run_facets": self._snapshot().catalog.facets()}
+
+    def catalog_models(
+        self, query: str, cohort: str, *, include_archived: bool, offset: int, limit: int
+    ) -> CatalogPage[ModelCatalogRow]:
+        snapshot = self._snapshot()
+        return snapshot.catalog.model_page(
+            query,
+            cohort,
+            self.archived_models(),
+            include_archived=include_archived,
+            offset=offset,
+            limit=limit,
+            admission=snapshot.admission,
+        )
 
     def panel(self, request: SelectionRequest, aggregate: MissingPolicy | None, include_archived: bool) -> dict:
         """The model x benchmark panel the request selects, over the snapshot.
@@ -497,116 +528,41 @@ class RecordStore:
         Archived models are dropped unless requested; when included, their rows carry
         ``archived: true`` so the UI can style them apart.
         """
-        records, _by_id = self._snapshot()
-        archived = self.archived_models()
-        if archived and not include_archived:
-            records = [record for record in records if record.model.name not in archived]
-        return build_panel(records, request, frozenset(archived), aggregate)
+        snapshot = self._snapshot()
+        archived = frozenset(self.archived_models())
+        scored = snapshot.scored() if include_archived else snapshot.scored(archived)
+        return build_panel(scored.records, request, archived, aggregate, scored=scored)
+
+    def comparison_models(self, request: SelectionRequest) -> ComparisonModels:
+        return comparison_models(self._snapshot().scored(), request)
 
     def comparison(self, request: SelectionRequest, models: tuple[str, ...]) -> dict:
         """Head-to-head difference intervals between named models, over the snapshot.
 
         Archived models are always in scope: naming a model is an explicit request for it.
         """
-        records, _by_id = self._snapshot()
-        return build_comparison(records, request, models)
+        snapshot = self._snapshot()
+        return build_comparison(snapshot.records, request, models, scored=snapshot.scored())
 
-    def meta(self) -> dict:
-        self._snapshot()
-        with self._lock:
-            metadata = dict(self._metadata)
+    def meta(self) -> PanelMetadata:
+        metadata = self._snapshot().meta()
         metadata["archived_models"] = sorted(self.archived_models())
         return metadata
 
-    def groups(
-        self,
-        *,
-        model: str | None = None,
-        user: str | None = None,
-        eval_name: str | None = None,
-        status: str | None = None,
-        version: str | None = None,
-        accelerator: str | None = None,
-        limit: int = DEFAULT_RUNS_LIMIT,
-    ) -> list[dict]:
-        """Runs collapsed into launches (one per ``group_id``), newest first.
+    def history(self, model: str, task: str, request: SelectionRequest) -> list[dict]:
+        """Return recorded scores across versions under the selected policy admission rule."""
+        return self._snapshot().scored().history(model, task, request)
 
-        Each launch carries its model, version label, description, and a per-eval member list (with
-        each member's headline score) so the runs view can show one row per launch and expand it to
-        the individual evals it ran.
-        """
-        records, _by_id = self._snapshot()
-        by_group: dict[str, list[EvalRunRecord]] = {}
-        for record in records:
-            if (model and record.model.name != model) or (user and record.user != user):
-                continue
-            by_group.setdefault(record.group_id, []).append(record)
-        groups: list[dict] = []
-        for group_id, members in by_group.items():
-            ordered = sorted(members, key=lambda record: record.created_at or "")
-            newest = ordered[-1]
-            statuses = {display_status(record) for record in members}
-            groups.append(
-                {
-                    "group_id": group_id,
-                    "model_name": newest.model.name,
-                    "version": newest.version,
-                    "description": newest.description,
-                    "user_name": newest.user,
-                    "accelerator": newest.hardware.accelerator,
-                    "created_at": newest.created_at,
-                    "status": _status_rollup(statuses),
-                    "n_evals": len(members),
-                    "n_succeeded": sum(1 for record in members if display_status(record) == "succeeded"),
-                    "evals": [_group_member(record) for record in ordered],
-                }
-            )
-        groups = [
-            group
-            for group in groups
-            if (eval_name is None or any(member["eval_name"] == eval_name for member in group["evals"]))
-            and (status is None or group["status"] == status)
-            and (version is None or group["version"] == version)
-            and (accelerator is None or group["accelerator"] == accelerator)
-        ]
-        groups.sort(key=lambda group: group["created_at"] or "", reverse=True)
-        return groups[:limit]
-
-    def history(self, model: str, task: str) -> list[dict]:
-        """Every run's headline score for one ``(model, eval)`` over time, oldest first.
-
-        ``task`` is a panel column, i.e. a registry eval name. One point per run that produced a
-        primary metric, each carrying its interval, coverage, and provenance for the tooltip.
-        """
-        records, _by_id = self._snapshot()
-        task_records = [
-            record
-            for record in records
-            if record.model.name == model and record.evaluation.name == task and not record_policy_violations(record)
-        ]
-        protocol_records = [
-            record for record in records if record.evaluation.name == task and not record_policy_violations(record)
-        ]
-        protocols = declared_protocols(dashboard_measurements(protocol_records))
-        points = []
-        for record in task_records:
-            headline = record_headline(record, protocols.get(task))
-            if headline is None:
-                continue
-            points.append({**headline, "status": record.status.value})
-        points.sort(key=lambda point: point["created_at"] or "")
-        return points
-
-    def model_detail(self, model: str) -> dict | None:
+    def model_detail(self, model: str, request: SelectionRequest) -> dict | None:
         """One model's aggregated detail view: cohorts, per-eval history, and every run.
 
         ``None`` when the model has no records, so the route can answer 404.
         """
-        records, _by_id = self._snapshot()
-        return build_model_detail(records, model)
+        snapshot = self._snapshot()
+        return build_model_detail(snapshot.records, model, request, scored=snapshot.scored())
 
     def group_siblings(self, group_id: str, exclude_run_id: str) -> list[dict]:
-        records, _by_id = self._snapshot()
+        records = self._snapshot().records
         siblings = [
             _group_sibling_row(record)
             for record in records
@@ -647,7 +603,7 @@ class PgRecordStore(RecordStore):
         self._catalog_generation = snapshot.generation
         self._snapshot_updated_at = snapshot.updated_at
         self._catalog_error: str | None = None
-        self._set_snapshot(snapshot.records)
+        self._set_snapshot(snapshot.records, snapshot.admission)
 
     def store_info(self) -> StoreInfo:
         self.refresh_if_due()
@@ -656,7 +612,7 @@ class PgRecordStore(RecordStore):
                 backend=self.backend,
                 instance=self._instance,
                 database=self._database,
-                record_count=len(self._records),
+                record_count=len(self._current.records),
                 catalog_generation=self._catalog_generation,
                 snapshot_updated_at=self._snapshot_updated_at.isoformat(),
                 catalog_error=self._catalog_error,
@@ -669,14 +625,11 @@ class PgRecordStore(RecordStore):
         if generation <= current_generation:
             return
         snapshot = fetch_snapshot(self._engine)
-        by_id = {record.run_id: record for record in snapshot.records}
-        metadata = build_meta(snapshot.records)
+        current = _RecordSnapshot(snapshot.records, snapshot.admission)
         with self._lock:
             if snapshot.generation <= self._catalog_generation:
                 return
-            self._records = snapshot.records
-            self._by_id = by_id
-            self._metadata = metadata
+            self._current = current
             self._catalog_generation = snapshot.generation
             self._snapshot_updated_at = snapshot.updated_at
         logger.info("postgres store loaded generation %d with %d records", snapshot.generation, len(snapshot.records))
@@ -706,7 +659,7 @@ class PgRecordStore(RecordStore):
                 return
             self.set_catalog_error(None)
 
-    def _snapshot(self) -> tuple[list[EvalRunRecord], dict[str, EvalRunRecord]]:
+    def _snapshot(self) -> _RecordSnapshot:
         self.refresh_if_due()
         return super()._snapshot()
 
@@ -805,17 +758,29 @@ class Ingestor:
     concurrently — whichever arrives second waits for the first to finish, then runs its own pass.
     """
 
-    def __init__(self, store: RecordStore, prefixes: tuple[str, ...], interval: float) -> None:
+    def __init__(
+        self,
+        store: RecordStore,
+        prefixes: tuple[str, ...],
+        interval: float,
+        releases_prefix: str | None = None,
+    ) -> None:
         """Create an ingestor whose prefixes are ordered from highest to lowest precedence."""
         self._store = store
         self._prefixes = prefixes
+        self._releases_prefix = releases_prefix
         self.interval = interval
         self._lock = asyncio.Lock()
         self._probes = {prefix: PrefixProbe(prefix=prefix) for prefix in prefixes}
         self._last_good: dict[str, list[EvalRunRecord]] = {prefix: [] for prefix in prefixes}
+        self._last_good_origins: dict[str, dict[str, RecordOrigin]] = {prefix: {} for prefix in prefixes}
         self._record_cache: dict[str, dict[str, EvalRunRecord]] = {prefix: {} for prefix in prefixes}
+        self._sha256_cache: dict[str, dict[str, str]] = {prefix: {} for prefix in prefixes}
         self.last_pass_time: str | None = None
         self.cycle_error: str | None = None
+        self.releases_last_probe_time: str | None = None
+        self.releases_last_success_time: str | None = None
+        self.releases_error: str | None = None
 
     async def run_once(self) -> tuple[str, ...]:
         """Run one ingest pass and return the prefixes whose listings failed."""
@@ -825,16 +790,26 @@ class Ingestor:
             return ()
         async with self._lock:
             records: list[EvalRunRecord] = []
+            origins: dict[str, RecordOrigin] = {}
             failed_prefixes: list[str] = []
             for prefix in self._prefixes:
                 probe = self._probes[prefix]
                 probe.last_probe_time = _utcnow_iso()
                 try:
-                    scan = await asyncio.to_thread(scan_records, prefix, self._record_cache[prefix])
-                    found = [
-                        score_curated_record(record.model_copy(update={"step_status": step_status_for_record(path)}))
-                        for path, record in scan.records_by_path.items()
-                    ]
+                    scan = await asyncio.to_thread(
+                        scan_records, prefix, self._record_cache[prefix], self._sha256_cache[prefix]
+                    )
+                    found: list[EvalRunRecord] = []
+                    prefix_origins: dict[str, RecordOrigin] = {}
+                    for path, record in scan.records_by_path.items():
+                        scored = score_curated_record(
+                            record.model_copy(update={"step_status": step_status_for_record(path)})
+                        )
+                        found.append(scored)
+                        prefix_origins.setdefault(
+                            scored.run_id,
+                            RecordOrigin(records_prefix=prefix, record_sha256=scan.sha256_by_path.get(path)),
+                        )
                     failures = list(scan.failures)
                 except Exception as exc:
                     # One unreachable store (missing CW keys, transient outage) must not hide the
@@ -844,6 +819,8 @@ class Ingestor:
                     failed_prefixes.append(prefix)
                     logger.exception("ingest: listing %s failed; keeping last-good records this pass", prefix)
                     records.extend(self._last_good[prefix])
+                    for run_id, origin in self._last_good_origins[prefix].items():
+                        origins.setdefault(run_id, origin)
                     continue
                 probe.last_success_time = probe.last_probe_time
                 probe.record_count = len(found)
@@ -851,9 +828,28 @@ class Ingestor:
                 probe.error = None
                 logger.info("ingest: %d records (%d unparseable) from %s", len(found), len(failures), prefix)
                 self._last_good[prefix] = found
+                self._last_good_origins[prefix] = prefix_origins
                 self._record_cache[prefix] = scan.records_by_path
+                self._sha256_cache[prefix] = scan.sha256_by_path
                 records.extend(found)
-            await asyncio.to_thread(self._store.refresh, records)
+                for run_id, origin in prefix_origins.items():
+                    origins.setdefault(run_id, origin)
+            if self._releases_prefix is None:
+                admission = ReleaseAdmission(releases=self._store.admission().releases, origins=origins)
+                self.releases_error = None
+            else:
+                self.releases_last_probe_time = _utcnow_iso()
+                try:
+                    releases = await asyncio.to_thread(load_releases, self._releases_prefix)
+                    admission = ReleaseAdmission(releases=releases, origins=origins)
+                    self.releases_last_success_time = self.releases_last_probe_time
+                    self.releases_error = None
+                except Exception as exc:
+                    self.releases_error = f"{type(exc).__name__}: {exc}"
+                    failed_prefixes.append("policy releases")
+                    logger.exception("ingest: reading policy releases failed; keeping previous releases")
+                    admission = ReleaseAdmission(releases=self._store.admission().releases, origins=origins)
+            await asyncio.to_thread(self._store.refresh, records, admission)
             self.last_pass_time = _utcnow_iso()
             return tuple(failed_prefixes)
 
@@ -872,6 +868,9 @@ class Ingestor:
             "revalidate_after_seconds": None,
             "last_pass_time": self.last_pass_time,
             "cycle_error": self.cycle_error,
+            "releases_last_probe_time": self.releases_last_probe_time,
+            "releases_last_success_time": self.releases_last_success_time,
+            "releases_error": self.releases_error,
             "prefixes": [asdict(self._probes[prefix]) for prefix in self._prefixes],
         }
 
@@ -886,18 +885,22 @@ class PostgresIngestor:
         interval: float,
         revalidate_after: float,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        *,
+        releases_prefix: str | None = None,
     ) -> None:
         self._engine = engine
         self._prefixes = prefixes
+        self._releases_prefix = releases_prefix
         self.interval = interval
         self.revalidate_after = revalidate_after
         self._now = now
 
     async def run_once(self) -> tuple[str, ...]:
         """Run one reconciliation pass and return the prefixes whose listings failed."""
-        if not self._prefixes:
+        if not self._prefixes and self._releases_prefix is None:
             return ()
-        await asyncio.to_thread(configure_prefixes, self._engine, self._prefixes)
+        if self._prefixes:
+            await asyncio.to_thread(configure_prefixes, self._engine, self._prefixes)
         failed_prefixes: list[str] = []
         for prefix in self._prefixes:
             probe_at = self._now()
@@ -935,7 +938,21 @@ class PostgresIngestor:
                 len(observations),
                 prefix,
             )
-        await asyncio.to_thread(prune_untracked_records, self._engine, self._prefixes)
+        if self._prefixes:
+            await asyncio.to_thread(prune_untracked_records, self._engine, self._prefixes)
+        if self._releases_prefix is not None:
+            probe_at = self._now()
+            try:
+                releases = await asyncio.to_thread(load_releases, self._releases_prefix)
+                if await asyncio.to_thread(store_releases, self._engine, releases, probed_at=probe_at):
+                    logger.info("policy releases: published %d released versions", len(releases))
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+                logger.exception(
+                    "policy releases: reading manifests from %s failed; keeping stored releases", self._releases_prefix
+                )
+                await asyncio.to_thread(mark_releases_failed, self._engine, probe_at, error)
+                failed_prefixes.append("policy releases")
         return tuple(failed_prefixes)
 
     def status(self) -> dict:
@@ -956,11 +973,15 @@ class PostgresIngestor:
             ]
             probes.append(probe)
         last_pass_time = max((probe.last_probe_time for probe in probes if probe.last_probe_time), default=None)
+        releases = releases_status(self._engine)
         return {
             "interval_seconds": self.interval,
             "revalidate_after_seconds": self.revalidate_after,
             "last_pass_time": last_pass_time,
             "cycle_error": None,
+            "releases_last_probe_time": releases.last_probe_at.isoformat() if releases.last_probe_at else None,
+            "releases_last_success_time": releases.last_success_at.isoformat() if releases.last_success_at else None,
+            "releases_error": releases.error,
             "prefixes": [asdict(probe) for probe in probes],
         }
 
@@ -995,8 +1016,8 @@ class BadRequest(ValueError):
     """A query parameter the server will not guess at, surfaced to the caller as a 400."""
 
 
-def _parse_limit(raw: str | None) -> int:
-    return _parse_int(raw, default=DEFAULT_RUNS_LIMIT, low=1, high=MAX_RUNS_LIMIT)
+def _catalog_limit(raw: str | None, default: int) -> int:
+    return _parse_int(raw, default=default, low=1, high=MAX_RUNS_LIMIT)
 
 
 def _parse_int(raw: str | None, *, default: int, low: int, high: int) -> int:
@@ -1081,26 +1102,15 @@ def _status_payload(store: RecordStore, ingestor: IngestorLike) -> dict:
     return {"store": asdict(store.store_info()), "ingest": ingestor.status()}
 
 
-def _status_rollup(statuses: set[str]) -> str:
-    """Collapse a launch's per-eval statuses without inventing an evaluator failure."""
-    if statuses == {"succeeded"}:
-        return "succeeded"
-    if "succeeded" not in statuses:
-        if len(statuses) == 1:
-            return next(iter(statuses))
-        if "failed" in statuses:
-            return "failed"
-    return "mixed"
-
-
-def _run_headline(record: EvalRunRecord) -> dict | None:
-    """Return an admitted run's primary grade, or None when it scored nothing or violates policy."""
-    if record_policy_violations(record):
+def _run_headline(record: EvalRunRecord, admission: ReleaseAdmission) -> dict | None:
+    """Return an admitted run's primary grade, or None if excluded from its cohort."""
+    view = admission.cohort_record(record, record.version)
+    if view is None:
         return None
-    return record_headline(record)
+    return record_headline(view)
 
 
-def _group_member(record: EvalRunRecord) -> dict:
+def _group_member(record: EvalRunRecord, admission: ReleaseAdmission) -> LaunchMember:
     """One eval within a launch: its identity, status, and headline score for the expanded group row."""
     return {
         "run_id": record.run_id,
@@ -1108,7 +1118,7 @@ def _group_member(record: EvalRunRecord) -> dict:
         "status": display_status(record),
         "step_status": record.step_status,
         "created_at": record.created_at,
-        "headline": _run_headline(record),
+        "headline": _run_headline(record, admission),
     }
 
 
@@ -1136,10 +1146,56 @@ def _ingestor_and_loop(
 ) -> tuple[IngestorLike, Callable[[], Awaitable[None]] | None]:
     ingestor: IngestorLike
     if isinstance(store, PgRecordStore):
-        ingestor = PostgresIngestor(store.engine, config.prefixes, config.ingest_interval, config.revalidate_after)
+        ingestor = PostgresIngestor(
+            store.engine,
+            config.prefixes,
+            config.ingest_interval,
+            config.revalidate_after,
+            releases_prefix=config.releases_prefix,
+        )
         return ingestor, None
-    local_ingestor = Ingestor(store, config.prefixes, config.ingest_interval)
+    local_ingestor = Ingestor(store, config.prefixes, config.ingest_interval, config.releases_prefix)
     return local_ingestor, local_ingestor.run_loop
+
+
+def _catalog_router(store: RecordStore) -> APIRouter:
+    router = APIRouter()
+
+    @router.get("/catalog")
+    async def api_catalog(request: Request) -> JSONResponse:
+        params = request.query_params
+        view = params.get("view", "launches")
+        if view == "launches":
+            query = store.catalog_launches
+        elif view == "runs":
+            query = store.catalog_runs
+        else:
+            return JSONResponse({"error": "view must be launches or runs"}, status_code=400)
+        offset = _parse_int(params.get("offset"), default=0, low=0, high=sys.maxsize)
+        limit = _catalog_limit(params.get("limit"), DEFAULT_CATALOG_LIMIT)
+        page = await asyncio.to_thread(query, CatalogFilters.from_query(params), offset, limit)
+        return JSONResponse(asdict(page))
+
+    @router.get("/catalog/facets")
+    async def api_catalog_facets() -> JSONResponse:
+        return JSONResponse(await asyncio.to_thread(store.catalog_facets))
+
+    @router.get("/catalog/models")
+    async def api_catalog_models(request: Request) -> JSONResponse:
+        params = request.query_params
+        offset = _parse_int(params.get("offset"), default=0, low=0, high=sys.maxsize)
+        limit = _catalog_limit(params.get("limit"), DEFAULT_MODEL_CATALOG_LIMIT)
+        page = await asyncio.to_thread(
+            store.catalog_models,
+            params.get("q", "").strip().casefold(),
+            params.get("cohort") or ALL_COHORTS,
+            include_archived=_parse_flag(params.get("include_archived")),
+            offset=offset,
+            limit=limit,
+        )
+        return JSONResponse(asdict(page))
+
+    return router
 
 
 def _run_router(store: RecordStore, gateway: ClusterGatewayLike, config: EvaldashConfig) -> APIRouter:
@@ -1148,18 +1204,10 @@ def _run_router(store: RecordStore, gateway: ClusterGatewayLike, config: Evaldas
     @router.get("/runs")
     async def api_runs(request: Request) -> JSONResponse:
         params = request.query_params
-        rows = await asyncio.to_thread(
-            store.fetch_runs,
-            model=params.get("model") or None,
-            eval_name=params.get("eval") or None,
-            user=params.get("user") or None,
-            status=params.get("status") or None,
-            group=params.get("group") or None,
-            version=params.get("version") or None,
-            accelerator=params.get("accelerator") or None,
-            limit=_parse_limit(params.get("limit")),
-        )
-        return JSONResponse(rows)
+        filters = replace(CatalogFilters.from_query(params), query="")
+        limit = _catalog_limit(params.get("limit"), DEFAULT_LEGACY_LIST_LIMIT)
+        page = await asyncio.to_thread(store.catalog_runs, filters, 0, limit)
+        return JSONResponse(page.rows)
 
     @router.get(
         "/runs/{run_id}",
@@ -1174,11 +1222,12 @@ def _run_router(store: RecordStore, gateway: ClusterGatewayLike, config: Evaldas
         if record is None:
             return JSONResponse({"error": "unknown run_id"}, status_code=404)
         parsed = EvalRunRecord.model_validate(record)
+        admission = store.admission()
         return RunDetailResponse.model_validate(
             {
                 **record,
-                "headline": _run_headline(parsed),
-                "policy_violations": list(record_policy_violations(parsed)),
+                "headline": _run_headline(parsed, admission),
+                "policy_violations": list(admission.violations(parsed)),
                 "metric_rows": run_metric_rows(parsed),
             }
         )
@@ -1310,16 +1359,9 @@ def _run_router(store: RecordStore, gateway: ClusterGatewayLike, config: Evaldas
     @router.get("/groups")
     async def api_groups(request: Request) -> JSONResponse:
         params = request.query_params
-        groups = await asyncio.to_thread(
-            store.groups,
-            model=params.get("model") or None,
-            user=params.get("user") or None,
-            eval_name=params.get("eval") or None,
-            status=params.get("status") or None,
-            version=params.get("version") or None,
-            accelerator=params.get("accelerator") or None,
-            limit=_parse_limit(params.get("limit")),
-        )
+        filters = replace(CatalogFilters.from_query(params), query="", group=None)
+        limit = _catalog_limit(params.get("limit"), DEFAULT_LEGACY_LIST_LIMIT)
+        groups = await asyncio.to_thread(store.launches_with_members, filters, limit)
         return JSONResponse(groups)
 
     return router
@@ -1344,7 +1386,8 @@ def _analysis_router(store: RecordStore) -> APIRouter:
 
     @router.get("/models/{model_name}")
     async def api_model_detail(request: Request) -> JSONResponse:
-        detail = await asyncio.to_thread(store.model_detail, request.path_params["model_name"])
+        selection = panel_request(cohort=request.query_params.get("cohort") or ALL_COHORTS)
+        detail = await asyncio.to_thread(store.model_detail, request.path_params["model_name"], selection)
         if detail is None:
             return JSONResponse({"error": "unknown model"}, status_code=404)
         return JSONResponse(detail)
@@ -1405,6 +1448,14 @@ def _analysis_router(store: RecordStore) -> APIRouter:
         )
         return PanelResponse.model_validate(payload)
 
+    @router.get("/comparison-models")
+    async def api_comparison_models(request: Request) -> JSONResponse:
+        try:
+            selection = _selection(request.query_params)
+        except BadRequest as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return JSONResponse(await asyncio.to_thread(store.comparison_models, selection))
+
     @router.get("/compare")
     async def api_compare(request: Request) -> JSONResponse:
         params = request.query_params
@@ -1428,10 +1479,10 @@ def _analysis_router(store: RecordStore) -> APIRouter:
         response_model=HistoryResponse,
         openapi_extra=operation_extension(OperationRisk.READ),
     )
-    async def api_history(model: str, task: str) -> HistoryResponse | JSONResponse:
+    async def api_history(model: str, task: str, cohort: str = ALL_COHORTS) -> HistoryResponse | JSONResponse:
         if not model or not task:
             return JSONResponse({"error": "model and task are required"}, status_code=400)
-        points = await asyncio.to_thread(store.history, model, task)
+        points = await asyncio.to_thread(store.history, model, task, panel_request(cohort=cohort or ALL_COHORTS))
         return HistoryResponse(model=model, task=task, points=points)
 
     @router.get("/meta")
@@ -1513,6 +1564,7 @@ def build_api(
     """
     ingestor, local_loop = _ingestor_and_loop(store, config)
     api = FastAPI(title="evaldash", docs_url=None, redoc_url=None, openapi_url=None)
+    api.include_router(_catalog_router(store))
     api.include_router(_run_router(store, gateway, config))
     api.include_router(_analysis_router(store))
     api.include_router(_control_router(store, ingestor, trigger_ingest))

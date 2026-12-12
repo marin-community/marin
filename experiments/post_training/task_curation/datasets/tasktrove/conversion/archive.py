@@ -18,15 +18,16 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
+from shellbox.image import TaskResource
 from taskcompendium.convert.answers import unsupported
 from taskcompendium.models import (
     EnvironmentRequirements,
     FileReward,
+    GraderMachine,
     ResourceGroups,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
-    TaskResource,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection
@@ -172,7 +173,7 @@ def archive_script_grader(
         argv=("bash", f"{TESTS_MOUNT}/test.sh"),
         cwd="/",
         env=dict(env or {}),
-        environment=environment,
+        placement=GraderMachine(environment=environment),
         answer_path=answer_path,
         reward=TEST_SH_REWARD,
         timeout=float(tomllib.loads(task_toml.decode())["verifier"]["timeout_sec"]),

@@ -10,8 +10,7 @@ from pathlib import Path
 
 from iris.cli.connect import open_iris_client
 from iris.client.client import IrisClient, Job
-from iris.cluster.setup_scripts import default_setup_script
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from marin.evaluation.task_worker import (
     DEFAULT_MAX_ATTEMPTS,
@@ -19,11 +18,12 @@ from marin.evaluation.task_worker import (
     JUDGE_ENDPOINT,
     SOLVER_API_KEY,
     SOLVER_ENDPOINT,
-    WORKER_PYTHON,
     WORKER_TIMEOUT,
     execute_with_retries,
     execution_config,
     run_worker,
+    worker_container_profile,
+    worker_setup_script,
 )
 from marin.rollouts.evaluation import EvaluationRunConfig
 from rigging.config_discovery import find_project_root
@@ -46,23 +46,26 @@ def submit_evaluation(
     timeout: int,
     secrets: dict[str, str],
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    responses_from: str | None = None,
 ) -> Job:
-    """Submit a disposable privileged CPU worker; Shellbox contains every grader command."""
-    if any(not StoragePath(root).is_remote for root in (*datasets, output)):
+    """Submit a disposable CPU worker; request USERNS when the deployment uses in-pod bubblewrap."""
+    roots = (*datasets, output, *((responses_from,) if responses_from else ()))
+    if any(not StoragePath(root).is_remote for root in roots):
         raise ValueError(
-            "Iris evaluation requires shared object-storage corpus and output roots; use --local for local files"
+            "Iris evaluation requires shared object-storage corpus, output and --responses-from roots; "
+            "use --local for local files"
         )
+    config = execution_config(config)
     return client.submit(
-        entrypoint=Entrypoint.from_callable(run_worker, datasets, output, execution_config(config), max_attempts),
+        entrypoint=Entrypoint.from_callable(run_worker, datasets, output, config, max_attempts, responses_from),
         name=name,
         resources=resources,
-        environment=EnvironmentSpec(
-            setup_scripts=(default_setup_script(packages=("marin-core",), python_version=WORKER_PYTHON),),
-            secrets=secrets,
-        ),
-        container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
+        environment=EnvironmentSpec(setup_scripts=(worker_setup_script(config),), secrets=secrets),
+        egress_allow=config.deployment.egress(),
+        container_profile=worker_container_profile(config.deployment),
         timeout=Duration.from_seconds(timeout),
         max_retries_failure=0,
+        tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
     )
 
 
@@ -74,6 +77,10 @@ def main() -> None:
     parser.add_argument("--output", required=True, help="FineStore archive root, including an existing run to resume.")
     parser.add_argument(
         "--config", required=True, help="EvaluationRunConfig JSON, including immutable model/tokenizer IDs."
+    )
+    parser.add_argument(
+        "--responses-from",
+        help="Result root whose stored model responses answer identical requests, as when regrading a corrected corpus.",
     )
     endpoint = parser.add_mutually_exclusive_group(required=True)
     endpoint.add_argument("--endpoint", help="OpenAI-compatible base URL.")
@@ -117,10 +124,19 @@ def main() -> None:
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)
         execute_with_retries(
-            datasets, arguments.output, config, base_url, api_key, judge, max_attempts=arguments.max_attempts
+            datasets,
+            arguments.output,
+            config,
+            base_url,
+            api_key,
+            judge,
+            max_attempts=arguments.max_attempts,
+            responses_from=arguments.responses_from,
         )
         return
     secrets = {SOLVER_ENDPOINT: base_url, SOLVER_API_KEY: api_key}
+    secrets.update({name: require_secret(name) for name in config.task_secrets})
+    secrets.update({name: require_secret(name) for name in config.deployment.credentials()})
     if arguments.judge_endpoint:
         secrets[JUDGE_ENDPOINT] = arguments.judge_endpoint
         secrets[JUDGE_API_KEY] = require_secret(arguments.judge_api_key_env)
@@ -135,6 +151,7 @@ def main() -> None:
             timeout=arguments.timeout,
             secrets=secrets,
             max_attempts=arguments.max_attempts,
+            responses_from=arguments.responses_from,
         )
         print(job.job_id)
         if not arguments.no_wait:

@@ -1,26 +1,24 @@
 # grafana
 
-The Marin infra dashboard, as an IAP-gated Cloud Run service: Grafana plus a bridge
-that fronts five sources for its Infinity datasource — finelog SQL, the live Iris
-controller, the GitHub API, public W&B report data, and the CoreWeave k8s API servers. One instance serves
-both GCE clusters, reaching `finelog-marin` / `finelog-marin-dev` and each cluster's
-Iris controller on their internal IPs over Direct VPC egress, and polls the public
-CKS API servers of the CW clusters read-only. `marin` is the federation hub (the
-CoreWeave clusters forward their rows to it), so its finelog datasource sees the
-whole fleet; `marin-dev` sees only itself.
+> **Status:** Grafana is currently turned down. Its CoreWeave Kubernetes manifest
+> lives in [`infra/grafana/k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml) for
+> future bring-up.
 
-Dashboards and datasources are provisioned from the files in this directory. Grafana's
-state — users, stars, preferences, alert state, and UI-created dashboards — lives in the
-shared `marin-metadata` Postgres (`infra/cloudsql`), so UI edits persist across redeploys.
-The provisioned dashboards under `dashboards/` are still code: change the JSON and redeploy
-to update them.
+The Marin infra dashboard: Grafana plus a bridge that fronts five sources for its
+Infinity datasource — Finelog SQL (`finelog-marin-hub`), the Iris hub
+(`https://iris.oa.dev`), the GitHub API, public W&B report data, and the CoreWeave
+Kubernetes API servers.
 
-## Why Cloud Run and not an Iris job
+Dashboards and datasources are provisioned from the files in this directory.
+Provisioned dashboards under `dashboards/` are code: change the JSON and rebuild
+the image to update them.
 
-A service that monitors X should not run on X: Grafana on Iris would serve the
-dashboards you need *during* an Iris incident from the thing that is down. Cloud Run
-reaches the finelog and controller internal IPs over
-`--vpc-egress=private-ranges-only` without living on the cluster it watches.
+## Control-plane isolation
+
+A service that monitors workload clusters should not run on workload nodes:
+[`k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml) pins Grafana to the tainted
+control-plane NodePool (`marin.oa.dev/control-plane=true:NoSchedule`) in its own
+isolated `grafana` namespace.
 
 ## The bridge
 
@@ -32,7 +30,9 @@ fetch server-side, so nothing outside the container reaches it.
 GET /finelog/{cluster}/query?sql=&from=&to=      finelog SQL
 GET /finelog/{cluster}/v1/{node,training,runs,rl,accelerator,jobs}/overview
                                                     bounded shared dashboard datasets
+GET /finelog/marin/v1/fleet/allocated            fleet accelerator chips allocated, by cluster, chip type, band and user
 GET /finelog/{cluster}/v1/zephyr/overview        bounded ranked shuffle snapshot
+GET /finelog/{cluster}/v1/serving/overview       per-job vLLM serve load and served volume
 GET /finelog/{cluster}/v1/rl/recent              bounded recent RL runs
 GET /finelog/{cluster}/v1/rl/execution           selected job's executions
 GET /finelog/{cluster}/v1/rl/gpu                 node-GPU detail for ranges up to 7h
@@ -82,6 +82,21 @@ time column without casting. finelog has JSON SQL UDFs, so a panel groups by a l
 — `json_get(labels,'region')`; the bridge also flattens a `labels` column into
 `label_<key>` fields. Jobs uses the hub datasource for a bounded recent view of
 `iris.task_event`, beside Clusters' live API server events.
+
+`v1/serving/overview` backs Serving utilization, which compares standing vLLM
+serves side by side over up to seven days. Its job picker lists root Iris jobs
+that match a `LIKE` filter (default `/karan/snowball-%`) and reported vLLM
+telemetry in the range. One `telemetry_v1.vllm` scan returns per-job buckets of
+reset-aware counter increments and gauge statistics. One small read of the Iris
+controller mirror gives each job's chips and the chip-hours its task attempts
+held in the range, keyed by submission because Iris reuses job IDs. Held time
+follows the Fleet utilization rules: from `started_at` to `finished_at`, and an
+unfinished attempt counts only if it wrote an `iris.task` sample in the last ten
+minutes of the range. Generated
+tokens per chip-hour divide by held chip-hours. Observed hours (vLLM scrape
+coverage) sit beside held hours, so their gap shows time the chips were held
+while vLLM was loading, down, or silent. Busy % is the share of engine scrapes
+with a running request. The charts show the same counters per bucket.
 
 `v1/vllm/overview` backs the inference dashboard with a bounded, entity-scoped
 Finelog query. Operators select a job, root effort, or execution and a raw time
@@ -333,6 +348,7 @@ message and HTTP classification. Grafana's Cloud Run container has 4 GiB.
 ```
 src/server.py          the bridge routes (Starlette): finelog SQL, Iris, GitHub, k8s
 src/finelog_source.py  finelog query over its internal IP (LogClient)
+src/segment_backlog.py finelog hub table segment counts and the backlog alert projection
 src/hero_runs.py       hero-run enrollment from Iris state and Levanter telemetry
 src/hero_health.py     run-health signal scan and the telemetry/optimizer/health projections
 src/iris_source.py     live controller RPCs: jobs, workers, health, federation peers, ad-hoc query
@@ -364,6 +380,7 @@ of repeating the Kubernetes object name.
 | Fleet | Home | `home.json` | Is anything wrong right now? | none |
 | Fleet | Fleet health | `clusters.json` | Are the cluster control planes, nodes, racks, and telemetry paths healthy? | cluster |
 | Fleet | Fleet accelerators | `accelerators.json` | Where is GPU power going, and are the GPUs doing work? | cluster |
+| Fleet | Fleet utilization | `utilization.json` | Who are the fleet's accelerators allocated to, in which priority band? | cluster, chip type |
 | Cluster | Cluster capacity | `cluster_capacity.json` | What jobs and requests occupy one cluster and its nodes? | cluster |
 | Cluster | Node pools | `node_pools.json` | Is CoreWeave capacity at target? | cluster |
 | Node | Node details | `nodes.json` | What is happening on one physical GPU node? | cluster, node |
@@ -377,6 +394,16 @@ of repeating the Kubernetes object name.
 
 The RL Post-training pickers and panels describe themselves on the board. MarinSkyRL documents
 telemetry export at `docs/grafana-rl-runs.md`.
+
+Run, Job and Execution pickers use only canonical trainer producer rows
+(`lifecycle`, `policy_step`, `rollout_call`), sharing the policy with recent-run discovery.
+Engine rates preserve counter growth across resets and keep distinct producers separate.
+
+The RL board defaults to one hour. Recent-run links clamp to each run's last hour,
+and header links open the board at its own default. Large-run engine queries can
+exceed Finelog's 30-second deadline at wider ranges; narrow the range if they time out.
+The bridge keeps its shared 20-second query deadline: the one-hour default loads in
+about 11-13s on `mochi-exp5-rl-2026.11.23.140`, the largest run measured.
 
 RL panels have a 360-point budget. Overview, GPU and execution requests pass
 Grafana's interval. Execution panels use a 30-second minimum; run-wide charts use one minute.
@@ -432,6 +459,29 @@ TPU hosts report no power, so this dashboard covers the GPU clusters only.
 Power is attributed to a run by joining the node agent's `node_name` to the
 `node_name` on Levanter's resource attributes, per time bucket — the residue is
 `(idle / unattributed)`, which is the number worth driving down.
+
+`utilization.json` shows who the fleet's accelerators are allocated to: chips allocated by priority
+band and by user, one row per cluster and chip type that has chips allocated somewhere in the range;
+within a row, buckets with no chips draw as zero. Allocated means chips of running Iris task
+attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. Both charts are
+`marin-infra-panel` views (`allocation`) reading `/v1/fleet/allocated`, one hub scan shared by the page. An attempt is allocated its job's chips
+from its `started_at` to its `finished_at` in the controller's attempt rows, or to the end of the
+range if an unfinished attempt wrote an `iris.task` usage sample in the preceding 10 minutes.
+A worker that dies can leave an attempt with no finish time. Unfinished attempts without a recent
+sample are excluded from chip totals for the entire range, including during gaps in cluster sample
+forwarding. Each attempt's newest
+row, and its job's newest config and job rows, must lie within 14 days of the range, so an attempt
+unchanged for longer than that is missed. Tasks whose chips are not known are left out:
+a job without a config row, or an accelerator job whose config stores 0 chips per task. The charts
+drop buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range
+end, so attempts not yet forwarded to the hub do not draw a drop; a cluster further behind in
+forwarding attempt rows still reads wrong at the right edge. The route rejects a range over 14 days, and the dashboard opens on 6
+hours with auto-refresh off. The dashboard has no cluster or chip-type dropdown: both charts always
+show every configured cluster and every chip type the route knows (a GPU type, or a TPU slice's
+generation), so they keep the same rows and height. Each cluster and chip type is its own row with its
+own scale, so chips of different types are never added together. The user chart names the nineteen
+users with the most chip-hours across all rows, each in a colour it keeps on every row, and groups
+the rest.
 
 `cluster_capacity.json` is the quick occupancy view for one cluster. It combines
 live `/k8s/workloads` placement and scheduler requests with `/k8s/nodes`
@@ -556,7 +606,8 @@ redeploy.
 
 Critical rules notify operators immediately: an unreachable cluster or
 federation peer, a crash-looping watched component, an admission webhook with no ready endpoints, a
-dead production Iris controller, an unhealthy finelog hub or mirror, CoreWeave
+dead production Iris controller, an unhealthy finelog hub or mirror, a finelog hub
+table with a segment backlog, CoreWeave
 storage above 80 percent of quota, or stalled training, a loss spike, silent
 telemetry, or an unstable optimizer on an enrolled hero run.
 Warning rules remain in Grafana's home alert list without sending email, Slack,
@@ -608,13 +659,39 @@ stage start or shard completion, then remains pending for five minutes. The
 execution ID separates concurrent pipelines under one root job. The stuck-pod
 rule groups by node and links the cordon-first
 recovery skill; terminal, unbound, and finalizer-held pods stay dashboard-only.
-The CoreWeave storage-telemetry freshness warning and `TrainingRunHealthDegraded`
+The CoreWeave storage-telemetry freshness and growth warnings and `TrainingRunHealthDegraded`
 carry the explicit `notification=slack` exception, so they announce in Slack
 and open a session on the default `operator` channel.
+`CoreWeaveStorageQuotaPredicted` projects 24 hours ahead using the faster
+positive 24-hour or 72-hour usage trend against the live zone quota. These
+windows tolerate the observed 4–10-hour collection gaps; the projection
+includes the latest sample's age. The critical quota page reads measured
+usage from the same deduplicated query, and the telemetry warning fires
+after twelve hours without a collection.
+`CoreWeaveStorageHeadroomLow` uses `notification=storage-daily` to warn in
+`#marin-alerts` when growth projects quota exhaustion within 72 hours. It uses
+the same growth trend as `CoreWeaveStorageQuotaPredicted` and delivers in the
+daily 15:00–16:00 `America/Los_Angeles` window. Its 23-hour repeat interval
+permits a reminder the next afternoon across spring daylight saving time. The
+[CoreWeave viewer](https://cw-s3.oa.dev/?v=time) link in the alert shows bucket
+sizes and growth from its latest scan. The storage operator investigates growing
+prefixes and asks verified owners to review them in the alert thread. The
+[storage runbook](../../scripts/ops/storage/README.md#coreweave-storage-telemetry)
+describes sampling requirements and forecast limits.
+If Loom delivery fails, the bridge keeps returning an error so Grafana retries,
+but reports the failure only once in the alert thread until delivery recovers.
+The policy's five-minute group interval bounds each notification attempt; it
+does not impose a lifetime retry limit on a firing alert. The daily active
+window suppresses storage notifications outside 15:00–16:00 Pacific.
+
 `B200ClusterUnderutilized` uses the same route when a cluster's Ready GB200
 GPUs stay idle for 30 minutes; the thresholds are the constants in
 `src/b200_utilization_alert.py`. A cluster with incomplete telemetry or an
 unreadable node inventory does not fire, and its `state` label says why.
+`IrisPreemptibleCapacityHigh` sends one daily Slack digest from 15:00–16:00
+Pacific, with one row per cluster and chip type above 40% of allocatable
+capacity for 30 minutes. The threshold counts idle, Batch, and Scavenger GPUs,
+with Batch excluded on `cw-rno2a` and `cw-us-east-02a`.
 Other workload-tier signals (gated pods, Kueue backlog, workload crashloops) are
 dashboard panels rather than alert rules because they have expected benign
 causes. `severity=critical` routes to `ops-critical` (email
@@ -629,24 +706,35 @@ failures into valid non-firing results because `FinelogFleetUnhealthy` reports
 that shared failure. The CoreWeave storage rules stay normal when a successful
 query returns no data.
 
+`FinelogSegmentBacklog` fires when a hub table's L0 segment count stays at or above
+`L0_SEGMENT_BACKLOG_THRESHOLD` in `src/segment_backlog.py` for 15 minutes. The bridge
+reads the per-level counts from `ListNamespaces`, a metadata call that opens no
+segments, so the rule keeps evaluating while queries miss their deadlines. The
+threshold of 500 is a judgment: compaction promotes L0 at 32 segments, and no
+healthy maximum was measured when it was set. The rule reads only the hub.
+
+If the hub returns no per-level counts for a table that has segments, the rule
+fires one `no_level_counts` alert for the hub. While it fires there are no
+per-table rows, so a real backlog is not reported.
+
+The Clusters dashboard lists the current counts per level under "Finelog hub table
+segments".
+
 Federation peer reachability comes from `ListPeers` on the Marin controller.
-The controller heartbeat traverses production DNS, TLS, Traefik, the source-IP
-allowlist, and the Iris RPC path from Marin's static egress address. Grafana
-reads the resulting state over its existing VPC path to Marin, so Grafana's
-Cloud Run egress does not need admission to the CoreWeave federation ingress.
+In the CoreWeave manifest (`k8s/cw-us-east-02a.yaml`), Grafana runs on the
+control-plane NodePool, connects to `finelog-marin-hub` in-cluster and
+`https://iris.oa.dev`, and receives its credentials from OpenBao via VSO
+(`secret/grafana/iris-cf-access`, `secret/grafana/finelog`). The Cloud Run,
+`marin-metadata` Postgres, Secret Manager SMTP (`marin-grafana-smtp-credentials`),
+and Google metadata-server notes below describe the retired GCP deployment kept
+here only as historical reference until alerting is re-enabled on CoreWeave.
 
-Alert state — pending (`for`) timers, notification dedup, silences — lives in the
-shared `marin-metadata` Postgres with the rest of Grafana's state (see Deploy), so it
-survives redeploys. `min=max=1` keeps a single alert evaluator.
-
-Email is optional. SMTP is plain Gmail submission (`smtp.gmail.com:587`, STARTTLS),
-sending as grafana@openathena.ai with an app password from Secret Manager; the app
-sends mail itself, so deliverability (SPF, spam filtering) rests on the sending
-account. The deploy enables SMTP only when the `marin-grafana-smtp-credentials`
-secret exists — without it the service still deploys, the email receiver fails
-silently, and critical alerts still reach Slack and Loom. After changing contact
-points or their credentials, send a test notification to all receivers (Alerting
-→ Contact points → Test) rather than trusting config presence.
+Email is optional. In the retired Cloud Run deployment, SMTP used plain Gmail
+submission (`smtp.gmail.com:587`, STARTTLS), sending as grafana@openathena.ai;
+when re-enabling alerting on CoreWeave, store SMTP credentials in OpenBao and
+sync them via VSO. After changing contact points or their credentials, send a
+test notification to all receivers (Alerting → Contact points → Test) rather
+than trusting config presence.
 
 Slack is deliberately *not* a Grafana receiver at all. A Slack incoming webhook
 answers with a bare `ok` and never reveals the message timestamp, so an alert
@@ -715,88 +803,32 @@ the caller and verifier cannot drift through duplicated configuration.
 
 ## Secrets and rotation
 
-All secrets live in Secret Manager, hand-placed, and reach the container as env
-vars via the `CloudRunService` `secrets` field; the values never enter Pulumi or
-git. The deploy account is fail-closed on secret creation, so the program only
-references secrets — each must exist and be declared in
-`infra/pulumi/src/iac/gcp/grafana.py` before the `marin` stack grants access.
+Runtime secrets live in OpenBao under `secret/grafana/*` and are synced into
+Kubernetes Secrets via Vault Secrets Operator (`VaultStaticSecret` in
+[`k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml)); plaintext values never
+enter Pulumi or Git.
 
-Loom itself needs no secret: the bridge authenticates with the Cloud Run service
-account and short-lived Google/Loom tokens, and Pulumi owns the
-identity-to-profile binding. The Slack bot token is the one alerting credential.
-
-| Env var | Secret | Feeds |
+| Env var | OpenBao path | Feeds |
 |---|---|---|
-| `GITHUB_APP_PRIVATE_KEY` | `marin-grafana-github-app-private-key` | ferry/build/nightly panels |
-| `GF_DATABASE_PASSWORD` | `cloudsql-grafana-password` | Grafana's Postgres state (see Deploy) |
-| `CW_READ_TOKEN` | `marin-grafana-cw-read-token` | k8s source (all CW clusters) |
-| `SLACK_ALERTS_BOT_TOKEN` | `marin-grafana-slack-bot-token` | the bridge's alert announcements |
-| `GF_SMTP_PASSWORD` | `marin-grafana-smtp-credentials` | Grafana SMTP (email alerts, optional) |
+| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | `secret/grafana/iris-cf-access` | Iris hub (`https://iris.oa.dev`) |
+| `FINELOG_SIGNING_KEY`, `FINELOG_SIGNING_ISSUER` | `secret/grafana/finelog` | Finelog hub (`finelog-marin-hub`) |
+| `CW_READ_TOKEN` | `secret/grafana/cw-read-token` (when enabled) | CoreWeave k8s APIs |
+| `GITHUB_APP_PRIVATE_KEY` | `secret/grafana/github-app` (when enabled) | ferry/build/nightly panels |
+| `SLACK_ALERTS_BOT_TOKEN` | `secret/grafana/slack-alerts` (when enabled) | alert announcements |
 
-`GF_DATABASE_PASSWORD`, `CW_READ_TOKEN`, and `SLACK_ALERTS_BOT_TOKEN` must exist
-before a deploy — Cloud Run fails to start a revision that references a missing
-secret. `GF_SMTP_PASSWORD` and `GITHUB_APP_PRIVATE_KEY` are optional: `__main__.py`
-probes for each and wires it only when the secret exists (the GitHub App also
-needs its `github_app_client_id` config). Unset, the GitHub panels deploy
-unauthenticated and the build panel shows no data.
-
-`CW_READ_TOKEN` is an org-wide CoreWeave API token minted with only the `read` role
-(CKS binds it to the built-in `view` ClusterRole): read-only kubectl across every
-cluster in the org, no Secrets, no writes. The built-in role omits Nodes and the
-NodePool CRD, so the CoreWeave Pulumi stacks bind each exact Managed Auth username
-to the read-only `marin-grafana-node-reader` role for those resources. The usernames
-live under `provisioning.coreweave.grafana_observer_rbac` in each Grafana cluster
-config so both tokens can retain access during a rotation.
-
-Rotation is overlap-safe:
-
-1. Mint a second read-role token in the CoreWeave console. Save it as a single
-   line with no CR/LF; Secret Manager preserves trailing newlines.
-2. Use the token against one cluster's `SelfSubjectReview` to get its
-   `cwtoken-…` username. Append it to `grafana_observer_rbac.usernames` in
-   `cw-us-east-02a.yaml`, `cw-us-east-08a.yaml`, and `cw-rno2a.yaml`, retaining
-   the old username during the handoff.
-3. Preview and update the three CoreWeave Pulumi stacks. Verify both tokens can
-   list Nodes and NodePools, while pod creation, Secret reads, and impersonation
-   remain denied.
-4. Add the new token as a `marin-grafana-cw-read-token` version, deploy a fresh
-   Grafana revision, and verify every k8s bridge route.
-5. Remove the old username from the three configs and update the stacks again.
-   Then disable the old secret version and revoke the old CoreWeave token.
-
-The same Secret Manager overlap pattern applies to the Slack bot token and SMTP
-password: add a version, redeploy, then retire the old credential. Write the
-payload with `printf '%s'`, not `echo` — a trailing newline reaches the
-`Authorization` header, though the bridge strips it defensively.
-
-Creating the secrets:
-
-1. CoreWeave console → API access → new token (e.g. `grafana-observer`) with only the
-   `read` role, then
-   `echo -n "<token>" | gcloud secrets create marin-grafana-cw-read-token --project=hai-gcp-models --data-file=-`
-2. The `@russbot` bot-user token (`xoxb-…`) the bridge announces alerts with —
-   the same Slack app Loom posts as, so the announcement and Loom's replies come
-   from one identity. Reuse the token from Loom's `LOOM_DOTENV`
-   (`LOOM_SLACK_BOT_TOKEN`; see `infra/loom`), then
-   `printf '%s' "xoxb-..." | gcloud secrets create marin-grafana-slack-bot-token --project=hai-gcp-models --data-file=-`
-3. Apply the `marin` GCP stack, which grants the deploy account IAM management on
-   that secret and the runtime account access to it (declared in
-   `infra/pulumi/src/iac/gcp/grafana.py`). Without it the Grafana deploy fails
-   Cloud Run's secret-access validation, even once the value exists.
-4. Confirm `slack_alerts_channel` names the channel you want and that `@russbot`
-   is in it. It is `#marin-alerts` (`C0BN20081CH`); to move it, take the id from
-   the channel's Copy link and `/invite @russbot` there. `pulumi up` fails naming
-   the key if it is ever unset.
-5. (optional, enables email) Gmail app password for grafana@openathena.ai, then
-   `printf '%s' "<app-password>" | gcloud secrets create marin-grafana-smtp-credentials --project=hai-gcp-models --data-file=-`
-6. Send a test notification to `ops-critical` and confirm email arrives, one alert
-   message lands in the channel, and its thread gains a triage-session link. Test
-   `ops-slack` too: it should post one message with a session link in its thread.
+`CW_READ_TOKEN` is an org-wide CoreWeave API token minted with only the `read`
+role (CKS binds it to the built-in `view` ClusterRole). Because the built-in
+role omits Nodes and the NodePool CRD, the CoreWeave Pulumi stacks bind each
+Managed Auth username in `provisioning.coreweave.grafana_observer_rbac` to
+`marin-grafana-node-reader`. Keep both the old and new `cwtoken-…` usernames in
+`grafana_observer_rbac.usernames` across the CoreWeave cluster configs while
+rotating the token, update the stacks, update OpenBao, then drop the old
+username and revoke the old token.
 
 ## Develop
 
 ```bash
-uv run pytest                     # bridge unit tests
+TZ=UTC uv run pytest              # bridge unit tests; time buckets assume UTC, as on CI
 cd marin-infra-panel
 npm ci
 npm run typecheck && npm run lint && npm run test:ci && npm run build
@@ -821,101 +853,43 @@ curl -s http://localhost:3000/api/dashboards/uid/marin-accel
 
 ## Deploy
 
-Pulumi owns the deploy: the runtime service account, Artifact Registry repo and image, the
-Cloud Run service, and the IAP settings. The `marin` infrastructure stack separately owns the
-runtime account's project and secret grants plus the Cloud Run and IAP grants. The service
-and its image build come from the reusable `iac.gcp.cloud_run.CloudRunService` component
-(`infra/pulumi`); this directory is its own Pulumi project. It runs on the shared repo venv
-and shares `infra/pulumi`'s state backend.
+Grafana (`https://grafana.oa.dev`) is currently turned down. When brought back
+up on CoreWeave `cw-us-east-02a` (namespace `grafana`, pinned to the tainted
+control-plane NodePool `marin.oa.dev/control-plane=true:NoSchedule`), it deploys
+from [`infra/grafana/k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). Its
+namespace, NetworkPolicies, and Cloudflare Zero Trust Access application are
+owned by [`infra/control-plane`](../control-plane/README.md).
+
+To build and apply when bringing Grafana back up:
 
 ```bash
-gcloud auth configure-docker us-central1-docker.pkg.dev  # once: let buildx push to Artifact Registry
-uv run --all-packages --extra deploy marin-deploy grafana rollout
+# Build and push digest-pinned linux/amd64 image to GHCR
+docker buildx build --platform linux/amd64 --push \
+  -t ghcr.io/marin-community/grafana:<tag> -f infra/grafana/Dockerfile .
+
+# Update the digest-pinned image in infra/grafana/k8s/cw-us-east-02a.yaml, then apply:
+export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+kubectl --context marin-gpu_US-EAST-02A apply -f infra/grafana/k8s/cw-us-east-02a.yaml
+kubectl --context marin-gpu_US-EAST-02A -n grafana rollout status deploy/grafana --timeout=180s
 ```
 
-The deploy command loads the Cloudflare provider token from Secret Manager and
-Pulumi previews the update before asking for confirmation.
+The Deployment uses `replicas: 1` and `strategy: Recreate` so alert evaluation
+never duplicates across parallel instances. Local SQLite state lives on an
+`emptyDir` mounted at `GF_PATHS_DATA` (`/var/lib/grafana-data`) rather than NFS.
 
-Add IAP viewers through `infra/pulumi/src/iac/gcp/grafana.py`, referencing encrypted principals
-from `iam_data.yaml`, and apply the `marin` stack. The Grafana stack does not own IAM grants.
+Cloudflare Access is the outer gate and supplies
+`Cf-Access-Authenticated-User-Email` as the Grafana auth-proxy identity header.
+The container grants authenticated accounts the `Editor` role so operators can
+create and expire alert silences.
 
-Production reads the `grafana-alerts` URL and profile from the `marin-loom`
-stack. Apply that stack before rolling a Grafana revision with
-`marin-grafana:loom_alerts` enabled. For the first deployment in a new project,
-disable Loom alerts to create the Grafana service account, apply Loom, then
-enable the integration and deploy Grafana again.
+The ferry, build, and nightly panels read the GitHub API through the "Marin Ops
+Agent" GitHub App (`src/github_app.py`), which mints short-lived read-only
+installation tokens scoped to the `marin-community` repositories the panels
+read. Store the app's private key in OpenBao alongside the other Grafana
+secrets.
 
-The stack uses the shared `marin-iac-key` KMS secrets provider. The operator needs
-`roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key; no passphrase is used.
-
-The rollout builds the Dockerfile with buildx, pushes it digest-pinned to Artifact
-Registry, and rolls the service to that digest. `min` and `max` instances are both 1: one
-warm instance serves this internal dashboard, min 1 keeps alert evaluation warm and first
-paint off a cold start, and max 1 avoids duplicate alert notifications from parallel
-evaluators.
-
-Grafana's state is the `grafana` database on the shared `marin-metadata` Cloud SQL Postgres
-(`infra/cloudsql`). `__main__.py` reads the instance connection name from a
-`pulumi.StackReference` to the `marin-cloudsql` stack, mounts the Cloud SQL connector socket
-under `/cloudsql`, and hands the socket directory to `entrypoint.sh` as
-`DATABASE_SOCKET_DIR`, which composes `GF_DATABASE_URL` from it (Grafana's host:port
-settings reject the colons in a connection name). `GF_DATABASE_PASSWORD` comes from the
-`cloudsql-grafana-password` secret. Prerequisite: bring up the `marin-cloudsql` stack and
-create the `grafana` SQL user + its secret version (see `infra/cloudsql/README.md`) before
-the rollout, or Grafana fails to reach its database.
-
-Grafana's metadata pool is capped at 10 open and 2 idle connections so bursts
-leave capacity for Marina and the other databases on this instance.
-
-IAP is the outer gate. Its `X-Goog-Authenticated-User-Email` header becomes a Grafana
-auth-proxy account. The container's nginx listener adds a fixed `Editor` role for those
-accounts, which lets every admitted person create and expire alert silences. Grafana syncs
-the role on authenticated requests. Before Grafana starts, `python -m grafana_migrations`
-applies pending `src/grafana_migrations/migrations/mNNNN_*.py` files and records each version
-in `marin_schema_migrations`. Migration `m0001` changes memberships created as `Viewer` by
-older revisions to `Editor`; Grafana's normal role synchronization rejects that change when
-the organization has no `Admin`. Requests without IAP's identity header remain anonymous
-`Viewer`.
-
-Cloud Run grants `run.invoker` only to the IAP service agent, and direct Cloud Run IAP
-[routes every ingress path through IAP](https://cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run).
-IAP [strips client-provided `X-Goog-*` headers](https://cloud.google.com/iap/docs/signed-headers-howto)
-before forwarding a request, so the presence of `X-Goog-Authenticated-User-Email` safely
-distinguishes authenticated users in this deployment. To allow anonymous viewing later, grant
-IAP's `roles/iap.httpsResourceAccessor` role to `allUsers`. IAP then admits ordinary requests
-[without checking authentication credentials](https://cloud.google.com/iap/docs/force-login),
-so they have no identity claim and remain Grafana `Viewer`. A sign-in link to
-`?gcp-iap-mode=FORCE_LOGIN` lets a visitor authenticate through IAP; subsequent requests carry
-the email header and become `Editor`.
-
-The OAuth consent screen is project-level and shared across the project's IAP services. The
-central IAM config admits the OpenAthena Workspace domain, Loom VM service account, and
-service-specific viewers. The Cloud Run component registers the Marin desktop OAuth client as
-a programmatic audience. IAP admission is independent of the Grafana organization role.
-
-The ferry, build, and nightly panels read the GitHub API, which gates the GraphQL
-build query behind auth even for public repos. The bridge authenticates as the
-"Marin Ops Agent" GitHub App (`src/github_app.py`): it signs a JWT with the app's
-private key, looks up its installation, and mints a read-only token scoped to the
-repos the panels read (the main repo and every nightly lane repo, all under
-`marin-community`), refreshing it before expiry. A static token that expired is
-what blanked the build panel.
-
-The app's client id is committed as `github_app_client_id` (not secret); the
-private key is hand-placed. `__main__.py` wires the app only when both are present,
-so the merge-triggered deploy never blocks. The client id is already set, so
-enabling auth is one step (plus its permissions grant):
-
-```bash
-# Its grants are declared in infra/pulumi/src/iac/gcp/grafana.py, so:
-gcloud secrets create marin-grafana-github-app-private-key \
-  --project=hai-gcp-models --data-file=key.pem
-```
-
-Install the app on `marin-community` with access to the main repo and every
-nightly lane repo (`evalchemy`, `harbor`, `MarinSkyRL`, `vllm`, `tpu-inference`),
-read-only on Contents, Metadata, Commit statuses, Checks, and Actions. The minted
-token is attenuated to that subset even if the app holds broader grants.
+*(The inactive GCP Cloud Run Pulumi project in `infra/grafana/Pulumi.yaml` keeps
+its state backend disabled.)*
 
 ## Adding a dashboard
 

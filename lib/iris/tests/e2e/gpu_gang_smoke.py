@@ -73,20 +73,16 @@ from iris.cluster.platforms.k8s.nodepool_manifests import (
     nodepool_node_labels,
 )
 from iris.cluster.platforms.k8s.rbac_manifests import (
-    cluster_role_binding_manifest,
-    cluster_role_manifest,
-    cluster_role_name,
+    iris_rbac_manifests,
     namespace_manifest,
-    service_account_manifest,
-    task_secret_binding_manifest,
-    task_secret_role_manifest,
 )
 from iris.cluster.platforms.k8s.service import CloudK8sService
 from iris.cluster.platforms.k8s.types import parse_k8s_cpu
-from iris.cluster.platforms.types import Labels, find_free_port
+from iris.cluster.platforms.types import Labels
 from iris.cluster.types import AcceleratorType, CoschedulingConfig, Entrypoint, EnvironmentSpec, ResourceSpec, gpu_device
 from iris.resources.state import JobState
 from iris.rpc import job_pb2
+from rigging.port_lease import allocate_tcp_port
 from rigging.timing import Duration, ExponentialBackoff
 
 # install_kueue is a sibling ops script under lib/iris/scripts/ (not part of the
@@ -239,15 +235,7 @@ class ControllerTarget:
         port = cfg.controller.coreweave.port or 10000
         svc = cfg.controller.coreweave.service_name or "iris-controller-svc"
 
-        role_name = cluster_role_name(self.namespace)
-        for manifest in (
-            namespace_manifest(self.namespace),
-            service_account_manifest(self.namespace, "iris-controller"),
-            cluster_role_manifest(role_name),
-            cluster_role_binding_manifest(role_name, self.namespace, "iris-controller"),
-            task_secret_role_manifest(self.namespace),
-            task_secret_binding_manifest(self.namespace, "iris-controller"),
-        ):
+        for manifest in (namespace_manifest(self.namespace), *iris_rbac_manifests(self.namespace)):
             self.kubectl.apply_json(manifest)
         cm = c._config_json_for_configmap(cfg)
         self.kubectl.apply_json(
@@ -306,8 +294,7 @@ class ControllerTarget:
         # "localhost" resolves to the OTHER listener — the smoke then submits
         # its gang to that cluster. --address makes a genuine conflict fail
         # loudly instead.
-        if local_port == 0:
-            local_port = find_free_port()
+        local_port = allocate_tcp_port(local_port)
         self._tunnel = subprocess.Popen(
             self._kc(
                 "port-forward", "--address", "127.0.0.1", "-n", self.namespace, f"svc/{svc}", f"{local_port}:{port}"
@@ -439,14 +426,7 @@ class CoreweaveTarget(ControllerTarget):
         The Kueue ClusterQueue/ResourceFlavor are admin-provisioned on the shared CKS
         cluster already, so nothing to seed there.
         """
-        role_name = cluster_role_name(self.namespace)
-        for manifest in (
-            service_account_manifest(self.namespace, "iris-controller"),
-            cluster_role_manifest(role_name),
-            cluster_role_binding_manifest(role_name, self.namespace, "iris-controller"),
-            task_secret_role_manifest(self.namespace),
-            task_secret_binding_manifest(self.namespace, "iris-controller"),
-        ):
+        for manifest in iris_rbac_manifests(self.namespace):
             self.kubectl.apply_json(manifest)
 
         for name, sg in self.cfg.scale_groups.items():

@@ -1,24 +1,34 @@
 import asyncio
+import json
 from contextlib import asynccontextmanager, nullcontext
 import torch
 from skyrl_train.utils.progress import tqdm
 from typing import Dict, List, Protocol
 from loguru import logger
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from math import fsum
+from uuid import uuid4
 import numpy as np
 
-from finestore.rl.run_records import EvaluationAnswerRow, EvaluationTaskRow, write_evaluations
+from finestore.rl.run_records import (
+    EVAL_ONLY_STEP,
+    EvaluationAnswerRow,
+    EvaluationTaskRow,
+    EvaluationTraceFailure,
+    EvaluationTraceRow,
+    EvaluationTraceVerification,
+    write_evaluations,
+)
 from finestore.rl.strata import TaskEvaluationIdentity
 from skyrl_train.task_inputs import TrajectoryMetadata
-from skyrl_train.trajectory_runners.types import TaskRequestBatch
+from skyrl_train.trajectory_runners.types import ERROR_IDENTITIES_KEY, TaskRequestBatch
 
-from skyrl_train.utils import Timer
 from skyrl_train.evaluation_pool import EvaluationPool
+from skyrl_train.evaluation_profiles import evaluation_metric_prefix
+from skyrl_train.grader_reporting import GraderStats, write_grader_report
 from skyrl_train.metric_names import EVAL_OUTCOME_METRIC_PREFIX, GENERATE_OUTCOME_METRIC_PREFIX
-from skyrl_train.io import io
-from marinskyrl.resource_locator import join_resource_path
 
 from skyrl_train.trajectory_runners.trajectory_processing import (
     concatenate_trajectory_batches,
@@ -34,18 +44,10 @@ from skyrl_train.trajectory_runners.base import (
     TrajectoryRequestBatch,
     TrajectoryRunner,
 )
-from skyrl_train.utils.trainer_utils import (
-    calculate_per_dataset_metrics,
-    dump_per_dataset_eval_results,
-    evaluation_response_metrics,
-)
+from skyrl_train.utils.trainer_utils import calculate_per_dataset_metrics, evaluation_response_metrics
 from skyrl_train.trajectory_runners.trajectory_processing import validate_trajectory_batch
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.utils.logging_utils import log_example
-from skyrl_train.trajectory_runners.trajectory_retention import (
-    RetentionSink,
-    make_trajectory_sink,
-)
 
 from omegaconf import DictConfig
 from torchdata.stateful_dataloader import StatefulDataLoader
@@ -62,10 +64,6 @@ class _EvaluationRollouts:
     example_batch: TrajectoryBatch
 
     @property
-    def env_classes(self) -> List[str]:
-        return [row.metric_class for row in self.metadata]
-
-    @property
     def data_sources(self) -> List[str | None]:
         return [row.data_source for row in self.metadata]
 
@@ -75,12 +73,6 @@ class _EvaluationAccumulator(Protocol):
     metadata: List[TrajectoryMetadata]
 
     def record(self, request: TrajectoryRequestBatch, batch: TrajectoryBatch, uids: List[str]) -> None: ...
-
-
-def evaluation_dump_dir(export_path: str, global_step: int | None, *, attempt_id: str) -> str:
-    """Return the directory containing one evaluation session's persisted results."""
-    session = "eval_only" if global_step is None else f"global_step_{global_step}_evals"
-    return join_resource_path(export_path, "dumped_evals", attempt_id, session)
 
 
 @dataclass
@@ -147,9 +139,10 @@ async def _collect_evaluation_rollouts(
     pbar = None
     try:
         rows = [row for prompts in eval_dataloader for row in prompts]
+        group_ids = [uuid4().hex for _ in rows]
         pbar = tqdm(total=len(rows) * cfg.generator.eval_n_samples_per_prompt, initial=0, desc="Evaluation Progress")
 
-        async def collect(row, repetition):
+        async def collect(row, repetition, group_id):
             nonlocal last_request, last_batch
             request, uids = prepare_trajectory_request(
                 [row],
@@ -160,6 +153,11 @@ async def _collect_evaluation_rollouts(
             )
             request = replace(
                 request,
+                batch_metadata=replace(
+                    request.batch_metadata,
+                    evaluation=evaluation_metric_prefix(val_set_name),
+                    rollout_group_id=group_id,
+                ),
                 trajectory_ids=tuple(
                     replace(
                         item,
@@ -179,8 +177,8 @@ async def _collect_evaluation_rollouts(
 
         async with asyncio.TaskGroup() as tasks:
             for repetition in range(cfg.generator.eval_n_samples_per_prompt):
-                for row in rows:
-                    tasks.create_task(collect(row, repetition))
+                for row, group_id in zip(rows, group_ids, strict=True):
+                    tasks.create_task(collect(row, repetition, group_id))
     finally:
         if pbar is not None:
             pbar.close()
@@ -200,9 +198,8 @@ async def _collect_evaluation_rollouts(
 
 
 @asynccontextmanager
-async def evaluation_session(trajectory_runner, cfg, global_step, sink):
+async def evaluation_session(trajectory_runner, cfg, global_step):
     """Reserve the whole rollout pool once for all validation sources."""
-    trajectory_runner.set_trajectory_sink(sink)
     await trajectory_runner.start_eval_session(
         run_name=getattr(cfg.trainer, "run_name", None) or "eval",
         eval_step=global_step if global_step is not None else 0,
@@ -261,6 +258,7 @@ def _evaluation_task_rows(
 ) -> list[EvaluationTaskRow]:
     batch = rollouts.batch
     count = len(batch["response_ids"])
+    rollout_ids = batch.get("rollout_ids") or [None] * count
     normalized = normalized_verifier_scores(batch) or [None] * count
     passes = get_trajectory_passes(batch)
     groups: dict[str, list[EvaluationAnswerRow]] = defaultdict(list)
@@ -294,6 +292,7 @@ def _evaluation_task_rows(
                 error_type=(batch.get("exception_types") or [None] * count)[index],
                 error_treatment=(batch.get("error_treatments") or [None] * count)[index],
                 response_token_count=len(batch["response_ids"][index]),
+                rollout_id=rollout_ids[index],
             )
         )
     rows = []
@@ -325,52 +324,115 @@ def _evaluation_task_rows(
     return rows
 
 
-def _persist_evaluation(
-    cfg: DictConfig,
-    global_step: int | None,
-    val_set_name: str | None,
+def _iter_evaluation_traces(
     rollouts: _EvaluationRollouts,
-    records_export_root: str | None,
-) -> None:
-    rows = _evaluation_task_rows(
-        rollouts,
-        attempt_id=str(cfg.runtime.attempt_id),
-        model=cfg.runtime.get("model"),
-        model_source_identity=cfg.runtime.get("model_source_identity"),
-        starting_checkpoint_identity=cfg.runtime.get("starting_checkpoint_identity"),
-        step=global_step if global_step is not None else -1,
-        evaluation="eval/" if val_set_name is None else f"eval/{val_set_name}/",
-    )
-    if rows:
-        write_evaluations(records_export_root or str(cfg.trainer.export_path), rows)
+    tokenizer: AutoTokenizer,
+    *,
+    attempt_id: str,
+    step: int,
+    evaluation: str,
+) -> Iterator[EvaluationTraceRow]:
+    batch = rollouts.batch
+    missing = (None,) * len(rollouts.uids)
+    rollout_ids = batch.get("rollout_ids") or missing
+    task_ids = batch.get("task_ids") or missing
+    last_steps = batch.get("is_last_step")
+    messages = batch.get("evidence_messages") or missing
+    verifications = batch.get("verification_results") or missing
+    stop_reasons = batch.get("stop_reasons") or missing
+    exceptions = batch.get("exception_types") or missing
+    treatments = batch.get("error_treatments") or missing
+    failures = batch.get(ERROR_IDENTITIES_KEY) or missing
+    for index, (metadata, uid, ordinal) in enumerate(
+        zip(rollouts.metadata, rollouts.uids, rollouts.ordinals, strict=True)
+    ):
+        if rollout_ids[index] is not None:
+            continue
+        prompt_ids = batch["prompt_token_ids"][index]
+        response_ids = batch["response_ids"][index]
+        reward = batch["rewards"][index]
+        verification = verifications[index]
+        failure = failures[index]
+        yield EvaluationTraceRow(
+            attempt_id=attempt_id,
+            step=step,
+            evaluation=evaluation,
+            trace_index=index,
+            ordinal=ordinal,
+            native_uid=uid,
+            task_id=task_ids[index],
+            data_source=metadata.data_source,
+            is_last_step=True if last_steps is None else last_steps[index],
+            prompt_token_ids=prompt_ids,
+            response_token_ids=response_ids,
+            input_prompt=tokenizer.decode(prompt_ids),
+            output_response=tokenizer.decode(response_ids),
+            score=fsum(reward) if isinstance(reward, list) else reward,
+            token_rewards=reward if isinstance(reward, list) else None,
+            stop_reason=stop_reasons[index],
+            exception_type=exceptions[index],
+            error_treatment=treatments[index],
+            failure=EvaluationTraceFailure.model_validate(failure, from_attributes=True)
+            if failure is not None
+            else None,
+            env_class=metadata.metric_class,
+            subset_id=metadata.subset_id,
+            verification=EvaluationTraceVerification.model_validate(verification, from_attributes=True)
+            if verification is not None
+            else None,
+            messages_json=json.dumps(messages[index], ensure_ascii=False) if messages[index] is not None else None,
+        )
 
 
-def _dump_eval_results(
+def _persist_evaluation(
     cfg: DictConfig,
     global_step: int | None,
     tokenizer: AutoTokenizer,
     rollouts: _EvaluationRollouts,
-    metrics: Dict[str, float],
+    *,
+    val_set_name: str | None,
+    final_rollouts: _EvaluationRollouts | None = None,
 ) -> None:
-    if not cfg.trainer.dump_eval_results:
-        return
-    with Timer("dump_eval_results"):
-        data_save_dir = evaluation_dump_dir(
-            str(cfg.trainer.export_path), global_step, attempt_id=str(cfg.runtime.attempt_id)
-        )
-        io.makedirs(data_save_dir, exist_ok=True)
-        dump_per_dataset_eval_results(
-            data_save_dir,
+    attempt_id = str(cfg.runtime.attempt_id)
+    step = global_step if global_step is not None else EVAL_ONLY_STEP
+    evaluation = evaluation_metric_prefix(val_set_name)
+    rows = _evaluation_task_rows(
+        final_rollouts if final_rollouts is not None else rollouts,
+        attempt_id=attempt_id,
+        step=step,
+        evaluation=evaluation,
+        model=cfg.runtime.get("model"),
+        model_source_identity=cfg.runtime.get("model_source_identity"),
+        starting_checkpoint_identity=cfg.runtime.get("starting_checkpoint_identity"),
+    )
+    traces = None
+    if cfg.trainer.dump_eval_results:
+        traces = _iter_evaluation_traces(
+            rollouts,
             tokenizer,
-            rollouts.batch,
-            rollouts.data_sources,
-            rollouts.env_classes,
-            metrics,
-            rollouts.uids,
-            attempt_id=str(cfg.runtime.attempt_id),
-            step=global_step if global_step is not None else -1,
-            ordinals=rollouts.ordinals,
+            attempt_id=attempt_id,
+            step=step,
+            evaluation=evaluation,
         )
+    write_evaluations(str(cfg.trainer.export_path), rows, traces=traces)
+
+
+def _write_eval_grader_report(
+    cfg: DictConfig, global_step: int | None, rollouts: _EvaluationRollouts, val_set_name: str | None
+) -> None:
+    if not cfg.trainer.get("dump_grader_report", False):
+        return
+    stats = GraderStats()
+    stats.add(rollouts.batch, rollouts.metadata)
+    summary = stats.summary()
+    key = "eval_only" if global_step is None else str(global_step)
+    if val_set_name is not None:
+        key = f"{val_set_name}/{key}"
+    write_grader_report(
+        str(cfg.trainer.grader_report_dir),
+        key,
+        {"evaluation": summary["subsets"], "evaluation_tasks": summary["tasks"]},
+    )
 
 
 @torch.no_grad()
@@ -381,10 +443,7 @@ async def evaluate(
     global_step: int | None,
     tokenizer: AutoTokenizer,
     val_set_name: str | None = None,
-    trajectory_sink: RetentionSink | None = None,
     evaluation_pool: EvaluationPool | None = None,
-    *,
-    records_export_root: str | None = None,
 ) -> Dict[str, float]:
     """Runs generation and evaluation of trajectories.
 
@@ -397,46 +456,35 @@ async def evaluate(
         tokenizer (AutoTokenizer): tokenizer to use
         val_set_name (str | None): optional name of the validation set being evaluated,
             used for unique orchestrator naming
-        trajectory_sink (RetentionSink | None): trainer-owned retention sink; a standalone evaluation builds one from cfg
 
     Returns:
         Dict[str, float]: evaluation metrics
     """
-    owns_sink = trajectory_sink is None
-    active_sink = trajectory_sink or make_trajectory_sink(cfg.generator, tokenizer)
-    try:
-        accumulator = _WholeTrajectoryAccumulator([], [])
-        session = (
-            nullcontext(evaluation_pool)
-            if evaluation_pool is not None
-            else evaluation_session(trajectory_runner, cfg, global_step, active_sink)
+    accumulator = _WholeTrajectoryAccumulator([], [])
+    session = (
+        nullcontext(evaluation_pool)
+        if evaluation_pool is not None
+        else evaluation_session(trajectory_runner, cfg, global_step)
+    )
+    async with session as pool:
+        rollouts = await _collect_evaluation_rollouts(
+            eval_dataloader, trajectory_runner, cfg, global_step, val_set_name, accumulator, pool
         )
-        async with session as pool:
-            rollouts = await _collect_evaluation_rollouts(
-                eval_dataloader, trajectory_runner, cfg, global_step, val_set_name, accumulator, pool
-            )
-        concatenated_batch = rollouts.batch
-        vis = tokenizer.decode(rollouts.example_batch["response_ids"][0])
-        log_example(
-            logger,
-            prompt=rollouts.example_prompt,
-            response=vis,
-            reward=rollouts.example_batch["rewards"][0],
-        )
-
-        eval_metrics = _calculate_eval_metrics(
-            concatenated_batch,
-            rollouts.uids,
-            rollouts.data_sources,
-            cfg.generator.eval_n_samples_per_prompt,
-        )
-        _persist_evaluation(cfg, global_step, val_set_name, rollouts, records_export_root)
-        _dump_eval_results(cfg, global_step, tokenizer, rollouts, eval_metrics)
-
-        return eval_metrics
-    finally:
-        if owns_sink:
-            active_sink.close()
+    log_example(
+        logger,
+        prompt=rollouts.example_prompt,
+        response=tokenizer.decode(rollouts.example_batch["response_ids"][0]),
+        reward=rollouts.example_batch["rewards"][0],
+    )
+    metrics = _calculate_eval_metrics(
+        rollouts.batch,
+        rollouts.uids,
+        rollouts.data_sources,
+        cfg.generator.eval_n_samples_per_prompt,
+    )
+    _persist_evaluation(cfg, global_step, tokenizer, rollouts, val_set_name=val_set_name)
+    _write_eval_grader_report(cfg, global_step, rollouts, val_set_name)
+    return metrics
 
 
 @torch.no_grad()
@@ -446,11 +494,8 @@ async def evaluate_step_wise(
     cfg: DictConfig,
     global_step: int | None,
     tokenizer: AutoTokenizer,
-    trajectory_sink: RetentionSink,
     val_set_name: str | None = None,
     evaluation_pool: EvaluationPool | None = None,
-    *,
-    records_export_root: str | None = None,
 ) -> Dict[str, float]:
     """Runs generation and evaluation of trajectories for step-wise training.
 
@@ -465,7 +510,6 @@ async def evaluate_step_wise(
         tokenizer (AutoTokenizer): tokenizer to use
         val_set_name (str | None): optional name of the validation set being evaluated,
             used for unique orchestrator naming
-        trajectory_sink (RetentionSink): trainer-owned retention sink
 
     Returns:
         Dict[str, float]: evaluation metrics
@@ -474,7 +518,7 @@ async def evaluate_step_wise(
     session = (
         nullcontext(evaluation_pool)
         if evaluation_pool is not None
-        else evaluation_session(trajectory_runner, cfg, global_step, trajectory_sink)
+        else evaluation_session(trajectory_runner, cfg, global_step)
     )
     async with session as pool:
         rollouts = await _collect_evaluation_rollouts(
@@ -505,7 +549,14 @@ async def evaluate_step_wise(
     eval_metrics = _calculate_eval_metrics(
         final_rollouts.batch, final_rollouts.uids, final_rollouts.data_sources, cfg.generator.eval_n_samples_per_prompt
     )
-    _persist_evaluation(cfg, global_step, val_set_name, final_rollouts, records_export_root)
-    _dump_eval_results(cfg, global_step, tokenizer, rollouts, eval_metrics)
+    _persist_evaluation(
+        cfg,
+        global_step,
+        tokenizer,
+        rollouts,
+        val_set_name=val_set_name,
+        final_rollouts=final_rollouts,
+    )
+    _write_eval_grader_report(cfg, global_step, rollouts, val_set_name)
 
     return eval_metrics

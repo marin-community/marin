@@ -7,59 +7,63 @@ import asyncio
 import io
 import json
 import os
+import socket
 import sys
 import tarfile
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+import httpx
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
-from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
+from shellbox.http_service import HttpRequest, HttpResponse, serve_http
+from shellbox.image import DockerBuildContext
 from shellbox.machine import (
     Backend,
     Command,
+    CommandSemantics,
     DockerImage,
     ExitReason,
     HostImage,
     MachineSpec,
-    PackageSpec,
     Result,
     UnsupportedMachineSpec,
 )
+from shellbox.machine import Machine as ShellboxMachine
+from shellbox.machine import ProcessMachine as ShellboxProcessMachine
+from shellbox.process_session import SubprocessSession
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import (
     RUBRIC_LABELS,
     EmptyOutputPolicy,
     ExactSpec,
     JudgeSpec,
+    PytestSpec,
     ScriptSpec,
     render_spec,
     spec_from_table,
 )
 
-from taskcompendium.ejection import mark_unsolvable
-from taskcompendium.examples.ejection import ejection_examples
+from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.code import convert_python
 from taskcompendium.importers.nemo_predicted_action import import_row
 from taskcompendium.models import (
-    AnswerCall,
     AnswerType,
     AssistantToolCalls,
-    CommandSemantics,
     ConversationInput,
     ConversationToolCall,
     ConversationTrace,
-    DockerBuildContext,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,
     FinalAction,
-    FunctionCall,
     FunctionDefinition,
+    GraderMachine,
     GradingAttempt,
     NoGrader,
     PlainText,
@@ -67,25 +71,26 @@ from taskcompendium.models import (
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
-    ShellToolBinding,
     Source,
     TaskSpec,
     TextMessage,
+    VerifyitGrader,
+    verifyit_spec,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, RawRow
 from taskcompendium.pipeline.verification import verify_task
-from taskcompendium.runtime.episode import ScriptedActor, run_episode
-from taskcompendium.runtime.grading import SPEC_PATH, STAGING_ARCHIVE, grade_empty_in_sandbox, grade_in_sandbox
-from taskcompendium.runtime.models import RuntimeEvidence, Termination, grading_attempt
-from taskcompendium.runtime.resources import inline_resource
-from taskcompendium.runtime.shell import (
-    CONTROL_PATH,
-    OUTPUT_PATH,
-    ShellFactory,
-    ShellToolConfig,
-    upload_resources,
+from taskcompendium.runtime import grading as grading_runtime
+from taskcompendium.runtime.grading import (
+    SPEC_PATH,
+    STAGING_ARCHIVE,
+    _relay_script_judge,
+    grade_empty_in_sandbox,
+    grade_in_sandbox,
 )
+from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
+from taskcompendium.runtime.resources import inline_resource
+from taskcompendium.runtime.shell import CONTROL_PATH, OUTPUT_PATH
 from taskcompendium.runtime.task_grading import grade_task
 
 GRADER_IMAGE = "fixture@sha256:" + "a" * 64
@@ -125,7 +130,7 @@ def finished(task: TaskSpec) -> ConversationTrace:
 
 
 @dataclass
-class FileMachine:
+class FileMachine(ShellboxMachine):
     """External machine boundary with uploaded files and bounded capture reads."""
 
     files: dict[str, bytes] = field(default_factory=dict)
@@ -216,7 +221,9 @@ async def test_python_code_grader_prepares_after_staging_answer():
     task = convert_python(row, ConversionContext(inputs={}, grader_environment=GRADER_ENVIRONMENT), suite="cruxeval")
     conversation = ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="7")))
 
-    result = await grade_in_sandbox(task, GradingAttempt(conversation), CodePreparationMachines(), GRADER_MACHINE)
+    result = await grade_in_sandbox(
+        task, GradingAttempt(conversation), ShellboxContext((CodePreparationMachines(),)), GRADER_MACHINE
+    )
 
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
 
@@ -237,62 +244,44 @@ def test_resource_upload_preserves_nested_bytes_executable_modes_and_last_write(
             assert initialized.exit_code == 0
             permissions = await machine.run(Command(("chmod", "700", "/app")))
             assert permissions.exit_code == 0
-            await upload_resources(machine, resources, 10, user=None)
+            for resource in resources:
+                await machine.upload_resource(resource)
             result = await machine.run(Command(("/app/bin/read.sh",)))
             assert (result.exit_code, result.stdout) == (0, b"answer\n")
             opaque = await machine.run(Command(("cat", "/tests/opaque.bin")))
             assert (opaque.exit_code, opaque.stdout) == (0, b"\x00\xff")
             mode = await machine.run(Command(("stat", "-c", "%a", "/app")))
             assert (mode.exit_code, mode.stdout) == (0, b"700\n")
-            remaining = await machine.run(
-                Command(("find", "/tmp", "-maxdepth", "1", "-name", "taskcompendium-resources-*.tar"))
-            )
-            assert remaining.exit_code == 0
-            assert remaining.stdout == b""
         finally:
             await machine.close()
 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("entrypoint", ["factory", "episode"])
-def test_unresolved_actor_build_never_creates_a_machine(shell_task, entrypoint):
-    requirements = shell_task.environment_requirements.model_copy(
-        update={"docker_build": DockerBuildContext(files=(inline_resource("Dockerfile", b"FROM mutable:latest"),))}
-    )
-    task = shell_task.model_copy(update={"environment_requirements": requirements})
-    machines = FileMachines()
-    factory = ShellFactory(machines, GRADER_MACHINE, {}, 10, 1024)
-    with pytest.raises(UnsupportedMachineSpec):
-        if entrypoint == "factory":
-            asyncio.run(factory.create(task))
-        else:
-            asyncio.run(run_episode(task, ScriptedActor(()), factory, max_steps=1, control="fixture"))
-    assert machines.machines == []
-
-
-@pytest.mark.parametrize("entrypoint", ["grade", "empty", "no_machine_spec"])
-def test_unresolved_grader_build_never_creates_a_machine(shell_task, entrypoint):
+@pytest.mark.parametrize("entrypoint", ["grade", "empty"])
+def test_grader_build_rejects_a_machine_not_built_from_its_dockerfile(shell_task, entrypoint):
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_build=DockerBuildContext(files=(inline_resource("Dockerfile", b"FROM mutable:latest"),)),
     )
     task = shell_task.model_copy(
-        update={"grader": ScriptGrader(argv=("true",), answer_path=None, environment=environment)}
+        update={
+            "grader": ScriptGrader(argv=("true",), answer_path=None, placement=GraderMachine(environment=environment))
+        }
     )
     machines = FileMachines()
     with pytest.raises(UnsupportedMachineSpec):
         if entrypoint == "grade":
-            asyncio.run(grade_in_sandbox(task, GradingAttempt(finished(task)), machines, GRADER_MACHINE))
-        elif entrypoint == "empty":
-            asyncio.run(grade_empty_in_sandbox(task, machines, GRADER_MACHINE))
+            asyncio.run(
+                grade_in_sandbox(task, GradingAttempt(finished(task)), ShellboxContext((machines,)), GRADER_MACHINE)
+            )
         else:
-            grade_task(task, GradingAttempt(finished(task)))
+            asyncio.run(grade_empty_in_sandbox(task, ShellboxContext((machines,)), GRADER_MACHINE))
     assert machines.machines == []
 
 
 @dataclass(kw_only=True)
-class LocalGradingMachine:
+class LocalGradingMachine(ShellboxProcessMachine):
     """Run grading commands as host subprocesses under ``root``, translating absolute container paths."""
 
     root: Path
@@ -305,7 +294,9 @@ class LocalGradingMachine:
         return self.root / path.lstrip("/")
 
     def local_arguments(self, arguments) -> list[str]:
-        return [str(self.local(value)) if value.startswith("/") else value for value in arguments]
+        # The program is the host's; absolute paths among its arguments are under the machine root.
+        program, *rest = arguments
+        return [program, *(str(self.local(value)) if value.startswith("/") else value for value in rest)]
 
     async def upload(self, source: Path, target: str):
         path = self.local(target)
@@ -317,6 +308,23 @@ class LocalGradingMachine:
 
     async def close(self):
         self.closed = True
+
+    async def open_process(self, command: Command) -> SubprocessSession:
+        process = await asyncio.create_subprocess_exec(
+            *self.local_arguments(command.argv),
+            cwd=self.local(command.cwd or self.workdir),
+            env={**os.environ, **self.env, **command.env},
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+        async def stop() -> None:
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+
+        return SubprocessSession(process, stop=stop)
 
     async def run(self, command: Command):
         program = command.argv[0]
@@ -346,7 +354,7 @@ class LocalGradingMachine:
                     spec_path.write_text(render_spec(replace(spec, workspace=str(self.local("/app")))))
                 argv.extend(("--logs-dir", str(self.local("/logs/verifier"))))
         else:
-            assert program in {"bash", "sh"}, command.argv
+            assert program in {"bash", "sh", "/bin/sh"}, command.argv
         process = await asyncio.create_subprocess_exec(
             *argv,
             cwd=self.local(command.cwd or self.workdir),
@@ -389,7 +397,7 @@ def trusted_bootstrap_task(shell_task):
     package = verifyit_package(
         ScriptSpec(path="grader.py", verdict_file="verdict.json", timeout=60),
         (inline_resource("grader.py", script), inline_resource("config.json", b'{"expected": "42"}')),
-        environment=GRADER_ENVIRONMENT,
+        placement=GraderMachine(environment=GRADER_ENVIRONMENT),
     )
     task = shell_task.model_copy(
         update={
@@ -405,7 +413,9 @@ def trusted_bootstrap_task(shell_task):
 @pytest.mark.parametrize("policy", [EmptyOutputPolicy.GRADE, EmptyOutputPolicy.ZERO])
 @pytest.mark.asyncio
 async def test_sandbox_verifyit_honors_the_declared_empty_text_policy(tmp_path, content, policy):
-    package = verifyit_package(ExactSpec(expected=("",), empty_output=policy), environment=GRADER_ENVIRONMENT)
+    package = verifyit_package(
+        ExactSpec(expected=("",), empty_output=policy), placement=GraderMachine(environment=GRADER_ENVIRONMENT)
+    )
     task = TaskSpec(
         id="empty-text",
         source=Source(dataset="fixture/empty-text", revision="1", row="0", importer_revision="1"),
@@ -419,9 +429,58 @@ async def test_sandbox_verifyit_honors_the_declared_empty_text_policy(tmp_path, 
     attempt = GradingAttempt(
         ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=content)))
     )
-    result = await grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    result = await grade_in_sandbox(task, attempt, ShellboxContext((LocalGradingMachines(tmp_path),)), GRADER_MACHINE)
     expected = (Outcome.GRADED, 1.0) if policy is EmptyOutputPolicy.GRADE else (Outcome.SUBMISSION_FAILURE, 0.0)
     assert (result.status, result.reward) == expected
+
+
+@pytest.mark.parametrize(
+    "output_path, candidate_modules, unrelated_import, expected_modules, status",
+    [
+        pytest.param(
+            "/app/calculator.py", ("helpers",), False, ("helpers", "calculator"), Outcome.GRADED, id="declared-module"
+        ),
+        pytest.param("/app", (), False, (), Outcome.INVALID_TASK, id="workspace-capture"),
+        pytest.param("/app", ("calculator",), False, ("calculator",), Outcome.GRADED, id="declared-workspace-module"),
+        pytest.param("/app/calculator.py", (), True, ("calculator",), Outcome.INVALID_TASK, id="mixed-missing-imports"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_sandbox_pytest_empty_submission_uses_declared_outputs(
+    shell_task, tmp_path, output_path, candidate_modules, unrelated_import, expected_modules, status
+):
+    tests = [
+        inline_resource("test_calculator.py", b"from calculator import add\n\ndef test_add(): assert add(2, 3) == 5\n")
+    ]
+    if unrelated_import:
+        tests.append(inline_resource("test_dependency.py", b"import missing_fixture_dependency\n"))
+    task = workspace_task(
+        RawRow(shell_task.id, shell_task.source, {}),
+        instruction="Implement add in calculator.py.",
+        spec=PytestSpec(
+            paths=tuple(f"../tests/{test.path}" for test in tests),
+            python=sys.executable,
+            candidate_modules=candidate_modules,
+        ),
+        environment=GRADER_ENVIRONMENT,
+        grader_environment=GRADER_ENVIRONMENT,
+        output_paths=(output_path,),
+        verifier=tuple(tests),
+    )
+    task = TaskSpec.model_validate_json(task.model_dump_json())
+    assert isinstance(task.grader, VerifyitGrader)
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, PytestSpec)
+    assert spec.candidate_modules == expected_modules
+
+    empty_machines = ShellboxContext((LocalGradingMachines(tmp_path / "empty"),))
+    empty = await grade_empty_in_sandbox(task, empty_machines, GRADER_MACHINE)
+    assert (empty.status, empty.reward) == (status, 0.0 if status is Outcome.GRADED else None), empty.error
+    if status is Outcome.GRADED:
+        attempt = GradingAttempt(finished(task), {"/app/calculator.py": b"def add(a, b): return a + b\n"})
+        complete_machines = ShellboxContext((LocalGradingMachines(tmp_path / "complete"),))
+        complete = await grade_in_sandbox(task, attempt, complete_machines, GRADER_MACHINE)
+        assert (complete.status, complete.reward) == (Outcome.GRADED, 1.0), complete.error
 
 
 @pytest.mark.parametrize("policy", [EmptyOutputPolicy.GRADE, EmptyOutputPolicy.ZERO])
@@ -439,7 +498,7 @@ async def test_script_grader_can_record_metrics_for_empty_answers(tmp_path, shel
             "output_paths": (),
             "grader": ScriptGrader(
                 argv=("python3", "/tests/grade.py", "/app/answer.txt", "/logs/verifier/verdict.json"),
-                environment=GRADER_ENVIRONMENT,
+                placement=GraderMachine(environment=GRADER_ENVIRONMENT),
                 empty_output=policy,
                 reward=FileReward(
                     files=(RewardFile(path="/logs/verifier/verdict.json", format=RewardFileFormat.VERDICT_JSON),)
@@ -451,7 +510,7 @@ async def test_script_grader_can_record_metrics_for_empty_answers(tmp_path, shel
     attempt = GradingAttempt(
         ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=" \n")))
     )
-    result = await grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    result = await grade_in_sandbox(task, attempt, ShellboxContext((LocalGradingMachines(tmp_path),)), GRADER_MACHINE)
     if policy is EmptyOutputPolicy.GRADE:
         assert (result.status, result.reward, result.detail) == (
             Outcome.GRADED,
@@ -491,7 +550,9 @@ async def test_script_verdict_retains_unscored_failures(tmp_path, script_grading
             "resources": ResourceGroups(verifier=(inline_resource("grade.py", script),)),
         }
     )
-    result = await grade_in_sandbox(task, GradingAttempt(finished(task)), LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    result = await grade_in_sandbox(
+        task, GradingAttempt(finished(task)), ShellboxContext((LocalGradingMachines(tmp_path),)), GRADER_MACHINE
+    )
     assert (result.status, result.reward) == (expected, None)
     if not exit_code:
         assert result.error == "unavailable dependency"
@@ -513,7 +574,7 @@ def test_script_judge_receives_explicit_connection_without_serializing_credentia
             "resources": ResourceGroups(verifier=(inline_resource("grade.py", script),)),
             "grader": ScriptGrader(
                 argv=("python3", "/tests/grade.py", "/app/answer.txt", "/logs/verifier/verdict.json"),
-                environment=GRADER_ENVIRONMENT,
+                placement=GraderMachine(environment=GRADER_ENVIRONMENT),
                 reward=FileReward(
                     files=(RewardFile(path="/logs/verifier/verdict.json", format=RewardFileFormat.VERDICT_JSON),)
                 ),
@@ -536,8 +597,8 @@ def test_script_judge_receives_explicit_connection_without_serializing_credentia
         GradingAttempt(
             ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="twelve")))
         ),
-        machine_factory=LocalGradingMachines(tmp_path),
-        machine_spec=GRADER_MACHINE,
+        machines=ShellboxContext((LocalGradingMachines(tmp_path),)),
+        request=GRADER_MACHINE,
         judge_connection=connection,
     )
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result
@@ -545,10 +606,66 @@ def test_script_judge_receives_explicit_connection_without_serializing_credentia
     assert request["model"] == "pinned-judge"
     assert request["messages"][-1]["content"] == "Reference: 12\nCandidate: twelve"
     assert "runtime-private-key" not in task.model_dump_json()
-    assert "runtime-private-key" not in json.dumps(result.diagnostics)
-    assert all(
-        b"runtime-private-key" not in path.read_bytes() for path in (tmp_path / "tests").rglob("*") if path.is_file()
+
+
+@pytest.mark.asyncio
+async def test_daytona_script_judge_uses_a_host_credential(tmp_path, script_grading_task, judge_server, monkeypatch):
+    class DaytonaGradingMachines(LocalGradingMachines):
+        backend = Backend.DAYTONA
+
+    handle_request = httpx.AsyncHTTPTransport.handle_async_request
+
+    async def check_judge_timeout(transport, request):
+        assert request.extensions["timeout"]["read"] == 240
+        return await handle_request(transport, request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", check_judge_timeout)
+    script = b"""
+import json, os, urllib.error, urllib.request
+
+url = os.environ['VERIFYIT_JUDGE_BASE_URL']
+body = json.dumps({'model': os.environ['VERIFYIT_JUDGE_MODEL'], 'top_k': 20}).encode()
+try:
+    urllib.request.urlopen(urllib.request.Request(url + '/files', data=body))
+except urllib.error.HTTPError as error:
+    assert error.code == 404
+else:
+    raise AssertionError('An undeclared route was accepted')
+request = urllib.request.Request(url + '/chat/completions', data=body, headers={'Authorization': 'Bearer guest-key'})
+with urllib.request.urlopen(request) as response:
+    print(float(json.load(response)['choices'][0]['message']['content'] == 'PASS'))
+"""
+    task = script_grading_task.model_copy(
+        update={
+            "grader": ScriptGrader(
+                argv=("python3", "/tests/grade.py"),
+                placement=GraderMachine(environment=GRADER_ENVIRONMENT),
+                answer_path=None,
+                judge=JudgeSpec(references=("PASS",), request_timeout=240),
+            ),
+            "resources": ResourceGroups(verifier=(inline_resource("grade.py", script),)),
+        }
     )
+    machines = DaytonaGradingMachines(tmp_path)
+    connection = JudgeConnection(
+        f"http://127.0.0.1:{judge_server.server_port}/v1", "host-only-key", default_model="pinned-judge"
+    )
+    result = await grade_in_sandbox(
+        task,
+        GradingAttempt(finished(task)),
+        ShellboxContext((machines,)),
+        GRADER_MACHINE,
+        judge_connection=connection,
+    )
+
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result
+    assert judge_server.requests == [{"model": "pinned-judge", "top_k": 20}]
+    assert judge_server.authorization == ["Bearer host-only-key"]
+    [machine] = machines.machines
+    assert "host-only-key" not in machine.env.values()
+    assert machine.closed
+    assert "host-only-key" not in json.dumps(result.diagnostics)
+    assert all(b"host-only-key" not in path.read_bytes() for path in (tmp_path / "tests").rglob("*") if path.is_file())
 
 
 @pytest.mark.parametrize("candidate,expected", [(b"print(42)\n", 1.0), (b"raise RuntimeError('candidate')\n", 0.0)])
@@ -558,7 +675,7 @@ async def test_trusted_grader_bootstrap_excludes_submitted_stdlib_names(
 ):
     task = trusted_bootstrap_task
     attempt = GradingAttempt(finished(task), {"/app/numbers.py": candidate})
-    result = await grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    result = await grade_in_sandbox(task, attempt, ShellboxContext((LocalGradingMachines(tmp_path),)), GRADER_MACHINE)
     assert (result.status, result.reward) == (Outcome.GRADED, expected), result.error
 
 
@@ -569,7 +686,7 @@ async def test_private_fixture_archive_removed_before_grading_or_grader_never_ru
 ):
     machines = LocalGradingMachines(tmp_path, remove_exit_code=remove_exit_code)
     attempt = GradingAttempt(finished(trusted_bootstrap_task), {"/app/numbers.py": b"print(42)\n"})
-    result = await grade_in_sandbox(trusted_bootstrap_task, attempt, machines, GRADER_MACHINE)
+    result = await grade_in_sandbox(trusted_bootstrap_task, attempt, ShellboxContext((machines,)), GRADER_MACHINE)
     archive = tmp_path / STAGING_ARCHIVE.lstrip("/")
     assert (tmp_path / "tests/config.json").is_file()
     assert machines.machines[0].closed
@@ -598,7 +715,7 @@ SCRIPT_GRADER = (
 def script_grading_task(trusted_bootstrap_task):
     grader = ScriptGrader(
         argv=("bash", "/tests/test.sh"),
-        environment=GRADER_ENVIRONMENT,
+        placement=GraderMachine(environment=GRADER_ENVIRONMENT),
         answer_path=None,
         reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
         timeout=30,
@@ -620,8 +737,8 @@ def test_script_grader_scores_captured_files_in_sandbox_and_task_grading(
 ):
     factory = LocalGradingMachines(tmp_path)
     attempt = grading_attempt(finished(script_grading_task), RuntimeEvidence({"/app/numbers.py": candidate}, "{}"))
-    sandbox = asyncio.run(grade_in_sandbox(script_grading_task, attempt, factory, GRADER_MACHINE))
-    runtime = grade_task(script_grading_task, attempt, machine_factory=factory, machine_spec=GRADER_MACHINE)
+    sandbox = asyncio.run(grade_in_sandbox(script_grading_task, attempt, ShellboxContext((factory,)), GRADER_MACHINE))
+    runtime = grade_task(script_grading_task, attempt, machines=ShellboxContext((factory,)), request=GRADER_MACHINE)
     assert (sandbox.status, sandbox.reward) == (Outcome.GRADED, reward)
     assert (runtime.status, runtime.reward) == (Outcome.GRADED, reward)
     assert (tmp_path / "tests/test.sh").read_bytes() == SCRIPT_GRADER
@@ -640,7 +757,7 @@ def test_native_action_judge_exact_gate_receives_the_semantic_action(shell_task)
             exact_gate_answers=(candidate,),
             exact_gate_label="PASS",
         ),
-        environment=GRADER_ENVIRONMENT,
+        placement=GraderMachine(environment=GRADER_ENVIRONMENT),
     )
     task = shell_task.model_copy(
         update={
@@ -672,8 +789,8 @@ def test_script_grader_reads_captured_state(tmp_path, script_grading_task, state
     result = grade_task(
         task,
         grading_attempt(finished(task), RuntimeEvidence({}, state)),
-        machine_factory=LocalGradingMachines(tmp_path),
-        machine_spec=GRADER_MACHINE,
+        machines=ShellboxContext((LocalGradingMachines(tmp_path),)),
+        request=GRADER_MACHINE,
     )
     assert (result.status, result.reward) == (Outcome.GRADED, reward)
 
@@ -687,7 +804,9 @@ class UnavailableMachines(DockerMachineFactory):
 
 def test_grading_machine_failure_is_infrastructure_error(script_grading_task):
     attempt = GradingAttempt(finished(script_grading_task), {"/app/numbers.py": b"print(42)\n"})
-    result = grade_task(script_grading_task, attempt, machine_factory=UnavailableMachines(), machine_spec=GRADER_MACHINE)
+    result = grade_task(
+        script_grading_task, attempt, machines=ShellboxContext((UnavailableMachines(),)), request=GRADER_MACHINE
+    )
     assert (result.status, result.reward) == (Outcome.INFRA_ERROR, None)
 
 
@@ -696,87 +815,9 @@ def test_no_grader_task_is_unavailable_without_a_grading_machine(shell_task):
     assert isinstance(grader, NoGrader)
     machines = FileMachines()
     attempt = GradingAttempt(finished(shell_task), {OUTPUT_PATH: b"person-0-0\n"})
-    result = grade_task(shell_task, attempt, machine_factory=machines, machine_spec=GRADER_MACHINE)
+    result = grade_task(shell_task, attempt, machines=ShellboxContext((machines,)), request=GRADER_MACHINE)
     assert (result.status, result.reward, result.error) == (Outcome.UNAVAILABLE, None, grader.reason)
     assert not machines.machines
-
-
-@pytest.mark.asyncio
-async def test_shell_uploads_public_files_without_oracle_and_captures_submission(shell_task):
-    task = shell_task.model_copy(
-        update={
-            "environment_requirements": EnvironmentRequirements(
-                command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell", "filesystem")
-            )
-        }
-    )
-    factory = ShellFactory(ShellSimMachineFactory(), MachineSpec(PackageSpec()), {}, 1, 1024)
-    env = await factory.create(task)
-    try:
-        public = await env.machine.run(Command(("cat", "/workspace/people.csv")))
-        assert b"person-0-0" in public.stdout
-        oracle = await env.machine.run(Command(("test", "-e", CONTROL_PATH)))
-        assert oracle.exit_code == 1
-        assert (await env.evidence()).files == {}
-        written = await env.step(FunctionCall(name="shell", arguments={"command": f"echo person-0-0 > {OUTPUT_PATH}"}))
-        assert json.loads(written)["exit_code"] == 0
-        assert (await env.evidence()).files[OUTPUT_PATH] == b"person-0-0\n"
-    finally:
-        await env.close()
-    fresh = await factory.create(task)
-    try:
-        assert (await fresh.evidence()).files == {}
-    finally:
-        await fresh.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("task_owned", [False, True])
-async def test_episode_provides_shell_tool_and_collects_nested_output(shell_task, task_owned):
-    binding = ShellToolConfig(name="terminal", command_parameter="cmd")
-    name, parameter = ("Bash", "script") if task_owned else (binding.name, binding.command_parameter)
-    task = shell_task.model_copy(
-        update={
-            "environment_requirements": EnvironmentRequirements(
-                command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell", "filesystem")
-            ),
-            "output_paths": ("/workspace/submission",),
-        }
-    )
-    if task_owned:
-        task = task.model_copy(
-            update={
-                "interaction_tools": (
-                    FunctionDefinition(
-                        name=name,
-                        parameters={
-                            "type": "object",
-                            "properties": {parameter: {"type": "string"}},
-                            "required": [parameter],
-                            "additionalProperties": False,
-                        },
-                    ),
-                ),
-                "tool_bindings": {name: ShellToolBinding(command_parameter=parameter)},
-            }
-        )
-    actor = ScriptedActor(
-        (
-            AssistantToolCalls(
-                calls=(
-                    ConversationToolCall(
-                        call_id="write",
-                        name=name,
-                        arguments={parameter: "mkdir -p submission/nested; printf answer > submission/nested/result"},
-                    ),
-                )
-            ),
-        )
-    )
-    factory = ShellFactory(ShellSimMachineFactory(), MachineSpec(PackageSpec()), {}, 1, 1024, shell_tool=binding)
-    rollout = await run_episode(task, actor, factory, max_steps=2, control="fixture")
-    assert rollout.termination == Termination.FINAL_MESSAGE
-    assert rollout.evidence().files == {"/workspace/submission/nested/result": b"answer"}
 
 
 @pytest.mark.asyncio
@@ -786,15 +827,19 @@ async def test_grader_setup_uses_prepared_cwd_before_explicit_grader_command(she
         cwd="/grading",
         answer_path=None,
         reward=ExitCodeReward(),
-        environment=EnvironmentRequirements(
-            command_semantics=CommandSemantics.LINUX_PROCESS,
-            docker_image=GRADER_IMAGE,
-            working_directory="/setup",
-            setup_commands=("cp ../workspace/people.csv prepared.csv",),
+        placement=GraderMachine(
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_image=GRADER_IMAGE,
+                working_directory="/setup",
+                setup_commands=("cp ../workspace/people.csv prepared.csv",),
+            )
         ),
     )
     task = shell_task.model_copy(update={"grader": grader, "output_paths": ()})
-    result = await grade_in_sandbox(task, GradingAttempt(finished(task)), LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    result = await grade_in_sandbox(
+        task, GradingAttempt(finished(task)), ShellboxContext((LocalGradingMachines(tmp_path),)), GRADER_MACHINE
+    )
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
 
 
@@ -810,106 +855,19 @@ async def test_local_script_grader_stages_inputs_and_runs_setup_as_host_user(she
         cwd="/grading",
         answer_path=None,
         reward=ExitCodeReward(),
-        environment=environment.model_copy(
-            update={"working_directory": "/setup", "setup_commands": ("cp /workspace/people.csv prepared.csv",)}
+        placement=GraderMachine(
+            environment=environment.model_copy(
+                update={"working_directory": "/setup", "setup_commands": ("cp /workspace/people.csv prepared.csv",)}
+            )
         ),
     )
     task = shell_task.model_copy(update={"grader": grader, "output_paths": ()})
 
-    result = await grade_in_sandbox(task, GradingAttempt(finished(task)), factory, MachineSpec(HostImage()))
+    result = await grade_in_sandbox(
+        task, GradingAttempt(finished(task)), ShellboxContext((factory,)), MachineSpec(HostImage())
+    )
 
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
-
-
-@pytest.mark.asyncio
-async def test_local_shell_setup_preserves_host_user_and_task_directory(shell_task, local_machine_environment):
-    requirements, machine_factory = local_machine_environment
-    task = shell_task.model_copy(
-        update={
-            "environment_requirements": requirements.model_copy(
-                update={
-                    "packages_lock": None,
-                    "package_spec": PackageSpec(tools=("sh",)),
-                    "capabilities": ("shell", "filesystem"),
-                    "working_directory": "/task",
-                    "setup_commands": ("cp /workspace/people.csv prepared.csv",),
-                }
-            )
-        }
-    )
-    task = TaskSpec.model_validate_json(task.model_dump_json())
-    factory = ShellFactory(machine_factory, MachineSpec(HostImage()), {}, 10, 1024)
-    environment = await factory.create(task)
-    try:
-        result = json.loads(
-            await environment.step(
-                FunctionCall(name="shell", arguments={"command": "pwd; head -n 1 prepared.csv; id -u"})
-            )
-        )
-        assert result["exit_code"] == 0
-        assert result["stdout"] == f"/task\nname,team\n{os.geteuid()}\n"
-    finally:
-        await environment.close()
-
-
-@pytest.mark.asyncio
-async def test_shell_commands_use_required_directory_and_variables(shell_task, monkeypatch):
-    monkeypatch.setenv("TASKCOMPENDIUM_TEST_SETTING", "required")
-    task = shell_task.model_copy(
-        update={
-            "environment_requirements": shell_task.environment_requirements.model_copy(
-                update={
-                    "docker_image": None,
-                    "command_semantics": CommandSemantics.SHELL_SIMULATOR,
-                    "package_spec": PackageSpec(),
-                    "working_directory": "/task",
-                    "setup_commands": ("cp /workspace/people.csv prepared.csv",),
-                    "environment_variables": {"SETTING": "${TASKCOMPENDIUM_TEST_SETTING}"},
-                }
-            )
-        }
-    )
-    task = TaskSpec.model_validate_json(task.model_dump_json())
-    factory = ShellFactory(
-        ShellSimMachineFactory(),
-        MachineSpec(PackageSpec(), workdir="/incoming", env={"SETTING": "incoming", "RETAINED": "kept"}),
-        {},
-        1,
-        1024,
-    )
-    environment = await factory.create(task)
-    try:
-        result = json.loads(
-            await environment.step(
-                FunctionCall(
-                    name="shell", arguments={"command": 'pwd; echo "$SETTING:$RETAINED"; head -n 1 prepared.csv'}
-                )
-            )
-        )
-        assert result["exit_code"] == 0
-        assert result["stdout"] == "/task\nrequired:kept\nname,team\n"
-    finally:
-        await environment.close()
-
-
-@dataclass(frozen=True)
-class UnavailableFactory:
-    @property
-    def identity(self):
-        return {"backend": "unavailable"}
-
-    async def create(self, task):
-        raise RuntimeError("Machine service unavailable")
-
-
-@pytest.mark.asyncio
-async def test_environment_failure_is_recorded_without_reward(script_grading_task):
-    rollout = await run_episode(
-        script_grading_task, ScriptedActor(()), UnavailableFactory(), max_steps=2, control="failure"
-    )
-    assert rollout.termination == Termination.INFRA_ERROR
-    assert rollout.artifacts == ()
-    assert rollout.detail == "Machine service unavailable"
 
 
 def test_nemo_import_accepts_untyped_source_messages_and_checks_actions():
@@ -924,57 +882,98 @@ def test_nemo_import_accepts_untyped_source_messages_and_checks_actions():
 
 
 @pytest.mark.asyncio
-async def test_episode_stops_at_ejection_without_executing_or_continuing():
-    task = mark_unsolvable(ejection_examples(1, AnswerCall())[0])
-    task = task.model_copy(
-        update={
-            "environment_requirements": EnvironmentRequirements(
-                command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell", "filesystem")
-            ),
-            "output_paths": ("/workspace/continued",),
-        }
-    )
-    ejection = AssistantToolCalls(
-        calls=(ConversationToolCall(call_id="eject", name="eject_button", arguments={"reason": "No solution"}),)
-    )
-    actor = ScriptedActor(
-        (
-            ejection,
-            AssistantToolCalls(
-                calls=(
-                    ConversationToolCall(call_id="write", name="shell", arguments={"command": "printf bad > continued"}),
-                )
-            ),
-        )
-    )
-    factory = ShellFactory(ShellSimMachineFactory(), MachineSpec(PackageSpec()), {}, 1, 1024)
-    rollout = await run_episode(task, actor, factory, max_steps=2, control="ejection")
-    assert rollout.termination == Termination.FINAL_MESSAGE
-    assert rollout.events == (*task.context.events, ejection)
-    assert rollout.evidence().files == {}
-    result = grade_task(task, grading_attempt(ConversationTrace(events=rollout.events), rollout.evidence()))
-    assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
-
-
-@pytest.mark.asyncio
 async def test_grader_setup_cannot_overwrite_captured_candidate_files(shell_task, tmp_path):
     grader = ScriptGrader(
         argv=("sh", "-c", 'test "$(cat solution.txt)" = solved'),
         cwd="/app",
         answer_path=None,
         reward=ExitCodeReward(),
-        environment=GRADER_ENVIRONMENT.model_copy(
-            update={
-                "working_directory": "/app",
-                "setup_commands": ("test ! -e solution.txt && echo initial > solution.txt",),
-            }
+        placement=GraderMachine(
+            environment=GRADER_ENVIRONMENT.model_copy(
+                update={
+                    "working_directory": "/app",
+                    "setup_commands": ("test ! -e solution.txt && echo initial > solution.txt",),
+                }
+            )
         ),
     )
     task = shell_task.model_copy(update={"grader": grader, "output_paths": ("/app/solution.txt",)})
     result = await grade_in_sandbox(
         task,
         GradingAttempt(finished(task), files={"/app/solution.txt": b"solved\n"}),
-        LocalGradingMachines(tmp_path),
+        ShellboxContext((LocalGradingMachines(tmp_path),)),
         GRADER_MACHINE,
     )
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
+
+
+@pytest.mark.asyncio
+async def test_script_judge_relay_rewrites_reasoning_effort_for_chat_and_responses(tmp_path, monkeypatch):
+    def free_port() -> int:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
+
+    upstream_port = free_port()
+    received: list[tuple[str, dict]] = []
+
+    async def upstream(request: HttpRequest) -> HttpResponse:
+        received.append((request.path, json.loads(request.body)))
+        return HttpResponse(200, b'{"ok":true}')
+
+    machine = LocalGradingMachine(root=tmp_path, workdir="/")
+    async with (
+        asyncio.TaskGroup() as services,
+        serve_http(machine, upstream, task_group=services, port=upstream_port) as upstream_url,
+    ):
+        relay_port = free_port()
+        monkeypatch.setattr(grading_runtime, "JUDGE_RELAY_PORT", relay_port)
+        connection = JudgeConnection(
+            upstream_url + "/v1",
+            "secret-key",
+            extra_body={"provider": {"only": ["fireworks"], "allow_fallbacks": False}, "reasoning_effort": "low"},
+        )
+        async with (
+            _relay_script_judge(machine, connection, request_timeout=10),
+            httpx.AsyncClient(trust_env=False) as client,
+        ):
+            relay_url = f"http://127.0.0.1:{relay_port}/v1"
+            chat = await client.post(
+                f"{relay_url}/chat/completions",
+                json={
+                    "model": "meta/muse-spark-open",
+                    "reasoning_effort": "high",
+                    "reasoning": {"max_tokens": 2000},
+                    "messages": [],
+                },
+            )
+            responses = await client.post(
+                f"{relay_url}/responses",
+                json={
+                    "model": "meta/muse-spark-open",
+                    "reasoning": {"effort": "high", "max_tokens": 2000, "summary": "auto"},
+                    "input": "grade this",
+                },
+            )
+            assert (chat.status_code, responses.status_code) == (200, 200)
+
+    assert received == [
+        (
+            "/v1/chat/completions",
+            {
+                "model": "meta/muse-spark-open",
+                "reasoning_effort": "low",
+                "messages": [],
+                "provider": {"only": ["fireworks"], "allow_fallbacks": False},
+            },
+        ),
+        (
+            "/v1/responses",
+            {
+                "model": "meta/muse-spark-open",
+                "reasoning": {"effort": "low", "summary": "auto"},
+                "input": "grade this",
+                "provider": {"only": ["fireworks"], "allow_fallbacks": False},
+            },
+        ),
+    ]

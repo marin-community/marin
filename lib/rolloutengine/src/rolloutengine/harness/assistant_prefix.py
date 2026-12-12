@@ -9,7 +9,7 @@ from typing import Any
 from taskcompendium.models import CONVERSATION_ANSWERS, PlainText, TaskSpec, TextMessage
 from taskcompendium.submission import conversation_messages
 
-from rolloutengine.harness.core import HarnessContext, ModelSession
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
 
 ASSISTANT_PREFIX_HARNESS = "assistant_prefix"
@@ -19,7 +19,7 @@ def assistant_prefix_prompt(task: TaskSpec) -> Prompt:
     """Keep the task's assistant prefix last and advertise schemas without execution bindings."""
     last = task.context.events[-1]
     if not isinstance(last, TextMessage) or last.role != "assistant":
-        raise ValueError("An assistant-prefix task must end with an assistant text message")
+        raise UnsupportedTask("An assistant-prefix task must end with an assistant text message")
     options: dict[str, Any] = {"extra_body": {"continue_final_message": True, "add_generation_prompt": False}}
     if task.final_tools:
         options["tools"] = [
@@ -29,7 +29,7 @@ def assistant_prefix_prompt(task: TaskSpec) -> Prompt:
 
 
 @dataclass(frozen=True)
-class AssistantPrefixHarness:
+class AssistantPrefixHarness(Harness):
     """Continue the final assistant message once, retaining raw text for grading."""
 
     context_recovery = ContextRecovery.NEVER
@@ -37,14 +37,14 @@ class AssistantPrefixHarness:
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
         assistant_prefix_prompt(task)
         if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(task.answer_format, PlainText):
-            raise ValueError("An assistant-prefix task must submit a plain-text continuation")
+            raise UnsupportedTask("An assistant-prefix task must submit a plain-text continuation")
         if (
             task.interaction_tools
             or task.tool_bindings
             or task.environment_requirements.tool_providers
             or task.environment_requirements.capabilities
         ):
-            raise ValueError("An assistant-prefix task cannot execute tools or require agent capabilities")
+            raise UnsupportedTask("An assistant-prefix task cannot execute tools or require agent capabilities")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
         turn = await session.start(assistant_prefix_prompt(context.task))

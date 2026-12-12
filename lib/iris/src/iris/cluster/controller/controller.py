@@ -22,7 +22,7 @@ import uvicorn
 from finelog.client import RemoteLogHandler
 from rigging import telemetry
 from rigging.filesystem.storage_path import prefix_join
-from rigging.server_auth import IAP_ISSUER, IAP_PUBLIC_KEYS_URL, TokenVerifier
+from rigging.server_auth import IAP_ISSUER, IAP_PUBLIC_KEYS_URL, CfAccessServiceToken, TokenVerifier
 from rigging.timing import Duration, ExponentialBackoff, RateLimiter, Timestamp, TokenBucket
 from sqlalchemy import Row
 
@@ -151,6 +151,7 @@ _SYNCHRONOUS_PHASE_INTERVAL = 0.0
 _WORKER_FAILING_EVENT = "worker_failing"
 _WORKER_RECONCILE_TEARDOWN_REASON = "worker reconcile failure threshold exceeded"
 _SLICE_SIBLING_TEARDOWN_REASON = "unhealthy worker failed, slice terminated"
+_CHECKPOINT_UPLOAD_SUCCESS = telemetry.gauge("iris_controller_checkpoint_upload_success")
 
 
 def _install_rpc_executor(server: uvicorn.Server, *, max_workers: int) -> None:
@@ -557,6 +558,7 @@ class Controller:
             jwt_manager=config.auth.jwt_manager if config.auth else None,
             federated_handoff=federated_handoff,
             federation_owner_check=_federation_owner_check,
+            log_server_token_provider=log_stack.token_provider,
             proxy_decision_secret=proxy_decision_secret,
         )
 
@@ -804,6 +806,7 @@ class Controller:
             endpoint=self._log_service_address.rstrip("/") + TELEMETRY_ENDPOINT_PATH,
             service="iris-controller",
             attributes={"role": "controller"},
+            token_provider=self._log_stack.token_provider,
         )
         self._native_proxy_metrics = install_native_proxy_metrics(self._native_proxy)
         self._replace_native_proxy_registry()
@@ -868,11 +871,42 @@ class Controller:
             iap_public_keys_url=IAP_PUBLIC_KEYS_URL,
             iap_issuer=IAP_ISSUER,
             iap_audience=auth.iap_audience if auth is not None else None,
+            cf_access_team_domain=(
+                auth.cf_access_config.team_domain if auth is not None and auth.cf_access_config is not None else None
+            ),
+            cf_access_audience=(
+                auth.cf_access_config.audience if auth is not None and auth.cf_access_config is not None else None
+            ),
+            cf_access_allowed_domains=(
+                tuple(auth.cf_access_config.allowed_domains)
+                if auth is not None and auth.cf_access_config is not None
+                else ()
+            ),
+            cf_access_domain_role=(
+                auth.cf_access_config.domain_role
+                if auth is not None and auth.cf_access_config is not None
+                else DEFAULT_USER_ROLE
+            ),
+            cf_access_service_tokens=(
+                {
+                    common_name: CfAccessServiceToken(user_id=entry.user_id, role=entry.role)
+                    for common_name, entry in auth.cf_access_config.service_tokens.items()
+                }
+                if auth is not None and auth.cf_access_config is not None
+                else {}
+            ),
+            cf_access_unprovisioned_role=(
+                auth.cf_access_config.unprovisioned_role
+                if auth is not None and auth.cf_access_config is not None
+                else None
+            ),
             federation_keys=auth.federation_keys if auth is not None else {},
             admin_users=tuple(sorted(auth.role_policy.admins)) if auth is not None and auth.role_policy else (),
             user_roles=dict(auth.role_policy.user_roles) if auth is not None and auth.role_policy else {},
             default_user_role=(
-                auth.role_policy.default_role if auth is not None and auth.role_policy else DEFAULT_USER_ROLE
+                auth.role_policy.default_role
+                if auth is not None and auth.role_policy and auth.role_policy.default_role is not None
+                else DEFAULT_USER_ROLE
             ),
         )
 
@@ -986,6 +1020,9 @@ class Controller:
                 write_checkpoint(self._db, self._config.remote_state_dir)
             except Exception:
                 logger.exception("Periodic checkpoint failed")
+                _CHECKPOINT_UPLOAD_SUCCESS.set(0)
+            else:
+                _CHECKPOINT_UPLOAD_SUCCESS.set(1)
 
     # =========================================================================
     # Unified control tick

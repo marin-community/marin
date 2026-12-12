@@ -5,6 +5,7 @@
 
 from functools import partial
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
     LikelihoodMetric,
@@ -39,12 +40,15 @@ from experiments.evaluation.prompt_compilation import (
     text_generation_evaluation,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 GPQA_REVISION = "83022cefff930aea54f654c0b282e74b9eeda5c6"
 MMLU_PRO_REVISION = "b189ec765aa7ed75c8acfea42df31fdae71f97be"
 MMLU_TEST_FILE = "data/test-00000-of-00001.parquet"
 BBH_REVISION = "b5306be6f827cfafbb545ff5a51f96916029b0fd"
+# Names the prepared MMLU-Pro corpus: the scorer's hash behind a counter that is bumped whenever the converter's
+# output changes (2: worked examples are sent as conversation turns).
+MMLU_PRO_CONVERSION_REVISION = "2-" + scorer_revision("mmlu_pro")
 
 
 def completion_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
@@ -60,7 +64,6 @@ def completion_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 ("data/test-00000-of-00001.parquet",),
                 SourceFormat.PARQUET,
             ),
-            population=230,
             template=agieval_template(),
             metrics=(raw, normalized),
         ),
@@ -68,18 +71,16 @@ def completion_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             name="leaderboard_mmlu_pro",
             benchmark="leaderboard_mmlu_pro",
             source=HfSource("TIGER-Lab/MMLU-Pro", MMLU_PRO_REVISION, (MMLU_TEST_FILE,), SourceFormat.PARQUET),
-            population=12032,
             template=mmlu_pro_likelihood_template(MMLU_VALIDATION_FILE),
             metrics=(raw,),
         ),
     ]
-    for subject, population in (("diamond", 198), ("main", 448), ("extended", 546)):
+    for subject in ("diamond", "main", "extended"):
         result.append(
             multiple_choice_evaluation(
                 name="leaderboard_gpqa-" + subject,
                 benchmark="leaderboard_gpqa",
                 source=HfSource("Idavidrein/gpqa", GPQA_REVISION, ("gpqa_" + subject + ".csv",), SourceFormat.CSV),
-                population=population,
                 template=gpqa_likelihood_template(),
                 metrics=(normalized,),
                 subject=subject,
@@ -89,7 +90,6 @@ def completion_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
         if not key.startswith(("bbh/", "bbh_cot/")):
             continue
         variant, subject = key.split("/", 1)
-        population = {"causal_judgement": 187, "penguins_in_a_table": 146, "snarks": 178}.get(subject, 250)
         source = HfSource(
             "SaylorTwift/bbh",
             BBH_REVISION,
@@ -102,7 +102,6 @@ def completion_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                     name="leaderboard_bbh-" + subject,
                     benchmark="leaderboard_bbh",
                     source=source,
-                    population=population,
                     template=bbh_likelihood_template(subject),
                     metrics=(normalized,),
                     subject=subject,
@@ -114,7 +113,6 @@ def completion_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 name="bbh_cot_fewshot-" + subject,
                 benchmark="bbh_cot_fewshot",
                 source=source,
-                population=population,
                 template=bbh_cot_template(subject),
                 metrics=("exact_match,get-answer",),
                 sampling=Sampling(
@@ -138,32 +136,32 @@ def choice_dataset(
     benchmark: str,
     source: HfSource,
     converter: Converter,
-    population: int,
     trials: int,
     inputs: dict[str, HfSource],
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     return RlDataSource(
         info=SourceInfo(
-            id="Evalchemy:" + name,
-            title=benchmark,
-            origin="Evalchemy",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=name,
+            upstream_name=benchmark,
+            build_path="Evalchemy",
+            origin=SourceOrigin.EVALCHEMY,
             family="generated-choice",
             tags=("eval", "source:evalchemy", "single-turn", "benchmark", "reasoning", "benchmark:" + benchmark),
-            count=population,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
                 name="evalchemy-" + name,
                 source=source,
                 convert=converter,
-                version=scorer_revision("mmlu_pro" if benchmark == "MMLUPro" else "gpqa"),
+                version=MMLU_PRO_CONVERSION_REVISION if benchmark == "MMLUPro" else scorer_revision("gpqa"),
                 intended_use=IntendedUse.EVAL,
                 grader=BASIC_GRADER,
                 inputs=inputs,
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
-                version="2026.11.02",
+                version="2026.11.02" if benchmark == "MMLUPro" else "2026.11.24",
                 operation=OperationKind.CHAT_GENERATION,
                 sampling=Sampling(
                     temperature=None,
@@ -177,7 +175,6 @@ def choice_dataset(
                 metrics=(Metrics.ACCURACY,),
                 primary_metric="accuracy",
                 summary=SummaryKind.MEAN,
-                expected_population=population,
                 context_window=65536 if benchmark == "MMLUPro" else None,
             ),
             partial(reasoning_item, benchmark=benchmark),
@@ -186,23 +183,26 @@ def choice_dataset(
     )
 
 
+def gpqa_diamond_source(*, trials: int) -> RlDataSource[EvaluationCorpusRecipe]:
+    return choice_dataset(
+        name="gpqa-diamond",
+        benchmark="GPQADiamond",
+        source=HfSource("Idavidrein/gpqa", GPQA_REVISION, ("gpqa_diamond.csv",), SourceFormat.CSV),
+        converter=convert_gpqa,
+        trials=trials,
+        inputs={},
+    )
+
+
 def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     return [
-        choice_dataset(
-            name="gpqa-diamond",
-            benchmark="GPQADiamond",
-            source=HfSource("Idavidrein/gpqa", GPQA_REVISION, ("gpqa_diamond.csv",), SourceFormat.CSV),
-            converter=convert_gpqa,
-            population=198,
-            trials=3,
-            inputs={},
-        ),
+        gpqa_diamond_source(trials=3),
+        gpqa_diamond_source(trials=1),
         choice_dataset(
             name="mmlu-pro",
             benchmark="MMLUPro",
             source=HfSource("TIGER-Lab/MMLU-Pro", MMLU_PRO_REVISION, (MMLU_TEST_FILE,), SourceFormat.PARQUET),
             converter=convert_mmlu,
-            population=12032,
             trials=1,
             inputs={
                 "fewshot": HfSource(

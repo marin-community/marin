@@ -3,23 +3,25 @@
 
 """Lower evaluation model policy into remote-inference configuration."""
 
+import hashlib
 import json
 import logging
 import math
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import asdict, replace
 from functools import cache
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from typing import Any
 
 from fray.types import ResourceConfig, create_environment
 from huggingface_hub import HfApi, hf_hub_download
 from iris.cluster.setup_scripts import default_setup_script
 from iris.cluster.tpu_topology import get_tpu_topology
 from rigging.filesystem.buckets import filesystem_for
+from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath
 
-from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.evaluation.hardware import AcceleratorChoice, Platform, serving_geometry
 from marin.evaluation.model_config import ModelConfig, ServeBackend, ServeConfig, has_vllm_option, serve_config_vllm_args
 from marin.inference.config import (
@@ -34,6 +36,8 @@ from marin.inference.config import (
     VllmLauncherType,
     VllmSource,
 )
+from marin.inference.vllm_backend import vllm_launcher
+from marin.inference.vllm_server import IsolatedCudaVllm, IsolatedTpuVllm, VllmType
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +55,7 @@ _QUIET_VLLM_ARGS = ("--uvicorn-log-level", "warning")
 _VLLM_BATCH_INVARIANT_ENV = "VLLM_BATCH_INVARIANT"
 _VLLM_FLASHINFER_SAMPLER_ENV = "VLLM_USE_FLASHINFER_SAMPLER"
 _VLLM_NCCL_SYMM_MEM_ENV = "VLLM_USE_NCCL_SYMM_MEM"
+_VLLM_PP_LAYER_PARTITION_ENV = "VLLM_PP_LAYER_PARTITION"
 _RUNAI_STREAMER_CONCURRENCY_ENV = "RUNAI_STREAMER_CONCURRENCY"
 _RUNAI_STREAMER_S3_REQUEST_TIMEOUT_ENV = "RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS"
 _SPECULATIVE_METRIC_FAMILIES = frozenset(
@@ -137,7 +142,8 @@ def resolved_serve_config(model: ModelConfig) -> ServeConfig:
     serve = model.serve
     if serve.backend is not ServeBackend.VLLM or not serve.auto_overrides:
         return serve
-    rendered_args = serve_config_vllm_args(serve)
+    # Only the flags auto overrides add are kept, so the rendering's geometry does not matter.
+    rendered_args = serve_config_vllm_args(serve, geometry=None)
     resolved_args, max_model_len = auto_serve_overrides(
         model.location, serve.max_model_len, rendered_args, revision=model.revision
     )
@@ -153,6 +159,58 @@ def _is_weight_file(name: str) -> bool:
     roughly double the measured size of the checkpoint.
     """
     return "/" not in name and name.endswith(_WEIGHT_FILE_SUFFIXES)
+
+
+_CHECKSUM_KEYS = ("ETag", "etag", "md5Hash", "crc32c", "checksum")
+
+
+def checkpoint_digest(location: str) -> str:
+    """Digest an object-store checkpoint's files from listing checksums, falling back to size and mtime."""
+    fs, root = url_to_fs(location)
+    root_path = PurePosixPath(root.lstrip("/"))
+    files = []
+    for name, entry in fs.find(root, detail=True).items():
+        if entry.get("type") == "directory":
+            continue
+        checksum = next((str(entry[key]) for key in _CHECKSUM_KEYS if entry.get(key)), None)
+        if checksum is None:
+            checksum = f"{entry.get('size')}:{entry.get('mtime') or entry.get('LastModified') or entry.get('updated')}"
+        relative = str(PurePosixPath(name.lstrip("/")).relative_to(root_path))
+        files.append((relative, checksum))
+    if not files:
+        raise ValueError(f"{location}: no checkpoint files to identify")
+    return "sha256:" + hashlib.sha256(json.dumps(sorted(files)).encode()).hexdigest()
+
+
+def inference_build_spec(serve: ServeConfig, platform: Platform) -> dict[str, Any]:
+    """Return a JSON-serializable descriptor of the inference server build and its pins."""
+    if serve.backend is not ServeBackend.VLLM:
+        return {"backend": serve.backend.value}
+    launcher = vllm_launcher(_vllm_engine_config(serve, platform, ()))
+    if isinstance(launcher, IsolatedCudaVllm):
+        spec: dict[str, Any] = {
+            "backend": serve.backend.value,
+            "launcher": "cuda",
+            "source": launcher.source.value,
+            "python_version": launcher.python_version,
+            "extra_requirements": list(launcher.extra_requirements),
+        }
+        if launcher.source is VllmType.MARIN_FORK:
+            spec["release"] = asdict(launcher.release)
+        else:
+            spec["version"] = launcher.version
+            spec["nightly"] = asdict(launcher.nightly) if launcher.nightly is not None else None
+        return spec
+    if isinstance(launcher, IsolatedTpuVllm):
+        return {
+            "backend": serve.backend.value,
+            "launcher": "tpu",
+            "vllm_ref": launcher.vllm_ref,
+            "tpu_inference_ref": launcher.tpu_inference_ref,
+            "python_version": launcher.python_version,
+            "torch_backend": launcher.torch_backend,
+        }
+    return {"backend": serve.backend.value, "launcher": type(launcher).__name__}
 
 
 @cache
@@ -216,6 +274,7 @@ def _vllm_engine_config(
         launcher=launcher,
         source=source,
         version=serve.vllm_version,
+        nightly=serve.vllm_nightly,
         extra_requirements=serve.vllm_plugin_requirements,
         startup_timeout_seconds=ENDPOINT_READY_TIMEOUT_SECONDS,
         max_num_batched_tokens=(
@@ -238,6 +297,7 @@ def _vllm_environment_variables(serve: ServeConfig, platform: Platform) -> dict[
             serve.vllm_batch_invariant,
             serve.vllm_use_flashinfer_sampler,
             serve.vllm_use_nccl_symm_mem,
+            serve.pipeline_layer_partition or None,
             serve.runai_streamer_concurrency,
             serve.runai_streamer_s3_request_timeout_ms,
         )
@@ -252,6 +312,8 @@ def _vllm_environment_variables(serve: ServeConfig, platform: Platform) -> dict[
         environment[_VLLM_FLASHINFER_SAMPLER_ENV] = str(int(serve.vllm_use_flashinfer_sampler))
     if serve.vllm_use_nccl_symm_mem is not None:
         environment[_VLLM_NCCL_SYMM_MEM_ENV] = str(int(serve.vllm_use_nccl_symm_mem))
+    if serve.pipeline_layer_partition:
+        environment[_VLLM_PP_LAYER_PARTITION_ENV] = ",".join(str(layers) for layers in serve.pipeline_layer_partition)
     if serve.runai_streamer_concurrency is not None:
         environment[_RUNAI_STREAMER_CONCURRENCY_ENV] = str(serve.runai_streamer_concurrency)
     if serve.runai_streamer_s3_request_timeout_ms is not None:
@@ -269,12 +331,14 @@ def inference_config_for_model(
     api_model: str | None = None,
     instances: int | None = None,
     broker: BrokerConfig | None = None,
-    request_timeout_seconds: float = EVALUATION_REQUEST_TIMEOUT_SECONDS,
+    request_timeout_seconds: float | None = None,
 ) -> RemoteInferenceConfig:
     """Lower one model and selected accelerator into remote inference configuration."""
+    if request_timeout_seconds is None:
+        request_timeout_seconds = model.evaluation_request_timeout
     serve = resolved_serve_config(model)
     resolved_instances = serve.instances if instances is None else instances
-    geometry = serving_geometry(serve, accelerator)
+    geometry = serving_geometry(serve, accelerator, model.resource_hint)
     # Multi-host TPU and multi-node GPU servers are one Iris job with one task per host,
     # while a broker worker runs one single-task server. Serve those directly; a failed
     # host stops the whole server, and the evaluator's retries are the recovery.
@@ -301,7 +365,7 @@ def inference_config_for_model(
     worker_env = dict(env_vars)
     if serve.hf_hub_disable_xet:
         worker_env["HF_HUB_DISABLE_XET"] = "1"
-    extra_args = serve_config_vllm_args(serve)
+    extra_args = serve_config_vllm_args(serve, geometry=geometry)
     max_model_len = serve.max_model_len
 
     hint = model.resource_hint

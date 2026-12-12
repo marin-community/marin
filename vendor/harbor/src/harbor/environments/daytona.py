@@ -7,6 +7,7 @@ import asyncio
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from pathlib import Path
+from typing import cast
 
 from daytona import AsyncDaytona
 
@@ -37,8 +38,6 @@ from shellbox.backends.daytona.machine import (
     DEFAULT_SANDBOX_TTL_MINUTES,
     DaytonaImageBuild,
     DaytonaMachine,
-    DaytonaMachineFactory,
-    DaytonaNetworkPolicy,
 )
 from shellbox.backends.daytona.snapshot import (
     SnapshotRequest,
@@ -46,9 +45,10 @@ from shellbox.backends.daytona.snapshot import (
     validate_source,
 )
 from shellbox.image import DockerfileSource, RegistryImage
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend
 from shellbox.machine import MachineSpec, NetworkPolicy, UnsupportedMachineSpec
 from shellbox.process_session import (
-    acquire_owned,
     await_cleanup,
     finish_owned,
     own_cleanup,
@@ -115,9 +115,6 @@ class DaytonaEnvironment(BaseEnvironment):
             raise ValueError(
                 f"Unsupported Shellbox Daytona arguments: {sorted(unknown)}"
             )
-        policy = None
-        if network_policy is not None:
-            policy = DaytonaNetworkPolicy.from_config(network_policy)
         if client_factory is None:
             capabilities: HostCapabilities = kwargs.get(
                 "host_capabilities", HostCapabilities()
@@ -129,13 +126,19 @@ class DaytonaEnvironment(BaseEnvironment):
             client_factory = (
                 connection.client_factory() if connection is not None else None
             )
-        self.factory = DaytonaMachineFactory(
-            client_factory,
-            ttl_minutes=ttl_minutes,
-            create_timeout=create_timeout,
-            output_collection_timeout=output_collection_timeout,
-            network_policy=policy,
-            image_build=DaytonaImageBuild(image_build),
+        self.image_build = DaytonaImageBuild(image_build)
+        self.deployment = ShellboxConfig(
+            order=(Backend.DAYTONA,),
+            options={
+                Backend.DAYTONA: {
+                    "client_factory": client_factory,
+                    "ttl_minutes": ttl_minutes,
+                    "create_timeout": create_timeout,
+                    "output_collection_timeout": output_collection_timeout,
+                    "network_policy": network_policy,
+                    "image_build": self.image_build,
+                }
+            },
         )
         self.model_endpoint, self.model_name = model_endpoint, model_name
         self.judge_access = JudgeAccess(judge_access)
@@ -192,9 +195,9 @@ class DaytonaEnvironment(BaseEnvironment):
 
     def snapshot_request(self) -> SnapshotRequest:
         """Return this task's snapshot request in snapshot build mode."""
-        if self.factory.image_build != DaytonaImageBuild.SNAPSHOT:
+        if self.image_build != DaytonaImageBuild.SNAPSHOT:
             raise ValueError(
-                f"{self.factory.image_build} image builds start sandboxes without a snapshot"
+                f"{self.image_build} image builds start sandboxes without a snapshot"
             )
         return snapshot_request_for_spec(self._machine_spec())
 
@@ -217,10 +220,10 @@ class DaytonaEnvironment(BaseEnvironment):
         )
         self._judge = judge
         self._stopping = None
-        self.machine = await acquire_owned(
-            asyncio.create_task(self.factory.create(spec))
-        )
         try:
+            machines = await self._relay.enter_async_context(self.deployment.context())
+            machine = await self._relay.enter_async_context(machines.allocate_machine(spec))
+            self.machine = cast(DaytonaMachine, machine)
             await start_model_relays(
                 self.machine,
                 self._relay,
@@ -231,10 +234,13 @@ class DaytonaEnvironment(BaseEnvironment):
             targets = self._mount_targets(writable_only=True)
             if targets:
                 result = await self.exec(
-                    self._ensure_dirs_command(targets, chmod=True), cwd="/"
+                    self._ensure_dirs_command(targets, chmod=True), cwd="/", user="root"
                 )
                 if result.return_code:
-                    raise RuntimeError("Failed to prepare Daytona artifact paths")
+                    raise RuntimeError(
+                        f"Failed to prepare Daytona artifact paths (exit {result.return_code}): "
+                        f"{result.stderr or result.stdout}"
+                    )
             await self._upload_environment_dir_after_start()
         except BaseException as error:
             try:
@@ -267,9 +273,7 @@ class DaytonaEnvironment(BaseEnvironment):
         try:
             await self._relay.aclose()
         finally:
-            machine, self.machine = self.machine, None
-            if machine is not None:
-                await machine.close()
+            self.machine = None
 
     async def exec(
         self,

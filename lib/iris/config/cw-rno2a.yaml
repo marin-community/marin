@@ -1,7 +1,7 @@
 # CoreWeave RNO2A cluster (cluster name: cw-rno2a).
 #
 # Reserved H100 fleet: 64x gd-8xh100ib-i128 (8 GPU each, 512 H100 total) plus a
-# single turin-gp-l CPU node for the controller. Same KubernetesProvider model
+# single turin-gp-l CPU node. Same KubernetesProvider model
 # as cw-us-east-02a: task Pods dispatch directly to the k8s API (Pod-per-task),
 # Kueue gang-admits coscheduled groups, and CoreWeave's cluster autoscaler
 # provisions nodes. See lib/iris/docs/coreweave.md.
@@ -10,15 +10,10 @@
 # fleet is prepaid, so there is nothing to save by autoscaling it down.
 #
 # Workflow:
-#   1. Set CoreWeave AI Object Storage credentials (console -> Object Storage ->
-#      Access Keys). `iris cluster start` turns them into the iris-storage-secrets
-#      Secret (addressing style is derived from the endpoint domain):
-#        export CW_KEY_ID=<coreweave-access-key-id>
-#        export CW_KEY_SECRET=<coreweave-access-key-secret>
-#   2. Install the kubeconfig (Console -> Tokens) at ~/.kube/coreweave-iris.
+#   1. Install the kubeconfig (Console -> Tokens) at ~/.kube/coreweave-iris.
 #      Operations are bound to kube_context below, so no KUBECONFIG export and no
 #      current-context switching is needed.
-#   3. Start / inspect the cluster:
+#   2. Start / inspect the cluster:
 #        uv run iris --cluster=cw-rno2a cluster start
 #        uv run iris --cluster=cw-rno2a cluster status
 
@@ -86,43 +81,26 @@ storage:
   # network-attached PVC.
   local_state_dir: /mnt/local/iris-controller-state
 
-# Request auth. Identity is by network location: in-cluster peers (RFC1918
-# pods/nodes, loopback for kubectl port-forward) are trusted as admin. A non-empty
-# trusted_cidrs makes the controller enforcing — an off-cluster request arrives
-# through Traefik with an appended X-Forwarded-For, never matches a CIDR, and must
-# present a bearer. This is the identity gate behind the IP-restricted federation
-# ingress (scripts/install_cw_network.py).
-#
-# `signing_key` signs this controller's worker and /proxy tokens. The controller pod
-# has no GCP credentials, so `iris cluster up` resolves the Secret Manager reference in
-# the operator's shell and projects it as IRIS_SIGNING_KEY through the
-# iris-controller-secrets Secret, which task pods do not mount. Rotate with
-# `iris cluster init-keys --rotate`.
+# Request auth. trusted_cidrs is restricted to loopback (kubectl port-forward);
+# in-cluster task pods never gain implicit admin access and must present a bearer.
+# Off-cluster requests arrive through Traefik with X-Forwarded-For, never match a
+# CIDR, and must present a federation bearer behind the IP-restricted ingress
+# (scripts/install_cw_network.py).
 auth:
-  principal_directory:
-    - gcp-secret://projects/hai-gcp-models/secrets/iris-principal-directory/versions/latest
-  signing_key:
-    - gcp-secret://projects/748532799086/secrets/iris-cw-rno2a-signing-key/versions/1
-  trusted_cidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, "::1/128"]
+  trusted_cidrs: [127.0.0.1/32, "::1/128"]
   federation_peers:
     marin: |
       -----BEGIN PUBLIC KEY-----
-      MCowBQYDK2VwAyEAubVBH+W56J9tNAcffmYkWLLHNgFy1cKYGNNEGwrexMs=
-      -----END PUBLIC KEY-----
-    marin-dev: |
-      -----BEGIN PUBLIC KEY-----
-      MCowBQYDK2VwAyEA42ziFTlGKgaA/fQ1wJCONKOml7rx5Y8UAQqVLTCtrCo=
+      MCowBQYDK2VwAyEAtxK2VafNsjpvY76peE9VQa5Wfg3IzmtJrsq0EMzKHUc=
       -----END PUBLIC KEY-----
   # *@openathena.ai covers human operators. Machine submitters are admitted
   # explicitly; github-iris runs CI workloads through the marin hub.
   allowed_submitters:
-    - principal:human-080
     - "*@openathena.ai"
-    - github-iris@hai-gcp-models.iam.gserviceaccount.com
-    - principal:human-076
-    - ravwojdyla@rav-openathena.iam.gserviceaccount.com
     - morrisy@stanford.edu
     - wg0420@princeton.edu
+    - percyliang@gmail.com
+    - michaeljryan@stanford.edu
 
 kubernetes_provider:
   namespace: iris
@@ -136,6 +114,11 @@ kubernetes_provider:
   cache_max_age:
     seconds: 604800
   controller_address: http://iris-controller-svc.iris.svc.cluster.local:10000
+  cilium:
+    egress_endpoints:
+      # LOTA resolves to an in-cluster endpoint that FQDN rules do not cover.
+      - namespace: cw-object-storage
+        labels: {app.kubernetes.io/name: lota}
   kueue:
     # Pulumi owns the cluster-scoped ClusterQueue and cw-tas ResourceFlavor;
     # Iris reconciles the namespaced LocalQueue bound to it at controller start.
@@ -144,10 +127,22 @@ controller:
   image: ghcr.io/marin-community/iris-controller:latest
   checkpoint_interval_seconds: 600
   coreweave:
+    # OpenBao syncs these Secrets into the namespace through VSO; the deploy only
+    # mounts them. They hold the signing key, principal directory, and S3 key pair.
+    synced_secrets:
+      signing_key: iris-cw-rno2a-signing-key
+      principal_directory: iris-cw-rno2a-principal-directory
+      storage_credentials: iris-cw-rno2a-storage-credentials
     port: 10000
     service_name: iris-controller-svc
-    scale_group: cpu-turin
-    hostname: ge6b2c0
+    # Runs on the spoke's tainted control-plane NodePool, away from task capacity.
+    node_selector:
+      marin.oa.dev/control-plane: "true"
+    tolerations:
+      - key: marin.oa.dev/control-plane
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
 
 defaults:
   autoscaler:
@@ -172,6 +167,13 @@ defaults:
     # peer's rails, so transfers fail with IBV_WC_RETRY_EXC_ERR(12). Restrict NCCL
     # to the rails, as CoreWeave documents.
     NCCL_IB_HCA: "ibp"
+  egress_allowlist:
+    default: true
+    allow:
+      - cwlota.com
+      - "*.cwlota.com"
+      - cwobject.com
+      - "*.cwobject.com"
   worker:
     docker_image: ghcr.io/marin-community/iris-worker:latest
     port: 10001
@@ -191,7 +193,7 @@ scale_groups:
     worker:
       attributes:
         pool: cpu-turin
-    buffer_slices: 1     # one CPU node always warm for the controller
+    buffer_slices: 1     # one CPU node always warm
     max_slices: 1
     priority: 50
     slice_template:

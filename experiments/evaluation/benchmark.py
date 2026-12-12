@@ -20,6 +20,8 @@ class ProtocolVariant:
     protocol: str
     num_fewshot: int | None
     prompt_format: PromptFormat | None
+    trials: int | None
+    """The protocol's trial count for fixed protocols; None where the builder sets it and it is not selectable."""
 
 
 @dataclass(frozen=True)
@@ -36,6 +38,7 @@ class EvaluationBenchmark:
         num_fewshot: int | None = None,
         prompt_format: PromptFormat | None = None,
         *,
+        trials: int | None = None,
         model_format: PromptFormat | None = None,
     ) -> tuple[RlDataSource[EvaluationCorpusRecipe], ...]:
         protocol = protocol or self.variants[0].protocol
@@ -44,13 +47,17 @@ class EvaluationBenchmark:
             raise ValueError(f"Unknown {self.name} protocol: {protocol}")
         shots = num_fewshot if num_fewshot is not None else variants[0].num_fewshot
         variants = [variant for variant in variants if variant.num_fewshot == shots]
+        count = trials if trials is not None else variants[0].trials if variants else None
+        variants = [variant for variant in variants if variant.trials == count]
         if prompt_format is not None:
             variants = [variant for variant in variants if variant.prompt_format == prompt_format]
         elif model_format is not None:
             matching = [variant for variant in variants if variant.prompt_format == model_format]
             variants = matching or variants
         if not variants:
-            raise ValueError(f"Unsupported {self.name} protocol: {protocol}, shots={shots}, format={prompt_format}")
+            raise ValueError(
+                f"Unsupported {self.name} protocol: {protocol}, shots={shots}, trials={trials}, format={prompt_format}"
+            )
         return self.build(variants[0])
 
 
@@ -77,7 +84,7 @@ def fixed_benchmarks(
             OperationKind.TEXT_GENERATION: PromptFormat.COMPLETION,
         }.get(dataset.protocol.operation)
         protocol_name = protocol or dataset.protocol_name
-        variant = ProtocolVariant(protocol_name, dataset.protocol.num_fewshot, form)
+        variant = ProtocolVariant(protocol_name, dataset.protocol.num_fewshot, form, dataset.protocol.trials.count)
         groups[name][variant].append(
             replace(
                 source,
