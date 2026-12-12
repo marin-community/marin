@@ -71,6 +71,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
         "run_id": record["native_run_id"],
         "attempt_id": "legacy-native",
         "label": "Earlier native attempt",
+        "series": "legacy-native-training",
         "model": "snowball",
         "branch": "main",
         "dirty": False,
