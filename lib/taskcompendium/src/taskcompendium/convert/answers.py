@@ -9,6 +9,7 @@ defect. ``evidence`` is source material kept with the grader for review, never s
 """
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -90,6 +91,15 @@ def answer_task(
         answer_format=PlainText(),
         grader=package.grader,
     )
+
+
+PROOF_DEMAND = re.compile(r"\b(?:prove|show)\s+that\b", re.IGNORECASE)
+QED_MARKER = re.compile(r"\\(?:square|blacksquare)|\bqed\b", re.IGNORECASE)
+
+
+def demands_proof(problem: str, answer: str) -> bool:
+    """Whether the public problem asks for a proof, or the reference closes one."""
+    return bool(PROOF_DEMAND.search(problem) or QED_MARKER.search(answer))
 
 
 def math_type(expected: str) -> MathType:

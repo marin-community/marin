@@ -15,7 +15,13 @@ from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.convert.answers import math_answer_task, numeric_answer_task, source_defect, unsupported
+from taskcompendium.convert.answers import (
+    PROOF_DEMAND,
+    math_answer_task,
+    numeric_answer_task,
+    source_defect,
+    unsupported,
+)
 from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
@@ -28,7 +34,6 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 MATH_CONTROLS = Controls(golden=reference_reply)
 SOLUTION_FIELDS = ("solution", "answer_type", "extracted_answer", "source")
 ASDIV_REVISION = "883f90a9a65bf00304ba8f37423910fe743abc47"
-NUMINA_PROOF_REQUEST = re.compile(r"\b(?:prove|show)\s+that\b", re.IGNORECASE)
 NUMINA_INEQUALITY = re.compile(r"[<>≤≥]|\\(?:leqslant|geqslant|leq|geq|le|ge|lt|gt)\b")
 ASDIV_UNITS = re.compile(r"\s*\([^)]*\)\s*$")
 HARDMATH_SYMBOLIC_SOURCE = "poly1_train"
@@ -258,7 +263,7 @@ def convert_numina_math(row: RawRow, _context: ConversionContext) -> TaskSpec | 
     expected = extract_boxed(solution)
     if not expected:
         return unsupported("missing_final_answer", "Solution lacks a boxed conclusion")
-    if NUMINA_PROOF_REQUEST.search(problem) and NUMINA_INEQUALITY.search(expected):
+    if PROOF_DEMAND.search(problem) and NUMINA_INEQUALITY.search(expected):
         # A boxed inequality concludes a requested proof; the answer comparator cannot check the derivation.
         return unsupported(
             "unsupported_proof_contract", "The requested inequality proof is outside the answer comparator"

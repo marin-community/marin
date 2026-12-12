@@ -5,6 +5,7 @@
 
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
+    big_math,
     campaign_releases,
     facet_terminal,
     fweindel,
@@ -58,6 +59,7 @@ def all_sources() -> dict[str, RlDataSource]:
     sources = [
         *evaluation_sources.values(),
         *skyrl_math.sources(),
+        *big_math.sources(),
         *skyrl_code.sources(),
         *skyrl_ifeval.sources(),
         *skyrl_mcq.sources(),
