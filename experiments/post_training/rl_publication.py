@@ -127,7 +127,7 @@ def _failure_reason(state: str | None, error: str, code: int | None) -> FailureR
         return FailureReason.CANCELLED
     if state in {"worker_failed", "unschedulable"}:
         return FailureReason.INFRASTRUCTURE
-    if (code is not None and 0 < code < 126) or re.search(r"\b\w*(?:Error|Exception):", error):
+    if code == 139 or re.search(r"\b(?:\w*(?:Error|Exception):|segmentation fault|panic:)", error, re.IGNORECASE):
         return FailureReason.CRASH
     return FailureReason.UNKNOWN
 
@@ -160,11 +160,24 @@ def _attempt_diagnostics(
     attempt: AttemptRecord, preset: presets.Preset, metrics: Mapping[int, Mapping[str, object]], failed: bool
 ) -> AttemptDiagnostics:
     result = attempt.native.result
-    error = result.iris_error or result.failure or ""
+    lines = [
+        line.strip()
+        for message in (result.iris_error, result.failure)
+        if message
+        for line in message.splitlines()
+        if line.strip()
+    ]
+    error = "\n".join(lines)
     reason = _failure_reason(result.iris_job_state, error, result.iris_exit_code) if failed else None
+    first_error = next(
+        (line for line in lines if _failure_reason(None, line, None) == reason),
+        lines[0] if lines else None,
+    )
+    if first_error is None and reason == FailureReason.CRASH and result.iris_exit_code is not None:
+        first_error = f"Task exit code {result.iris_exit_code}"
     diagnostics = AttemptDiagnostics(
         failure=reason,
-        error_line=redact_string(next((line.strip() for line in error.splitlines() if line.strip()), ""))[:512] or None,
+        error_line=redact_string(first_error)[:512] if first_error else None,
     )
     timings = {
         "rollout": ("timing/generate", "generate/wall_seconds"),

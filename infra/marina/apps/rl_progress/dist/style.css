@@ -60,3 +60,12 @@
 .history-marker[role="button"] { cursor: pointer; pointer-events: stroke; stroke-width: 3; }
 body:not([data-view="runs"]) .storage-cell { display: none; }
 body[data-view="presets"] #run-filters label:not(:first-child) { display: none; }
+#runs-panel table, #compute-panel table { table-layout: fixed; min-width: 720px; overflow-wrap: anywhere; }
+#runs-panel th:first-child { width: 28%; }
+#runs-panel th:nth-child(2) { width: 11%; }
+#runs-panel th:nth-child(3) { width: 15%; }
+#runs-panel .table-scroll, #compute-panel .table-scroll {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}
+.progress-group figure { content-visibility: auto; contain-intrinsic-size: auto 220px; }

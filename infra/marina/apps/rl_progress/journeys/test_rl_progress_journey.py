@@ -564,5 +564,5 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     page.get_by_role("button", name="Overview", exact=True).click()
     health_row = page.locator("#control-health tr").filter(has_text="snowball · learning-medium")
     expect(health_row.get_by_role("cell")).to_have_text(
-        ["snowball · learning-medium", controls[0]["preset_version"], "2/5", "submitted · 2026-11-08", "0", "0"]
+        ["snowball · learning-medium", controls[0]["preset_version"], "2/5", "submitted · 2026-11-08 UTC", "0", "0"]
     )

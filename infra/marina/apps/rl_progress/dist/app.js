@@ -25,6 +25,7 @@ let plotted;
 let modelSelection;
 let tableRendered;
 let selectionVersion = 0;
+let viewRequest = 0;
 const sameValues = (left, right) => left?.length === right.length && left.every((value, index) => value === right[index]);
 const views = () => import('./tracker_views.js');
 const attemptKey = (run) => JSON.stringify([run.run_id, run.attempt_id]);
@@ -32,10 +33,13 @@ const fetchView = (path) => {
   if (path.startsWith('trend?')) {
     for (const key of viewData.keys()) if (key.startsWith('trend?') && key !== path) viewData.delete(key);
   }
-  if (!viewData.has(path)) viewData.set(path, views().then(({ readView }) => readView(path)).catch((error) => {
-    viewData.delete(path);
-    throw error;
-  }));
+  if (!viewData.has(path)) {
+    const pending = views().then(({ readView }) => readView(path)).catch((error) => {
+      if (viewData.get(path) === pending) viewData.delete(path);
+      throw error;
+    });
+    viewData.set(path, pending);
+  }
   return viewData.get(path);
 };
 const series = (run) => run.series ?? run.label;
@@ -276,7 +280,7 @@ function openVersion(run, marker) {
   const view = $('version-detail');
   const link = compareCommits(marker.previous, run.commit);
   view.replaceChildren(element('h3', `Preset version ${run.preset_version}`),
-    element('a', `First recorded control · ${run.label}`, { href: route(run) }),
+    element('a', `First recorded attempt · ${run.label}`, { href: route(run) }),
     element('p', marker.keys?.join(', ') || (marker.keys ? 'No differences in the recorded settings.' : 'Configuration differences are unavailable.')));
   if (link) view.append(element('a', 'Compare commits on GitHub', { href: link, target: '_blank', rel: 'noopener noreferrer' }));
 }
@@ -304,7 +308,7 @@ function renderPlots(history) {
   if (!sameValues(chart?.key, key)) {
     const container = element('div', null, { class: 'progress-group' });
     const result = showProgress(container, history, controls.get(branch.value) ?? [], showBranches, route, axis, {
-      family, trend: detailed ? trend : null, openVersion,
+      family, trend: detailed ? trend : null, openVersion, controlBranch: branch.value,
       speed: detailed && JSON.parse(preset)[1].startsWith('speed-'),
     });
     if (chart) chart.container.replaceWith(container);
@@ -400,8 +404,8 @@ function renderRows(matching, sortByStorage) {
   }));
 }
 async function loadView(refreshHealth = false) {
-  const view = activeView, number = generation;
-  const stillCurrent = () => view === activeView && number === generation;
+  const view = activeView, number = generation, request = ++viewRequest;
+  const stillCurrent = () => view === activeView && number === generation && request === viewRequest;
   try {
     if (view === 'overview' && ($('control-health').hidden || refreshHealth)) {
       const [data, { showHealth }] = await Promise.all([fetchView('control-health'), views()]);
@@ -483,7 +487,10 @@ async function refresh() {
     generation += 1;
     viewData.clear();
     plotted = null;
-    storage.clear();
+    modelSelection = null;
+    tableRendered = null;
+    storage = new Map();
+    for (const id of ['attempts', 'progress-charts', 'control-health', 'compute-panel']) $(id).replaceChildren();
     $('control-health').hidden = true;
     $('compute-panel').hidden = true;
     controlModels = new Set(runs.filter((run) => run.model && run.is_main_control).map((run) => run.model));
@@ -500,6 +507,15 @@ async function refresh() {
 }
 $('refresh').onclick = refresh;
 $('show-more').onclick = () => { visibleLimit += PAGE_SIZE; render(); };
+function updateRunLink(event) {
+  const link = event.target.closest?.('a[href^="#run="]');
+  if (!link) return;
+  const identity = new URLSearchParams(link.getAttribute('href').slice(1));
+  link.setAttribute('href', route({ run_id: identity.get('run'), attempt_id: identity.get('attempt') }));
+}
+for (const event of ['pointerdown', 'focusin', 'contextmenu', 'click']) {
+  document.addEventListener(event, updateRunLink, { capture: true });
+}
 for (const button of document.querySelectorAll('.tracker-nav button[data-view]')) {
   button.onclick = () => { location.hash = viewRoute(button.dataset.view); };
 }

@@ -127,11 +127,8 @@ _VIEW_PRESET = "COALESCE(tracker->>'series', '')"
 _VIEW_GROUP = f"{_VIEW_MODEL}, {_VIEW_PRESET}"
 _VIEW_ROWS = text(
     f"""SELECT {_VIEW_GROUP}, jsonb_agg(
-        (record - 'grader_report' - 'launch_config') || jsonb_build_object(
-            'compute', tracker -> 'compute',
-            'launch_config', CASE WHEN tracker ->> 'branch' = 'main' AND tracker ->> 'is_control' = 'true'
-                THEN record -> 'launch_config' END
-        )) FROM rl_runs
+        (record - 'grader_report') || jsonb_build_object('compute', tracker -> 'compute')
+        ) FROM rl_runs
     WHERE tracker_imported_at = imported_at AND NOT jsonb_exists(tracker, 'error')
         AND (CAST(:model AS text) IS NULL OR ({_VIEW_GROUP}) = (:model, :preset))
     GROUP BY {_VIEW_GROUP}"""

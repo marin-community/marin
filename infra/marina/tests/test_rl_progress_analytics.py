@@ -47,9 +47,10 @@ def test_control_spread_uses_eligible_comparable_replicates():
     assert chart["candidate"]["eval/mean"]["band"] == pytest.approx((0.3, sqrt(0.02), 2))
     assert chart["candidate"]["eval/mean"]["noise"] == pytest.approx(0.2 / sqrt(0.02))
     candidate["evaluations"][0]["evaluation_score"]["comparability"] = "tasks-b"
-    assert not any(row[1] == "candidate" for row in preset_view(population)["trend"])
+    candidate_points = next(row[2] for row in preset_view(population)["trend"] if row[1] == "candidate")
+    assert "eval/mean" not in candidate_points
     population.extend([attempt("new-version", 0.6, 4) | {"preset_version": "changed"}, attempt("rollback", 0.3, 5)])
-    assert {row[1] for row in preset_view(population)["trend"] if row[3]} == {"new-version", "rollback"}
+    assert {row[1] for row in preset_view(population)["trend"] if row[3]} == {"candidate", "new-version", "rollback"}
 
 
 def test_version_diff_preserves_missing_and_null_settings():
@@ -84,14 +85,16 @@ def test_weekly_resources_count_kept_output_once_and_weight_idle_time():
             ("finished", "succeeded", "2026-12-02T00:00:00Z", 110, 9, 18),
         )
     ]
+    rows[0].update(started_at="2026-11-29T23:00:00Z", completed_at="2026-11-30T01:00:00Z")
     resources = preset_view(rows)["resources"]
     assert (resources["kept_bytes"], resources["listed_roots"]) == (110, 1)
     assert resources["weeks"]["2026-11-30"] == {
         "preempted runs": 1,
         "succeeded runs": 1,
-        "preempted hours": 5,
+        "preempted hours": 2.5,
         "succeeded hours": 5,
         "measured runs": 2,
         "idle seconds": 10,
         "observed seconds": 24,
     }
+    assert resources["weeks"]["2026-11-23"] == {"preempted hours": 2.5, "measured runs": 1}

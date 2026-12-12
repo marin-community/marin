@@ -6,8 +6,7 @@
 import json
 import statistics
 from collections import defaultdict
-from datetime import datetime, timedelta
-from itertools import pairwise
+from datetime import UTC, datetime, time, timedelta
 
 from finestore.rl.rl_progress import AttemptSummary, completed_controls
 
@@ -85,6 +84,24 @@ def _week(date: datetime) -> str:
     return (date.date() - timedelta(days=date.weekday())).isoformat()
 
 
+def _reservation_weeks(row: dict, hours: float, terminal: str):
+    if not row.get("started_at") or not row.get("completed_at"):
+        yield terminal, hours
+        return
+    start, finish = (datetime.fromisoformat(row[field]) for field in ("started_at", "completed_at"))
+    duration = (finish - start).total_seconds()
+    if duration <= 0:
+        yield terminal, hours
+        return
+    cursor = start
+    while cursor < finish:
+        week = _week(cursor)
+        boundary = datetime.combine(datetime.fromisoformat(week).date() + timedelta(days=7), time.min, UTC)
+        end = min(finish, boundary)
+        yield week, hours * (end - cursor).total_seconds() / duration
+        cursor = end
+
+
 def _weekly_resources(rows: list[dict]) -> dict:
     weeks = defaultdict(lambda: defaultdict(float))
     storage = set()
@@ -99,7 +116,8 @@ def _weekly_resources(rows: list[dict]) -> dict:
             kept_bytes += size
         if not (date := _day(row)):
             continue
-        week = weeks[_week(datetime.fromisoformat(date))]
+        terminal = _week(datetime.fromisoformat(date))
+        week = weeks[terminal]
         reason = facts.get("failure") or "unknown"
         outcome = row["status"]
         if outcome == "failed" and reason in {"preempted", "cancelled"}:
@@ -109,8 +127,9 @@ def _weekly_resources(rows: list[dict]) -> dict:
         hours = compute.get("reserved_gpu_hours")
         factor = _H100_EQUIVALENT.get(compute.get("accelerator", ""))
         if hours is not None and factor is not None:
-            week[outcome + " hours"] += hours * factor
-            week["measured runs"] += 1
+            for reservation_week, reserved in _reservation_weeks(row, hours * factor, terminal):
+                weeks[reservation_week][outcome + " hours"] += reserved
+                weeks[reservation_week]["measured runs"] += 1
         if facts.get("inference_idle_seconds") is not None and facts.get("inference_observed_seconds"):
             week["idle seconds"] += facts["inference_idle_seconds"]
             week["observed seconds"] += facts["inference_observed_seconds"]
@@ -123,25 +142,38 @@ def preset_view(rows: list[dict]) -> dict:
     cohorts = defaultdict(list)
     for control in controls:
         cohorts[control.preset_version].append((control.run_id, control.attempt_id))
-    by_key = {_key(row): row for row in rows}
     measurements = {_key(row): _scores(row, final=True) for row in rows}
     bands = {}
     for version, keys in cohorts.items():
         if version is None:
             continue
-        samples = [measurements[key] for key in keys[:_CONTROL_COUNT]]
-        for metric in set.intersection(*(set(sample) for sample in samples)):
-            values, protocols, _ = zip(*(sample[metric] for sample in samples), strict=True)
-            if len(values) >= 2 and protocols[0] is not None and len(set(protocols)) == 1:
-                bands[version, metric] = (statistics.mean(values), statistics.stdev(values), protocols[0], len(values))
+        comparable = defaultdict(list)
+        for key in keys:
+            for metric, (value, protocol, _) in measurements[key].items():
+                if protocol is not None and len(values := comparable[metric, protocol]) < _CONTROL_COUNT:
+                    values.append(value)
+        for (metric, protocol), values in comparable.items():
+            if len(values) >= 2:
+                bands[version, metric, protocol] = (statistics.mean(values), statistics.stdev(values), len(values))
 
     history = sorted(
-        (by_key[(control.run_id, control.attempt_id)] for control in controls if control.preset_version),
+        (
+            row
+            for row in rows
+            if row.get("preset_version") and row.get("branch") and (row["branch"] != "main" or row.get("is_control"))
+        ),
         key=lambda row: row.get("started_at") or _day(row) or "",
     )
     markers = {}
-    for before, after in pairwise(history):
-        if before["preset_version"] == after["preset_version"]:
+    main_versions = {}
+    previous = {}
+    for after in history:
+        branch = after["branch"]
+        before = previous.get(branch) or main_versions.get(after.get("base_preset_version"))
+        previous[branch] = after
+        if branch == "main":
+            main_versions[after["preset_version"]] = after
+        if before is None or before["preset_version"] == after["preset_version"]:
             continue
         changes = configuration_changes(
             _config_for_version(before.get("launch_config")), _config_for_version(after.get("launch_config"))
@@ -170,8 +202,8 @@ def preset_view(rows: list[dict]) -> dict:
             if step > 0 and ref and (ref[1] is None or ref[1] == protocol):
                 point["initial"] = ref[0]
                 point["gain"] = value - ref[0]
-            if (band := bands.get((version, metric))) and band[2] == protocol:
-                point["band"] = (band[0], band[1], band[3])
+            if band := bands.get((version, metric, protocol)):
+                point["band"] = band
                 if band[1] > 0:
                     point["noise"] = (value - band[0]) / band[1]
             if (truncation := facts.get("truncation", {}).get(str(step))) is not None:

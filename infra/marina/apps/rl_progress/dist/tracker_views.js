@@ -12,20 +12,21 @@ export async function readView(path) {
   return response.json();
 }
 
+function tableRow(tag, values) {
+  const row = el('tr');
+  for (const value of values) {
+    const cell = el(tag);
+    cell.append(value ?? '—');
+    row.append(cell);
+  }
+  return row;
+}
+
 function table(headers, rows) {
   const node = el('table');
-  const tr = (tag, values) => {
-    const row = el('tr');
-    for (const value of values) {
-      const cell = el(tag);
-      cell.append(value ?? '—');
-      row.append(cell);
-    }
-    return row;
-  };
   const thead = el('thead'), body = el('tbody'), region = el('div', null, { class: 'table-scroll' });
-  thead.append(tr('th', headers));
-  for (const row of rows) body.append(tr('td', row));
+  thead.append(tableRow('th', headers));
+  for (const row of rows) body.append(tableRow('td', row));
   node.append(thead, body);
   region.append(node);
   return region;
@@ -57,7 +58,6 @@ export function showCompute(container, records, presetRoute) {
   const detail = el('div');
   const older = el('button', 'Show older weeks');
   const pageSize = 40;
-  let limit = pageSize;
   const available = records.filter(([, , resources]) => Object.keys(resources.weeks).length || resources.kept_bytes != null);
   selected.append(el('option', 'All presets', { value: '' }));
   for (const [index, [model, preset]] of available.entries()) {
@@ -74,24 +74,35 @@ export function showCompute(container, records, presetRoute) {
       String(row['measured runs'] ?? 0),
     ]));
     weekly.sort((a, b) => b[0].localeCompare(a[0]) || a[1].localeCompare(b[1]));
-    const byStorage = [...groups].sort((a, b) => (b[2].kept_bytes ?? -1) - (a[2].kept_bytes ?? -1));
+    const byStorage = groups.filter(([, , data]) => data.kept_bytes != null)
+      .sort((a, b) => b[2].kept_bytes - a[2].kept_bytes);
     const speed = groups.filter(([, preset]) => preset.startsWith('speed-'));
+    let shown = pageSize;
+    const history = table(['Week of', 'Preset', ...outcomes, 'Failure rate', 'Inference idle share', 'Measured attempts'],
+      weekly.slice(0, shown));
+    older.hidden = weekly.length <= shown;
+    older.onclick = () => {
+      const next = weekly.slice(shown, shown + pageSize);
+      history.querySelector('tbody').append(...next.map((row) => tableRow('td', row)));
+      shown += next.length;
+      older.hidden = weekly.length <= shown;
+    };
     detail.replaceChildren(
-      el('p', 'Reserved H100-equivalent hours are assigned to each attempt’s terminal week in UTC. Failure rate includes failed, preempted and cancelled attempts.', { class: 'note' }),
-      table(['Week of', 'Preset', ...outcomes, 'Failure rate', 'Inference idle share', 'Measured attempts'], weekly.slice(0, limit)),
+      el('p', 'Reserved H100-equivalent hours are split across UTC weeks. Failure rate counts failures, preemptions and cancellations in the terminal week.', { class: 'note' }),
+      history,
       older,
-      el('h3', 'Artifacts kept'), table(['Preset', 'Listed output roots', 'Bytes kept'], byStorage.map(([model, preset, data]) =>
-        [presetLabel(model, preset), String(data.listed_roots), formatBytes(data.kept_bytes)])),
+      el('h3', 'Artifacts kept'),
+      byStorage.length ? table(['Preset', 'Listed output roots', 'Bytes kept'], byStorage.map(([model, preset, data]) =>
+        [presetLabel(model, preset), String(data.listed_roots), formatBytes(data.kept_bytes)]))
+        : el('p', 'Storage has not been measured for these attempts.', { class: 'note' }),
     );
-    older.hidden = weekly.length <= limit;
     if (speed.length) {
       const links = el('div', null, { class: 'links' });
       for (const [model, preset] of speed) links.append(el('a', presetLabel(model, preset), { href: presetRoute(model, preset) }));
       detail.append(el('h3', 'Speed breakdown by preset'), links);
     }
   }
-  selected.onchange = () => { limit = pageSize; render(); };
-  older.onclick = () => { limit += pageSize; render(); };
+  selected.onchange = render;
   const heading = el('div', null, { class: 'panel-heading' });
   heading.append(el('h2', 'Compute and storage'), selected);
   container.replaceChildren(heading, detail);

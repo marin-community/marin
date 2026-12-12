@@ -122,6 +122,24 @@ function plot(metric, controls, branches, route, options) {
     x1: x(a), y1: y(a.value), x2: x(b), y2: y(b.value), class: className,
     'data-from-attempt': a.run.attempt_id, 'data-to-attempt': b.run.attempt_id,
   }));
+  const mark = (run, at, reason, text, change) => {
+    const marker = svg('line', { x1: at, y1: 20, x2: at, y2: 165, class: 'history-marker',
+      'aria-label': reason, 'data-attempt': run.attempt_id });
+    marker.append(svg('title', {}, `${reason} · ${text}`));
+    if (change) {
+      marker.setAttribute('tabindex', '0');
+      marker.setAttribute('role', 'button');
+      marker.onclick = () => openVersion(run, change);
+      marker.onkeydown = (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          openVersion(run, change);
+        }
+      };
+    }
+    const commit = run.commit?.slice(0, 8) ?? 'unknown';
+    chart.append(svg('text', { x: at, y: 13, 'text-anchor': 'middle' }, `${commit} · ${run.preset_version ?? 'unknown'}`), marker);
+  };
 
   for (const value of new Set([low, (low + high) / 2, high])) {
     chart.append(svg('line', { x1: 55, x2: 650, y1: y(value), y2: y(value), class: 'history-grid' }),
@@ -152,31 +170,21 @@ function plot(metric, controls, branches, route, options) {
     const previous = controls[index - 1];
     if (!previous) continue;
     line(previous, point, 'history-global');
-    const versionChange = point.versionChange;
     if (comparable(previous, point)) {
       line(previous, point, 'history-chain');
+    } else if (!point.versionChange) {
+      mark(point.run, x(point), isTiming ? 'Timing comparability changed' : 'Evaluation comparability changed',
+        `${provenance(previous.run)} → ${provenance(point.run)}`);
     }
-    if (versionChange || !comparable(previous, point)) {
-      const reason = versionChange ? 'Preset version changed' : isTiming ? 'Timing comparability changed' : 'Evaluation comparability changed';
-      const marker = svg('line', { x1: x(point), y1: 20, x2: x(point), y2: 165,
-        class: 'history-marker', 'aria-label': reason,
-        'data-attempt': point.run.attempt_id });
-      marker.append(svg('title', {}, `${reason} · ${provenance(previous.run)} → ${provenance(point.run)}`
-        + (versionChange?.keys?.length ? ` · ${versionChange.keys.join(', ')}` : '')));
-      if (versionChange) {
-        marker.setAttribute('tabindex', '0');
-        marker.setAttribute('role', 'button');
-        marker.onclick = () => openVersion(point.run, versionChange);
-        marker.onkeydown = (event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            openVersion(point.run, versionChange);
-          }
-        };
-      }
-      const commit = point.run.commit?.slice(0, 8) ?? 'unknown';
-      chart.append(svg('text', { x: x(point), y: 13, 'text-anchor': 'middle' }, `${commit} · ${point.run.preset_version ?? 'unknown'}`));
-      chart.append(marker);
+  }
+  if (options.markers.length) {
+    const plotted = new Map(points.map((point) => [point.run, point]));
+    for (const [run, change] of options.markers) {
+      const point = plotted.get(run);
+      const later = point || computeAxis ? -1 : points.findIndex((item) => item.time >= time(run));
+      const location = point ? x(point) : computeAxis ? null : xPosition(later < 0 ? points.length - .6 : later - .35);
+      if (location != null) mark(run, location, 'Preset version changed',
+        `${run.label} · ${provenance(run)}${change.keys?.length ? ' · ' + change.keys.join(', ') : ''}`, change);
     }
   }
   for (const [rows, className] of [[controls, 'history-chain'], [branches, 'history-branch']]) {
@@ -223,6 +231,11 @@ export function showProgress(container, runs, controls, showBranches, route, axi
   const rows = [...controls, ...branches];
   const hours = new Map(rows.map((run) => [run, h100Hours(run.compute, run.compute?.training_gpu_hours)]));
   const recorded = (run) => options.trend?.get(JSON.stringify([run.run_id, run.attempt_id]));
+  const markers = options.trend ? runs.flatMap((run) => {
+    const change = recorded(run)?.marker;
+    const selected = run.is_control ? run.branch === options.controlBranch : showBranches && run.branch !== 'main';
+    return change && selected && Number.isFinite(time(run)) ? [[run, change]] : [];
+  }) : [];
   const evaluations = new Map(rows.map((run) => [run, scores(run)]));
   if (options.trend) {
     for (const run of rows) {
@@ -261,7 +274,7 @@ export function showProgress(container, runs, controls, showBranches, route, axi
     const label = document.createElement('figcaption');
     label.textContent = metric.replaceAll('/', ' · ').replaceAll('_', ' ');
     if (initialOnly) label.textContent += ' · initializer inference';
-    figure.append(label, plot(metric, controlPoints, branchPoints, route, { ...options, computeAxis }));
+    figure.append(label, plot(metric, controlPoints, branchPoints, route, { ...options, computeAxis, markers }));
     container.append(figure);
   }
   return {
