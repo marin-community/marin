@@ -68,3 +68,26 @@ uv run iris --cluster=marin job run --no-wait --job-name sft-1005-decontaminate 
 
 Pass `--manifest` to decontaminate another manifest in this layout, and
 `--scanned-manifest` and `--drop-list` when the drop list comes from another scan.
+
+### Scanning rebuilt stores
+
+`scan_sft_stores.py` is the store scan. After a manifest update, it scans only
+the stores whose `cache_path` changed and joins the result with the earlier drop
+list. `$SCAN` is a directory for the scan output; `$REFERENCE` is the parquet
+file of evaluation records that the earlier scan used.
+
+```bash
+OLD=experiments/grug/moe_hero_ep/hero_sft_stores_2026_09_29.json
+SCRIPT=experiments/sft_new_mix/scan_sft_stores.py
+python $SCRIPT index --reference $REFERENCE --index $SCAN/index.npz
+python $SCRIPT scan --manifest $NEW --rebuilt-since $OLD --index $SCAN/index.npz \
+  --output-dir $SCAN/chunks --workers 128
+python $SCRIPT collect --manifest $NEW --rebuilt-since $OLD --output-dir $SCAN/chunks \
+  --destination $SCAN/collected
+python $SCRIPT drop-list --manifest $NEW --scan $SCAN/collected --reference $REFERENCE \
+  --earlier-manifest $OLD --earlier-drop-list <earlier drop list> --output $SCAN/drop_list.parquet
+```
+
+Run the commands in one Iris job on the cluster that holds the stores. Then run
+`decontaminate_1005.py` with `--manifest $NEW --scanned-manifest $NEW
+--drop-list $SCAN/drop_list.parquet`.
