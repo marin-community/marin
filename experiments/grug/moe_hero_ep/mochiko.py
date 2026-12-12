@@ -13,8 +13,7 @@ mixture switch at 25% of training, as on the Mix25 ladder. The context phases ar
 
 The layouts are the ones each stage trained with on 8-H100 nodes. The 262K stages split each sequence over a
 context axis. d1536 at 262K runs out of memory on 2 nodes with context axis 8 and stalls in its first update
-on 4 nodes with context axis 8, as in marin-community/marin#11440. d2048 trains every stage on 16 GB200 nodes
-with ``MARIN_PREFIX=s3://marin-us-east-08a/marin``, since it has no cached stages.
+on 4 nodes with context axis 8, as in marin-community/marin#11440. d2048 trains every stage on 16 GB200 nodes.
 
 The pretraining and context stages have a fixed version, ``CONTEXT_STAGE_VERSION``; ``--version`` sets the
 SFT's. The seed-0 stages at that version already exist under ``s3://marin-us-east-02a/marin``: they hold the
