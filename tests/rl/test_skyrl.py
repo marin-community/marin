@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 import traceback
-from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,9 +51,6 @@ from marin.rl.skyrl import (
     SkyRLRun,
     SkyRLSpec,
     SkyRLTopology,
-    TaskTroveDataSource,
-    TaskTroveSelection,
-    TaskTroveTagMatch,
     read_skyrl_attempt,
     reject_forced_socket_transport,
     run_skyrl,
@@ -1162,51 +1158,6 @@ def test_run_skyrl_handles_a_missing_hf_export(monkeypatch: pytest.MonkeyPatch, 
     assert run.iris_job_id == "01KNOEXPORT"
     retained = SkyRLRun.model_validate_json(run.model_dump_json())
     assert (retained.run_id, retained.attempt_id) == (config.run_id, config.attempt_id)
-
-
-def test_tasktrove_data_source_resolves_exact_file_and_verifier(tmp_path: Path) -> None:
-    release = ArtifactStep.adopt("tasktrove/clean", "2026.09.10", str(tmp_path))
-    (tmp_path / "manifest.json").write_text(json.dumps({"verify_tool_ref": "verifyit@abc123"}))
-    source = TaskTroveDataSource(
-        release,
-        TaskTroveSelection(
-            sources=("source-b", "source-a"),
-            tags=("terminal", "bash"),
-            modes=("script",),
-            tag_match=TaskTroveTagMatch.ALL,
-            limit=160,
-            seed=17,
-        ),
-        relative_path="tasks.parquet",
-    )
-    context = StepContext.for_run(
-        output_path=str(tmp_path / "output"),
-        prefix=str(tmp_path),
-        runtime_args={},
-        deps=(release,),
-    )
-
-    resolved = source.resolve(context)
-
-    assert resolved.uri == str(tmp_path / "tasks.parquet")
-    assert resolved.relative_path == "tasks.parquet"
-    assert resolved.verifier_ref == "verifyit@abc123"
-    assert resolved.selection.sources == ("source-a", "source-b")
-    assert resolved.selection.tags == ("bash", "terminal")
-    assert resolved.kind == "tasktrove_parquet"
-
-
-@pytest.mark.parametrize(
-    "selection, message",
-    [
-        (TaskTroveSelection, "requires at least one"),
-        (lambda: TaskTroveSelection(tags=("bash", "bash")), "duplicate"),
-        (lambda: TaskTroveSelection(sources=("source-a",), limit=0), "positive"),
-    ],
-)
-def test_tasktrove_selection_rejects_ambiguous_inputs(selection: Callable[[], TaskTroveSelection], message: str) -> None:
-    with pytest.raises(ValueError, match=message):
-        selection()
 
 
 def test_launcher_failure_reports_the_launcher_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
