@@ -33,9 +33,9 @@
       "format": "task_spec",
       "license": "other",
       "rows": 505,
-      "sha256": "0b3a8ef7c904ed76a34c16e3605d67c22870d1dcd67c3ea859eef11590a154bd",
-      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/curriculum-easy-daytona-20261212-v3/tasks.parquet",
-      "version": "curriculum-easy-daytona-20261212-v3"
+      "sha256": "42860414cc00406f6a0a6faeadad51e2936d9ef4e77369ddfdc9679866bb5794",
+      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/curriculum-easy-daytona-20261212-v4/tasks.parquet",
+      "version": "curriculum-easy-daytona-20261212-v4"
     },
     {
       "agentic": false,
@@ -51,5 +51,5 @@
   "seed": 20261207,
   "sources": {},
   "validation_per_family": 1,
-  "version": "2026.12.12.3"
+  "version": "2026.12.12.4"
 }
