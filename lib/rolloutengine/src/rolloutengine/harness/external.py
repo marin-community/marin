@@ -52,6 +52,12 @@ def _messages_equal(left: tuple[dict[str, Any], ...], right: tuple[dict[str, Any
     )
 
 
+def _without_empty_annotations(messages: tuple[dict[str, Any], ...]) -> tuple[dict[str, Any], ...]:
+    return tuple(
+        {key: value for key, value in message.items() if key != "annotations" or value != []} for message in messages
+    )
+
+
 def _normalized_message(message: dict[str, Any]) -> dict[str, Any]:
     result = {
         key: value
@@ -80,6 +86,8 @@ async def complete_agent_prompt(
     last: tuple[Prompt, ModelTurn] | None,
     length_stop: LengthStopPolicy = LengthStopPolicy.END,
     reply_match: ReplyMatch = ReplyMatch.NORMALIZED,
+    *,
+    repeat_stall_batches: int | None = None,
 ) -> ModelTurn:
     """Serve an external agent's prompt as a repeat, reply, or new conversation.
 
@@ -87,6 +95,10 @@ async def complete_agent_prompt(
     messages match it after normalization, unless that turn was cut by its output limit. ``length_stop``
     decides whether a prompt that extends a cut turn exactly is a reply, which ends the attempt, or a new
     conversation.
+
+    A stalling agent can also resend its whole history as a new conversation with only annotations changed.
+    With ``repeat_stall_batches`` set, that history counts as a reply when it matches after normalization,
+    and the messages the agent added beyond it record as observations for the stall window.
     """
     if last is not None:
         previous, turn = last
@@ -95,6 +107,9 @@ async def complete_agent_prompt(
         history = (*previous.messages, turn.message)
         prefix = prompt.messages[: len(history)]
         cut = turn.stop_reason == LENGTH_STOP_REASON
+        stall_match = repeat_stall_batches is not None and _messages_equal(
+            _without_empty_annotations(prefix), _without_empty_annotations(history)
+        )
         exact_reply = (
             prefix == history
             and prompt.options == previous.options
@@ -105,12 +120,14 @@ async def complete_agent_prompt(
             and prompt.token_ids is None
             and not cut
             and reply_options_match(previous.options, prompt.options)
-            and _messages_equal(prefix, history)
+            and (_messages_equal(prefix, history) or stall_match)
         )
         if exact_reply or text_reply:
             return await session.reply(
                 prompt.messages[len(history) :], token_ids=prompt.token_ids, options=prompt.options
             )
+        if len(prompt.messages) > len(history) and stall_match:
+            session.record(observations=prompt.messages[len(history) :])
     return await session.start(prompt)
 
 
@@ -140,7 +157,9 @@ class AgentHarness(Harness):
             raise NotImplementedError(f"The agent harness does not give these task tools to the agent: {tools}")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
-        completions = _Completions(session, self.length_stop, self.reply_match)
+        completions = _Completions(
+            session, self.length_stop, self.reply_match, repeat_stall_batches=context.limits.repeat_stall_batches
+        )
         agent = asyncio.create_task(self.agent(context, completions.complete))
         context.cleanup.push("agent_stop", lambda: completions.stop(agent))
         try:
@@ -160,10 +179,18 @@ class AgentHarness(Harness):
 class _Completions:
     """Answer the agent's completion calls with the model session, each call in its caller's task."""
 
-    def __init__(self, session: ModelSession, length_stop: LengthStopPolicy, reply_match: ReplyMatch):
+    def __init__(
+        self,
+        session: ModelSession,
+        length_stop: LengthStopPolicy,
+        reply_match: ReplyMatch,
+        *,
+        repeat_stall_batches: int | None = None,
+    ):
         self.session = session
         self.length_stop = length_stop
         self.reply_match = reply_match
+        self.repeat_stall_batches = repeat_stall_batches
         self.last: tuple[Prompt, ModelTurn] | None = None
         self.ended: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self.released = asyncio.Event()
@@ -178,7 +205,14 @@ class _Completions:
         await asyncio.sleep(0)
         if not self.ended.done():
             try:
-                turn = await complete_agent_prompt(self.session, prompt, self.last, self.length_stop, self.reply_match)
+                turn = await complete_agent_prompt(
+                    self.session,
+                    prompt,
+                    self.last,
+                    self.length_stop,
+                    self.reply_match,
+                    repeat_stall_batches=self.repeat_stall_batches,
+                )
             except RolloutEnded:
                 self.end()
             else:
