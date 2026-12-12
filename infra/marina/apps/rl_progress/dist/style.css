@@ -5,6 +5,8 @@
   --accent: light-dark(#1f5c4a, #96dbb6); --accent-weak: light-dark(#edf4ef, #2c4638); --on-accent: light-dark(#fff, #171b19);
   --danger: light-dark(#8a3324, #ffb5a5); --danger-weak: light-dark(#f6e8e4, #4b302b);
   --series-branch: light-dark(#825576, #ca94be); --series-reference: light-dark(#8a632d, #e8bc7e);
+  --phase-rollout: light-dark(#4878b8, #5b8fd6); --phase-training: light-dark(#23805f, #3fa37d);
+  --phase-sync: light-dark(#c2801a, #c98a2b); --phase-wait: light-dark(#a0568f, #b86fa8);
   --band: color-mix(in srgb, var(--accent) 20%, transparent); --backdrop: light-dark(#13171a88, #060806b3);
   --tip-bg: light-dark(#17181c, #e8eee7); --tip-text: light-dark(#fff, #17181c);
   --xs: 12px; --sm: 13px; --md: 15px; --lg: 18px; --xl: 24px;
@@ -44,6 +46,25 @@ button:hover, select:hover { border-color: var(--accent); }
 .tracker-nav button { border: 0; border-radius: 0; background: transparent; }
 .tracker-nav [aria-current="page"] { border-bottom: 2px solid var(--accent); color: var(--accent); font-weight: 600; }
 .note, .empty, label { color: var(--muted); font-size: var(--sm); }
+.preset-description { display: block; min-width: 18ch; max-width: 36ch; overflow-wrap: anywhere; }
+.preset-name[data-tooltip] { text-decoration-style: dotted; text-underline-offset: .2em; }
+.preset-kind { margin-inline-start: var(--s1); text-transform: capitalize; }
+.pips { display: flex; gap: 3px; }
+.pips i { width: 8px; height: 8px; border: 1px solid var(--muted); border-radius: 50%; }
+.pips .complete { background: var(--accent); border-color: var(--accent); }
+.segments { display: inline-flex; gap: 2px; background: var(--surface-2); padding: 2px; border-radius: var(--radius); }
+.stacked-bar { display: flex; height: 10px; margin-block: var(--s1); overflow: hidden; background: var(--surface-2); border-radius: var(--radius); }
+.stacked-bar span, .week-key::before { display: block; background: var(--fill); }
+.outcome-succeeded, .training-bar { --fill: var(--accent); }
+.outcome-failed, .failed-bar { --fill: var(--danger); }
+.outcome-preempted { --fill: var(--series-reference); }
+.outcome-cancelled { --fill: var(--muted); }
+.reserved-bar { --fill: var(--band); }
+.phase-0 { --fill: var(--phase-rollout); } .phase-1 { --fill: var(--phase-training); }
+.phase-2 { --fill: var(--phase-sync); } .phase-3 { --fill: var(--phase-wait); }
+.week-key::before { content: ''; display: inline-block; width: .8em; height: .8em; margin-inline-end: .35em; }
+#weekly summary { padding-block: var(--s2); }
+#weekly summary .stacked-bar { display: inline-flex; width: min(35vw, 26rem); margin-inline: var(--s2); }
 .warning, #error { color: var(--danger); }
 #error, .chip:is([data-status="failed"], [data-status="fail"]) { background: var(--danger-weak); }
 #error, .empty { border-radius: var(--radius); padding: var(--s3); }
@@ -67,7 +88,14 @@ th { color: var(--muted); font-size: var(--xs); font-weight: 600; }
 .total { font-weight: 600; }
 #attempts > tr { cursor: pointer; }
 #attempts .run-cell { min-width: 19rem; }
-.attempt-compute { min-width: 9rem; }
+.meter { display: block; padding-inline: var(--s1); background: linear-gradient(to right, var(--band) var(--share), transparent 0); }
+.meter.danger { --band: var(--danger-weak); }
+.deviation { display: inline-block; min-width: 4rem; padding-bottom: var(--s2); background:
+  radial-gradient(circle at var(--position) 50%, currentColor 3px, transparent 4px) left bottom / 100% 7px no-repeat,
+  linear-gradient(to right, var(--surface-2) 33%, var(--band) 33% 67%, var(--surface-2) 67%) left bottom / 100% 7px no-repeat; }
+.num button { white-space: nowrap; }
+th[aria-sort="ascending"] button::after { content: ' ↑'; }
+th[aria-sort="descending"] button::after { content: ' ↓'; }
 .run-title, .links { display: flex; align-items: baseline; gap: var(--s1) var(--s2); }
 .run-name { font-weight: 600; }
 .run-settings { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--muted); overflow-wrap: anywhere; }
@@ -101,6 +129,15 @@ dialog::backdrop { background: var(--backdrop); }
 .dialog-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s4) var(--s5); }
 .dialog-scroll pre { white-space: pre-wrap; }
 .dialog-scroll section, .dialog-scroll h3 { margin-top: var(--s4); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr)); gap: var(--s2); }
+.tile { padding: var(--s2); border: 1px solid var(--border); border-radius: var(--radius); }
+.tile strong { display: block; font-size: var(--lg); overflow-wrap: anywhere; }
+.loading { min-height: 5rem; border-radius: var(--radius); background: var(--surface-2); padding: var(--s3); }
+#run-detail { position: fixed; inset: 0 0 0 auto; width: min(100vw, 620px); height: 100dvh; max-height: none; margin: 0; border-radius: 0; }
+@media (min-width: 1280px) {
+  body:has(#run-detail[open]) main { margin-right: min(43vw, 620px); }
+  #run-detail { width: min(43vw, 620px); }
+}
 .detail-grid { display: grid; grid-template-columns: minmax(8rem, 1fr) 3fr; gap: var(--s1) var(--s4); font-size: var(--sm); }
 .detail-grid dt { color: var(--muted); }
 .detail-grid dd { margin: 0; overflow-wrap: anywhere; }
@@ -113,15 +150,18 @@ dialog::backdrop { background: var(--backdrop); }
 .progress-legend .reference-swatch::before { border-color: var(--series-reference); border-top-style: dashed; }
 .progress-legend .version-swatch::before { border-top-width: 6px; border-color: var(--border); }
 .progress-legend .comparison-swatch::before { border-top-style: dotted; }
-.progress-group { display: grid; gap: var(--s4); grid-template-columns: repeat(auto-fill, minmax(min(460px, 100%), 1fr)); }
-.progress-group figure { margin: 0; padding-top: var(--s3); border-top: 1px solid var(--border); content-visibility: auto; contain-intrinsic-size: auto 220px; }
-.progress-group figure:is(:first-child, :last-child:nth-child(even)) { grid-column: 1 / -1; }
-figcaption { font-weight: 600; }
+.progress-legend [class^="phase-"]::before { --series-color: var(--fill); }
 .progress-chart { display: block; max-width: 100%; overflow: visible; }
 .progress-chart text { fill: var(--muted); font: var(--xs) system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+.progress-chart .plot-title { font-size: var(--lg); font-weight: 600; fill: var(--text); }
 .progress-chart :is(line, polyline, path) { fill: none; stroke: var(--series-color, var(--border)); }
+.progress-chart path.plot-fill { fill: var(--fill); stroke: none; }
+.progress-chart path.failure-mark { stroke: var(--danger); stroke-width: 2; }
+.progress-chart .plot-target { fill: transparent; cursor: pointer; }
+.progress-chart path.crosshair { stroke: var(--muted); pointer-events: none; }
 .progress-chart circle { fill: var(--series-color); }
 .history-chain { --series-color: var(--accent); stroke-width: 2; }
+.score-gate, .control-bracket { --series-color: var(--series-branch); }
 .history-global { --series-color: var(--muted); stroke-width: 1; stroke-dasharray: 5 3; }
 .history-branch { --series-color: var(--series-branch); }
 .progress-chart circle.history-branch { fill: var(--surface); stroke: var(--series-branch); stroke-width: 2; }
@@ -132,16 +172,19 @@ figcaption { font-weight: 600; }
 .progress-chart a:focus-visible { outline: none; }
 .control-band { fill: var(--band); pointer-events: none; }
 .progress-chart .start-line { stroke: var(--series-reference); stroke-dasharray: 6 3; pointer-events: none; }
-.progress-group:not(.show-band) .control-band, .progress-group:not(.show-initial) .start-line { display: none; }
+body:not(.show-control-band) :is(.progress-group, #scatter-chart) .control-band,
+body:not(.show-start-line) :is(.progress-group, #scatter-chart) .start-line { display: none; }
 #chart-tip { position: fixed; z-index: 10; max-width: min(28rem, calc(100vw - var(--s4))); padding: var(--s2) var(--s3); border-radius: var(--radius); font-size: var(--xs); background: var(--tip-bg); color: var(--tip-text); overflow-wrap: anywhere; pointer-events: none; }
 #progress-charts { position: relative; }
 #progress-charts > [hidden], main > .panel[hidden] {
   display: block !important; position: absolute; inset: 0 var(--s6) auto; visibility: hidden; content-visibility: hidden; pointer-events: none;
 }
 #progress-charts > [hidden] { inset-inline: 0; }
+main:has(#preset-heading:not([hidden])) #runs-panel { content-visibility: auto; contain-intrinsic-size: auto 45rem; }
 .sticky-table { content-visibility: auto; contain-intrinsic-size: auto 260px; }
 @media (min-width: 900px) {
   .sticky-table { overflow: visible; }
+  #run-table { overflow: auto; }
   .sticky-table th { position: sticky; top: 0; z-index: 1; background: var(--surface); }
 }
 @media (max-width: 700px) {

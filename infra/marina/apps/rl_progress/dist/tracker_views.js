@@ -1,8 +1,12 @@
 import { element as el, external, failureReason, fmt, formatBytes, gb200H100Equivalent, h100Hours, idleShare,
-  statusLabel, table, tableRow } from './progress.js';
+  stackedBar, statusLabel, table, tile } from './progress.js';
 
 const outcomes = ['succeeded', 'failed', 'preempted', 'cancelled'];
 const presetLabel = (model, preset) => [model, preset].filter(Boolean).join(' · ') || 'Unlabelled preset';
+
+export function presetName(model, preset, href, description) {
+  return el('a', presetLabel(model, preset), { href, class: 'preset-name', ...(description && { 'data-tooltip': description }) });
+}
 
 export async function readView(path, options) {
   const response = await fetch(`./api/${path}`, options);
@@ -17,85 +21,88 @@ export function showHealth(container, rows, route, presetRoute) {
     return;
   }
   container.append(table(['Preset', 'Version', 'Completed', 'Last nightly', 'Unpublished control jobs', 'Overdue'], rows.map((row) => {
-    const stale = el('span');
+    const stale = el('span'), heading = el('div');
     for (const [label, run_id, attempt_id] of row.stale) stale.append(el('a', label, { href: route({ run_id, attempt_id }) }), ' ');
+    heading.append(presetName(row.model, row.preset, presetRoute(row.model, row.preset), row.description));
+    const kind = /^(speed|learning|data|train|eval)-(short|medium|long)/i.exec(row.preset);
+    if (kind) heading.append(el('span', kind[1] + ' · ' + kind[2], { class: 'chip preset-kind' }));
+    if (row.description) heading.append(el('small', row.description, { class: 'preset-description note' }));
     return [
-      el('a', presetLabel(row.model, row.preset), { href: presetRoute(row.model, row.preset) }), el('code', row.version, { class: 'mono' }),
-      el('span', `${row.succeeded}/${row.target}${row.failed ? ` · ${row.failed} failed` : ''}`, { class: row.failed ? 'warning' : '' }),
+      heading, el('code', row.version, { class: 'mono' }),
+      controlCount(row),
       row.nightly_at ? `${row.nightly_result} · ${row.nightly_at.slice(0, 10)} UTC` : '—',
       row.pending == null ? '—' : String(row.pending), row.stale.length ? stale : '0',
     ];
   })));
 }
 
-const totalHours = (row) => outcomes.reduce((sum, outcome) => sum + (row.outcomes[outcome]?.[1] ?? 0), 0);
-function weeklyValues(row, hasIdle) {
-  const hours = outcomes.map((outcome) => row.outcomes[outcome]?.[1]);
-  const measured = hours.some(Number.isFinite);
-  const failed = outcomes.slice(1).reduce((sum, outcome) => sum + (row.outcomes[outcome]?.[0] ?? 0), 0);
-  return [
-    ...hours.map((value) => !measured ? '—' : !value ? el('span', '0', { class: 'note' }) : fmt.number(value >= 10 ? Math.round(value) : value)),
-    fmt.pct(failed / (failed + (row.outcomes.succeeded?.[0] ?? 0))), fmt.int(row.measured_runs),
-    ...(hasIdle ? [fmt.pct(idleShare(row.inference_activity))] : []),
-  ];
+function controlCount(row) {
+  const badge = el('span', null, { class: 'gate-count' });
+  const pips = el('span', null, { class: 'pips', 'aria-hidden': 'true' });
+  for (let index = 0; index < row.target; index++) pips.append(el('i', null, { class: index < row.succeeded ? 'complete' : '' }));
+  badge.append(pips, `${row.succeeded}/${row.target}${row.failed ? ` · ${row.failed} failed` : ''}`);
+  return badge;
 }
 
-export function showCompute(container, records) {
-  const search = el('input', null, { type: 'search', 'aria-label': 'Filter compute by model or preset', placeholder: 'Model or preset' });
-  const detail = el('div'), more = el('button', 'Show more');
-  function render() {
-    const terms = search.value.trim().toLowerCase().split(/\s+/);
-    const matched = records.filter(([model, preset]) => terms.every((term) => presetLabel(model, preset).toLowerCase().includes(term)));
-    if (!matched.length) { detail.replaceChildren(el('p', 'No presets match.', { class: 'empty' })); return; }
-    const weeks = new Map();
-    for (const [model, preset, data] of matched) for (const [week, row] of Object.entries(data.weeks)) {
-      if (!weeks.has(week)) weeks.set(week, []);
-      weeks.get(week).push([presetLabel(model, preset), row]);
-    }
-    const hasIdle = [...weeks.values()].some((rows) => rows.some(([, row]) => idleShare(row.inference_activity) != null));
-    const weekly = [...weeks.keys()].sort().reverse().flatMap((week) => {
-      const rows = weeks.get(week), total = { outcomes: {}, measured_runs: 0, inference_activity: { idle_seconds: 0, ready_seconds: 0 } };
-      rows.sort(([labelA, a], [labelB, b]) => totalHours(b) - totalHours(a) || labelA.localeCompare(labelB));
-      for (const [, row] of rows) {
-        for (const [key, [runs, hours]] of Object.entries(row.outcomes)) {
-          const value = total.outcomes[key] ??= [0, null];
-          value[0] += runs;
-          if (hours != null) value[1] = (value[1] ?? 0) + hours;
-        }
-        total.measured_runs += row.measured_runs;
-        for (const key of Object.keys(total.inference_activity)) total.inference_activity[key] += row.inference_activity?.[key] ?? 0;
-      }
-      return [[week, 'Week total', ...weeklyValues(total, hasIdle)], ...rows.map(([label, row]) => ['', label, ...weeklyValues(row, hasIdle)])];
-    });
-    const storage = matched.filter(([, , data]) => data.kept_bytes != null || idleShare(data.inference_activity) != null)
-      .sort((a, b) => (b[2].kept_bytes ?? -1) - (a[2].kept_bytes ?? -1));
-    let shown = 0;
-    const columns = [2, 3, 4, 5, 6, 7, 8];
-    const history = table(['Week of', 'Preset', ...outcomes.map((value) => `${value[0].toUpperCase() + value.slice(1)} (H100-eq h)`),
-      'Failure rate', 'Runs measured', ...(hasIdle ? ['Inference idle'] : [])], [], { columns, regionClass: 'sticky-table' });
-    more.onclick = () => {
-      const next = weekly.slice(shown, shown + 40);
-      history.querySelector('tbody').append(...next.map((row) => {
-        const node = tableRow('td', row, columns);
-        if (row[0]) node.className = 'total';
-        return node;
-      }));
-      shown += next.length;
-      more.hidden = weekly.length <= shown;
-    };
-    more.onclick();
-    detail.replaceChildren(history, more, el('h3', hasIdle ? 'Preset resources' : 'Artifacts kept at completion'), storage.length
-      ? table(['Preset', 'Stored runs measured', 'Kept at completion', ...(hasIdle ? ['Inference idle'] : [])], storage.map(([model, preset, data]) =>
-        [presetLabel(model, preset), fmt.int(data.listed_roots), formatBytes(data.kept_bytes), ...(hasIdle ? [fmt.pct(idleShare(data.inference_activity))] : [])]))
-      : el('p', 'Storage has not been measured for these attempts.', { class: 'note' }));
+export function showPreset(container, model, preset, health, resources) {
+  const summary = resources?.summary ?? {}, tiles = el('div', null, { class: 'tiles' });
+  const title = el('h2', presetLabel(model, preset));
+  const description = el('p', health?.description ?? 'No description recorded.', { class: 'note' });
+  if (health) tiles.append(tile('Main controls', health.version, controlCount(health)));
+  tiles.append(tile('Median control seconds / update', fmt.number(summary.trainer_seconds)),
+    tile('Median control reserved H100-h', fmt.number(summary.reserved_gpu_hours),
+      el('span', fmt.number(summary.training_gpu_hours) + ' training', { class: 'note' })));
+  if (resources?.kept_bytes != null) tiles.append(tile('Kept at completion', formatBytes(resources.kept_bytes)));
+  if (idleShare(resources?.inference_activity) != null) tiles.append(tile('Inference idle', fmt.pct(idleShare(resources.inference_activity))));
+  if (summary.failed_reserved_share != null) tiles.append(tile('Reserved hours on failed runs', fmt.pct(summary.failed_reserved_share)));
+  container.replaceChildren(title, description, tiles);
+}
+
+const totalHours = (row) => outcomes.reduce((sum, outcome) => sum + (row.outcomes[outcome]?.[1] ?? 0), 0);
+
+function weekValues(row) {
+  const hours = outcomes.map((outcome) => row.outcomes[outcome]?.[1] ?? 0);
+  const counts = outcomes.map((outcome) => row.outcomes[outcome]?.[0] ?? 0);
+  return [hours, fmt.pct((counts[1] + counts[2] + counts[3]) / counts.reduce((total, count) => total + count, 0))];
+}
+
+export function showWeekly(container, records, link) {
+  const weeks = new Map();
+  for (const [model, preset, resources] of records) for (const [week, row] of Object.entries(resources.weeks ?? {})) {
+    if (!weeks.has(week)) weeks.set(week, []);
+    weeks.get(week).push({ model, preset, row });
   }
-  search.oninput = render;
-  const heading = el('div', null, { class: 'panel-heading' });
-  heading.append(el('h2', 'Compute and storage'), search);
-  container.replaceChildren(heading, el('p',
-    `Reserved hours are split across UTC weeks. 1 GB200-hour = ${gb200H100Equivalent} H100-hours. Failure rate and measured runs count attempts in the week they ended.`,
-    { class: 'note' }), detail);
-  render();
+  container.replaceChildren(el('h2', 'Compute by week'), el('p',
+    `Reserved H100-equivalent hours by outcome · 1 GB200-hour = ${gb200H100Equivalent} H100-hours`, { class: 'note' }));
+  if (!weeks.size) { container.append(el('p', 'No weekly reservations recorded.', { class: 'note' })); return; }
+  const scale = Math.max(...[...weeks.values()].map((rows) => rows.reduce((total, { row }) => total + totalHours(row), 0)), 1);
+  const legend = el('div', null, { class: 'actions note' });
+  function rowBar(values) {
+    return stackedBar(values.map((value, index) => [`outcome-${outcomes[index]}`, value, outcomes[index]]), scale, fmt.number);
+  }
+  for (const outcome of outcomes) legend.append(el('span', outcome, { class: `week-key outcome-${outcome}` }));
+  container.append(legend);
+  for (const [week, rows] of [...weeks].sort(([left], [right]) => right.localeCompare(left))) {
+    const total = [0, 0, 0, 0], counts = [0, 0, 0, 0];
+    for (const { row } of rows) outcomes.forEach((name, index) => {
+      const [count, hours] = row.outcomes[name] ?? [];
+      total[index] += hours ?? 0;
+      counts[index] += count ?? 0;
+    });
+    const details = el('details'), summary = el('summary');
+    const failed = counts[1] + counts[2] + counts[3], attempts = counts.reduce((sum, count) => sum + count, 0);
+    summary.append(el('time', week), rowBar(total), el('span', `${fmt.number(total.reduce((sum, hours) => sum + hours, 0))} h · ${fmt.pct(failed / attempts)} failure rate`));
+    details.append(summary);
+    details.ontoggle = () => {
+      if (!details.open || details.childElementCount > 1) return;
+      details.append(table(['Preset', 'Reserved hours', 'Failure rate', 'Measured runs', 'Inference idle'],
+        rows.sort((a, b) => totalHours(b.row) - totalHours(a.row)).map(({ model, preset, row }) => {
+          const [hours, failures] = weekValues(row);
+          return [model ? link(model, preset) : 'This preset', rowBar(hours), failures, fmt.int(row.measured_runs), fmt.pct(idleShare(row.inference_activity))];
+        })));
+    };
+    container.append(details);
+  }
 }
 
 const scoreRows = (run) => new Map((run.evaluations ?? []).flatMap(({ evaluation_score: score, run: value }) =>

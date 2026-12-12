@@ -314,11 +314,19 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     assert projected["points"] == {
         "eval_lite/family_mean": [0.7, "example-comparison"],
         "inference_idle_share": [0.25, "vllm-ready-seconds"],
+        "trainer_seconds": [72.0, '["current", "native_job_start_to_finish", 25]'],
     }
     assert projected["diagnostics"]["inference_activity"] == rich["diagnostics"]["inference_activity"]
     assert projected["label"] == "Tracker update"
     assert projected["compute"] == {key: value for key, value in measured_compute.items() if key != "step_gpu_hours"}
     assert projected["settings"] == rich["settings"] and projected["has_launch_config"]
+
+    trend_url = api_path.replace("/runs", "/trend")
+    trend = client.get(trend_url, params={"model": rich["model"], "preset": rich["series"]}).json()
+    assert any(row[1] == rich["attempt_id"] for row in trend["trend"])
+    assert trend["resources"]["weeks"]
+    assert "failed_reserved_share" in trend["resources"]["summary"]
+    assert client.get(trend_url, params={"model": "missing", "preset": "unknown"}).json() == {"trend": []}
 
     plain = client.get(api_path, params=params, headers={"Accept-Encoding": "identity"})
     zipped = client.get(api_path, params=params, headers={"Accept-Encoding": "gzip"})

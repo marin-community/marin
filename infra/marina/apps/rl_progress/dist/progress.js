@@ -1,9 +1,9 @@
 const SVG = 'http://www.w3.org/2000/svg';
 const IDLE_SHARE = 'inference_idle_share';
+export const PHASES = ['rollout', 'training', 'weight sync', 'waiting'];
 const time = (run) => Date.parse(run.completed_at ?? run.started_at ?? run.run_date);
 const tooltipPoints = new WeakMap();
-const isControl = (run) => run.is_control === true && run.dirty === false
-  && run.status === 'succeeded' && Number.isFinite(time(run));
+const isControl = (run) => run.is_control === true && run.dirty === false && run.status === 'succeeded';
 export const attemptKey = ({ run_id, attempt_id }) => JSON.stringify([run_id, attempt_id]);
 export const series = (run) => run.series ?? run.label;
 const digits = (maximumFractionDigits) => {
@@ -26,6 +26,7 @@ export function metricDescriptor(key) {
   const efficiency = { group: 'efficiency', lowerIsBetter: true };
   if (key === 'trainer_seconds') return { label: 'Trainer seconds per optimizer update', format: fmt.seconds, ...efficiency };
   if (key === IDLE_SHARE) return { label: 'Inference idle share', format: fmt.pct, ...efficiency };
+  if (key === 'generate/tokens_per_second_per_gpu') return { label: 'Tokens per second per GPU', format: fmt.number };
   if (key.startsWith('step_seconds/')) return { label: `Step time · ${key.split('/')[1]}`, format: fmt.seconds, ...efficiency };
   return { label: key.replaceAll('/', ' · ').replaceAll('_', ' '), format: fmt.pct, lowerIsBetter: false };
 }
@@ -107,22 +108,47 @@ export const invariant = (row) => `r${row.replicate} ${row.name}: ${row.value} $
 export const failureReason = (run) => (run.diagnostics?.failure
   ?? (run.failed_facts?.[0] === 'native_attempt' ? null : run.failed_facts?.[0]))?.replaceAll('_', ' ');
 
-export function computeLabel(compute) {
-  if (!compute) return '—';
-  const format = (hours) => {
-    const native = `${fmt.oneDecimal(hours)} ${compute.accelerator}-h`;
-    return compute.accelerator === 'GB200' ? `${native} (${fmt.oneDecimal(h100Hours(compute, hours))} H100-h)` : native;
-  };
-  return [
-    Number.isFinite(compute.training_gpu_hours) && `${format(compute.training_gpu_hours)} training`,
-    Number.isFinite(compute.reserved_gpu_hours) && `${format(compute.reserved_gpu_hours)} reserved`,
-    `${compute.devices}×${compute.accelerator}`,
-  ].filter(Boolean).join(' · ');
+export function resultMetric(run) {
+  const points = run.points ?? {}, objective = run.gate_result?.objective;
+  return points[objective] ? objective
+    : Object.keys(points).find((key) => key !== IDLE_SHARE && key !== 'trainer_seconds')
+    ?? (points.trainer_seconds && 'trainer_seconds');
+}
+
+export function meter(value, max, text, danger = false) {
+  const share = max > 0 && Number.isFinite(value) ? Math.min(100, 100 * Math.abs(value) / max) : 0;
+  return element('span', text, { class: `meter${danger ? ' danger' : ''}`, style: `--share:${share}%` });
+}
+
+export function stackedBar(parts, max, format) {
+  const bar = element('span', null, { class: 'stacked-bar' });
+  for (const [kind, value, label] of parts) {
+    if (value > 0 && max > 0) bar.append(element('span', null, { class: kind, style: `width:${100 * value / max}%`,
+      'data-tooltip': `${label} · ${format(value)}`, 'aria-label': `${label} · ${format(value)}`, tabindex: 0 }));
+  }
+  return bar;
+}
+
+export function deviation(value, lowerIsBetter) {
+  if (!Number.isFinite(value)) return '—';
+  const position = 100 * (Math.max(-3, Math.min(3, value)) + 3) / 6;
+  const text = `${value > 0 ? '+' : ''}${fmt.number(value)} SD`;
+  return element('span', text, { class: `deviation${(lowerIsBetter ? value : -value) > 2 ? ' warning' : ''}`,
+    style: `--position:${position}%` });
+}
+
+export function tile(label, value, extra) {
+  const box = element('div', null, { class: 'tile' });
+  box.append(element('span', label, { class: 'note' }), element('strong', value));
+  if (extra) box.append(extra);
+  return box;
 }
 
 export function controlHistory(runs) {
   const branches = new Map();
-  for (const run of runs.filter(isControl).sort((a, b) => time(b) - time(a))) {
+  const controls = runs.filter(isControl).map((run) => [time(run), run]).filter(([when]) => Number.isFinite(when));
+  controls.sort(([a], [b]) => b - a);
+  for (const [, run] of controls) {
     if (!run.branch || run.branch === 'main' && !run.is_main_control) continue;
     if (!branches.has(run.branch)) branches.set(run.branch, new Map());
     const outputs = branches.get(run.branch);
@@ -157,41 +183,50 @@ function niceTicks(low, high) {
   return Array.from({ length: last - first + 1 }, (_, index) => (first + index) * step);
 }
 
-export function plotFrame(width, label, coordinates, values, format, xLabel, ticks, scaledX = false) {
-  const left = 56, right = width - 16, top = 20, bottom = 158;
-  const chart = svg('svg', { viewBox: `0 0 ${width} 200`, width, height: 200, role: 'group', 'aria-label': label, class: 'progress-chart' });
-  const low = Math.min(...values), high = Math.max(...values), pad = Math.max(.01, (high - low) * .08);
-  const levels = niceTicks(low - pad, high + pad);
+function grid(chart, left, right, top, bottom, values, format, zero = false) {
+  const low = values.length ? Math.min(...values) : 0, high = values.length ? Math.max(...values) : 1;
+  const pad = Math.max(.01, (high - low) * .08);
+  const levels = niceTicks(zero ? 0 : low - pad, high + pad);
   const y = (value) => bottom - (bottom - top) * (value - levels[0]) / (levels.at(-1) - levels[0]);
+  chart.append(svg('path', { class: 'history-grid',
+    d: `M${left} ${top}V${bottom} ` + levels.map((value) => `M${left} ${y(value)}H${right}`).join(' ') }));
+  for (const value of levels)
+    chart.append(svg('text', { x: left - 6, y: y(value) + 4, 'text-anchor': 'end' }, format(value)));
+  return y;
+}
+
+export function plotFrame(width, label, coordinates, values, format, xLabel, ticks, scaledX = false, dims = [20, 158, 200]) {
+  const left = 56, right = width - 16, [top, bottom, height] = dims;
+  const chart = svg('svg', { viewBox: `0 0 ${width} ${height}`, width, height, role: 'group', 'aria-label': label, class: 'progress-chart' });
   if (scaledX) ticks = niceTicks(Math.min(...coordinates), Math.max(...coordinates)).map((value) => [value, fmt.oneDecimal(value)]);
   const positions = scaledX ? ticks.map(([value]) => value) : coordinates;
   const min = Math.min(...positions), max = Math.max(...positions);
   const x = (value) => min === max ? (left + right) / 2 : left + (right - left) * (value - min) / (max - min);
-  for (const value of levels) chart.append(
-    svg('line', { x1: left, x2: right, y1: y(value), y2: y(value), class: 'history-grid' }),
-    svg('text', { x: left - 6, y: y(value) + 4, 'text-anchor': 'end' }, format(value)),
-  );
+  const y = grid(chart, left, right, top, bottom, values, format);
   for (const [value, text, hint] of ticks) {
-    const tick = svg('text', { x: x(value), y: 178, 'text-anchor': value === min ? 'start' : value === max ? 'end' : 'middle' }, text);
+    const tick = svg('text', { x: x(value), y: height - 22, 'text-anchor': value === min ? 'start' : value === max ? 'end' : 'middle' }, text);
     if (hint) tick.append(svg('tspan', { x: x(value), dy: 15 }, hint));
     chart.append(tick);
   }
-  if (xLabel) chart.append(svg('text', { x: (left + right) / 2, y: 196, 'text-anchor': 'middle' }, xLabel));
+  if (xLabel) chart.append(svg('text', { x: (left + right) / 2, y: height - 4, 'text-anchor': 'middle' }, xLabel));
   return { chart, x, y, left, right, top, bottom };
+}
+
+function showTooltip(node, text, x, y) {
+  const tip = document.getElementById('chart-tip'), bounds = node.getBoundingClientRect();
+  (node.closest('dialog') ?? document.body).append(tip);
+  tip.textContent = text;
+  tip.hidden = false;
+  const width = tip.offsetWidth, height = tip.offsetHeight, anchorY = y ?? bounds.top;
+  tip.style.left = `${Math.max(8, Math.min(x ?? bounds.left, innerWidth - width - 8))}px`;
+  tip.style.top = `${Math.min(innerHeight - height - 8,
+    anchorY > height + 8 ? anchorY - height - 8 : (y ?? bounds.bottom) + 8)}px`;
 }
 
 export function chartTooltips(tip) {
   const point = (event) => event.target.closest?.('[data-tooltip], .progress-chart a');
   const hide = () => { tip.hidden = true; };
-  const show = (node) => {
-    (node.closest('dialog') ?? document.body).append(tip);
-    tip.textContent = node.dataset.tooltip ?? pointTooltip(node, tooltipPoints.get(node));
-    tip.hidden = false;
-    const bounds = node.getBoundingClientRect();
-    tip.style.left = `${Math.max(8, Math.min(bounds.left, innerWidth - tip.offsetWidth - 8))}px`;
-    tip.style.top = `${Math.min(innerHeight - tip.offsetHeight - 8,
-      bounds.top > tip.offsetHeight + 8 ? bounds.top - tip.offsetHeight - 8 : bounds.bottom + 8)}px`;
-  };
+  const show = (node) => showTooltip(node, node.dataset.tooltip ?? pointTooltip(node.getAttribute('aria-label'), ...tooltipPoints.get(node)));
   for (const event of ['pointerover', 'focusin']) document.addEventListener(event, (e) => { if (point(e)) show(point(e)); });
   for (const event of ['pointerout', 'focusout']) document.addEventListener(event, (e) => { if (point(e)) hide(); });
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') hide(); });
@@ -206,9 +241,13 @@ export function chartTooltips(tip) {
   }, true);
 }
 
-function pointTooltip(node, [{ run, time, facts = {} }, lowerIsBetter]) {
-  return [node.getAttribute('aria-label'), `${fmt.date(time)} · ${run.attempt_id}`, provenance(run),
-    run.compute && computeLabel(run.compute),
+function pointTooltip(label, { run, time, facts = {} }, lowerIsBetter) {
+  return [label, `${fmt.date(time)} · ${run.attempt_id}`, provenance(run),
+    run.compute && `${fmt.number(h100Hours(run.compute, run.compute.training_gpu_hours))} training · ${fmt.number(h100Hours(run.compute, run.compute.reserved_gpu_hours))} reserved H100-h`,
+    Number.isFinite(run.points?.trainer_seconds?.[0]) && fmt.seconds(run.points.trainer_seconds[0]) + ' / update',
+    idleShare(run.diagnostics?.inference_activity) != null && fmt.pct(idleShare(run.diagnostics.inference_activity)) + ' inference idle',
+    run.diagnostics?.storage_bytes != null && formatBytes(run.diagnostics.storage_bytes) + ' kept',
+    failureReason(run),
     facts.band && `${facts.band[2]} controls, ${lowerIsBetter ? 'lower' : 'higher'} is better`,
     facts.noise != null && `${fmt.number(Math.abs(facts.noise))} SD ${facts.noise >= 0 ? 'above' : 'below'} the control mean`,
     [facts.gain != null && `${(100 * facts.gain).toFixed(1)} points over step 0`,
@@ -216,157 +255,208 @@ function pointTooltip(node, [{ run, time, facts = {} }, lowerIsBetter]) {
   ].filter(Boolean).join('\n');
 }
 
-function plot(metric, controls, branches, options, width) {
-  const { computeAxis, openVersion } = options;
-  const { label: metricLabel, format, lowerIsBetter } = metricDescriptor(metric);
-  const points = [...controls, ...branches].sort((a, b) => a.time - b.time);
-  const values = points.flatMap(({ value, facts }) => [
-    value,
-    ...(facts?.band ? [facts.band[0] - facts.band[1], facts.band[0] + facts.band[1]] : []),
-    ...(facts?.initial != null ? [facts.initial] : []),
-  ]);
-  const coordinates = points.map((point, index) => {
-    point.position = computeAxis ? point.hours : index;
-    return point.position;
-  });
-  const dates = width < 460 || points.length > 5 ? [points[0], points.at(-1)] : points;
-  const byDay = new Map();
-  if (!computeAxis) for (const point of dates) byDay.set(dayStamp.format(point.time), point.position);
-  const ticks = [...byDay].map(([label, position]) => [position, label]);
-  const { chart, x: xPosition, y, left, right, top, bottom } = plotFrame(width,
-    lowerIsBetter ? metricLabel : metric, coordinates, values, format,
-    computeAxis ? 'Training H100-hours' : 'Attempts by recorded time (UTC)', ticks, computeAxis);
-  const x = (point) => xPosition(point.position);
-  const mark = (at, label, title = label, attrs = {}) => {
-    const marker = svg('line', { x1: at, y1: top, x2: at, y2: bottom, class: 'history-marker', 'aria-label': label,
-      'data-tooltip': `${label}\n${title}`, ...attrs });
-    chart.append(marker);
-    return marker;
-  };
+function panelBars(parent, rows, x, y, width, values) {
+  const paths = new Map();
+  for (const row of rows) for (const [className, low, high] of values(row)) {
+    if (!Number.isFinite(high)) continue;
+    const left = x(row.position) - width / 2, bottom = y(low);
+    const command = `M${left} ${bottom}V${y(high)}h${width}V${bottom}Z`;
+    if (!paths.has(className)) paths.set(className, []);
+    paths.get(className).push(command);
+  }
+  for (const [className, parts] of paths) parent.append(svg('path', { class: `plot-fill ${className}`, d: parts.join(' ') }));
+}
 
-  if (points.some((point) => point.facts?.band)) {
-    const ordered = computeAxis ? [...points].sort((a, b) => a.hours - b.hours) : points;
-    for (const [index, point] of ordered.entries()) {
-      if (!point.facts?.band) continue;
-      const [mean, spread, count] = point.facts.band;
-      const x1 = index === 0 ? x(point) - 6 : (x(ordered[index - 1]) + x(point)) / 2;
-      const x2 = index === ordered.length - 1 ? x(point) + 6 : (x(point) + x(ordered[index + 1])) / 2;
-      chart.append(svg('rect', { x: x1, y: y(mean + spread), width: x2 - x1,
-        height: Math.max(1, y(mean - spread) - y(mean + spread)), class: 'control-band',
-        'aria-label': `Control mean ± one SD · ${count} attempts` }));
+function drawProgress(rows, metric, width, axis, options, initialOnly) {
+  const scatter = axis === 'reserved' || axis === 'training', detailed = !options.summary && !scatter;
+  const { label, format, lowerIsBetter } = metricDescriptor(metric);
+  const panelHeight = 112, panelGap = 48, top = detailed ? 43 : 20, bottom = top + 138;
+  const points = rows.filter((row) => Number.isFinite(row.value));
+  const latest = scatter ? points.reduce((current, row) => row.control && row.time > (current?.time ?? -Infinity) ? row : current, null) : null;
+  const currentBand = latest?.facts?.band, currentStart = latest?.facts?.initial;
+  const hasIdle = detailed && rows.some(({ idle }) => idle != null);
+  const panels = [{ top, bottom }];
+  const height = bottom + (detailed ? (panelHeight + panelGap) * (hasIdle ? 3 : 2) : 0) + 42;
+  const extent = points.flatMap(({ value, facts }) => [value,
+    ...(facts?.band ? [facts.band[0] - facts.band[1], facts.band[0] + facts.band[1]] : []),
+    ...(facts?.initial != null ? [facts.initial] : [])]);
+  const ticks = [rows[0], ...(width > 420 && rows.length > 4 ? [rows[Math.floor(rows.length / 2)]] : []), rows.at(-1)];
+  const { chart, x, y, left, right } = plotFrame(width, lowerIsBetter ? label : metric || 'Result',
+    rows.map(({ position }) => position), extent, format,
+    scatter ? `${axis === 'reserved' ? 'Reserved' : 'Training'} H100-equivalent hours` : 'Recorded time (UTC)',
+    [...new Map(ticks.map(({ position, time }) => [position, dayStamp.format(time)]))], scatter, [top, bottom, height]);
+  const caption = (parent, at, title, meaning) => {
+    parent.append(svg('text', { x: left, y: at - 27, class: 'plot-title' }, title),
+      svg('text', { x: left, y: at - 10 }, meaning));
+  };
+  if (detailed) caption(chart, top, 'Result', `${label || 'Gate measure'} · ${lowerIsBetter ? 'lower' : 'higher'} is better`);
+  const at = (row) => x(row.position);
+  const line = (a, b, av = a.value, bv = b.value) => `M${at(a)} ${y(av)}L${at(b)} ${y(bv)}`;
+  const band = (leftEdge, rightEdge, [mean, spread, count]) => chart.append(svg('rect', {
+    x: leftEdge, y: y(mean + spread), width: Math.max(1, rightEdge - leftEdge),
+    height: Math.max(1, y(mean - spread) - y(mean + spread)), class: 'control-band',
+    'aria-label': `Control mean ± one SD · ${count} attempts`,
+  }));
+  if (scatter && currentBand) {
+    band(left, right, currentBand);
+    chart.append(svg('text', { x: left + 4, y: y(currentBand[0] + currentBand[1]) - 4, class: 'control-band' }, 'Control mean ± 1 SD'));
+  }
+  if (!scatter) points.forEach((row, index) => {
+    if (row.facts?.band) band(index ? (at(points[index - 1]) + at(row)) / 2 : at(row) - 6,
+      index < points.length - 1 ? (at(row) + at(points[index + 1])) / 2 : at(row) + 6, row.facts.band);
+  });
+  const starts = points.filter((row) => row.facts?.initial != null);
+  if (scatter ? currentStart != null : starts.length) {
+    const d = scatter ? `M${left} ${y(currentStart)}H${right}`
+      : starts.length === 1 ? `M${at(starts[0]) - 8} ${y(starts[0].facts.initial)}h16`
+      : starts.slice(1).map((row, i) => line(starts[i], row, starts[i].facts.initial, row.facts.initial)).join(' ');
+    chart.append(svg('path', { d, class: 'start-line', 'aria-label': 'Starting score' }));
+  }
+  if (detailed) {
+    const barWidth = Math.min(12, Math.max(2, (right - left) / rows.length * .62));
+    for (const [title, meaning, maximum, bars] of [
+      ['Speed', initialOnly ? 'Job minutes · lower is better' : 'Seconds per update · lower is better',
+        (row) => initialOnly ? row.wall : row.seconds, (row) => {
+          if (initialOnly || !row.phases.some(Number.isFinite)) return [['training-bar', 0, initialOnly ? row.wall : row.seconds]];
+          let total = 0;
+          return row.phases.flatMap((seconds, index) => Number.isFinite(seconds) ? [[`phase-${index}`, total, total += seconds]] : []);
+        }],
+      ['Compute', 'H100-equivalent hours · training within reserved', (row) => Math.max(row.reserved ?? 0, row.training ?? 0),
+        (row) => [[row.run.status === 'failed' ? 'failed-bar' : 'reserved-bar', 0, row.reserved],
+          [row.run.status === 'failed' ? 'failed-bar' : 'training-bar', 0, row.training]]],
+      ...(hasIdle ? [['Inference idle share', 'Percent of ready engine time · lower is better', (row) => row.idle, null]] : []),
+    ]) {
+      const start = panels.at(-1).bottom + panelGap, end = start + panelHeight;
+      const panel = svg('g', { role: 'group', 'aria-label': title, 'data-panel': title.toLowerCase() });
+      caption(panel, start, title, meaning);
+      const data = rows.map(maximum).filter(Number.isFinite);
+      if (title === 'Speed') for (const row of rows) data.push(row.phases.reduce((sum, value) => sum + (value ?? 0), 0));
+      const scale = grid(panel, left, right, start, end, data, bars ? fmt.number : fmt.pct, true);
+      if (bars) panelBars(panel, rows, x, scale, barWidth, bars);
+      else rows.filter((row) => row.idle != null).forEach((row) =>
+        panel.append(svg('circle', { cx: at(row), cy: scale(row.idle), r: 3, class: 'history-chain' })));
+      panels.push({ top: start, bottom: end });
+      chart.append(panel);
     }
   }
-  const starting = points.filter((point) => point.facts?.initial != null);
-  if (starting.length) {
-      const coords = starting.map((point) => `${x(point)},${y(point.facts.initial)}`);
-      if (starting.length === 1) {
-        const point = starting[0], v = y(point.facts.initial);
-        coords.splice(0, 1, `${x(point) - 8},${v}`, `${x(point) + 8},${v}`);
-      }
-      chart.append(svg('polyline', { points: coords.join(' '), class: 'start-line', 'aria-label': 'Starting score' }));
-  }
-  if (!computeAxis) {
-    const all = [], same = [], transitions = [];
-    for (let index = 1; index < controls.length; index++) {
-      const previous = controls[index - 1], point = controls[index];
-      const segment = `M${x(previous)} ${y(previous.value)}L${x(point)} ${y(point.value)}`;
+  const belowMarks = chart.children.length;
+  const across = (where) => panels.map(({ top, bottom }) => `M${where} ${top}V${bottom}`).join(' ');
+  if (!scatter) {
+    const controls = points.filter((row) => row.control), all = [], same = [];
+    controls.slice(1).forEach((row, index) => {
+      const previous = controls[index], segment = line(previous, row);
       all.push(segment);
-      if (comparable(previous, point)) same.push(segment);
-      else if (!point.versionChange) transitions.push([previous, point]);
+      if (comparable(previous, row)) same.push(segment);
+      else if (!row.marker) chart.append(svg('path', {
+        d: across(at(row)), class: 'history-marker comparability-marker', tabindex: 0, 'data-attempt': row.run.attempt_id,
+        'data-tooltip': `${lowerIsBetter ? 'Measurement' : 'Evaluation'} comparability changed\n${provenance(previous.run)} → ${provenance(row.run)}`,
+      }));
+    });
+    for (const [parts, className] of [[all, 'history-global'], [same, 'history-chain']])
+      if (parts.length) chart.append(svg('path', { class: className, d: parts.join(' ') }));
+    const changes = new Map();
+    for (const row of rows.filter((row) => row.marker)) {
+      const position = at(row).toFixed(2);
+      if (!changes.has(position)) changes.set(position, []);
+      changes.get(position).push([row.run, row.marker]);
     }
-    if (all.length) chart.append(svg('path', { d: all.join(' '), class: 'history-global' }));
-    if (same.length) chart.append(svg('path', { d: same.join(' '), class: 'history-chain' }));
-    for (const [previous, point] of transitions)
-      mark(x(point), lowerIsBetter ? 'Measurement comparability changed' : 'Evaluation comparability changed',
-        `${provenance(previous.run)} → ${provenance(point.run)}`, { class: 'history-marker comparability-marker', 'data-attempt': point.run.attempt_id, tabindex: '0' });
-  }
-  if (options.markers.length) {
-    const plotted = new Map(points.map((point) => [point.run, point]));
-    const grouped = new Map();
-    for (const [run, change] of options.markers) {
-      const point = plotted.get(run);
-      const later = point || computeAxis ? -1 : points.findIndex((item) => item.time >= time(run));
-      const location = point ? x(point) : computeAxis ? null : xPosition(later < 0 ? points.length - .6 : later - .35);
-      if (location == null) continue;
-      const key = Math.max(left, Math.min(right, location)).toFixed(2);
-      if (!grouped.has(key)) grouped.set(key, []);
-      grouped.get(key).push([run, change]);
-    }
-    for (const [location, changes] of grouped) {
-      changes.sort(([a], [b]) => time(a) - time(b));
-      const label = `Preset version changed · ${changes.map(([run]) => run.preset_version).join(', ')}`;
-      const marker = mark(location, label, changes.map(([run]) => provenance(run)).join('\n'), {
-        class: 'history-marker version-marker', tabindex: '0', role: 'button', 'aria-pressed': 'false', 'data-attempt': changes[0][0].attempt_id,
-      });
-      marker.onclick = () => openVersion(changes, marker);
-      marker.onkeydown = (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          marker.onclick();
-        }
-      };
+    for (const [position, versions] of changes) {
+      const label = 'Preset version changed · ' + versions.map(([run]) => run.preset_version).join(', ');
+      const marker = svg('path', { d: across(position), class: 'history-marker version-marker', role: 'button', tabindex: 0,
+        'aria-label': label, 'aria-pressed': 'false', 'data-attempt': versions[0][0].attempt_id,
+        'data-tooltip': label + '\n' + versions.map(([run]) => provenance(run)).join('\n') });
+      marker.onclick = () => options.openVersion(versions, marker);
+      marker.onkeydown = (event) => { if (['Enter', ' '].includes(event.key)) { event.preventDefault(); marker.onclick(); } };
+      chart.append(marker);
     }
   }
-  for (const [rows, className] of [[controls, 'history-chain'], [branches, 'history-branch']]) {
-    for (const point of rows) {
-      const label = `${point.run.label} · ${format(point.value)}`;
-      const link = svg('a', { href: point.href, 'aria-label': label });
-      tooltipPoints.set(link, [point, lowerIsBetter]);
-      link.append(svg('circle', { cx: x(point), cy: y(point.value), r: 3.5, class: className }));
-      chart.append(link);
-    }
+  for (const row of rows) {
+    const failed = row.run.status === 'failed';
+    if ((scatter && failed) || (!Number.isFinite(row.value) && !(failed && detailed))) continue;
+    const label = `${row.run.label} · ${failed ? 'Failed' : format(row.value)}`;
+    const link = svg('a', { href: options.route(row.run), 'aria-label': label });
+    const cx = at(row), cy = failed ? bottom - 5 : y(row.value);
+    const mark = failed ? svg('path', {
+      d: `M${cx - 3} ${cy - 3}l6 6m-6 0l6 -6`, class: 'failure-mark',
+    }) : svg('circle', { cx, cy, r: 3.5, class: row.control ? 'history-chain' : 'history-branch' });
+    tooltipPoints.set(link, [row, lowerIsBetter]);
+    link.append(mark);
+    chart.append(link);
+  }
+  if (detailed) {
+    const cross = svg('path', { class: 'crosshair', visibility: 'hidden' });
+    const overlay = svg('rect', { x: left, y: top, width: right - left, height: panels.at(-1).bottom - top, class: 'plot-target' });
+    chart.insertBefore(overlay, chart.children[belowMarks] ?? null);
+    chart.append(cross);
+    let active = 0;
+    const nearest = (event) => {
+      const bounds = chart.getBoundingClientRect(), pixel = (event.clientX - bounds.left) * width / bounds.width;
+      let low = 0, high = rows.length - 1;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (pixel > (at(rows[middle]) + at(rows[middle + 1])) / 2) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    };
+    const focus = (index, event) => {
+      const row = rows[active = index];
+      cross.setAttribute('d', across(at(row)));
+      cross.setAttribute('visibility', 'visible');
+      showTooltip(chart, pointTooltip(`${row.run.label} · ${format(row.value)}`, row, lowerIsBetter), event?.clientX, event?.clientY);
+    };
+    overlay.onpointermove = (event) => focus(nearest(event), event);
+    overlay.onclick = (event) => options.pick(rows[nearest(event)].run);
+    chart.setAttribute('tabindex', 0);
+    chart.onpointerleave = chart.onblur = () => {
+      cross.setAttribute('visibility', 'hidden');
+      document.getElementById('chart-tip').hidden = true;
+    };
+    chart.onkeydown = (event) => {
+      if (event.target !== chart) return;
+      if (event.key === 'Enter') options.pick(rows[active].run);
+      else if (['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        event.preventDefault();
+        focus(Math.min(rows.length - 1, Math.max(0, active + (event.key === 'ArrowLeft' ? -1 : 1))));
+      }
+    };
   }
   return chart;
 }
 
 export function showProgress(container, runs, controls, showBranches, route, axis, options) {
-  const computeAxis = axis === 'compute';
-  const project = (run) => ({ run, time: time(run), detail: options.trend?.get(run), href: route(run),
-    hours: computeAxis ? h100Hours(run.compute, run.compute?.training_gpu_hours) : null });
-  const controlRows = controls.map(project);
-  const branchRows = showBranches ? runs.filter((run) => run.branch && run.branch !== 'main' && run.is_control !== true)
-    .map(project).filter((row) => Number.isFinite(row.time)) : [];
-  const rows = [...controlRows, ...branchRows];
-  const markers = options.trend ? runs.flatMap((run) => {
-    const change = options.trend.get(run)?.marker;
-    const selected = run.is_control ? run.branch === options.controlBranch : showBranches && run.branch !== 'main';
-    return change && selected && Number.isFinite(time(run)) ? [[run, change]] : [];
-  }) : [];
-  const familyOf = (metric) => metric.match(/\/family\/([^/]+)\/mean$/)?.[1] ?? '';
-  const allMetrics = [...new Set(rows.flatMap(({ run, detail }) => Object.keys(detail?.points ?? run.points ?? {})))];
-  const families = [...new Set(allMetrics.map(familyOf).filter(Boolean))].sort();
-  const family = families.includes(options.family) ? options.family : '';
-  const order = (metric) => metric === IDLE_SHARE ? 3 : metric.startsWith('step_seconds/') ? 2
-    : metricDescriptor(metric).group === 'efficiency' ? 1 : 0;
-  const selected = allMetrics.filter((metric) => !familyOf(metric) || familyOf(metric) === family)
-    .filter((metric) => !family || familyOf(metric) || metricDescriptor(metric).group === 'efficiency')
-    .sort((a, b) => order(a) - order(b) || a.localeCompare(b));
-  const points = (rows, metric) => rows.flatMap(({ run, time, hours, detail, href }) => {
-    const facts = detail?.points?.[metric];
-    const value = facts ? facts.value : run.points?.[metric]?.[0];
-    return Number.isFinite(value) && (!computeAxis || hours != null)
-      ? [{ run, time, hours, href, facts, value, versionChange: detail?.marker,
-        comparability: facts ? facts.comparability : run.points?.[metric]?.[1] }] : [];
-  });
-  const initialOnly = runs.some((run) => run.planned_updates === 0)
-    && runs.every((run) => run.planned_updates == null || run.planned_updates === 0);
-  const figures = [];
-  for (const metric of selected) {
-    const controlPoints = points(controlRows, metric), branchPoints = points(branchRows, metric);
-    if (!controlPoints.length && !branchPoints.length) continue;
-    const figure = element('figure');
-    figure.append(element('figcaption', metricDescriptor(metric).label + (initialOnly ? ' · initializer inference' : '')));
-    figures.push({ figure, metric, controlPoints, branchPoints });
-    if (options.summary) break;
+  const width = Math.max(220, container.clientWidth), included = new Set(controls);
+  const selected = runs.filter((run) => included.has(run) || (!options.summary && run.is_control
+    ? run.branch === options.controlBranch && run.status === 'failed'
+    : !run.is_control && showBranches && run.branch && run.branch !== 'main'));
+  const scatter = ['reserved', 'training'].includes(axis);
+  const ordered = selected.map((run) => ({ run, time: time(run) })).filter((row) => Number.isFinite(row.time))
+    .sort((a, b) => a.time - b.time);
+  // Smaller spacing overlaps the 7 px score markers.
+  const omitted = scatter || options.showAll ? 0 : Math.max(0, ordered.length - Math.floor((width - 72) / 7));
+  const metrics = options.trend ? [...new Set(selected.flatMap((run) => Object.keys(options.trend.get(attemptKey(run))?.points ?? {})))] : [];
+  const familyOf = (key) => key.match(/\/family\/([^/]+)\/mean$/)?.[1];
+  const families = [...new Set(metrics.map(familyOf).filter(Boolean))].sort();
+  let primary;
+  for (const run of controls.length ? controls : selected) {
+    const metric = resultMetric(run);
+    if (metric) primary = metric;
+    if (primary && primary !== 'trainer_seconds') break;
   }
-  container.replaceChildren(...figures.map(({ figure }) => figure));
-  const widths = figures.map(({ figure }) => Math.max(220, figure.clientWidth));
-  const frame = { ...options, computeAxis, markers };
-  for (const [index, { figure, metric, controlPoints, branchPoints }] of figures.entries())
-    figure.append(plot(metric, controlPoints, branchPoints, frame, widths[index]));
-  return {
-    hasMeasurements: container.childElementCount > 0,
-    families,
-    missing: computeAxis ? rows.filter(({ run, hours }) => hours == null && hasProgress(run)).length : 0,
-  };
+  const metric = (options.family && metrics.find((key) => familyOf(key) === options.family && key.startsWith(primary?.split('/')[0] + '/')))
+    || primary || '';
+  const rows = ordered.slice(omitted).map(({ run, time }, index) => {
+    const detail = options.trend?.get(attemptKey(run)), facts = detail?.points?.[metric];
+    const training = h100Hours(run.compute, run.compute?.training_gpu_hours), reserved = h100Hours(run.compute, run.compute?.reserved_gpu_hours);
+    return { run, time, facts, training, reserved, marker: detail?.marker, control: included.has(run),
+      value: facts?.value ?? run.points?.[metric]?.[0], comparability: facts?.comparability ?? run.points?.[metric]?.[1],
+      seconds: detail?.points?.trainer_seconds?.value ?? run.points?.trainer_seconds?.[0],
+      wall: (Date.parse(run.completed_at) - Date.parse(run.started_at)) / 60000,
+      phases: PHASES.map((phase) => detail?.points?.[`step_seconds/${phase}`]?.value), idle: idleShare(run.diagnostics?.inference_activity),
+      position: scatter ? axis === 'reserved' ? reserved : training : axis === 'date' ? time : index };
+  }).filter((row) => Number.isFinite(row.position));
+  if (scatter) rows.sort((a, b) => a.position - b.position);
+  const initialOnly = runs.some((run) => run.planned_updates === 0) && runs.every((run) => !run.planned_updates);
+  container.replaceChildren(...(rows.length ? [drawProgress(rows, metric, width, axis, { ...options, route }, initialOnly)] : []));
+  return { hasMeasurements: rows.length > 0, families, missing: scatter ? ordered.length - rows.length : 0, omitted };
 }

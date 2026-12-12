@@ -91,12 +91,7 @@ def _scores(row: dict, final: bool) -> dict[str, tuple[float, str | None, int]]:
     if final:
         scope, version = row.get("timing_scope"), row.get("preset_version")
         protocol = json.dumps([version, scope, updates]) if version and scope and updates else None
-        if (
-            not any("/family/" not in metric for metric in results)
-            and row["status"] == "succeeded"
-            and elapsed
-            and updates
-        ):
+        if row["status"] == "succeeded" and elapsed is not None and updates:
             results[_TRAINER_TIME] = (elapsed / updates, protocol, 0)
         diagnostics = row.get("diagnostics") or {}
         for phase, seconds in diagnostics.get("step_seconds", {}).items():
@@ -140,7 +135,7 @@ def _reservation_weeks(row: dict, hours: float, terminal: str):
         cursor = end
 
 
-def _weekly_resources(rows: list[dict]) -> dict:
+def _weekly_resources(rows: list[dict], controls: list[dict], measurements: dict[_AttemptKey, dict]) -> dict:
     weeks: defaultdict[str, _Week] = defaultdict(
         lambda: _Week(outcomes=defaultdict(lambda: [0.0, None]), measured_runs=0)
     )
@@ -178,10 +173,39 @@ def _weekly_resources(rows: list[dict]) -> dict:
             for reservation_week, reserved in _reservation_weeks(row, hours * factor, terminal):
                 entry = weeks[reservation_week]["outcomes"][outcome]
                 entry[1] = (entry[1] or 0) + reserved
+    medians = defaultdict(list)
+    for row in controls:
+        compute = row.get("compute") or {}
+        if (factor := _H100_EQUIVALENT.get(compute.get("accelerator"))) is not None:
+            for key in ("training_gpu_hours", "reserved_gpu_hours"):
+                if (hours := compute.get(key)) is not None:
+                    medians[key].append(hours * factor)
+        for key, (value, _, _) in measurements[_key(row)].items():
+            if key == _TRAINER_TIME or key.startswith("step_seconds/"):
+                medians[key].append(value)
+        if (size := (row.get("diagnostics") or {}).get("storage_bytes")) is not None:
+            medians["kept_bytes"].append(size)
+    summary: dict[str, object] = {
+        key: statistics.median(values) for key, values in medians.items() if not key.startswith("step_seconds/")
+    }
+    summary["step_seconds"] = {
+        key.partition("/")[2]: statistics.median(values)
+        for key, values in medians.items()
+        if key.startswith("step_seconds/")
+    }
+    reserved = [
+        (status, hours)
+        for week in weeks.values()
+        for status, (_, hours) in week["outcomes"].items()
+        if hours is not None
+    ]
+    if total := sum(hours for _, hours in reserved):
+        summary["failed_reserved_share"] = sum(hours for status, hours in reserved if status == "failed") / total
     return {
         "weeks": dict(weeks),
         "kept_bytes": kept_bytes if storage else None,
         "listed_roots": len(storage),
+        "summary": summary,
         **({"inference_activity": activity_totals} if activity_totals else {}),
     }
 
@@ -288,9 +312,10 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
         if normal is not None
         else []
     )
+    current = set(cohorts[latest["preset_version"]][:CONTROL_COUNT]) if latest else set()
     return {
         "trend": trend,
-        "resources": _weekly_resources(rows),
+        "resources": _weekly_resources(rows, [row for row in main if _key(row) in current], measurements),
         "health": {
             "version": latest["preset_version"] if latest else None,
             "succeeded": {version: len(keys) for version, keys in cohorts.items() if version},

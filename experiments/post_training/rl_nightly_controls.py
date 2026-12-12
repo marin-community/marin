@@ -131,7 +131,9 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                     submission = rl_publication.ControlSubmission.model_validate_json(path.read_text())
                 except FileNotFoundError:
                     continue
-                health[target] = ControlHealth(model=model, preset=preset.name, pending=1)
+                health[target] = ControlHealth(
+                    model=model, preset=preset.name, pending=1, description=preset.purpose or None
+                )
                 job = JobName.from_wire(submission.job)
                 try:
                     state = client.job_state(job)
@@ -184,7 +186,9 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
         records = rl_index.list_attempts()
         for model, preset in selected:
             key = (model, preset.name)
-            entry = health.setdefault(key, ControlHealth(model=model, preset=preset.name, pending=0))
+            entry = health.setdefault(
+                key, ControlHealth(model=model, preset=preset.name, pending=0, description=preset.purpose or None)
+            )
             entry.nightly_at = now
             status = "pending"
             try:

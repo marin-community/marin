@@ -251,6 +251,9 @@ Per-attempt evaluation summaries use the evaluation results saved by that attemp
 The dashboard's detail view shows each evaluation step's counts and strata means, including
 family, AAII category and difficulty, and links to the run's Grafana window.
 
+Set a gated preset's `purpose` beside its definition. Nightly control health carries that text to
+the tracker's Overview, preset page and preset link tooltips.
+
 Presets configured for grader diagnostics save them in
 `exports/grader_reports/<attempt_id>/grader_report.json`. The report groups
 training rollouts and each named evaluation by task subset. Each task's

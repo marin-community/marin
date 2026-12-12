@@ -436,6 +436,7 @@ class Preset:
     objectives: tuple[Metric, ...] = ()
     gaps: tuple[str, ...] = ()
     budget: str = "hours to days"
+    purpose: str = ""
     best_window: int = 1
     training_holdout: TrainingHoldout | None = None
 

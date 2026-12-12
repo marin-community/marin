@@ -48,6 +48,11 @@ def test_gated_presets_require_checkpoint_free_runs():
         replace(SNOWBALL.by_name["learning-medium"], checkpoints="latest")
 
 
+@pytest.mark.parametrize("table", ["snowball", "mochi"], indirect=True)
+def test_main_controls_have_preset_descriptions(table):
+    assert not [preset.name for preset in table.by_name.values() if preset.gated and not preset.purpose.strip()]
+
+
 def plan(table, name, *options, **kwargs):
     if table.by_name[name].tasks_input == "required":
         options = ("--tasks", SELECTION_IDENTITY, *options)

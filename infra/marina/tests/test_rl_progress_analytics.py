@@ -119,3 +119,37 @@ def test_weekly_resources_count_attempts_and_kept_output_once():
     }
     assert resources["weeks"]["2026-11-23"] == {"outcomes": {"preempted": [0, 2.5]}, "measured_runs": 0}
     assert resources["inference_activity"] == {"idle_seconds": 10, "ready_seconds": 30}
+
+
+def test_preset_resource_summary_uses_current_control_medians_and_all_failures():
+    rows = [
+        {
+            "run_id": str(index),
+            "attempt_id": str(index),
+            "branch": "main",
+            "dirty": False,
+            "commit": "a" * 40,
+            "base_commit": "a" * 40,
+            "is_control": True,
+            "preset_version": "current",
+            "status": status,
+            "completed_at": f"2026-12-0{index}T00:00:00Z",
+            "artifact_uri": f"s3://example/{index}",
+            "optimizer_steps": 10,
+            "elapsed_excluding_eval_seconds": seconds * 10,
+            "compute": {"accelerator": accelerator, "reserved_gpu_hours": reserved, "training_gpu_hours": training},
+            "diagnostics": {"storage_bytes": seconds, "step_seconds": {"training": seconds}},
+        }
+        for index, (status, accelerator, reserved, training, seconds) in enumerate(
+            [("succeeded", "GB200", 20, 10, 10), ("succeeded", "H100", 30, 20, 20), ("failed", "H100", 20, 0, 100)],
+            start=1,
+        )
+    ]
+    assert preset_view(rows, dict.fromkeys)["resources"]["summary"] == {
+        "trainer_seconds": 15,
+        "reserved_gpu_hours": 40,
+        "training_gpu_hours": 22.5,
+        "kept_bytes": 15,
+        "failed_reserved_share": 0.2,
+        "step_seconds": {"training": 15},
+    }

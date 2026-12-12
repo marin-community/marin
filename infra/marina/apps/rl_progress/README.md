@@ -8,49 +8,30 @@ to see other experiments. Filter by kind, status, user, preset or name, issue nu
 or whether the attempt started in the past 7 or 30 days. The URL hash keeps the
 table filters when you share the page.
 
-**Overview** shows successful and failed main controls on the current version, the last observed
-nightly result, unpublished control jobs and overdue attempts. **Presets** shows version changes
-with before and after settings, task-family scores, step-0 references and evaluation truncation in
-point tooltips. The band uses the sample standard deviation of the latest five eligible controls
-when all five carry comparable measurements. The tooltip shows count and direction. Trainer
-phase charts show recorded medians for group admission, training and weight synchronization.
+**Overview** shows current main controls, preset descriptions, nightly results and overdue
+attempts. The weekly compute panel loads when it enters the viewport. Reservations are
+split across UTC weeks, and failures count in the week the attempt ended.
 
-Use **Compare** to select two attempts from the plot or table. The comparison shows
-both attempts and the configuration values that differ. **Runs** sorts by kept storage
-at completion. Hublot opens by native run ID and links to saved agentic rollouts.
-**Compute** ranks preset reservations within UTC weeks and totals each week. Failures
-count in the week the attempt ended. Storage totals count each measured output root once.
+**Presets** aligns result, speed, compute and measured inference idle on one timeline.
+Use **Run order** or **Date** and select a chart mark for details. Version marks open
+the settings difference. Score tooltips show step-0 gain, evaluation truncation and
+comparison with the latest five eligible controls when all five carry comparable
+measurements. The scatter uses recorded reserved or training H100-equivalent hours.
+The tracker counts 2.5 H100-hours for each GB200-hour based on peak dense BF16 throughput.
 
-The table starts with the newest 25 matching runs. **Show more** adds the next 25.
-Each row has an attempt picker and links to recorded W&B, Grafana, issue, commit,
-and Iris details. Click the row or press Enter to open its selected attempt.
-The detail dialog also links to the recorded branch or PR, composed configuration,
-and grader report. A run-only link (`#run=<run_id>`) selects the latest attempt.
-Add `&attempt=<attempt_id>` to select an exact attempt.
+**Runs** starts with 25 matching runs. Sort using a numeric column header or click
+**Show more**. Select a row or press Enter to open its attempt drawer. A run-only link
+(`#run=<run_id>`) opens the latest attempt. Add `&attempt=<attempt_id>` for an exact attempt.
 
-Rows with a gate report show objectives, guards, invariants, verdict and effect.
-Controls and ungated experiments without reports have one status note. The detail
-view includes the base version, settings, per-step family, AAII category and
-difficulty means, and scored and attempted answer counts.
-The attempt details link to a grader report when one was published. It shows
-training and evaluation success rates and verifier coverage by task and subset,
-with failure counts and grading latency by subset.
+The drawer shows the gate report, evaluation scores, speed, compute, storage and timing
+facts together with Hublot, rollout, configuration and grader report links. The checkpoint
+chart pools evaluations present at every scored checkpoint. It also shows gate evaluations
+and supports recorded training minutes or H100-equivalent hours. Use **Compare** on the plot,
+table or drawer to read two attempts and their configuration differences.
 
-The Preset menu lists recorded controls and gated runs. Preset progress plots
-controls in time order. Evaluation score segments compare stored task digests
-and evaluation protocols. Timing segments compare preset version, timing scope and
-update count. The global line connects every control point in **Time** mode.
-The **Training H100-hours** axis places points by their recorded training compute
-and counts attempts with unknown training compute. The URL remembers the axis.
-The **Compute** column includes the configured accelerator count and reserved
-hours from the attempt's Iris window. Both views use 2.5 H100-hours per GB200-hour
-based on peak dense BF16 throughput. The trainer window excludes evaluation
-and spans its own setup and shutdown.
-Enable **Show branch runs** to plot branch scores. Select a point to open its
-exact native attempt. The Mini Eval chart pools scores over evaluations present
-at every scored checkpoint. Select an individual evaluation to view its own
-series. Recorded step compute adds cumulative trainer cycle GPU-hours beside
-the step label.
+Nightly control health publishes each gated preset's `purpose`. The preset definition owns
+the description. The tracker shows the full description beside the control row and on focus
+or hover of the preset link.
 
 Malformed records are skipped individually and named in a visible note.
 
@@ -101,8 +82,7 @@ uv run marina release infra/marina/apps/rl_progress --local --json
 ```
 
 Check cold-loaded run and attempt hash links, refresh after repeat publication,
-and the detail dialog's scrolling body, close control, Escape,
-and backdrop dismissal. Stop the local stack with Ctrl-C.
+and the drawer at wide and narrow widths. Check the close control, Escape and narrow backdrop dismissal. Stop the local stack with Ctrl-C.
 
 The `rl-progress` CI job runs the packaged API and `marina journey rl_progress`
 browser tests.

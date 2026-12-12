@@ -1,4 +1,5 @@
-import { comparison, element, failureReason, fmt, formatBytes, idleShare, invariant, series, statusLabel, table } from './progress.js';
+import { comparison, deviation, element, failureReason, fmt, formatBytes, h100Hours, idleShare, invariant,
+  meter, metricDescriptor, PHASES, resultMetric, series, stackedBar, statusLabel, table, tile } from './progress.js';
 
 const noiseUnits = (row) => Number.isFinite(row.delta) && row.sd > 0
   ? ` · ${fmt.number((row.higher_is_better === false ? -1 : 1) * row.delta / row.sd)} control SD` : '';
@@ -18,9 +19,35 @@ function ranges(values) {
   }
   return runs.map(([first, last]) => first === last ? String(first) : `${first}–${last}`).join(', ') || null;
 }
-export function renderDetails(run, body) {
+export function renderDetails(run, body, trend, summary, scores) {
   body.replaceChildren();
   const idle = idleShare(run.diagnostics?.inference_activity);
+  const metric = resultMetric(run), info = metricDescriptor(metric ?? '');
+  const score = trend?.points?.[metric], result = score?.value ?? run.points?.[metric]?.[0];
+  const comparisonRow = run.gate_result?.comparisons?.find((row) => row.metric === metric);
+  const sd = score?.noise ?? (comparisonRow?.sd > 0 && Number.isFinite(comparisonRow.run) && Number.isFinite(comparisonRow.control)
+    ? (comparisonRow.run - comparisonRow.control) / comparisonRow.sd : null);
+  const train = h100Hours(run.compute, run.compute?.training_gpu_hours), reserved = h100Hours(run.compute, run.compute?.reserved_gpu_hours);
+  const seconds = run.points?.trainer_seconds?.[0] ?? (run.optimizer_steps && run.elapsed_excluding_eval_seconds != null
+    ? run.elapsed_excluding_eval_seconds / run.optimizer_steps : null);
+  const kept = run.diagnostics?.storage_bytes;
+  const tiles = element('div', null, { class: 'tiles' });
+  tiles.append(tile('Result', info.format(result), deviation(sd, info.lowerIsBetter)),
+    tile('Seconds per update', fmt.number(seconds), deviation(trend?.points?.trainer_seconds?.noise, true)),
+    tile('Reserved H100-h', fmt.number(reserved), meter(train, reserved, `${fmt.number(train)} training`)));
+  if (idle != null) tiles.append(tile('Inference idle', fmt.pct(idle), meter(idle, 1, '')));
+  if (kept != null) tiles.append(tile('Kept storage', formatBytes(kept), meter(kept, summary?.kept_bytes, '')));
+  body.append(tiles, scores);
+  if (run.status === 'failed') body.append(element('p', failureReason(run) ?? 'Run failed', { class: 'warning' }));
+  const phases = [[run.diagnostics?.step_seconds, 'This run'], [summary?.step_seconds, 'Control median']];
+  if (phases.some(([values]) => Object.keys(values ?? {}).length)) {
+    const maximum = Math.max(...phases.map(([values]) => PHASES.reduce((sum, phase) => sum + (values?.[phase] ?? 0), 0)));
+    body.append(element('h3', 'Speed by phase'));
+    for (const [values, label] of phases) body.append(element('small', label, { class: 'note' }),
+      stackedBar(PHASES.map((phase, index) => [`phase-${index}`, values?.[phase], phase]), maximum, fmt.seconds));
+  }
+  const factsBody = element('details');
+  factsBody.append(element('summary', 'Attempt facts'));
   const groups = {
     Identity: [['Model', run.model], ['Preset', series(run)], ['Preset version', run.preset_version, true],
       ['Base version', run.base_preset_version, true], ['Main base', run.base_commit, true], ['User', run.user],
@@ -47,13 +74,13 @@ export function renderDetails(run, body) {
       if (fact[1] == null) missing.push(fact);
       else addField(list, ...fact);
     }
-    if (list.childElementCount) body.append(element('h3', title), list);
+    if (list.childElementCount) factsBody.append(element('h3', title), list);
   }
   if (missing.length) {
     const toggle = element('details'), list = element('dl', null, { class: 'detail-grid' });
     for (const fact of missing) addField(list, ...fact);
     toggle.append(element('summary', `Show ${missing.length} unrecorded fields`), list);
-    body.append(toggle);
+    factsBody.append(toggle);
   }
   if (run.gate_result) {
     body.append(element('h3', `Gate report · ${run.gate_result.replicates} replicate(s)`));
@@ -62,10 +89,15 @@ export function renderDetails(run, body) {
     if (run.gate_result.reason) body.append(element('p', run.gate_result.reason));
   }
   if (run.evaluations?.length) {
-    body.append(element('h3', 'Evaluations'), table(['Metric', 'Value', 'Tasks'],
-      run.evaluations.map((row) => [row.metric, row.run == null ? null : fmt.score(row.run), row.tasks])));
+    body.append(element('h3', 'Evaluations'), table(['Metric', 'Value', 'Tasks', 'Gain', 'Truncated', 'vs controls'],
+      run.evaluations.map((row) => {
+        const score = row.evaluation_score, value = score?.final && trend?.points?.[`${score.profile}/${score.statistic}`];
+        return [row.metric, row.run == null ? null : fmt.score(row.run), row.tasks, fmt.pct(value?.gain),
+          fmt.pct(value?.truncation), deviation(value?.noise, false)];
+      })));
   }
   const evidence = element('ul', null, { class: 'evidence' });
   for (const text of run.evidence ?? []) evidence.append(element('li', text));
-  if (evidence.childElementCount) body.append(element('h3', 'Evidence and caveats'), evidence);
+  if (evidence.childElementCount) factsBody.append(element('h3', 'Evidence and caveats'), evidence);
+  body.append(factsBody);
 }

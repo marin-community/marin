@@ -75,7 +75,7 @@ _TRACKER_FIELDS = (
     "failed_facts",
     "planned_updates",
 )
-_PROJECTION_VERSION = 4
+_PROJECTION_VERSION = 5
 _COMPACT_RECORD = """CASE WHEN jsonb_typeof(record) = 'object'
     THEN record - ARRAY['grader_report', 'launch_config', 'comparison_config'] ELSE record END AS record"""
 _RUNS = text(
@@ -474,13 +474,18 @@ def create_api(services):
     @api.get("/attempt")
     def attempt(run_id: str, attempt_id: str):
         with engine.connect() as connection:
-            row = _attempt_row(connection, f"run_id, attempt_id, {_COMPACT_RECORD}", run_id, attempt_id)
+            columns = (
+                f"run_id, attempt_id, {_COMPACT_RECORD}, record #> '{{launch_config,iris,allocation}}' AS allocation"
+            )
+            row = _attempt_row(connection, columns, run_id, attempt_id)
             if row is None:
                 raise HTTPException(404, detail="No record for this attempt")
             try:
-                record, _ = _validated_record(row)
+                record, summary = _validated_record(row)
             except ValueError as error:
                 raise HTTPException(422, detail="Stored attempt failed validation") from error
+            if summary.compute is None and (compute := _compute(summary, row["allocation"])):
+                record["compute"] = compute
         return record
 
     @api.get("/configuration")
@@ -506,12 +511,12 @@ def create_api(services):
         with engine.connect() as connection:
             stored = connection.execute(
                 text(
-                    "SELECT CAST(projection -> 'trend' AS text) FROM rl_tracker_views "
+                    "SELECT CAST(projection - 'health' AS text) FROM rl_tracker_views "
                     "WHERE model = :model AND preset = :preset"
                 ),
                 {"model": model, "preset": preset},
             ).scalar_one_or_none()
-        return Response("[]" if stored in (None, "null") else stored, media_type="application/json")
+        return Response(stored or '{"trend":[]}', media_type="application/json")
 
     @api.get("/compute")
     def compute():
@@ -559,6 +564,7 @@ def create_api(services):
                     "failed": view.get("failed", {}).get(version, 0),
                     "target": CONTROL_COUNT,
                     "pending": report.get("pending"),
+                    "description": report.get("description"),
                     "nightly_at": report.get("nightly_at"),
                     "nightly_result": report.get("nightly_result"),
                     "stale": [item[:3] for item in view.get("stale_after", ()) if datetime.fromisoformat(item[3]) < now],
