@@ -125,6 +125,8 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     mini.select_option("code")
     dialog.locator("svg[aria-label='code by training step'] circle.history-chain").hover()
     prior_attempt = dialog.get_by_role("tooltip")
+    expect(prior_attempt).to_contain_text("Step 25")
+    expect(prior_attempt).to_contain_text("75.0%")
     expect(prior_attempt).to_contain_text("attempt older-attempt")
     expect(prior_attempt).not_to_contain_text("H100-h")
     mini.select_option("")
