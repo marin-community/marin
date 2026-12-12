@@ -165,6 +165,7 @@ class SourceOrigin(StrEnum):
     GRETEL = "Gretel"
     HARBOR = "Harbor"
     HARBOR_HUB = "Harbor Hub"
+    HUGGINGFACEBIO = "HuggingFaceBio"
     HUGGINGFACEH4 = "HuggingFaceH4"
     IMOBENCH = "IMOBench"
     LEGO_X = "Lego-X"
