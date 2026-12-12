@@ -63,10 +63,13 @@ def read_lock(name: str, directory: Path | None = None) -> TaskSetLock:
 
 
 def content_sha256(panel: StoragePath) -> str:
-    """Hash the sorted task ID and digest pairs in a published manifest."""
+    """Hash a published manifest's rows: each task's ID, digest, membership state and strata.
+
+    The trainer's manifest reader checks the task files against these rows when it loads the set.
+    """
     with (panel / SELECTION_MANIFEST_FILENAME).open("rb") as stream:
-        rows = pq.ParquetFile(stream).read(columns=["task_id", "task_digest"]).to_pydict()
-    return canonical_sha256({"tasks": sorted(zip(rows["task_id"], rows["task_digest"], strict=True))})
+        rows = pq.ParquetFile(stream).read().to_pylist()
+    return canonical_sha256({"tasks": sorted(rows, key=lambda row: row["task_id"])})
 
 
 def check_content(name: str, version: str, panel: StoragePath) -> None:
