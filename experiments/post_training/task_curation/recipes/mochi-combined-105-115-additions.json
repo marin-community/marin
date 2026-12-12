@@ -43,13 +43,13 @@
       "format": "task_spec",
       "license": "other",
       "rows": 132151,
-      "sha256": "2d2c7ca4f39e060381dfd5f7b6552d123eaa2a8a52a8df6c38991975abadfbcb",
-      "uri": "hf://datasets/open-athena/allenai-dolci-think-sft-clean-v2-precise-if-37ed6d9f-retained-20261125-b-dolci-v1@3705ff47972eef44df33e4c160e7329b72af6021/tasks.parquet",
-      "version": "3705ff47972eef44df33e4c160e7329b72af6021"
+      "sha256": "dfaec88eb0762c2c1c705339eed879cd4477b76ec6b71e826b1775bab0fc1cb9",
+      "uri": "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/dolci-precise-if-glm-20261212-v1/tasks.parquet",
+      "version": "dolci-precise-if-together-glm-2026.12.12.1"
     }
   ],
   "seed": 20261207,
   "sources": {},
   "validation_per_family": 1,
-  "version": "2026.12.12.1"
+  "version": "2026.12.12.2"
 }

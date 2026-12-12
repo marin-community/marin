@@ -26,6 +26,19 @@ REASONING_GYM_LOCK = (
 )
 
 
+def substitute_reply_judge(task_json: str, original_model: str, substitute_model: str) -> str:
+    """Replace one reply grader's model while retaining its scorer and prompts."""
+    task = json.loads(task_json)
+    grader = task["grader"]
+    if grader["kind"] != "verifyit" or grader["mode"] != "judge" or grader.get("placement") is not None:
+        raise ValueError(f"Expected an in-process reply judge: {task['id']}")
+    if grader["parameters"]["model"] != original_model:
+        raise ValueError(f"Reply judge does not name {original_model}: {task['id']}")
+    grader["parameters"]["model"] = substitute_model
+    TaskSpec.model_validate(task)
+    return json.dumps(task, separators=(",", ":"), ensure_ascii=False)
+
+
 def relocate_registry_images(task_json: str, images: Mapping[str, str]) -> str:
     """Relocate pinned images and Dockerfile bases, preserving the task's execution contract."""
     task = json.loads(task_json)

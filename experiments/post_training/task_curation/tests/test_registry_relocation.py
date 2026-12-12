@@ -3,14 +3,22 @@
 
 import hashlib
 import io
+import json
 import tarfile
 
+import httpx
+import pytest
 from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics
+from taskcompendium.grader import verifyit_package
+from taskcompendium.grading import grade_remote_judge_answer
+from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     AnswerType,
     ConversationInput,
+    ConversationTrace,
     EnvironmentRequirements,
+    GradingAttempt,
     NoGrader,
     PlainText,
     ResourceGroups,
@@ -19,12 +27,68 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec
 
-from experiments.post_training.task_curation.runtime_repair import relocate_registry_images
+from experiments.post_training.task_curation.runtime_repair import relocate_registry_images, substitute_reply_judge
 from experiments.post_training.task_curation.tasktrove.harbor_export import archive_bytes
 
 SOURCE = "ghcr.io/marin-community/rl-data-swe-rebench-v2@sha256:" + "a" * 64
 DESTINATION = "cr.hf.co/open-athena/rl-data-swe-rebench-v2@sha256:" + "a" * 64
+
+
+@pytest.mark.parametrize("http_status, expected", [(200, (Outcome.GRADED, 1.0)), (503, (Outcome.INFRA_ERROR, None))])
+def test_substituted_reply_judge_preserves_context_and_fails_closed(http_status, expected):
+    original_model = "MiniMaxAI/MiniMax-M3-MXFP8"
+    substitute_model = "zai-org/GLM-5.3-Flash"
+    package = verifyit_package(
+        JudgeSpec(
+            rubric=RUBRIC_CHECKLIST,
+            criteria=("The response is exactly YES.",),
+            context="conversation.json",
+            model=original_model,
+            transport_attempts=1,
+        )
+    )
+    original = task(
+        EnvironmentRequirements(),
+        ResourceGroups(verifier=(inline_resource("conversation.json", b'[{"role":"user","content":"Reply YES."}]'),)),
+    ).model_copy(update={"grader": package.grader})
+    migrated = TaskSpec.model_validate_json(
+        substitute_reply_judge(original.model_dump_json(), original_model, substitute_model)
+    )
+    before = original.model_dump(mode="json")
+    before["grader"]["parameters"]["model"] = substitute_model
+    assert migrated.model_dump(mode="json") == before
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            http_status,
+            json={
+                "id": "fixture-completion",
+                "object": "chat.completion",
+                "created": 0,
+                "model": substitute_model,
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": "SCORE: 1"}, "finish_reason": "stop"}
+                ],
+            },
+        )
+
+    result = grade_remote_judge_answer(
+        migrated,
+        GradingAttempt(
+            ConversationTrace(events=(*migrated.context.events, TextMessage(role="assistant", content="YES")))
+        ),
+        JudgeConnection("https://judge.test/v1", "fixture", transport=httpx.MockTransport(respond)),
+    )
+    assert (result.status, result.reward) == expected, result
+    assert requests[0]["model"] == substitute_model
+    prompt = requests[0]["messages"][-1]["content"]
+    assert '"content":"Reply YES."' in prompt
+    assert "The response is exactly YES." in prompt
 
 
 def task(environment, resources=ResourceGroups(), labels=None):
