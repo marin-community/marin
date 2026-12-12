@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
@@ -21,7 +21,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from finestore.commit import read_snapshot_at, validate_archive
 from finestore.layout import FORMAT_VERSION, FineStoreLayout, FormatVersionError, HeadMetadata
-from finestore.reader import ReadView
+from finestore.reader import BatchVersions, ReadView
 from finestore.rl.rollouts import (
     ROLLOUT_ATTEMPTS_TABLE,
     ROLLOUT_CONVERSATIONS_TABLE,
@@ -37,6 +37,8 @@ INDEX_IDLE_TIMEOUT = 30 * 60
 INDEX_COUNT = 1
 INDEX_MAX_PAGES = 393_216  # 1.5 GiB at SQLite's 4 KiB page size.
 SEARCH_COUNT = 3
+_CONVERSATION_BATCH_SIZE = 64
+_CONVERSATION_READERS = 4
 SNIPPET_CONTEXT = 55
 _CLOUD_BUCKET = re.compile(r"[a-z0-9][a-z0-9._-]+")
 _MESSAGE_PREFIX = "messages.list.element."
@@ -321,11 +323,42 @@ def _conversation_counts(rows: pa.RecordBatch) -> pa.RecordBatch:
     )
 
 
+def _summarize_conversations(
+    view: ReadView, columns: Sequence[str], summarize: Callable[[pa.RecordBatch], pa.RecordBatch]
+) -> pa.Table | None:
+    if view.table_metadata_path(ROLLOUT_CONVERSATIONS_TABLE) is None:
+        return None
+    keys = view.primary_key(ROLLOUT_CONVERSATIONS_TABLE)
+    scan = view.projected_scan(
+        ROLLOUT_CONVERSATIONS_TABLE, columns=(*keys, *columns), batch_size=_CONVERSATION_BATCH_SIZE
+    )
+
+    def summarize_fragment(
+        fragment: Generator[tuple[pa.RecordBatch, BatchVersions], None, None],
+    ) -> list[tuple[pa.RecordBatch, BatchVersions]]:
+        compact = []
+        with closing(fragment):
+            for rows, versions in fragment:
+                values = summarize(rows)
+                batch = pa.record_batch(
+                    [*[rows[key] for key in keys], *values.columns], names=[*keys, *values.column_names]
+                )
+                compact.append((batch, versions))
+        return compact
+
+    with ThreadPoolExecutor(max_workers=_CONVERSATION_READERS) as executor:
+        parts = [batch for fragment in executor.map(summarize_fragment, scan.fragments) for batch in fragment]
+    if not parts:
+        return None
+    values, versions = zip(*parts, strict=True)
+    return pa.Table.from_batches(values).take(scan.newest_indices(versions))
+
+
 def _build_summary(view: ReadView, db: sqlite3.Connection) -> None:
     db.execute("PRAGMA page_size = 4096")
     db.execute(f"PRAGMA max_page_count = {INDEX_MAX_PAGES}")
     db.executescript(_SCHEMA)
-    conversations = view.scan_reduced(ROLLOUT_CONVERSATIONS_TABLE, columns=_COUNT_COLUMNS, reduce=_conversation_counts)
+    conversations = _summarize_conversations(view, _COUNT_COLUMNS, _conversation_counts)
     with db:
         ids = {
             (row["attempt_id"], row["rollout_id"]): _index_attempt(db, RolloutAttempt.model_validate(row))
@@ -385,9 +418,7 @@ def _conversation_matches(rows: pa.RecordBatch, term: str) -> pa.RecordBatch:
 
 
 def _find_rollout_matches(view: ReadView, term: str) -> tuple[SearchHit, ...]:
-    conversations = view.scan_reduced(
-        ROLLOUT_CONVERSATIONS_TABLE, columns=_TEXT_COLUMNS, reduce=lambda rows: _conversation_matches(rows, term)
-    )
+    conversations = _summarize_conversations(view, _TEXT_COLUMNS, lambda rows: _conversation_matches(rows, term))
     if conversations is None:
         return ()
     matches: dict[tuple[str, str], SearchHit] = {}
