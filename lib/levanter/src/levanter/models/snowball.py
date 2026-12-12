@@ -62,7 +62,7 @@ from levanter.grug.sharding import (
 )
 from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
-from levanter.layers.kv_cache import KvPageCache, StackedKvPageCache
+from levanter.layers.kv_cache import KvPageCache, ListCache, StackedKvPageCache
 from levanter.layers.paged_attention import PagedAttentionImplementation, ragged_paged_attention_append
 from levanter.metrics import Metric, ReductionType
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
@@ -143,6 +143,7 @@ def validate_single_name_config(serialized: dict, config: Any) -> None:
 
 _GATED_NORM_RANK = 128
 _CACHE_LAYER_AXIS = "layer"
+_STACKED_CACHE_SHARDING = P(None, None, None, "model", None)
 _FUSED_APPEND_MAX_TOKENS = 32
 # June recipe: every _LONG_ATTENTION_INTERVAL-th layer and the last layer run full-causal attention.
 _LONG_ATTENTION_INTERVAL = 4
@@ -985,6 +986,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     _config: SnowballConfig = eqx.field(static=True)
     _paged_attention: PagedAttentionImplementation | None = eqx.field(static=True, default=None)
     _unroll_decode: bool = eqx.field(static=True, default=False)
+    _split_decode_cache: bool = eqx.field(static=True, default=False)
 
     def with_paged_attention(self, implementation: PagedAttentionImplementation) -> "SnowballLMHeadModel":
         """Select the attention backend for cache-based generation."""
@@ -993,6 +995,10 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     def with_unrolled_decode(self) -> "SnowballLMHeadModel":
         """Return a model that unrolls its layer loop during token decode."""
         return dataclasses.replace(self, _unroll_decode=True)
+
+    def with_split_decode_cache(self) -> "SnowballLMHeadModel":
+        """Keep one KV buffer per layer for unrolled token decode."""
+        return dataclasses.replace(self, _unroll_decode=True, _split_decode_cache=True)
 
     @property
     def config(self) -> SnowballConfig:
@@ -1145,7 +1151,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         new_tf = eqx.tree_at(lambda t: (t.token_embed, t.output_proj, t.config), self.transformer, (te, op, new_cfg))
         return dataclasses.replace(self, transformer=new_tf, _config=new_cfg)
 
-    def initial_cache(self, spec: PageTableSpec, *, dtype: jnp.dtype) -> StackedKvPageCache:
+    def initial_cache(self, spec: PageTableSpec, *, dtype: jnp.dtype) -> StackedKvPageCache | ListCache[KvPageCache]:
         """Allocate paged KV state on a serving mesh with context parallelism disabled."""
         if _context_axis() is not None:
             raise ValueError("Snowball paged inference requires context_axis_size=1")
@@ -1155,48 +1161,85 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         pages = KvPageCache.init(spec, kv_heads, head_size, dtype=dtype).kv_pages
         stacked = pages.broadcast_axis(layer).rearrange((layer, ...))
         # Interleaved K/V heads stay adjacent within each tensor-parallel shard.
-        stacked = hax.named(reshard(stacked.array, P(None, None, None, "model", None)), stacked.axes)
-        return StackedKvPageCache(stacked)
+        stacked = hax.named(reshard(stacked.array, _STACKED_CACHE_SHARDING), stacked.axes)
+        cache = StackedKvPageCache(stacked)
+        return _split_layer_cache(cache) if self._split_decode_cache else cache
 
     @named_call
     def decode(
         self,
         input_ids: NamedArray,
-        kv_cache: StackedKvPageCache,
+        kv_cache: StackedKvPageCache | ListCache[KvPageCache],
         batch_info: PageBatchInfo,
         pos_ids: NamedArray,
         *,
         logit_positions: NamedArray | None = None,
-    ) -> tuple[NamedArray, StackedKvPageCache]:
+    ) -> tuple[NamedArray, StackedKvPageCache | ListCache[KvPageCache]]:
         """Update paged KV state and return logits for the requested input rows.
 
         When supplied, logit_positions indexes the flat input array. Its axes
         replace the input position axis in the returned logits.
         """
+        hidden, updated_cache = self._decode_hidden(input_ids, kv_cache, batch_info, pos_ids)
+        hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
+        if logit_positions is not None:
+            rows = hidden[:, 0].at[logit_positions.array].get(out_sharding=P())
+            logits = jnp.einsum("...d,dv->...v", rows, self.transformer.output_proj, out_sharding=P())
+            return hax.named(logits, (*logit_positions.axes, self.Vocab)), updated_cache
+
+        logits = jnp.einsum(
+            "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
+        )
+        return hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), updated_cache
+
+    def _decode_hidden(
+        self,
+        input_ids: NamedArray,
+        kv_cache: StackedKvPageCache | ListCache[KvPageCache],
+        batch_info: PageBatchInfo,
+        pos_ids: NamedArray,
+    ) -> tuple[jax.Array, StackedKvPageCache | ListCache[KvPageCache]]:
         if input_ids.ndim != 1 or pos_ids.axes != input_ids.axes:
             raise ValueError("Snowball decode requires matching flat token and position arrays")
         num_layers = len(self.transformer.blocks)
-        if kv_cache.kv_pages.axis_size(_CACHE_LAYER_AXIS) != num_layers:
+        cache_layers = (
+            len(kv_cache) if isinstance(kv_cache, ListCache) else kv_cache.kv_pages.axis_size(_CACHE_LAYER_AXIS)
+        )
+        if cache_layers != num_layers:
             raise ValueError("Snowball decode requires one KV cache per transformer layer")
         tokens = reshard(input_ids.array[:, None], P(_BATCH_AXES, None))
         hidden = self.transformer.token_embed.at[tokens].get(out_sharding=_activation_spec())
         hidden = self.transformer.embed_gated_norm(self.transformer.embed_norm(hidden))
         token_valid = jnp.arange(tokens.shape[0]) < batch_info.num_new_tokens
-        cache_axes = kv_cache.kv_pages.axes[1:]
+
+        def decode_layer(block, hidden, cache, use_long):
+            return block.decode(
+                hidden, cache, batch_info, pos_ids.array, use_long, token_valid, implementation=self._paged_attention
+            )
+
+        unroll = self._unroll_decode and batch_info.is_decode
+        if isinstance(kv_cache, ListCache) and unroll:
+            layers = []
+            for layer_index, (block, cache) in enumerate(zip(self.transformer.blocks, kv_cache, strict=True)):
+                use_long = _is_long_attention_layer(layer_index, num_layers)
+                hidden, cache = decode_layer(self._inference_block(block), hidden, cache, use_long)
+                layers.append(cache)
+            return hidden, ListCache(tuple(layers))
+
+        stacked_cache = _stack_layer_cache(kv_cache) if isinstance(kv_cache, ListCache) else kv_cache
+        cache_axes = stacked_cache.kv_pages.axes[1:]
 
         def layer_step(carry, layer_data):
             x, pages = carry
             layer, block, use_long = layer_data
             layer_pages = jax.lax.dynamic_index_in_dim(pages, layer, keepdims=False)
             cache = KvPageCache(hax.named(layer_pages, cache_axes))
-            x, cache = block.decode(
-                x, cache, batch_info, pos_ids.array, use_long, token_valid, implementation=self._paged_attention
-            )
+            x, cache = decode_layer(block, x, cache, use_long)
             pages = jax.lax.dynamic_update_index_in_dim(pages, cache.kv_pages.array, layer, axis=0)
             return (x, pages), None
 
-        initial = (hidden, kv_cache.kv_pages.array)
-        if self._unroll_decode and batch_info.is_decode:
+        initial = (hidden, stacked_cache.kv_pages.array)
+        if unroll:
             state = initial
             for layer_index, block in enumerate(self.transformer.blocks):
                 use_long = _is_long_attention_layer(layer_index, num_layers)
@@ -1210,17 +1253,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                 long_attention_layer_mask(num_layers),
             )
             (hidden, cache_pages), _ = jax.lax.scan(layer_step, initial, layer_data)
-        hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
-        updated_cache = StackedKvPageCache(hax.named(cache_pages, kv_cache.kv_pages.axes))
-        if logit_positions is not None:
-            rows = hidden[:, 0].at[logit_positions.array].get(out_sharding=P())
-            logits = jnp.einsum("...d,dv->...v", rows, self.transformer.output_proj, out_sharding=P())
-            return hax.named(logits, (*logit_positions.axes, self.Vocab)), updated_cache
-
-        logits = jnp.einsum(
-            "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
-        )
-        return hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), updated_cache
+        updated_cache = StackedKvPageCache(hax.named(cache_pages, stacked_cache.kv_pages.axes))
+        return hidden, _split_layer_cache(updated_cache) if isinstance(kv_cache, ListCache) else updated_cache
 
     def _inference_block(self, block: SnowballBlock) -> SnowballBlock:
         expert_size = _mesh_axis_size(_current_mesh(), "expert")
@@ -1238,6 +1272,23 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     def from_state_dict(self, state_dict: StateDict, prefix: Optional[str] = None) -> "SnowballLMHeadModel":
         new_tf = snowball_from_state_dict(self.transformer, state_dict, prefix=prefix)
         return dataclasses.replace(self, transformer=new_tf)
+
+
+def _split_layer_cache(cache: StackedKvPageCache) -> ListCache[KvPageCache]:
+    pages = cache.kv_pages
+    layer_sharding = P(*_STACKED_CACHE_SHARDING[1:])
+    return ListCache(
+        tuple(
+            KvPageCache(hax.named(reshard(layer, layer_sharding), pages.axes[1:]))
+            for layer in jnp.unstack(pages.array, axis=0)
+        )
+    )
+
+
+def _stack_layer_cache(caches: ListCache[KvPageCache]) -> StackedKvPageCache:
+    layer = Axis(_CACHE_LAYER_AXIS, len(caches))
+    pages = hax.stack(layer, [cache.kv_pages for cache in caches])
+    return StackedKvPageCache(hax.named(reshard(pages.array, _STACKED_CACHE_SHARDING), pages.axes))
 
 
 def _resize_axis(arr: jax.Array, axis: int, new_size: int, std: float, key) -> jax.Array:
