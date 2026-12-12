@@ -4,7 +4,8 @@
 """Grade an already extracted answer in process, without a sandbox or answer file.
 
 Callers own extraction: a text mode receives the answer text, ``structured_exact`` a decoded JSON
-value, ``predicted_action`` the final function calls and ``reasoning_markup`` a ``ReasoningReply``.
+value, ``predicted_action`` and ``pivot_tool_call`` the final function calls and ``reasoning_markup`` a
+``ReasoningReply``.
 Files a specification names, such as a JSON Schema, come from ``resources`` keyed by their path
 relative to the tests directory. Modes that execute code, call a model, or need a dataset package
 run only through the file grader.
@@ -29,9 +30,9 @@ from verifyit.spec import (
     MODE_DESCRIPTORS,
     EmptyOutputPolicy,
     FunctionCall,
+    FunctionCallSpec,
     JsonSchemaSpec,
     Mode,
-    PredictedActionSpec,
     ReasoningMarkupSpec,
     Spec,
     StructuredExactSpec,
@@ -80,9 +81,9 @@ def _grade(spec: Spec, candidate: Candidate, resources: Mapping[str, bytes]) -> 
     grader = getattr(mode_module(mode), entrypoints.grade)
     if isinstance(spec, StructuredExactSpec):
         return grader(spec, candidate)
-    if isinstance(spec, PredictedActionSpec):
+    if isinstance(spec, FunctionCallSpec):
         if not isinstance(candidate, tuple) or not all(isinstance(call, FunctionCall) for call in candidate):
-            raise TypeError("predicted_action grades a tuple of function calls")
+            raise TypeError(f"{mode} grades a tuple of function calls")
         return grader(spec, candidate)
     if isinstance(spec, ReasoningMarkupSpec):
         if not isinstance(candidate, ReasoningReply):

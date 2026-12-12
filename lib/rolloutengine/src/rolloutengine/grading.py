@@ -6,6 +6,7 @@
 import asyncio
 import os
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import Any
@@ -36,6 +37,10 @@ from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, Jud
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.machines import _attempt_machine
 from rolloutengine.models import TaskRolloutSpec
+
+JUDGE_GRADING_THREADS = 512
+"""Host judge calls block on HTTP; the event loop's default pool, at most 32 threads, would cap concurrent judging."""
+_JUDGE_EXECUTOR = ThreadPoolExecutor(max_workers=JUDGE_GRADING_THREADS, thread_name_prefix="judge-grading")
 
 
 def judge_connection(spec: TaskRolloutSpec) -> JudgeConnection:
@@ -123,7 +128,9 @@ async def _grade_rollout(
     grader = task.grader
     assert not isinstance(grader, NoGrader)
     if isinstance(grader, VerifyitGrader) and grades_with_judge(grader):
-        return await asyncio.to_thread(grade_remote_judge_answer, task, attempt, judge_connection(spec))
+        return await asyncio.get_running_loop().run_in_executor(
+            _JUDGE_EXECUTOR, grade_remote_judge_answer, task, attempt, judge_connection(spec)
+        )
     placement = grader.placement
     if placement is None:
         return await asyncio.to_thread(grade_answer, task, attempt)

@@ -62,6 +62,18 @@ DISPATCH_CASES = {
         (FunctionCall("lookup", {"id": 2}),),
         {},
     ),
+    Mode.PIVOT_TOOL_CALL: DispatchCase(
+        {"expected_calls": [{"name": "open_file", "arguments": {"path": "core.py"}}]},
+        (FunctionCall("open_file", {"path": "core.py"}),),
+        (FunctionCall("open_file", {"path": "utils.py"}),),
+        {},
+    ),
+    Mode.TERMINUS: DispatchCase(
+        {"expected_keystrokes": ["ls -la\n"]},
+        '{"analysis": "", "plan": "", "commands": [{"keystrokes": "ls -la\\n", "duration": 1.0}]}',
+        '{"analysis": "", "plan": "", "commands": [{"keystrokes": "rm -rf build\\n", "duration": 1.0}]}',
+        {},
+    ),
 }
 
 
