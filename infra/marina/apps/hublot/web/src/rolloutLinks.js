@@ -6,6 +6,12 @@ export function listParams(search) {
   return params;
 }
 
+export function latestLink(search) {
+  const next = new URLSearchParams(search);
+  next.delete('commit_id');
+  return '?' + next;
+}
+
 export function attemptLink(search, row, commitId, match) {
   const params = listParams(search);
   params.set('attempt', row.attempt_id);
@@ -42,6 +48,10 @@ export function taskLink(search, row, commitId) {
 const rankingKeys = { sort: 'rank', order: 'direction', page: 'tasksPage', term: 'filter' };
 const attemptKeys = { sort: 'sort', order: 'order', page: 'page', term: 'q' };
 
+export function hasRolloutDetail(params) {
+  return params.has('attempt') && params.has('rollout');
+}
+
 export function rolloutRequest(run, date, search) {
   const location = new URLSearchParams(search);
   location.set('run', run);
@@ -58,7 +68,7 @@ export function rolloutRequest(run, date, search) {
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0
     && requestedPage * ROLLOUT_PAGE_SIZE <= Number.MAX_SAFE_INTEGER ? requestedPage - 1 : 0;
   const term = location.get(keys.term) ?? '';
-  const detail = location.has('attempt') && location.has('rollout');
+  const detail = hasRolloutDetail(location);
   const params = new URLSearchParams({ run });
   if (date) params.set('date', date);
   if (location.has('commit_id')) params.set('commit_id', location.get('commit_id'));

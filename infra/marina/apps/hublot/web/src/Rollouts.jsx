@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { LiveStatus, usePoll } from './Live.jsx';
 import { flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table';
 import { ROLLOUT_COLUMNS, ROLLOUT_PAGE_SIZE, ROLLOUT_SEARCH_MAX_LENGTH, ROLLOUT_TASK_COLUMNS } from './contracts.js';
-import { attemptLink, listParams, rolloutRequest, taskLink, tasksLink } from './rolloutLinks.js';
+import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLink } from './rolloutLinks.js';
 import Conversation from './Conversation.jsx';
 import './rollouts.css';
 
@@ -241,6 +241,18 @@ function savedColumns() {
   return defaults;
 }
 
+function useColumns() {
+  const [columnVisibility, setColumnVisibility] = useState(savedColumns);
+  useEffect(() => {
+    try {
+      localStorage.setItem(columnKey, JSON.stringify(columnVisibility));
+    } catch {
+      // Keep the current selection in memory when storage is unavailable.
+    }
+  }, [columnVisibility]);
+  return [columnVisibility, setColumnVisibility];
+}
+
 function useRolloutRequest(path, query, read, following) {
   const [request, setRequest] = useState(null);
   const [retry, setRetry] = useState(0);
@@ -277,19 +289,12 @@ export default function Rollouts({ run, date, ended, runError, urlSearch: search
   const request = rolloutRequest(run, date, search);
   const { detail, query, path, term, keys, task, ranking, location } = request;
   const [input, setInput] = useState(term);
-  const [columnVisibility, setColumnVisibility] = useState(savedColumns);
+  const [columnVisibility, setColumnVisibility] = useColumns();
   const [paused, setPaused] = useState(false);
   const pinned = location.has('commit_id');
   const inspect = Boolean(term) || request.page > 0 || task !== null;
   const hold = paused || pinned || detail || inspect;
   const { current, reload } = useRolloutRequest(path, query, read, !hold && !ended);
-  useEffect(() => {
-    try {
-      localStorage.setItem(columnKey, JSON.stringify(columnVisibility));
-    } catch {
-      // Keep the current selection in memory when storage is unavailable.
-    }
-  }, [columnVisibility]);
   useEffect(() => { setInput(term); }, [term, path, task]);
   const data = current?.data;
   if (data?.commit_id) location.set('commit_id', data.commit_id);
@@ -319,9 +324,7 @@ export default function Rollouts({ run, date, ended, runError, urlSearch: search
   function latest() {
     setPaused(false);
     if (pinned) {
-      const next = new URLSearchParams(search);
-      next.delete('commit_id');
-      navigate('?' + next);
+      navigate(latestLink(search));
     } else {
       reload();
     }

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { hasRolloutDetail } from './rolloutLinks.js';
 import { LiveStatus, usePoll } from './Live.jsx';
 import { Flow } from './Flow.jsx';
 import { InspectorCard, MetricsProgress } from './Inspector.jsx';
@@ -227,6 +228,7 @@ function runLocation() {
     id: params.get('run') ?? '',
     date: params.get('date') ?? '',
     commitId: params.get('commit_id'),
+    detail: hasRolloutDetail(params),
     view: params.get('view') === 'rollouts' ? 'rollouts' : 'overview',
     search,
   };
@@ -343,6 +345,30 @@ function RunHeading({ model }) {
   );
 }
 
+function useRunRefresh(resolved, navigation, enabled, detailRequest, onRefresh) {
+  const [status, setStatus] = useState(null);
+  const { view, date, detail } = navigation;
+  const key = resolved && view + resolved.run.id;
+  const follow = enabled && resolved && resolved.run.end_ms == null && !(view === 'rollouts' && detail);
+  useEffect(() => setStatus(null), [key]);
+  usePoll(follow ? key : null, view === 'rollouts' ? 60000 : 15000, async (signal) => {
+    try {
+      await detailRequest.current?.done;
+      if (signal.aborted) return;
+      const result = await readForeground('run', lookupParams(resolved.run.id, date), { signal });
+      if (signal.aborted) return;
+      const changed = result.run.end_ms != null || result.window.to > resolved.window.to;
+      const next = view === 'overview' && changed ? await readOverview(result, signal) : null;
+      if (signal.aborted) return;
+      onRefresh(result, next);
+      setStatus({ checked: Date.now() });
+    } catch (error) {
+      if (!signal.aborted) setStatus((previous) => ({ ...previous, error: error.message }));
+    }
+  });
+  return status;
+}
+
 function App() {
   const [navigation, setNavigation] = useState(runLocation);
   const { id, date, view: runView } = navigation;
@@ -353,7 +379,6 @@ function App() {
   const [rolloutLocation, setRolloutLocation] = useState(null);
   const [paused, setPaused] = useState(false);
   const [checked, setChecked] = useState(null);
-  const [refreshError, setRefreshError] = useState('');
   const [overview, setOverview] = useState(null);
   const [resolution, setResolution] = useState(null);
   const resolved = resolution?.id === id && resolution.date === date && resolution.runView === runView
@@ -499,7 +524,6 @@ function App() {
     setDateHint(date);
     setInputError('');
     setPaused(false);
-    setRefreshError('');
     setChecked(null);
     setOverview(null);
     setResolution(null);
@@ -566,26 +590,13 @@ function App() {
     };
   }, [id, date, runView, runRequest]);
 
-  usePoll(resolved && load.state === 'ready' && !ended && (runView === 'rollouts' ? !new URLSearchParams(navigation.search).has('rollout') : !paused)
-    ? runView + resolved.run.id : null, runView === 'rollouts' ? 60000 : 15000, async (signal) => {
-    try {
-      await detailRequest.current?.done;
-      if (signal.aborted) return;
-      const result = await readForeground('run', lookupParams(resolved.run.id, date), { signal });
-      if (signal.aborted) return;
-      if (runView === 'overview' && (result.run.end_ms != null || result.window.to > overview.window.to)) {
-        const next = await readOverview(result, signal);
-        if (signal.aborted) return;
-        setOverview(next);
-        setRange(result.window);
-        setDetailRequests([]);
-      }
-      setResolution({ id, date, runView, result });
-      setRefreshError('');
-      setChecked(Date.now());
-    } catch (error) {
-      if (!signal.aborted) setRefreshError(error.message);
+  const refresh = useRunRefresh(resolved, navigation, load.state === 'ready' && !paused, detailRequest, (result, next) => {
+    if (next) {
+      setOverview(next);
+      setRange(result.window);
+      setDetailRequests([]);
     }
+    setResolution({ id, date, runView, result });
   });
 
   useEffect(() => {
@@ -862,13 +873,13 @@ function App() {
       </main>}
       {runView === 'rollouts' && resolved && <main className="rollouts-page">
         <Suspense fallback={<p role="status">Opening Rollouts…</p>}>
-          <Rollouts ended={ended} runError={refreshError} key={resolved.run.id} run={resolved.run.id} date={date} urlSearch={navigation.search}
+          <Rollouts ended={ended} runError={refresh?.error} key={resolved.run.id} run={resolved.run.id} date={date} urlSearch={navigation.search}
             read={readForeground} navigate={navigate} followLink={followLink} />
         </Suspense>
       </main>}
       {runView === 'overview' && model && range && <main className="dashboard">
-        <LiveStatus ended={ended} paused={paused} checked={checked} latest={model.window.to - 1}
-          error={refreshError} waiting={!model.phases.length && model.window.to - model.window.from <= MIN_WINDOW_MS} onPause={() => setPaused(true)}
+        <LiveStatus ended={ended} paused={paused} checked={refresh?.checked ?? checked} latest={model.window.to - 1}
+          error={refresh?.error} waiting={!model.phases.length && model.window.to - model.window.from <= MIN_WINDOW_MS} onPause={() => setPaused(true)}
           onResume={ended ? null : () => { setPaused(false); setPoint(null); setRange(model.window); }} />
         <TimeBar loaded={model.window} range={range} setRange={selectRange} cursor={cursor}
           waits={waits} origin={origin} hasRunStart={model.run.start_ms != null}
