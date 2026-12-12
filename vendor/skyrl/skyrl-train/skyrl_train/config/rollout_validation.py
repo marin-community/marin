@@ -34,8 +34,6 @@ def validate_groups_per_family(cfg: DictConfig) -> dict[str, int]:
     ):
         raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires family names and positive integer counts")
     if groups_per_family:
-        if cfg.trainer.rollout_buffer.batch_policy != BatchPolicy.FULL_BATCH:
-            raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires batch_policy={BatchPolicy.FULL_BATCH}")
         batch_size = cfg.trainer.train_batch_size
         if sum(groups_per_family.values()) != batch_size:
             raise ValueError(

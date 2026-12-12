@@ -320,9 +320,37 @@ prompt for each group slot in the window and one spare after dataset preparation
 
 Set `trainer.rollout_buffer.groups_per_family` for fixed numbers of prompt groups per task family in
 each training batch. Each Parquet training row supplies its `family`. The counts must sum to
-`trainer.train_batch_size`. Use `batch_policy: full_batch` and leave `data.sampling.kind` unset.
-Apply the prompt minimum to each family using its group count per batch. A rejected group releases
-a slot in its own family.
+`trainer.train_batch_size`. Leave `data.sampling.kind` unset. Each family needs at least
+`(max_staleness_steps + 1) * groups_per_family[family] + 1` distinct prompts.
+
+The default `full_batch` policy waits for the groups leased for each batch. To fill each family’s
+slots in commit order, set `trainer.rollout_buffer.batch_policy` to `rolling`. For example, a
+SkyRL training config with four groups per batch can use this mix.
+
+```yaml
+trainer:
+  train_batch_size: 4
+  rollout_buffer:
+    batch_policy: rolling
+    max_staleness_steps: 1
+    groups_per_family: {math: 2, code: 2}
+```
+
+With three math groups and one code group ready, the batch waits for a second code group.
+The third math group goes to the next batch. A code group leased for that next batch can
+fill the current one. This can shorten the wait, but faster groups within a family can train
+more often. With zero staleness, both policies fill only the current batch.
+
+A late group joins the earliest batch with room in its family. If that batch is more than
+`max_staleness_steps` steps past the group’s policy step, the buffer discards the group.
+The loader retries its prompt up to `trainer.rollout_buffer.max_stale_retries` times in a row.
+After that the prompt waits for its next turn in the prompt order. A rejection frees capacity
+in the same family.
+
+For Mochi’s `train-long-agentic` preset, [pass a setting](../recipes/rl-experiments.md#change-one-input)
+with `--set trainer.rollout_buffer.batch_policy=rolling`. The runner derives the counts from
+the preset’s batch mix and batch size.
+
 Each family draws prompts from its own seeded passes. Checkpoints retain the position in each
 family’s order. Omit the family counts to use the configured prompt order, including curriculum sampling.
 

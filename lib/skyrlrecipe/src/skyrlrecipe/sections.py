@@ -444,8 +444,8 @@ class RolloutBuffer(Section):
     batch_policy: Literal["full_batch", "rolling"] = field("full_batch")
     """How committed groups form batches when max_staleness_steps > 0. full_batch trains each step on exactly the
     groups leased for it, waiting for the slowest, so training never favors rollouts that finish quickly. rolling
-    fills each batch in commit order and regenerates groups that miss the staleness window, so a slow rollout
-    never blocks training, but quick rollouts train more often and at lower staleness."""
+    fills slots in commit order within each family when groups_per_family is set, or across the whole batch
+    otherwise. This favors quick rollouts. The loader retries prompts that miss the staleness window."""
     max_stale_retries: int = field(1)
     """How many times in a row rolling regenerates a prompt whose group missed the staleness window; after that the
     prompt waits until the prompt order offers it again."""
