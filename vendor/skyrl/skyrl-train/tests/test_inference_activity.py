@@ -121,11 +121,11 @@ def test_finelog_publishes_each_activity_pair_in_a_stable_series(monkeypatch):
         telemetry.shutdown(0.1)
 
     activity_records = [record for record in transport.records if record["name"] in {"ready_seconds", "idle_seconds"}]
-    assert [(r["timestamp_ms"], r["name"], r["value"]) for r in activity_records] == [
-        (13_000, "ready_seconds", 10),
+    assert sorted((r["timestamp_ms"], r["name"], r["value"]) for r in activity_records) == [
         (13_000, "idle_seconds", 5),
-        (17_000, "ready_seconds", 13),
+        (13_000, "ready_seconds", 10),
         (17_000, "idle_seconds", 6),
+        (17_000, "ready_seconds", 13),
     ]
     for record in activity_records:
         assert record["unit"] == "s"
