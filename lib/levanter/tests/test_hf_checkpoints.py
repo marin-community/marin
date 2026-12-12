@@ -908,3 +908,20 @@ def test_lm_export_applies_config_overrides_after_tokenizer_metadata(tmp_path):
     saved = HfGpt2Config.from_pretrained(tmp_path)
     assert saved.eos_token_id == 4
     assert saved.bos_token_id == tokenizer.bos_token_id
+
+
+def test_from_hf_loads_the_named_tokenizer_for_a_tokenizer_free_checkpoint(tmp_path, local_gpt2_tokenizer_path):
+    """from_hf must accept an explicitly named tokenizer for exports without tokenizer files.
+
+    Marin's LevanterBackend resolves the model class with from_hf before it loads the serving
+    tokenizer, so a tokenizer-free export needs the named source at converter-construction time.
+    Inferring from the checkpoint itself fails there: there are no tokenizer files to load.
+    """
+    weights = tmp_path / "export"
+    weights.mkdir()
+    (weights / "config.json").write_text(json.dumps({"model_type": "llama"}))
+
+    converter = HfLmCheckpointConverter.from_hf(str(weights), tokenizer=str(local_gpt2_tokenizer_path))
+
+    named_tokenizer = hf_checkpoints.load_tokenizer(str(local_gpt2_tokenizer_path))
+    assert converter.Vocab.size == len(named_tokenizer)

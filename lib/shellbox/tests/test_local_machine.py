@@ -43,6 +43,7 @@ from shellbox.backends.local.python_environment import (
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpRequest, HttpResponse, serve_http
+from shellbox.image import PreparedImage
 from shellbox.machine import (
     Command,
     DockerImage,
@@ -1732,7 +1733,7 @@ def test_repeated_download_preserves_existing_host_directory_permissions(
 
 
 @pytest.fixture
-def executable_oci_image(oci_image):
+def busybox_layer() -> bytes:
     busybox = shutil.which("busybox")
     if busybox is None:
         pytest.skip("The offline executable image requires busybox-static; the Shellbox CI lane installs it")
@@ -1749,8 +1750,13 @@ def executable_oci_image(oci_image):
         entry = tarfile.TarInfo("etc")
         entry.type, entry.mode = tarfile.DIRTYPE, 0o755
         output.addfile(entry)
+    return archive.getvalue()
+
+
+@pytest.fixture
+def executable_oci_image(oci_image, busybox_layer):
     return oci_image(
-        (archive.getvalue(),),
+        (busybox_layer,),
         {
             "Env": ["IMAGE_VALUE=from-image"],
             "WorkingDir": "/app",
@@ -1831,6 +1837,41 @@ def test_prepared_local_task_applies_startup_overrides_with_private_writable_roo
     assert {
         path.relative_to(image.layout): path.read_bytes() for path in image.layout.rglob("*") if path.is_file()
     } == original
+
+
+def test_prepared_local_images_use_host_resolver_and_run_apt_as_root(oci_image, busybox_layer):
+    """Prepared images resolve names like the host, and APT keeps uid 0 (the namespace has no ``_apt`` uid)."""
+    umoci = shutil.which("umoci")
+    if umoci is None:
+        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as output:
+        for directory in ("etc/apt", "etc/apt/apt.conf.d"):
+            entry = tarfile.TarInfo(directory)
+            entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+            output.addfile(entry)
+        entry = tarfile.TarInfo("etc/resolv.conf")
+        entry.type, entry.linkname = tarfile.SYMTYPE, "/run/missing/resolv.conf"
+        output.addfile(entry)
+    images = {
+        "apt": oci_image((busybox_layer, archive.getvalue()), {"User": "0:0"}),
+        "no-apt": oci_image((busybox_layer,), {"User": "0:0"}),
+    }
+    factory = make_factory(umoci=Path(umoci))
+
+    async def configuration(image: PreparedImage, path: str) -> tuple[int, bytes]:
+        machine = await factory.create(MachineSpec(image, workdir="", network=NetworkPolicy.DENY))
+        try:
+            result = await machine.run(Command(("sh", "-c", f"cat {path}")))
+            return result.exit_code, result.stdout
+        finally:
+            await machine.close()
+
+    apt_configuration = "/etc/apt/apt.conf.d/*"
+    assert asyncio.run(configuration(images["apt"], apt_configuration)) == (0, b'APT::Sandbox::User "root";\n')
+    assert asyncio.run(configuration(images["no-apt"], apt_configuration))[0] != 0
+    for image in images.values():
+        assert asyncio.run(configuration(image, "/etc/resolv.conf")) == (0, Path("/etc/resolv.conf").read_bytes())
 
 
 def test_prepared_local_images_run_root_user_aliases_and_reject_nonroot(executable_oci_image):

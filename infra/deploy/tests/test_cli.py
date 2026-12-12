@@ -19,7 +19,6 @@ class DeploymentRecord:
     pulumi: Path
     config: Path
     environment: Path
-    gcloud: Path
 
 
 @pytest.fixture
@@ -44,36 +43,24 @@ exit "${PULUMI_EXIT:-0}"
     )
     pulumi.chmod(0o755)
 
-    gcloud = tmp_path / "gcloud"
-    gcloud.write_text(
-        """#!/bin/sh
-printf '%s\\n' "$@" > "$GCLOUD_RECORD"
-printf '%s' cloudflare-token
-"""
-    )
-    gcloud.chmod(0o755)
-
     record = DeploymentRecord(
         pulumi=tmp_path / "pulumi-record",
         config=tmp_path / "pulumi-config-record",
         environment=tmp_path / "pulumi-environment-record",
-        gcloud=tmp_path / "gcloud-record",
     )
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setenv("PULUMI_RECORD", str(record.pulumi))
     monkeypatch.setenv("PULUMI_CONFIG_RECORD", str(record.config))
     monkeypatch.setenv("PULUMI_ENVIRONMENT_RECORD", str(record.environment))
-    monkeypatch.setenv("GCLOUD_RECORD", str(record.gcloud))
     return record
 
 
 @pytest.mark.parametrize(
     ("service", "stack"),
     [
-        ("ducky", "ducky-marin"),
-        ("grafana", "marin-grafana"),
-        ("loom", "marin-loom"),
-        ("xprof", "xprof-marin"),
+        ("control-plane", "cw-us-east-02a"),
+        ("loom-cw", "cw-us-east-02a"),
+        ("openbao-config", "cw-us-east-02a"),
     ],
 )
 def test_service_rollout_applies_stack_from_project_directory(
@@ -106,19 +93,15 @@ def test_service_rollout_applies_stack_from_project_directory(
     assert not config_file.exists()
 
 
-def test_service_rollout_loads_secret_environment(deployment_record: DeploymentRecord) -> None:
-    result = CliRunner().invoke(cli, ["marina", "rollout"])
+def test_service_rollout_passes_ambient_environment(
+    deployment_record: DeploymentRecord, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "ambient-cloudflare-token")
+
+    result = CliRunner().invoke(cli, ["control-plane", "rollout"])
 
     assert result.exit_code == 0, result.output
-    assert deployment_record.gcloud.read_text().splitlines() == [
-        "secrets",
-        "versions",
-        "access",
-        "latest",
-        "--secret=cloudflare-oa-dns-token",
-        "--project=hai-gcp-models",
-    ]
-    assert deployment_record.environment.read_text() == "cloudflare-token"
+    assert deployment_record.environment.read_text() == "ambient-cloudflare-token"
 
 
 def test_service_rollout_preserves_pulumi_failure_exit_code(
@@ -126,6 +109,6 @@ def test_service_rollout_preserves_pulumi_failure_exit_code(
 ) -> None:
     monkeypatch.setenv("PULUMI_EXIT", "42")
 
-    result = CliRunner().invoke(cli, ["marina", "rollout"])
+    result = CliRunner().invoke(cli, ["loom-cw", "rollout"])
 
     assert result.exit_code == 42

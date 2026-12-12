@@ -614,7 +614,7 @@ def test_curated_group_submission_declares_resources_and_source_egress(
         launch_module.launch_group(batch, client)
 
     (request,) = requests
-    assert request.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
+    assert request.container_profile == job_pb2.CONTAINER_PROFILE_UNSPECIFIED
     assert request.constraints[0].value.string_value == "cw-rno2a"
     assert {rule.domain for rule in request.egress_allow} == expected_hosts
 
@@ -946,6 +946,137 @@ def test_agent_launch_budgets_the_window_the_server_runs(agent_command, submitte
     (evaluation,) = batch.evaluations
     # The agent context limit is the served window; for the YAML window of 32768, the protocol caps it at 24576.
     assert evaluation.identity.eval_ref.curated.agent.max_input_tokens == 16384
+
+
+def test_full_context_agent_launch_budgets_served_window_above_capped_protocol(tmp_path, submitted_batches, monkeypatch):
+    model = replace(
+        _agent_model(),
+        serve=replace(_agent_model().serve, max_model_len=131072),
+        generation=replace(_agent_model().generation, max_gen_toks=65536),
+    )
+    monkeypatch.setattr("experiments.evaluation.cli.models", lambda: {"agent-model": model})
+    selection = tmp_path / "full_context.yaml"
+    selection.write_text(
+        "evaluations:\n" "  tb2:\n" "    benchmark: terminal-bench-2.1\n" "    protocol: full-context\n"
+    )
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "agent-model",
+            "--evaluation-config",
+            str(selection),
+            "--evals",
+            "tb2",
+            "--platform",
+            "gpu",
+            "--accelerator",
+            "H100x1",
+            "--records-prefix",
+            str(tmp_path / "records"),
+            "--no-wait",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    (evaluation,) = batch.evaluations
+    agent = evaluation.identity.eval_ref.curated.agent
+    assert agent.max_input_tokens == 131072
+    assert agent.max_output_tokens == 32768
+
+
+@pytest.mark.parametrize(
+    "benchmark,harness,trials",
+    [
+        ("ds-1000", "terminus-2", 1),
+        ("ot-tblite", "terminus-2", 3),
+        ("swebench-multilingual", "terminus-2", 1),
+        ("swebench-multilingual-100", "terminus-2", 1),
+        ("swebench-pro", "mini-swe-agent", 1),
+        ("swebench-pro-200", "mini-swe-agent", 1),
+        ("swebench-pro-hard", "mini-swe-agent", 1),
+        ("swebench-pro-smoke", "mini-swe-agent", 1),
+        ("swebench-science", "pi", 1),
+        ("terminal-bench-2.1", "terminus-2", 3),
+    ],
+)
+def test_full_context_catalog_entries_declare_uncapped_window_and_32k_reply(benchmark, harness, trials):
+    (source,) = evaluation_benchmarks()[benchmark].resolve("full-context")
+    cfg = source.config
+    assert cfg is not None
+    assert cfg.agent is not None
+    assert cfg.agent.harness.kind == harness
+    assert cfg.agent.max_input_tokens is None
+    assert cfg.agent.limits.total_turn_timeout is None
+    assert cfg.protocol.sampling is not None
+    assert cfg.protocol.sampling.max_tokens == 32768
+    assert cfg.protocol.trials.count == trials
+
+
+def test_pi_full_context_rejects_small_window_without_tool_history_headroom(tmp_path, submitted_batches, monkeypatch):
+    pi_model = replace(
+        _agent_model(),
+        serve=replace(_agent_model().serve, max_model_len=32768),
+        generation=replace(_agent_model().generation, max_gen_toks=32768),
+        agent=replace(_agent_model().agent, agent_kwargs={"thinking_format": "qwen-chat-template"}),
+    )
+    monkeypatch.setattr("experiments.evaluation.cli.models", lambda: {"pi-32k": pi_model})
+    selection = tmp_path / "pi_full_context.yaml"
+    selection.write_text(
+        "evaluations:\n" "  swebench-science:\n" "    benchmark: swebench-science\n" "    protocol: full-context\n"
+    )
+    result = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "pi-32k",
+            "--evaluation-config",
+            str(selection),
+            "--evals",
+            "swebench-science",
+            "--platform",
+            "gpu",
+            "--accelerator",
+            "H100x1",
+            "--records-prefix",
+            str(tmp_path / "records"),
+            "--no-wait",
+        ],
+    )
+    assert result.exit_code != 0
+    assert "32767" in result.output and "32768" in result.output
+    assert not submitted_batches
+
+    # A 65,536-token window leaves 32,768 tokens of prompt/tool-history headroom for Pi full-context.
+    pi_64k = replace(pi_model, serve=replace(pi_model.serve, max_model_len=65536))
+    monkeypatch.setattr("experiments.evaluation.cli.models", lambda: {"pi-64k": pi_64k})
+    ok = CliRunner().invoke(
+        cli,
+        [
+            "launch",
+            "--model",
+            "pi-64k",
+            "--evaluation-config",
+            str(selection),
+            "--evals",
+            "swebench-science",
+            "--platform",
+            "gpu",
+            "--accelerator",
+            "H100x1",
+            "--records-prefix",
+            str(tmp_path / "records"),
+            "--no-wait",
+        ],
+    )
+    assert ok.exit_code == 0, ok.output
+    (batch,) = submitted_batches
+    (evaluation,) = batch.evaluations
+    assert evaluation.identity.eval_ref.curated.agent.max_input_tokens == 65536
+    assert evaluation.identity.eval_ref.curated.agent.max_output_tokens == 32768
 
 
 def test_agent_launch_requires_the_served_context_window(agent_command, submitted_batches, monkeypatch):

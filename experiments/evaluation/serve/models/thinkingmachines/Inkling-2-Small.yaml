@@ -1,8 +1,9 @@
 # Inkling 2 Small: 594B-A17B multimodal MoE in its native NVFP4 checkpoint (393 GB), 1M context, served
 # text-only on one 4x GB200 node at TP4 as in the vLLM recipe. Inkling support is not in a vLLM release
 # yet, so this pins an upstream nightly that includes it; replace the pin with vLLM 0.35.0 once it ships.
-# The template's reasoning_effort runs from none (no reasoning) to max and defaults to high, so
-# thinking-off benchmarks use none.
+# The template's reasoning_effort runs from none (no reasoning) to max and defaults to high (0.9);
+# the server sets xhigh (0.99) by default so chat and agent harnesses use full effort, while
+# thinking-off benchmarks override it with none.
 # The repo ships an mtp.safetensors draft head outside its weight index, which object-store streaming
 # would load as model weights, so weights are staged to local disk and loaded through the index.
 name: inkling-2-small
@@ -32,6 +33,12 @@ serve:
     commit: 12eb1d4eec9288b21f5d6d0ac31ffe84f47d91da
     torch_backend: cu132
     cuda_toolchain_version: 13.2.78
+  # Inkling's template defaults to high (0.9); serve xhigh (0.99) by default so agent harnesses use it too,
+  # while per-request overrides such as reasoning_effort=none still win.
+  vllm_extra_args:
+  - --default-chat-template-kwargs
+  - '{"reasoning_effort":"xhigh"}'
 agent:
   agent_kwargs:
     thinking_format: chat-template
+    interleaved_thinking: true

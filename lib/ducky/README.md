@@ -156,35 +156,9 @@ explicit small columns, answer `count(*)` from parquet footers, and truncate tex
 
 ## Deploy
 
-Ducky deploys through Pulumi: the `infra/ducky` project declares it as an always-on Iris
-job (`iac.iris.service.IrisService`), with the job shape and `DUCKY_*` task environment in
-the committed `infra/ducky/Pulumi.ducky-marin.yaml`. CI supplies the five repository secrets
-to the deploy process, which resolves their `env:` references only when submitting the Iris
-job. CI rolls the stack on merge to main (`ops-pulumi-rollout.yaml`). Use the workflow for a
-normal manual redeploy because it supplies the production identity and repository secrets. To
-force a redeploy with unchanged code, dispatch it with a `deploy_generation` override. The
-deploy builds the Vue dashboard itself on every roll (node/npm required on the deploying
-machine).
-
-```bash
-gh workflow run ops-pulumi-rollout.yaml --ref main \
-  -f service=ducky -f deploy_generation=1
-```
-
-A local deploy is for deliberately rolling an unmerged checkout. The five credentials are
-held in GitHub rather than Secret Manager, so it requires `DUCKY_GCS_HMAC_KEY_ID`,
-`DUCKY_GCS_HMAC_SECRET`, `R2_KEY_ID`, `R2_KEY_SECRET`, and `DUCKY_CW_SECRET_KEY` in the
-operator environment:
-
-```bash
-uv run --all-packages --extra deploy marin-deploy ducky rollout
-```
-
-The stack uses the shared `marin-iac-key` KMS secrets provider. The operator needs
-`roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key; no passphrase is used.
-
-Runtime config still arrives as `DUCKY_*` env vars — see `config.py`; the stack yaml is
-where the values are set.
+The Pulumi stack in `infra/ducky/Pulumi.yaml` has its state backend disabled
+(`file:///dev/null/marin-iac-disabled`). Runtime configuration is supplied
+through `DUCKY_*` environment variables (see `config.py`).
 
 ## Notes
 

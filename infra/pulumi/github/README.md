@@ -36,24 +36,22 @@ secret name at one scope unless a repository override has a separate owner and r
 
 ## Slack alert webhook
 
-`SLACK_WEBHOOK_URL` uses a dedicated incoming webhook bound to `#marin-alerts`. Its recoverable
-plaintext is `marin-github-alerts-slack-webhook` in Secret Manager; Pulumi stores only ciphertext
-sealed to the organization Actions public key. Do not reuse `marin-grafana-slack-webhook`: that
-retired webhook is bound to `#marin-eng`.
+`SLACK_WEBHOOK_URL` uses a dedicated incoming webhook bound to `#marin-alerts`.
+Pulumi stores only ciphertext sealed to the organization Actions public key. Do
+not reuse `marin-grafana-slack-webhook`: that retired webhook is bound to
+`#marin-eng`.
 
-To rotate the webhook, add a Secret Manager version and seal that version to the organization
-Actions public key without writing plaintext to disk:
+To rotate the webhook, seal the webhook URL to the organization Actions public
+key without writing plaintext to disk (reading the URL from OpenBao or stdin):
 
 ```bash
 gh api orgs/marin-community/actions/secrets/public-key --jq .key_id
-gcloud secrets versions access <version> \
-  --project=hai-gcp-models \
-  --secret=marin-github-alerts-slack-webhook \
+bao kv get -field=url secret/github/slack-alert-webhook \
   | gh secret set SLACK_WEBHOOK_URL --org marin-community --no-store
 ```
 
-Update the organization credential declaration with the printed public-key ID, ciphertext, and
-pinned Secret Manager version:
+Update the organization credential declaration with the printed public-key ID
+and sealed ciphertext:
 
 ```yaml
 - name: SLACK_WEBHOOK_URL
@@ -63,8 +61,8 @@ pinned Secret Manager version:
   visibility: all
   key_id: <public-key-id>
   value_encrypted: <sealed-ciphertext>
-  source_kind: gcp-secret
-  source_ref: gcp-secret://projects/hai-gcp-models/secrets/marin-github-alerts-slack-webhook/versions/1
+  source_kind: manual
+  source_ref: openbao:secret/github/slack-alert-webhook
   disposition: keep
   note: Routes GitHub Actions alerts to #marin-alerts.
 ```
