@@ -32,10 +32,9 @@ from finestore.rl.rollouts import (
 )
 from rigging.filesystem.storage_path import StoragePath
 
-from .query_contract import RolloutSort
+from .query_contract import RolloutSort, RolloutTaskSort
 
 INDEX_IDLE_TIMEOUT = 30 * 60
-INDEX_COUNT = 1
 INDEX_MAX_PAGES = 393_216  # 1.5 GiB at SQLite's 4 KiB page size.
 SEARCH_COUNT = 3
 _CONVERSATION_BATCH_SIZE = 64
@@ -65,14 +64,25 @@ CREATE TABLE attempts (
     attempt_id TEXT NOT NULL, rollout_id TEXT NOT NULL, task_id TEXT NOT NULL,
     phase TEXT NOT NULL, evaluation TEXT, step INTEGER, outcome TEXT NOT NULL, reward REAL,
     harness TEXT NOT NULL, retry_index INTEGER NOT NULL, stop_reason TEXT NOT NULL, finished_at_ms INTEGER NOT NULL,
+    group_id TEXT NOT NULL, repetition_index INTEGER NOT NULL, error_type TEXT, conversation_seconds REAL,
     generated_tokens INTEGER NOT NULL DEFAULT 0, longest_response_tokens INTEGER NOT NULL DEFAULT 0,
     tool_calls INTEGER NOT NULL DEFAULT 0
 );
+CREATE VIEW task_attempts AS
+    SELECT *, dense_rank() OVER (
+        PARTITION BY task_id, phase, evaluation ORDER BY attempt_id, group_id, repetition_index
+    ) AS sample FROM attempts;
 """
 
 type JsonPath = tuple[str | int, ...]
 type SearchField = tuple[JsonPath, str]
-type RunLookup = tuple[str, str | None]
+type RunLookup = tuple[str, str | None, str | None]
+
+
+class TaskKey(NamedTuple):
+    task_id: str
+    phase: str
+    evaluation: str | None
 
 
 @dataclass(frozen=True)
@@ -128,6 +138,9 @@ class RolloutRow(TypedDict):
     reward: float | None
     harness: str
     retry_index: int
+    sample: int | None
+    error_type: str | None
+    conversation_seconds: float | None
     stop_reason: str
     finished_at_ms: int
     generated_tokens: int
@@ -140,6 +153,25 @@ class RolloutPage(TypedDict):
     state: Literal["ready"]
     total: int
     rows: list[RolloutRow]
+
+
+class TaskRow(TypedDict):
+    task_id: str
+    phase: str
+    evaluation: str | None
+    samples: int
+    retries: int
+    attempts: int
+    failures: int
+    longest_response_tokens: int
+    conversation_seconds: float | None
+    measured: int
+
+
+class TaskPage(TypedDict):
+    state: Literal["ready"]
+    total: int
+    rows: list[TaskRow]
 
 
 def archive_path(value: object) -> StoragePath | None:
@@ -268,12 +300,18 @@ def _search_fields(messages: Sequence[_SearchEntry]) -> Iterator[SearchField]:
                 yield (*path, "invalid_message_json"), text
 
 
+def conversation_seconds(attempt: RolloutAttempt) -> float | None:
+    """Return the measured span of model calls, including gaps between turns."""
+    return next((metric.value for metric in attempt.metrics if metric.name == "timing/conversation"), None)
+
+
 def _index_attempt(db: sqlite3.Connection, attempt: RolloutAttempt) -> int:
     row_id = db.execute(
         """INSERT INTO attempts (
             attempt_id, rollout_id, task_id, phase, evaluation, step, outcome, reward,
-            harness, retry_index, stop_reason, finished_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            harness, retry_index, stop_reason, finished_at_ms, group_id, repetition_index,
+            error_type, conversation_seconds
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             attempt.attempt_id,
             attempt.rollout_id,
@@ -287,6 +325,10 @@ def _index_attempt(db: sqlite3.Connection, attempt: RolloutAttempt) -> int:
             attempt.retry_index,
             attempt.stop_reason,
             attempt.finished_at_ms,
+            attempt.group_id,
+            attempt.repetition_index,
+            attempt.failure.exception_type if attempt.failure else None,
+            conversation_seconds(attempt),
         ),
     ).lastrowid
     assert row_id is not None
@@ -445,6 +487,9 @@ def _rollout_row(hit: sqlite3.Row, searched: bool) -> RolloutRow:
         reward=hit["reward"],
         harness=hit["harness"],
         retry_index=hit["retry_index"],
+        sample=hit["sample"],
+        error_type=hit["error_type"],
+        conversation_seconds=hit["conversation_seconds"],
         stop_reason=hit["stop_reason"],
         finished_at_ms=hit["finished_at_ms"],
         generated_tokens=hit["generated_tokens"],
@@ -458,6 +503,28 @@ def _rollout_row(hit: sqlite3.Row, searched: bool) -> RolloutRow:
     return row
 
 
+def task_page(
+    path: Path, *, term: str, sort: RolloutTaskSort, order: Literal["asc", "desc"], offset: int, limit: int
+) -> TaskPage:
+    """Rank tasks across the snapshot. Each sample keeps its number through retries."""
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.create_function("casefold", 1, str.casefold)
+        groups = """WHERE (? = '' OR instr(casefold(task_id), ?)) GROUP BY task_id, phase, evaluation"""
+        terms = (term, term.casefold())
+        [total] = db.execute(f"SELECT count(*) FROM (SELECT 1 FROM attempts {groups})", terms).fetchone()
+        selected = db.execute(
+            f"""SELECT task_id, phase, evaluation, max(sample) AS samples, count(*) AS attempts,
+                       sum(retry_index > 0) AS retries, sum(outcome != 'graded' OR error_type IS NOT NULL) AS failures,
+                       max(longest_response_tokens) AS longest_response_tokens,
+                       max(conversation_seconds) AS conversation_seconds, count(conversation_seconds) AS measured
+                FROM task_attempts {groups}
+                ORDER BY {sort.value} {order} NULLS LAST, task_id, phase, evaluation LIMIT ? OFFSET ?""",
+            (*terms, limit, offset),
+        )
+        return {"state": "ready", "total": total, "rows": [cast(TaskRow, dict(row)) for row in selected]}
+
+
 def rollout_page(
     path: Path,
     *,
@@ -466,12 +533,13 @@ def rollout_page(
     order: Literal["asc", "desc"],
     offset: int,
     limit: int,
+    task: TaskKey | None = None,
 ) -> RolloutPage:
     """Page the summary or its text matches in a stable sort order."""
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         joins = ""
-        match_columns = ""
+        extra_columns = ""
         if matches is not None:
             db.execute(
                 """CREATE TEMP TABLE hits (
@@ -481,12 +549,20 @@ def rollout_page(
             )
             db.executemany("INSERT INTO hits VALUES (?, ?, ?, ?, ?)", matches)
             joins = "JOIN hits USING (attempt_id, rollout_id)"
-            match_columns = ", hits.conversation_index, hits.path, hits.snippet"
-        [total] = db.execute(f"SELECT count(*) FROM attempts {joins}").fetchone()
+            extra_columns = ", hits.conversation_index, hits.path, hits.snippet"
+        source = "attempts"
+        where = ""
+        if task is not None:
+            source = "task_attempts"
+            where = "WHERE task_id = ? AND phase = ? AND evaluation IS ?"
+        else:
+            extra_columns += ", NULL AS sample"
+        filters = task or ()
+        [total] = db.execute(f"SELECT count(*) FROM {source} {joins} {where}", filters).fetchone()
         selected = db.execute(
-            f"""SELECT attempts.* {match_columns} FROM attempts {joins}
-                ORDER BY attempts.{sort.value} {order} NULLS LAST, attempts.id LIMIT ? OFFSET ?""",
-            (limit, offset),
+            f"""SELECT a.* {extra_columns} FROM {source} AS a {joins} {where}
+                ORDER BY {sort.value} {order} NULLS LAST, a.retry_index, a.id LIMIT ? OFFSET ?""",
+            (*filters, limit, offset),
         )
         return {"state": "ready", "total": total, "rows": [_rollout_row(hit, matches is not None) for hit in selected]}
 
@@ -496,6 +572,8 @@ class RolloutSummary:
 
     def __init__(self, view: ReadView):
         self.view = view
+        assert view.token is not None
+        self.commit_id = view.token.commit_id
         self.directory = TemporaryDirectory(prefix="hublot-rollouts-")
         self.path = Path(self.directory.name) / "index.sqlite3"
         self._search_lock = threading.Lock()
@@ -503,6 +581,10 @@ class RolloutSummary:
         try:
             with closing(sqlite3.connect(self.path)) as db:
                 _build_summary(view, db)
+                self.has_timing = (
+                    db.execute("SELECT 1 FROM attempts WHERE conversation_seconds IS NOT NULL LIMIT 1").fetchone()
+                    is not None
+                )
         except BaseException:
             self.directory.cleanup()
             raise
@@ -528,53 +610,61 @@ class RolloutSummary:
                 self._searches.pop(term)
 
 
+@dataclass
+class _IndexBuild:
+    key: RunLookup
+    future: Future[RolloutSummary | None]
+    accessed: float
+
+    def prepared(self) -> RolloutSummary | None:
+        if self.future.done() and self.future.exception() is None:
+            return self.future.result()
+        return None
+
+    def matches(self, key: RunLookup) -> bool:
+        if self.key == key:
+            return True
+        # A list opened at HEAD gains a pinned URL as soon as the first page arrives.
+        if self.key[:2] == key[:2] and key[2] is not None:
+            index = self.prepared()
+            return index is not None and index.commit_id == key[2]
+        return False
+
+
 class RolloutIndexes:
-    """Share one build at a time and retain a small number of recent indexes."""
+    """Share a single summary across lists, task rankings and details for the same snapshot."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hublot-rollouts")
         self.search_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hublot-rollout-search")
-        self._recent: OrderedDict[RunLookup, tuple[Future[RolloutSummary | None], float]] = OrderedDict()
+        self._current: _IndexBuild | None = None
 
     def start(
         self, key: RunLookup, build: Callable[[], RolloutSummary | None]
     ) -> tuple[Future[RolloutSummary | None], bool]:
-        """Return the active future and whether it belongs to the requested run."""
+        """Return the active future and whether it belongs to the requested snapshot."""
         with self._lock:
             now = time.monotonic()
-            for old, (future, accessed) in tuple(self._recent.items()):
-                if future.done() and now - accessed >= INDEX_IDLE_TIMEOUT:
-                    self._recent.pop(old)
-            if key in self._recent:
-                future, _ = self._recent[key]
-                self._recent[key] = future, now
-                self._recent.move_to_end(key)
-                return future, True
-            for future, _ in self._recent.values():
-                if not future.done():
-                    return future, False
-            if len(self._recent) >= INDEX_COUNT:
-                self._recent.popitem(last=False)
-            future = self._executor.submit(build)
-            self._recent[key] = future, now
-            return future, True
+            current = self._current
+            if current is not None:
+                if not current.future.done():
+                    return current.future, current.key == key
+                if now - current.accessed < INDEX_IDLE_TIMEOUT and current.matches(key):
+                    current.accessed = now
+                    return current.future, True
+            self._current = _IndexBuild(key, self._executor.submit(build), now)
+            return self._current.future, True
 
-    def prepared_view(self, key: RunLookup, *, commit_id: str | None) -> ReadView | None:
-        """Return the requested view when the run has a fresh, completed index."""
+    def prepared_view(self, key: RunLookup) -> ReadView | None:
         with self._lock:
-            existing = self._recent.get(key)
-            if existing is not None:
-                future, accessed = existing
-                if future.done() and future.exception() is None and time.monotonic() - accessed < INDEX_IDLE_TIMEOUT:
-                    if index := future.result():
-                        token = index.view.token
-                        if commit_id is None or (token is not None and token.commit_id == commit_id):
-                            return index.view
+            current = self._current
+            if current and time.monotonic() - current.accessed < INDEX_IDLE_TIMEOUT and current.matches(key):
+                if index := current.prepared():
+                    return index.view
         return None
 
-    def forget(self, key: RunLookup, started: Future[RolloutSummary | None]) -> None:
+    def forget(self, started: Future[RolloutSummary | None]) -> None:
         with self._lock:
-            existing = self._recent.get(key)
-            if existing is not None and existing[0] is started:
-                self._recent.pop(key)
+            if self._current and self._current.future is started:
+                self._current = None

@@ -26,14 +26,25 @@ White chart backgrounds mark gaps between recorded phases.
 
 ## Rollouts
 
-Open **Rollouts** to browse the run's saved FineStore attempts, including
-failures, retries, and evaluations. Sort **Generated tokens** descending to
-find the longest rollout. **Longest response (tokens)** counts the largest
-single assistant response.
+Open **Rollouts** and select **By task** to find repeated failures. Each row
+shows how many attempts failed and how many were retries. Hublot groups
+attempts by task ID and lists training and each evaluation separately.
+An attempt counts as a failure if it has a recorded error or an outcome
+other than `graded`. The reward has no effect on this count.
 
-Submit a search to check prompts, replies, and tool calls and results across the archive.
-Select a match to open its field in the read-only JSON tree. **Copy link**
-copies the rollout URL. **Back to rollouts** restores the search and sort.
+Select a task to compare its samples. Retries share a sample number with
+the first attempt. Open an attempt to read the messages, tool calls or
+recorded error. **Copy link** includes the archive snapshot and the selected
+message. The back links restore the page, sort and search.
+
+**Generated tokens** counts all responses in an attempt. **Longest response
+(tokens)** counts the largest single reply. When the archive includes
+`timing/conversation`, Hublot shows the time from the first model call
+through the last, including gaps between turns and excluding final grading.
+A dash in that column means the attempt has no measurement.
+
+Search checks prompts, replies, tool calls and results in the selected list.
+Select a match to open the exact field in the stored JSON.
 
 ## Finelog reads
 

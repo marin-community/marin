@@ -1,12 +1,13 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table';
-import { ROLLOUT_COLUMNS, ROLLOUT_PAGE_SIZE, ROLLOUT_SEARCH_MAX_LENGTH } from './contracts.js';
+import { ROLLOUT_COLUMNS, ROLLOUT_PAGE_SIZE, ROLLOUT_SEARCH_MAX_LENGTH, ROLLOUT_TASK_COLUMNS } from './contracts.js';
+import { attemptLink, listParams, rolloutRequest, taskLink, tasksLink } from './rolloutLinks.js';
+import Conversation from './Conversation.jsx';
 import './rollouts.css';
 
 const RolloutTree = lazy(() => import('./RolloutTree.jsx'));
 const pageSize = ROLLOUT_PAGE_SIZE;
 const buildPollMs = 1500;
-const defaultSort = 'finished_at_ms';
 const number = new Intl.NumberFormat();
 const reward = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
 const utc = new Intl.DateTimeFormat(undefined, {
@@ -16,60 +17,93 @@ const formatters = { number: number.format, reward: reward.format, utc: utc.form
 const optionalColumns = ROLLOUT_COLUMNS.filter(({ optional }) => optional);
 const emptyCell = '—';
 
-function detailLink(search, row, commitId, match) {
-  const params = new URLSearchParams(search);
-  params.set('attempt', row.attempt_id);
-  params.set('rollout', row.rollout_id);
-  params.set('commit_id', commitId);
-  if (match) params.set('field', JSON.stringify([match.conversation_index, ...match.path]));
-  return '?' + params;
+function duration(seconds) {
+  if (seconds < 1 && seconds > 0) return number.format(seconds * 1000) + ' ms';
+  if (seconds < 60) return number.format(seconds) + ' s';
+  const rounded = Math.round(seconds);
+  return Math.floor(rounded / 60) + 'm ' + String(rounded % 60).padStart(2, '0') + 's';
 }
 
-function listParams(search) {
-  const params = new URLSearchParams(search);
-  for (const key of ['attempt', 'rollout', 'commit_id', 'field']) params.delete(key);
-  return params;
-}
+const timingHint = 'Time from the first model call through the last, including gaps between turns and excluding final grading.';
 
-function Outcome({ value }) {
-  return <span className={'rollout-outcome ' + (value === 'graded' ? 'graded' : '')}>
-    {value.replaceAll('_', ' ')}
+function TaskName({ row }) {
+  const text = row.task_id.replace(/([a-f0-9]{10})[a-f0-9]{50,}$/, '$1…');
+  return <span title={row.task_id}>{text}
+    {row.phase === 'eval' && <small className="rollout-eval">Eval · {row.evaluation ?? 'unnamed'}</small>}
   </span>;
 }
 
-function tableColumns(urlSearch, followLink, term, commitId) {
-  const columns = ROLLOUT_COLUMNS.map(({ id: key, label, format, optional }) => ({
+function Outcome({ value, error }) {
+  return <>
+    <span className={'rollout-outcome ' + (value === 'graded' ? 'graded' : '')}>{value.replaceAll('_', ' ')}</span>
+    {error && <span className="rollout-error-type">{error}</span>}
+  </>;
+}
+
+function FailureCount({ row }) {
+  const portion = row.failures / row.attempts;
+  return <span className="rollout-failures">
+    <span>{number.format(row.failures)} / {number.format(row.attempts)}</span>
+    <span className="rollout-fraction"><span style={{ width: 100 * portion + '%' }} /></span>
+    <span>{Math.round(100 * portion)}%</span>
+  </span>;
+}
+
+function tableColumns(request, followLink, data) {
+  const { location, term, ranking, task } = request;
+  const fields = ranking ? ROLLOUT_TASK_COLUMNS : ROLLOUT_COLUMNS;
+  const columns = fields.filter(({ id }) => {
+    if (id === 'conversation_seconds') return data.has_timing;
+    if (id === 'sample') return task !== null;
+    if (id === 'task_id') return task === null;
+    return true;
+  }).map(({ id: key, label, format, optional }) => ({
     accessorKey: key,
     header: label,
     enableHiding: Boolean(optional),
-    sortDescFirst: format !== 'text',
-    cell: ({ row, getValue }) => {
+    sortDescFirst: format !== 'text' && key !== 'sample',
+    cell: ({ row: { original: row }, getValue }) => {
       const value = getValue();
       if (key === 'task_id') {
-        return <a href={detailLink(urlSearch, row.original, commitId)} onClick={followLink}>{value}</a>;
+        const href = ranking ? taskLink(location, row, data.commit_id) : attemptLink(location, row, data.commit_id);
+        return <a href={href} onClick={followLink}><TaskName row={row} /></a>;
       }
-      if (key === 'outcome') return <Outcome value={value} />;
-      if (key === 'step' && value != null) return (row.original.phase === 'eval' ? 'Eval ' : 'Policy ') + value;
+      if (key === 'sample') {
+        return <a href={attemptLink(location, row, data.commit_id)} onClick={followLink}>
+          Sample {value}{row.retry_index > 0 && <strong> · Retry {row.retry_index}</strong>}
+        </a>;
+      }
+      if (key === 'failures') return <FailureCount row={row} />;
+      if (key === 'outcome') return <Outcome value={value} error={row.error_type} />;
+      if (key === 'step' && value != null) return (row.phase === 'eval' ? 'Eval ' : 'Policy ') + value;
+      if (key === 'conversation_seconds' && value != null) {
+        return <span title={timingHint}>{duration(value)}
+          {ranking && row.measured < row.attempts && <small> · {row.measured} timed</small>}
+        </span>;
+      }
       return value == null ? emptyCell : formatters[format]?.(value) ?? value;
     },
   }));
-  if (term) columns.push({
+  if (term && !ranking) columns.push({
     id: 'match', header: 'Text match', enableSorting: false, enableHiding: false,
-    cell: ({ row }) => <a className="rollout-match" href={detailLink(urlSearch, row.original, commitId, row.original.match)}
+    cell: ({ row }) => <a className="rollout-match" href={attemptLink(location, row.original, data.commit_id, row.original.match)}
       title="Open matching field" onClick={followLink}>{row.original.match.snippet}</a>,
   });
   return columns;
 }
 
-function RolloutTable({ rows, total, commitId, sort, descending, page, term, urlSearch, navigate, followLink, columnVisibility,
-  setColumnVisibility }) {
+function RolloutTable({ data, request, navigate, followLink, columnVisibility, setColumnVisibility }) {
+  const { sort, descending, page, term, task, ranking, keys, location } = request;
+  const { rows, total } = data;
+  const noun = ranking ? 'task' : 'attempt';
   const sorting = [{ id: sort, desc: descending }];
   const pagination = { pageIndex: page, pageSize };
   const table = useReactTable({
     data: rows,
-    columns: tableColumns(urlSearch, followLink, term, commitId),
+    columns: tableColumns(request, followLink, data),
     getCoreRowModel: getCoreRowModel(),
-    getRowId: (row) => JSON.stringify([row.attempt_id, row.rollout_id]),
+    getRowId: (row) => ranking ? JSON.stringify([row.task_id, row.phase, row.evaluation])
+      : JSON.stringify([row.attempt_id, row.rollout_id]),
     manualPagination: true,
     manualSorting: true,
     rowCount: total,
@@ -79,22 +113,24 @@ function RolloutTable({ rows, total, commitId, sort, descending, page, term, url
     onColumnVisibilityChange: setColumnVisibility,
     onSortingChange: (update) => {
       const [next] = update(sorting);
-      const params = listParams(urlSearch);
-      params.set('sort', next.id);
-      params.set('order', next.desc ? 'desc' : 'asc');
-      params.delete('page');
+      const params = listParams(location);
+      params.set(keys.sort, next.id);
+      params.set(keys.order, next.desc ? 'desc' : 'asc');
+      params.delete(keys.page);
       navigate('?' + params);
     },
     onPaginationChange: (update) => {
-      const params = listParams(urlSearch);
-      params.set('page', update(pagination).pageIndex + 1);
+      const params = listParams(location);
+      params.set(keys.page, update(pagination).pageIndex + 1);
       navigate('?' + params);
     },
   });
   return <>
     <div className="rollout-table-controls">
-      <p aria-live="polite">{number.format(total)} {term ? 'matching ' : ''}{total === 1 ? 'attempt' : 'attempts'}</p>
-      <details className="rollout-column-picker">
+      <p aria-live="polite">{number.format(total)} {term ? 'matching ' : ''}{noun}{total === 1 ? '' : 's'}</p>
+      {ranking && <p>Failures include recorded errors and ungraded attempts. A zero reward alone is valid.</p>}
+      {task !== null && <p>Retries share the original sample number.</p>}
+      {!ranking && <details className="rollout-column-picker">
         <summary>Columns</summary>
         <fieldset aria-label="Additional columns">
           {table.getAllLeafColumns().filter((column) => column.getCanHide()).map((column) =>
@@ -103,9 +139,12 @@ function RolloutTable({ rows, total, commitId, sort, descending, page, term, url
               {column.columnDef.header}
             </label>)}
         </fieldset>
-      </details>
+      </details>}
     </div>
-    <div className="rollout-table-scroll" tabIndex={0} aria-label="Rollout attempts table">
+    {(data.has_timing || ranking) && <p className="rollout-timing-note">
+      {data.has_timing ? timingHint + ' A dash means no time was recorded.' : 'This snapshot has no conversation times.'}
+    </p>}
+    <div className="rollout-table-scroll" tabIndex={0} aria-label={ranking ? 'Tasks' : 'Rollout attempts'}>
       <table className="rollout-table">
         <thead>{table.getHeaderGroups().map((group) => <tr key={group.id}>
           {group.headers.map((header) => {
@@ -137,13 +176,19 @@ function RolloutTable({ rows, total, commitId, sort, descending, page, term, url
   </>;
 }
 
-function RolloutDetail({ data: { record, counts }, field, urlSearch, followLink }) {
+function RolloutDetail({ data: { record, counts, conversation_seconds: seconds }, request, followLink }) {
   const [copyStatus, setCopyStatus] = useState('');
   const { attempt, conversations } = record;
+  const { field, location, task } = request;
+  const raw = field || location.has('raw');
+  const toggle = new URLSearchParams(location);
+  toggle.delete('field');
+  if (raw) toggle.delete('raw');
+  else toggle.set('raw', '1');
   const step = attempt.phase === 'eval' ? attempt.evaluation_step : attempt.policy_step;
   return <>
     <div className="rollout-detail-actions">
-      <a href={'?' + listParams(urlSearch)} onClick={followLink}>← Back to rollouts</a>
+      <a href={'?' + listParams(location)} onClick={followLink}>← {task !== null ? 'Back to attempts' : 'Back to rollouts'}</a>
       <button type="button" onClick={async () => {
         try {
           await navigator.clipboard.writeText(window.location.href);
@@ -156,7 +201,7 @@ function RolloutDetail({ data: { record, counts }, field, urlSearch, followLink 
     </div>
     <div className="rollout-detail-heading">
       <h2>{attempt.task_id}</h2>
-      <code>{attempt.rollout_id}</code>
+      <code>{attempt.rollout_id}</code>{attempt.retry_index > 0 && <strong> · Retry {attempt.retry_index}</strong>}
       <dl className="rollout-facts">
         <div><dt>Outcome</dt><dd><Outcome value={attempt.outcome.status} /></dd></div>
         <div><dt>{attempt.phase === 'eval' ? 'Eval step' : 'Policy step'}</dt><dd>{step ?? emptyCell}</dd></div>
@@ -164,12 +209,17 @@ function RolloutDetail({ data: { record, counts }, field, urlSearch, followLink 
         <div><dt>Generated tokens</dt><dd>{number.format(counts.generated_tokens)}</dd></div>
         <div><dt>Longest response (tokens)</dt><dd>{number.format(counts.longest_response_tokens)}</dd></div>
         <div><dt>Tool calls</dt><dd>{number.format(counts.tool_calls)}</dd></div>
+        {seconds != null && <div title={timingHint}><dt>Conversation time</dt><dd>{duration(seconds)}</dd></div>}
         <div><dt>Conversations</dt><dd>{number.format(conversations.length)}</dd></div>
       </dl>
     </div>
-    <Suspense fallback={<p role="status">Opening rollout JSON…</p>}>
+    <div className="rollout-record-controls">
+      <h3>{raw ? 'Stored JSON' : conversations.length ? 'Conversation' : 'Attempt'}</h3>
+      <a href={'?' + toggle} onClick={followLink}>{raw ? 'Read attempt' : 'View stored JSON'}</a>
+    </div>
+    {raw ? <Suspense fallback={<p role="status">Opening rollout JSON…</p>}>
       <RolloutTree record={record} field={field} />
-    </Suspense>
+    </Suspense> : <Conversation record={record} location={location} followLink={followLink} />}
   </>;
 }
 
@@ -183,10 +233,10 @@ function useRolloutRequest(path, query, read) {
       try {
         const data = await read(path, query, { signal: pending.signal });
         if (pending.signal.aborted) return;
-        setRequest({ query, data });
+        setRequest({ path, query, data });
         if (data.state === 'loading') timer = setTimeout(load, buildPollMs);
       } catch (error) {
-        if (!pending.signal.aborted) setRequest({ query, error: error.message });
+        if (!pending.signal.aborted) setRequest({ path, query, error: error.message });
       }
     }
     load();
@@ -201,75 +251,63 @@ function useRolloutRequest(path, query, read) {
     setRetry((count) => count + 1);
   }
 
-  return { current: request?.query === query ? request : null, reload };
-}
-
-function rolloutRequest(run, date, search) {
-  const location = new URLSearchParams(search);
-  location.set('run', run);
-  const sort = ROLLOUT_COLUMNS.some(({ id }) => id === location.get('sort')) ? location.get('sort') : defaultSort;
-  const descending = location.get('order') !== 'asc';
-  const requestedPage = Number(location.get('page'));
-  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 && requestedPage * pageSize <= Number.MAX_SAFE_INTEGER
-    ? requestedPage - 1 : 0;
-  const term = location.get('q') ?? '';
-  const attempt = location.get('attempt');
-  const rollout = location.get('rollout');
-  const detail = attempt !== null && rollout !== null;
-  const params = new URLSearchParams({ run });
-  if (date) params.set('date', date);
-  if (detail) {
-    params.set('attempt', attempt);
-    params.set('rollout', rollout);
-    const commitId = location.get('commit_id');
-    if (commitId !== null) params.set('commit_id', commitId);
-  } else {
-    params.set('sort', sort);
-    params.set('order', descending ? 'desc' : 'asc');
-    params.set('offset', page * pageSize);
-    params.set('limit', pageSize);
-    if (term) params.set('q', term);
-  }
-  return { sort, descending, page, term, detail, field: location.get('field'), urlSearch: location.toString(),
-    query: params.toString() };
+  return { current: request?.path === path && request.query === query ? request : null, reload };
 }
 
 export default function Rollouts({ run, date, urlSearch: search, read, navigate, followLink }) {
-  const { sort, descending, page, term, detail, field, urlSearch, query } = rolloutRequest(run, date, search);
+  const request = rolloutRequest(run, date, search);
+  const { detail, query, path, term, keys, task, ranking, location } = request;
   const [input, setInput] = useState(term);
   const [columnVisibility, setColumnVisibility] = useState(() =>
     Object.fromEntries(optionalColumns.map(({ id }) => [id, false])));
-  const { current, reload } = useRolloutRequest(detail ? 'rollout' : 'rollouts', query, read);
-  useEffect(() => { setInput(term); }, [term]);
+  const { current, reload } = useRolloutRequest(path, query, read);
+  useEffect(() => { setInput(term); }, [term, path, task]);
+  const data = current?.data;
+  if (data?.commit_id) location.set('commit_id', data.commit_id);
+  useEffect(() => {
+    if (data?.commit_id && !new URLSearchParams(search).has('commit_id')) {
+      const pinned = new URLSearchParams(search);
+      pinned.set('commit_id', data.commit_id);
+      history.replaceState(null, '', '?' + pinned);
+    }
+  }, [data?.commit_id, search]);
 
   function submitSearch(text) {
-    const params = listParams(urlSearch);
-    params.delete('page');
-    if (text) params.set('q', text);
-    else params.delete('q');
+    const params = listParams(location);
+    params.delete(keys.page);
+    if (text) params.set(keys.term, text);
+    else params.delete(keys.term);
     navigate('?' + params);
   }
 
-  const data = current?.data;
-  const firstPage = listParams(urlSearch);
-  firstPage.delete('page');
+  const firstPage = listParams(location);
+  firstPage.delete(keys.page);
+  const attempts = listParams(location);
+  attempts.delete('group');
   if (detail && data) {
-    return <RolloutDetail key={query} data={data} field={field} urlSearch={urlSearch} followLink={followLink} />;
+    return <RolloutDetail key={query} data={data} request={request} followLink={followLink} />;
   }
   return <section className="rollout-list" aria-label="Saved rollouts">
     <div className="rollout-list-heading">
-      <h2>{detail ? 'Saved rollout' : 'Rollouts'}</h2>
-      {detail ? <a href={'?' + listParams(urlSearch)} onClick={followLink}>Back to rollouts</a> :
-        <form className="rollout-search" role="search" onSubmit={(event) => {
-          event.preventDefault();
-          submitSearch(input);
-        }}>
-          <label className="sr-only" htmlFor="rollout-search">Search rollout text</label>
-          <input id="rollout-search" type="search" placeholder="Search prompts, replies, and tools"
-            maxLength={ROLLOUT_SEARCH_MAX_LENGTH} value={input} onChange={(event) => setInput(event.target.value)} />
-          <button type="submit" className="primary-button">Search</button>
-          {term && <button type="button" onClick={() => submitSearch('')}>Clear</button>}
-        </form>}
+      {detail ? <a href={'?' + listParams(location)} onClick={followLink}>← Back to attempts</a>
+        : task !== null ? <div className="rollout-selection">
+          <a href={tasksLink(location)} onClick={followLink}>← Back to tasks</a>
+          <h2>{task}</h2>
+          {location.get('phase') === 'eval' && <p>Evaluation · {location.get('evaluation')}</p>}
+        </div> : <div className="rollout-group">
+          <a href={'?' + attempts} aria-current={!ranking ? 'page' : undefined} onClick={followLink}>Attempts</a>
+          <a href={tasksLink(location)} aria-current={ranking ? 'page' : undefined} onClick={followLink}>By task</a>
+        </div>}
+      {!detail && <form className="rollout-search" role="search" onSubmit={(event) => {
+        event.preventDefault();
+        submitSearch(input);
+      }}>
+        <label className="sr-only" htmlFor="rollout-search">{ranking ? 'Filter task IDs' : 'Search rollout text'}</label>
+        <input id="rollout-search" type="search" placeholder={ranking ? 'Filter by task ID' : 'Search prompts, replies, and tools'}
+          maxLength={ROLLOUT_SEARCH_MAX_LENGTH} value={input} onChange={(event) => setInput(event.target.value)} />
+        <button type="submit" className="primary-button">{ranking ? 'Filter' : 'Search'}</button>
+        {term && <button type="button" onClick={() => submitSearch('')}>Clear</button>}
+      </form>}
     </div>
     {current?.error ? <div className="rollout-state" role="alert">
       <p>{current.error}</p>
@@ -278,11 +316,11 @@ export default function Rollouts({ run, date, urlSearch: search, read, navigate,
       {detail ? 'Loading rollout…' : data?.stage === 'search' ? 'Searching saved rollout text…'
         : data?.state === 'loading' ? 'Preparing saved rollouts…' : 'Loading rollouts…'}
     </p> : data.state === 'absent' ? <p className="rollout-state">No FineStore rollout archive was found for this run.</p>
-      : data.total === 0 ? <p className="rollout-state">{term ? 'No rollouts match this search.' : 'This archive has no saved rollouts.'}</p>
+      : data.total === 0 ? <p className="rollout-state">{term ? (ranking ? 'No task IDs match this filter.' : 'No rollouts match this search.')
+        : task !== null ? 'This snapshot has no attempts for this task.' : 'This archive has no saved rollouts.'}</p>
       : data.rows.length === 0 ? <p className="rollout-state">
-        This page has no rollouts. <a href={'?' + firstPage} onClick={followLink}>First page</a>
-      </p> : <RolloutTable rows={data.rows} total={data.total} commitId={data.commit_id} sort={sort} descending={descending}
-        page={page} term={term} urlSearch={urlSearch} navigate={navigate} followLink={followLink}
+        This page is empty. <a href={'?' + firstPage} onClick={followLink}>First page</a>
+      </p> : <RolloutTable data={data} request={request} navigate={navigate} followLink={followLink}
         columnVisibility={columnVisibility} setColumnVisibility={setColumnVisibility} />}
   </section>;
 }
