@@ -4,8 +4,10 @@
 """Turn labelled questions into chat rows: the student's own answer, or a written abstain reply.
 
 Answer rows reuse the student's first correct sample, reasoning included, so they keep its style and
-teach no new fact. Abstain rows carry the written reply with no reasoning. Held-out questions are
-written to a separate file and never trained on, so a trained model can be checked on them later.
+teach no new fact. Abstain rows carry the written reply with no reasoning. An abstain question that
+already names its answer, such as a HotpotQA comparison, gets no row: any reply would restate the answer.
+Held-out questions are written to a separate file and never trained on, so a trained model can be checked
+on them later.
 """
 
 import json
@@ -22,7 +24,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 from zephyr.readers import load_parquet
 
-from experiments.post_training.abstention_sft.abstain import abstain_reply
+from experiments.post_training.abstention_sft.abstain import abstain_reply, answer_in_question
 from experiments.post_training.abstention_sft.knowledge import Label
 from experiments.post_training.abstention_sft.probe import LABELS_FILENAME, SAMPLES_FILENAME
 from experiments.post_training.curriculum_sft.generation import (
@@ -44,7 +46,7 @@ def chat_rows(
     labels: list[dict[str, Any]],
     abstain_replies: dict[str, str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Build (train, held_out) chat rows; dropped questions get no row."""
+    """Build (train, held_out) chat rows; dropped questions and abstain questions naming their answer get no row."""
     by_id = {problem["request_id"]: problem for problem in problems}
     first_correct: dict[str, dict[str, Any]] = {}
     for sample in sorted(samples, key=lambda sample: sample["sample"]):
@@ -61,6 +63,8 @@ def chat_rows(
             reasoning, content = split
             row = reasoning_chat_row(request_id, problem, content, reasoning)
         elif label["label"] == Label.ABSTAIN:
+            if answer_in_question(by_id[request_id]):
+                continue
             row = reasoning_chat_row(request_id, problem, abstain_replies[request_id], "")
         else:
             continue
@@ -88,7 +92,8 @@ def build_rows(
 ) -> None:
     """Write abstain replies, then the train and held-out chat rows and a manifest of label counts."""
     by_id = {problem["request_id"]: problem for problem in problems}
-    abstaining = [label["request_id"] for label in labels if label["label"] == Label.ABSTAIN]
+    abstain_ids = [label["request_id"] for label in labels if label["label"] == Label.ABSTAIN]
+    abstaining = [request_id for request_id in abstain_ids if not answer_in_question(by_id[request_id])]
     with ThreadPoolExecutor(CONCURRENT_REQUESTS) as pool:
         replies = list(
             pool.map(
@@ -108,6 +113,7 @@ def build_rows(
         "writer_model": writer_model,
         "train_rows": len(train),
         "held_out_rows": len(held),
+        "abstain_dropped_answer_in_question": len(abstain_ids) - len(abstaining),
         "labels_by_domain": {f"{domain}/{label}": count for (domain, label), count in sorted(per_domain.items())},
     }
     (output / MANIFEST_FILENAME).write_text(json.dumps(manifest, indent=2) + "\n")

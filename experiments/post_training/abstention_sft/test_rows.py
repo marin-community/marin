@@ -1,7 +1,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from experiments.post_training.abstention_sft.rows import chat_rows
+import json
+
+from openai import OpenAI
+from zephyr.readers import load_parquet
+
+from experiments.post_training.abstention_sft.rows import TRAIN_FILENAME, build_rows, chat_rows
+from experiments.post_training.curriculum_sft.generation import MANIFEST_FILENAME
 
 ANSWER_ID, ABSTAIN_ID, DROP_ID, HELD_ID = "law-00001", "law-00002", "law-00003", "law-00004"
 PROBLEMS = [
@@ -48,3 +54,22 @@ def test_held_out_questions_never_reach_train():
     train, held = chat_rows(PROBLEMS, SAMPLES, LABELS, REPLIES)
     assert HELD_ID not in {row["id"] for row in train}
     assert [row["id"] for row in held] == [HELD_ID]
+
+
+def test_abstain_question_naming_its_answer_gets_no_row_and_no_writer_call(chat_server, tmp_path):
+    comparison = {
+        "request_id": "hotpot-1",
+        "problem": "Which band has more members, Muse or The Raconteurs?",
+        "answer": "The Raconteurs",
+        "domain": "hotpotqa",
+    }
+    labels = [
+        {"request_id": ABSTAIN_ID, "label": "abstain", "held_out": False},
+        {"request_id": "hotpot-1", "label": "abstain", "held_out": False},
+    ]
+    chat_server.replies = ["I don't know; a legal database would say."]
+    client = OpenAI(base_url=f"http://127.0.0.1:{chat_server.server_port}/v1", api_key="fixture-key")
+    build_rows([*PROBLEMS, comparison], [], labels, client, "writer", str(tmp_path))
+    assert len(chat_server.requests) == 1
+    assert [row["id"] for row in load_parquet(str(tmp_path / TRAIN_FILENAME))] == [ABSTAIN_ID]
+    assert json.loads((tmp_path / MANIFEST_FILENAME).read_text())["abstain_dropped_answer_in_question"] == 1

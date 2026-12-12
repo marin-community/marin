@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pyarrow as pa
+import requests
 from fray.types import ResourceConfig
 from iris.rpc import job_pb2
 from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys
@@ -35,11 +36,7 @@ from zephyr.readers import load_parquet
 
 from experiments.post_training.abstention_sft.knowledge import SAMPLES, held_out, knowledge_label
 from experiments.post_training.curriculum_sft.generation import MANIFEST_FILENAME, PROBLEMS_FILENAME, write_table
-from experiments.post_training.curriculum_sft.self_distill import (
-    CONCURRENT_REQUESTS,
-    sample_completions,
-    split_thinking,
-)
+from experiments.post_training.curriculum_sft.self_distill import CONCURRENT_REQUESTS, REQUEST_TIMEOUT, split_thinking
 
 SAMPLES_FILENAME = "samples/part-00000-of-00001.parquet"
 LABELS_FILENAME = "labels/part-00000-of-00001.parquet"
@@ -65,6 +62,26 @@ LABEL_SCHEMA = pa.schema(
         pa.field("held_out", pa.bool_(), nullable=False),
     ]
 )
+
+
+def student_completions(endpoint: OpenAIEndpoint, question: str, seed: int) -> list[tuple[str, str]]:
+    """Sample the student ``SAMPLES`` times on one question; return each (finish_reason, raw output)."""
+    headers = {"Authorization": f"Bearer {endpoint.api_key}"} if endpoint.api_key else {}
+    body = {
+        "model": endpoint.model,
+        "messages": [{"role": "user", "content": question}],
+        "n": SAMPLES,
+        "temperature": TEMPERATURE,
+        "top_p": TOP_P,
+        "max_tokens": MAX_TOKENS,
+        "seed": seed,
+        # The think delimiters are special tokens; keep them so split_thinking can find the final answer.
+        "skip_special_tokens": False,
+        "chat_template_kwargs": {"enable_thinking": True},
+    }
+    response = requests.post(endpoint.url("chat/completions"), json=body, headers=headers, timeout=REQUEST_TIMEOUT)
+    response.raise_for_status()
+    return [(choice["finish_reason"], choice["message"]["content"] or "") for choice in response.json()["choices"]]
 
 
 def sample_correct(problem: dict[str, Any], finish_reason: str, output: str, connection: JudgeConnection) -> bool:
@@ -98,21 +115,7 @@ def probe_problems(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Sample and judge every problem; return (samples, labels) rows."""
     with ThreadPoolExecutor(CONCURRENT_REQUESTS) as pool:
-        outputs = list(
-            pool.map(
-                lambda problem: sample_completions(
-                    endpoint,
-                    problem["problem"],
-                    n=SAMPLES,
-                    temperature=TEMPERATURE,
-                    top_p=TOP_P,
-                    max_tokens=MAX_TOKENS,
-                    seed=seed,
-                    enable_thinking=True,
-                ),
-                problems,
-            )
-        )
+        outputs = list(pool.map(lambda problem: student_completions(endpoint, problem["problem"], seed), problems))
     jobs = [
         (problem, index, finish_reason, output)
         for problem, samples in zip(problems, outputs, strict=True)
