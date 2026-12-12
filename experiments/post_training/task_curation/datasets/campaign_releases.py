@@ -985,13 +985,13 @@ def sources() -> list[RlDataSource]:
                 ),
             ),
         ),
-        _rebuilt_cohort(
+        _canonical_cohort(
             config=PrebuiltCohort(
                 name="taco-built-image",
-                version="2026.11.12.1",
-                repo="open-athena/tasktrove-taco-taskcompendium-20261112",
-                revision="c96a95bc94e4824fae425811f246501f64abfadd",
-                expected_rows=5116,
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1",
+                revision="eaaf91e9180bc6fbead91e8ee3cd63b117d205f4",
+                expected_rows=5092,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -1004,17 +1004,33 @@ def sources() -> list[RlDataSource]:
                 family="competitive-programming",
                 tags=("language:python", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 2 passes (24/5,116 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 92 good, "
+                        "5 some_issues, 3 bad, 0 unknown (issue_rate=0.080)."
+                    ),
+                    reviewed=100,
+                    evidence_url=(
+                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
+                        "tasktrove-tasktrove-taco-built-image/sample/"
+                        "8bb2cd37-7dc2-47bc-b634-610cb87b8400.parquet"
+                    ),
+                ),
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
-                    "production daytona_identity, Harbor machine_spec and Shellbox snapshot_identity over "
-                    "all 5116 specs: one identity across actor and grader, at 2 CPU / 4096 MB / 10240 MB. "
-                    "Zero identity failures and execution-requirement refusals; within the ten-identity budget"
+                    "Measured on the 5,116-task lowered parent release using production daytona_identity, "
+                    "Harbor machine_spec and Shellbox snapshot_identity. One identity covered actor and grader "
+                    "at 2 CPU / 4096 MB / 10240 MB, within the ten-identity budget. "
+                    "The parent had zero identity failures and execution-requirement refusals."
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.SKIPPED,
                 notes=(
-                    "5,116 tasks retain the built output of their archived environment for both actor and grader "
-                    "(converter version 3; pending Stage 6 runtime verification)."
+                    "The Sample QC issue rate fell from 0.130 (Some issues) to 0.110 after the first qc-drop pass. "
+                    "Published in canonical TaskSpec layout to a private open-athena repository. "
+                    "Stage 6 runtime verification is pending for the repaired release."
                 ),
             ),
         ),
