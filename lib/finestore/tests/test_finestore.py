@@ -43,6 +43,7 @@ from finestore.layout import (
     TableMetadata,
     TableNameConflict,
 )
+from finestore.merge import newest_rows
 from finestore.migrations import LegacyReadView, migrate
 from finestore.reader import BlobCorruptionError, FilterClause, ReadView, shard_may_contain
 from finestore.store import (
@@ -153,7 +154,7 @@ def test_iter_rows_streams_latest_values_in_primary_key_order(archive_root):
     ]
 
 
-def test_projected_scan_resolves_versions_across_compaction(archive_root):
+def test_projected_fragments_resolve_versions_across_compaction(archive_root):
     flush_interval = 3600
     with DataStore.open(archive_root, writer_id="w1", flush_interval=flush_interval) as store:
         table = store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
@@ -173,17 +174,20 @@ def test_projected_scan_resolves_versions_across_compaction(archive_root):
         after = ReadView(archive_root)
 
     def scores(view: ReadView) -> list[dict]:
-        scan = view.projected_scan("samples", columns=["doc_id", "payload.list.element.score"], batch_size=1)
+        fragments = view.projected_fragments("samples", columns=["payload.list.element.score"], batch_size=1)
         outputs = []
-        for fragment in scan.fragments:
+        for fragment in reversed(fragments):
             with closing(fragment):
                 for rows, identity in fragment:
                     payload = rows["payload"]
                     assert payload.type.value_type.names == ["score"]
-                    values = pa.record_batch({"doc_id": rows["doc_id"], "score": payload.values.field("score")})
-                    outputs.append((values, identity))
-        batches, versions = zip(*outputs, strict=True)
-        return pa.Table.from_batches(batches).take(scan.newest_indices(versions)).to_pylist()
+                    output = identity.append_column("score", payload.values.field("score"))
+                    outputs.append(pa.Table.from_batches([output]))
+        return (
+            newest_rows(pa.concat_tables(outputs, promote_options="permissive"), ("doc_id",))
+            .select(["doc_id", "score"])
+            .to_pylist()
+        )
 
     assert scores(before) == [{"doc_id": "a", "score": 30}, {"doc_id": "b", "score": 20}]
     assert scores(after) == [{"doc_id": "a", "score": 40}, {"doc_id": "b", "score": 20}]

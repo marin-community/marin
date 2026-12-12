@@ -154,10 +154,12 @@ user commit for each primary key before applying filters on non-key columns. Com
 preserves each row's original commit sequence, so reorganizing files never makes an
 older value outrank a concurrent write.
 
-`ReadView.projected_scan` reads selected Arrow columns from independent fragments.
-Each batch carries a version handle for its source rows, including superseded
-versions. Callers can transform each batch and pass the handles in the same order
-to `scan.newest_indices` to select the latest visible results.
+`ReadView.projected_fragments` reads nested Parquet fields shard by shard. Each
+projected batch comes with an Arrow batch of primary keys and row versions. A
+caller can attach one result per row to the corresponding keys and versions,
+then use `finestore.merge.newest_rows` across all fragments to select the latest
+result for each key. Callers can opt into whole-file reads for small shards with
+`max_shard_buffer_bytes` to reduce object-store request latency.
 
 Each shard records the range of primary keys it holds when the key columns are
 strings and integers. A lookup with `==` on a prefix of the primary key, or `in` on its
