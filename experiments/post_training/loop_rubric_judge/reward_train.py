@@ -246,6 +246,7 @@ def main() -> None:
             learning_rate=args.learning_rate,
             per_device_train_batch_size=1,
             per_device_eval_batch_size=1,
+            label_names=["labels"],
             gradient_accumulation_steps=args.accumulation,
             bf16=True,
             gradient_checkpointing=True,
@@ -276,6 +277,7 @@ def main() -> None:
         training_args = TrainingArguments(
             output_dir=str(work / "evaluation"),
             per_device_eval_batch_size=1,
+            label_names=["labels"],
             bf16=True,
             dataloader_num_workers=0,
             report_to=[],
@@ -328,11 +330,33 @@ def main() -> None:
         dist.barrier()
         dist.destroy_process_group()
         return
+    assert trainer.label_names == ["labels"]
+    smoke_data = validation.select(range(8))
+    smoke = trainer.predict(smoke_data, metric_key_prefix="contract")
+    assert smoke.predictions.shape == (8, 1) and smoke.label_ids.shape == (8,)
+    assert np.array_equal(smoke.label_ids, np.asarray(smoke_data["label"]))
+    if rank == 0:
+        fs, key = filesystem_for(args.output)
+        fs.pipe(
+            key + "/PREDICTION_SMOKE.json",
+            json.dumps({"validation": "passed", "rows": 8, "label_names": trainer.label_names}).encode(),
+        )
+        print("Prediction contract passed: eight scalar logits and eight correctly ordered labels", flush=True)
+    dist.barrier()
     prediction = trainer.predict(validation)
     if rank == 0:
         values = np.asarray(prediction.predictions).reshape(-1)
         targets = np.asarray(prediction.label_ids).reshape(-1)
         assert np.array_equal(targets, np.asarray(validation["label"])), "prediction order differs from source metadata"
+        fs, key = filesystem_for(args.output)
+        predictions = [
+            {"key": validation[index]["key"], "prediction": float(value), "target": float(targets[index])}
+            for index, value in enumerate(values)
+        ]
+        fs.pipe(
+            key + "/validation_predictions.jsonl.gz",
+            gzip.compress("\n".join(json.dumps(row) for row in predictions).encode(), mtime=0),
+        )
         memberships = validation["series_memberships"]
         series = {}
         for name in ("105", "115", "91"):
@@ -373,14 +397,6 @@ def main() -> None:
         }
         fs, key = filesystem_for(args.output)
         fs.pipe(key + "/RESULTS.json", json.dumps(result, allow_nan=False, indent=2).encode())
-        predictions = [
-            {"key": validation[index]["key"], "prediction": float(value), "target": float(targets[index])}
-            for index, value in enumerate(values)
-        ]
-        fs.pipe(
-            key + "/validation_predictions.jsonl.gz",
-            gzip.compress("\n".join(json.dumps(row) for row in predictions).encode(), mtime=0),
-        )
         print(json.dumps(result, allow_nan=False), flush=True)
     dist.barrier()
     dist.destroy_process_group()

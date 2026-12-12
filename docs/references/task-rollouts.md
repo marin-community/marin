@@ -1045,6 +1045,8 @@ The `evaluate` operation reloads the saved final model in a fresh job, verifies
 every checkpoint file hash, and evaluates the same frozen catalog. Pass the saved
 `--training-receipt` and exact `--training-code-sha256`; use the original output
 root. Results retain training arguments and record evaluation arguments separately.
+Evaluation checks scalar logits and ordered labels on eight real examples before
+the full pass, then publishes all predictions before computing derived reports.
 `RESULTS.json` reports validation MSE, sign accuracy at zero, Pearson and
 Spearman correlations, per-series metrics, constant and length-only baselines,
 ten sign disagreements when available, and length-exclusion counts. Shared
