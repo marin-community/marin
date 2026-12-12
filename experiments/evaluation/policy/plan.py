@@ -176,6 +176,9 @@ def _incompatibility(model: ModelConfig, evaluation: EvaluationSelection) -> str
             if min_required > cap or min_required + context_policy.context_reserve >= effective_window:
                 return f"output limit {min_required} does not fit in context {effective_window}"
         else:
+            # Omit reply_token_budget's (served_window - 1) clamp so unset/full-window caps on
+            # context_reserve=0 REQUIRE benchmarks (e.g. genomeqa) fail at plan time instead of
+            # leaving 1 token for the prompt.
             caps = [b for b in (evaluation.run.max_tokens, model.generation.max_gen_toks, protocol_cap) if b is not None]
             requested = min(caps, default=served_window)
             if requested + context_policy.context_reserve >= effective_window:

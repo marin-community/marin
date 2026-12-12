@@ -266,7 +266,9 @@ def test_find_record_checks_later_prefixes_after_storage_error_and_fails_on_corr
     found, prefix = find_record(record.run_id, ("gs://forbidden/evals", "gs://expired/evals", records))
     assert found.run_id == record.run_id
     assert prefix == records
-    with pytest.raises(FileNotFoundError, match="unreadable: gs://forbidden/evals"):
+    with pytest.raises(FileNotFoundError) as exc_info:
         find_record("missing-run", ("gs://forbidden/evals", "gs://expired/evals", records))
+    assert "gs://forbidden/evals" in str(exc_info.value)
+    assert "gs://expired/evals" in str(exc_info.value)
     with pytest.raises(ValueError, match="Invalid JSON"):
         find_record(record.run_id, ("gs://corrupt/evals", records))

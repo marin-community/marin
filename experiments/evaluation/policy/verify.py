@@ -3,6 +3,7 @@
 
 """Check policy runs for compliance and select the newest compliant run."""
 
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -28,6 +29,8 @@ from rigging.filesystem.storage_path import prefix_join
 from experiments.evaluation.launch import POLICY_RECORDS_PREFIXES
 from experiments.evaluation.policy.identity import FoundRun, PlannedEvaluation
 from experiments.evaluation.policy.schema import Policy
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -158,6 +161,7 @@ def find_record(run_id: str, prefixes: tuple[str, ...] = POLICY_RECORDS_PREFIXES
         except ValueError:
             raise
         except Exception as error:
+            logger.warning("Skipping unreadable records prefix %s for %s: %s", prefix, run_id, error)
             read_errors.append((prefix, error))
     if read_errors:
         failed = ", ".join(f"{prefix} ({error})" for prefix, error in read_errors)
