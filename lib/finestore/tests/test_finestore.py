@@ -174,16 +174,16 @@ def test_projected_scan_resolves_versions_across_compaction(archive_root):
 
     def scores(view: ReadView) -> list[dict]:
         scan = view.projected_scan("samples", columns=["doc_id", "payload.list.element.score"], batch_size=1)
-        compact = []
-        versions = []
+        outputs = []
         for fragment in scan.fragments:
             with closing(fragment):
                 for rows, identity in fragment:
                     payload = rows["payload"]
                     assert payload.type.value_type.names == ["score"]
-                    compact.append(pa.record_batch({"doc_id": rows["doc_id"], "score": payload.values.field("score")}))
-                    versions.append(identity)
-        return pa.Table.from_batches(compact).take(scan.newest_indices(versions)).to_pylist()
+                    values = pa.record_batch({"doc_id": rows["doc_id"], "score": payload.values.field("score")})
+                    outputs.append((values, identity))
+        batches, versions = zip(*outputs, strict=True)
+        return pa.Table.from_batches(batches).take(scan.newest_indices(versions)).to_pylist()
 
     assert scores(before) == [{"doc_id": "a", "score": 30}, {"doc_id": "b", "score": 20}]
     assert scores(after) == [{"doc_id": "a", "score": 40}, {"doc_id": "b", "score": 20}]

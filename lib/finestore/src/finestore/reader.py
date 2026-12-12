@@ -605,16 +605,7 @@ def _read_plan(
     read_columns = None
     if columns is not None:
         filter_columns = {clause.column for clause in post_dedup_where}
-        needed = (
-            set(columns)
-            | set(primary_key)
-            | filter_columns
-            | {
-                SystemColumns.SEQUENCE,
-                SystemColumns.COMMIT,
-                SystemColumns.GENERATION,
-            }
-        )
+        needed = set(columns) | set(primary_key) | filter_columns | set(_VERSION_COLUMNS)
         read_columns = [name for name in schema.names if name in needed]
     return _ReadPlan(
         shards=shards,
