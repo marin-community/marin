@@ -36,7 +36,9 @@ than a policy-wide window cap:
   FrontierScience Research, IFBench, LiveCodeBench sample, MRCR, LongBench v2 (`thinking`), MultiChallenge,
   SuperGPQA-2500. Reasoning chat benchmarks without a smaller protocol cap use `max_tokens: 131072` (clamped per item to
   the served context window); GenomeQA uses `max_tokens: 65536` because its protocol requires room for both prompt and
-  full output cap.
+  full output cap. GenomeQA scores are not directly comparable to earlier policies because
+  [#13220](https://github.com/marin-community/marin/pull/13220) fixed case-insensitive `ANSWER:` label matching in
+  `verifyit`'s MCQ grader (affecting ~10,148 of 14,027 prompts that instruct uppercase `ANSWER:`).
 - **Agent (6)**: Terminal-Bench 2.1 (3 trials), DS-1000, OT-TBLite (3 trials), SWE-bench Multilingual, SWE-bench Pro
   HARD, and SWE-bench Science, all under `full-context` (full served context window, 32,768-token per-turn reply cap).
 - **Judges**: OpenRouter `deepseek/deepseek-v4.1-flash-1017` (pinned to `deepinfra/fp8`, `reasoning_effort: low`,
