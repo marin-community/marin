@@ -90,11 +90,14 @@ def convert_precise_if(row: RawRow, context: ConversionContext) -> TaskSpec | Im
             inline_resource(
                 "conversation.json", json.dumps([event.model_dump(mode="json") for event in events]).encode()
             ),
-            inline_resource("source-row.json", json.dumps(native, ensure_ascii=False).encode()),
-            inline_resource("judge-substitution.json", json.dumps(substitution).encode()),
         ),
     )
-    task = conversation_task(row, events=events, package=package)
+    task = conversation_task(
+        row,
+        events=events,
+        package=package,
+        evidence={"source_row": native, "judge_substitution": substitution},
+    )
     return task.model_copy(
         update={
             "tags": ("train", "instruction-following", "prompt-only-judge"),

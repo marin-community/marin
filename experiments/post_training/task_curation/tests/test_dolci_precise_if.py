@@ -8,6 +8,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from taskcompendium.convert.answers import source_evidence
 from taskcompendium.grading import grade_remote_judge_answer
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import ConversationTrace, GradingAttempt, Source, TaskSpec, TextMessage, VerifyitGrader
@@ -44,10 +45,11 @@ def test_converter_keeps_sft_reply_out_of_solver_and_judge_context(precise_if_ta
     task = precise_if_task
     assert [(event.role, event.content) for event in task.context.events] == [("user", PROMPT)]
     files = {resource.path: resource_bytes(resource) for resource in task.resources.verifier}
-    assert json.loads(files["source-row.json"])["messages"][1]["content"] == SFT_REPLY
+    evidence = source_evidence(task)
+    assert evidence["source_row"]["messages"][1]["content"] == SFT_REPLY
     assert json.loads(files["conversation.json"]) == [{"type": "message", "role": "user", "content": PROMPT}]
     assert not task.resources.worker and not task.resources.oracle
-    identity = json.loads(files["judge-substitution.json"])
+    identity = evidence["judge_substitution"]
     assert identity["original_model"] == "MiniMaxAI/MiniMax-M3-MXFP8"
     assert identity["substitute_model"] == "zai-org/GLM-5.3-Flash"
     assert identity["identity"] == task.labels["judge_identity"]
