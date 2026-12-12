@@ -335,14 +335,14 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     controls[1]["preset_version"] = controls[0]["preset_version"]
     controls[0]["commit"] = controls[0]["base_commit"][:10]
     for steps, row in zip((25, 25, 35, 45), controls, strict=True):
-        row["launch_config"] = {"skyrl": {"trainer": {"max_steps": steps, "seed": 1}}}
+        row["launch_config"] = {"skyrl": {"trainer": {"max_steps": steps, "seed": 1, "fixture_flag": "true"}}}
     branch = attempt("branch-at-first-preset", 5, 0.55) | {
         "branch": "experiment",
         "is_control": False,
         "commit": "d" * 40,
         "base_preset_version": controls[0]["preset_version"],
         "settings": ["trainer.max_steps=25"],
-        "launch_config": {"skyrl": {"trainer": {"max_steps": 25}}},
+        "launch_config": {"skyrl": {"trainer": {"max_steps": 25, "fixture_flag": True}}},
         "wandb_url": "https://wandb.ai/marin-community/marin-rl/runs/fixture",
         "grafana_url": "https://grafana.oa.dev/d/marin-rl-runs/rl-post-training?var-run=fixture",
         "gate_result": progress_record()["gate_result"],
@@ -594,12 +594,19 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(page.locator("#attempts tr").first).to_have_attribute("data-run-id", branch["run_id"])
     expect(candidate_row.get_by_role("link", name="Rollouts")).to_have_attribute("href", re.compile(r"view=rollouts$"))
     expect(page.locator(f'tr[data-run-id="{failed["run_id"]}"]')).to_contain_text("out of memory")
+    assert page.request.post(api, data=branch | {"compute": branch["compute"] | {"training_gpu_hours": 31}}).ok
     candidate_row.get_by_role("button", name=f"Compare {branch['label']}").click()
     compare = page.get_by_role("dialog", name="Compare attempts")
     expect(compare.get_by_role("columnheader", name="A · control-0").first).to_be_visible()
     expect(compare.get_by_role("columnheader", name="B · branch-at-first-preset").first).to_be_visible()
     expect(compare.get_by_role("row").filter(has_text="Training H100-hours").get_by_role("cell")).to_have_text(
-        ["Training H100-hours", "10", "30", "+20"]
+        ["Training H100-hours", "10", "31", "+21"]
+    )
+    expect(compare.get_by_role("row").filter(has_text="Reserved H100-hours").get_by_role("cell")).to_have_text(
+        ["Reserved H100-hours", "40", "40", "0"]
+    )
+    expect(compare.get_by_role("row").filter(has_text="fixture_flag").get_by_role("cell")).to_have_text(
+        ["skyrl.trainer.fixture_flag", '"true"', "true", ""]
     )
     expect(compare.get_by_role("link", name="Compare commits on GitHub")).to_be_visible()
     expect(compare.locator("tr").filter(has_text="skyrl.trainer.seed")).to_be_visible()
@@ -632,6 +639,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         assert response.ok, response.text()
     page.reload(wait_until="domcontentloaded")
     page.get_by_role("button", name="Presets", exact=True).click()
+    expect(chart.locator(".control-band").first).to_be_attached()
     expect(chart.locator(".control-band").first).to_be_hidden()
     page.get_by_role("checkbox", name="Control mean ± 1 SD").check()
     expect(chart.locator(".control-band").first).to_be_visible()

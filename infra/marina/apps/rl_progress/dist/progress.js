@@ -1,4 +1,5 @@
 const SVG = 'http://www.w3.org/2000/svg';
+const IDLE_SHARE = 'inference_idle_share';
 const time = (run) => Date.parse(run.completed_at ?? run.started_at ?? run.run_date);
 const tooltipPoints = new WeakMap();
 const isControl = (run) => run.is_control === true && run.dirty === false
@@ -24,7 +25,7 @@ export const idleShare = (activity) => activity?.ready_seconds > 0 ? activity.id
 export function metricDescriptor(key) {
   const efficiency = { group: 'efficiency', lowerIsBetter: true };
   if (key === 'trainer_seconds') return { label: 'Trainer seconds per optimizer update', format: fmt.seconds, ...efficiency };
-  if (key === 'inference_idle_share') return { label: 'Inference idle share', format: fmt.pct, ...efficiency };
+  if (key === IDLE_SHARE) return { label: 'Inference idle share', format: fmt.pct, ...efficiency };
   if (key.startsWith('step_seconds/')) return { label: `Step time · ${key.split('/')[1]}`, format: fmt.seconds, ...efficiency };
   return { label: key.replaceAll('/', ' · ').replaceAll('_', ' '), format: fmt.pct, lowerIsBetter: false };
 }
@@ -330,7 +331,8 @@ export function showProgress(container, runs, controls, showBranches, route, axi
   const allMetrics = [...new Set(rows.flatMap((run) => Object.keys(recorded(run)?.points ?? run.points ?? {})))];
   const families = [...new Set(allMetrics.map(familyOf).filter(Boolean))].sort();
   const family = families.includes(options.family) ? options.family : '';
-  const order = (metric) => metric === 'inference_idle_share' ? 2 : metricDescriptor(metric).group === 'efficiency' ? 1 : 0;
+  const order = (metric) => metric === IDLE_SHARE ? 3 : metric.startsWith('step_seconds/') ? 2
+    : metricDescriptor(metric).group === 'efficiency' ? 1 : 0;
   const selected = allMetrics.filter((metric) => !familyOf(metric) || familyOf(metric) === family)
     .filter((metric) => !family || familyOf(metric) || metricDescriptor(metric).group === 'efficiency')
     .sort((a, b) => order(a) - order(b) || a.localeCompare(b));

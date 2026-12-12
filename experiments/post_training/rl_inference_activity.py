@@ -49,7 +49,7 @@ def activity_query(run_id: str, job: str, execution_uid: str, start_ms: int, fin
 
 
 def read_activity(client: IrisClient, attempt: AttemptRecord) -> InferenceActivity | None:
-    """Return idle and ready engine-seconds for a receipt with complete Finelog observations."""
+    """Sum the latest valid Finelog pairs from engines covered by the receipt."""
     result = attempt.native.result
     if not result.iris_job_id or not result.started_at or not result.finished_at:
         return None

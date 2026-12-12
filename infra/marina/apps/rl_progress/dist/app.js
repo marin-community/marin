@@ -361,19 +361,23 @@ function renderRows(matching, sortByStorage) {
     const settings = run.settings?.join(' · ');
     name.append(heading);
     if (settings) name.append(element('div', settings, { class: 'run-settings mono', title: settings }));
-    const attempts = element('select', null, { 'aria-label': `Attempt for ${run.label}` });
-    for (const attempt of groups.get(run.run_id)) {
-      const when = fmt.date(attempt.started_at ?? attempt.run_date ?? attempt.completed_at) ?? 'Time unavailable';
-      const option = element('option', `${when} · ${attempt.status} · ${attempt.attempt_id}`, { value: attempt.attempt_id });
-      option.selected = attempt.attempt_id === run.attempt_id;
-      attempts.append(option);
-    }
-    attempts.onchange = () => { location.hash = route(groups.get(run.run_id).find((attempt) => attempt.attempt_id === attempts.value)); };
     const pick = element('button', 'Select', { class: 'compare-pick text-link', 'aria-label': `Compare ${run.label}` });
     pick.onclick = () => pickAttempt(run);
     const reason = failureReason(run);
     const links = attemptLinks(run);
-    if (groups.get(run.run_id).length > 1) links.append(attempts);
+    const history = groups.get(run.run_id);
+    if (history.length > 1) {
+      const attempts = element('select', null, { 'aria-label': `Attempt for ${run.label}` });
+      const labels = history.map((attempt) => `${fmt.date(attempt.started_at ?? attempt.run_date ?? attempt.completed_at) ?? 'Time unavailable'} · ${attempt.status}`);
+      for (const [index, { attempt_id }] of history.entries()) {
+        const label = labels[index];
+        const option = element('option', labels.indexOf(label) === labels.lastIndexOf(label) ? label : `${label} · ${attempt_id}`, { value: attempt_id });
+        option.selected = attempt_id === run.attempt_id;
+        attempts.append(option);
+      }
+      attempts.onchange = () => { location.hash = route(history.find((attempt) => attempt.attempt_id === attempts.value)); };
+      links.append(attempts);
+    }
     links.append(pick);
     if (reason && run.status === 'failed') links.append(element('span', reason, { class: 'warning' }));
     name.append(links);
@@ -458,13 +462,18 @@ async function pickAttempt(run) {
   const pending = target.firstChild;
   try {
     const [data, a, b] = await Promise.all([readView(`compare?${query}`), readAttempt(left), readAttempt(right)]);
+    const records = [a, b];
+    const matches = (attempt, snapshot) => snapshot && attempt.status === snapshot.status
+      && attempt.completed_at === snapshot.completed_at && (!attempt.compute
+        || ['accelerator', 'devices', 'reserved_gpu_hours', 'training_gpu_hours'].every((key) => attempt.compute[key] === snapshot.compute?.[key]));
+    let snapshots = [left, right];
+    if (pending === target.firstChild && dialog.open && records.some((attempt, index) => !matches(attempt, snapshots[index]))) {
+      await refresh();
+      snapshots = records.map((attempt) => runs.find((run) => attemptKey(run) === attemptKey(attempt)));
+    }
     if (pending === target.firstChild && dialog.open) {
-      const snapshots = [left, right];
-      const attempts = [a, b].map((attempt, index) => {
-        const snapshot = snapshots[index];
-        const sameState = attempt.status === snapshot.status && attempt.completed_at === snapshot.completed_at;
-        return { ...attempt, compute: sameState ? snapshot.compute : null };
-      });
+      const attempts = records.map((attempt, index) => ({ ...attempt,
+        compute: matches(attempt, snapshots[index]) ? snapshots[index].compute : null }));
       showComparison(target, { ...data, attempts }, compareCommits);
     }
   } catch (error) {

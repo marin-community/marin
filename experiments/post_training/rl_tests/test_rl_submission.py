@@ -82,6 +82,7 @@ def test_wait_reports_native_and_gate_exit_codes(
         assert stored is not None
         write_attempt(export, AttemptRecord(run_id=stored.run_id, attempt_id=stored.attempt_id, issue=73))
         native = stored.native.result
+        assert native.started_at and native.finished_at
         start, finish = [
             Timestamp.from_seconds(datetime.fromisoformat(value).timestamp())
             for value in (native.started_at, native.finished_at)
@@ -89,11 +90,22 @@ def test_wait_reports_native_and_gate_exit_codes(
         training_job = job.child("training")
         iris.tasks[training_job] = [
             SimpleNamespace(
-                current_attempt_number=1,
+                current_attempt_number=2,
                 attempts=(
-                    SimpleNamespace(attempt_uid="receipt-execution", started_at=start, finished_at=finish),
                     SimpleNamespace(
-                        attempt_uid="later-retry", started_at=finish.add_ms(100), finished_at=finish.add_ms(1000)
+                        attempt_number=0,
+                        attempt_uid="earlier-retry",
+                        started_at=start.add_ms(-1000),
+                        finished_at=start.add_ms(-100),
+                    ),
+                    SimpleNamespace(
+                        attempt_number=1, attempt_uid="receipt-execution", started_at=start, finished_at=finish
+                    ),
+                    SimpleNamespace(
+                        attempt_number=2,
+                        attempt_uid="later-retry",
+                        started_at=finish.add_ms(100),
+                        finished_at=finish.add_ms(1000),
                     ),
                 ),
             )
@@ -116,13 +128,18 @@ def test_wait_reports_native_and_gate_exit_codes(
                             stored.index_run_id,
                             str(training_job),
                             uid,
-                            start.epoch_ms() + 1000,
+                            start.epoch_ms() + delay,
                             '{"metric_source":"vllm","engine":"engine-a"}',
                             "s",
                             name,
                             value,
                         )
-                        for uid, ready, idle in (("iris:receipt-execution", 120, 30), ("iris:later-retry", 60, 55))
+                        for uid, delay, ready, idle in (
+                            ("iris:earlier-retry", 700, 90, 62),
+                            ("iris:receipt-execution", 800, 50, 15),
+                            ("iris:receipt-execution", 1000, 120, 30),
+                            ("iris:later-retry", 1000, 60, 55),
+                        )
                         for name, value in (("ready_seconds", ready), ("idle_seconds", idle))
                     ],
                 )

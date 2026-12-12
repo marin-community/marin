@@ -141,8 +141,7 @@ export function showComparison(container, { attempts, configuration_changes: cha
 export function configurationTable(changes, labels = ['Before', 'After'], compare = false) {
   const display = (path, value, present) => {
     if (!present) return '—';
-    const text = /_bytes$/.test(path) && Number.isFinite(value) ? formatBytes(value)
-      : typeof value === 'string' && value ? value : JSON.stringify(value);
+    const text = /_bytes$/.test(path) && Number.isFinite(value) ? formatBytes(value) : JSON.stringify(value);
     return el('code', text.length > 180 ? `${text.slice(0, 130)}…${text.slice(-45)}` : text, { class: 'mono', title: text });
   };
   return changes?.length
