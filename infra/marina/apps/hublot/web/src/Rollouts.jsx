@@ -235,25 +235,32 @@ function savedColumns() {
   try {
     const saved = JSON.parse(localStorage.getItem(columnKey));
     for (const key of Object.keys(defaults)) if (saved?.[key] === true) defaults[key] = true;
-  } catch {
-    // Private browsing may disable storage.
+  } catch (error) {
+    if (!(error instanceof DOMException || error instanceof SyntaxError)) throw error;
+    console.warn('Hublot could not read the saved columns.', error.name);
   }
   return defaults;
 }
 
 function useColumns() {
   const [columnVisibility, setColumnVisibility] = useState(savedColumns);
-  useEffect(() => {
+  const [saveError, setSaveError] = useState(false);
+  function changeColumns(update) {
+    const next = typeof update === 'function' ? update(columnVisibility) : update;
+    setColumnVisibility(next);
     try {
-      localStorage.setItem(columnKey, JSON.stringify(columnVisibility));
-    } catch {
-      // Keep the current selection in memory when storage is unavailable.
+      localStorage.setItem(columnKey, JSON.stringify(next));
+      setSaveError(false);
+    } catch (error) {
+      if (!(error instanceof DOMException)) throw error;
+      setSaveError(true);
     }
-  }, [columnVisibility]);
-  return [columnVisibility, setColumnVisibility];
+  }
+  return { columnVisibility, changeColumns, saveError };
 }
 
-function useRolloutRequest(path, query, read, following, paused) {
+function useRolloutRequest(path, query, read, mode) {
+  const following = mode === 'follow';
   const [request, setRequest] = useState(null);
   const [retry, setRetry] = useState(0);
   const current = request?.path === path && request.query === query ? request : null;
@@ -273,7 +280,7 @@ function useRolloutRequest(path, query, read, following, paused) {
   }
 
   const loading = current?.loading && (!current.checked || following || current.manual);
-  const immediate = !current || (retry !== current.retry && (!paused || !current.checked));
+  const immediate = !current || (retry !== current.retry && (mode !== 'paused' || !current.checked));
   const key = immediate || following || loading ? path + query + ':' + retry : null;
   usePoll(key, loading ? buildPollMs : 10000, load, immediate);
   return { current, reload: () => setRetry((count) => count + 1) };
@@ -283,12 +290,13 @@ export default function Rollouts({ run, date, ended, runError, setRolloutLocatio
   const request = rolloutRequest(run, date, search);
   const { detail, query, path, term, keys, task, ranking, location } = request;
   const [input, setInput] = useState(term);
-  const [columnVisibility, setColumnVisibility] = useColumns();
+  const { columnVisibility, changeColumns, saveError } = useColumns();
   const [paused, setPaused] = useState(false);
   const pinned = location.has('commit_id');
   const inspect = Boolean(term) || request.page > 0 || task !== null;
   const hold = paused || pinned || detail || inspect;
-  const { current, reload } = useRolloutRequest(path, query, read, !hold && !ended, paused);
+  const mode = paused ? 'paused' : hold || ended ? 'once' : 'follow';
+  const { current, reload } = useRolloutRequest(path, query, read, mode);
   useEffect(() => { setInput(term); }, [term, path, task]);
   const data = current?.data;
   if (data?.commit_id) location.set('commit_id', data.commit_id);
@@ -331,6 +339,7 @@ export default function Rollouts({ run, date, ended, runError, setRolloutLocatio
       onPause={() => setPaused(true)} onResume={latest}>
       <span>A finished attempt may wait for its group and grading before it appears.</span>
     </LiveStatus>
+    {saveError && <p role="status">This browser could not save your column choices. They apply to this tab only.</p>}
     <section className="rollout-list" onPointerMove={(event) => {
       if (!hold && event.target.closest('tbody')) setPaused(true);
     }} onFocus={() => setPaused(true)} aria-label="Saved rollouts">
@@ -366,7 +375,7 @@ export default function Rollouts({ run, date, ended, runError, setRolloutLocatio
       : data.rows.length === 0 ? <p className="rollout-state">
         This page is empty. <a href={'?' + firstPage} onClick={followLink}>First page</a>
       </p> : <RolloutTable data={data} request={request} navigate={navigate} followLink={followLink}
-        columnVisibility={columnVisibility} setColumnVisibility={setColumnVisibility} />}
+        columnVisibility={columnVisibility} setColumnVisibility={changeColumns} />}
     </section>
   </>;
 }

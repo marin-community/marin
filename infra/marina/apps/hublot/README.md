@@ -38,7 +38,7 @@ Moving over the rows or using the table pauses updates. A shared link opens
 the saved snapshot. Choose **Follow latest** to resume, or **Check latest**
 to refresh a filtered or paged view once. After training ends, use **Check
 latest** to pick up late attempts. **Columns** saves your choices in this
-browser.
+browser. If the browser blocks storage, the choices last until you leave the tab.
 
 Select **By task** to find repeated failures. Each row
 shows how many attempts failed and how many were retries. Hublot groups

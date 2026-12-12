@@ -320,17 +320,17 @@ def rollout_page(api: TestClient, path: str = "/rollouts", **params) -> dict:
 def test_live_window_tracks_inference_until_training_ends(api: TestClient, telemetry: Table) -> None:
     run = "iris:live"
 
-    def publish(offset: int, name: str, attributes: str) -> int:
+    def window_end_after(offset: int, name: str, attributes: str) -> int:
         row = Telemetry(START + offset, name, attributes, execution_uid=run)
         telemetry.write([row])
         telemetry.flush(timeout=10)
         return api.get("/run", params={"run": run}).json()["window"]["to"]
 
-    first = publish(0, "work_completed", "{}")
-    assert publish(30_000, "generation_tokens_total", "{}") > first
-    assert publish(45_000, "training_metric_value", "{}") == START + 45_001
-    end = publish(60_000, "terminal", '{"role":"controller"}')
-    assert publish(70_000, "generation_tokens_total", "{}") == end
+    first = window_end_after(0, "work_completed", "{}")
+    assert window_end_after(30_000, "generation_tokens_total", "{}") > first
+    assert window_end_after(45_000, "training_metric_value", "{}") == START + 45_001
+    end = window_end_after(60_000, "terminal", '{"role":"controller"}')
+    assert window_end_after(70_000, "generation_tokens_total", "{}") == end
 
 
 def test_live_rollouts_reconcile_corrections_after_compaction(
