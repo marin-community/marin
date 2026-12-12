@@ -28,6 +28,7 @@ from skyrlrecipe.documents import set_path
 
 from experiments.post_training import rl, rl_compose, rl_gate, task_sets
 from experiments.post_training.mochi_rl import MOCHI
+from experiments.post_training.rl_compose import artifact_prefix
 from experiments.post_training.rl_measurements import read_run_inputs
 from experiments.post_training.rl_presets import BatchMix
 from experiments.post_training.rl_tests.fixtures import (
@@ -422,6 +423,7 @@ def write_big_mochi_selections(preset, *bindings):
 @pytest.mark.usefixtures("source_provenance")
 def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, tmp_path, monkeypatch):
     preset = MOCHI.by_name["big-mochi"]
+    monkeypatch.setattr(rl_compose, "artifact_prefix", artifact_prefix)
     monkeypatch.setenv("MARIN_TEMP_PREFIX", "s3://marin-us-east-02a")
     # Exercise the real storage URIs against a local object store.
     objects = MemoryFileSystem()
