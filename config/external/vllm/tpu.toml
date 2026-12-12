@@ -10,5 +10,5 @@ upstream_base = "9d88ceb02694c6e3df182ec3c87201284f50e2c6"
 
 [tpu-inference]
 repository = "https://github.com/marin-community/tpu-inference.git"
-commit = "06b959158c5e31d22e80b0c02020e4619aaf53ef"
+commit = "24e84006a809114bcad427f1302d8c8874dfc427"
 upstream_base = "34535b114a213b1e5668de2ea3b62bceb377efb1"
