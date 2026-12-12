@@ -49,7 +49,8 @@ PHASES_VIEW = "phases"
 
 _CLUSTER = "coalesce(nullif(cluster, ''), 'local')"
 _JOB = "coalesce(job_id, '')"
-_UID = r"iris:[a-zA-Z0-9_.-]+"
+_IRIS_PREFIX = "iris:"
+_UID = rf"{_IRIS_PREFIX}[a-zA-Z0-9_.-]+"
 _UID_PATTERN = re.compile(_UID)
 _RUN_LINK = re.compile(rf"([a-z0-9-]+)@({_UID})(?:@(.*))?")
 _SERVICE_FILTER = "service = 'marinskyrl'"
@@ -137,7 +138,7 @@ def attempt_bounds_sql(run: str, search: Window) -> str:
 SELECT CAST(EXTRACT(EPOCH FROM min(started_at)) * 1000 AS BIGINT) AS start_ms,
        CAST(EXTRACT(EPOCH FROM max(finished_at)) * 1000 AS BIGINT) AS end_ms
 FROM "{CONTROLLER_TASK_ATTEMPT_NAMESPACE}"
-WHERE attempt_uid = {_literal(uid.removeprefix("iris:"))}
+WHERE attempt_uid = {_literal(uid.removeprefix(_IRIS_PREFIX))}
   AND ts >= to_timestamp_millis({search.start}) AND ts < to_timestamp_millis({search.end})"""
 
 
@@ -461,7 +462,7 @@ ORDER BY epoch_ms, seq LIMIT {DRIVER_LIMIT}"""
 
 
 def rollout_catalog_sql(execution: Execution, search: Window) -> str:
-    attempt_ids = f"{_literal(execution.uid)}, {_literal(execution.uid.removeprefix('iris:'))}"
+    attempt_ids = f"{_literal(execution.uid)}, {_literal(execution.uid.removeprefix(_IRIS_PREFIX))}"
     uri = "CASE WHEN storage_format = 'finestore' THEN rollout_uri ELSE json_get(attributes, 'run_records_uri') END"
     return f"""
 SELECT DISTINCT {uri} AS uri
@@ -476,7 +477,7 @@ def rollout_submission_sql(execution: Execution, search: Window) -> str:
     return f"""
 SELECT max(submitted_at_ms) AS submitted_ms
 FROM "{CONTROLLER_TASK_ATTEMPT_NAMESPACE}"
-WHERE attempt_uid = {_literal(execution.uid.removeprefix('iris:'))}
+WHERE attempt_uid = {_literal(execution.uid.removeprefix(_IRIS_PREFIX))}
   AND cluster = {_literal(execution.cluster)} AND job_id = {_literal(execution.job)}
   AND ts >= to_timestamp_millis({search.start}) AND ts < to_timestamp_millis({search.end})"""
 
