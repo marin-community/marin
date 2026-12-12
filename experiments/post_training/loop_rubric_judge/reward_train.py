@@ -149,17 +149,23 @@ def main() -> None:
     operations = parser.add_subparsers(dest="operation", required=True)
     probe = operations.add_parser("probe")
     fit = operations.add_parser("fit")
-    for operation in (probe, fit):
+    resume = operations.add_parser("resume")
+    evaluate = operations.add_parser("evaluate")
+    for operation in (probe, fit, resume, evaluate):
         operation.add_argument("--initial-weights", required=True)
         operation.add_argument("--output", required=True)
         operation.add_argument("--seed", type=int, required=True)
     probe.add_argument("--probe-tokens", type=int, required=True)
-    fit.add_argument("--catalog", required=True)
-    fit.add_argument("--epochs", type=float, required=True)
-    fit.add_argument("--learning-rate", type=float, required=True)
-    fit.add_argument("--accumulation", type=int, required=True)
-    fit.add_argument("--eval-steps", type=int, required=True)
-    fit.add_argument("--save-steps", type=int, required=True)
+    for operation in (fit, resume, evaluate):
+        operation.add_argument("--catalog", required=True)
+    for operation in (fit, resume):
+        operation.add_argument("--epochs", type=float, required=True)
+        operation.add_argument("--learning-rate", type=float, required=True)
+        operation.add_argument("--accumulation", type=int, required=True)
+        operation.add_argument("--save-steps", type=int, required=True)
+    evaluate.add_argument("--training-receipt", required=True)
+    evaluate.add_argument("--training-code-sha256", required=True)
+    resume.add_argument("--license-source", required=True)
     args = parser.parse_args()
     local_rank = int(os.environ["LOCAL_RANK"])
     torch.cuda.set_device(local_rank)
@@ -172,6 +178,16 @@ def main() -> None:
     if rank == 0:
         fs, key = filesystem_for(args.initial_weights)
         fs.get(key, str(weights), recursive=True)
+        if args.operation in ("resume", "evaluate"):
+            checkpoint = json.loads(fs.cat(key + "/COMPLETE.json"))
+            for file in checkpoint["files"]:
+                path = weights / file["path"]
+                assert path.stat().st_size == file["bytes"]
+                with path.open("rb") as source:
+                    assert hashlib.file_digest(source, "sha256").hexdigest() == file["sha256"]
+        if args.operation == "resume":
+            license_fs, license_key = filesystem_for(args.license_source)
+            license_fs.get_file(license_key, str(weights / "LICENSE"))
     dist.barrier()
     model, tokenizer = load_regressor(weights)
     versions = {package: importlib.metadata.version(package) for package in PACKAGES}
@@ -219,56 +235,99 @@ def main() -> None:
     train, validation = data["train"], data["validation"]
     assert len(set(train["key"])) == len(train) and len(set(validation["key"])) == len(validation)
     assert not set(train["key"]) & set(validation["key"])
-    training_args = TrainingArguments(
-        output_dir=str(work / "checkpoints"),
-        num_train_epochs=args.epochs,
-        learning_rate=args.learning_rate,
-        per_device_train_batch_size=1,
-        per_device_eval_batch_size=1,
-        gradient_accumulation_steps=args.accumulation,
-        bf16=True,
-        gradient_checkpointing=True,
-        gradient_checkpointing_kwargs={"use_reentrant": False},
-        ddp_find_unused_parameters=False,
-        optim="adamw_torch_fused",
-        weight_decay=0.01,
-        warmup_ratio=0.03,
-        eval_strategy="steps",
-        eval_steps=args.eval_steps,
-        save_strategy="steps",
-        save_steps=args.save_steps,
-        save_total_limit=2,
-        logging_steps=10,
-        dataloader_num_workers=0,
-        report_to=[],
-        seed=args.seed,
-    )
+    code_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    training_arguments = vars(args)
+    training_code_sha256 = code_sha256
+    training_metrics = {}
+    if args.operation in ("fit", "resume"):
+        training_args = TrainingArguments(
+            output_dir=str(work / "checkpoints"),
+            num_train_epochs=args.epochs,
+            learning_rate=args.learning_rate,
+            per_device_train_batch_size=1,
+            per_device_eval_batch_size=1,
+            gradient_accumulation_steps=args.accumulation,
+            bf16=True,
+            gradient_checkpointing=True,
+            gradient_checkpointing_kwargs={"use_reentrant": False},
+            ddp_find_unused_parameters=False,
+            optim="adamw_torch_fused",
+            weight_decay=0.01,
+            warmup_ratio=0.03,
+            eval_strategy="no",
+            save_strategy="steps",
+            save_steps=args.save_steps,
+            save_total_limit=2,
+            logging_steps=10,
+            dataloader_num_workers=0,
+            report_to=[],
+            seed=args.seed,
+        )
+    else:
+        assert args.initial_weights == args.output + "/model"
+        receipt_fs, receipt_key = filesystem_for(args.training_receipt)
+        training_record = json.loads(receipt_fs.cat(receipt_key))
+        training_arguments = training_record["arguments"]
+        assert training_arguments["catalog"] == args.catalog and training_arguments["output"] == args.output
+        assert training_arguments["seed"] == args.seed and training_record["versions"] == versions
+        training_metrics = training_record["metrics"]
+        training_code_sha256 = args.training_code_sha256
+        assert training_code_sha256 == training_record["code_sha256"]
+        training_args = TrainingArguments(
+            output_dir=str(work / "evaluation"),
+            per_device_eval_batch_size=1,
+            bf16=True,
+            dataloader_num_workers=0,
+            report_to=[],
+            seed=args.seed,
+        )
     trainer = Trainer(
         model=model,
         args=training_args,
-        train_dataset=train,
+        train_dataset=train if args.operation in ("fit", "resume") else None,
         eval_dataset=validation,
         processing_class=tokenizer,
         data_collator=DataCollatorWithPadding(tokenizer),
         compute_metrics=trainer_metrics,
-        callbacks=[RegionalCheckpoints(args.output)],
+        callbacks=[RegionalCheckpoints(args.output)] if args.operation in ("fit", "resume") else [],
     )
-    training = trainer.train()
-    final = work / "final"
-    trainer.save_model(str(final))
-    if rank == 0:
-        tokenizer.save_pretrained(str(final))
-        shutil.copyfile(weights / "LICENSE", final / "LICENSE")
-        publish_checkpoint(final, args.output + "/model")
-        fs, key = filesystem_for(args.output)
-        fs.pipe(
-            key + "/TRAINING.json",
-            json.dumps(
-                {"metrics": training.metrics, "arguments": vars(args), "versions": versions}, allow_nan=False, indent=2
-            ).encode(),
+    if args.operation in ("fit", "resume"):
+        resume_step = (
+            json.loads((weights / "trainer_state.json").read_text())["global_step"] if args.operation == "resume" else 0
         )
-        print("Training complete; model and TRAINING.json published before validation", flush=True)
-    dist.barrier()
+        training = trainer.train(resume_from_checkpoint=str(weights) if args.operation == "resume" else None)
+        final = work / "final"
+        trainer.save_model(str(final))
+        if rank == 0:
+            tokenizer.save_pretrained(str(final))
+            shutil.copyfile(weights / "LICENSE", final / "LICENSE")
+            publish_checkpoint(final, args.output + "/model")
+            fs, key = filesystem_for(args.output)
+            fs.pipe(
+                key + "/TRAINING.json",
+                json.dumps(
+                    {
+                        "metrics": training.metrics,
+                        "arguments": vars(args),
+                        "versions": versions,
+                        "code_sha256": code_sha256,
+                        "resumed_from": args.initial_weights if args.operation == "resume" else None,
+                        "starting_step": resume_step,
+                        "completed_step": trainer.state.global_step,
+                        "metrics_scope": (
+                            "Trainer resume segment; train_loss is not a complete-epoch mean"
+                            if resume_step
+                            else "complete fit"
+                        ),
+                    },
+                    allow_nan=False,
+                    indent=2,
+                ).encode(),
+            )
+            print("Training complete; model and TRAINING.json published; run evaluate in a fresh job", flush=True)
+        dist.barrier()
+        dist.destroy_process_group()
+        return
     prediction = trainer.predict(validation)
     if rank == 0:
         values = np.asarray(prediction.predictions).reshape(-1)
@@ -304,11 +363,13 @@ def main() -> None:
             "length_only_baseline": regression_metrics(length_predictions, targets),
             "disagreements": examples,
             "data": catalog,
-            "training": training.metrics,
-            "arguments": vars(args),
+            "training": training_metrics,
+            "arguments": training_arguments,
+            "evaluation_arguments": vars(args),
             "versions": versions,
             "world_size": dist.get_world_size(),
-            "code_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "code_sha256": code_sha256,
+            "training_code_sha256": training_code_sha256,
         }
         fs, key = filesystem_for(args.output)
         fs.pipe(key + "/RESULTS.json", json.dumps(result, allow_nan=False, indent=2).encode())

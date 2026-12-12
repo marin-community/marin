@@ -1035,9 +1035,16 @@ one regression output; its text backbone and scalar head train while the unused
 vision tower stays frozen. Inputs contain trace text alone.
 
 Checkpoints and their completion receipts are published to the configured S3
-root. Specify checkpoint and evaluation intervals separately with `--save-steps`
-and `--eval-steps`. The final model and `TRAINING.json` are published before the
-final validation pass, preserving trained weights if evaluation fails.
+root. Set `--save-steps` for periodic recovery checkpoints. The `fit` operation
+publishes the final model and `TRAINING.json`, then exits with evaluation disabled.
+Use `resume` with a completed checkpoint as `--initial-weights` to restore model,
+optimizer, scheduler and rank RNG states through the standard Trainer resume path.
+Pass `--license-source` pointing to the staged base model's license file.
+
+The `evaluate` operation reloads the saved final model in a fresh job, verifies
+every checkpoint file hash, and evaluates the same frozen catalog. Pass the saved
+`--training-receipt` and exact `--training-code-sha256`; use the original output
+root. Results retain training arguments and record evaluation arguments separately.
 `RESULTS.json` reports validation MSE, sign accuracy at zero, Pearson and
 Spearman correlations, per-series metrics, constant and length-only baselines,
 ten sign disagreements when available, and length-exclusion counts. Shared
