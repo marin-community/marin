@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 from dataclasses import replace
 
 import pytest
@@ -38,6 +39,7 @@ def test_inference_activity_tracks_serving_time_with_overlapping_requests(monkey
     activity.set_ready(False)
     second = 8
     assert activity.snapshot() == VLLMEngineActivitySnapshot(7, 3, 8_000)
+    assert activity.snapshot() == VLLMEngineActivitySnapshot(7, 3, 8_001)
 
     second = 10
     activity.set_ready(True)
@@ -67,12 +69,18 @@ async def test_inference_activity_recovers_after_an_unconfirmed_transition(monke
     async def reject_pause():
         raise RuntimeError("native pause rejected")
 
+    async def cancel_pause():
+        raise asyncio.CancelledError
+
     async def unavailable_status():
         raise TimeoutError("native readiness unavailable")
 
     second = 2
     with pytest.raises(RuntimeError, match="native pause rejected"):
         await activity.suspend(reject_pause(), is_sleeping)
+    second = 3
+    with pytest.raises(asyncio.CancelledError):
+        await activity.suspend(cancel_pause(), is_sleeping)
     second = 4
     await activity.refresh_readiness(unavailable_status)
     second = 6

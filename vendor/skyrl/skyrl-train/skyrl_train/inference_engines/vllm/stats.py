@@ -128,6 +128,7 @@ class VLLMEngineActivity:
         self._since = time.monotonic_ns()
         self._ready_ns = 0
         self._idle_ns = 0
+        self._timestamp_ms = 0
         self._ready = True
         self._pending = False
 
@@ -159,7 +160,7 @@ class VLLMEngineActivity:
         self.set_ready(False)
         try:
             await operation
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             await self.refresh_readiness(is_sleeping)
             raise
 
@@ -182,7 +183,9 @@ class VLLMEngineActivity:
 
     def snapshot(self) -> VLLMEngineActivitySnapshot:
         self._advance(time.monotonic_ns())
-        return VLLMEngineActivitySnapshot(self._ready_ns / 1e9, self._idle_ns / 1e9, time.time_ns() // 1_000_000)
+        # Keep observations distinct during clock adjustments or same-millisecond reads.
+        self._timestamp_ms = max(self._timestamp_ms + 1, time.time_ns() // 1_000_000)
+        return VLLMEngineActivitySnapshot(self._ready_ns / 1e9, self._idle_ns / 1e9, self._timestamp_ms)
 
 
 @dataclass(frozen=True)
