@@ -1220,6 +1220,9 @@ _VLLM_ENV_DEFAULTS: tuple[tuple[str, str], ...] = (
     # to stream on a busy cluster. Keep the frontend alive through load and initialization; Marin's
     # outer inference readiness timeout remains the whole-server failure boundary.
     ("VLLM_ENGINE_READY_TIMEOUT_S", "1500"),
+    # Stage unquantized MoE weights on each host's devices because Ray workers can load layers in different orders.
+    # FP8 MoE staging (MOE_STAGE_WEIGHTS_ON_HOST) stays off: it still stages at the global sharding.
+    ("UNQUANTIZED_MOE_STAGE_WEIGHTS_ON_HOST", "1"),
 )
 
 
