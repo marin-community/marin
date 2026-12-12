@@ -22,6 +22,7 @@ from experiments.post_training.task_curation.tests.review_server import JudgeRep
 
 PROMPT = "Write exactly two words. Include NEBULA."
 SFT_REPLY = "PRIVATE_SFT_REPLY"
+SUBSTITUTE_MODEL = "zai-org/GLM-5.3-Flash"
 
 
 @pytest.fixture
@@ -51,7 +52,7 @@ def test_converter_keeps_sft_reply_out_of_solver_and_judge_context(precise_if_ta
     assert not task.resources.worker and not task.resources.oracle
     identity = evidence["judge_substitution"]
     assert identity["original_model"] == "MiniMaxAI/MiniMax-M3-MXFP8"
-    assert identity["substitute_model"] == "zai-org/GLM-5.3-Flash"
+    assert identity["substitute_model"] == SUBSTITUTE_MODEL
     assert identity["identity"] == task.labels["judge_identity"]
 
 
@@ -68,7 +69,7 @@ def test_port_preserves_released_judge_wire_contract_and_fail_closed_results(pre
     # The released MEDIUM contract predates candidate_steps and sampling. Its
     # source is 645f5781a5 and retained release 3705ff47972eef44df33e4c160e7329b72af6021.
     table = json.loads((Path(__file__).parent / "fixtures/dolci_precise_if_judge.json").read_text())
-    table["model"] = "zai-org/GLM-5.3-Flash"
+    table["model"] = SUBSTITUTE_MODEL
     mode = table.pop("mode")
     released = precise_if_task.model_copy(update={"grader": VerifyitGrader(mode=mode, parameters=table)})
     requests = []
@@ -83,7 +84,7 @@ def test_port_preserves_released_judge_wire_contract_and_fail_closed_results(pre
                 "id": "judge-fixture",
                 "object": "chat.completion",
                 "created": 0,
-                "model": "zai-org/GLM-5.3-Flash",
+                "model": SUBSTITUTE_MODEL,
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
             },
         )
@@ -102,7 +103,7 @@ def test_port_preserves_released_judge_wire_contract_and_fail_closed_results(pre
         assert (result.status, result.reward) == expected
     assert len(requests) == 2
     assert requests[0] == requests[1]
-    assert requests[1]["model"] == "zai-org/GLM-5.3-Flash"
+    assert requests[1]["model"] == SUBSTITUTE_MODEL
     assert requests[1]["temperature"] == 0.7 and requests[1]["max_completion_tokens"] == 2048
     assert requests[1]["chat_template_kwargs"] == {"thinking_mode": "adaptive"}
     prompt = requests[1]["messages"][-1]["content"]

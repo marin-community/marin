@@ -25,43 +25,49 @@ from verifyit.spec import RUBRIC_CHECKLIST, JudgeSamplingParams, JudgeSpec, Stri
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-REPO = "allenai/Dolci-Think-SFT-Clean-v2"
+DATASET_NAME = "Dolci-Think-SFT-Clean-v2"
+REPO = f"allenai/{DATASET_NAME}"
 REVISION = "b83abf4073b66569ba788ba25f4a092f9ad2a116"
-SOURCE_ID = "AllenAI:Dolci-Think-SFT-Clean-v2/precise-if"
+SOURCE_ID = f"AllenAI:{DATASET_NAME}/precise-if"
 VERSION = "dolci-precise-if-together-glm-2026.12.12.1"
 NATIVE_SUBSET = "Dolci Think Precise IF"
 ORIGINAL_JUDGE_MODEL = "MiniMaxAI/MiniMax-M3-MXFP8"
-
-JUDGE_SPEC = JudgeSpec(
-    rubric=RUBRIC_CHECKLIST,
-    criteria=(
-        "The candidate answers the user's complete request substantively and accurately and satisfies every "
-        "explicit content, language, formatting and counting constraint in the original user message. "
-        "Do not infer missing requirements or relax conflicting instructions. If any required condition "
-        "is unmet, score zero. Evaluate only the candidate's final answer.",
-    ),
-    context="conversation.json",
-    question="Evaluate the candidate as the next assistant response to the original user message.",
-    model="zai-org/GLM-5.3-Flash",
-    exact_gate=False,
-    sampling=JudgeSamplingParams(temperature=0.7),
-    max_completion_tokens=2048,
-    chat_template_kwargs={"thinking_mode": "adaptive"},
-    request_timeout=300,
-    transport_attempts=6,
-    transport_budget=1800,
-    parse_attempts=1,
-    label_scan="whole",
-    strip_reasoning_blocks=True,
-    candidate_steps=(StripReasoningBlocks(),),
-)
+JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
+CONVERSATION_FILE = "conversation.json"
 
 
-def selected(row: dict, context: ConversionContext) -> bool:
+def reply_judge_spec() -> JudgeSpec:
+    """Construct the released reply contract with the qualified model substitution."""
+    return JudgeSpec(
+        rubric=RUBRIC_CHECKLIST,
+        criteria=(
+            "The candidate answers the user's complete request substantively and accurately and satisfies every "
+            "explicit content, language, formatting and counting constraint in the original user message. "
+            "Do not infer missing requirements or relax conflicting instructions. If any required condition "
+            "is unmet, score zero. Evaluate only the candidate's final answer.",
+        ),
+        context=CONVERSATION_FILE,
+        question="Evaluate the candidate as the next assistant response to the original user message.",
+        model=JUDGE_MODEL,
+        exact_gate=False,
+        sampling=JudgeSamplingParams(temperature=0.7),
+        max_completion_tokens=2048,
+        chat_template_kwargs={"thinking_mode": "adaptive"},
+        request_timeout=300,
+        transport_attempts=6,
+        transport_budget=1800,
+        parse_attempts=1,
+        label_scan="whole",
+        strip_reasoning_blocks=True,
+        candidate_steps=(StripReasoningBlocks(),),
+    )
+
+
+def selected(row: dict, _context: ConversionContext) -> bool:
     return row.get("source") == NATIVE_SUBSET
 
 
-def convert_precise_if(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
+def convert_precise_if(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     native = dict(row.data)
     messages = native.get("messages")
     if (
@@ -77,20 +83,17 @@ def convert_precise_if(row: RawRow, context: ConversionContext) -> TaskSpec | Im
             "invalid_precise_if_conversation", "Expected a Precise IF user/assistant pair with native ID"
         )
     events = (TextMessage(role="user", content=messages[0]["content"]),)
+    spec = reply_judge_spec()
     substitution = {
         "identity": VERSION,
         "original_model": ORIGINAL_JUDGE_MODEL,
-        "substitute_model": JUDGE_SPEC.model,
+        "substitute_model": spec.model,
         "reason": "Together returned model_not_available for the original model during 2026-12-12 qualification.",
         "comparability": "Comparison with original-judge scores requires an agreement check.",
     }
     package = verifyit_package(
-        JUDGE_SPEC,
-        (
-            inline_resource(
-                "conversation.json", json.dumps([event.model_dump(mode="json") for event in events]).encode()
-            ),
-        ),
+        spec,
+        (inline_resource(CONVERSATION_FILE, json.dumps([event.model_dump(mode="json") for event in events]).encode()),),
     )
     task = conversation_task(
         row,
@@ -110,15 +113,15 @@ def source(files: tuple[str, ...]) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
         info=SourceInfo(
             origin=SourceOrigin.ALLENAI,
-            upstream_dataset="Dolci-Think-SFT-Clean-v2",
-            upstream_name="Dolci-Think-SFT-Clean-v2",
+            upstream_dataset=DATASET_NAME,
+            upstream_name=DATASET_NAME,
             subset="precise-if",
             build_path=VERSION,
             data_restriction=DataRestriction.OPEN,
             task_format=TaskFormat.TASKCOMPENDIUM,
             family="instruction-following",
             notes=(
-                f"Prompt-only MEDIUM judge: Together {JUDGE_SPEC.model} substitutes for {ORIGINAL_JUDGE_MODEL}. "
+                f"Prompt-only MEDIUM judge: Together {JUDGE_MODEL} substitutes for {ORIGINAL_JUDGE_MODEL}. "
                 "SFT replies remain private provenance. Original-judge comparisons require an agreement check."
             ),
         ),
