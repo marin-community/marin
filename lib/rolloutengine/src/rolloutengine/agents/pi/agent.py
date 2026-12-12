@@ -461,8 +461,8 @@ async def run_pi(
 ) -> None:
     """Check the image's Pi, then run it on the task's instruction with the model relay.
 
-    Signal kills, authentication errors, and upstream tokenizer failures fail the attempt.
-    Context-length exits and ordinary non-zero exits after a completed turn let the engine grade Pi's work.
+    Signal kills, authentication errors, and host failures that the relay recorded fail the attempt.
+    Other context-length exits and ordinary non-zero exits after a completed turn let the engine grade Pi's work.
     An ordinary non-zero exit before a completed turn raises ``ConnectionError`` for transport failures
     and propagates the command error otherwise.
 
@@ -496,7 +496,7 @@ async def run_pi(
             raise
         except (NonZeroAgentExitCodeError, ContextLengthExceededError) as error:
             if relay.upstream_failure is not None:
-                # Pi stopped because the relay could not reach the policy model, so the attempt fails with that error.
+                # Pi stopped after the host failed its request, so the attempt fails with the host's error.
                 raise relay.upstream_failure from error
             if not completed_turn and isinstance(error, NonZeroAgentExitCodeError):
                 if CONNECTION_FAILURE_MARKER in error.result.stderr.splitlines():
