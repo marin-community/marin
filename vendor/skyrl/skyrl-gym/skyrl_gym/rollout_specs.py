@@ -12,10 +12,9 @@ from shellbox.requirements import MachineRuntimeSpec
 from rolloutengine.models import RolloutLimits, TaskRolloutSpec, TraceMode
 from taskcompendium.fetch import FETCH_ACTION_INTERFACE
 from taskcompendium.models import TaskSpec
-from taskcompendium.nemotron_python import NEMOTRON_PYTHON_ACTION_INTERFACE
 from taskcompendium.runtime.shell import ShellToolConfig
 
-from skyrl_gym.nemotron_python_tools import NemotronPythonProvider
+from skyrl_gym.nemotron_python_tools import NEMOTRON_PYTHON_ACTION_INTERFACE, NemotronPythonProvider
 
 SHELLBOX_HARNESS = "shellbox"
 _SHELLBOX_PREFIX = SHELLBOX_HARNESS + ":"

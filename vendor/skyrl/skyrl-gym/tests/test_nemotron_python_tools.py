@@ -1,62 +1,97 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The ``ns_tools_simple_agent`` provider serves the declared stateful Python tool."""
+"""The ``ns_tools_simple_agent`` provider serves the stateful Python tool that math_tir rows declare."""
 
 import asyncio
 
 import pytest
-from rolloutengine.harness.shell import ToolContext
+from rolloutengine.harness.core import UnsupportedTask
+from rolloutengine.harness.shell import ShellHarness
+from rolloutengine.models import RolloutLimits
 from shellbox.machine import ExitReason, Result
-from skyrl_gym.nemotron_python_tools import NemotronPythonProvider, NemotronPythonSession
-from taskcompendium.models import FunctionDefinition, ProviderRequirement
-from taskcompendium.nemotron_python import (
+from skyrl_gym.nemotron_python_tools import (
     NEMOTRON_PYTHON_ACTION_INTERFACE,
     PYTHON_CALL_TIMEOUT,
     PYTHON_TOOL_NAME,
-    nemotron_python_requirement,
-    python_tool_definition,
+    NemotronPythonSession,
+)
+from skyrl_gym.rollout_specs import TOOL_PROVIDERS
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    FunctionDefinition,
+    NoGrader,
+    PlainText,
+    ProviderRequirement,
+    Source,
+    TaskSpec,
+    TextMessage,
 )
 
-PYTHON_TOOL = FunctionDefinition(
-    name=PYTHON_TOOL_NAME,
-    description="Call this function to execute Python code in a stateful Jupyter notebook environment.",
-    parameters={
-        "type": "object",
-        "properties": {"code": {"type": "string", "description": "Code to execute"}},
-        "required": ["code"],
-        "additionalProperties": False,
-    },
-    strict=True,
+# The task-level tool of every row in nemotron-ultra-rlvr1-math-tir-slim-20261207-v1, verbatim.
+ROW_TOOL = FunctionDefinition.model_validate(
+    {
+        "name": "stateful_python_code_exec",
+        "parameters": {
+            "properties": {"code": {"description": "Code to execute", "type": "string"}},
+            "required": ["code"],
+            "type": "object",
+        },
+        "description": (
+            "Call this function to execute Python code in a stateful Jupyter notebook environment. "
+            "Python will respond with the output of the execution or time out after 10.0 seconds."
+        ),
+        "strict": True,
+    }
+)
+LIMITS = RolloutLimits(
+    max_turns=4,
+    max_total_tokens=None,
+    model_turn_timeout=None,
+    tool_turn_timeout=None,
+    total_turn_timeout=None,
+    attempt_timeout=None,
+    verifier_timeout=None,
+    cleanup_timeout=30.0,
 )
 
-# The task-level declaration a retained math_tir row carries, verbatim from the selection:
-# selections that predate state-carried tool declarations pose the tool here, with an empty state.
-RETAINED_ROW_TOOL = python_tool_definition()
 
-
-def test_the_provider_advertises_the_declared_tools():
-    requirement = nemotron_python_requirement((PYTHON_TOOL,))
-    assert requirement.action_interface == NEMOTRON_PYTHON_ACTION_INTERFACE
-    assert NemotronPythonProvider().tools(requirement) == (PYTHON_TOOL,)
-    empty = nemotron_python_requirement((PYTHON_TOOL,)).model_copy(update={"initial_state": {"tools": []}})
-    with pytest.raises(ValueError, match="serves only"):
-        NemotronPythonProvider().tools(empty)
-
-
-def test_the_provider_serves_the_fixed_contract_for_retained_rows():
-    """A v11 math_tir row: the interface with an empty state and the tool at the task level."""
-    empty_state = ProviderRequirement(action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state={})
-    assert NemotronPythonProvider().tools(empty_state) == (RETAINED_ROW_TOOL,)
-    environment_state = ProviderRequirement(
-        action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state={"environment": {"seed": 3}}
+def math_tir_task(initial_state: dict) -> TaskSpec:
+    return TaskSpec(
+        id="math-tir",
+        context=ConversationInput(events=(TextMessage(role="user", content="Compute 2 + 2."),)),
+        environment_requirements=EnvironmentRequirements(
+            tool_providers={
+                "nemotron_agent": ProviderRequirement(
+                    action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state=initial_state
+                )
+            }
+        ),
+        interaction_tools=(ROW_TOOL,),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=NoGrader(reason="Harness check fixture"),
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
     )
-    assert NemotronPythonProvider().tools(environment_state) == (RETAINED_ROW_TOOL,)
-    not_a_list = ProviderRequirement(
-        action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state={"tools": "python"}
+
+
+def test_the_shell_harness_serves_the_math_tir_row_tool():
+    ShellHarness(command_timeout=None, tools=TOOL_PROVIDERS).check(math_tir_task({}), LIMITS)
+
+
+def test_the_provider_rejects_an_initial_state():
+    with pytest.raises(ValueError, match="takes no initial state"):
+        ShellHarness(command_timeout=None, tools=TOOL_PROVIDERS).check(math_tir_task({"seed": 3}), LIMITS)
+
+
+def test_the_shell_harness_rejects_a_different_tool_definition():
+    task = math_tir_task({}).model_copy(
+        update={"interaction_tools": (ROW_TOOL.model_copy(update={"description": "Run Python."}),)}
     )
-    with pytest.raises(ValueError, match="requires declared tools"):
-        NemotronPythonProvider().tools(not_a_list)
+    with pytest.raises(UnsupportedTask, match="differs from its provider's definition"):
+        ShellHarness(command_timeout=None, tools=TOOL_PROVIDERS).check(task, LIMITS)
 
 
 class _Kernel:
@@ -68,16 +103,11 @@ class _Kernel:
         return Result(0, b"2\n", b"", False, False, ExitReason.EXITED)
 
 
-def test_the_session_runs_calls_with_the_native_limit():
+def test_the_session_runs_calls_with_the_upstream_limit():
     kernel = _Kernel()
     session = NemotronPythonSession(kernel)
     assert asyncio.run(session.call(PYTHON_TOOL_NAME, {"code": "print(1+1)"})).content == "2"
     assert kernel.calls == [("print(1+1)", PYTHON_CALL_TIMEOUT)]
     assert "string code" in asyncio.run(session.call(PYTHON_TOOL_NAME, {"code": 3})).content
     assert "Unknown tool" in asyncio.run(session.call("shell", {"code": "x"})).content
-
-
-def test_the_provider_requires_a_task_machine():
-    requirement = nemotron_python_requirement((PYTHON_TOOL,))
-    with pytest.raises(ValueError, match="requires a task machine"):
-        asyncio.run(NemotronPythonProvider().open(ToolContext(None, requirement)))
+    assert len(kernel.calls) == 1
