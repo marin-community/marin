@@ -4,10 +4,12 @@
 """Nvidia Nemotron-RL-litmus-bench-v0.2 train split and its NeMo verification contract."""
 
 import json
+from dataclasses import replace
 
 from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.convert.answers import unsupported
 from taskcompendium.convert.nemotron_ultra import CONTRACT_FILENAME, contract_task, text_request
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import PlainText, TaskSpec
 from taskcompendium.pipeline.controls import answer_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow, Reply
@@ -57,11 +59,26 @@ ANSWER_WRAPPERS = {
 }
 """The scorer's published output wrappers, keyed by its own ``fmt_XX`` names in its order."""
 
+ANSWER_FORMAT = PlainText(instruction="End your reply with the answer in the exact format the question asks for.")
+"""Each row's prompt names the wrapper its extractor reads, so the submission instruction defers to it."""
+
 
 def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    return contract_task(
+    """Convert rows whose reward requires the property's value.
+
+    Yes/no rows reward a guess half the time, and float rows without a ``match`` rule fall back to
+    a 1e-6 tolerance, so a correct answer rounded to two decimals scores 0. Both are rejected.
+    """
+    if row.data["answer_type"] == "bool":
+        return unsupported("unsupported_bool_answer", "Yes/no rows reward a guess half the time")
+    if row.data["answer_type"] == "float" and not row.data.get("match"):
+        return unsupported("unsupported_float_tolerance", "Float rows without a match rule are graded to 1e-6")
+    result = contract_task(
         row, text_request(row.data, ("litmus_agent_agent",)), LitmusSpec(), required_grader_environment(context)
     )
+    if isinstance(result, ImportRejection):
+        return result
+    return replace(result, task=result.task.model_copy(update={"answer_format": ANSWER_FORMAT}))
 
 
 def _captures_expected(text: str, wrapper: str, value: str, output_regex: str) -> bool:
