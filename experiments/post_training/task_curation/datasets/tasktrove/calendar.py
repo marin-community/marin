@@ -13,6 +13,8 @@ golden control; an archive whose witness is not a nonempty JSON list of events i
 
 import json
 from dataclasses import replace
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
@@ -36,7 +38,7 @@ from taskcompendium.pipeline.models import (
     RawRow,
     Reply,
 )
-from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
@@ -120,7 +122,9 @@ def witness_defect(witness: bytes | None) -> str | None:
     return None
 
 
-def convert_calendar(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
+def convert_calendar(
+    row: RawRow, context: ConversionContext, *, reply_script: str | None = None
+) -> TaskSpec | NormalizedTask | ImportRejection:
     instruction, data = row.data["instruction"], row.data.get("verifier_data")
     if not instruction.strip() or not isinstance(data, dict):
         return source_defect("missing_input", "Instruction and calendar verifier data are required")
@@ -135,12 +139,17 @@ def convert_calendar(row: RawRow, context: ConversionContext) -> TaskSpec | Norm
     )
     if isinstance(grader, ImportRejection):
         return grader
+    resources = archive_resources(row.data)
+    if reply_script is not None:
+        adapter = inline_resource(reply_script, Path(__file__).with_name(reply_script).read_bytes())
+        resources = resources.model_copy(update={"verifier": (*resources.verifier, adapter)})
+        grader = grader.model_copy(update={"argv": ("python3", f"/tests/{adapter.path}", DEFAULT_OUTPUT, *grader.argv)})
     task = TaskSpec(
         id=row.id,
         source=row.source,
         context=ConversationInput(events=(TextMessage(role="user", content=instruction.replace(*DELIVERY)),)),
         environment_requirements=EnvironmentRequirements(),
-        resources=archive_resources(row.data),
+        resources=resources,
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
         grader=grader,
@@ -166,6 +175,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             "tasktrove-calendar",
             "laion__nemotron-gym-agent-calendar-v2",
             CALENDAR_RUBRIC,
+            convert_calendar,
+            "2",
             SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__nemotron-gym-agent-calendar-v2",
@@ -182,6 +193,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             "tasktrove-if_calendar",
             "laion__nemotron-gym-instruction-following-calendar-v3",
             IF_CALENDAR_RUBRIC,
+            partial(convert_calendar, reply_script="calendar_reply.py"),
+            "3",
             SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__nemotron-gym-instruction-following-calendar-v3",
@@ -205,13 +218,13 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             config=CurationRecipe(
                 name=name,
                 source=tasktrove_source(config),
-                convert=TaskTroveConverter(config, convert_calendar),
-                version="2",
+                convert=TaskTroveConverter(config, convert),
+                version=version,
                 intended_use=IntendedUse.TRAIN,
                 rubric=rubric,
                 controls=Controls(golden=calendar_golden),
                 grader=GRADER_PACKAGES,
             ),
         )
-        for name, config, rubric, info in sources
+        for name, config, rubric, convert, version, info in sources
     ]

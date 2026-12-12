@@ -7,6 +7,7 @@ Each test converts an archive kept under ``fixtures/`` and grades it through the
 path. See ``local_grader`` for building the image these tests run.
 """
 
+import json
 from typing import cast
 
 import pytest
@@ -84,6 +85,30 @@ def test_archive_grader_passes_its_golden(machines, name, fixture):
     report = run_controls(fixture_task(name, fixture), controls=controls, machines=machines.context())
     statuses = {check.check: check.status for check in report.checks}
     assert statuses == {"golden": CheckStatus.PASS}, report
+
+
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize(
+    "reply, reward",
+    [
+        ("Your calendar is unchanged:\n\n{schedule}", 1.0),
+        ("{schedule}\n\nThe session still fits its window.", 1.0),
+        ("Your calendar is unchanged:\n\n{outside_window}", 0.0),
+        ("{schedule}\n\nUpdated calendar:\n\n{outside_window}", 0.0),
+        ("{outside_window}\n\nAn alternative:\n\n{schedule}", 0.0),
+        ('{{"calendar":\n{schedule}\n}}', 0.0),
+        ("false\n{schedule}", 0.0),
+    ],
+)
+def test_if_calendar_grades_a_single_schedule_with_surrounding_prose(machines, reply, reward):
+    task = fixture_task("tasktrove-if_calendar", "calendar")
+    schedule = calendar.witness_text(task)
+    assert schedule is not None
+    events = json.loads(schedule)
+    events[0]["start_time"] = "00:00"
+    submission = answer_reply(task, reply.format(schedule=schedule.strip(), outside_window=json.dumps(events)))
+    result = grade(task, submission, machines, GRADING_MEMORY_MB)
+    assert (result.status, result.reward) == (Outcome.GRADED, reward), result
 
 
 @pytest.mark.timeout(120)
