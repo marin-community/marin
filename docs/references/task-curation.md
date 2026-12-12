@@ -101,6 +101,14 @@ Postgres refresh is independent of model execution and Marina rollout.
 
 Save definitions in `experiments/post_training/task_sets/NAME.json`. The filename and lock supply the name and version.
 For `kind: "selection"`, declare `sources`, `family_limits`, `heldout`, `validation_per_family`, and `seed`.
+A `released` input adds a pre-published task release instead of a curation artifact: its rows are
+pinned by SHA-256 and may carry a canonical Atlas `source_id`; selection logs a non-blocking
+warning if that source is not `Available` in Atlas, and a release in the `lowered` envelope form
+carries one task per `[path, lowered_task_spec]` row. Set a family's `family_limits` value to
+`null` to retain every eligible task after exclusions and deduplication — this mode does not
+combine with `source_limits`, and the summary's `training_family_counts` records every family in
+`family_limits` with the rows actually written for it (a family emptied by exclusions and skip
+lists appears with `0`).
 Use `held_out_sets` for named evaluation locks and `skip` for up to 50 failing task IDs with reasons.
 A task's `topic` and `difficulty` labels are copied into the set's columns.
 
@@ -116,6 +124,7 @@ uv run python -m experiments.post_training.task_sets.lock NAME --corpus URI
 
 Commit both files together. The flat lock records kind, version, definition hash,
 and any source pins, evaluation pins, skip lists, and row counts. Existing pins cover absent sources.
+Full selection and EvalLite locks record a manifest hash that the launcher verifies before use.
 Matching inputs keep the version. Skip lists apply after sampling. Launch with `--tasks NAME`.
 
 ### Checkpoint evaluation cohorts
@@ -126,51 +135,15 @@ checkpoint evaluation artifact at the version in the lock. The lists are
 stratified by BFCL tag, SWE repository, and TBLite category. The selection salt
 is `rl-harbor-subcategories-20261117-v1`.
 
-### Final task selection
+Use FULL admitted sources and match the Snowball development panel in `heldout` or record the
+default selection's `full_validation.parquet` in `exclusions`.
+[Snowball 100K](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k.json) pins the development panel.
+[Snowball 100K agentic](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k-agentic.json) pins EvalLite.
+Optional `source_limits` must cover the sources and sum to the family quotas.
+The launcher checks the candidate's development panel and the preset's full EvalLite exclusion.
 
-`--selection RECIPE.json` appends a terminal `ArtifactStep` to a FULL campaign.
-The implementation is
-[`selection.py`](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/selection.py).
-It depends on the recipe's admitted source artifacts and a list of pinned heldout
-inputs. Selection reads only `final/*.parquet` from training sources whose
-manifests record `mode: full`. SAMPLE panels and QUICK conversions cannot supply
-the training population.
-
-For the current task-to-training recipe, see the [Snowball RL experiments](../recipes/rl-experiments.md).
-
-The recipe declares an explicit source allowlist, family quotas, heldout inputs,
-an evaluation sample size per family, and a seed. Each heldout input includes its
-URI, version, format, and expected row count. A `released` source adds a
-pre-published task release instead of a curation artifact: its rows are pinned
-by SHA-256 and may carry a canonical Atlas `source_id`; selection logs a
-non-blocking warning if that source is not `Available` in Atlas. A release in
-the `lowered` envelope form carries one task per
-`[path, lowered_task_spec]` row.
-See the
-[checked-in selection recipes](https://github.com/marin-community/marin/tree/main/experiments/post_training/task_curation/recipes)
-for concrete declarations and the [curation README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md)
-for selection-specific guidance.
-
-Use `--selection recipe.json` alongside the normal FULL campaign options, or
-select again from the campaign's saved admitted corpus:
-
-```bash
-uv run --with-editable './lib/taskcompendium[pipeline]' python \
-  -m experiments.post_training.task_curation.driver \
-  --corpus s3://marin-us-east-02a/marin/rl-data/campaigns/RUN/corpus.json \
-  --selection recipe.json --run
-```
-
-Omit `--run` to print the artifact and its dependencies. Source IDs in the recipe
-must all be present in the campaign or saved corpus. Optional `source_limits`
-must cover every source and sum to each family quota. Changing quotas, the seed,
-source artifacts, the source allowlist or the heldout input requires a new recipe version.
-Set a family's `family_limits` value to `null` to retain every eligible task after
-exclusions and deduplication. This mode does not combine with `source_limits`.
-The summary's `training_family_counts` records every family in `family_limits` with the rows
-actually written for it; a family emptied by exclusions and skip lists appears with `0`.
-The output lives under the active artifact root at
-`rl-data/task-selection/<name>/<version>`; `--cache-dir` selects a local root.
+`lock NAME --adopt VERSION` checks the stored recipe and records its version and current source pins without rebuilding.
+EvalLite adoption accepts parent-only definitions. Use a converted corpus to add source rows.
 
 Before sampling, selection removes matches against the **complete** heldout set
 by task ID, public semantics or exact conversation context. It deduplicates
@@ -210,62 +183,27 @@ The tool-call tasks ask for the next function name and JSON arguments in a
 conversation; they measure tool-call accuracy, not complete agent behavior.
 The recipe and published manifest record the panel composition and measurements.
 
-To change the panel:
+Use `kind: "eval_lite"` in the task-set definition. It names the
+evaluation-only source parts, training exclusion files, development panel,
+and fast family quotas. Pass the converted corpus from a QUICK campaign when
+the definition adds sources. The lock command uses the current version as
+the new panel's parent. A parent-only definition uses that parent's pool.
 
-1. Edit the parts of
-   [`recipes/eval-lite.json`](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/recipes/eval-lite.json)
-   (`source_id`, `family`, `count`, `fast_counts`) and its `version`. A new source
-   is a `SourceInfo` plus `CurationRecipe(HfSource(...), convert,
-   intended_use=IntendedUse.EVAL)` registered in `sources.py`, as in
-   [`nemo_tool_calls.py`](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/nemo_tool_calls.py).
-   Its tasks need the `eval` tag and an in-process or package grader.
-2. Set `CORPUS_URI` to the converted corpus artifact from the campaign, then build it:
-
-   ```bash
-   uv run --package marin-core --extra cpu python -m experiments.post_training.task_curation.driver \
-     --corpus "$CORPUS_URI" \
-     --eval-lite experiments/post_training/task_curation/recipes/eval-lite.json --run
-   ```
-
-3. Measure the starting model with eight answers per task (temperature 1.0,
-   24,576-token window, at most 8,192 generated tokens), add the result as
-   `pass_rates`, and publish that as the final version. Rows bind a task by the
-   SHA-256 of its TaskSpec, so rows of unchanged tasks can be reused. A separate
-   greedy evaluation must score at least 99% of tasks with zero grading errors.
+Measure the starting model with eight answers per task (temperature 1.0,
+24,576-token window, at most 8,192 generated tokens), include the result as
+`pass_rates`, set `sources: []` to retain the parent pool, and run the lock
+command again. Rows bind a task by the SHA-256
+of its TaskSpec. A separate greedy evaluation must score at least 99% of tasks
+with zero grading errors.
 
 The artifact contains `full_validation.parquet` (all tasks), `validation.parquet`
 (active subset), `task_manifest.parquet` (the same typed strata and task digests,
 reference-model measurements, membership and retirement reason) and `summary.json`.
 Each version retains its parent's complete TaskSpec pool and adds new tasks;
-retirement changes active membership. The definition records its parent and the
-explicit difficulty bands. Active sampling uses proportional joint source, topic
+retirement changes active membership. The summary records the parent and the explicit difficulty bands. Active sampling uses proportional joint source, topic
 and difficulty cells inside the fixed family quotas, with largest remainders and
 seeded ties. Tasks measured as saturated for every declared reference model are
 retired; missing reference evidence does not establish saturation.
-
-### Rebuild a Snowball training selection
-
-The [training recipes][recipes] declare quotas, heldout inputs and exclusions.
-See the [release records][experiment-readme] for published selections. Snowball
-selections require tasks that grade without a container or judge service.
-
-To rebuild a selection, use an admitted `--corpus`, `--selection RECIPE.json`
-and `--run` as shown above. Use a new recipe version when inputs change and
-a separate `--artifact-root` for an independent rebuild.
-
-### Train on a Snowball selection
-
-Build from a saved corpus or run a FULL [campaign](#run-a-campaign) with
-`--selection` and one `--source` per recipe source. Use the invocation names
-from [`runnable_sources()`][sources], for example `--source eurus2_code` for
-recipe ID `MarinSkyRL:eurus2_code`. Check source and family counts in
-`summary.json` before training.
-
-Use `rl --preset data-short --tasks NAME@VERSION` before data-medium. The launcher
-reads the selection from the default CoreWeave artifact root. Data presets
-require the default selection's heldout input, or its `full_validation.parquet`
-in `exclusions`, and use EvalLite for evaluation.
-See the [Snowball RL recipe](../recipes/rl-experiments.md#change-one-input).
 
 ## Dataset-owned invocation
 
@@ -618,12 +556,10 @@ image for its grader.
 [embedding]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/embedding.py
 [environment-guide]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/images/README.md#building
 [environment]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/environment.py
-[experiment-readme]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections
 [harbor]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/harbor_hub.py
 [local-loop]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#local-conversion-loop
 [pipeline-contract]: https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/README.md
 [pipeline]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/pipeline.py
-[recipes]: https://github.com/marin-community/marin/tree/main/experiments/post_training/task_curation/recipes
 [source-identity]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/source_identity.py
 [source]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/source.py
 [sources]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/sources.py

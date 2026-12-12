@@ -235,7 +235,7 @@ The request options are:
 - `sampling` sets the judge request's temperature. It defaults to `{ temperature = 0.0 }`.
   An empty table uses the endpoint defaults, as the `answers` rubric always does.
 - `api = "responses"` sends the `labels` rubric through the Responses API.
-- `reasoning_effort`, when set, is sent with each request.
+- `reasoning_effort`, when set, is sent with each request. A connection's `extra_body.reasoning_effort` applies to every judge request on that connection and takes precedence over `JudgeSpec.reasoning_effort`.
 
 `max_completion_tokens` sets the initial request budget of every rubric (default `8192`).
 A positive `incomplete_retry_tokens` must exceed it and permits one larger

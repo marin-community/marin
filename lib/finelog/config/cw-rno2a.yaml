@@ -28,4 +28,3 @@ forwarding:
   cluster: cw-rno2a
   signing_key:
     - file:/run/rigging/secrets/FINELOG_SIGNING_KEY
-    - gcp-secret://projects/748532799086/secrets/finelog-cw-rno2a-signing-key/versions/1

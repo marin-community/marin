@@ -4,6 +4,7 @@
 import hashlib
 import json
 import logging
+import shutil
 import sqlite3
 from collections import Counter
 from collections.abc import Callable
@@ -91,7 +92,7 @@ from experiments.post_training.task_curation.selection import (
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.task_health import ATTEMPT_SCHEMA, SKIP_PREFIX, publish_skip_list
 from experiments.post_training.task_curation.tests.conversion import converted_task
-from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, TaskSetLock, read_lock
+from experiments.post_training.task_sets import TASK_SETS_DIRECTORY, TaskSetLock, content_sha256, read_lock
 from experiments.post_training.task_sets import lock as lock_command
 from experiments.post_training.task_sets.lock import lock_problems, lock_task_set
 
@@ -698,6 +699,7 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
     original = lock_task_set("fixture", (str(corpus),), **options)
     root = artifact_root / selection_module.SELECTION_PREFIX / "fixture"
     original_train = (root / original.version / TRAIN_FILENAME).read_bytes()
+    assert original.content_sha256 == content_sha256(StoragePath(str(root / original.version)))
     assert lock_task_set("fixture", (), **{**options, "day": date(2026, 12, 9)}) == original
     assert sorted(path.name for path in root.iterdir()) == [original.version]
 
@@ -720,6 +722,13 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
     assert updated.sources["first"].root == str(target)
     training = root / updated.version / TRAIN_FILENAME
     assert {task.id for task in read_tasks(training)} == {"updated", "other-updated", "second-a"}
+    definition.write_text(json.dumps({**json.loads(definition.read_text()), "skip": {"second-a": "fixture failure"}}))
+    skipped = lock_task_set("fixture", (), **options)
+    assert skipped.content_sha256 != updated.content_sha256
+    manifest = root / skipped.version / TASK_MANIFEST_FILENAME
+    rows = pq.read_table(manifest).to_pylist()
+    pq.write_table(pa.Table.from_pylist([{**rows[0], "state": "retired"}, *rows[1:]]), manifest)
+    assert content_sha256(StoragePath(str(manifest.parent))) != skipped.content_sha256
 
 
 def publish_failed_fixture_task(tmp_path, artifacts, baseline):
@@ -802,6 +811,83 @@ def test_lock_pins_evaluation_and_applies_published_skip_list(tmp_path, lock_fix
     assert {task.id for task in read_tasks(training)} == {first_tasks[0].id}
 
 
+def test_lock_adopts_existing_selection_and_reports_recipe_differences(tmp_path, lock_fixture, monkeypatch):
+    directory, definition, corpus, first_tasks = lock_fixture
+    artifact_root = tmp_path / "artifacts"
+    evaluation = write_lock_evaluation(directory, definition, artifact_root, first_tasks[0])
+    original = json.loads(definition.read_text())
+    options = {"directory": directory, "artifact_root": str(artifact_root), "day": date(2026, 12, 8)}
+    baseline = lock_task_set("fixture", (str(corpus),), **options)
+    skip = publish_failed_fixture_task(tmp_path, artifact_root, baseline)
+    lock = lock_task_set("fixture", (), **options)
+    lock_file = directory / "fixture.lock.json"
+    lock_file.unlink()
+    monkeypatch.setattr(lock_command, "TASK_SETS_DIRECTORY", directory)
+    monkeypatch.setattr(lock_command, "CANONICAL_ARTIFACT_ROOT", str(artifact_root))
+    monkeypatch.setattr(lock_command, "configure_coreweave_s3", lambda: None)
+
+    root = artifact_root / selection_module.SELECTION_PREFIX / "fixture"
+    training = root / lock.version / TRAIN_FILENAME
+    before = training.read_bytes()
+    runner = CliRunner()
+    command = ["fixture", "--adopt", lock.version]
+    adopted = runner.invoke(lock_command.main, command)
+    assert adopted.exit_code == 0, (adopted.output, adopted.exception)
+    adopted_lock = read_lock("fixture", directory=directory)
+    assert adopted_lock.version == lock.version
+    assert adopted_lock.held_out == {"eval-lite": evaluation.name}
+    assert adopted_lock.skip_lists == (skip.name,)
+    assert adopted_lock.rows == {"train": 1, "skipped": 1}
+    assert lock_task_set("fixture", (), **{**options, "day": date(2026, 12, 9)}) == adopted_lock
+    assert sorted(path.name for path in root.iterdir()) == sorted((baseline.version, lock.version))
+    assert adopted_lock.sources.keys() == {"first", "second"}
+    for name, pin in adopted_lock.sources.items():
+        source = tmp_path / name
+        assert pin.root == str(source)
+        assert pin.source_key == canonical_sha256(json.loads((source / "manifest.json").read_text()))
+    assert training.read_bytes() == before
+
+    saved = lock_file.read_bytes()
+    updated = {**original, "family_limits": {**original["family_limits"], "coding": 2}}
+    definition.write_text(json.dumps(updated))
+    mismatched = runner.invoke(lock_command.main, command)
+    assert mismatched.exit_code == 1
+    assert "family_limits" in str(mismatched.exception) and "stored" in str(mismatched.exception)
+    assert lock_file.read_bytes() == saved
+
+    definition.write_text(json.dumps(original))
+    summary_path = root / lock.version / "summary.json"
+    original_summary = summary_path.read_bytes()
+    summary = json.loads(original_summary)
+    other_root = tmp_path / "other-root" / selection_module.SELECTION_PREFIX
+    summary["recipe"]["exclusions"][0]["uri"] = str(
+        other_root / "eval-lite" / evaluation.name / FULL_VALIDATION_FILENAME
+    )
+    summary_path.write_text(json.dumps(summary))
+    wrong_root = runner.invoke(lock_command.main, command)
+    assert wrong_root.exit_code == 1 and "lacks exclusions for" in str(wrong_root.exception)
+    assert lock_file.read_bytes() == saved
+    summary_path.write_bytes(original_summary)
+
+    other_version = "2026.12.08.42"
+    blocked = runner.invoke(lock_command.main, ["fixture", "--adopt", other_version])
+    assert "cannot replace a different locked version" in str(blocked.exception)
+    lock_file.unlink()
+    clone = root / other_version
+    shutil.copytree(root / lock.version, clone)
+    wrong_version = runner.invoke(lock_command.main, ["fixture", "--adopt", other_version])
+    assert f"Stored recipe does not describe fixture@{other_version}" in str(wrong_version.exception)
+    assert not lock_file.exists()
+
+    training.unlink()
+    missing_file = runner.invoke(lock_command.main, command)
+    assert isinstance(missing_file.exception, FileNotFoundError)
+    assert TRAIN_FILENAME in str(missing_file.exception)
+    assert not lock_file.exists()
+    derived = runner.invoke(lock_command.main, ["fixture-pi-native", "--adopt", lock.version])
+    assert "Invalid task set name: fixture-pi-native" in str(derived.exception)
+
+
 def test_lock_refuses_existing_output_with_different_build(tmp_path, lock_fixture):
     directory, _, corpus, _ = lock_fixture
     artifacts = tmp_path / "artifacts"
@@ -818,7 +904,6 @@ def test_lock_refuses_existing_output_with_different_build(tmp_path, lock_fixtur
 
 
 def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
-    assert read_lock("eval-lite").kind == "eval_lite"
     assert lock_problems(TASK_SETS_DIRECTORY) == []
     directory, definition, _, _ = lock_fixture
     assert lock_problems(directory) == ["fixture: fixture has no lock in experiments/post_training/task_sets"]
@@ -831,7 +916,9 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
     lock.write_text(locked.model_dump_json())
     assert lock_problems(directory) == ["fixture lock has kind harbor_cohort"]
     lock.write_text(locked.model_copy(update={"kind": "selection"}).model_dump_json())
-    assert any("family_limits" in problem for problem in lock_problems(directory))
+    problems = lock_problems(directory)
+    assert "fixture lock has no content hash. Run `lock fixture --adopt 2026.12.08.1`." in problems
+    assert any("family_limits" in problem for problem in problems)
     definition.unlink()
     assert lock_problems(directory) == ["fixture: fixture definition differs from its lock. Run `lock fixture`."]
 
@@ -847,10 +934,17 @@ def test_lock_problems_checks_missing_and_invalid_locks(lock_fixture):
         ("duplicate", "source first is in two corpora"),
         ("manifest", "skip list 2026.12.08.1 has no manifest.json"),
         ("population", "requires an admitted corpus"),
+        ("eval_population", "requires a converted corpus"),
     ],
 )
 def test_lock_cli_refuses_invalid_inputs(tmp_path, lock_fixture, monkeypatch, fault, message):
     directory, definition, corpus, _ = lock_fixture
+    if fault == "eval_population":
+        settings = eval_lite_recipe(tmp_path)
+        corpus.write_text(json.dumps({**json.loads(corpus.read_text()), "population": "admitted"}))
+        with pytest.raises(PanelRefused, match=message):
+            publish_eval_lite(settings, tmp_path)
+        return
     monkeypatch.setattr(lock_command, "TASK_SETS_DIRECTORY", directory)
     monkeypatch.setattr(lock_command, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
     monkeypatch.setattr(lock_command, "configure_coreweave_s3", lambda: None)
@@ -1003,12 +1097,34 @@ def test_selection_all_eligible_retains_pool_after_alias_exclusions_and_cross_fa
     assert summary["source_counts"]["fixture:second"]["duplicate"] == 1
 
 
-def test_every_recipe_builds_and_the_training_fingerprint_stays_pinned():
-    recipes = Path(__file__).parents[1] / "recipes"
-    training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
-    eval_lite_path = recipes / "eval-lite.json"
-    agentic = SelectionRecipe.model_validate_json((recipes / "snowball-100k-agentic.json").read_text())
-    evaluation = EvalLiteRecipe.model_validate_json(eval_lite_path.read_text())
+def test_grader_admission_preserves_published_selection_fingerprints():
+    def historical_fields(name, version):
+        definition = json.loads((TASK_SETS_DIRECTORY / f"{name}.json").read_text())
+        del definition["kind"]
+        definition.pop("held_out_sets", None)
+        return dict(definition, name=name, version=version)
+
+    evaluation_root = "s3://marin-us-east-02a/marin/rl-data/task-selection/eval-lite"
+    training = SelectionRecipe.model_validate(historical_fields("snowball-100k", "2026.11.19.1"))
+    agentic = SelectionRecipe.model_validate(
+        dict(
+            historical_fields("snowball-100k-agentic", "2026.11.19.2"),
+            exclusions=(
+                HeldoutSource(
+                    uri=f"{evaluation_root}/2026.11.17.1/full_validation.parquet",
+                    version="2026.11.17.1",
+                    rows=1500,
+                    format=PanelFormat.TASK_SPEC,
+                ),
+            ),
+        )
+    )
+    evaluation = EvalLiteRecipe.model_validate(
+        dict(
+            historical_fields("eval-lite", "2026.11.17.1"),
+            parent=SelectionParent(name="eval-lite", version="2026.11.11.1", root=f"{evaluation_root}/2026.11.11.1"),
+        )
+    )
 
     def curated(sources):
         return {
@@ -1018,9 +1134,7 @@ def test_every_recipe_builds_and_the_training_fingerprint_stays_pinned():
             for index, name in enumerate(sorted(set(sources)))
         }
 
-    for path in recipes.glob("*.json"):
-        if path == eval_lite_path:
-            continue
+    for path in (Path(__file__).parents[1] / "recipes").glob("*.json"):
         selection = SelectionRecipe.model_validate_json(path.read_text())
         # Building the step validates family coverage and the AAII category for each release.
         task_selection_step(curated(selection.sources), selection)
@@ -1109,7 +1223,7 @@ def test_selection_does_not_publish_for_invalid_source_or_grader(tmp_path, failu
     assert not (output / "summary.json").exists()
 
 
-def test_full_cli_appends_selection_and_saved_corpus_can_reselect(tmp_path, monkeypatch):
+def test_full_campaign_corpus_can_lock_and_reselect(tmp_path, monkeypatch):
     declared = next(source for source in skyrl_math.sources() if source.name == "math500")
     assert declared.config is not None
     source = replace(
@@ -1130,8 +1244,12 @@ def test_full_cli_appends_selection_and_saved_corpus_can_reselect(tmp_path, monk
             "exclusions": (task_file(tmp_path / "exclude.parquet", [excluded]),),
         }
     )
-    selection_file = tmp_path / "selection.json"
-    selection_file.write_text(settings.model_dump_json())
+    definitions = tmp_path / "definitions"
+    definitions.mkdir()
+    selection_file = definitions / f"{settings.name}.json"
+    selection_file.write_text(
+        json.dumps({"kind": "selection", **settings.model_dump(mode="json", exclude={"name", "version"})})
+    )
     cache = tmp_path / "cache"
     options = [
         "--mode",
@@ -1147,18 +1265,17 @@ def test_full_cli_appends_selection_and_saved_corpus_can_reselect(tmp_path, monk
         "1",
         "--normalized-shards",
         "1",
-        "--selection",
-        str(selection_file),
     ]
     runner = CliRunner()
     planned = runner.invoke(main, options)
     assert planned.exit_code == 0, planned.output
-    plan = json.loads(planned.output)
-    assert plan["sources"][0]["name"] in plan["task_selection"]["dependencies"]
-    output = Path(plan["task_selection"]["path"])
-    assert not output.exists()
+    assert not (cache / selection_module.SELECTION_PREFIX).exists()
     executed = runner.invoke(main, [*options, "--run"])
     assert executed.exit_code == 0, executed.output
+    corpus = str(cache / "campaigns/corpus.json")
+    options = {"directory": definitions, "artifact_root": str(cache)}
+    lock = lock_task_set(settings.name, (corpus,), day=date(2026, 12, 8), **options)
+    output = cache / selection_module.SELECTION_PREFIX / settings.name / lock.version
     tasks = read_tasks(output / TRAIN_FILENAME)
     assert len(tasks) == 1
     assert tasks[0].context.events[-1].content == "Two plus three?"
@@ -1167,21 +1284,8 @@ def test_full_cli_appends_selection_and_saved_corpus_can_reselect(tmp_path, monk
     heldout_ids = {json.loads(row["lowered_task_spec"])["task"]["id"] for row in heldout_rows()}
     assert {task.id for task in read_tasks(output / FULL_VALIDATION_FILENAME)} == heldout_ids
     input_file.unlink()
-    selection_file.write_text(settings.model_copy(update={"version": "2026.10.23.2"}).model_dump_json())
-    resumed = runner.invoke(
-        main,
-        [
-            "--corpus",
-            str(cache / "campaigns/corpus.json"),
-            "--selection",
-            str(selection_file),
-            "--cache-dir",
-            str(cache),
-            "--run",
-        ],
-    )
-    assert resumed.exit_code == 0, resumed.output
-    assert tasks == read_tasks(cache / "rl-data/task-selection/fixture/2026.10.23.2" / TRAIN_FILENAME)
+    successor = lock_task_set(settings.name, (), day=date(2026, 12, 9), **options)
+    assert successor == lock
 
 
 NEMO_FIXTURE = Path(__file__).parents[4] / "lib/taskcompendium/tests/fixtures/nemo/predicted-action.json"
@@ -1346,17 +1450,57 @@ def eval_lite_recipe(tmp_path: Path, benchmark: str = "mmlu") -> EvalLiteRecipe:
     )
 
 
-def publish_eval_lite(settings: EvalLiteRecipe, tmp_path: Path, cache: str = "artifacts") -> Path:
-    """Publish through the driver; a refusal raises its cause chain after checking nothing was published."""
-    recipe_file = tmp_path / f"panel-{settings.version}.json"
-    recipe_file.write_text(settings.model_dump_json())
-    output = tmp_path / cache / "rl-data/task-selection" / settings.name / settings.version
-    arguments = ["--corpus", str(tmp_path / "corpus.json"), "--eval-lite", str(recipe_file), "--run"]
-    result = CliRunner().invoke(main, [*arguments, "--cache-dir", str(tmp_path / cache)])
-    if result.exit_code != 0:
-        assert not (output / FULL_VALIDATION_FILENAME).exists()
-        raise PanelRefused(error_chain(result.exception))
-    return output
+def publish_eval_lite(settings: EvalLiteRecipe, tmp_path: Path) -> Path:
+    """Build the checked-in recipe shape and return the published panel."""
+    directory = tmp_path / "definitions"
+    directory.mkdir(exist_ok=True)
+    definition = directory / f"{settings.name}.json"
+    document = settings.model_dump(mode="json", exclude={"name", "version", "parent"})
+    definition.write_text(json.dumps({**document, "kind": "eval_lite"}))
+    artifact_root = tmp_path / "artifacts"
+    output = artifact_root / selection_module.SELECTION_PREFIX / settings.name
+    before = {path.parent for path in output.glob(f"*/{FULL_VALIDATION_FILENAME}")}
+    try:
+        lock = lock_task_set(
+            settings.name,
+            (str(tmp_path / "corpus.json"),) if settings.sources else (),
+            directory=directory,
+            artifact_root=str(artifact_root),
+            day=date.fromisoformat(settings.version[:10].replace(".", "-")),
+        )
+    except (ValueError, RuntimeError) as error:
+        assert {path.parent for path in output.glob(f"*/{FULL_VALIDATION_FILENAME}")} == before
+        raise PanelRefused(error_chain(error)) from error
+    return output / lock.version
+
+
+def test_eval_lite_lock_reuses_inputs_and_adopts_only_parent_panels(tmp_path):
+    settings = eval_lite_recipe(tmp_path)
+    publish_eval_lite(settings, tmp_path)
+    artifact_root, directory = tmp_path / "artifacts", tmp_path / "definitions"
+    initial = read_lock(settings.name, directory=directory)
+    options = {"directory": directory, "artifact_root": str(artifact_root), "day": date(2026, 11, 5)}
+    assert lock_task_set(settings.name, (), **options) == initial
+    with pytest.raises(ValueError, match="Rebuild it with --corpus"):
+        lock_task_set(settings.name, (), adopt=initial.version, **options)
+
+    panel = publish_eval_lite(settings.model_copy(update={"sources": ()}), tmp_path)
+    parent_only = read_lock(settings.name, directory=directory)
+    assert parent_only.rows == {
+        "full_validation": pq.ParquetFile(panel / FULL_VALIDATION_FILENAME).metadata.num_rows,
+        "validation": pq.ParquetFile(panel / VALIDATION_FILENAME).metadata.num_rows,
+    }
+    path = panel / VALIDATION_FILENAME
+    validation = path.read_bytes()
+    path.unlink()
+    with pytest.raises(FileNotFoundError, match=r"validation\.parquet"):
+        lock_task_set(settings.name, (), adopt=parent_only.version, **options)
+    path.write_bytes(validation)
+
+    (directory / f"{settings.name}.lock.json").unlink()
+    adopted = lock_task_set(settings.name, (), adopt=parent_only.version, **options)
+    assert adopted == parent_only
+    assert lock_task_set(settings.name, (), **options) == adopted
 
 
 def measured_eval_lite_recipe(
@@ -1445,7 +1589,7 @@ def test_eval_lite_publication_preserves_untouched_strata_and_joins_initializer_
     saturated = fast[-1]
     measured_tasks = [task for task in full if task.id != saturated.id] + [saturated]
     measured = measured_eval_lite_recipe(settings, tmp_path, measured_tasks)
-    final = publish_eval_lite(measured, tmp_path)
+    final = publish_eval_lite(measured.model_copy(update={"sources": ()}), tmp_path)
     assert read_tasks(final / FULL_VALIDATION_FILENAME) == full
     final_panel = read_selection_manifest(str(final))
     assert final_panel is not None
@@ -1514,7 +1658,7 @@ def test_eval_lite_publication_preserves_untouched_strata_and_joins_initializer_
         update={
             "version": "2026.11.04.2",
             "seed": 3,
-            "parent": SelectionParent(root=str(final), name=measured.name, version=measured.version),
+            "parent": SelectionParent(root=str(final), name=measured.name, version=final.name),
             "pass_rates": measured.pass_rates.model_copy(
                 update={"uri": str(reference_path), "rows": 6, "model_revision": "second-model"}
             ),
@@ -1557,6 +1701,7 @@ def test_eval_lite_publication_preserves_untouched_strata_and_joins_initializer_
         return task.model_copy(update={"grader": task.grader.model_copy(update={"parameters": parameters})})
 
     edit_tool_call(tmp_path, other_user)
+    (tmp_path / "definitions" / f"{measured.name}.lock.json").unlink()
     with pytest.raises(PanelRefused, match="Pass-rate evidence measures different task content"):
         publish_eval_lite(measured.model_copy(update={"version": "2026.11.04.3"}), tmp_path)
 
@@ -1608,6 +1753,7 @@ def test_eval_lite_publication_refuses_bad_sources_overlaps_shortfalls_and_rate_
     if failure.endswith("rate"):
         tasks = read_tasks(publish_eval_lite(settings, tmp_path) / FULL_VALIDATION_FILENAME)
         settings = measured_eval_lite_recipe(settings, tmp_path, tasks, task_id="unknown")
+        (tmp_path / "definitions" / f"{settings.name}.lock.json").unlink()
     elif failure == "train-manifest":
         (tmp_path / "agents/manifest.json").write_text(json.dumps({"intended_use": "train"}))
         write_corpus(tmp_path)

@@ -75,7 +75,7 @@ on the machine that submits the run.
 
 ### Task selection and native resume
 
-Pass `--tasks NAME@VERSION` for a mixed preset. Both task families must be present,
+Pass `--tasks NAME` for a mixed preset. Both task families must be present,
 and training rows must be disjoint from the held-out evaluation. The
 [selection README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections)
 links to the mixed selection recipe and release record; the published manifest
@@ -86,7 +86,7 @@ checkpoint and its original model identity from a run that has stopped. A runnin
 rolling cleanup can remove the checkpoint after you pin it. The source needs an immutable
 version and a retained native checkpoint. `--init` starts from published weights and is mutually
 exclusive with `--resume`. Set `SOURCE_RUN` to the source run's artifact name and version from its plan,
-and `TASK_SELECTION` to a published mixed selection's `NAME@VERSION`.
+and `TASK_SELECTION` to a mixed selection with a checked-in lock.
 
 ```bash
 uv run python -m experiments.post_training.mochi_rl \
@@ -173,10 +173,10 @@ Released inputs may optionally include an Atlas `source_id`; selection logs a no
 ## The loop
 
 1. [Curate tasks](../references/task-curation.md#run-a-campaign) into an admitted corpus.
-2. [Publish a selection](../references/task-curation.md#rebuild-a-snowball-training-selection)
+2. [Publish a selection](../references/task-curation.md#define-and-lock-a-task-set)
    at an immutable version with the required evaluation exclusions.
 3. [Run a preset](#which-experiment-to-run): use `data-short` then `data-medium` with
-   `--tasks NAME@VERSION`, or choose the preset for the change.
+   `--tasks NAME`, or choose the preset for the change.
 4. Read the [verdict](#compare-with-controls) for a gated run. For `learning-medium`,
    `data-medium`, `train-long` and `train-long-checkpoint-eval`, open the dashboard row in `rl_progress_url`.
 
@@ -319,9 +319,11 @@ about 119,400 KV tokens per inference GPU in the five-update trial. Use `--set g
 to run plain decoding. Also set `--set generator.gpu_memory_utilization=0.75` to
 reproduce the previous one-rack serving budget. Three-rack presets use plain decoding.
 
-Set `TASK_SELECTION` to a published `NAME@VERSION`. Custom selections must use the default development panel (`recipe.heldout`) or record the default selection's `full_validation.parquet` in their recipe's `exclusions`,
-and must record the complete frozen EvalLite in `exclusions`. The builder checks those recorded inputs.
-Create an immutable candidate through [task curation](../references/task-curation.md#final-task-selection).
+Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published version of that locked set.
+Custom selections must use the default development panel (`recipe.heldout`) or record the default selection's
+`full_validation.parquet` in their recipe's `exclusions`, and must record the complete frozen EvalLite in `exclusions`.
+The builder checks those recorded inputs. Create an immutable candidate through
+[task curation](../references/task-curation.md#define-and-lock-a-task-set).
 Selections with AI-judged tasks are refused before submission.
 
 `--init NAME@VERSION` on `learning-medium` or either train-long preset starts from a published initializer

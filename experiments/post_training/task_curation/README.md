@@ -5,12 +5,11 @@ Data Atlas through [all_sources()](sources.py). See the
 [reference](../../../docs/references/task-curation.md) for source fields, grading,
 reviewed SAMPLE/FULL campaigns and artifact outputs.
 
-## Final task selection
+## Task sets
 
-Build a versioned [task selection](../../../docs/references/task-curation.md#final-task-selection)
-from a FULL campaign or a saved admitted corpus. See the
-[Snowball handoff](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
-to use it in training.
+[Define and lock a task set](../../../docs/references/task-curation.md#define-and-lock-a-task-set)
+from a FULL campaign's admitted corpus. The definition records selection policy,
+and the lock pins source manifests and the version used by the RL launcher.
 
 The #105 loop-judge mix (see [marin-logbooks #105](https://github.com/marin-community/marin-logbooks/issues/105))
 is pinned in `recipes/mochi-loop-judge-105-mix-v2.json`: five released families — calibforge
@@ -55,9 +54,8 @@ membership and reference-model measurements.
 
 ## Snowball training selections
 
-The [training recipes](recipes/) declare quotas and heldout inputs. Use the
-published manifest for the exact composition of any version. The mixed
-selection's [release record](https://github.com/marin-community/marin/pull/11728)
+Snowball and Mochi read the Snowball 100K training lock and the EvalLite
+evaluation lock. The [mixed selection's release record](https://github.com/marin-community/marin/pull/11728)
 includes its run evidence.
 
 ## Local conversion loop

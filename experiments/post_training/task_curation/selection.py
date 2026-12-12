@@ -15,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, overload
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -1015,9 +1015,9 @@ def _resolved(
     )
 
 
-def _canonical_ids(sources: dict[str, str]) -> dict[str, str]:
+def _canonical_ids[T](sources: dict[str, T]) -> dict[str, T]:
     """Resolve historical recipe source keys to generated identities, refusing a silent collapse."""
-    canonical: dict[str, str] = {}
+    canonical: dict[str, T] = {}
     for key, family in sources.items():
         resolved = canonical_source_id(key)
         if resolved in canonical:
@@ -1037,14 +1037,25 @@ def _canonical_eval_lite_sources(parts: tuple[EvalLiteSource, ...]) -> tuple[Eva
     return tuple(canonical.values())
 
 
+@overload
+def canonical_recipe(recipe: SelectionRecipe) -> SelectionRecipe: ...
+
+
+@overload
+def canonical_recipe(recipe: EvalLiteRecipe) -> EvalLiteRecipe: ...
+
+
+def canonical_recipe(recipe: SelectionRecipe | EvalLiteRecipe) -> SelectionRecipe | EvalLiteRecipe:
+    """Resolve historical source IDs consistently for builds and stored recipe comparisons."""
+    if isinstance(recipe, EvalLiteRecipe):
+        return recipe.model_copy(update={"sources": _canonical_eval_lite_sources(recipe.sources)})
+    limits = _canonical_ids(recipe.source_limits) if recipe.source_limits is not None else None
+    return recipe.model_copy(update={"sources": _canonical_ids(recipe.sources), "source_limits": limits})
+
+
 def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) -> ArtifactStep[Artifact]:
     """Bind admitted sources and fixed evaluation exclusions to a versioned training selection."""
-    limits = (
-        {canonical_source_id(source_id): limit for source_id, limit in recipe.source_limits.items()}
-        if recipe.source_limits is not None
-        else None
-    )
-    recipe = recipe.model_copy(update={"sources": _canonical_ids(recipe.sources), "source_limits": limits})
+    recipe = canonical_recipe(recipe)
     missing = recipe.sources.keys() - curated.keys()
     if missing:
         raise ValueError(f"Selection requires curation sources: {', '.join(sorted(missing))}")
@@ -1323,7 +1334,7 @@ def prepare_eval_lite(config: EvalLiteConfig) -> None:
 
 def eval_lite_step(curated: dict[str, ArtifactStep], recipe: EvalLiteRecipe) -> ArtifactStep[Artifact]:
     """Bind panel sources and training/development exclusions to their versioned artifacts."""
-    recipe = recipe.model_copy(update={"sources": _canonical_eval_lite_sources(recipe.sources)})
+    recipe = canonical_recipe(recipe)
     missing = {part.source_id for part in recipe.sources} - curated.keys()
     if missing:
         raise ValueError(f"Panel requires corpus sources: {', '.join(sorted(missing))}")
