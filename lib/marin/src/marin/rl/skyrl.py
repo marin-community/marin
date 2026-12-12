@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import selectors
 import signal
@@ -16,13 +15,11 @@ import uuid
 from collections.abc import Mapping
 from contextlib import ExitStack, suppress
 from dataclasses import asdict, dataclass, fields, replace
-from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
 from time import monotonic, sleep
 from typing import Literal, cast
 
-import fsspec
 import yaml
 from finestore.rl.run_records import (
     AttemptRecord,
@@ -458,54 +455,6 @@ class ResolvedDirectoryDataSource:
     kind: Literal["directory"] = "directory"
 
 
-class TaskTroveTagMatch(StrEnum):
-    ALL = "all"
-    ANY = "any"
-
-
-def _normalized_selection_values(name: str, values: tuple[str, ...]) -> tuple[str, ...]:
-    if any(not value.strip() for value in values):
-        raise ValueError(f"TaskTrove {name} cannot contain blank values")
-    if len(set(values)) != len(values):
-        raise ValueError(f"TaskTrove {name} cannot contain duplicate values")
-    return tuple(sorted(values))
-
-
-@dataclass(frozen=True)
-class TaskTroveSelection:
-    """An exact metadata predicate over one TaskTrove Clean release."""
-
-    sources: tuple[str, ...] = ()
-    tags: tuple[str, ...] = ()
-    modes: tuple[str, ...] = ()
-    tag_match: TaskTroveTagMatch = TaskTroveTagMatch.ALL
-    limit: int | None = None
-    seed: int = 0
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "sources", _normalized_selection_values("sources", self.sources))
-        object.__setattr__(self, "tags", _normalized_selection_values("tags", self.tags))
-        object.__setattr__(self, "modes", _normalized_selection_values("modes", self.modes))
-        if not self.sources and not self.tags and not self.modes:
-            raise ValueError("TaskTrove selection requires at least one source, tag, or mode")
-        if self.limit is not None and self.limit <= 0:
-            raise ValueError("TaskTrove selection limit must be positive")
-
-
-@dataclass(frozen=True)
-class ResolvedTaskTroveDataSource:
-    uri: str
-    identity: str
-    local_path: str
-    relative_path: str
-    verifier_ref: str
-    selection: TaskTroveSelection
-    kind: Literal["tasktrove_parquet"] = "tasktrove_parquet"
-
-
-type ResolvedDataSource = ResolvedDirectoryDataSource | ResolvedTaskTroveDataSource
-
-
 def _artifact_local_path(category: str, step: ArtifactStep) -> str:
     return str(_MARINSKYRL_STAGING_ROOT / category / PurePosixPath(step.name).name)
 
@@ -610,44 +559,6 @@ class ArtifactDataSource:
 
 
 @dataclass(frozen=True)
-class TaskTroveDataSource:
-    """A metadata-selected cohort from an explicitly named packed Harbor file."""
-
-    step: ArtifactStep[Artifact]
-    selection: TaskTroveSelection
-    relative_path: str
-    manifest_path: str = "manifest.json"
-
-    def __post_init__(self) -> None:
-        _validate_relative_file_path("relative_path", self.relative_path)
-        _validate_relative_file_path("manifest_path", self.manifest_path)
-
-    def deps(self) -> tuple[ArtifactStep, ...]:
-        return (self.step,)
-
-    def resolve(self, ctx: StepContext) -> ResolvedTaskTroveDataSource:
-        artifact_path = ctx.artifact_path(self.step)
-        verifier_ref = "<tasktrove-verifier-ref>"
-        if not ctx.is_fingerprint:
-            with fsspec.open(prefix_join(artifact_path, self.manifest_path), "r") as manifest_file:
-                manifest = json.load(manifest_file)
-            verifier_ref = manifest.get("verify_tool_ref")
-            if not isinstance(verifier_ref, str) or not verifier_ref:
-                raise ValueError("TaskTrove manifest verify_tool_ref must be a non-empty string")
-        return ResolvedTaskTroveDataSource(
-            uri=prefix_join(artifact_path, self.relative_path),
-            identity=f"{artifact_identity(self.step)}/{self.relative_path}",
-            local_path=_artifact_local_path("data", self.step),
-            relative_path=PurePosixPath(self.relative_path).name,
-            verifier_ref=verifier_ref,
-            selection=self.selection,
-        )
-
-
-type SkyRLDataSource = ArtifactDataSource | TaskTroveDataSource
-
-
-@dataclass(frozen=True)
 class SkyRLSpec:
     """Backend-neutral, identity-bearing SkyRL experiment definition."""
 
@@ -655,12 +566,12 @@ class SkyRLSpec:
     version: str
     config_yaml: str
     model: SkyRLModelSource | ResolvedModelLocator
-    train_data: tuple[SkyRLDataSource, ...]
-    validation_data: tuple[SkyRLDataSource, ...]
+    train_data: tuple[ArtifactDataSource, ...]
+    validation_data: tuple[ArtifactDataSource, ...]
     topology: SkyRLTopology
     retention: SkyRLRetentionPolicy
     seed: int
-    evaluation_data: tuple[tuple[str, tuple[SkyRLDataSource, ...]], ...] = ()
+    evaluation_data: tuple[tuple[str, tuple[ArtifactDataSource, ...]], ...] = ()
     starting_checkpoint: ArtifactStep[Artifact] | None = None
     model_name: str | None = None
 
@@ -1103,13 +1014,6 @@ def _record_skyrl_run(config: SkyRLRunConfig, status: str, response: LaunchResul
     )
 
 
-def _launch_data_source(source: ResolvedDataSource) -> dict:
-    value = asdict(source)
-    if isinstance(source, ResolvedTaskTroveDataSource):
-        value["selection"]["tag_match"] = source.selection.tag_match.value
-    return value
-
-
 def _launch_config_yaml(
     spec: SkyRLSpec,
     execution: IrisSkyRLExecution,
@@ -1118,9 +1022,9 @@ def _launch_config_yaml(
     run_id: str,
     attempt_id: str,
     model: ResolvedModelLocator,
-    train_data: tuple[ResolvedDataSource, ...],
-    validation_data: tuple[ResolvedDataSource, ...],
-    evaluation_data: tuple[tuple[str, tuple[ResolvedDataSource, ...]], ...],
+    train_data: tuple[ResolvedDirectoryDataSource, ...],
+    validation_data: tuple[ResolvedDirectoryDataSource, ...],
+    evaluation_data: tuple[tuple[str, tuple[ResolvedDirectoryDataSource, ...]], ...],
     output: SkyRLOutputPaths,
     coordinator_iris_job_id: str | None,
     starting_checkpoint: ResolvedNativeCheckpoint | None,
@@ -1213,14 +1117,14 @@ def _launch_config_yaml(
                 if _declared_config_value(recipe, "data.kind") is not _MISSING_CONFIG_VALUE
                 else "tasks"
             ),
-            "train_data": [_launch_data_source(source) for source in train_data],
-            "validation_data": [_launch_data_source(source) for source in validation_data],
+            "train_data": [asdict(source) for source in train_data],
+            "validation_data": [asdict(source) for source in validation_data],
         },
         "skyrl": recipe,
     }
     if evaluation_data:
         launch["inputs"]["evaluation_data"] = {
-            name: [_launch_data_source(source) for source in sources] for name, sources in evaluation_data
+            name: [asdict(source) for source in sources] for name, sources in evaluation_data
         }
     if starting_checkpoint is not None:
         launch["inputs"]["starting_checkpoint"] = asdict(starting_checkpoint)

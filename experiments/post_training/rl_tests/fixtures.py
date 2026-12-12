@@ -71,7 +71,7 @@ from experiments.post_training import rl as runner
 from experiments.post_training import rl_command as command
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
-from experiments.post_training import rl_index, rl_publication
+from experiments.post_training import rl_index, rl_publication, task_sets
 from experiments.post_training import rl_presets as presets
 from experiments.post_training import snowball_rl as snowball_model
 from experiments.post_training.rl_command import EXIT_CODES
@@ -334,27 +334,47 @@ def selection(tmp_path, monkeypatch):
     monkeypatch.setattr(recipe, "SELECTION_ROOT", str(tmp_path / recipe.SELECTION_PREFIX))
     monkeypatch.setattr(recipe, "artifact_prefix", lambda cluster: str(tmp_path))
     training = {preset.tasks for preset in snowball_model.SNOWBALL.by_name.values()}
-    task_sets = {preset.held_out_tasks for preset in snowball_model.SNOWBALL.presets if preset.held_out_tasks}
+    held_out_sets = {preset.held_out_tasks for preset in snowball_model.SNOWBALL.presets if preset.held_out_tasks}
     summary = selection_summary(910)
     for binding in training:
         write_json(Path(recipe.selection_artifact(binding).path()) / "summary.json", summary)
+    locks = tmp_path / "task-sets"
+    shutil.copytree(
+        task_sets.TASK_SETS_DIRECTORY, locks, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.py", "__pycache__")
+    )
+    name, version = SELECTION_IDENTITY.split("@")
+    write_json(locks / f"{name}.lock.json", {"kind": "selection", "version": version})
+    monkeypatch.setattr(task_sets, "TASK_SETS_DIRECTORY", locks)
     candidate = recipe.selection_artifact(SELECTION_IDENTITY)
     candidate_summary = deepcopy(summary)
     counts = {"agentic": 256, "nonagentic": 256}
     candidate_summary["training_family_counts"] = counts
     candidate_summary["recipe"]["exclusions"] = [
         {"uri": str(Path(task_set.path()) / FULL_VALIDATION_FILENAME), "version": task_set.version}
-        for binding in sorted(task_sets)
+        for binding in sorted(held_out_sets)
         for task_set in (recipe.selection_artifact(binding),)
     ]
     write_json(Path(candidate.path()) / "summary.json", candidate_summary)
     write_training_families(StoragePath(candidate.path()), counts)
-    for binding in task_sets:
+    for binding in held_out_sets:
         write_json(
             Path(recipe.selection_artifact(binding).path()) / "summary.json",
             selection_summary(20),
         )
+    manifest = pa.table({"task_id": ["fixture"], "task_digest": ["0" * 64]})
+    for binding in training | held_out_sets:
+        name = binding.partition("@")[0]
+        panel = StoragePath(recipe.selection_artifact(binding).path())
+        pq.write_table(manifest, str(panel / task_sets.SELECTION_MANIFEST_FILENAME))
+        pin_fixture_manifest(name, panel)
     return candidate
+
+
+def pin_fixture_manifest(name: str, panel: StoragePath | Path) -> None:
+    """Record a fixture set's manifest hash in its fixture lock, as `lock` does for a published set."""
+    lock = task_sets.TASK_SETS_DIRECTORY / f"{name}.lock.json"
+    content = task_sets.content_sha256(StoragePath(str(panel)))
+    write_json(lock, {**json.loads(lock.read_text()), "content_sha256": content})
 
 
 def source_provenance(monkeypatch):
@@ -458,6 +478,7 @@ def recorded_runs(selection, tmp_path, monkeypatch, request):
             pa.Table.from_pylist([row.model_dump(mode="json") for row in rows], schema=arrow_schema(SelectionTaskRow)),
             task_set / TASK_MANIFEST_FILENAME,
         )
+        pin_fixture_manifest(binding.partition("@")[0], task_set)
         summary = json.loads((task_set / "summary.json").read_text())
         if panel_size is not None:
             summary.update(validation_rows=validation.num_rows, full_validation_rows=validation.num_rows)
