@@ -97,8 +97,10 @@ uv run python -m experiments.post_training.mochi_rl \
 
 ### Run Big Mochi
 
-The pilot has 2,000 training tasks and the full selection has 69,786. Both exclude the version-3 IFEval
+The pilot targets 2,000 training tasks and the full selection targets 68,086. Both exclude the version-3 IFEval
 paragraph-count and repeat-prompt tasks until an admitted version-4 conversion is available.
+Both also exclude 1,700 Polaris tasks flagged for proof requests or incorrect answer contracts.
+The pilot replaces excluded tasks within its Polaris quota.
 
 The pinned `big-mochi-drops-ifeval-v3` parquet was built by a one-time extractor in an Iris CPU job. The
 extractor joined source rows at revision `47c03c73621c4aab2b824b7818681117d662770e` to the normalized
@@ -113,7 +115,7 @@ and 604 with `validate_repeat_prompt` and wrote their TaskSpec JSON in source-ro
 | Goedel | 313 | 940 |
 | Calendar | 250 | 5,582 |
 | IFEval | 250 | 9,937 |
-| Polaris | 375 | 48,145 |
+| Polaris | 375 | 46,445 |
 | Reasoning Gym | 250 | 1,838 |
 | STEM MCQA | 187 | 2,061 |
 
