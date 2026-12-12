@@ -43,10 +43,17 @@ from sqlalchemy import (
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import TypeDecorator
 
+from iris.cluster.controller.reconcile.policy import CANCEL_GUARD_STATES
 from iris.cluster.types import LOCAL_CLUSTER, JobName, WorkerId
 from iris.preemption import DEFAULT_TERMINATION_GRACE
 
 WORKER_ATTR_VALUE_TYPE_CHECK = "value_type IN ('str', 'int', 'float')"
+
+# Literal SQL filter matching jobs that cancel or cascade can still act on
+# (non-terminal jobs plus WORKER_FAILED). Shared between the partial covering
+# index idx_jobs_actionable_root and the reconcile snapshot loader so SQLite
+# matches the partial index instead of scanning finished job history.
+ACTIONABLE_JOB_STATES_SQL = f"state NOT IN ({', '.join(str(int(s)) for s in sorted(CANCEL_GUARD_STATES))})"
 
 
 class JobNameType(TypeDecorator):
@@ -278,6 +285,13 @@ jobs_table = Table(
     Index("idx_jobs_depth_state", text("depth"), text("state"), text("submitted_at_ms DESC")),
     Index("idx_jobs_user_state", "user_id", "state"),
     Index("idx_jobs_root_depth", "root_job_id", "depth"),
+    Index(
+        "idx_jobs_actionable_root",
+        "root_job_id",
+        "state",
+        "job_id",
+        sqlite_where=text(ACTIONABLE_JOB_STATES_SQL),
+    ),
     Index("idx_jobs_depth_submitted", text("depth"), text("submitted_at_ms DESC")),
     Index("idx_jobs_name", "name"),
 )

@@ -3,7 +3,7 @@
 ## Checkpoint evaluation cohorts
 
 Snowball's `train-long-checkpoint-eval` preset uses three fixed agentic cohorts.
-[`rl_checkpoint_cohorts.yaml`](rl_checkpoint_cohorts.yaml) pins every package;
+The [task-set definitions and locks](task_sets/) pin the packages and versions.
 [`rl_checkpoint_eval.py`](rl_checkpoint_eval.py) binds those packages to the
 curated evaluation datasets and verifier settings.
 

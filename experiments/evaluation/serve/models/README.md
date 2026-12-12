@@ -80,6 +80,15 @@ an exact `vllm_version`, and a plugin requirement pinned to a release or commit.
 part of the model catalog and the recorded effective serving configuration. The plugin is installed
 in the same isolated environment as vLLM; TPU serving does not accept these GPU-specific settings.
 
+Workspace tool-call parsers live in `experiments/evaluation/serve/vllm_plugins/`. Pass the parser's
+repository-relative path with `--tool-parser-plugin` in `vllm_extra_args` and select its registered
+name with `tool_call_parser`. Iris starts vLLM at the workspace root. vLLM fails to start if the file
+is missing or the parser name is unregistered.
+
+The configuration digest hashes the parser path and name, leaving the file contents outside the
+digest. Give behavior changes a new file path and registered parser name so evaluations record a
+new configuration digest.
+
 A GPU model that needs upstream support not yet in a vLLM release can pin a nightly build. Set
 `vllm_source: upstream`, `vllm_nightly.commit` to the full upstream `main` commit,
 `vllm_nightly.torch_backend` to the CUDA build its wheels target (for example `cu132`),
@@ -181,6 +190,20 @@ and reports resolved settings under `serving` after endpoint startup; `serving.e
 when startup did not produce an endpoint. Multi-node support and context capacity depend on the
 pinned vLLM version and model architecture and must be checked on the target hardware.
 
+## Serve a checkpoint without tokenizer files
+
+For an export without tokenizer files, pass a Hugging Face tokenizer to
+`marin-serve iris`. Append `@revision` to pin the tokenizer.
+
+```bash
+uv run marin-serve iris s3://my-bucket/export --gpu H100x8 \
+  --tokenizer 'org/tokenizer@<commit-sha>'
+```
+
+The tokenizer supplies the tool chat template unless `--chat-template` overrides it. Both backends
+accept it: `--backend levanter` converts the weights with the named tokenizer instead of expecting
+tokenizer files beside the checkpoint.
+
 ## Session routing for native vLLM DP
 
 `marin-serve local` and `marin-serve iris` accept `--session-router`. With prefix caching enabled,
@@ -218,9 +241,9 @@ TPU data parallelism:
   `vllm-router` as on GPU.
 - Large models (such as Snowball 67B on `v5p-8`) need `--memory 400g` and `--wait-timeout 3600`.
   With the `64g` default, the ranks can run out of memory while they load weights at the same time.
-- Pass an HF repo ID, not a `gs://` or `s3://` URI. With a URI, the ranks race to rewrite the same
-  `tokenizer.json`. If you need a URI, also pass
-  `--vllm-arg=--tokenizer=<HF repo>` and `--vllm-arg=--tokenizer-revision=<sha>`.
+- Prefer an HF repo ID for weights. For `gs://` or `s3://` weights,
+  [pass a separate tokenizer](#serve-a-checkpoint-without-tokenizer-files) to avoid ranks
+  racing to rewrite the same `tokenizer.json`.
 - `LMCache` does not work on TPU. Use `TPUOffloadConnector` for host-RAM prefix caching.
 
 Capability URLs (`https://iris.oa.dev/proxy/t/<token>/serve.<name>/...`) pass `X-Session-ID`

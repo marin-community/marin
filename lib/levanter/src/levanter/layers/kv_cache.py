@@ -34,14 +34,27 @@ class PageCache(eqx.Module):
         raise NotImplementedError
 
 
+_PAGE_AXIS = "page"
 _SEQUENTIAL_UPDATE_MAX_CAPACITY = 8
 _SHORT_SCATTER_CAPACITY = 256
 
 
-class KvPageCache(PageCache):
-    """Concrete KV cache storing interleaved key/value pages for paged attention."""
+class _InterleavedKvPageCache(PageCache):
+    kv_pages: NamedArray
 
-    kv_pages: NamedArray  # [Page, Slot, 2 * KVHeads, Embed]
+    def reset(self) -> Self:
+        """Return a reset version of this cache."""
+        reset_pages = jnp.zeros_like(self.kv_pages.array)
+        return dataclasses.replace(self, kv_pages=NamedArray(reset_pages, self.kv_pages.axes))
+
+    def copy_page(self, src_page: int, dst_page: int) -> Self:
+        """Copy a page across all cache axes other than the page axis."""
+        pages = self.kv_pages.at[_PAGE_AXIS, dst_page].set(self.kv_pages[_PAGE_AXIS, src_page])
+        return dataclasses.replace(self, kv_pages=pages)
+
+
+class KvPageCache(_InterleavedKvPageCache):
+    """Interleaved K/V stored in [Page, Slot, 2 * KVHeads, Embed]."""
 
     @staticmethod
     def init(spec: PageTableSpec, kv_heads: Axis, head_size: Axis, dtype=jnp.float32) -> "KvPageCache":
@@ -56,7 +69,7 @@ class KvPageCache(PageCache):
         """
         kv_pages = hax.zeros(
             {
-                "page": spec.num_pages,
+                _PAGE_AXIS: spec.num_pages,
                 "slot": spec.page_size,
                 "kv_head": 2 * kv_heads.size,
                 head_size.name: head_size.size,
@@ -64,11 +77,6 @@ class KvPageCache(PageCache):
             dtype=dtype,
         )
         return KvPageCache(kv_pages)
-
-    def reset(self) -> "KvPageCache":
-        """Return a reset version of this cache."""
-        reset_pages = jnp.zeros_like(self.kv_pages.array)
-        return dataclasses.replace(self, kv_pages=NamedArray(reset_pages, self.kv_pages.axes))
 
     @named_call
     def update(
@@ -78,34 +86,12 @@ class KvPageCache(PageCache):
         new_v: NamedArray,  # [Tok, KvHeads, HeadDim]
     ) -> "KvPageCache":
         """Append keys and values to the cache based on *batch_info*."""
-        page_size = self.kv_pages.array.shape[1]
+        updated = append_kv_pages(self.kv_pages.array, batch_info, new_k.array, new_v.array)
+        return dataclasses.replace(self, kv_pages=NamedArray(updated, self.kv_pages.axes))
 
-        assert page_size == batch_info.page_size, (
-            f"Page size mismatch: {page_size} != {batch_info.page_size}. "
-            "Ensure that the page size in batch_info matches the kv_pages."
-        )
 
-        K = jnp.asarray(batch_info.num_new_tokens, jnp.int32)
-        t_pages, t_slots = batch_info.pages_and_slots()  # [T] int32 (first K valid)
-
-        updated = kv_update_unified_prefix(
-            self.kv_pages.array,
-            t_pages.astype(jnp.int32).array,
-            t_slots.astype(jnp.int32).array,
-            new_k.array,
-            new_v.array,
-            K,
-        )
-        updated = NamedArray(updated, self.kv_pages.axes)
-        return dataclasses.replace(self, kv_pages=updated)
-
-    def copy_page(self, src_page: int, dst_page: int) -> "KvPageCache":
-        """Copy the entire contents of page ``src_page`` into ``dst_page``.
-
-        This is used when creating clones that should have an identical last partial page, but mapped to a fresh page.
-        """
-        new_k = self.kv_pages.at["page", dst_page].set(self.kv_pages["page", src_page])
-        return dataclasses.replace(self, kv_pages=new_k)
+class StackedKvPageCache(_InterleavedKvPageCache):
+    """Interleaved K/V stored in [Layer, Page, Slot, 2 * KVHeads, Embed]."""
 
 
 PageCacheT = TypeVar("PageCacheT", bound=PageCache)
@@ -145,6 +131,21 @@ class ListCache(PageCache, Generic[PageCacheT]):
         caches = list(self.caches)
         caches[idx] = value
         return ListCache(tuple(caches))
+
+
+def append_kv_pages(kv_pages: jax.Array, batch_info: PageBatchInfo, k: jax.Array, v: jax.Array) -> jax.Array:
+    """Write the valid prefix of keys and values to explicit scheduler destinations."""
+    if batch_info.page_size != kv_pages.shape[1]:
+        raise ValueError("Batch and cache page sizes must match")
+    pages, slots = batch_info.pages_and_slots()
+    return kv_update_unified_prefix(
+        kv_pages,
+        pages.array.astype(jnp.int32),
+        slots.array.astype(jnp.int32),
+        k,
+        v,
+        jnp.asarray(batch_info.num_new_tokens, jnp.int32),
+    )
 
 
 @named_call

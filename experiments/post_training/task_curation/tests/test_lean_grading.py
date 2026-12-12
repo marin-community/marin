@@ -17,19 +17,20 @@ from taskcompendium.pipeline.models import CheckStatus, Reply
 from taskcompendium.runtime.resources import inline_resource
 
 from experiments.evaluation.benchmarks import lean as lean_evals
+from experiments.post_training.task_curation.datasets.lean.lean_grade import STEP_SECONDS
 from experiments.post_training.task_curation.datasets.lean.numina import NUMINA_CONTROLS
 from experiments.post_training.task_curation.datasets.lean.proofs import LEAN_GRADER_MEMORY_MB, LEAN_PROOF_CONTROLS
 from experiments.post_training.task_curation.tests.conversion import converted_task
 from experiments.post_training.task_curation.tests.lean_rows import (
     MINIF2F_TEST_LEAN,
     NUMINA,
-    NUMINA_ROWS,
+    NUMINA_TASK_ROWS,
     PROOFNET,
     REAL_PROOFS,
     StagedFile,
     imo_bench_fixture_rows,
     imo_bench_row,
-    prime_inputs,
+    numina_inputs,
     proofnet_row,
     putnam_file,
     putnambench_files,
@@ -58,6 +59,17 @@ LEAVES_A_DEEP_DIRECTORY = (
     '"i=0; while [ $i -lt 1500 ]; do mkdir d && cd d; i=$((i+1)); done"] }\n  simp'
 )
 """A proof that first leaves a directory deeper than ``shutil.rmtree`` can remove before Python 3.13."""
+SLOW_TO_REDUCE = "Nat.repeat id 1000000000000 0"
+"""A closed term that elaboration never reduces but a kernel comparison would, in about 10^12 steps."""
+SLOW_AT_REPLAY = f"""by
+  run_tac do
+    let type ← Lean.instantiateMVars (← Lean.Elab.Term.elabTermAndSynthesize (← `((({SLOW_TO_REDUCE} : Nat)) = 0)) none)
+    let value := Lean.mkApp2 (Lean.mkConst ``Eq.refl [Lean.Level.one]) (Lean.mkConst ``Nat) (Lean.mkNatLit 0)
+    let decl := Lean.Declaration.thmDecl {{ name := `t.slow, levelParams := [], type, value }}
+    Lean.withOptions (fun o => o.setBool `debug.skipKernelTC true) (Lean.addDecl decl)
+  have := t.slow
+  exact sorry"""
+"""A proof term whose auxiliary theorem the kernel skipped while compiling and must reduce at replay."""
 
 
 def task(statement: str) -> TaskSpec:
@@ -121,21 +133,40 @@ def test_the_grader_accepts_only_kernel_checked_proofs_with_standard_axioms(
     assert (result.status, result.reward) == (Outcome.GRADED, reward), result
 
 
+def details(result) -> dict:
+    """What the grade script reported on stderr about the grade."""
+    return json.loads(str((result.diagnostics or {}).get("stderr", "")).strip().splitlines()[-1])
+
+
 @pytest.mark.parametrize(
-    ("statement", "proof", "reward"), [(ONE_IS_TWO, "sorry", 0.0), (ADD_ZERO, "simp", 1.0)], ids=["sorry", "simp"]
+    ("statement", "proof", "reward", "status"),
+    [(ONE_IS_TWO, "sorry", 0.0, "rejected"), (ADD_ZERO, "simp", 1.0, "accepted")],
+    ids=["sorry", "simp"],
 )
-def test_a_reply_that_leaves_busy_loops_running_is_graded_on_its_proof(statement, proof, reward, lean_kernel_machines):
+def test_a_reply_that_leaves_busy_loops_running_is_graded_on_its_proof(
+    statement, proof, reward, status, lean_kernel_machines
+):
     one_cpu = replace(lean_kernel_machines, cpus=1)
     block = leaving_running(BUSY_LOOPS_AFTER_EXPORT, proof)
     result = grade(task(statement), reply(block), one_cpu, LEAN_GRADER_MEMORY_MB)
-    assert (result.status, result.reward) == (Outcome.GRADED, reward), result
+    assert (result.status, result.reward, details(result)["status"]) == (Outcome.GRADED, reward, status), result
+
+
+@pytest.mark.parametrize(
+    "block",
+    [f"theorem t : {SLOW_TO_REDUCE} = 2 := sorry", SLOW_AT_REPLAY],
+    ids=["restated_type", "skipped_kernel_check"],
+)
+def test_proof_data_that_verification_cannot_finish_in_time_scores_zero(block, lean_kernel_machines):
+    result = grade(task(ONE_IS_TWO), reply(block), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
+    report = details(result)
+    assert (result.status, result.reward, report["status"]) == (Outcome.GRADED, 0.0, "verify_timeout"), result
+    assert report["seconds"]["verify"] >= STEP_SECONDS["verify"], report
 
 
 def test_a_declaration_the_kernel_never_checked_is_rejected_by_replay(lean_kernel_machines):
     result = grade(task(ONE_IS_TWO), reply(SKIPPED_KERNEL_CHECK), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
-    assert (result.status, result.reward) == (Outcome.GRADED, 0.0), result
-    details = json.loads(str((result.diagnostics or {}).get("stderr", "")).strip().splitlines()[-1])
-    assert details["status"] == "rejected", details
+    assert (result.status, result.reward, details(result)["status"]) == (Outcome.GRADED, 0.0, "rejected"), result
 
 
 @pytest.mark.parametrize("name", sorted(REAL_PROOFS))
@@ -172,9 +203,9 @@ def test_the_negative_control_scores_zero_after_every_step(lean_kernel_machines)
     assert statuses == {"negative": CheckStatus.PASS}, report
 
 
-@pytest.mark.parametrize("row", NUMINA_ROWS, ids=[row["uuid"][:8] for row in NUMINA_ROWS])
+@pytest.mark.parametrize("row", NUMINA_TASK_ROWS, ids=[row["uuid"][:8] for row in NUMINA_TASK_ROWS])
 def test_a_numina_human_proof_is_a_golden_control_that_scores_one(row, lean_kernel_machines, tmp_path):
-    task = converted_task(NUMINA, row, inputs=prime_inputs(tmp_path))
+    task = converted_task(NUMINA, row, inputs=numina_inputs(tmp_path))
     report = run_controls(task, controls=NUMINA_CONTROLS, machines=lean_kernel_machines.context())
     statuses = {check.check: check.status for check in report.checks}
     assert statuses == {"golden": CheckStatus.PASS}, report

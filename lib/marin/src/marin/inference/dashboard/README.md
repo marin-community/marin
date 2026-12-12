@@ -249,7 +249,7 @@ dashboard server adds the key to each call, so the browser never receives it.
 Each search is billed to the account that owns the key.
 
 ```bash
-uv run marin-serve iris MODEL --cluster marin --secret PARALLEL_API_KEY env:PARALLEL_API_KEY
+uv run marin-serve iris MODEL --cluster marin --secret PARALLEL_API_KEY file:/path/to/parallel-key
 ```
 
 A custom launcher that calls `build_dashboard_app` directly must submit the same

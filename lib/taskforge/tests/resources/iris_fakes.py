@@ -73,7 +73,7 @@ Injection = tuple[str, Fault, bool]
 
 # Every RPC an ``IrisMachine.run`` without stdin can make. Status is the sandbox task lookup; the rest are exec scripts.
 RPC_SITES: dict[str, Callable[[str], bool]] = {
-    "command": lambda script: "2> /tmp/.shellbox-" in script,
+    "command": lambda script: "2> /tmp/.shellbox-" in script or "_sb_err=/tmp/.shellbox-" in script,
     "status": lambda script: script == "status",
     "stdout-size": lambda script: script.startswith("wc -c") and script.endswith("-out"),
     "stdout-chunk": lambda script: script.startswith("tail -c") and "-out |" in script,

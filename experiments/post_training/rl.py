@@ -77,6 +77,7 @@ from pydantic import BaseModel, TypeAdapter
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance, git_output, username_segment
+from rigging.secrets import get_secret
 from skyrlrecipe.documents import MISSING, get_path
 
 from experiments.post_training import rl_compose as recipe
@@ -99,7 +100,8 @@ from experiments.post_training.rl_measurements import (
     read_recorded_launch,
     run_inputs,
 )
-from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME
+from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME, PanelFormat
+from experiments.post_training.task_sets import task_set_ref
 
 _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
@@ -228,6 +230,16 @@ def _with_run_options(
         raise click.BadParameter(str(error)) from error
 
 
+def _full_validation_exclusions(summary: dict, selection: ArtifactStep) -> list[dict]:
+    """The recipe exclusions in a selection summary that record ``selection``'s full validation file."""
+    expected = str(StoragePath(selection.path()) / FULL_VALIDATION_FILENAME)
+    return [
+        row
+        for row in summary["recipe"].get("exclusions", ())
+        if row["uri"] == expected and row["version"] == selection.version
+    ]
+
+
 def build_experiment(
     preset: presets.Preset,
     *,
@@ -274,16 +286,15 @@ def build_experiment(
         tasks is not None
         and preset.tasks_input == "required"
         and summary["recipe"]["heldout"] != recipe.selection_summary(default)["recipe"]["heldout"]
+        # A task_digest exclusion removes only exact task copies; the panel also removes ID and content matches.
+        and not any(row["format"] != PanelFormat.TASK_DIGEST for row in _full_validation_exclusions(summary, default))
     ):
         raise click.BadParameter(
             "candidate tasks use a different development panel (recipe.heldout). "
-            "Curate against the default task selection."
+            "Curate against the default task selection or record its full validation file in recipe.exclusions."
         )
     if tasks is not None and preset.held_out_tasks is not None:
-        task_set = recipe.selection_artifact(preset.held_out_tasks)
-        excluded = summary["recipe"].get("exclusions", ())
-        expected = str(StoragePath(task_set.path()) / FULL_VALIDATION_FILENAME)
-        if not any(row["uri"] == expected and row["version"] == task_set.version for row in excluded):
+        if not _full_validation_exclusions(summary, recipe.selection_artifact(preset.held_out_tasks)):
             raise click.BadParameter("candidate tasks must record the full held-out selection in recipe.exclusions")
     initializer = recipe.stored_initializer(init, preset=preset) if init is not None else None
     spec = recipe.run_spec(
@@ -1059,8 +1070,8 @@ def command(
     @click.option(
         "--tasks",
         "tasks_name",
-        metavar="NAME@VERSION",
-        help="Curated task selection at an immutable version, recording the full EvalLite in recipe.exclusions. "
+        metavar="NAME[@VERSION]",
+        help="Curated task selection by lock name or immutable version, recording full EvalLite in exclusions. "
         "Required by data presets, whose selection must hold out the same task set as the default; "
         "Other presets use their declared task selection.",
     )
@@ -1172,11 +1183,20 @@ def command(
         context.meta["rl_preset"] = preset
         if resume_name is not None:
             _check_resume(preset, has_init=init is not None or init_name is not None)
-        missing = [name for name in forward_env if name not in os.environ]
+        missing = [name for name in forward_env if get_secret(name) is None]
         if missing:
             raise click.UsageError(f"missing required environment variables: {', '.join(missing)}")
         provenance = _provenance(control=bool(control))
         from_launcher = get_job_info() is None
+        if tasks_name is not None:
+            try:
+                locked = task_set_ref(tasks_name.partition("@")[0])
+            except ValueError as error:
+                raise click.BadParameter(str(error), param_hint="--tasks") from error
+            if "@" not in tasks_name:
+                tasks_name = locked
+            elif tasks_name != locked:
+                click.echo(f"Using requested task set {tasks_name}. The checkout locks {locked}.", err=True)
         run = build_experiment(
             preset,
             table=table,

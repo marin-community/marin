@@ -13,6 +13,9 @@ import threading
 from collections.abc import Mapping
 from typing import Any, cast
 
+import pytest
+
+from rigging import telemetry
 from rigging.server_auth import VerifiedIdentity
 
 
@@ -97,6 +100,11 @@ class RecordingTelemetryTransport:
                 ),
                 timeout=5,
             )
+
+
+def use_telemetry_transport(monkeypatch: pytest.MonkeyPatch, transport: telemetry._Transport) -> None:
+    """Make the next :func:`rigging.telemetry.configure` send its batches to ``transport``, not over HTTP."""
+    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda token_provider: transport)
 
 
 def nccl_ras_payload() -> dict[str, object]:

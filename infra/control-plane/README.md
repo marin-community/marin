@@ -1,0 +1,238 @@
+# Marin Control Plane (`infra/control-plane`)
+
+Pulumi project (`marin-control-plane`) provisioning the CoreWeave CKS control-plane substrate,
+OpenBao 3-node HA Raft cluster, Vault Secrets Operator (VSO), encrypted R2 Raft snapshot
+backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
+
+## What This Stack Owns
+
+1. **Control-Plane Substrate (`substrate.py`)**
+   - Dedicated CoreWeave `NodePool` (`cw-use02a-control-plane`, 3x `cd-gp-a192-genoa` by default)
+     labeled `marin.oa.dev/control-plane=true` and `cks.coreweave.cloud/system-critical=true`,
+     tainted `marin.oa.dev/control-plane=true:NoSchedule`, and intentionally omitting
+     `iris.kueue=true` so Kueue/Iris GPU and CPU task pods never land on control-plane nodes.
+   - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`, `grafana`) labeled
+     `marin.oa.dev/plane=control-plane`.
+   - Default-deny + minimal allow `NetworkPolicy` manifests in each control-plane namespace:
+     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`, `traefik`, and
+       `openbao`; TCP 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is blocked.
+     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
+     - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
+     - `grafana`: TCP 8080 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
+       `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, and public HTTPS (443 excluding
+       RFC1918 and link-local ranges).
+     - `loom`: TCP 7878 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
+       public internet (`0.0.0.0/0` excluding RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
+       `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,
+       blocking Loom sessions from reaching the K8s API server or `iris` task pods.
+2. **OpenBao HA + VSO + S3 Raft Backups (`openbao.py`)**
+   - `openbao` Helm release (`0.30.8`, 3-node HA integrated Raft) pinned to control-plane nodes
+     with hostname anti-affinity, JSON logging, UI enabled (cluster-internal only, accessed over
+     `kubectl -n openbao port-forward svc/openbao-active 8200:8200`), `disable_mlock = true`,
+     and an HTTPS-only Traefik `IngressRoute` (`openbao-api`) backed by a DNS-01 certificate
+     (`letsencrypt-dns01-prod`) on `openbao.oa.dev` exposing only the allowlisted machine/CLI API.
+   - `vault-secrets-operator` Helm release (`1.6.2`) pinned to control-plane nodes with a
+     default `VaultConnection` pointing to `http://openbao-active.openbao.svc.cluster.local:8200`.
+   - `openbao-raft-snapshot` CronJob (`0 */6 * * *`) using a dedicated `openbao-backup`
+     ServiceAccount (`snapshot-backup` policy) to take Raft snapshots and upload them to
+     S3 (`s3://marin-us-east-02a/openbao-snapshots/` via `https://cwobject.com` in
+     `Pulumi.cw-us-east-02a.yaml`, or Cloudflare R2).
+   - Remote CKS spoke clusters (`cw-rno2a`, `cw-us-east-08a`) authenticate to
+     OpenBao via stateless `jwt` auth against each cluster's public CKS OIDC issuer
+     (`https://oidc.cks.coreweave.com/id/<uuid>`) rather than Kubernetes TokenReview.
+   - OpenBao Identity OIDC (`https://openbao.oa.dev/v1/identity/oidc`) mints RS256 JWTs
+     exchanged for temporary CoreWeave S3 credentials via
+     `POST https://api.coreweave.com/v1/cwobject/temporary-credentials/oidc`
+     (`orgId: "208261"`, `oidcToken`, `durationSeconds` -> `accessKeyId`, `secretKey`, `expiry`).
+     CoreWeave Organization Access Policies match principal
+     `role/https://openbao.oa.dev/v1/identity/oidc:*` with `cwobject:CreateAccessKeyOIDC` on `*`.
+3. **Iris Hub Controller (`iris_hub.py`)**
+   - `iris-hub-controller` ServiceAccount, VSO `VaultAuth` (`iris-hub-auth`), and `VaultStaticSecret`s
+     syncing `iris/hub/signing-key`, `shared/principal-directory`, and `iris/hub/storage-credentials`.
+   - Protected `iris-hub-state` PVC (`protect=True`), `iris-hub-config` ConfigMap rendered from
+     `lib/iris/config/marin.yaml`, Traefik `iris-hub-cloudflare-only` IP allowlist Middleware,
+     control-plane-pinned `iris-hub-controller` Deployment, `iris-hub-controller-svc` Service
+     (port 10000), and Traefik + cert-manager Ingress (`iris.oa.dev`).
+4. **Certificate Issuers (`cert_issuers.py`)**
+   - `letsencrypt-dns01-prod` and `letsencrypt-dns01-staging` `ClusterIssuer`s using Cloudflare
+     DNS-01 (backed by VSO sync of `secret/cert-manager/cloudflare-dns`).
+   - Namespace-scoped OpenBao PKI `Issuer`s backed by two independent OpenBao CAs (internal
+     server TLS vs PostgreSQL mTLS client certs, bootstrapped in `openbao/bootstrap.sh`), with
+     short-lived certificates replacing CRL revocation and the public internal root CA synced
+     from `secret/shared/internal-ca`.
+5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
+   - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
+     explicit allowlist) and Service Token policy (`iris-grafana`).
+     Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
+     behind a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel).
+   - `grafana.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
+     explicit allowlist).
+   - `openbao.oa.dev` is DNS-only (`proxied=False`) and is not fronted by Cloudflare Access;
+     Traefik restricts it to allowlisted HTTPS machine/CLI paths while UI and admin APIs require
+     `kubectl port-forward`.
+   - Control-plane DNS CNAME records (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`,
+     `loom.oa.dev`) are **disabled by default** (`enableDnsCutover: false`), and `grafana.oa.dev`
+     is independently gated by `enableGrafanaCutover: false` until explicit cutover.
+
+## Prerequisites & CoreWeave S3 State Backend
+
+`Pulumi.yaml` stores state in the dedicated CoreWeave S3 bucket
+(`s3://marin-iac-state?endpoint=https://cwobject.com&region=us-east-02a&awssdk=v2`), off the legacy
+`gs://marin-iac-state` bucket. CoreWeave S3 requires virtual-hosted style requests (do not set
+`s3ForcePathStyle=true`). Configure CoreWeave S3 credentials, the OpenBao-backed Pulumi
+passphrase, the CoreWeave kubeconfig, and the Cloudflare API token strictly in the operator
+environment (never in Pulumi config or state):
+
+```bash
+uv sync --all-packages --extra deploy
+
+# CoreWeave S3 Pulumi state backend
+export AWS_ENDPOINT_URL_S3="https://cwobject.com"
+export AWS_REGION="us-east-02a"
+export AWS_ACCESS_KEY_ID="<cw-s3-pulumi-state-access-key-id>"
+export AWS_SECRET_ACCESS_KEY="<cw-s3-pulumi-state-secret-access-key>"
+export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"
+
+# CoreWeave US-EAST-02A cluster credentials & Cloudflare Zero Trust + DNS token
+export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+export CLOUDFLARE_API_TOKEN="<cloudflare-zero-trust-and-dns-token>"
+```
+
+### Initializing or Migrating Pulumi State to CoreWeave S3
+
+Create the stack on CoreWeave S3 using the passphrase stored in OpenBao (`secret/marin/pulumi`):
+
+```bash
+export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"
+pulumi -C infra/control-plane stack init cw-us-east-02a --secrets-provider=passphrase
+```
+
+If migrating an existing stack snapshot off `gs://marin-iac-state`:
+
+```bash
+# 1. Export state from the legacy GCS backend
+pulumi stack export --stack <legacy-stack> --file /tmp/state.json
+
+# 2. Point at the CoreWeave S3 backend (with AWS_ENDPOINT_URL_S3 / AWS_* / PULUMI_CONFIG_PASSPHRASE set above) and import
+pulumi -C infra/control-plane stack import --stack cw-us-east-02a --file /tmp/state.json
+rm -f /tmp/state.json
+```
+
+## Deploy Procedure
+
+1. Populate any non-`openathena.ai` `irisAllowedEmails` in `Pulumi.cw-us-east-02a.yaml`.
+2. Preview and apply with `enableDnsCutover: false`:
+
+```bash
+pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff
+pulumi -C infra/control-plane up --stack cw-us-east-02a
+```
+
+3. Verify the 3 OpenBao pods are running on `cw-use02a-control-plane` nodes:
+
+```bash
+kubectl --context marin-gpu_US-EAST-02A -n openbao get pods -o wide
+```
+
+## Day-1 OpenBao Init, Unseal, and Bootstrap
+
+### 1. Initialize with 3-of-5 Shamir keys
+
+Run once on `openbao-0` and distribute the 5 unseal shares to 5 distinct operators (never
+store all shares together or commit them):
+
+```bash
+kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it openbao-0 -- \
+  bao operator init -key-shares=5 -key-threshold=3
+```
+
+### 2. Unseal `openbao-0`, join and unseal `openbao-1` and `openbao-2`
+
+Run `bao operator unseal` 3 times on `openbao-0`, then repeat on `openbao-1` and `openbao-2`
+(the Raft `retry_join` configuration joins them to `openbao-0` automatically once unsealed):
+
+```bash
+for pod in openbao-0 openbao-1 openbao-2; do
+  echo "Unsealing ${pod} (enter 3 distinct Shamir shares):"
+  for _ in 1 2 3; do
+    kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it "${pod}" -- bao operator unseal
+  done
+done
+
+kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it openbao-0 -- bao operator raft list-peers
+```
+
+### 3. Run the Day-0 bootstrap script, then apply `infra/openbao-config`
+
+`openbao/bootstrap.sh` handles only one-time immutable foundation state (base mounts, Root and
+Intermediate CAs, `auth/kubernetes/config`, and `auth/oidc/config`). Declarative policies, auth
+roles, CoreWeave WIF OIDC roles, and PKI signing roles live in `infra/openbao-config/`:
+
+```bash
+kubectl --context marin-gpu_US-EAST-02A -n openbao port-forward svc/openbao-active 8200:8200 &
+export BAO_ADDR="http://127.0.0.1:8200"
+export BAO_TOKEN="<initial-root-token>"
+
+export OIDC_DISCOVERY_URL="https://accounts.google.com"
+export OIDC_CLIENT_ID="<oidc-client-id>"
+export OIDC_CLIENT_SECRET="<oidc-client-secret>"
+
+./infra/control-plane/openbao/bootstrap.sh
+
+export VAULT_ADDR="${BAO_ADDR}"
+export VAULT_TOKEN="${BAO_TOKEN}"
+pulumi -C infra/openbao-config up --stack cw-us-east-02a
+```
+
+After verifying operator OIDC login (`bao login -method=oidc`), revoke the initial root token:
+
+```bash
+bao token revoke -self
+```
+
+### 4. Provision the R2 backup credential Secret
+
+Create the narrow Kubernetes Secret in namespace `openbao` (or sync it via a VSO
+`VaultStaticSecret` backed by an R2 token restricted solely to `marin-na/openbao-snapshots/*`):
+
+```bash
+kubectl --context marin-gpu_US-EAST-02A -n openbao create secret generic openbao-r2-backup-creds \
+  --from-literal=access_key_id="<r2-backup-access-key-id>" \
+  --from-literal=secret_access_key="<r2-backup-secret-access-key>"
+```
+
+Trigger a test backup and confirm a `.snap` archive lands in R2:
+
+```bash
+kubectl --context marin-gpu_US-EAST-02A -n openbao create job \
+  --from=cronjob/openbao-raft-snapshot openbao-raft-snapshot-smoke
+kubectl --context marin-gpu_US-EAST-02A -n openbao logs -f job/openbao-raft-snapshot-smoke --all-containers
+```
+
+## Explicit DNS Cutover
+
+Once `openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`, and `loom.oa.dev` pass end-to-end
+validation against the `cw-us-east-02a` Traefik LoadBalancer:
+
+1. Confirm `marin-control-plane:traefikTarget` matches the `cw-us-east-02a` Traefik LB hostname.
+2. Set `marin-control-plane:enableDnsCutover: "true"` in `Pulumi.cw-us-east-02a.yaml`.
+3. Run `pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff` and inspect the
+   4 protected `cloudflare:DnsRecord` creates (`iris.oa.dev` proxied for Cloudflare Access;
+   `openbao.oa.dev`, `finelog.oa.dev`, and `loom.oa.dev` DNS-only).
+4. Apply with `pulumi -C infra/control-plane up --stack cw-us-east-02a`.
+
+## Day-2 Migration to KMS Auto-Unseal
+
+To eliminate manual Shamir unsealing after pod restarts without reusing compromised credentials:
+
+1. Provision a dedicated, KMS-only AWS account or GCP project containing only the auto-unseal key.
+2. Uncomment the `seal "awskms"` or `seal "gcpckms"` block in `openbao.py` (`build_openbao_raft_hcl`)
+   and mount the narrow KMS credential into the OpenBao StatefulSet.
+3. Roll the StatefulSet and run `bao operator unseal -migrate` with 3 Shamir shares on each peer.
+
+## Running Tests
+
+```bash
+uv run pytest infra/control-plane/tests/
+uv run pyrefly check infra/control-plane/
+```

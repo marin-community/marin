@@ -472,6 +472,22 @@ message Controller {
     string capability_url = 3;
   }
 
+  // Mint short-lived CoreWeave S3 credentials via the controller's OpenBao
+  // OIDC -> CoreWeave WIF storage credential broker. Allowed for admin, user,
+  // and task identities only.
+  message MintStorageCredentialsRequest {
+    // Requested lifetime in seconds; 0 selects the broker default and values
+    // above the broker's ttl_seconds are clamped.
+    int32 duration_seconds = 1;
+  }
+
+  message MintStorageCredentialsResponse {
+    string access_key_id = 1;
+    string secret_access_key = 2;
+    string expiration = 3;
+    string session_token = 4;
+  }
+
   message RegisterEndpointResponse {
     string endpoint_id = 1;
     // Lease granted for this endpoint. The registrant re-registers (renews)
@@ -933,6 +949,8 @@ service ControllerService {
   rpc ListWorkers(Controller.ListWorkersRequest) returns (Controller.ListWorkersResponse);
   // Mint a scoped bearer token for one endpoint's /proxy path (owner/admin only).
   rpc MintEndpointToken(Controller.MintEndpointTokenRequest) returns (Controller.MintEndpointTokenResponse);
+  // Mint short-lived CoreWeave S3 credentials for the verified caller (admin/user/task only).
+  rpc MintStorageCredentials(Controller.MintStorageCredentialsRequest) returns (Controller.MintStorageCredentialsResponse);
 
   // Autoscaler
   rpc GetAutoscalerStatus(Controller.GetAutoscalerStatusRequest) returns (Controller.GetAutoscalerStatusResponse);

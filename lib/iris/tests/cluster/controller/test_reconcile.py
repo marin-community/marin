@@ -44,6 +44,7 @@ from iris.cluster.controller.ops.reconcile import apply_observation
 from iris.cluster.controller.ops.task import Assignment
 from iris.cluster.controller.projections.run_templates import RunTemplatesProjection
 from iris.cluster.controller.reconcile import ControllerEffects
+from iris.cluster.controller.reconcile.loader import load_closed_snapshot
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
 from iris.cluster.controller.reconcile.worker import (
     ReconcileInputs,
@@ -1883,3 +1884,73 @@ def test_reconcile_batch_order_independent_coscheduled_failure(trigger_first):
     # attempts must not charge it (see reconcile/peers.requeue_coscheduled_siblings).
     assert observed["t1_attempt_state"] == job_pb2.TASK_STATE_COSCHED_FAILED
     assert observed["t1_preemption_count"] == 0
+
+
+def test_reconcile_snapshot_excludes_terminal_descendants_and_keeps_live_grandchildren(state):
+    """Snapshot loading skips finished descendants (SUCCEEDED/FAILED/KILLED) while
+    still reaching live grandchildren under a terminal PRESERVE_CHILDREN parent
+    and retaining WORKER_FAILED children so cancel can overwrite them."""
+    worker_id = register_worker(state, _W1, _W1_ADDR, make_worker_metadata())
+
+    def _transition(task_id: JobName, new_state: int, *, error: str | None = None, exit_code: int | None = None) -> None:
+        uid = _attempt_uid(state, task_id, 0)
+        _apply_observations(state, _W1, [_obs(uid, new_state, error=error, exit_code=exit_code)])
+
+    def _submit_child(parent: JobName, name: str, **kwargs) -> JobName:
+        req = make_job_request(name, **kwargs)
+        req.name = parent.child(name).to_wire()
+        [child_task] = submit_job(state, req.name, req)
+        return child_task.job_id
+
+    [root_task] = submit_job(state, "root", make_job_request("root"))
+    root_job = root_task.job_id
+    assign_task(state, root_task, worker_id)
+    _transition(root_task.task_id, job_pb2.TASK_STATE_RUNNING)
+
+    done_job = _submit_child(root_job, "done")
+    assign_task(state, query_task(state, done_job.task(0)), worker_id)
+    _transition(done_job.task(0), job_pb2.TASK_STATE_SUCCEEDED)
+
+    killed_job = _submit_child(root_job, "killed")
+    with state._db.transaction() as cur:
+        ops.job.cancel(cur, job_id=killed_job, reason="killed early")
+
+    failed_parent_req = make_job_request("failed-parent")
+    failed_parent_req.name = root_job.child("failed-parent").to_wire()
+    failed_parent_req.preemption_policy = job_pb2.JOB_PREEMPTION_POLICY_PRESERVE_CHILDREN
+    [failed_parent_task] = submit_job(state, failed_parent_req.name, failed_parent_req)
+    failed_parent_job = failed_parent_task.job_id
+    live_grandchild_job = _submit_child(failed_parent_job, "live-grandchild")
+    assign_task(state, query_task(state, live_grandchild_job.task(0)), worker_id)
+    _transition(live_grandchild_job.task(0), job_pb2.TASK_STATE_RUNNING)
+    assign_task(state, failed_parent_task, worker_id)
+    _transition(failed_parent_task.task_id, job_pb2.TASK_STATE_FAILED, error="boom", exit_code=1)
+
+    wf_job = _submit_child(root_job, "wf-child", max_retries_preemption=0)
+    assign_task(state, query_task(state, wf_job.task(0)), worker_id)
+    _transition(wf_job.task(0), job_pb2.TASK_STATE_RUNNING)
+    _transition(wf_job.task(0), job_pb2.TASK_STATE_WORKER_FAILED, error="lost")
+
+    assert query_job(state, done_job).state == job_pb2.JOB_STATE_SUCCEEDED
+    assert query_job(state, killed_job).state == job_pb2.JOB_STATE_KILLED
+    assert query_job(state, failed_parent_job).state == job_pb2.JOB_STATE_FAILED
+    assert query_job(state, live_grandchild_job).state == job_pb2.JOB_STATE_RUNNING
+    assert query_job(state, wf_job).state == job_pb2.JOB_STATE_WORKER_FAILED
+
+    with state._db.read_snapshot() as tx:
+        snapshot = load_closed_snapshot(tx, now=Timestamp.now(), seed_job_ids=[root_job])
+
+    descendants = set(snapshot.job_descendants[root_job].descendants)
+    assert descendants == {live_grandchild_job, wf_job}
+    assert done_job not in snapshot.job_configs
+    assert killed_job not in snapshot.job_configs
+    assert failed_parent_job not in snapshot.job_configs
+
+    with state._db.transaction() as cur:
+        ops.job.cancel(cur, job_id=root_job, reason="stop root")
+
+    assert query_job(state, live_grandchild_job).state == job_pb2.JOB_STATE_KILLED
+    assert query_job(state, wf_job).state == job_pb2.JOB_STATE_KILLED
+    assert query_job(state, done_job).state == job_pb2.JOB_STATE_SUCCEEDED
+    assert query_job(state, killed_job).state == job_pb2.JOB_STATE_KILLED
+    assert query_job(state, failed_parent_job).state == job_pb2.JOB_STATE_FAILED

@@ -77,6 +77,10 @@ MAX_OUTPUT_TOKENS = 8192
 """The reply limit Harbor gives an agent whose policy and model state none."""
 PI_MAX_OUTPUT_TOKENS = 16384
 """The reply limit Harbor gives Pi when its policy and model state none."""
+FULL_CONTEXT_PROTOCOL = "full-context"
+"""Package timeouts and ``FULL_CONTEXT_MAX_OUTPUT_TOKENS`` replies, using the served model's full context window."""
+FULL_CONTEXT_MAX_OUTPUT_TOKENS = 32768
+"""The reply limit shared by every ``full-context`` agentic protocol."""
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
 NODE_VERSION = "22.23.5"
 """The Node.js release Pi runs on; Pi requires 22.19 or later."""

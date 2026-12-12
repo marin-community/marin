@@ -4,7 +4,7 @@ The `qemu-alpine-ssh` task in the campaign's Terminal-Bench 2.1 dataset can fail
 
 Each model attempted 89 tasks with three trials per task, totaling 267 trials. A score remains sealable, meaning eligible for a completed tracker cell, only with at least 241 valid outcomes (90%). A failed verifier cannot establish the score of an agent's retained files and commands, even if that agent previously timed out; the release requires running the verifier rather than automatically assigning Harbor timeouts zero.
 
-Run from the Marin repository root with `CW_KEY_ID` and `CW_KEY_SECRET` set for CoreWeave S3. Credentials are required for reading the source results and publishing reviews. This example uses the current local campaign:
+Run from the Marin repository root with [temporary local CoreWeave S3 access](../../../../../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts). Credentials are required for reading the source results and publishing reviews. This example uses the current local campaign:
 
 ```bash
 CAMPAIGN=experiments/evaluation/campaigns/eval-campaign-09-25-unlabeled

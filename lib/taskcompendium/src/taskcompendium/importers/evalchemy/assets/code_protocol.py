@@ -44,6 +44,37 @@ FUNCTION_INSTRUCTION = (
 )
 
 
+_FIND_ZERO_BAD_ASSERTION = "assert _poly(*candidate(*inp), inp) <= 0.0001"
+_FIND_ZERO_ASSERTION = "assert _is_polynomial_root(*inp, candidate(*inp))"
+_FIND_ZERO_ORACLE = """\
+from fractions import Fraction
+
+
+def _is_polynomial_root(xs, x):
+    if not math.isfinite(x):
+        return False
+    if abs(_poly(xs, x)) <= 0.0001:
+        return True
+
+    # A steep polynomial can exceed the residual tolerance at the closest float.
+    # Evaluate the signs exactly at the adjacent floats to detect that case.
+    low, high = math.nextafter(x, -math.inf), math.nextafter(x, math.inf)
+    if not math.isfinite(low) or not math.isfinite(high):
+        return False
+
+    def evaluate(point):
+        value = Fraction(0)
+        for coefficient in reversed(xs):
+            value = value * point + Fraction(coefficient)
+        return value
+
+    low_value, high_value = evaluate(Fraction(low)), evaluate(Fraction(high))
+    return min(low_value, high_value) <= 0 <= max(low_value, high_value)
+
+
+"""
+
+
 def function_prompt(problem: Mapping[str, Any]) -> str:
     return FUNCTION_INSTRUCTION.format(problem["prompt"].strip())
 
@@ -143,6 +174,9 @@ def test_program(problem: Mapping[str, Any], response: str, suite: str, directio
         return generation + "\n" + problem["test"] + f"\ncheck({problem['entry_point']})"
     tests = problem["test"]
     if suite == "humanevalplus":
+        if problem.get("task_id") == "HumanEval/32" and _FIND_ZERO_BAD_ASSERTION in tests:
+            # The pinned EvalPlus export inverts the arguments and omits the absolute residual.
+            tests = _FIND_ZERO_ORACLE + tests.replace(_FIND_ZERO_BAD_ASSERTION, _FIND_ZERO_ASSERTION)
         tests += f"\ncheck({problem['entry_point']})"
     return "\n".join(PYTHON_IMPORTS) + "\n" + generation + "\n" + tests + "\n"
 

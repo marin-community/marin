@@ -1,8 +1,9 @@
 # The `marin-2026-11-30` mini
 
-A directional subset of the `marin-2026-11-30` evaluation policy for checking a checkpoint in under three hours. It
-runs 23 of the policy's evaluations with the same protocols and judges, each on a fixed set of items:
-[`chat.yaml`](chat.yaml) holds the 17 chat evaluations and [`agent.yaml`](agent.yaml) the six agent evaluations.
+A directional subset of Marin's evaluation suite for checking a checkpoint in under three hours. It runs 23 evaluations
+on fixed item subsets with 65,536-token chat caps, `full-context` agent protocols, and OpenRouter `meta/muse-spark-open`
+/ `z-ai/glm-5.3-flash` judges: [`chat.yaml`](chat.yaml) holds the 17 chat evaluations and [`agent.yaml`](agent.yaml) the
+six agent evaluations.
 
 Mini scores are not on the full policy's scale: items that every model or no model solved are left out. Compare a
 checkpoint with a mini run of its base checkpoint, never with the full policy's scores on the same items, which the
@@ -40,10 +41,12 @@ chat server four at a time: each chat evaluation keeps up to 64 requests in flig
 2 h 10 min from submission, with each server on 16 GB200s. A model is served at its
 catalog window; the mini's reference runs served every model at 131,072 tokens.
 
-The judges (Together `openai/gpt-oss-120b` and `zai-org/GLM-5.3-Flash`) read `TOGETHER_API_KEY` from the environment
-or GCP Secret Manager, agent task machines run on Daytona, and a CoreWeave checkpoint needs CoreWeave storage
-credentials. `--version marin-2026-11-30-mini` groups the runs in EvalDash; they carry their item count as an item
-cap, so EvalDash marks them as capped.
+The judges (`meta/muse-spark-open` pinned to Fireworks at `reasoning_effort: low`, intentionally overriding
+FrontierScience's default `high` effort, and `z-ai/glm-5.3-flash` pinned to Together for IMO-ProofBench and
+PHYSICS-Verified, both through OpenRouter) read `OPENROUTER_API_KEY` from the submitter's job secrets directory. Agent
+task machines run on Daytona, and a CoreWeave checkpoint needs CoreWeave storage credentials. `--version
+marin-2026-11-30-mini` groups the runs in EvalDash; they carry their item count as an item cap, so EvalDash marks them
+as capped.
 
 ## Evaluations and items
 
@@ -66,12 +69,12 @@ cap, so EvalDash marks them as capped.
 | LongBench v2 (thinking) | 100 of 503 | 1 | protocol's |
 | MultiChallenge | 30 of 266 | 1 | 65,536 |
 | SuperGPQA-2500 | 30 of 2,500 | 1 | 65,536 |
-| Terminal-Bench 2.1 (Terminus 2) | 6 of 89 | 3 | agent's |
-| DS-1000 (Terminus 2) | 40 of 200 | 1 | agent's |
-| OT-TBLite (Terminus 2) | 6 of 99 | 3 | agent's |
-| SWE-bench Multilingual (Terminus 2) | 8 of 100 | 1 | agent's |
-| SWE-bench Pro HARD (mini-swe-agent) | 6 of 51 | 1 | agent's |
-| SWE-bench Science (Pi) | 8 of 118 | 1 | agent's |
+| Terminal-Bench 2.1 (Terminus 2, `full-context`) | 6 of 89 | 3 | 32,768 / turn |
+| DS-1000 (Terminus 2, `full-context`) | 40 of 200 | 1 | 32,768 / turn |
+| OT-TBLite (Terminus 2, `full-context`) | 6 of 99 | 3 | 32,768 / turn |
+| SWE-bench Multilingual (Terminus 2, `full-context`) | 8 of 100 | 1 | 32,768 / turn |
+| SWE-bench Pro HARD (mini-swe-agent, `full-context`) | 6 of 51 | 1 | 32,768 / turn |
+| SWE-bench Science (Pi, `full-context`) | 8 of 118 | 1 | 32,768 / turn |
 
 ARC-AGI-2, the IMO sets and FrontierScience let replies run to the window in the full policy, which takes hours; the
 mini caps them at 65,536 tokens, so it does not show gains from reasoning past that. GPQA Diamond, PDBThink and the IMO

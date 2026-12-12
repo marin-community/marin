@@ -3,32 +3,62 @@
 
 """Lean proof sources freeze each statement into the contract the kernel-replay grader checks."""
 
+import errno
+import io
 import json
 import os
+import shutil
+import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from taskcompendium.models import TextMessage
 from taskcompendium.pipeline.models import ImportRejection
 
-from experiments.post_training.task_curation.datasets.lean import proofs
-from experiments.post_training.task_curation.datasets.lean.check_statements import failed_unexpectedly
+from experiments.post_training.task_curation.datasets.lean import lean_grade, numina, proofs
+from experiments.post_training.task_curation.datasets.lean.check_statements import (
+    failed_unexpectedly,
+    replies_record,
+    reply_outcome,
+)
 from experiments.post_training.task_curation.datasets.lean.eval_overlap import REVIEWED_OVERLAPS, statement_key
 from experiments.post_training.task_curation.datasets.lean.lean_grade import (
+    DEADLINE_SECONDS,
+    EXPORT_BIN,
+    OBJECT_FILE,
+    PROOF_DATA,
+    RM,
+    STEP_MARGIN_SECONDS,
+    STEP_SECONDS,
     Contract,
     GraderFailure,
+    GraderSteps,
+    Rejected,
+    StepResult,
+    Stop,
     accepted,
     candidate_source,
     copy_untrusted,
     declares_target,
+    grade,
     proof_block,
+    remove_candidate,
+    step_limit,
     verdict_line,
+    verify_candidate,
     without_comments,
 )
 from experiments.post_training.task_curation.datasets.lean.numina import (
     EVAL_OVERLAP,
+    FIXED_REPLY_LABEL,
     PASSING_PROOFS,
+    REJECTED_FLAGS,
+    STATEMENT_FLAG_LABEL,
+    STATEMENT_FLAGS,
     UNCOMPILABLE,
+    ReplyOutcome,
+    StatementFlag,
     human_proof,
     is_human_proof_row,
 )
@@ -40,8 +70,8 @@ from experiments.post_training.task_curation.tests.lean_rows import (
     NUMINA_ROWS,
     PROOFNET,
     contract,
+    numina_inputs,
     numina_row,
-    prime_inputs,
     proofnet_row,
     with_passing_proof,
 )
@@ -264,7 +294,7 @@ def test_the_verdict_is_the_last_json_line_even_when_a_name_holds_a_line_separat
 
 def test_a_numina_row_freezes_its_theorem_and_keeps_the_human_proof_for_the_golden_control(tmp_path, monkeypatch):
     row = with_passing_proof(monkeypatch, numina_row())
-    task = converted_task(NUMINA, row, inputs=prime_inputs(tmp_path))
+    task = converted_task(NUMINA, row, inputs=numina_inputs(tmp_path, row))
     assert contract(task) == {
         "prefix": "import Mathlib",
         "statement": "theorem algebra_1 (n : Nat) : n + 0 = n :=",
@@ -283,7 +313,7 @@ def test_the_golden_control_drops_the_human_proofs_comments_which_can_hold_code_
     proof = "import Mathlib\n\n/-! Example:\n```lean\nexample : True := trivial\n```\n-/\n"
     proof += "theorem algebra_1 (n : Nat) : n + 0 = n := by\n  exact Nat.add_zero n"
     row = with_passing_proof(monkeypatch, numina_row(formal_ground_truth=proof))
-    task = converted_task(NUMINA, row, inputs=prime_inputs(tmp_path))
+    task = converted_task(NUMINA, row, inputs=numina_inputs(tmp_path, row))
     golden = human_proof(task).event
     assert isinstance(golden, TextMessage)
     block = proof_block(golden.content)
@@ -316,7 +346,7 @@ def test_a_numina_statement_freezes_its_last_theorem_after_its_prefix(
     formal_statement, prefix, statement, tmp_path, monkeypatch
 ):
     row = with_passing_proof(monkeypatch, numina_row(formal_statement=formal_statement))
-    frozen = contract(converted_task(NUMINA, row, inputs=prime_inputs(tmp_path)))
+    frozen = contract(converted_task(NUMINA, row, inputs=numina_inputs(tmp_path, row)))
     assert (frozen["prefix"], frozen["statement"].strip(), frozen["target"]) == (prefix, statement, "algebra_1")
 
 
@@ -333,6 +363,86 @@ def test_the_reviewed_eval_overlaps_are_left_out_of_training():
 
 def test_the_fixture_rows_used_as_golden_controls_have_passing_proofs():
     assert all(numina_proof_key(row) in PASSING_PROOFS for row in NUMINA_ROWS)
+
+
+def test_the_reply_checks_drop_the_fixture_row_with_contradictory_hypotheses_and_label_the_others(tmp_path):
+    inputs = numina_inputs(tmp_path)
+    contradictory, *kept = NUMINA_ROWS
+    rejection = convert_row(NUMINA, contradictory, inputs=inputs)
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason == "contradictory_hypotheses"
+    labels = [converted_task(NUMINA, row, inputs=inputs).labels for row in kept]
+    assert labels == [{FIXED_REPLY_LABEL: "not_proved"}, {FIXED_REPLY_LABEL: "proved"}]
+
+
+def test_a_task_without_a_reply_outcome_fails_conversion(tmp_path, monkeypatch):
+    row = with_passing_proof(monkeypatch, numina_row())
+    with pytest.raises(ValueError, match="no outcome"):
+        convert_row(NUMINA, row, inputs=numina_inputs(tmp_path))
+
+
+def test_reply_checks_compiled_for_another_reply_fail_conversion(tmp_path, monkeypatch):
+    inputs = numina_inputs(tmp_path)
+    monkeypatch.setattr(numina, "REPLIES", {**numina.REPLIES, "fixed_reply": "by\n  simp"})
+    with pytest.raises(ValueError, match="other replies"):
+        convert_row(NUMINA, NUMINA_ROWS[1], inputs=inputs)
+
+
+@pytest.mark.parametrize("flag", sorted(REJECTED_FLAGS))
+def test_a_statement_the_judges_find_vacuous_or_giving_the_answer_away_is_left_out(flag, tmp_path, monkeypatch):
+    row = with_passing_proof(monkeypatch, numina_row())
+    monkeypatch.setattr(numina, "STATEMENT_FLAGS", {numina_proof_key(row): flag})
+    rejection = convert_row(NUMINA, row, inputs=numina_inputs(tmp_path, row))
+    assert isinstance(rejection, ImportRejection)
+    assert rejection.reason == f"judged_{flag}"
+
+
+@pytest.mark.parametrize("flag", [StatementFlag.WEAKER, StatementFlag.DIFFERENT])
+def test_a_statement_the_judges_find_weaker_or_different_keeps_their_verdict_as_a_label(flag, tmp_path, monkeypatch):
+    row = with_passing_proof(monkeypatch, numina_row())
+    monkeypatch.setattr(numina, "STATEMENT_FLAGS", {numina_proof_key(row): flag})
+    task = converted_task(NUMINA, row, inputs=numina_inputs(tmp_path, row))
+    assert task.labels == {FIXED_REPLY_LABEL: "not_proved", STATEMENT_FLAG_LABEL: flag}
+
+
+def test_the_pinned_statement_flags_name_tasks_of_the_recipe():
+    assert set(STATEMENT_FLAGS) <= PASSING_PROOFS
+
+
+@pytest.mark.parametrize(
+    ("returncode", "output", "outcome"),
+    [
+        (0, "", ReplyOutcome.PROVED),
+        (0, "Task.lean:7:6: warning: Unused tactic linter: `intros` does nothing", ReplyOutcome.PROVED),
+        (0, "Task.lean:3:8: warning: declaration uses 'sorry'", ReplyOutcome.NOT_PROVED),
+        (1, "Task.lean:9:6: error: `grind` failed", ReplyOutcome.NOT_PROVED),
+        (1, "INTERNAL PANIC: out of memory", ReplyOutcome.UNKNOWN),
+        (-9, "", ReplyOutcome.UNKNOWN),
+        (None, "", ReplyOutcome.UNKNOWN),
+    ],
+    ids=["proved", "linter_warning", "sorry", "lean_error", "crash", "killed", "timeout"],
+)
+def test_a_fixed_reply_compile_reads_as_the_grader_scores_it(returncode, output, outcome):
+    result = None if returncode is None else subprocess.CompletedProcess([], returncode, stdout=output, stderr="")
+    assert reply_outcome(result) == outcome
+
+
+def test_only_a_proved_contradiction_drops_a_task_and_every_other_task_keeps_its_fixed_reply_outcome():
+    def checked(key: str, contradiction: str, fixed_reply: str) -> dict:
+        return {"row": key, "key": key, "status": "checked", "contradiction": contradiction, "fixed_reply": fixed_reply}
+
+    results = [
+        checked("a", "proved", "proved"),
+        checked("b", "unknown", "not_proved"),
+        checked("c", "not_proved", "proved"),
+        checked("d", "not_proved", "unknown"),
+        {"row": "e", "status": "rejected", "reason": "eval_overlap"},
+    ]
+    provenance = {"source": "numina", "revision": "r", "sha256": "s", "lean": "l", "mathlib": "m"}
+    record = replies_record(provenance, results)
+    assert record["contradictory"] == ["a"]
+    assert record["contradiction_unknown"] == ["b"]
+    assert record["fixed_reply"] == {"proved": ["c"], "not_proved": ["b"], "unknown": ["d"]}
 
 
 def test_only_rows_with_a_human_statement_and_proof_are_selected():
@@ -411,7 +521,7 @@ OLD_SUM = "theorem algebra_1 (s : Finset Nat) : \u2211 x in s, 0 = 0 := by"
     ],
 )
 def test_a_numina_row_without_a_usable_statement_or_proof_is_rejected(fields, reason, tmp_path):
-    inputs = prime_inputs(tmp_path, unported=["listed-unported"], misformalized=["listed-misformalized"])
+    inputs = numina_inputs(tmp_path, unported=["listed-unported"], misformalized=["listed-misformalized"])
     result = convert_row(NUMINA, numina_row(**fields), inputs=inputs)
     assert isinstance(result, ImportRejection)
     assert result.reason == reason
@@ -431,3 +541,140 @@ def test_a_numina_row_without_a_usable_statement_or_proof_is_rejected(fields, re
 )
 def test_the_statement_check_fails_on_a_reference_that_does_not_validate(source, result, unexpected):
     assert failed_unexpectedly(source, result) is unexpected
+
+
+class StubSteps:
+    """Runs no command: every step ends as ``result``, and the names of the steps asked for are kept in ``calls``."""
+
+    def __init__(self, result: StepResult) -> None:
+        self.result, self.calls = result, []
+
+    def run(self, step, argv, cwd, *, candidate=False, capture=False):
+        self.calls.append(step)
+        return self.result
+
+
+def stub_result(tmp_path, exit_code, stopped, output="replaying\n") -> StepResult:
+    (tmp_path / "step.log").write_text(output)
+    (tmp_path / "step.out").write_text(output)
+    return StepResult(exit_code, stopped, tmp_path / "step.log", tmp_path / "step.out")
+
+
+def test_a_verify_step_that_runs_out_of_its_allowance_scores_zero_and_keeps_its_output(tmp_path):
+    steps = StubSteps(stub_result(tmp_path, None, Stop.TIMEOUT, "importing Mathlib\nreplaying t\n"))
+    reward, details = verify_candidate(ADD_ZERO, tmp_path / "ref.olean", tmp_path / "proof.json", steps)
+    assert (reward, details["status"]) == (0.0, "verify_timeout")
+    assert "replaying t" in details["output"]
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "stopped", "output"),
+    [(None, Stop.DEADLINE, "replaying\n"), (1, None, "uncaught exception\n"), (0, None, "{not json\n")],
+    ids=["deadline", "exit_without_verdict", "malformed_verdict"],
+)
+def test_a_verify_step_without_a_verdict_is_a_grader_failure(exit_code, stopped, output, tmp_path):
+    steps = StubSteps(stub_result(tmp_path, exit_code, stopped, output))
+    with pytest.raises(GraderFailure):
+        verify_candidate(ADD_ZERO, tmp_path / "ref.olean", tmp_path / "proof.json", steps)
+
+
+def test_a_verify_step_with_a_verdict_scores_it(tmp_path):
+    steps = StubSteps(stub_result(tmp_path, 0, None, f"replaying\n{json.dumps(ACCEPTED)}\n"))
+    assert verify_candidate(ADD_ZERO, tmp_path / "ref.olean", tmp_path / "proof.json", steps)[0] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("result", "outcome"),
+    [
+        ((0, None), None),
+        ((None, Stop.TIMEOUT), Rejected),
+        ((None, Stop.DEADLINE), GraderFailure),
+        ((1, None), GraderFailure),
+    ],
+    ids=["removed", "too_slow", "deadline", "failed"],
+)
+def test_the_candidates_files_are_removed_within_their_own_allowance(result, outcome, tmp_path):
+    steps = StubSteps(stub_result(tmp_path, *result))
+    if outcome is None:
+        remove_candidate(tmp_path / "candidate", steps)
+    else:
+        with pytest.raises(outcome):
+            remove_candidate(tmp_path / "candidate", steps)
+    assert steps.calls == ["cleanup"]
+
+
+@pytest.mark.parametrize("step", sorted(STEP_SECONDS))
+def test_a_step_is_stopped_at_its_allowance_only_while_the_deadline_leaves_a_margin(step):
+    allowance = STEP_SECONDS[step]
+    assert step_limit(step, allowance + STEP_MARGIN_SECONDS + 1) == (allowance, Stop.TIMEOUT)
+    assert step_limit(step, allowance + STEP_MARGIN_SECONDS - 1) == (allowance + STEP_MARGIN_SECONDS - 1, Stop.DEADLINE)
+
+
+def test_the_deadline_leaves_every_step_its_whole_allowance():
+    assert DEADLINE_SECONDS >= sum(STEP_SECONDS.values()) + STEP_MARGIN_SECONDS + 20
+
+
+class FinishedProcess:
+    """A step's process that has already exited with ``returncode``."""
+
+    def __init__(self, returncode: int = 0) -> None:
+        self.returncode, self.pid = returncode, os.getpid()
+
+    def poll(self) -> int:
+        return self.returncode
+
+    def wait(self) -> int:
+        return self.returncode
+
+
+def test_every_steps_log_exists_before_the_first_step_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(lean_grade, "WORK", tmp_path)
+    steps = GraderSteps(time.monotonic(), "lean", "", 20000)
+    assert all((steps.logs / f"{step}.{kind}").is_file() for step in STEP_SECONDS for kind in ("log", "out"))
+
+
+@pytest.mark.parametrize(("exhausted_by", "status"), [("compile", "export_crashed"), ("export", "rejected")])
+def test_a_candidate_that_uses_up_the_free_inodes_is_graded_not_a_grader_failure(
+    exhausted_by, status, tmp_path, monkeypatch
+):
+    """From the end of the candidate's compile or export on, no new file or directory can be made, as when the
+    candidate's files have taken every free inode; removing its directory frees them again."""
+    monkeypatch.setattr(lean_grade, "WORK", tmp_path)
+    monkeypatch.setattr(lean_grade, "stop_candidate", lambda uid: None)
+    monkeypatch.setattr(os, "chown", lambda *args: None)
+    exhausted, real_open, real_mkdir = [False], io.open, os.mkdir
+
+    def no_new_file(file, mode="r", *args, **kwargs):
+        if exhausted[0] and set(mode) & set("wax") and not os.path.exists(file):
+            raise OSError(errno.ENOSPC, "No space left on device", str(file))
+        return real_open(file, mode, *args, **kwargs)
+
+    def no_new_directory(path, *args, **kwargs):
+        if exhausted[0]:
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        return real_mkdir(path, *args, **kwargs)
+
+    def run_step(argv, cwd, stdout, **kwargs):
+        cwd = Path(cwd)
+        if str(EXPORT_BIN) in argv:
+            try:
+                (cwd / PROOF_DATA).write_text("{}")
+            except OSError:
+                return FinishedProcess(1)
+            exhausted[0] = True
+        elif argv[0] == str(RM):
+            shutil.rmtree(argv[-1])
+            exhausted[0] = False
+        elif cwd.name == "verify":
+            stdout.write(b'{"ok": false, "targets": [{"name": "t", "ok": false, "mode": "prove", "axioms": []}]}\n')
+        else:
+            (cwd / OBJECT_FILE).write_text("compiled")
+            exhausted[0] = exhausted_by == "compile" and cwd.name == "candidate"
+        return FinishedProcess()
+
+    monkeypatch.setattr(io, "open", no_new_file)
+    monkeypatch.setattr(os, "mkdir", no_new_directory)
+    monkeypatch.setattr(lean_grade.subprocess, "Popen", run_step)
+    steps = GraderSteps(time.monotonic(), "lean", "", 20000)
+    reward, details = grade(ADD_ZERO, b"```lean4\nby\n  simp\n```", steps)
+    assert (reward, details["status"]) == (0.0, status)

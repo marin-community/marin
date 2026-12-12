@@ -129,6 +129,15 @@ RUNTIME_CONFIGURATION = (
     "/etc/ssl/certs",
 )
 MOUNTINFO = Path("/proc/self/mountinfo")
+# A prepared image's commands run as uid 0 without capabilities, so they cannot change user.
+# APT drops privileges to ``_apt`` for downloads unless this setting keeps it as root. APT reads
+# apt.conf.d in name order and the last value wins, so this file sorts after the image's own files.
+APT_SANDBOX_SCRIPT = "if [ -d /etc/apt/apt.conf.d ]; then cat > /etc/apt/apt.conf.d/99shellbox-sandbox-user; fi"
+APT_SANDBOX_CONFIG = b'APT::Sandbox::User "root";\n'
+# A prepared image gets the host resolver, as in a container runtime. The image's
+# own file can be a symlink or name a resolver that the host cannot reach.
+HOST_RESOLVER = Path("/etc/resolv.conf")
+RESOLVER_SCRIPT = "mkdir -p /etc && rm -f /etc/resolv.conf && cat > /etc/resolv.conf"
 # Transfers that reach an overlaid directory pass through the sandbox as a tar stream, so they see the machine's
 # layer. A file that is a symlink is archived as the file it leads to inside the sandbox, not as the link.
 EXTRACT_SCRIPT = 'mkdir -p -- "$1" && exec tar -xof - -C "$1"'
@@ -648,6 +657,8 @@ class LocalMachine(ProcessMachine):
                     start_new_session=True,
                 )
                 self._keeper_pidfd = os.pidfd_open(self._keeper.pid)
+            expected = self.root.stat()
+            expected_uid = 0 if self.image is not None else os.geteuid()
             async with asyncio.timeout(KEEPER_STARTUP_TIMEOUT):
                 while True:
                     # The inherited file description shares bwrap's write
@@ -656,21 +667,24 @@ class LocalMachine(ProcessMachine):
                     if payload:
                         try:
                             status = json.loads(payload)
-                            pid = status["child-pid"]
-                            if self._init_pidfd is None:
-                                self._init_pidfd = _pin_init(pid, status["pid-namespace"])
-                            # info-fd is written before bwrap finishes mounting
-                            # and pivoting. Pinning root earlier would capture
-                            # the host root rather than the guest root.
-                            expected = self.root.stat()
-                            actual = os.stat(f"/proc/{pid}/root")
-                            expected_uid = 0 if self.image is not None else os.geteuid()
-                            mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
-                            final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
-                            if final_user and (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino):
-                                break
                         except json.JSONDecodeError:
                             pass  # bwrap may still be writing its single status document.
+                        else:
+                            pid = status["child-pid"]
+                            try:
+                                if self._init_pidfd is None:
+                                    self._init_pidfd = _pin_init(pid, status["pid-namespace"])
+                                # info-fd is written before bwrap finishes mounting
+                                # and pivoting. Pinning root earlier would capture
+                                # the host root rather than the guest root.
+                                actual = os.stat(f"/proc/{pid}/root")
+                                mapped = Path(f"/proc/{pid}/uid_map").read_text().splitlines()
+                            except (FileNotFoundError, ProcessLookupError):
+                                pass  # The child already exited; the keeper's exit below reports why.
+                            else:
+                                final_user = any(int(row.split()[0]) == expected_uid for row in mapped)
+                                if final_user and (actual.st_dev, actual.st_ino) == (expected.st_dev, expected.st_ino):
+                                    break
                     if self._keeper.returncode is not None:
                         assert self._keeper.stderr is not None
                         error = (await self._keeper.stderr.read()).decode(errors="replace")
@@ -1166,6 +1180,7 @@ def matches_local_environment(spec: MachineSpec) -> bool:
             spec,
             capabilities=capabilities,
             image_reference=reference,
+            backend=Backend.LOCAL,
         )
     except UnsupportedMachineSpec:
         return False
@@ -1179,6 +1194,23 @@ def _check_task(spec: TaskSpec) -> None:
     primary = spec.primary_container
     if primary.entrypoint is not None or primary.arguments is not None:
         raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
+
+
+async def _prepare_image_guest(machine: LocalMachine, aliases: str | None) -> None:
+    """Write the task aliases, the host resolver and the APT sandbox user into the guest, then create its workdir."""
+    root = PurePosixPath("/")
+    steps: list[tuple[str, str, PurePosixPath, bytes]] = []
+    if aliases is not None:
+        steps.append(("task aliases", "mkdir -p /etc && cat > /etc/hosts", root, aliases.encode()))
+    # On a host without a resolver the image keeps its own, as host-program machines do.
+    if HOST_RESOLVER.exists():
+        steps.append(("the task resolver", RESOLVER_SCRIPT, root, HOST_RESOLVER.read_bytes()))
+    steps.append(("the APT sandbox user", APT_SANDBOX_SCRIPT, root, APT_SANDBOX_CONFIG))
+    steps.append(("the image workdir", 'mkdir -p -- "$1"', _absolute_path(machine.spec.workdir), b""))
+    for purpose, script, path, stdin in steps:
+        result = await machine._control(script, path, stdin=stdin)
+        if result.exit_code != 0:
+            raise RuntimeError(f"Cannot prepare {purpose}: {result.stderr.decode(errors='replace')}")
 
 
 class LocalMachineFactory(MachineFactory):
@@ -1208,7 +1240,7 @@ class LocalMachineFactory(MachineFactory):
     and any bwrap on ``PATH`` that starts the requested sandbox.
 
     Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
-    must be digest pinned. Only numeric root image users are supported. ``ttl`` bounds the lifetime of
+    must be digest pinned. Only root image users are supported. ``ttl`` bounds the lifetime of
     a task. With delegated cgroups, command interruption preserves the task;
     without delegation it closes every container in the task.
     """
@@ -1493,15 +1525,7 @@ class LocalMachineFactory(MachineFactory):
                 cgroup_pool=self._cgroup_pool,
             )
             await _start_and_enter(machine, peer)
-            if aliases is not None:
-                hosts = await machine._control(
-                    "mkdir -p /etc && cat > /etc/hosts", PurePosixPath("/"), stdin=aliases.encode()
-                )
-                if hosts.exit_code != 0:
-                    raise RuntimeError(f"Cannot prepare task aliases: {hosts.stderr.decode(errors='replace')}")
-            result = await machine._control('mkdir -p -- "$1"', _absolute_path(effective.workdir))
-            if result.exit_code != 0:
-                raise RuntimeError(f"Cannot create image workdir: {result.stderr.decode(errors='replace')}")
+            await _prepare_image_guest(machine, aliases)
             return machine
         except BaseException as error:
             # A cancelled to_thread still writes its bundle. Reclaim it only

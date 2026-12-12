@@ -57,6 +57,7 @@ _DRIVER_SYSTEM_ENV_KEYS = (
 # GCS normally uses the workload's metadata-server identity.
 _DRIVER_STORAGE_ENV_KEYS = (
     "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_CONFIG_FILE",
     "RIGGING_SECRETS_DIR",
     "HF_TOKEN_PATH",
     "AWS_ACCESS_KEY_ID",

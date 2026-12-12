@@ -127,10 +127,7 @@ def _peer_credentials(peer: PeerConfig, federation_token_provider: TokenProvider
     for a local or same-VPC peer that trusts the connection.
     """
     base = credentials_for(peer.cluster, load_manifest(peer.cluster).auth) if peer.cluster else ClientCredentials()
-    return ClientCredentials(
-        token_provider=federation_token_provider or base.token_provider,
-        iap_provider=base.iap_provider,
-    )
+    return replace(base, token_provider=federation_token_provider or base.token_provider)
 
 
 class _PeerRpcConnection:

@@ -39,13 +39,11 @@ checkpoint is read in-cluster from the CW ``s3://marin-us-east-02a`` (LOTA) mirr
 port needed. The coordinator must run in-cluster (the Mac can't reach cwlota.com).
 
 Submit (per stage, cw-us-east-02a, preemptible; MARIN_PREFIX must be s3://marin-us-east-02a/marin;
-AWS credentials arrive through the submitter's file-delivered secret bundle)::
+the Marin hub issues the job's storage credentials)::
 
-    cd ~/Documents/marin && source secrets.env   # or "$DC_AGENT_SECRET_ENV"
-    export KUBECONFIG=~/.kube/coreweave-iris-gpu
-    uv run iris --cluster=cw-us-east-02a job run --job-name grug-67b-sft-smoke-coord \\
+    uv run iris --cluster=marin job run --target-cluster cw-us-east-02a --job-name grug-67b-sft-smoke-coord \\
       --cpu 1 --memory 2G --extra cpu --priority interactive --max-retries 10 --no-wait \\
-      -e MARIN_PREFIX s3://marin-us-east-02a/marin -e HF_TOKEN "$HF_TOKEN" -e WANDB_API_KEY "$WANDB_API_KEY" \\
+      -e MARIN_PREFIX s3://marin-us-east-02a/marin \\
       -- python -m experiments.june_tpu_67b_a2b.moe.sft_67b_a2b_2stage --stage smoke --version dev --run
 
 Drop ``--run`` to print the lowered plan (and each artifact's resolved ``name@version``) without

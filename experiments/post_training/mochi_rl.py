@@ -4,6 +4,7 @@
 """Run reinforcement learning from the production Mochi SFT export."""
 
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 
 from marin.execution.lazy import ArtifactStep
@@ -24,6 +25,7 @@ from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
     STOP_TOKEN_IDS,
     UPDATE_SECONDS_METRIC,
+    BatchMix,
     Evaluation,
     Layout,
     Metric,
@@ -35,6 +37,7 @@ from experiments.post_training.rl_presets import (
     curriculum_preset,
 )
 from experiments.post_training.task_curation.selection import VALIDATION_FILENAME
+from experiments.post_training.task_sets import task_set_ref
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
 _MODEL = ArtifactHfModel(
@@ -226,10 +229,10 @@ _TRAIN_LONG = Preset(
     accepts_init=True,
     checkpoints="none",
     data_settings=frozenset({"shuffle"}),
-    tasks="snowball-100k@2026.11.25.1",
+    tasks=task_set_ref("snowball-100k"),
     model=_MODEL,
     speculative_decoding_model=_DSPARK,
-    held_out_tasks="eval-lite@2026.11.25.1",
+    held_out_tasks=task_set_ref("eval-lite", "eval_lite"),
     evaluations=(_EVALUATION,),
     seed=20261020,
     sample_namespace="datasets/mochi-rl",
@@ -276,6 +279,20 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
     _AGENTIC_UPDATES
 )
 
+# Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
+_BIG_MOCHI_GROUPS = {
+    "calibforge": 6,
+    "goedel": 5,
+    "if_calendar": 4,
+    "ifeval": 4,
+    "polaris": 6,
+    "reasoning_gym": 4,
+    "stem_mcqa_rima": 3,
+}
+_BIG_MOCHI_BATCH_MIX = BatchMix(
+    {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
+)
+
 MOCHI = ModelPresets(
     model="mochi",
     presets=(
@@ -286,6 +303,7 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
+        replace(_TRAIN_LONG_AGENTIC, name="train-long-agentic-big-mochi", batch_mix=_BIG_MOCHI_BATCH_MIX),
         agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(
             _AGENTIC_UPDATES
         ),

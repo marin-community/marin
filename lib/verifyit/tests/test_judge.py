@@ -21,6 +21,7 @@ from verifyit.spec import (
     JudgeSpec,
     StripOuterWhitespace,
     StripReasoningBlocks,
+    apply_judge_extra_body,
     parse_spec,
     render_spec,
     spec_to_table,
@@ -35,7 +36,7 @@ REFERENCE = (
 BOXED_RESPONSE = f"The victim state may act only in the narrow case described.\n\\boxed{{{REFERENCE}}}"
 SPACED_RESPONSE = REFERENCE.lower().replace("attack and", "attack   and").rstrip(".")
 QUESTION = "Under the narrow interpretation of Article 51 of the UN Charter, when may force be used?"
-ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL")
+ENV_VARS = ("VERIFYIT_JUDGE_BASE_URL", "VERIFYIT_JUDGE_API_KEY", "VERIFYIT_JUDGE_MODEL", "VERIFYIT_JUDGE_EXTRA_BODY")
 
 
 class FakeJudgeServer(ThreadingHTTPServer):
@@ -853,6 +854,93 @@ def test_direct_candidate_uses_explicit_connection_and_preserves_text(fake_judge
     assert "private-test-key" not in repr(connection)
 
 
+ROUTING = {"provider": {"only": ["together"], "allow_fallbacks": False}}
+
+
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+def test_connection_extra_body_reaches_the_judge_request(fake_judge, api):
+    fake_judge.replies = ["CORRECT"]
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1", "test-key", extra_body=ROUTING
+    )
+    spec = _label_spec(model="explicit-model", api=api, label_scan="whole", label_scores={"CORRECT": 1.0})
+    assert grade_judge.grade_judge_candidate(spec, "candidate", connection=connection).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
+
+
+@pytest.mark.parametrize("api", ["chat_completions", "responses"])
+def test_connection_extra_body_reasoning_effort_overrides_spec(fake_judge, api):
+    fake_judge.replies = ["CORRECT"]
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1",
+        "test-key",
+        extra_body={**ROUTING, "reasoning_effort": "low"},
+    )
+    spec = _label_spec(
+        model="explicit-model", api=api, reasoning_effort="high", label_scan="whole", label_scores={"CORRECT": 1.0}
+    )
+    assert grade_judge.grade_judge_candidate(spec, "candidate", connection=connection).reward == 1.0
+    request = fake_judge.requests[0]
+    assert request["provider"] == ROUTING["provider"]
+    if api == "chat_completions":
+        assert request["reasoning_effort"] == "low"
+        assert "reasoning" not in request
+    else:
+        assert request["reasoning"] == {"effort": "low"}
+        assert "reasoning_effort" not in request
+
+
+@pytest.mark.parametrize(
+    "api,payload,expected",
+    [
+        (
+            "chat_completions",
+            {"model": "m", "reasoning": {"effort": "high", "max_tokens": 2000, "summary": "auto"}},
+            {"model": "m", "reasoning_effort": "low", "reasoning": {"summary": "auto"}, **ROUTING},
+        ),
+        (
+            "chat_completions",
+            {"model": "m", "reasoning": {"max_tokens": 2000}},
+            {"model": "m", "reasoning_effort": "low", **ROUTING},
+        ),
+        (
+            "responses",
+            {"model": "m", "reasoning": {"max_tokens": 2000, "summary": "auto"}, "reasoning_effort": "high"},
+            {"model": "m", "reasoning": {"effort": "low", "summary": "auto"}, **ROUTING},
+        ),
+    ],
+)
+def test_apply_judge_extra_body_clears_conflicting_reasoning_controls(api, payload, expected):
+    assert apply_judge_extra_body(payload, {**ROUTING, "reasoning_effort": "low"}, api=api) == expected
+
+
+def test_environment_extra_body_reaches_the_judge_request(tmp_path, fake_judge, monkeypatch):
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(ROUTING))
+    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
+    assert grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "an answer")).reward == 1.0
+    assert fake_judge.requests[0]["provider"] == ROUTING["provider"]
+
+
+@pytest.mark.parametrize(
+    "bad_extra_body",
+    [
+        {"model": "override"},
+        {"provider": {"only": ["together"], "order": ["together"]}},
+        {"provider": {"only": []}},
+        {"provider": {"allow_fallbacks": "false"}},
+        {"reasoning_effort": ""},
+        {"reasoning_effort": "   "},
+        {"reasoning_effort": 3},
+    ],
+)
+def test_unrecognized_or_malformed_extra_body_is_rejected(bad_extra_body, monkeypatch):
+    with pytest.raises(ValueError):
+        grade_judge.JudgeConnection("http://127.0.0.1:1/v1", "test-key", extra_body=bad_extra_body)
+    monkeypatch.setenv("VERIFYIT_JUDGE_EXTRA_BODY", json.dumps(bad_extra_body))
+    with pytest.raises(InvalidTask):
+        grade_judge.env_extra_body()
+
+
 @pytest.mark.parametrize(
     "statuses,retry_after,budget,expected_status,expected_requests",
     [
@@ -1523,3 +1611,42 @@ def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fa
         assert detail["judge_response"]["choices"][0]["message"]["refusal"] == "Cannot judge"
     else:
         assert detail["response_message"]["content"]
+
+
+# Two completion budgets and a 45 s call window.
+SLOW_JUDGE = {
+    "max_completion_tokens": 1024,
+    "incomplete_retry_tokens": 2048,
+    "request_timeout": 30.0,
+    "transport_budget": 45.0,
+}
+
+
+@pytest.mark.parametrize(
+    ("spec", "replies"),
+    [
+        pytest.param(
+            JudgeSpec(references=(REFERENCE,), exact_gate=False, **SLOW_JUDGE),
+            ["", "no score", "", "SCORE: 1"],
+            id="reference",
+        ),
+        pytest.param(
+            JudgeSpec(rubric="checklist", criteria=CRITERIA[:2], **SLOW_JUDGE),
+            ["", "no score", "", "SCORE: 1"] * 2,
+            id="checklist",
+        ),
+        pytest.param(
+            _label_spec(parse_attempts=2, **SLOW_JUDGE), ["", "unclear", "", "unclear", "[[A=B]]"], id="labels"
+        ),
+        pytest.param(replace(_pairwise_spec(), **SLOW_JUDGE), ["", "[[A=B]]", "", "[[A=B]]"], id="pairwise"),
+        pytest.param(replace(_answers_spec(), **SLOW_JUDGE), ["", _verdicts("yes", "yes")], id="answers"),
+    ],
+)
+def test_grading_time_covers_every_call_a_grade_can_make(fake_judge, spec, replies):
+    # A request with a larger budget left gets a truncated reply, and only the grade's last reply is usable, so the
+    # grade makes every call its rubric allows.
+    fake_judge.replies = replies
+    fake_judge.finish_reasons = ["length" if reply == "" else "stop" for reply in replies]
+    result = grade_judge.grade_judge_candidate(spec, "candidate")
+    assert result.status is Status.SCORED
+    assert grade_judge.judge_grading_time(spec) == len(fake_judge.requests) * 45.0
