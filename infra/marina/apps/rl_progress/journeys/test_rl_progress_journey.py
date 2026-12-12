@@ -641,7 +641,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     narrow_width = chart.evaluate("(plot) => plot.viewBox.baseVal.width")
     trend_requests = []
     trend_url = "**/api/trend?*"
-    page.route(trend_url, trend_requests.append)
+    page.route(trend_url, lambda route: trend_requests.append(route))
     with page.expect_request(trend_url):
         page.get_by_role("button", name="Presets", exact=True).click()
     page.set_viewport_size({"width": 1440, "height": 900})
