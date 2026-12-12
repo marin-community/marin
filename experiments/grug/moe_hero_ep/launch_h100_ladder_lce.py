@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Continue a scaling-ladder rung past its 4K schedule through Mochi's long-context phases.
+"""Continue an H100 ladder rung past its 4K schedule through Mochi's long-context phases.
 
 Each phase is scaled to the rung's schedule by the share Mochi spent at that length: ``LCE_16K`` trains at
 16K (qk_mult 1.48) for 29.3% of the schedule, ``LCE_65K`` at 65K (qk_mult 1.66) for 4.7%, and ``LCE_262K``
@@ -27,7 +27,7 @@ from marin.execution.lazy import ArtifactStep
 
 from experiments.grug.moe_hero_ep.harrier_long_context_mix import LONG_CONTEXT_THRESHOLD
 from experiments.grug.moe_hero_ep.hero_recipe import DEFAULT_WANDB_PROJECT, HERO_MAX_GRAD_NORM, HeroThroughputResult
-from experiments.grug.moe_hero_ep.launch_small_ladder import (
+from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
     InitialCheckpoint,
     LadderStage,
     build_ladder_stage_run,
@@ -120,7 +120,7 @@ def lce_model(model: GrugModelConfig, phase: LCEPhase) -> GrugModelConfig:
     )
 
 
-def build_small_ladder_lce_run(
+def build_h100_ladder_lce_run(
     *,
     run_id: str,
     size: str,
@@ -136,7 +136,7 @@ def build_small_ladder_lce_run(
     """Train the rung ``size`` through ``phase``, from the final checkpoint of ``initialize_from``.
 
     ``initialize_from`` is the previous stage's run: the 4K run for ``LCE_16K``, else the previous phase.
-    ``nodes`` and ``context_axis_size`` set the layout as in ``build_small_ladder_run``; ``seed`` and
+    ``nodes`` and ``context_axis_size`` set the layout as in ``build_h100_ladder_run``; ``seed`` and
     ``mixture_switch_fraction`` must match the rung's 4K run so the data stages line up.
     """
     layout = ladder_layout(size, nodes=nodes, context_axis_size=context_axis_size)

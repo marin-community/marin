@@ -1,24 +1,23 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Small scaling ladder for the Grug MoE EP hero recipe.
+"""H100 scaling ladder for the Grug MoE EP hero recipe.
 
 The rungs keep the existing hero model, data, optimizer, and 791-token-per-active-parameter
-scaling rules. Every rung uses a global sequence batch of 1024 and splits its experts over groups of
-``LADDER_EXPERT_GROUP_GPUS`` GPUs, replicated across groups: one 8-GPU H100 node, or two 4-GPU GB200 nodes
-of one NVLink domain for d2048.
+scaling rules while mapping the expert and replica axes onto 8-GPU replicas: one H100 node, or two GB200
+nodes for d2048. Every rung uses a global sequence batch of 1024.
 
-    size   GPUs         EP   global batch  steps    tokens
-    d512     8 H100      8       1024        3930     16B
-    d768    16 H100      8       1024       11420     48B
-    d1024   32 H100      8       1024       30552    128B
-    d1536   64 H100      8       1024       90767    381B
-    d2048   64 GB200     8       1024      220788    926B
+    size   GPUs        EP   global batch  steps   tokens
+    d512     8 H100     8       1024        3930    16B
+    d768    16 H100     8       1024       11420    48B
+    d1024   32 H100     8       1024       30552   128B
+    d1536   64 H100     8       1024       90767   381B
+    d2048   64 GB200    8       1024      220788   926B
 
 Use ``--batch-size`` for one-off batch comparisons. The step count and compute-scaled optimizer are
 recomputed from the override unless ``--num-steps`` is also set.
 
-Later stages of a rung (``launch_small_ladder_lce.py``, ``launch_small_ladder_sft.py``) keep this schedule's
+Later stages of a rung (``launch_h100_ladder_lce.py``, ``launch_h100_ladder_sft.py``) keep this schedule's
 optimizer and data stages.
 """
 
@@ -55,11 +54,7 @@ from experiments.grug.moe_hero_ep.harrier_mix_2026_08_18 import (
 )
 from experiments.grug.moe_hero_ep.hero_recipe import (
     DEFAULT_WANDB_PROJECT,
-    HERO_GPUS_PER_NODE,
     HERO_MIXED_PRECISION,
-    HERO_NODE_CPU,
-    HERO_NODE_DISK,
-    HERO_NODE_RAM,
     HERO_TENSORSTORE_CACHE_BYTES,
     HeroThroughputResult,
     validate_model_split,
@@ -89,16 +84,13 @@ from experiments.grug.moe_hero_ep.train import (
 )
 from experiments.marin_tokenizer import marin_tokenizer
 
-LADDER_SIZES = ("d512", "d768", "d1024", "d1536", "d2048")
+H100_LADDER_SIZES = ("d512", "d768", "d1024", "d1536", "d2048")
 GLOBAL_BATCH_SIZE = 1024
-# GPUs that split one replica's experts and sequences, the same on every rung, so each rung's pooled-wave
-# sender cells, which shrink with the expert axis, match.
-LADDER_EXPERT_GROUP_GPUS = 8
+# GPUs per replica on every rung, so each rung's pooled-wave sender cells, which shrink with the expert axis, match.
+REPLICA_GPUS = 8
 QB_HIST_BINS = 10_000
 WATCH_INTERVAL = 10
 RESUME_SAVE_INTERVAL = timedelta(hours=1)
-# d2048 fills spare GB200 capacity at batch priority, where any higher band preempts it.
-PREEMPTIBLE_RESUME_SAVE_INTERVAL = timedelta(minutes=20)
 STEP_TIMEOUT = timedelta(minutes=15)
 PROCESS_STALL_TIMEOUT = timedelta(hours=1)
 STARTUP_TIMEOUT = timedelta(seconds=2 * RESTORE_BARRIER_TIMEOUT)
@@ -112,65 +104,32 @@ def final_checkpoint_path(run_root: str, step: int) -> str:
 
 
 @dataclasses.dataclass(frozen=True)
-class LadderNode:
-    """The machine one task of a rung runs on."""
-
-    variant: str
-    gpus: int
-    cpu: int
-    ram: str
-    disk: str
-
-
-H100_NODE = LadderNode("H100", gpus=8, cpu=32, ram="600g", disk="900g")
-GB200_NODE = LadderNode("GB200", gpus=HERO_GPUS_PER_NODE, cpu=HERO_NODE_CPU, ram=HERO_NODE_RAM, disk=HERO_NODE_DISK)
-
-
-@dataclasses.dataclass(frozen=True)
-class LadderRung:
+class H100LadderRung:
     shape: SmallShape
-    node: LadderNode
+    gpus_per_task: int
     task_count: int
-    resume_save_interval: timedelta
-
-    @property
-    def gpus_per_task(self) -> int:
-        return self.node.gpus
+    variant: str
 
     @property
     def global_device_count(self) -> int:
         return self.gpus_per_task * self.task_count
 
 
-def _ladder_rung(size: str) -> LadderRung:
+def _h100_ladder_rung(size: str) -> H100LadderRung:
     if size == "d512":
-        return LadderRung(
-            SmallShape(512, 6, 4, 1, 1), H100_NODE, task_count=1, resume_save_interval=RESUME_SAVE_INTERVAL
-        )
+        return H100LadderRung(SmallShape(512, 6, 4, 1, 1), gpus_per_task=8, task_count=1, variant="H100")
     if size == "d768":
-        return LadderRung(
-            SmallShape(768, 8, 6, 1, 1), H100_NODE, task_count=2, resume_save_interval=RESUME_SAVE_INTERVAL
-        )
+        return H100LadderRung(SmallShape(768, 8, 6, 1, 1), gpus_per_task=8, task_count=2, variant="H100")
     if size == "d1024":
-        return LadderRung(SMALL_SHAPES["d1024"], H100_NODE, task_count=4, resume_save_interval=RESUME_SAVE_INTERVAL)
+        return H100LadderRung(SMALL_SHAPES["d1024"], gpus_per_task=8, task_count=4, variant="H100")
     if size == "d1536":
-        return LadderRung(SMALL_SHAPES["d1536"], H100_NODE, task_count=8, resume_save_interval=RESUME_SAVE_INTERVAL)
+        return H100LadderRung(SMALL_SHAPES["d1536"], gpus_per_task=8, task_count=8, variant="H100")
     if size == "d2048":
-        return LadderRung(
-            SMALL_SHAPES["d2048"], GB200_NODE, task_count=16, resume_save_interval=PREEMPTIBLE_RESUME_SAVE_INTERVAL
-        )
-    raise ValueError(f"size must be one of {list(LADDER_SIZES)}, got {size!r}")
+        return H100LadderRung(SMALL_SHAPES["d2048"], gpus_per_task=4, task_count=16, variant="GB200")
+    raise ValueError(f"size must be one of {list(H100_LADDER_SIZES)}, got {size!r}")
 
 
-def ladder_resources(rung: LadderRung) -> ResourceConfig:
-    """One task per node of ``rung``."""
-    node = rung.node
-    return ResourceConfig.with_gpu(
-        node.variant, count=node.gpus, cpu=node.cpu, ram=node.ram, disk=node.disk, replicas=rung.task_count
-    )
-
-
-def _ladder_model(rung: LadderRung):
+def _h100_ladder_model(rung: H100LadderRung):
     return _small_model(
         rung.shape,
         _EP_CAPACITY_FACTOR,
@@ -191,7 +150,7 @@ def _ladder_model(rung: LadderRung):
 
 @dataclasses.dataclass(frozen=True)
 class LadderLayout:
-    rung: LadderRung
+    rung: H100LadderRung
     expert_axis_size: int
     replica_axis_size: int
     batch_shards: int
@@ -199,24 +158,19 @@ class LadderLayout:
 
 
 def ladder_layout(size: str, *, nodes: int | None, context_axis_size: int) -> LadderLayout:
-    """``size`` on ``nodes`` nodes (default: the rung's own count), in replicas of ``LADDER_EXPERT_GROUP_GPUS``
-    GPUs, each sequence split over ``context_axis_size`` GPUs of a replica and the rest on the expert axis."""
-    rung = _ladder_rung(size)
+    """``size`` on ``nodes`` nodes (default: the rung's own count), each sequence split over
+    ``context_axis_size`` GPUs of a replica and the rest of the replica on the expert axis."""
+    rung = _h100_ladder_rung(size)
     if nodes is not None:
         rung = dataclasses.replace(rung, task_count=nodes)
-    if context_axis_size <= 0 or LADDER_EXPERT_GROUP_GPUS % context_axis_size:
-        raise ValueError(
-            f"context_axis_size must divide the {LADDER_EXPERT_GROUP_GPUS} GPUs of a replica, got {context_axis_size}"
-        )
-    if rung.global_device_count % LADDER_EXPERT_GROUP_GPUS:
-        raise ValueError(
-            f"{rung.task_count} nodes of {rung.gpus_per_task} GPUs do not form whole replicas of "
-            f"{LADDER_EXPERT_GROUP_GPUS} GPUs"
-        )
+    if context_axis_size <= 0 or REPLICA_GPUS % context_axis_size:
+        raise ValueError(f"context_axis_size must divide {REPLICA_GPUS} GPUs per replica, got {context_axis_size}")
+    if rung.global_device_count % REPLICA_GPUS:
+        raise ValueError(f"{rung.global_device_count} GPUs do not form whole replicas of {REPLICA_GPUS}")
     return LadderLayout(
         rung=rung,
-        expert_axis_size=LADDER_EXPERT_GROUP_GPUS // context_axis_size,
-        replica_axis_size=rung.global_device_count // LADDER_EXPERT_GROUP_GPUS,
+        expert_axis_size=REPLICA_GPUS // context_axis_size,
+        replica_axis_size=rung.global_device_count // REPLICA_GPUS,
         batch_shards=rung.global_device_count // context_axis_size,
     )
 
@@ -238,10 +192,10 @@ class LadderSchedule:
 
 
 def ladder_schedule(
-    rung: LadderRung, *, batch_size: int = GLOBAL_BATCH_SIZE, num_steps: int | None = None
+    rung: H100LadderRung, *, batch_size: int = GLOBAL_BATCH_SIZE, num_steps: int | None = None
 ) -> LadderSchedule:
     """``rung``'s 4K schedule: ``TOKENS_PER_ACTIVE_PARAM`` tokens per active parameter unless ``num_steps`` is set."""
-    model = _ladder_model(rung)
+    model = _h100_ladder_model(rung)
     if num_steps is None:
         # The token budget grows with the model, and the step count is that budget at this batch.
         training_tokens = TOKENS_PER_ACTIVE_PARAM * _active_params(model)
@@ -307,9 +261,8 @@ def build_ladder_stage_run(
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the training run of one ``stage`` of the rung ``size``.
 
-    Permanent checkpoints default to the final step, with one rolling checkpoint every
-    ``rung.resume_save_interval`` on region-local temporary storage for recovery. ``seed`` sets the trainer
-    seed (initialization and data order).
+    Permanent checkpoints default to the final step, with one rolling hourly checkpoint on region-local
+    temporary storage for recovery. ``seed`` sets the trainer seed (initialization and data order).
     ``mixture_switch_fraction`` moves the Harrier-to-September mixture switch; ``None`` keeps the hero's.
     """
     if not run_id.strip():
@@ -342,7 +295,14 @@ def build_ladder_stage_run(
         max_grad_norm=stage.max_grad_norm,
         sharding_dump_path=None,
     )
-    train_resources = ladder_resources(rung)
+    train_resources = ResourceConfig.with_gpu(
+        rung.variant,
+        count=rung.gpus_per_task,
+        cpu=32,
+        ram="600g",
+        disk="900g",
+        replicas=rung.task_count,
+    )
     name = f"grug/{run_id}"
     version = resolve_version(name, version)
     validation = [
@@ -376,16 +336,15 @@ def build_ladder_stage_run(
                     "hero",
                     "ep",
                     "scaling-ladder",
-                    rung.node.variant.lower(),
+                    rung.variant.lower(),
                     f"shape-{size}",
-                    f"{rung.node.variant.lower()}-nodes-{rung.task_count}",
+                    f"{rung.variant.lower()}-nodes-{rung.task_count}",
                     f"ep{expert_axis_size}",
                     f"cp{context_axis_size}",
                     f"ctx-{model.max_seq_len}",
                     HARRIER_MIX_2026_08_18_TAG,
                     *([LONG_CONTEXT_TAG] if length_statistics is not None else []),
                 ],
-                # The W&B group of the ladder's earlier H100 runs, kept so every rung's runs group together.
                 group="moe-hero-ep-h100-scaling-ladder",
                 name=run_id,
                 replicate_path=ctx.output_path,
@@ -407,7 +366,7 @@ def build_ladder_stage_run(
             checkpointer=CheckpointerConfig(
                 base_path=permanent_checkpoint_path,
                 temporary_base_path=temporary_checkpoint_path,
-                save_interval=rung.resume_save_interval,
+                save_interval=RESUME_SAVE_INTERVAL,
                 keep=keep_permanent,
                 append_run_id_to_base_path=False,
                 delete_old_temp_checkpoints=True,
@@ -470,7 +429,7 @@ def build_ladder_stage_run(
     )
 
 
-def build_small_ladder_run(
+def build_h100_ladder_run(
     *,
     run_id: str,
     size: str,
@@ -482,11 +441,11 @@ def build_small_ladder_run(
     seed: int = 0,
     mixture_switch_fraction: float | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
-    """Build one scaling-ladder rung's 4K pretraining run.
+    """Build one H100 scaling-ladder rung's 4K pretraining run.
 
     The default step budget trains for ``TOKENS_PER_ACTIVE_PARAM`` tokens per active parameter.
     Narrow-rung evaluation runs every 5% of training. The rung trains on its own node count with every GPU
-    of a replica on the expert axis. See ``build_ladder_stage_run`` for the other options.
+    of a node on the expert axis. See ``build_ladder_stage_run`` for the other options.
     """
     context_axis_size = 1
     layout = ladder_layout(size, nodes=None, context_axis_size=context_axis_size)
@@ -518,7 +477,7 @@ def build_small_ladder_run(
 
 @click.command()
 @click.option("--run-id", required=True, help="Run identifier for artifact and W&B names.")
-@click.option("--size", required=True, type=click.Choice(LADDER_SIZES), help="Ladder rung width.")
+@click.option("--size", required=True, type=click.Choice(H100_LADDER_SIZES), help="H100 ladder rung width.")
 @click.option(
     "--num-steps",
     type=click.IntRange(min=1),
@@ -554,7 +513,7 @@ def main(
     checkpoint_every: int | None,
     wandb_project: str,
 ) -> ArtifactStep[HeroThroughputResult]:
-    return build_small_ladder_run(
+    return build_h100_ladder_run(
         run_id=run_id,
         size=size,
         num_steps=num_steps,

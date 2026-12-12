@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""SFT a scaling-ladder rung after its 262K LCE phase, on a Mochi SFT recipe scaled down to the rung.
+"""SFT an H100 ladder rung after its 262K LCE phase, on a Mochi SFT recipe scaled down to the rung.
 
 The recipe is a ``MochiSFT``, such as the production ``MOCHI_SFT``. The rung keeps the recipe's replay share,
 gradient clip, router bias mode and capacity factor, and scales the rest:
@@ -26,6 +26,7 @@ import logging
 from collections.abc import Mapping
 
 import jmp
+from fray.cluster import ResourceConfig
 from levanter.callbacks.profiler import ProfilerConfig
 from levanter.callbacks.progress_watchdog import ProgressWatchdogConfig
 from levanter.callbacks.watch import WatchConfig
@@ -54,6 +55,20 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
     validate_model_split,
 )
 from experiments.grug.moe_hero_ep.heuristic import build_hero_configs
+from experiments.grug.moe_hero_ep.launch_h100_ladder_lce import LCE_262K, lce_continuation, lce_model
+from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
+    MAX_RETRIES_FAILURE,
+    MAX_TASK_FAILURES,
+    PROCESS_STALL_TIMEOUT,
+    RESUME_SAVE_INTERVAL,
+    STARTUP_TIMEOUT,
+    STEP_TIMEOUT,
+    WATCH_INTERVAL,
+    LadderSchedule,
+    final_checkpoint_path,
+    ladder_layout,
+    ladder_schedule,
+)
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
     REPLAY_COMPONENT_PREFIX,
     SFT_DECAY_FRACTION,
@@ -67,20 +82,6 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
     special_token_init,
 )
 from experiments.grug.moe_hero_ep.launch_scaling_ladder import LADDER_RACKS
-from experiments.grug.moe_hero_ep.launch_small_ladder import (
-    MAX_RETRIES_FAILURE,
-    MAX_TASK_FAILURES,
-    PROCESS_STALL_TIMEOUT,
-    STARTUP_TIMEOUT,
-    STEP_TIMEOUT,
-    WATCH_INTERVAL,
-    LadderSchedule,
-    final_checkpoint_path,
-    ladder_layout,
-    ladder_resources,
-    ladder_schedule,
-)
-from experiments.grug.moe_hero_ep.launch_small_ladder_lce import LCE_262K, lce_continuation, lce_model
 from experiments.grug.moe_hero_ep.sft_recipe import MochiSFT
 from experiments.grug.moe_hero_ep.train import (
     GrugRunConfig,
@@ -155,7 +156,7 @@ def replay_sequence_counts(plan: LadderSftPlan, replay_weights: Mapping[str, flo
     return {name: count for name, count in counts.items() if count > 0}
 
 
-def build_small_ladder_sft_run(
+def build_h100_ladder_sft_run(
     *,
     run_id: str,
     size: str,
@@ -167,9 +168,8 @@ def build_small_ladder_sft_run(
 ) -> ArtifactStep[HeroThroughputResult]:
     """SFT ``size`` on ``recipe`` from the final checkpoint of ``initialize_from``, its 262K phase's run.
 
-    ``nodes`` overrides the rung's node count; the global batch is unchanged. ``context_axis_size`` splits each
-    sequence over that many GPUs of a replica, leaving the rest of the replica to the expert axis (see
-    ``ladder_layout``).
+    ``nodes`` overrides the rung's 8-GPU node count; the global batch is unchanged. ``context_axis_size``
+    splits each sequence over that many GPUs of a node, leaving the rest of the node to the expert axis.
     """
     layout = ladder_layout(size, nodes=nodes, context_axis_size=context_axis_size)
     rung, expert_axis_size, batch_shards = layout.rung, layout.expert_axis_size, layout.batch_shards
@@ -214,7 +214,9 @@ def build_small_ladder_sft_run(
         special_tokens=special_token_init(plan.start_step),
         sharding_dump_path=None,
     )
-    train_resources = ladder_resources(rung)
+    train_resources = ResourceConfig.with_gpu(
+        rung.variant, count=rung.gpus_per_task, cpu=32, ram="600g", disk="900g", replicas=rung.task_count
+    )
     name = f"grug/{run_id}"
     version = resolve_version(name, version)
     length_statistics = harrier_length_statistics()
@@ -248,11 +250,10 @@ def build_small_ladder_sft_run(
                     "moe",
                     "sft",
                     "scaling-ladder",
-                    rung.node.variant.lower(),
+                    rung.variant.lower(),
                     f"shape-{size}",
                     "full-ab-2026.09.29",
                 ],
-                # The W&B group of the ladder's earlier H100 runs, kept so every rung's runs group together.
                 group="h100-ladder-sft",
                 name=run_id,
                 replicate_path=ctx.output_path,
@@ -276,7 +277,7 @@ def build_small_ladder_sft_run(
             checkpointer=CheckpointerConfig(
                 base_path=permanent_checkpoint_path,
                 temporary_base_path=temporary_checkpoint_base_path(ctx.output_path),
-                save_interval=rung.resume_save_interval,
+                save_interval=RESUME_SAVE_INTERVAL,
                 keep=None,
                 append_run_id_to_base_path=False,
                 delete_old_temp_checkpoints=True,
