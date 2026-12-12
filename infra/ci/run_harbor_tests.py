@@ -12,6 +12,7 @@ TEST_ROOTS = (
     "vendor/harbor/tests/unit",
     "lib/shellbox/tests/test_http_service.py",
     "lib/shellbox/tests/test_iris_machine.py",
+    "lib/shellbox/tests/test_local_launch.py::test_namespace_setup_failure_is_infrastructure_error_and_machine_remains_usable",
 )
 
 
@@ -47,13 +48,13 @@ def run_harbor_tests(repo_root: Path, extra_args: tuple[str, ...] = ()) -> int:
     )
     if result.returncode:
         return result.returncode
-    # The acquisition tests' neighboring conftest imports Marin and Fray, which
+    # The rebuild tests' neighboring conftest imports Marin and Fray, which
     # are outside Harbor's independent environment.
     result = subprocess.run(
         [
             *pytest_command,
             "--noconftest",
-            "experiments/post_training/task_curation/tests/test_harbor_hub.py",
+            "experiments/post_training/task_curation/tests/test_calibforge_rebuild.py",
             *extra_args,
         ],
         cwd=repo_root,
@@ -66,7 +67,6 @@ def run_harbor_tests(repo_root: Path, extra_args: tuple[str, ...] = ()) -> int:
             *pytest_command,
             "--noconftest",
             "vendor/harbor/tests/marin",
-            "experiments/evaluation/images/tau3/test_build.py",
             *extra_args,
         ],
         cwd=repo_root,

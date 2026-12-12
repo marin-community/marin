@@ -1,4 +1,4 @@
-"""Carry native chat candidate heads through the public engine interface."""
+"""Carry native chat candidates through the public engine interface."""
 
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import aclosing, contextmanager
@@ -6,9 +6,35 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Protocol, Self
 
-import numpy as np
+from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
+from skyrl_train.inference_engines.response_topk import (
+    CHAT_TOPK_WIDTH_KEY,
+    CHOICE_TOPK_KEY,
+    ResponseTopK,
+    select_flat_response_topk,
+)
 
-from skyrl_train.inference_engines.response_topk import ResponseTopK, select_flat_chat_response_topk
+
+def chat_capture_width(payload: dict, endpoint: str) -> int | None:
+    """Validate the private option before vLLM parses the public OpenAI body."""
+    width = payload.get(CHAT_TOPK_WIDTH_KEY)
+    if width is None:
+        return None
+    body = payload["json"]
+    if (
+        type(width) is not int
+        or width <= 0
+        or endpoint != "/chat/completions"
+        or body.get(EXACT_PROMPT_TOKEN_IDS_KEY) is None
+        or body.get("stream")
+        or body.get("use_beam_search")
+        or body.get("n", 1) != 1
+        or body.get("logprobs")
+        or body.get("top_logprobs")
+        or body.get("logprob_token_ids")
+    ):
+        raise ValueError("Candidate capture requires one exact-token chat response without display logprobs")
+    return width
 
 
 class ChatSamplingParams(Protocol):
@@ -22,6 +48,13 @@ class ChatSamplingParams(Protocol):
 class ChatTopKCapture:
     top_k: int
     response: tuple[list[int], ResponseTopK] | None = None
+
+    def attach(self, response: dict) -> None:
+        """Match the final engine tokens to the parsed chat response before transport."""
+        (choice,) = response["choices"]
+        if self.response is None or self.response[0] != choice.get("token_ids"):
+            raise ValueError("Chat candidates do not match the served response token IDs")
+        choice[CHOICE_TOPK_KEY] = self.response[1]
 
 
 # Upstream packed_top_k_logprobs proposals target /inference/v1/generate:
@@ -37,14 +70,13 @@ class CompactChatEngineClient:
     Chat rendering, sampling options, parsing and abort handling stay with
     vLLM. Only an internal, nonstreaming request enters a capture scope.
     Its serving request omits display logprobs; its engine request collects
-    flat heads. Other requests pass through unchanged.
+    flat numeric rows. Other requests pass through unchanged.
     """
 
-    def __init__(self, engine: Any, id_only_requests: set[str]):
+    def __init__(self, engine: Any):
         # Forward vLLM's wider client surface without importing its optional CUDA
         # stack on CPU. Chat serving also consumes attributes through __getattr__.
         self._engine = engine
-        self._id_only_requests = id_only_requests
         self._capture: ContextVar[ChatTopKCapture | None] = ContextVar("chat_topk_capture", default=None)
 
     def __getattr__(self, name: str) -> Any:
@@ -70,28 +102,12 @@ class CompactChatEngineClient:
         capture = self._capture.get()
         if capture is not None:
             sampling_params = sampling_params.clone()
-            sampling_params.logprobs = capture.top_k + 1
+            sampling_params.logprobs = capture.top_k
             sampling_params.flat_logprobs = True
-            self._id_only_requests.add(request_id)
-        try:
-            async with aclosing(self._engine.generate(prompt, sampling_params, request_id, **kwargs)) as outputs:
-                async for output in outputs:
-                    if capture is not None and output.finished:
-                        if len(output.outputs) != 1:
-                            raise ValueError("Compact chat capture requires one response")
-                        response = output.outputs[0]
-                        response_ids = list(response.token_ids)
-                        if response_ids:
-                            selected = select_flat_chat_response_topk(response.logprobs, response_ids, capture.top_k)
-                        else:
-                            # Weight publication can abort a request before its first token.
-                            selected = ResponseTopK(
-                                [],
-                                np.empty((0, capture.top_k), dtype=np.int32),
-                                np.empty((0, capture.top_k), dtype=np.float32),
-                            )
-                        capture.response = response_ids, selected
-                    yield output
-        finally:
-            if capture is not None:
-                self._id_only_requests.discard(request_id)
+        async with aclosing(self._engine.generate(prompt, sampling_params, request_id, **kwargs)) as outputs:
+            async for output in outputs:
+                if capture is not None and output.finished:
+                    (response,) = output.outputs
+                    ids = list(response.token_ids)
+                    capture.response = ids, select_flat_response_topk(response.logprobs, ids, capture.top_k)
+                yield output

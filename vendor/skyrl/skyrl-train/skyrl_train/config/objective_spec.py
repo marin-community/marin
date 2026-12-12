@@ -12,7 +12,6 @@ from omegaconf import DictConfig, OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 
 from marinskyrl.distillation import (
-    DistillationPlan,
     DistillationObjectiveKind,
     DistillationRewardMode,
     compile_distillation_plan_from_config,
@@ -21,14 +20,8 @@ from skyrl_train.config.ftpo import validate_ftpo
 from skyrl_train.dynamic_sampling import DynamicSamplingType
 from skyrl_train.config.reasoning_span_penalty import charges_reasoning_span_tokens
 
-from marinskyrl.runtime_options import (
-    PREFERENCE_PAIR_ENV_CLASS,
-    AdvantageEstimator,
-    PolicyLossType,
-    ftpo_requested,
-)
-
-SCORE_CENTERING_PROBE_TOKENS = 32
+from marinskyrl.runtime_options import AdvantageEstimator, PolicyLossType, ftpo_requested
+from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 
 
 class KLEstimator(StrEnum):
@@ -57,14 +50,14 @@ BUILTIN_LOSS_SPECS: Mapping[str, LossSpec] = MappingProxyType(
     {
         PolicyLossType.REGULAR: LossSpec(RatioAnchor.OLD),
         PolicyLossType.DUAL_CLIP: LossSpec(RatioAnchor.OLD),
+        PolicyLossType.IMPORTANCE_SAMPLING: LossSpec(RatioAnchor.OLD),
+        PolicyLossType.SFT: LossSpec(RatioAnchor.NONE, advantage_linear=False),
+        PolicyLossType.BEHAVIOR_CLIP: LossSpec(RatioAnchor.ROLLOUT),
+        PolicyLossType.SAPO: LossSpec(RatioAnchor.OLD),
         PolicyLossType.GSPO: LossSpec(RatioAnchor.OLD, sequence_level=True),
         PolicyLossType.CISPO: LossSpec(RatioAnchor.OLD),
-        PolicyLossType.SAPO: LossSpec(RatioAnchor.OLD),
         PolicyLossType.CLIP_COV: LossSpec(RatioAnchor.OLD, row_local=False),
         PolicyLossType.KL_COV: LossSpec(RatioAnchor.OLD, row_local=False, advantage_linear=False),
-        PolicyLossType.IMPORTANCE_SAMPLING: LossSpec(RatioAnchor.OLD),
-        PolicyLossType.BEHAVIOR_CLIP: LossSpec(RatioAnchor.ROLLOUT),
-        PolicyLossType.SFT: LossSpec(RatioAnchor.NONE, advantage_linear=False),
         PolicyLossType.FTPO: LossSpec(RatioAnchor.NONE, advantage_linear=False),
         PolicyLossType.DPO: LossSpec(RatioAnchor.NONE, advantage_linear=False),
     }
@@ -174,6 +167,27 @@ def off_policy_correction(algorithm: DictConfig) -> OffPolicyCorrection:
     return load_correction("none" if name is None else str(name))
 
 
+@dataclass(frozen=True)
+class ScoreCentering:
+    top_k: int
+    tis_cap: float
+
+
+def score_centering_config(algorithm: DictConfig) -> ScoreCentering | None:
+    """Resolve the candidate width and token truncation used by PPO."""
+    if not algorithm.get("score_centering_enabled", False):
+        return None
+    return ScoreCentering(algorithm.score_centering_top_k, score_centering_tis_cap(algorithm))
+
+
+def score_probe_interval(algorithm: DictConfig) -> int:
+    """Probe ordinary PPO only. Full score centering already uses every position."""
+    interval = algorithm.get("score_centering_probe", {}).get("interval", 0)
+    if isinstance(interval, bool) or not isinstance(interval, int) or interval < 0:
+        raise ValueError("score_centering_probe.interval must be a nonnegative integer")
+    return interval if interval and score_centering_config(algorithm) is None else 0
+
+
 def score_centering_tis_cap(algorithm: DictConfig) -> float:
     """Return the single token truncation cap supported by PPO score centering."""
     rules = off_policy_correction(algorithm).rules
@@ -191,41 +205,6 @@ def _score_centering_megatron_supported(cfg: DictConfig) -> bool:
         and policy.megatron_config.tensor_model_parallel_size == 1
         and (cfg.trainer.use_sample_packing or policy.megatron_config.context_parallel_size == 1)
     )
-
-
-def score_centering_unsupported_reason(cfg: DictConfig, plan: DistillationPlan | None) -> str | None:
-    """Return the support restriction shared by score centering and its probes."""
-    algorithm = cfg.trainer.algorithm
-    try:
-        score_centering_tis_cap(algorithm)
-    except ValueError as error:
-        return str(error)
-    if algorithm.policy_loss_type != PolicyLossType.REGULAR or plan is not None or ftpo_requested(algorithm):
-        return "score centering requires regular PPO without distillation or auxiliary FTPO"
-    if not _score_centering_megatron_supported(cfg):
-        return (
-            "score centering requires Megatron with tensor and sequence parallel size one; "
-            "context parallelism requires sample packing"
-        )
-    if cfg.generator.backend != "vllm" or not cfg.generator.run_engines_locally:
-        return "score centering requires local vLLM behavior top-K capture"
-    return None
-
-
-def score_centering_probe_unavailable_reason(cfg: DictConfig) -> str | None:
-    """Explain why periodic hypothetical probes cannot run in this configuration."""
-    algorithm = cfg.trainer.algorithm
-    probe = algorithm.get("score_centering_probe")
-    if probe is None or not probe.interval:
-        return "disabled (score_centering_probe.interval=0)"
-    if algorithm.get("score_centering_enabled", False):
-        return "score centering is enabled"
-    reason = score_centering_unsupported_reason(cfg, compile_distillation_plan_from_config(cfg))
-    if reason is not None:
-        return reason
-    if cfg.generator.sampling_params.logprobs not in (None, 0):
-        return "requires ordinary sampled-token logprobs"
-    return None
 
 
 @dataclass(frozen=True)
@@ -299,8 +278,6 @@ def validate_dpo(cfg: DictConfig) -> None:
         raise ValueError("dpo trains single-turn preference completions; step-wise training is not supported")
     if cfg.trainer.use_sample_packing:
         raise ValueError("dpo requires use_sample_packing=false; packing reorders rows and breaks pair adjacency")
-    if cfg.trainer.critic.model.path:
-        raise ValueError("dpo trains the policy against a frozen reference; a critic model is not supported")
     if cfg.trainer.get("update_ref_every_epoch", False) or any(
         callback.get("type") == "ref_model_update" for callback in (cfg.trainer.get("callbacks") or [])
     ):
@@ -380,19 +357,25 @@ def validate_objective(cfg: DictConfig, *, loss_spec: LossSpec | None = None) ->
     candidates = algorithm.score_centering_top_k
     if isinstance(candidates, bool) or not isinstance(candidates, int) or candidates <= 0:
         raise ValueError("score_centering_top_k must be a positive integer")
-    probe = algorithm.get("score_centering_probe")
-    if probe is not None:
-        interval = probe.interval
-        if isinstance(interval, bool) or not isinstance(interval, int) or interval < 0:
-            raise ValueError("score_centering_probe.interval must be a nonnegative integer")
-    if algorithm.get("score_centering_enabled", False):
-        reason = score_centering_unsupported_reason(cfg, plan)
-        if reason is not None:
-            raise ValueError(reason)
-        if cfg.generator.sampling_params.logprobs not in (None, 0, candidates):
+    probing = score_probe_interval(algorithm)
+    if probing:
+        score_centering_tis_cap(algorithm)
+    if probing or score_centering_config(algorithm) is not None:
+        if algorithm.policy_loss_type != PolicyLossType.REGULAR or plan is not None or ftpo_requested(algorithm):
+            raise ValueError("score centering requires regular PPO without distillation or auxiliary FTPO")
+        if not _score_centering_megatron_supported(cfg):
             raise ValueError(
-                f"score centering captures {candidates} candidates; sampling_params.logprobs must be 0, null or {candidates}"
+                "score centering requires Megatron with tensor and sequence parallel size one; "
+                "context parallelism requires sample packing"
             )
+        if cfg.generator.backend != "vllm" or not cfg.generator.run_engines_locally:
+            raise ValueError("score centering requires local vLLM behavior top-K capture")
+        if cfg.trainer.batch_builder != "driver" or cfg.trainer.get("single_pass_ppo", False):
+            raise ValueError("score centering requires a separate driver policy forward")
+        if cfg.trainer.policy.megatron_config.get("output_projection_chunk_size") is not None:
+            raise ValueError("score centering requires the unchunked output projection")
+        if cfg.generator.sampling_params.logprobs not in (None, 0):
+            raise ValueError("set score_centering_top_k for candidates and leave sampling_params.logprobs at 0 or null")
     policy_trains = not (topk and plan.reward_mode is DistillationRewardMode.REPLACE)
     if correction.rules:
         if not policy_trains:

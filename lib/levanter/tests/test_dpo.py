@@ -75,17 +75,9 @@ from levanter.utils.jax_utils import local_cpu_mesh
 from levanter.utils.tree_utils import inference_mode
 
 
-MODEL_NAME = "marin-community/marin-tokenizer"
-
-
 @pytest.fixture(scope="module")
-def tokenizer_path() -> Path:
-    try:
-        tok = load_marin_tokenizer(MODEL_NAME)
-        return Path(tok.name_or_path)
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"Could not load tokenizer {MODEL_NAME}: {exc}", allow_module_level=True)
-        raise NotImplementedError("unreachable")
+def tokenizer_path(public_marin_tokenizer_path) -> Path:
+    return Path(public_marin_tokenizer_path)
 
 
 def _load_tokenizer(tokenizer_path: Path) -> MarinTokenizer:
@@ -308,7 +300,7 @@ def test_legacy_lora_dpo_config_translates_to_canonical(tmp_path: Path, monkeypa
 
     legacy_config = draccus.parse(LoraDpoConfig, str(config_path), args=[])
     monkeypatch.setattr(
-        "levanter.main.lora_dpo.HFCheckpointConverter.from_hf",
+        "levanter.main.lora_dpo.HfLmCheckpointConverter.from_hf",
         lambda *args, **kwargs: SimpleNamespace(default_config=Gpt2Config()),
     )
 
@@ -720,7 +712,7 @@ class _CapturingConverter:
 
 class _CapturingTrainer:
     run_id = "test-run"
-    config = SimpleNamespace(checkpointer=None)
+    config = SimpleNamespace(checkpointer=None, field_dtype_overrides={"router_bias": jnp.dtype("float32")})
 
     def __init__(self):
         self.hooks = []
@@ -815,12 +807,13 @@ def test_separate_reference_hf_export_passes_generation_config():
     saved_model, _, saved_kwargs = converter.calls[0]
     assert saved_model is model
     assert saved_kwargs["generation_config"] == generation_config
+    assert saved_kwargs["field_dtype_overrides"] == {"router_bias": jnp.dtype("float32")}
 
 
 @pytest.mark.parametrize("updates", [6, 7])
 def test_dpo_exports_completed_update_intervals_and_final_checkpoint(tmp_path, updates):
     class ExportTrainer:
-        config = SimpleNamespace(checkpointer=None)
+        config = SimpleNamespace(checkpointer=None, field_dtype_overrides={})
         run_id = "export-cadence"
         add_hook = Trainer.add_hook
 

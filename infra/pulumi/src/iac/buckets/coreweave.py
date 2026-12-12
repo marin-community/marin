@@ -20,95 +20,23 @@ COREWEAVE_ORGANIZATION_ID = "208261"
 COREWEAVE_MULTIPART_ABORT_RULE_ID = "marin-abort-incomplete-mpu"
 COREWEAVE_MULTIPART_EXPIRATION = 7
 
-# Temporary carve-out for one reviewed deletion of 17 hero checkpoint step directories: the losing 262K finalist
-# (all seven permanents) and hero-ctx65k-step372k's merge inputs 385500 through 390000. While these constants are set,
-# DenyHeroCheckpointDeletion lists protected paths instead of the ``marin/grug/hero-*`` wildcard: every hero-* run that
-# existed on 2026-11-09 stays whole, except that in the two thinned runs only the kept steps and the executor and
-# tracker files stay. hero-* runs created while this is applied are not protected. Owner: mcwitt; revert by 2026-11-13.
-HERO_RUN_ROOT = "marin/grug"
-HERO_THINNING_VERSION = "2026.08.19.2"
-HERO_THINNING_KEPT_STEPS: dict[str, tuple[int, ...]] = {
-    "hero-ctx65k-step372k": (378000, 384000, 390251),
-    "hero-lce-global184-step390k": (),
-}
-HERO_THINNING_WHOLE_RUNS = (
-    "hero-12d8b6f0-actlog-42k",
-    "hero-12d8b6f0-actlog-42k-b",
-    "hero-12d8b6f0-actlog-lr-42k",
-    "hero-12d8b6f0-attngate-42k",
-    "hero-12d8b6f0-attngatescaleeval-48k",
-    "hero-12d8b6f0-attnko-42k",
-    "hero-12d8b6f0-attnko-42k-b",
-    "hero-12d8b6f0-attnko-42k-c",
-    "hero-12d8b6f0-attnko-c4-42k",
-    "hero-12d8b6f0-attnrangeeval-42k",
-    "hero-12d8b6f0-dee637",
-    "hero-12d8b6f0-embed1k-42k",
-    "hero-12d8b6f0-embedfull-42k",
-    "hero-12d8b6f0-expert-norms",
-    "hero-12d8b6f0-gateweights-42k",
-    "hero-12d8b6f0-norms-18k",
-    "hero-12d8b6f0-norms-24k",
-    "hero-12d8b6f0-norms-42k",
-    "hero-12d8b6f0-norms-6k",
-    "hero-12d8b6f0-rmsgain-42k",
-    "hero-12d8b6f0-routerscale-42k",
-    "hero-12d8b6f0-samplegen-42k",
-    "hero-12d8b6f0-samplegen-42k-t0-s0",
-    "hero-12d8b6f0-samplemulti-42k-t0.2-s0",
-    "hero-12d8b6f0-samplemulti-step102000-t0.2-s0",
-    "hero-12d8b6f0-samplemulti-step102000-t0.2-s1",
-    "hero-12d8b6f0-samplemulti-step24000-t0.2-s0",
-    "hero-12d8b6f0-samplemulti-step24000-t0.2-s1",
-    "hero-12d8b6f0-samplemulti-step42000-t0.2-s1",
-    "hero-12d8b6f0-samplemulti-step6000-t0.2-s0",
-    "hero-12d8b6f0-samplemulti-step6000-t0.2-s1",
-    "hero-12d8b6f0-samplemulti-step78000-t0.2-s0",
-    "hero-12d8b6f0-samplemulti-step78000-t0.2-s1",
-    "hero-12d8b6f0-samplemulti-step78000-t0.2-s2",
-    "hero-12d8b6f0-samplemulti-step78000-t0.2-s3",
-    "hero-12d8b6f0-samplemulti-step78000-t1-s0",
-    "hero-12d8b6f0-sconvnorms-42k",
-    "hero-12d8b6f0-skipeval-42k",
-    "hero-20260819",
-    "hero-20260820",
-    "hero-4rack-bs4096-hist",
-    "hero-4rack-bs4096-hist-10k",
-    "hero-4rack-bs4096-hist-minmax",
-    "hero-4rack-bs4096-int64fix",
-    "hero-84579c80-072503",
-    "hero-ctx16k-step257k",
-    "hero-ctx65k-merge-hb-avg11",
-    "hero-fa4sm100-nomask-step146k",
-    "hero-format-sft",
-    "hero-gradclip-step356k",
-    "hero-lce-log65536sq-step390k",
-    "hero-main-step121638",
-    "hero-mfu30-step231k",
-    "hero-mix-996f4891-step108k",
-    "hero-nopdl-step108k",
-    "hero-ragged_a2a-ep-step54k",
-    "hero-ragged_a2a-ep-step81k",
-    "hero-ragged_a2a-nccl2307-ep-step81k",
-    "hero-wd-1rack-test-48k",
-    "hero-wd-1rack-test-48k-b",
-    "hero-wd-1rack-test-48k-c",
-    "hero-wd-1rack-test-48k-d",
-    "hero-wd-gate-router-p02-step58k",
-    "hero-wd-twitter-pertoken-72k",
+# Dedicated CoreWeave S3 bucket holding Pulumi stack state. Workload OIDC roles minted by OpenBao
+# (`infra/control-plane/openbao/bootstrap.sh`) and Belay must be explicitly denied because CoreWeave's
+# org-wide `admin-use-bucket-go-fast` policy otherwise grants broad S3 access to every org principal.
+IAC_STATE_BUCKET = "marin-iac-state"
+IAC_STATE_BUCKET_ZONE = "US-EAST-02A"
+OPENBAO_OIDC_ISSUER = "https://openbao.oa.dev/v1/identity/oidc"
+OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL = f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID}:role/{OPENBAO_OIDC_ISSUER}:*"
+IAC_STATE_OIDC_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:cw_role"
+IAC_STATE_DENIED_OIDC_ROLES = (
+    "cw-task-user",
+    "cw-task-belay",
+    "cw-iris-hub",
+    "cw-iris-spoke",
+    "cw-finelog-hub",
+    "cw-finelog-spoke",
+    "cw-openbao-backup",
 )
-
-
-def hero_thinning_protected_paths() -> list[str]:
-    """Return object globs that stay delete-protected during the hero checkpoint thinning."""
-    paths = [f"{HERO_RUN_ROOT}/{run}/*" for run in HERO_THINNING_WHOLE_RUNS]
-    for run, steps in HERO_THINNING_KEPT_STEPS.items():
-        root = f"{HERO_RUN_ROOT}/{run}/{HERO_THINNING_VERSION}"
-        paths.append(f"{root}/.*")
-        paths.append(f"{root}/tracker_metrics.jsonl*")
-        paths.extend(f"{root}/checkpoints/step-{step}/*" for step in steps)
-    return paths
-
 
 # Marin Belay's dedicated CoreWeave user. Iris attaches the submitter's keys to every CoreWeave job, so this
 # principal's access bounds what Belay runs (including agent-written code) can read and write. The organization
@@ -167,12 +95,17 @@ BELAY_READ_PREFIXES = (
     f"{BELAY_BUCKET}/marin/datakit/hero_tok/*",
     f"{BELAY_BUCKET}/marin/paloma/*",
     f"{BELAY_BUCKET}/marin/uncheatable_eval/*",
+    # The tokenizer every run stages through mirror://tokenizers/ (levanter.tokenizers).
+    f"{BELAY_BUCKET}/marin/tokenizers/*",
+    # The shared JAX compilation cache (iris.runtime.jax_init), read-only: a Belay run reuses compiled programs but
+    # cannot write entries other runs would load.
+    f"{BELAY_BUCKET}/marin/compilation-cache/*",
 )
 
 
 def coreweave_bucket_policy(bucket_name: str, temp_bucket: str) -> str:
     """Return organization access, protecting hero checkpoints in the 02a bucket and bounding Belay."""
-    statements = [
+    statements: list[dict[str, object]] = [
         {
             "Sid": "AllowOrganizationS3Access",
             "Effect": "Allow",
@@ -196,7 +129,7 @@ def coreweave_bucket_policy(bucket_name: str, temp_bucket: str) -> str:
                 "Effect": "Deny",
                 "Principal": {"CW": "*"},
                 "Action": list(CHECKPOINT_DELETE_ACTIONS),
-                "Resource": [f"arn:aws:s3:::{bucket_name}/{path}" for path in hero_thinning_protected_paths()],
+                "Resource": f"arn:aws:s3:::{bucket_name}/{HERO_CHECKPOINT_PREFIX}*",
             }
         )
     statements.extend(belay_bucket_denies(bucket_name, temp_bucket))
@@ -238,7 +171,12 @@ def belay_grants(temp_bucket: str) -> BelayGrants:
     """Belay may list its buckets, read training and eval data and profiles, and write only its own runs."""
     return BelayGrants(
         list_buckets=tuple(dict.fromkeys((BELAY_BUCKET, temp_bucket))),
-        read_prefixes=(*BELAY_READ_PREFIXES, f"{temp_bucket}/tmp/ttl=30d/xprof/*"),
+        read_prefixes=(
+            *BELAY_READ_PREFIXES,
+            f"{temp_bucket}/tmp/ttl=30d/xprof/*",
+            # The shared XLA autotune cache (iris.runtime.jax_init), read-only for the same reason.
+            f"{temp_bucket}/tmp/ttl=30d/xla-per-fusion-autotune/*",
+        ),
         write_prefixes=(BELAY_RUN_PREFIX, *belay_temp_checkpoint_prefixes(temp_bucket)),
     )
 
@@ -397,3 +335,100 @@ class CoreweaveDataBuckets(pulumi.ComponentResource):
             opts=pulumi.ResourceOptions(parent=self, provider=coreweave_provider),
         )
         self.register_outputs({})
+
+
+def coreweave_iac_state_bucket_policy(bucket_name: str = IAC_STATE_BUCKET) -> str:
+    """Return the Pulumi state bucket policy, explicitly denying workload OIDC roles and Belay."""
+    bucket_arn = f"arn:aws:s3:::{bucket_name}"
+    objects_arn = f"{bucket_arn}/*"
+    statements = [
+        {
+            "Sid": "AllowOrganizationS3Access",
+            "Effect": "Allow",
+            "Principal": {"CW": "*"},
+            "Action": ["s3:*"],
+            "Resource": [bucket_arn, objects_arn],
+            "Condition": {
+                "StringEquals": {
+                    "cw:PrincipalOrgID": [COREWEAVE_ORGANIZATION_ID],
+                }
+            },
+        },
+        {
+            "Sid": "DenyWorkloadOidcIacState",
+            "Effect": "Deny",
+            "Principal": {"CW": [OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL]},
+            "Action": ["s3:*"],
+            "Resource": [bucket_arn, objects_arn],
+            "Condition": {
+                "StringEquals": {
+                    IAC_STATE_OIDC_ROLE_CLAIM: list(IAC_STATE_DENIED_OIDC_ROLES),
+                }
+            },
+        },
+        {
+            "Sid": "DenyBelayIacState",
+            "Effect": "Deny",
+            "Principal": {"CW": [BELAY_BUCKET_POLICY_PRINCIPAL]},
+            "Action": ["s3:*"],
+            "Resource": [bucket_arn, objects_arn],
+        },
+    ]
+    return json.dumps(
+        {
+            "Version": "2012-10-17",
+            "Statement": statements,
+        },
+        sort_keys=True,
+    )
+
+
+class CoreweaveIacStateBucket(pulumi.ComponentResource):
+    """Manage the protected, versioned CoreWeave S3 bucket that stores Pulumi state."""
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        coreweave_provider: pulumi.ProviderResource,
+        bucket_name: str = IAC_STATE_BUCKET,
+        zone: str = IAC_STATE_BUCKET_ZONE,
+        opts: pulumi.ResourceOptions | None = None,
+    ) -> None:
+        super().__init__("marin:buckets:CoreweaveIacStateBucket", name, None, opts)
+        self.bucket = coreweave.ObjectStorageBucket(
+            f"bucket-{bucket_name}",
+            name=bucket_name,
+            zone=zone,
+            opts=pulumi.ResourceOptions(
+                parent=self,
+                provider=coreweave_provider,
+                protect=True,
+                retain_on_delete=True,
+            ),
+        )
+        self.versioning = coreweave.ObjectStorageBucketVersioning(
+            f"versioning-{bucket_name}",
+            bucket=self.bucket.name,
+            versioning_configuration=coreweave.ObjectStorageBucketVersioningVersioningConfigurationArgs(
+                status="Enabled",
+            ),
+            opts=pulumi.ResourceOptions(
+                parent=self,
+                provider=coreweave_provider,
+                protect=True,
+                retain_on_delete=True,
+            ),
+        )
+        self.policy = coreweave.ObjectStorageBucketPolicy(
+            f"policy-{bucket_name}",
+            bucket=self.bucket.name,
+            policy=self.bucket.name.apply(coreweave_iac_state_bucket_policy),
+            opts=pulumi.ResourceOptions(
+                parent=self,
+                provider=coreweave_provider,
+                protect=True,
+                retain_on_delete=True,
+            ),
+        )
+        self.register_outputs({"bucket": self.bucket.name})

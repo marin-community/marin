@@ -49,8 +49,11 @@ Bounded diagnostics write metrics only by default. `--save-checkpoints` writes c
 
 ## Inference export
 
-Use [CPU export](#cpu-export) for current Hero OCDBT checkpoints. Neither exporter accepts a model with log scaling,
-so the current run's 262K checkpoints cannot be exported yet. The device
+Use [CPU export](#cpu-export) for current Hero OCDBT checkpoints. Every export writes
+`grugmoe_artifact_schema_version` 3 with `log_scaling_n_floor`, `log_scaling_alpha` and `log_scaling_power` in
+`config.json`, null when log scaling is off. Serving and training stacks that predate schema 3, including the pinned
+Marin vLLM wheel and SkyRL, reject these exports rather than apply only the fixed per-layer scale. Exports written
+before schema 3 keep their schema-2 configuration. The device
 exporter below remains a byte-parity reference and supports checkpoint layouts
 handled by the native loader, including flat checkpoints.
 
@@ -157,7 +160,7 @@ Use the output only when `export-manifest.json` exists. It is written after
 all shards, `config.json` and `model.safetensors.index.json`. Completed
 destinations are refused on subsequent runs.
 
-### Private Hugging Face upload
+### Hugging Face upload
 
 After CPU export completes, upload it to a checkpoint-specific branch:
 
@@ -165,6 +168,7 @@ After CPU export completes, upload it to a checkpoint-specific branch:
 export: <the complete CpuExportConfig mapping used for conversion>
 expected_payload_bytes: <BF16 tensor payload from the export index>
 repo_id: open-athena/Marin-Mochi-535B-A23B
+expected_visibility: private
 branch: step-378000
 base_revision: <immutable HF main commit containing only repository metadata>
 model_card: README.md
@@ -172,6 +176,9 @@ license_file: LICENSE
 tokenizer: marin-community/marin-tokenizer
 tokenizer_revision: <pinned tokenizer commit>
 staging_dir: /cache/mochi-hf-staging
+max_files_per_commit: 8
+min_commit_interval: 75
+max_rate_limit_retries: 4
 ```
 
 ```bash
@@ -179,16 +186,39 @@ uv run --package marin-levanter python -m \
   experiments.grug.moe_hero_ep.ops.upload_hf --config_path upload.yaml
 ```
 
-The repository must already exist and remain private. New branches start from
-the pinned metadata-only commit. The uploader binds each branch to its export,
-card, license and tokenizer through `hf-upload-request.json`, then stages one
-shard at a time on disk. It validates source BF16 headers and hashes and checks
-Hub sizes and hashes before reusing uploaded files. Allow enough scratch disk
-for the largest shard.
+The repository must already exist. `expected_visibility` defaults to `private`;
+set it to `public` when uploading to an existing public repository. The uploader
+checks visibility before branch setup and every commit, and stops on a mismatch.
+It does not change repository visibility. This delivery setting may change when
+resuming the same artifact inputs; it is outside the pinned upload identity.
+New branches start from the pinned metadata-only commit. The uploader binds each
+branch to its export, card, license and tokenizer through `hf-upload-request.json`,
+then stages at most eight missing shards per commit. It validates source BF16
+headers and hashes and checks Hub sizes and hashes before reusing uploaded files.
+Eight largest Hero shards need about 58 GB of staging disk per worker; use a
+128 GB disk-backed scratch volume for each worker. Hugging Face also documents a
+separate [preupload workflow](https://huggingface.co/docs/huggingface_hub/en/guides/upload#preupload-lfs-files-before-commit)
+for pre-staging LFS files when a future uploader needs a smaller working set.
 
-Rerun the same upload configuration after an interrupted transfer. Changed
-inputs or unexpected Hub weights stop reuse. A checkpoint branch is complete
-only when `hf-upload-manifest.json` pins a verified weights commit. The uploader
+Every commit, including request and completion metadata, shares a per-worker
+limiter. The default 75-second interval also delays the first commit. Before
+starting uploads, coordinate the workers so that no more than four are active
+and no other job or client is creating commits in the repository. This keeps the
+workers below the repository commit limit of 256 per hour observed for Mochi.
+Increase the interval when running more uploaders, sharing the quota with other
+writers, or using a lower quota.
+
+HTTP 429 responses retry up to four times. A repository commit-limit response
+waits at least one hour, even when its generic API `Retry-After` header names a
+shorter delay. Other HTTP failures propagate. Completed shards remain reusable
+if the retry limit is exhausted.
+
+Rerun the same artifact inputs after an interrupted transfer; batch size and
+commit pacing may change. The uploader accepts completed v2 and v3 CPU exports
+without rewriting their requests. V2 exports require the original full export
+configuration; v3 separates execution limits from artifact identity. Changed
+artifact inputs or unexpected Hub weights stop reuse. A checkpoint branch is
+complete only when `hf-upload-manifest.json` pins a verified weights commit. The uploader
 checks the published model card and official OpenMDW 1.1 license before writing
 that marker. Artifact checks do not establish serving numerical parity; serving
 also needs a vLLM revision with the split-expert loader.
@@ -212,8 +242,8 @@ The current run is `hero-lce-log65536sq-step390k`. It trained the 262K extension
 `s3://marin-us-east-02a/marin/grug/hero-lce-log65536sq-step390k/2026.08.19.2/checkpoints/step-393491`, the starting point
 for downstream training. The comparison against a global 1.84 arm is in the
 [#8435 result](https://github.com/marin-community/marin/issues/8435#issuecomment-6748198431) and
-[marin-logbooks #37](https://github.com/marin-community/marin-logbooks/issues/37). Inference export and the Hugging Face
-upload refuse log scaling, so they cannot convert this run's checkpoints yet.
+[marin-logbooks #37](https://github.com/marin-community/marin-logbooks/issues/37). Its exports carry log scaling in
+`config.json` (see [Inference export](#inference-export)); serving them needs a vLLM Grug model that applies it.
 
 Use the [deployment checklist](../../../.agents/skills/manage-hero-run/references/code-cutover.md)
 for preflight, the 200-step trial, and rollback. `current_run.py` records the
@@ -239,7 +269,7 @@ offline. Each periodic eval (`HERO_STEPS_PER_EVAL`) runs before that step's chec
 steps since the last checkpoint and fails again on retry. A rehearsal at a new context length should include an eval
 with `--eval-every`.
 
-Both commands below require `WANDB_API_KEY`, an authenticated GitHub CLI (`gh`),
+Both commands below require a `WANDB_API_KEY` file in your Rigging secrets directory, an authenticated GitHub CLI (`gh`),
 and a pristine checkout. Fork creation requires fetched main; subsequent launches
 use the same SHA recorded on the child, even if main advances.
 
@@ -278,10 +308,25 @@ a failed post aborts submission. Iris also records `MARIN_PROVENANCE`.
 ## Context-length switches
 
 The scaling ladder holds 4,194,304 tokens per rack per update, so the 11-rack hero uses batch 11264
-at 4K, 5632 at 8K, 2816 at 16K, 704 at 65K, and 176 at 262K with the same 390251-step schedule, learning rates, and weight
-decay. Eval runs at the training context, so the `eval_dropless/*` series shift at each switch. Training evals drop each corpus's final partial window, so at 262K `ptb` and `wikitext_103` have no window and log no loss. `eval_dropless/macro_loss` and `eval_dropless/paloma/macro_loss` exclude them, which raises the Paloma macro from 1.960 to 2.043 at step-390251. Do not lengthen the schedule
-to train longer: its length sizes the learning rates and prior context phases. Set the extension described in
-[Hero cutovers](#hero-cutovers-and-wb-lineage) instead.
+at 4K, 5632 at 8K, 2816 at 16K, 704 at 65K, and 176 at 262K with the same 390,251-step schedule,
+learning rates, and weight decay. The schedule also sizes earlier context phases. To train longer,
+set the extension described in [Hero cutovers](#hero-cutovers-and-wb-lineage).
+
+The d6144 Hero and eval-enabled diagnostics score the current training length and the fixed 4K,
+65K, and 262K lengths that training has reached. Each distinct length runs once per scheduled eval
+and logs metrics such as `eval_dropless/seq_len_4096/paloma/macro_loss`. The unqualified
+`eval_dropless/paloma/macro_loss` tracks the training length. Set `GrugEvalConfig.seq_lens` to choose
+other lengths. For a single-length eval, leave `seq_lens` unset and use `max_seq_len` to override the
+training length.
+
+Continuous-text validation retains the final partial sequence with right padding and masks padding
+from attention and loss. This keeps PTB and WikiText-103 in the 262K Paloma macro and can change
+historical packing-matched comparisons at shorter lengths.
+
+`eval_batch_size` sets the batch at the training length. Other lengths use the same token budget,
+rounded down to whole batch shards. Dropless evals use the training context axis and fold the
+expert axis into data, preserving collective groups. GPU peak memory and wall time for the
+combined multi-length training hook have not been measured.
 
 A switch's deploy PR edits Python only. It sets the `HERO_MODEL` fields in `heuristic.py`
 (`max_seq_len`, and `qk_mult`, `qk_mult_long_scale`, `capacity_factor`, or
@@ -299,8 +344,8 @@ only `--qk-mult` and `--qk-mult-long-scale` on the command line, plus `--log-sca
 position-dependent factor on the global layers, in the form of Inkling's log scaling: a query that sees `n`
 keys in its document is multiplied by `1 + log_scaling_alpha * ln(max(n / log_scaling_n_floor, 1))`, so queries within
 the floor are unchanged. At the end of a 262K document, a floor of 65536 gives `1 + 1.386 * log_scaling_alpha` and a floor of 128000
-gives `1 + 0.717 * log_scaling_alpha`. `log_scaling_power` raises that factor to an exponent, so a floor of 65536, slope 0.1 and power 2 give 1.296 at the end of a 262K document. The vLLM and SkyRL Grug models apply only a fixed scale per layer, so `to_hf_config`, and with it the
-Hero exports and upload, refuses log scaling instead of serving the wrong temperature past the floor. Each Harrier bucket skips the unread rest of the shuffle window
+gives `1 + 0.717 * log_scaling_alpha`. `log_scaling_power` raises that factor to an exponent, so a floor of 65536, slope 0.1 and power 2 give 1.296 at the end of a 262K document. `to_hf_config` writes the three fields with artifact schema 3, so a serving or training stack that applies only a
+fixed scale per layer rejects the export instead of running the wrong temperature past the floor. Each Harrier bucket skips the unread rest of the shuffle window
 it was reading at each switch, about 52B tokens at a 216000 handoff, so no data repeats. Keep the
 data seed, component order, and token store unchanged. The QK and capacity values need measured
 evidence, and a live switch needs a rehearsal from the handoff checkpoint and agreed trial
@@ -486,7 +531,7 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
   --target-cluster cw-us-east-08a --priority interactive \
   --cpu 2 --memory 8GB --disk 32GB \
   --job-name "${run_id}-coord" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" -e WANDB_PROJECT "$WANDB_PROJECT" \
+  -e WANDB_PROJECT "$WANDB_PROJECT" \
   -e IRIS_PORT_JAX 32575 \
   -- python -m experiments.grug.moe_hero_ep.launch_diagnostics \
     --run-id "$run_id" --num-steps 200 --version dev --run
@@ -494,8 +539,8 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
 
 W&B uses the `WANDB_PROJECT` environment variable, or project `marin_moe` when it is unset, with
 group `moe-hero-ep` and the supplied run ID. The run output includes the durable W&B metrics
-artifact. Give each concurrent gang its own `IRIS_PORT_JAX`: rank 0 binds and registers that port
-for the JAX coordinator, and the default 8476 is shared by every run on the cluster.
+artifact. Use a distinct `IRIS_PORT_JAX` for each gang when pinning coordinator
+ports. Rank 0 leases a port automatically when no port is assigned.
 
 Submit a rack-local XProf trace through the Marin Iris controller:
 
@@ -505,7 +550,7 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
   --target-cluster cw-us-east-08a --priority interactive \
   --cpu 2 --memory 8GB --disk 32GB \
   --job-name "${run_id}-coord" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" -e WANDB_PROJECT "$WANDB_PROJECT" \
+  -e WANDB_PROJECT "$WANDB_PROJECT" \
   -e IRIS_PORT_JAX 32576 \
   -- python -m experiments.grug.moe_hero_ep.launch_diagnostics \
     --run-id "$run_id" --num-steps 8 --schedule-steps 390251 \
@@ -515,30 +560,6 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
 
 The default batch, 16 at 262K, keeps the production local batch of one sequence per expert shard. The trace
 does not include the 11-rack `replica_dcn` collectives or their global histogram reduction.
-
-### Daily hero canary
-
-[`marin-canary-hero-gb200.yaml`](../../../.github/workflows/marin-canary-hero-gb200.yaml) runs the
-hero model and training step from `main` daily on one rack through `launch_diagnostics.py`.
-It leaves out `gate_router_weight_decay`, which the production `launch_scaling_ladder.py` applies and which is 0
-past the schedule. The canary restores the pinned permanent checkpoint `step-390251` and trains 35 updates on the
-long-context mix with a fixed seed. One dropless eval
-runs after the last update. A healthy run holds the rack for more than 20 minutes: 35 updates take about 17 minutes at 29 s/step, before restore, compile, and eval. The diagnostic does
-not exercise cross-rack collectives or checkpoint recovery.
-
-The workflow submits at 11:00 UTC at `batch` priority, the band of the hero-completions sampler,
-so neither preempts the other. If the training job has not started within five hours,
-`iris_monitor.py wait --child-wait-timeout-policy shutdown` cancels it and the day is skipped with
-a warning; a failed run alerts through Slack and Loom.
-
-[`hero_canary_report.py`](../../../scripts/ci/hero_canary_report.py) drops 4 warmup steps and
-reports median step time, MFU and tokens/s, peak HBM, drop fraction, final train loss and dropless
-eval loss against a baseline: the per-metric median of the last 5 scheduled canaries from the same
-checkpoint, limiting the effect of one outlier. Manual dispatches (`hero-canary-manual-*`) never
-enter it. The run fails when the final train loss is above 1.5 or the dropless eval macro loss
-is above 2.5; one-rack runs at 262K end near 0.83 and 2.05. The 30-step median is within about ±0.5%; a step-time change beyond 1.5% posts to Slack.
-Re-pin `HERO_CANARY_CHECKPOINT` when the checkpoint layout or context length changes; the next run
-starts a new baseline.
 
 ### Profile-guided scheduling
 
@@ -608,7 +629,7 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
   --target-cluster cw-us-east-08a --priority interactive \
   --cpu 2 --memory 8GB --disk 32GB \
   --job-name "${run_id}-coord" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" -e WANDB_PROJECT "$WANDB_PROJECT" \
+  -e WANDB_PROJECT "$WANDB_PROJECT" \
   -e IRIS_PORT_JAX 32576 \
   -- python -m experiments.grug.moe_hero_ep.small_scale_abl_launch \
     --run-id "$run_id" --size d1024 --flavor ep --version dev --run
@@ -681,14 +702,57 @@ the seven chat special-token columns of the LM head from single-token anchors.
 | `--replay-fraction` | Target replay share of each mixture block |
 | `--dp-racks` | Data-parallel racks, 16 sequences each |
 | `--router-bias` | `frozen` (default) keeps the restored router bias; `update` keeps quantile balancing on |
-| `--capacity-factor` | Routed expert capacity per shard; the hero trained at 1.5 |
+| `--capacity-factor` | Routed expert capacity per shard; 1.625 (default) is the highest that fits in HBM, and the hero trained at 1.5 |
 | `--stop-after-steps` | Stop after this many updates; unset runs the full epoch |
 | `--eval-every` | Dropless eval at multiples of this absolute step; 0 disables it |
 | `--checkpoint-root` | Put all checkpoints below this prefix, for example a `tmp/ttl=3d` path |
+| `--expert-placement` | Expert placement JSON that renumbers the start checkpoint's routed experts |
 
-Every option above except `--router-bias` and the last three is required. `GrugTrainerConfig`
-gains `router_bias_mode` and `special_tokens` (`SpecialTokenInit`); their defaults leave
-pretraining unchanged.
+Every option above except `--router-bias`, `--capacity-factor` and the last four is required. `GrugTrainerConfig`
+gains `router_bias_mode`, `special_tokens` (`SpecialTokenInit`), and `expert_placement` (`ExpertPlacement`);
+their defaults leave pretraining unchanged.
+
+#### Expert placement
+
+The ragged expert-parallel transport drops a routed assignment when the capacity block that holds its expert
+is full. A capacity block is a contiguous run of global expert ids within one expert shard: 12 experts at
+EP16. With a frozen router bias, SFT data loads a few experts at 15-35 times the mean, so the blocks holding
+them overflow. At capacity factor 1.5 the one-rack smoke `hero-sft-smoke-v2` dropped 5.0% of assignments.
+
+An expert placement renumbers each layer's experts so every block carries a similar load. It moves the router
+columns, router bias, QB betas, expert weights, and their optimizer moments together, so the model computes the
+same function. The trainer applies it once, when it restores the placement's source checkpoint. Each checkpoint
+the run saves records the placement in its `metadata.json`, under `expert_placement`, and a restart from one is
+not placed again. The trainer refuses to restore a checkpoint whose recorded placement is not the run's, and a
+checkpoint without a record that is not the source. A placement fits one mesh: the trainer refuses it unless the
+expert axis and block width match.
+
+`expert_placement.py` builds a placement from a run's per-expert routing histograms. It assigns experts by
+greedy longest-processing-time: heaviest first, each into the lightest block with a free slot. Build one from a
+frozen-bias run that starts from the same checkpoint. A placed run logs its histograms by placed expert id, so
+the builder reads the run's placement from its W&B config and maps the loads back to the source order:
+
+```bash
+python -m experiments.grug.moe_hero_ep.expert_placement \
+  --wandb-run marin-community/marin_moe_sft/hero-sft-smoke-v2 --first-step 393491 --last-step 393515 \
+  --num-layers 48 --expert-axis-size 16 \
+  --source-checkpoint s3://marin-us-east-02a/marin/grug/hero-lce-log65536sq-step390k/2026.08.19.2/checkpoints/step-393491 \
+  --out experiments/grug/moe_hero_ep/hero_sft_expert_placement_step393491.json
+```
+
+`hero_sft_expert_placement_step393491.json` is that placement, built from all 25 steps of v2. Held-out
+scoring on v2 shows how many steps a placement needs: built from 5 steps, a placement drops 0.71% of
+assignments on v2's last 8 steps at capacity factor 1.5 (0.10% at 2.0). The per-step oracle drops 0.47%, and
+one step's placement drops 0.94%. On Snowball 10.05's full 4,750-step frozen-bias SFT, a placement built from
+the first steps stays within 0.5 points of the per-step oracle through the end of the epoch.
+
+A placed run writes its checkpoints under `expert-placement-<fingerprint>/` below its output path or
+`--checkpoint-root`, and carries the W&B tag `expert-placement-<fingerprint>`. A relaunch with another
+placement, or none, starts again from the source checkpoint instead of resuming checkpoints whose experts are
+in a different order. Tools that pair experts across checkpoints, such as weight merging against the
+pretraining checkpoint, must first apply `ExpertPlacement.inverse()` to the placement that
+`ExpertPlacement.recorded_in(metadata)` reads from the checkpoint. A Hugging Face export does not carry that
+metadata.
 
 Print the plan for a one-rack smoke test:
 
@@ -697,7 +761,7 @@ python -m experiments.grug.moe_hero_ep.launch_hero_sft \
   --run-id hero-sft-smoke \
   --initialize-from-checkpoint s3://marin-us-east-02a/marin/grug/hero-lce-log65536sq-step390k/2026.08.19.2/checkpoints/step-393491 \
   --muon-lr 3.2905e-5 --adam-lr 7.5934e-6 --max-grad-norm 1.0 --replay-fraction 0.2035 \
-  --dp-racks 1 --capacity-factor 1.5 --stop-after-steps 20 --eval-every 393511 \
+  --dp-racks 1 --stop-after-steps 20 --eval-every 393511 \
   --checkpoint-root s3://marin-us-east-08a/tmp/ttl=3d/<username>/hero-sft-smoke \
   --version dev
 ```

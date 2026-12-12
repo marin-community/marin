@@ -1,67 +1,22 @@
-# PPO/TIS score centering and periodic probes
+# PPO/TIS score centering
 
-Score centering (SC) adds a correction to ordinary PPO with tokenwise truncated
-importance sampling (TIS). SC is off by default. Training–inference mismatch
-diagnostics use chosen-token probabilities independently of SC.
-Ordinary PPO/TIS also collects periodic hypothetical SC probes on supported
-configurations. Probes leave the training objective and optimizer inputs unchanged.
-
-## Adjust probes
-
-The default marks the next dispatched prompt group at startup and after every
-ten published policy steps. A group contains the answers to one prompt. Capture
-uses K128 and at most 32 loss-eligible positions per response. A policy step
-numbers a learner batch. Set interval `0` to disable
-probes; K is shared with SC:
-
-```yaml
-skyrl:
-  trainer:
-    algorithm:
-      score_centering_top_k: 128
-      score_centering_probe:
-        interval: 10
-```
-
-Positions are evenly spaced over the list of loss-eligible tokens, including
-the first and last. Later trainer masks can remove selected evidence. Normal
-batch admission and reward-selection checks can reject the group, so scheduled
-requests need not become observations. The position bound limits
-export and trainer scoring. vLLM collects heads at every generated position in
-the selected group, and a head request can make neighboring requests compute
-top K. Sampled-token-only outputs discard unused candidates before CPU token
-formatting. No automatic cadence controller is installed.
-
-Probes use SC's PPO/TIS, sampling and Megatron restrictions below. They are
-unavailable when SC is enabled. The trainer uses finalized advantages, summarizes
-an isolated head tensor, then removes probe tensors before optimization.
-
-| `score_centering_probe/` fields | Interpretation |
-| --- | --- |
-| `available`, `interval`, `observed`, `sampled_tokens`, `coverage` | Support, requested cadence and consumed evidence. Coverage divides sampled positions by batch loss tokens; one prompt group is not an unbiased population sample. |
-| `steps_since_previous`, `seconds_since_previous` | Spacing between consumed observations. Steps advance on intervening batches; seconds appear at the next observation. |
-| `sampled_response_length_{mean,max}`, `first256_tokens`, `last256_tokens`, `long_response_tokens`, `long_responses` | Position counts pool selected tokens across responses. The mean weights each sampled token's response length. Long means at least 2,048 response tokens. |
-| `{fresh,stale,unknown}_source_tokens`, `long_response/{fresh,stale,unknown}_tokens`, source-age summaries | Source age is learner step minus generating-policy stamp. Fresh is zero; stale is positive; negative stamps are unknown. Empty subsets omit means. |
-| `hypothetical_loss_*`, `ordinary_loss_abs_mean`, `unit_advantage_loss_*`, `zero_advantage_fraction` | Unweighted sample means of additive SC and ordinary PPO/TIS losses. Unit-advantage companions explain flat-reward groups and are never applied to training. |
-| `logit_correction_l1_mean`, `ordinary_logit_gradient_l1_mean`, `logit_correction_l1_ratio`, `unit_advantage_logit_correction_l1_mean` | Hypothetical output-gradient L1 norms, including the modeled tail. The ratio divides sums over the same positions and is omitted for a zero denominator. |
-| `old_behavior_log_ratio_*`, `sampled_tis_clipped_fraction`, `*_omitted_mass_mean`, `tail_floor_fraction` | Log(old chosen-token probability / behavior probability), the fraction above log(TIS cap), omitted current/behavior mass and use of the 1e-6 tail floor. |
-
-Probes score before the optimizer update, so current and old learner policies
-coincide. Fresh-source disagreement measures sampler/learner numerical mismatch;
-stale sources also include weight drift. Output-gradient sensitivity does not establish
-parameter-gradient error or learning benefit. Small omitted masses are sensitive
-to FP32 subtraction, even just above the floor; inspect mass and floor use together.
-Increase the interval when capture is costly, then check consumed observation
-spacing and fresh/stale, position and length coverage.
+Score centering (SC) subtracts an estimate of the expected policy gradient
+contribution at each response position in PPO with tokenwise truncated
+importance sampling (TIS). A score is the gradient of a token's log probability
+under the current policy. See the [paper](https://arxiv.org/html/2609.20807v1)
+and [design note](https://marina.oa.dev/echo/wiki/608).
 
 ## Enable SC
 
-Merge these settings into the launch document's `skyrl` recipe:
+SC defaults to off. Ordinary PPO needs only the sampled tokens. To enable
+candidate capture and the correction, merge these settings into a
+[SkyRL launch recipe](rl-launching.md).
 
 ```yaml
 skyrl:
   trainer:
     strategy: megatron
+    batch_builder: driver
     use_sample_packing: true
     algorithm:
       policy_loss_type: regular
@@ -78,59 +33,104 @@ skyrl:
     run_engines_locally: true
 ```
 
-CP=1 supports padded or packed rows. CP>1 requires packing. Tensor and sequence
-parallel sizes must be one; data, pipeline and expert parallelism retain their
-ordinary layout constraints. SC rejects distillation, auxiliary FTPO, other
-policy losses and remote inference. Behavior-logprob training requires
-full-distribution, temperature-only sampling; probability-changing filters are
-rejected at launch. The `tis` preset caps importance weights at two. A custom
-correction must contain exactly one token truncation rule.
+`score_centering_top_k` sets K, the number of candidates per response token.
+It defaults to 128. Leave `sampling_params.logprobs` at null or zero. Keep
+full-distribution, temperature-only sampling, including sampling `top_k=-1`.
+The `tis` preset caps the weight at two. A custom correction needs exactly
+one token truncation rule.
 
-`score_centering_top_k` sets the positive capture and rescoring width, independently
-of sampling's `top_k`. Its default is 128. K32 reduces numeric head bytes by 75%
-but omits more probability mass. Neither width guarantees an accurate correction
-on a broad distribution. Disable `score_centering_enabled` to return to ordinary
-training; set the probe interval to zero for a control without candidate heads.
+Use a separate pre-update policy forward and the unchunked output projection.
+The driver collects the candidate scores. Local vLLM transports exact token IDs
+and numeric scores over the native client. Remote inference lacks this channel.
+Use tensor and sequence parallel size one. Context parallel size one supports
+padded and packed batches. Larger context parallel sizes require packing.
+SC excludes distillation, auxiliary FTPO and other policy losses.
 
-## Correction and alignment
+## What the correction estimates
 
-The head contains the sampler's natural top K token IDs and their probabilities
-normalized over the full vocabulary. Behavior is the generating policy; old is
-the learner before optimization; current is the learner being optimized. Megatron
-scores the same IDs at the same causal positions before and during optimization.
-Outside the head, old and behavior probabilities are modeled as proportional to
-the current policy, preserving their measured omitted masses.
+The behavior policy q generated the response. The student policy o scores
+it before optimization. The current student p changes during optimization.
+For a token with advantage A, PPO scales its score by
+`A × min(o/q, cap) × p/o` until directional clipping turns off its gradient.
+SC estimates the expectation of that contribution under q.
 
-Here, score means the gradient of the current-policy token log probability.
+At each prefix the sampler saves the K most probable token IDs and their
+full-vocabulary log probabilities. Megatron scores those same IDs at the query
+that predicts each token. With batch size B and padded response length T,
+chosen scores have shape `[B, T]` and candidate scores have shape `[B, T, K]`.
+Column zero in T is the first response token. Prompt padding, masked tool
+tokens and packing leave these coordinates unchanged.
 
-SC subtracts the sampler's expected clipped, TIS-weighted score contribution.
-Its probability coefficients and clip decisions are detached; gradients flow
-through current-policy log probabilities. The correction already integrates TIS
-and must not receive the sampled action's TIS weight again. See the
-[paper](https://arxiv.org/html/2609.20807v1) and
-[design note](https://marina.oa.dev/echo/wiki/608).
+Each distribution retains the probability mass outside the K candidates.
+SC models the two other policies as proportional to p on those omitted tokens.
+Their multiplier is then constant there. Since the probability-weighted sum
+of all scores under p is zero, subtracting this multiplier leaves only K
+terms. The approximation can be inaccurate when the omitted tokens have
+different importance weights or clip decisions.
 
-The correction uses PPO's policy-data weights and whole-step loss reduction.
-With `token_mean`, it divides by the weighted token count across microbatches
-and data-parallel ranks. CP ranks reconstruct the token loss while retaining
-gradients only for their local logits. Megatron's CP gradient reduction and
-pipeline scaling preserve the whole-step mean. Candidate/chosen logit differences
-cross CP ranks; vocabulary logits stay local.
+PPO detaches the coefficients and differentiates the correction only through
+current student log probabilities. The correction already includes TIS.
+PPO weights the sampled loss by TIS once, adds the correction, then applies
+the same mask, policy data weights and whole-step reduction to both terms.
 
-The compact chat adapter transports owned NumPy arrays through existing vLLM
-APIs. K128 requests 129 candidates to preserve the natural head when the sampled
-token lies outside it. Token log probabilities retain ordinary chat's −9999 floor. Candidates sort by decreasing
-probability, then token ID. Aborted continuations retain response-token
-alignment and policy stamps. Public chat responses keep their schema.
+## Chat and generate
+
+Native exact-token chat asks for K candidates with one private request option.
+Both chat and generate read vLLM's separate sampled column and K candidate
+columns. They sort by decreasing probability and break ties by token ID.
+Numeric scores use float32 transport and preserve
+values below the display floor. Chat retries append evidence in response order
+and check the exact prompt prefix and token IDs. Public OpenAI logprobs and
+echo use vLLM's normal formatting and prompt scoring.
+
+## Estimate the correction during ordinary PPO
+
+A probe estimates how much SC would change the loss and the gradient with
+respect to the logits at the start of an update. This lets you check the size
+of the correction before enabling it. The optimizer still runs ordinary
+PPO with TIS. Full SC already scores every eligible position and disables
+these probes.
+
+Set `trainer.algorithm.score_centering_probe.interval` to a positive integer
+in the same recipe with `score_centering_enabled: false`. The interval defaults
+to zero. With both options off, ordinary PPO requests and scores no
+candidates. Probes require the same local vLLM and Megatron configuration as
+SC. K defaults to 128.
+
+For example, interval 10 selects one prompt group at the first published
+policy step, then one at the first step at least 10 steps later. Starting at
+step 1 gives steps 1, 11 and 21 if the sampler sees every step. The worker
+keeps up to 32 evenly spaced positions per response among tokens with active
+loss masks. A position is a zero-based offset in the full response, so a
+masked tool token still occupies one position. The learner drops positions
+that later lost their mask and ignores queued probe data if probes are off
+at resume.
+
+For B responses and at most S retained positions, offsets, sampled token
+log probabilities and advantages have shape `[B, S]`. The behavior policy q
+generated the tokens. The student scores the same candidate IDs before
+optimization, when p equals o. Both sets of candidate log probabilities have
+shape `[B, S, K]`. An ID of -1 marks padding. The learner discards these
+tensors before optimization.
+
+Read `score_centering_probe/coverage` as the fraction of loss tokens sampled.
+The reported means describe those positions. Rejected groups, asynchronous
+rollouts and the cap per response can change which tokens they represent.
+`hypothetical_loss_abs_mean` measures the size of the extra loss term.
+`logit_correction_l1_ratio` divides the sum of the correction's absolute
+logit gradients by the corresponding sum for ordinary PPO. The ratio is
+absent when the denominator is zero. Unit-advantage metrics use A = 1.
+These measurements cannot predict parameter updates or learning benefit.
+
+The metric names `old` and `current` both refer to the pre-update student.
+The sampled student-to-behavior log ratio compares scoring engines for
+fresh tokens. For stale tokens it also includes policy drift. Tokens without
+a policy stamp count as unknown.
 
 ## Evidence
 
-The [periodic Grug cost study](https://github.com/marin-community/marin-logbooks/issues/29)
-and [packed CP5 qualification](https://wandb.ai/marin-community/score-centering-cp-packing/artifacts/qualification/packed-cp5-qualification-01a16b97/v0)
-retain measurements and their methods. The
-[dated Snowball report](https://github.com/yonromai/marin/blob/14dae4c5e21179fd1b664e97ae6104b21837d6cd/docs/reports/score-centering-tim.md)
-contains earlier experiments. Cost results qualify their pinned instrumented
-source and workload. Current training omits capture-stage timers and payload-byte
-accounting. No Snowball learning benefit is established. See [SkyRL runtime](../dev-guide/skyrl.md)
-for the independent lock, editable dependencies and Iris workspace bundle.
-vLLM remains pinned to `39e62869693c`.
+The [packed CP5 qualification](https://wandb.ai/marin-community/score-centering-cp-packing/artifacts/qualification/packed-cp5-qualification-01a16b97/v0)
+and [Grug cost study](https://github.com/marin-community/marin-logbooks/issues/13)
+describe earlier training revisions and workloads. Their timing results apply
+to those versions. The [Snowball experiments](https://github.com/yonromai/marin/blob/14dae4c5e21179fd1b664e97ae6104b21837d6cd/docs/reports/score-centering-tim.md)
+established no learning benefit.

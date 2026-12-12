@@ -6,7 +6,7 @@
 import re
 
 import httpx
-from config import BridgeConfig, K8sClusterTarget
+from config import CLUSTERS, BridgeConfig, K8sClusterTarget
 from finelog.errors import StatsError
 from k8s_source import K8sSource
 
@@ -28,7 +28,7 @@ def dashboard_panels(panels):
 def install_finelog_dialect_macros(database) -> None:
     """Teach a DuckDB connection the finelog spellings the dashboards write."""
     database.execute("SET default_null_order = 'nulls_last_on_asc_first_on_desc'")
-    database.execute("CREATE MACRO to_timestamp_millis(value) AS to_timestamp(value / 1000.0)::TIMESTAMP")
+    database.execute("CREATE MACRO to_timestamp_millis(value) AS timezone('UTC', to_timestamp(value / 1000.0))")
     database.execute("CREATE MACRO date_bin(width, moment) AS time_bucket(width, moment)")
     database.execute("CREATE MACRO json_get(document, key) AS json_extract_string(document, '$.' || key)")
     database.execute("CREATE MACRO approx_percentile_cont(value, q) AS quantile_cont(value, q)")
@@ -46,6 +46,9 @@ def bridge_config(cache_ttl: float = 20.0) -> BridgeConfig:
         github_app_credentials=None,
         cw_read_token=None,
         loom_alerts=None,
+        clusters=CLUSTERS,
+        cf_access_credentials=None,
+        finelog_auth=None,
     )
 
 

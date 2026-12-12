@@ -44,6 +44,13 @@ format:
 - Tokenizes the value in `text_key`
 - Appends EOS token and prepends BOS token if not already present
 
+With `pack: false`, text documents form a continuous stream split into context-length sequences.
+Training drops the incomplete final sequence. Validation retains that sequence with right padding,
+so a nonempty corpus shorter than the context length still yields an example. Padding has segment
+ID `-1` and zero loss weight, including the position predicting the first padding token. Existing
+document boundaries remain intact; an empty corpus yields no examples. Direct datasets retain
+their caller-provided packing and masks.
+
 ---
 
 ## `chat` Format
@@ -96,6 +103,16 @@ The `pack` field controls how documents are batched into fixed-length examples:
 For `supervised` and (raw) `text`, `pack: false` instead selects the continuous-stream
 layout: documents are concatenated and chunked to the context length rather than being
 kept one per example.
+
+A packed component can also set `pack_lookahead_window` (a component-level field, next to
+`pack`, not a format field). When the next in-order document does not fit, the packer takes
+the first fitting document among up to `pack_lookahead_window` documents starting at that
+one. A window of 1 matches sequential packing when no documents are dropped; lookahead
+skips dropped documents without closing a pack. Skipped pending documents keep their
+relative order. This trades a bounded, local amount of document reordering for less
+padding. It requires a packed text or chat component; setting it on an unpacked or
+prebuilt component raises an error. With a lookahead, packs may hold non-contiguous
+documents.
 
 #### Processing:
 - Requires a `chat_template`:

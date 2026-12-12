@@ -46,7 +46,7 @@ uv run iris --cluster=marin job run --no-wait --target-cluster cw-us-east-08a \
   --enable-extra-resources --cpu 2 --memory 16GB --disk 32GB \
   --job-name curriculum-math-generate-<date> \
   -e MARIN_PREFIX s3://marin-us-east-02a/tmp/ttl=30d/curriculum-math-20260924 \
-  -e GLM_BULK_TOKEN "$GLM_BULK_TOKEN" \
+  --secret GLM_BULK_TOKEN file:/path/to/glm-key \
   -- uv run python experiments/post_training/curriculum_sft/math_trial.py \
   --stage generate --version <SOLUTIONS_VERSION> --run
 ```
@@ -74,9 +74,14 @@ The prepared artifacts feed `sft_step` through `ArtifactDatasetSpec`. The shared
 tokenizes the chat, masks user turns from the loss, and trains `SnowballLMHeadModel` from a cached,
 weights-only Levanter conversion of the pinned Hugging Face checkpoint. The conversion is a separate
 artifact dependency with a fixed version, so SFT retries and task variants reuse it without loading
-the 39 HF shards again. Conversations stay separate (`pack=False`) because Snowball does not
-consume packed-document attention masks. The launcher saves a sharded bfloat16 Hugging Face
-checkpoint at the final training step under the training artifact's `hf/` directory.
+the 39 HF shards again. These recipes keep conversations separate (`pack=False`). Snowball supports
+packed-document attention masks. To enable packing, set `SFTSpec.pack=True` and bump `SFTSpec.version`;
+the launcher selects a separate packed preprocessing cache. The launcher saves a sharded bfloat16
+Hugging Face checkpoint at the final training step under the training artifact's `hf/` directory.
+
+These trials use Snowball's default forward and BF16 checkpoint conversion. To opt in to vLLM parity,
+follow the converted-checkpoint instructions in
+[Serving Numerical Parity](../../../docs/references/serving-parity.md#levanter-snowball-sft-and-distillation).
 
 `math_trial.py` declares a bounded loop: deterministic OlympiadBench and Math500 on the pinned
 September 20 HF model, three algebra capabilities, four Snowball updates, and the same evaluations

@@ -29,9 +29,9 @@ hook), so the header rides on every RPC shape — unary and streaming alike — 
 both sync and async clients.
 """
 
-import json
 import logging
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -50,8 +50,11 @@ import google.auth.jwt
 import google.auth.transport.requests
 import google.oauth2.credentials
 import google.oauth2.id_token
+import jwt
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+
+from rigging.secrets import get_secret
 
 _REFRESH_MARGIN_SECONDS = 300
 _RENEWAL_RETRY_INTERVAL = 30.0
@@ -109,6 +112,36 @@ class IapLoginRequired(RuntimeError):
     self-contained — it names the remedy (log in again) — so a
     CLI can surface ``str(exc)`` directly instead of synthesising its own remedy.
     """
+
+
+CF_ACCESS_CLIENT_ID_ENV = "CF_ACCESS_CLIENT_ID"
+CF_ACCESS_CLIENT_SECRET_ENV = "CF_ACCESS_CLIENT_SECRET"
+CF_ACCESS_CLIENT_ID_HEADER = "cf-access-client-id"
+CF_ACCESS_CLIENT_SECRET_HEADER = "cf-access-client-secret"
+# Client-facing header accepted by Cloudflare Access edge for CLI JWTs.
+CF_ACCESS_TOKEN_HEADER = "cf-access-token"
+# Origin-facing header injected by Cloudflare Access after edge verification.
+CF_ACCESS_JWT_ASSERTION_HEADER = "cf-access-jwt-assertion"
+_CLOUDFLARED_TOKEN_TIMEOUT = 30.0
+
+
+class CfAccessLoginRequired(RuntimeError):
+    """No usable Cloudflare Access credentials are available for the cluster.
+
+    Raised when ``cloudflared access token -app=<url>`` fails or returns an
+    expired/missing token. The message names the remedy
+    (``cloudflared access login <url>``) so a CLI can surface ``str(exc)``
+    directly.
+    """
+
+
+def cf_access_service_token_credentials() -> tuple[str, str] | None:
+    """Return ``(client_id, client_secret)`` when both CF Access secrets are available."""
+    client_id = get_secret(CF_ACCESS_CLIENT_ID_ENV)
+    client_secret = get_secret(CF_ACCESS_CLIENT_SECRET_ENV)
+    if client_id and client_secret:
+        return client_id, client_secret
+    return None
 
 
 class TokenProvider(Protocol):
@@ -283,14 +316,16 @@ class IapServiceAccountTokenProvider:
     ADC written by ``gcloud auth application-default login
     --impersonate-service-account``, or a Workload Identity Federation
     external-account ADC that impersonates a service account (e.g. GitHub Actions).
+    An explicit impersonating ADC file scopes the credential to this provider.
     Bare end-user ``gcloud`` credentials cannot produce an IAP token and raise
     :class:`IapCredentialsUnavailable`. The audience is the OAuth client id of the
     IAP-protected resource. The token is cached until five minutes before its
     ``exp`` claim; credential access happens only inside ``get_token``.
     """
 
-    def __init__(self, audience: str):
+    def __init__(self, audience: str, *, credentials_file: str | None = None):
         self._audience = audience
+        self._credentials_file = credentials_file
         self._cached_token: str | None = None
         self._expires_at: float = 0.0
 
@@ -308,10 +343,11 @@ class IapServiceAccountTokenProvider:
         request = google.auth.transport.requests.Request()
         # fetch_id_token covers a service-account key (GOOGLE_APPLICATION_CREDENTIALS)
         # and the GCE/Cloud Run metadata server.
-        try:
-            return cast(str, google.oauth2.id_token.fetch_id_token(request, self._audience))
-        except google.auth.exceptions.DefaultCredentialsError:
-            pass
+        if self._credentials_file is None:
+            try:
+                return cast(str, google.oauth2.id_token.fetch_id_token(request, self._audience))
+            except google.auth.exceptions.DefaultCredentialsError:
+                pass
         # fetch_id_token never reads the well-known ADC file, so an impersonating
         # ADC lands here: the `gcloud auth application-default login
         # --impersonate-service-account` ADC, or a Workload Identity Federation
@@ -319,7 +355,10 @@ class IapServiceAccountTokenProvider:
         # account. Both reduce to an impersonated credential we mint through; bare
         # user creds or no ADC cannot.
         try:
-            source, _ = google.auth.default(scopes=_IMPERSONATION_SCOPES)
+            if self._credentials_file is None:
+                source, _ = google.auth.default(scopes=_IMPERSONATION_SCOPES)
+            else:
+                source, _ = google.auth.load_credentials_from_file(self._credentials_file, scopes=_IMPERSONATION_SCOPES)
         except google.auth.exceptions.DefaultCredentialsError as exc:
             raise IapCredentialsUnavailable(_NO_IAP_CREDENTIALS_MESSAGE) from exc
         signing_credentials = _impersonated_source(source)
@@ -389,15 +428,6 @@ MARIN_DESKTOP_OAUTH_CLIENT = OAuthClient(
     client_id="748532799086-qf8m6mvovtdmd71npm07gk1ohijsr3q5.apps.googleusercontent.com",
     client_secret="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",
 )
-
-
-def read_desktop_client(path: str) -> OAuthClient:
-    """Read a Google *desktop* ('installed') OAuth client secret JSON from ``path``."""
-    with open(path) as f:
-        installed = json.load(f).get("installed")
-    if installed is None:
-        raise ValueError(f"{path}: expected a desktop ('installed') OAuth client secret")
-    return OAuthClient(installed["client_id"], installed["client_secret"])
 
 
 def run_iap_desktop_login(
@@ -517,6 +547,173 @@ class BearerTokenInjector:
         token = self._provider.get_token()
         if token:
             ctx.request_headers()[self.header] = f"Bearer {token}"
+
+    def on_start_sync(self, ctx):
+        self._apply(ctx)
+
+    def on_end_sync(self, token, ctx, error) -> None:
+        return
+
+    async def on_start(self, ctx):
+        self._apply(ctx)
+
+    async def on_end(self, token, ctx, error) -> None:
+        return
+
+
+class CfAccessTokenProvider:
+    """Acquires a Cloudflare Access JWT via ``cloudflared access token -app=<url>``.
+
+    Caches the token until shortly before its ``exp`` claim. Raises
+    :class:`CfAccessLoginRequired` with an actionable remedy telling the user to
+    run ``cloudflared access login <url>`` when ``cloudflared`` is missing, the
+    user has not logged in, or the token is expired.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        login_hint: str | None = None,
+        refresh_margin: float = _REFRESH_MARGIN_SECONDS,
+    ):
+        if not url:
+            raise ValueError("CfAccessTokenProvider requires a non-empty app URL")
+        self._url = url
+        self._login_hint = login_hint
+        self._refresh_margin = refresh_margin
+        self._lock = threading.Lock()
+        self._cached_token: str | None = None
+        self._expires_at: float = 0.0
+
+    @property
+    def url(self) -> str:
+        return self._url
+
+    def _remedy(self, detail: str) -> str:
+        hint = self._login_hint or f"run `cloudflared access login {self._url}`"
+        return f"{detail}; {hint}"
+
+    def get_token(self) -> str | None:
+        with self._lock:
+            if self._cached_token is not None and time.monotonic() < self._expires_at:
+                return self._cached_token
+            token = self._fetch_token()
+            try:
+                claims = jwt.decode(token, options={"verify_signature": False})
+            except jwt.PyJWTError as exc:
+                raise CfAccessLoginRequired(
+                    self._remedy(f"cloudflared returned an invalid Cloudflare Access token ({exc})")
+                ) from exc
+            exp = claims.get("exp")
+            now_wall = time.time()
+            if isinstance(exp, (int, float)) and float(exp) <= now_wall:
+                raise CfAccessLoginRequired(self._remedy("cached Cloudflare Access token has expired"))
+            self._cached_token = token
+            if isinstance(exp, (int, float)):
+                self._expires_at = time.monotonic() + (float(exp) - now_wall) - self._refresh_margin
+            else:
+                self._expires_at = time.monotonic() + self._refresh_margin
+            return self._cached_token
+
+    def _fetch_token(self) -> str:
+        try:
+            result = subprocess.run(
+                ["cloudflared", "access", "token", f"-app={self._url}"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=_CLOUDFLARED_TOKEN_TIMEOUT,
+            )
+        except FileNotFoundError as exc:
+            raise CfAccessLoginRequired(
+                self._remedy("`cloudflared` CLI not found on PATH; install cloudflared and authenticate")
+            ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise CfAccessLoginRequired(self._remedy("`cloudflared access token` timed out")) from exc
+        token = result.stdout.strip()
+        if result.returncode != 0 or not token:
+            stderr = result.stderr.strip()
+            detail = (
+                f"failed to acquire Cloudflare Access token ({stderr})"
+                if stderr
+                else "no cached Cloudflare Access token"
+            )
+            raise CfAccessLoginRequired(self._remedy(detail))
+        return token
+
+
+def run_cf_access_login(url: str) -> None:
+    """Run ``cloudflared access login <url>`` to authenticate interactively."""
+    if not url:
+        raise ValueError("run_cf_access_login requires a non-empty app URL")
+    try:
+        result = subprocess.run(["cloudflared", "access", "login", url], check=False)
+    except FileNotFoundError as exc:
+        raise CfAccessLoginRequired(
+            f"`cloudflared` CLI not found on PATH; install cloudflared and run `cloudflared access login {url}`"
+        ) from exc
+    if result.returncode != 0:
+        raise CfAccessLoginRequired(f"`cloudflared access login {url}` failed with exit code {result.returncode}")
+
+
+class CfAccessServiceTokenInjector:
+    """Metadata interceptor attaching Cloudflare Access service-token headers.
+
+    Resolves ``CF_ACCESS_CLIENT_ID`` and ``CF_ACCESS_CLIENT_SECRET`` from
+    explicit arguments or ``rigging.secrets.get_secret`` and attaches
+    ``cf-access-client-id`` and ``cf-access-client-secret`` when both are
+    present.
+    """
+
+    def __init__(self, client_id: str | None = None, client_secret: str | None = None):
+        self._client_id = client_id
+        self._client_secret = client_secret
+
+    def headers(self) -> dict[str, str]:
+        client_id = self._client_id if self._client_id is not None else get_secret(CF_ACCESS_CLIENT_ID_ENV)
+        client_secret = (
+            self._client_secret if self._client_secret is not None else get_secret(CF_ACCESS_CLIENT_SECRET_ENV)
+        )
+        if not client_id or not client_secret:
+            return {}
+        return {
+            CF_ACCESS_CLIENT_ID_HEADER: client_id,
+            CF_ACCESS_CLIENT_SECRET_HEADER: client_secret,
+        }
+
+    def _apply(self, ctx) -> None:
+        headers = self.headers()
+        if headers:
+            req_headers = ctx.request_headers()
+            for name, value in headers.items():
+                req_headers[name] = value
+
+    def on_start_sync(self, ctx):
+        self._apply(ctx)
+
+    def on_end_sync(self, token, ctx, error) -> None:
+        return
+
+    async def on_start(self, ctx):
+        self._apply(ctx)
+
+    async def on_end(self, token, ctx, error) -> None:
+        return
+
+
+class CfAccessTokenInjector:
+    """Metadata interceptor attaching ``cf-access-token: <token>`` for Cloudflare Access edge."""
+
+    header: str = CF_ACCESS_TOKEN_HEADER
+
+    def __init__(self, provider: TokenProvider):
+        self._provider = provider
+
+    def _apply(self, ctx) -> None:
+        token = self._provider.get_token()
+        if token:
+            ctx.request_headers()[self.header] = token
 
     def on_start_sync(self, ctx):
         self._apply(ctx)

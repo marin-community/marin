@@ -39,13 +39,11 @@ checkpoint is read in-cluster from the CW ``s3://marin-us-east-02a`` (LOTA) mirr
 port needed. The coordinator must run in-cluster (the Mac can't reach cwlota.com).
 
 Submit (per stage, cw-us-east-02a, preemptible; MARIN_PREFIX must be s3://marin-us-east-02a/marin;
-AWS credentials arrive through the submitter's file-delivered secret bundle)::
+the Marin hub issues the job's storage credentials)::
 
-    cd ~/Documents/marin && source secrets.env   # or "$DC_AGENT_SECRET_ENV"
-    export KUBECONFIG=~/.kube/coreweave-iris-gpu
-    uv run iris --cluster=cw-us-east-02a job run --job-name grug-67b-sft-smoke-coord \\
+    uv run iris --cluster=marin job run --target-cluster cw-us-east-02a --job-name grug-67b-sft-smoke-coord \\
       --cpu 1 --memory 2G --extra cpu --priority interactive --max-retries 10 --no-wait \\
-      -e MARIN_PREFIX s3://marin-us-east-02a/marin -e HF_TOKEN "$HF_TOKEN" -e WANDB_API_KEY "$WANDB_API_KEY" \\
+      -e MARIN_PREFIX s3://marin-us-east-02a/marin \\
       -- python -m experiments.june_tpu_67b_a2b.moe.sft_67b_a2b_2stage --stage smoke --version dev --run
 
 Drop ``--run`` to print the lowered plan (and each artifact's resolved ``name@version``) without
@@ -54,9 +52,11 @@ launching; ``--version`` is required (pass ``--version dev`` to iterate).
 
 import dataclasses
 import math
+from datetime import timedelta
 
 import click
 from fray.cluster import ResourceConfig
+from levanter.checkpoint import CheckpointerConfig
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep
 from marin.experiment.cli import build_options
@@ -185,8 +185,6 @@ def _grug_source(
     *,
     stage: str,
     seq: int,
-    save_interval_minutes: int = 30,
-    checkpoint_keep: list[dict] | None = None,
 ) -> GrugModel:
     """The Grug 67B model source for one stage (native weights-only init from ``init_from``)."""
     return GrugModel(
@@ -200,8 +198,6 @@ def _grug_source(
         z_loss_weight=1e-4,
         ema_beta=None,
         log_every=1,
-        save_interval_minutes=save_interval_minutes,
-        checkpoint_keep=checkpoint_keep if checkpoint_keep is not None else [{"every": 1000}],
         wandb_tags=["moe", "june_tpu", "67b_a2b", "sft", stage, f"seq{seq}", "cw-h100"],
         wandb_group="grug-67b-a2b-sft",
     )
@@ -273,13 +269,14 @@ def build_smoke(version: str | None = None) -> ArtifactStep[LevanterCheckpoint]:
         name=user_namespaced_name(step_name, version),
         version=version,
         dataset=_JOB1_DATASET,
-        # Save a native checkpoint mid-smoke so the save path (and resume-on-preempt) is exercised.
-        model_source=_grug_source(
-            _BASE_CKPT, stage="smoke", seq=_SMOKE_SEQ, save_interval_minutes=5, checkpoint_keep=[{"every": 20}]
-        ),
+        model_source=_grug_source(_BASE_CKPT, stage="smoke", seq=_SMOKE_SEQ),
         steps=_SMOKE_STEPS,  # explicit few-step count, not a full epoch
         seq=_SMOKE_SEQ,
         batch=_SMOKE_BATCH,
+    )
+    # Exercise a mid-run permanent save explicitly; production stages keep only their final checkpoint.
+    spec = dataclasses.replace(
+        spec, checkpointer=CheckpointerConfig(save_interval=timedelta(minutes=5), keep=[{"every": 4}])
     )
     return sft_step(spec, _gpu_resources(_SMOKE_NODES))
 

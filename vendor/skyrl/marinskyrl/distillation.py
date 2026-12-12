@@ -501,8 +501,6 @@ def _teacher_spec(teacher_id: str, raw: object) -> TeacherSpec:
             raise ValueError(f"{path}.{unexpected_external_fields[0]} is only valid for openai_compatible teachers")
 
     if source is TeacherSource.LOCAL_INFERENCE:
-        if backend == "sglang":
-            raise ValueError(f"{path}.backend='sglang' cannot provide the prompt logprobs required for teacher scoring")
         if backend != "vllm":
             raise ValueError(f"{path}.backend must be vllm for local_inference teachers; got {backend!r}")
         if placement not in {TeacherPlacement.PINNED, TeacherPlacement.ROTATING}:
@@ -721,14 +719,13 @@ def compile_distillation_plan_from_config(cfg: DictConfig) -> DistillationPlan |
 
 
 def validate_generation_logprobs(cfg: DictConfig) -> None:
-    """Validate generation log probabilities against their learner consumer."""
+    """Validate generation log probabilities against the configured distillation plan."""
     generator = cfg.get("generator", {})
     logprobs = generator.get("sampling_params", {}).get("logprobs")
     if logprobs is None:
         return
     assert isinstance(logprobs, int)
-    algorithm = cfg.get("trainer", {}).get("algorithm", {})
-    if logprobs > 0 and not algorithm.get("score_centering_enabled", False) and not ftpo_requested(algorithm):
+    if logprobs > 0 and not ftpo_requested(cfg.get("trainer", {}).get("algorithm", {})):
         plan = compile_distillation_plan_from_config(cfg)
         widths = {teacher.top_k for teacher in plan.teachers} if plan is not None else set()
         if (
@@ -739,7 +736,7 @@ def validate_generation_logprobs(cfg: DictConfig) -> None:
         ):
             raise ValueError(
                 "positive generator.sampling_params.logprobs requires a local vLLM "
-                "student_topk_policy_surrogate plan with matching teacher top_k, FTPO, or score centering"
+                "student_topk_policy_surrogate plan with matching teacher top_k, or FTPO"
             )
     if not generator.get("run_engines_locally", False):
         raise NotImplementedError("Remote inference mode doesn't support `sampling_params.logprobs`")

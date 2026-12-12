@@ -1,5 +1,6 @@
 import { DataFrame, Field } from '@grafana/data';
 import {
+  AllocationPoint,
   CommitRow,
   ClusterNode,
   NightlyCell,
@@ -240,4 +241,15 @@ export function frameWithField(frames: DataFrame[], fieldName: string): DataFram
     throw new Error(`Expected one data frame containing ${fieldName}; received ${matching.length}`);
   }
   return matching[0];
+}
+
+/** The allocation frame's rows; the series is the ``band`` or the ``user`` column, whichever the panel asked for. */
+export function allocationPoints(frame: DataFrame, seriesField: 'band' | 'user'): AllocationPoint[] {
+  return rows(frame).map((row) => ({
+    bucket: requiredNumber(row, 'bucket'),
+    cluster: requiredString(row, 'cluster'),
+    generation: requiredString(row, 'generation'),
+    series: optionalString(row, seriesField),
+    chips: requiredNumber(row, 'chips_allocated'),
+  }));
 }

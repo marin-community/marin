@@ -48,7 +48,7 @@ def align_student_topk(
         else np.int64
     )
     # A single-turn response usually already has aligned contiguous numeric
-    # heads. Their consumers read them; only masked/tool positions need padding.
+    # rows. Only masked or tool positions need padding.
     if len(response_ids) == len(generated_ids):
         return AlignedStudentTopK(
             np.ascontiguousarray(candidate_ids_array, dtype=id_dtype),

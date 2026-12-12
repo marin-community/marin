@@ -68,6 +68,12 @@ def test_zip_excludes_development_artifacts_and_keeps_runtime_files(workspace, g
         "lib/iris/tests/cluster/test_controller.py",
         "tests/blocked.py",
         "gha-creds-test.json",
+        ".env",
+        ".env~",
+        "..env.~undo-tree~",
+        "src/#main.py#",
+        "src/.#main.py",
+        "src/.main.py.swp",
         ".agents/projects/report.md",
         ".github/workflows/ci.yaml",
         "AGENTS.md",
@@ -114,6 +120,7 @@ def test_zip_excludes_development_artifacts_and_keeps_runtime_files(workspace, g
                     "lib/iris/tests/e2e/*.py",
                     "lib/finelog/rust/target/**/*",
                     "gha-creds-*.json",
+                    ".env*",
                 ],
                 exclude=re.compile(r"^tests/blocked\.py$"),
             )
@@ -163,6 +170,16 @@ def test_collect_respects_extra_exclude(workspace):
     rel = {str(f.relative_to(workspace)) for f in files}
     assert "data/big.csv" not in rel
     assert "pyproject.toml" in rel
+
+
+def test_zip_with_all_files_excluded_has_no_bundle(workspace):
+    assert create_workspace_zip(workspace, exclude=re.compile(r".*")) == b""
+
+
+def test_zip_with_files_preserves_workspace_contents(workspace):
+    with zipfile.ZipFile(io.BytesIO(create_workspace_zip(workspace))) as archive:
+        assert set(archive.namelist()) == {"pyproject.toml", "src/main.py"}
+        assert archive.read("src/main.py") == b"print('hello')"
 
 
 def test_extra_exclude_is_matched_literally_not_verbose(workspace):

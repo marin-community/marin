@@ -317,6 +317,7 @@ def test_training_centering_matches_dense_value_and_gradient(megatron_wrapper, c
             "trainer": {
                 "algorithm": {
                     "score_centering_enabled": centering_enabled,
+                    "score_centering_top_k": 2,
                     "max_seq_len": 5,
                     "think_token_weight": 0.5,
                     "off_policy_correction": "custom",
