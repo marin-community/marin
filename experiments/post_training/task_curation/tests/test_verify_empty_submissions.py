@@ -1,9 +1,110 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from taskcompendium.grading_result import GradeResult, Outcome
+import asyncio
+from dataclasses import replace
 
-from experiments.post_training.task_curation.verify_empty_submissions import classify_result
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import MachineFactory, ShellboxContext
+from shellbox.machine import (
+    DEFAULT_MACHINE_WORKDIR,
+    Backend,
+    CommandSemantics,
+    Machine,
+    MachineSpec,
+    PackageSpec,
+)
+from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.models import (
+    AgentMachine,
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    FileReward,
+    PlainText,
+    ResourceGroups,
+    RewardFile,
+    RewardFileFormat,
+    ScriptGrader,
+    Source,
+    TaskSpec,
+    TextMessage,
+)
+from taskcompendium.runtime.resources import inline_resource
+
+from experiments.post_training.task_curation.lowered_envelope import LoweredSpec, MachineShape
+from experiments.post_training.task_curation.verify_empty_submissions import (
+    LivenessOutcome,
+    classify_result,
+    run_one,
+)
+
+
+class _ShellSimDockerFactory(MachineFactory):
+    backend = Backend.DOCKER
+
+    def matches(self, spec: MachineSpec) -> bool:
+        return True
+
+    async def create(self, spec: MachineSpec) -> Machine:
+        return await ShellSimMachineFactory().create(
+            replace(spec, source=PackageSpec(), cpus=None, workdir=spec.workdir or DEFAULT_MACHINE_WORKDIR)
+        )
+
+
+_DIGEST_IMAGE = f"ubuntu:24.04@sha256:{'0' * 64}"
+
+
+def _agent_machine_lowered_spec(*, setup_command: str, text_answer: bool = False) -> LoweredSpec:
+    if text_answer:
+        verifier = (
+            "#!/bin/sh\n"
+            "mkdir -p /logs/verifier\n"
+            "if [ -f /app/answer.txt ]; then\n"
+            '  printf \'{"reward": 0.0, "total": 2, "report": 1}\\n\' > /logs/verifier/reward.json\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n"
+        )
+    else:
+        verifier = (
+            "#!/bin/sh\n"
+            "mkdir -p /logs/verifier\n"
+            'if [ "$(cat /etc/task-ready)" = "yes" ]; then\n'
+            '  printf \'{"reward": 0.0, "total": 2, "report": 1}\\n\' > /logs/verifier/reward.json\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n"
+        )
+    task = TaskSpec(
+        id="agent-machine-fixture",
+        context=ConversationInput(events=(TextMessage(role="user", content="Solve the task."),)),
+        environment_requirements=EnvironmentRequirements(
+            capabilities=("shell", "filesystem"),
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_image=_DIGEST_IMAGE,
+            working_directory="/app",
+            setup_commands=(setup_command,),
+        ),
+        answer_type=AnswerType.TEXT if text_answer else AnswerType.WORKSPACE_STATE,
+        answer_format=PlainText(),
+        grader=ScriptGrader(
+            argv=("sh", "/tests/test.sh"),
+            cwd="/app",
+            placement=AgentMachine(),
+            answer_path="/app/answer.txt" if text_answer else None,
+            reward=FileReward(
+                files=(RewardFile(path="/logs/verifier/reward.json", format=RewardFileFormat.JSON_METRICS),)
+            ),
+        ),
+        source=Source(dataset="calibforge-test", revision="1", row="0", importer_revision="6"),
+        resources=ResourceGroups(
+            all=(inline_resource("setup_files/flag.txt", b"yes"),),
+            verifier=(inline_resource("test.sh", verifier.encode()).model_copy(update={"mode": "0755"}),),
+        ),
+    )
+    shape = MachineShape(cpus=2, memory_mb=4096, storage_mb=10240)
+    return LoweredSpec(task=task, task_machine=shape, verifier_machine=shape)
 
 
 def test_crashed_or_unexecuted_verifier_cannot_qualify_a_zero_reward():
@@ -16,3 +117,24 @@ def test_crashed_or_unexecuted_verifier_cannot_qualify_a_zero_reward():
     assert not classify_result("task", "base", no_tests).passed
     rejected = GradeResult(Outcome.GRADED, 0.0, detail={"total": 2}, diagnostics={"exit_code": 0})
     assert classify_result("task", "base", rejected).passed
+
+
+def test_run_one_grades_agent_machine_after_setup_and_reports_setup_failure():
+    machines = ShellboxContext((_ShellSimDockerFactory(),))
+    ok_spec = _agent_machine_lowered_spec(setup_command="mkdir -p /etc && cp /setup_files/flag.txt /etc/task-ready")
+    ok_result = asyncio.run(run_one(ok_spec, "ubuntu:24.04", machines))
+    assert ok_result.outcome == LivenessOutcome.NEGATIVE_VERDICT
+    assert ok_result.passed and ok_result.tests_executed == 2
+
+    bad_spec = _agent_machine_lowered_spec(setup_command="exit 2")
+    bad_result = asyncio.run(run_one(bad_spec, "ubuntu:24.04", machines))
+    assert bad_result.outcome == LivenessOutcome.INFRA_ERROR
+
+
+def test_run_one_executes_the_verifier_for_an_empty_text_submission():
+    """A text grader whose empty-output policy rejects a blank reply still runs its verifier."""
+    machines = ShellboxContext((_ShellSimDockerFactory(),))
+    spec = _agent_machine_lowered_spec(setup_command="true", text_answer=True)
+    result = asyncio.run(run_one(spec, "ubuntu:24.04", machines))
+    assert result.outcome == LivenessOutcome.NEGATIVE_VERDICT
+    assert result.passed and result.tests_executed == 2
