@@ -61,6 +61,7 @@ async def test_inference_activity_recovers_after_an_unconfirmed_transition(monke
     second = 0
     sleeping = False
     monkeypatch.setattr("time.monotonic_ns", lambda: second * 10**9)
+    monkeypatch.setattr("skyrl_train.inference_engines.vllm.stats._ACTIVITY_READINESS_TIMEOUT_SECONDS", 0)
     activity = VLLMEngineActivity()
 
     async def is_sleeping():
@@ -73,7 +74,7 @@ async def test_inference_activity_recovers_after_an_unconfirmed_transition(monke
         raise asyncio.CancelledError
 
     async def unavailable_status():
-        raise TimeoutError("native readiness unavailable")
+        await asyncio.Event().wait()
 
     second = 2
     with pytest.raises(RuntimeError, match="native pause rejected"):
