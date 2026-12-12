@@ -43,6 +43,7 @@ _S3_WRITE_BACKOFF_INITIAL = 1.0
 _S3_WRITE_BACKOFF_MAXIMUM = 10 * 60.0
 _S3_MISSING_CODES = frozenset({"NotFound", "NoSuchKey", "404"})
 _S3_CONDITIONAL_READ_RETRY_CODES = frozenset({"PathStyleRequestNotAllowed"})
+_BOTOCORE_ERROR_STATUS_MIN = 300
 
 
 class _BufferedS3Error(AWSResponse):
@@ -59,12 +60,12 @@ def _send_s3_get(request: AWSPreparedRequest, *, http_session: URLLib3Session, *
     response = http_session.send(request)
     # Botocore buffers errors, then its checksum handler wraps the consumed raw
     # stream again. Keep a fresh copy for checksum validation before error parsing.
-    return _BufferedS3Error(response) if response.status_code >= 300 else response
+    return _BufferedS3Error(response) if response.status_code >= _BOTOCORE_ERROR_STATUS_MIN else response
 
 
-def _parse_s3_error_body(response_dict: dict, **_kwargs) -> None:
+def _read_s3_error_body(response_dict: dict, **_kwargs) -> None:
     body = response_dict["body"]
-    if response_dict["status_code"] >= 300 and isinstance(body, StreamingBody):
+    if response_dict["status_code"] >= _BOTOCORE_ERROR_STATUS_MIN and isinstance(body, StreamingBody):
         with body:
             response_dict["body"] = body.read()
 
@@ -264,7 +265,7 @@ class S3ConditionalObject:
         client.meta.events.register(
             "before-send.s3.GetObject", functools.partial(_send_s3_get, http_session=client._endpoint.http_session)
         )
-        client.meta.events.register("before-parse.s3.GetObject", _parse_s3_error_body)
+        client.meta.events.register("before-parse.s3.GetObject", _read_s3_error_body)
         return client
 
     def _parts(self) -> tuple[str, str]:
