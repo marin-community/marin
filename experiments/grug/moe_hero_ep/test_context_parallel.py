@@ -72,6 +72,40 @@ def test_context_parallel_logits_match_unsharded_sequence():
 
 
 @pytest.mark.multidevice
+@pytest.mark.parametrize("outer_norms", [model._embedding_norms, model._final_norms], ids=["embedding", "final"])
+def test_outer_norms_match_autodiff_of_the_two_modules(outer_norms):
+    # Both functions wrap RMSNorm then GatedNorm in a hand-written VJP. Plain autodiff of the two modules is
+    # the reference for the output, the weights' gradients, and the hidden state's cotangent.
+    def reference(norms, hidden):
+        rms_norm, gated_norm = norms
+        return gated_norm(rms_norm(hidden))
+
+    with use_test_devices(4) as devices:
+        mesh = _mesh(devices, context=2, expert=2)
+        rng = np.random.default_rng(0)
+        replicated = NamedSharding(mesh, P(None, None))
+        hidden_sharding = NamedSharding(mesh, P(("replica_dcn", "data", "expert"), "context", None))
+        with jax.set_mesh(mesh):
+            norms = (
+                model.RMSNorm(weight=jnp.asarray(rng.normal(size=8), jnp.float32), eps=1e-6),
+                model.GatedNorm(
+                    w_down=jax.device_put(rng.normal(size=(8, 4)).astype(np.float32), replicated),
+                    w_up=jax.device_put(rng.normal(size=(4, 8)).astype(np.float32), replicated),
+                ),
+            )
+            hidden = jax.device_put(rng.normal(size=(4, 32, 8)).astype(np.float32), hidden_sharding)
+            cotangent = jax.device_put(rng.normal(size=(4, 32, 8)).astype(np.float32), hidden_sharding)
+            expected_out, expected_pullback = jax.vjp(reference, norms, hidden)
+            out, pullback = jax.vjp(outer_norms, norms, hidden)
+            expected = [np.asarray(leaf) for leaf in jax.tree.leaves((expected_out, expected_pullback(cotangent)))]
+            actual = [np.asarray(leaf) for leaf in jax.tree.leaves((out, pullback(cotangent)))]
+
+    assert len(actual) == len(expected) == 5
+    for actual_leaf, expected_leaf in zip(actual, expected, strict=True):
+        np.testing.assert_allclose(actual_leaf, expected_leaf, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.multidevice
 def test_log_scaling_context_parallel_logits_match_unsharded_sequence():
     # The per-row scale reads global key positions. A scale built from each shard's local positions
     # would leave CP4's later shards below the floor and diverge from CP1.
