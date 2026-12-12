@@ -70,7 +70,8 @@ def encode_pair(
 ) -> tuple[tuple[int, ...], tuple[int, ...]]:
     """Move trailing context whitespace into the jointly encoded continuation.
 
-    An empty context becomes ``prefix_token_id``; a nonempty one starts with ``bos_token_id`` when given.
+    An empty context becomes ``prefix_token_id``; a nonempty one starts with ``bos_token_id`` when given, unless
+    its text already encodes it first, as a rendered chat template that writes BOS does.
     """
     if not context:
         return (prefix_token_id,), tuple(tokenizer.encode(continuation, add_special_tokens=False))
@@ -80,7 +81,7 @@ def encode_pair(
         context = context[:-spaces]
     whole = tokenizer.encode(context + continuation, add_special_tokens=False)
     prefix = tokenizer.encode(context, add_special_tokens=False)
-    bos = () if bos_token_id is None else (bos_token_id,)
+    bos = () if bos_token_id is None or prefix[:1] == [bos_token_id] else (bos_token_id,)
     return (*bos, *prefix), tuple(whole[len(prefix) :])
 
 
