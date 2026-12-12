@@ -12,7 +12,6 @@ import importlib
 import json
 import logging
 import os
-import socket
 import sys
 import time
 import uuid
@@ -27,13 +26,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from huggingface_hub import hf_hub_download, snapshot_download
-from iris.cli.connect import open_iris_client
-from iris.rpc import job_pb2
-from marin.evaluation.harbor.runner import canonical_served_name
-from marin.evaluation.hardware import default_platform
-from marin.evaluation.model_config import ModelConfig, load_model_config
-from marin.evaluation.records import (
+from evalrecords.records import (
     CW_RECORDS_PREFIX,
     EVALCHEMY_INFRASTRUCTURE_ERROR,
     BenchmarkMetadataRef,
@@ -44,19 +37,29 @@ from marin.evaluation.records import (
     ModelConfigRef,
     TaskCoverage,
 )
+from huggingface_hub import hf_hub_download, snapshot_download
+from iris.cli.connect import open_iris_client
+from iris.rpc import job_pb2
+from marin.evaluation.harbor.runner import canonical_served_name
+from marin.evaluation.hardware import default_platform
+from marin.evaluation.model_config import ModelConfig, load_model_config
 from marin.evaluation.runner import (
     Evaluation,
     EvaluationBatch,
     EvaluationIdentity,
     EvaluationOutcome,
-    LaunchProvenance,
 )
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from transformers import AutoTokenizer
 
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
-from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, _capability_origin, _git_sha, launch_group
+from experiments.evaluation.launch import (
+    EVALUATION_CONTROLLER_CLUSTER,
+    _capability_origin,
+    _launch_provenance,
+    launch_group,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -340,7 +343,7 @@ def _batch(config_path: Path, modes: list[tuple[str, str]], cluster: str) -> Eva
         capability_origin=_capability_origin(cluster),
         api_model=canonical_served_name(model.name),
         evaluations=tuple(evaluations),
-        provenance=LaunchProvenance(git_sha=_git_sha(), launch_host=socket.gethostname()),
+        provenance=_launch_provenance(),
         submission_cluster=EVALUATION_CONTROLLER_CLUSTER,
         source_model_config=ModelConfigRef.model_validate(asdict(model)),
     )

@@ -17,7 +17,6 @@ import marin.inference.repository_snapshot as repository_snapshot
 import pytest
 import requests
 import shellsim
-from marin.datakit.chat_template import MARIN_CHAT_TEMPLATE
 from marin.inference import python_tool_routes, shell_workspace, shellsim_runtime
 from marin.inference.chat_template_protocol import ChatTemplateProtocol, ToolCallFormat, protocol_for_chat_template
 from marin.inference.dashboard_server import ServingInfo, bind_serving_socket, build_dashboard_app, serve_app_background
@@ -25,6 +24,7 @@ from marin.inference.python_tool_routes import TOOL_WORKER_TIMEOUT
 from marin.inference.python_tools import python_tools_from_source
 from marin.inference.repository_snapshot import RepositorySnapshotTooLarge, clone_repository_snapshot
 from marin.inference.web_search import ParallelWebSearch
+from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -302,6 +302,42 @@ def test_dashboard_shared_chat_rejects_payload_over_512_kib(dashboard_tool_base_
     )
 
     assert oversized.status_code == 413
+
+
+def test_dashboard_feedback_saves_report_with_serving_metadata(tmp_path):
+    info = ServingInfo("fake-model", "vllm", 1, 4096, "bfloat16", True, "/serve/fake")
+    app = build_dashboard_app(
+        upstream_base_url="http://127.0.0.1:1",
+        model_id="fake-model",
+        info=info,
+        feedback_prefix=str(tmp_path),
+    )
+    report = {
+        "description": "Ignored the system prompt.",
+        "reporter": "Ada",
+        "model": "fake-model",
+        "conversation": {"title": "Be terse", "messages": [{"role": "user", "content": "Hi"}]},
+    }
+    with TestClient(app) as client:
+        assert client.get("/info").json()["feedback"] is True
+        saved = client.post("/feedback", json=report)
+        missing_description = client.post("/feedback", json={"description": " ", "conversation": None})
+        oversized = client.post("/feedback", json={"description": "x" * (1024 * 1024)})
+
+    assert saved.status_code == 201
+    location = Path(saved.json()["location"])
+    assert location.parent.parent == tmp_path
+    record = json.loads(location.read_text())
+    assert record["report"] == report
+    assert record["serving"] == asdict(info)
+    assert missing_description.status_code == 400
+    assert oversized.status_code == 413
+    assert [path.name for path in tmp_path.rglob("*.json")] == [location.name]
+
+    unconfigured = build_dashboard_app(upstream_base_url="http://127.0.0.1:1", model_id="fake-model", info=info)
+    with TestClient(unconfigured) as client:
+        assert client.get("/info").json()["feedback"] is False
+        assert client.post("/feedback", json=report).status_code in (404, 405)
 
 
 def test_dashboard_shell_workspace_replays_git_branch_workflow(dashboard_tool_base_url):

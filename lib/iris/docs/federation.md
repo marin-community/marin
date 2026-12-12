@@ -156,15 +156,14 @@ pod holding only S3 credentials.
 
 ## Storage credentials
 
-GCP task Pods use a platform service account. CoreWeave task Pods use the
-submitter's object-storage keys from the job's secret bundle:
+GCP task Pods use a platform service account. On the Marin hub, ordinary CoreWeave jobs receive temporary storage credentials.
 
 | Cluster | Task pods can read |
 | --- | --- |
-| `marin` (GCP) | `gs://` via the `iris-worker` service account |
-| `cw-*` (CoreWeave) | `s3://` via submitted personal CoreWeave credentials, delivered as files |
+| GCP worker | `gs://` via the `iris-worker` service account |
+| `cw-*` (CoreWeave) | `s3://` via hub-issued credentials, delivered as files |
 
-Federation forwards the job environment and secrets, including CoreWeave keys. It does not
+Federation forwards the job environment and secret files. It does not
 translate service-account identity or storage URLs. A CoreWeave job cannot use
 the GCP worker service account to read `gs://`; a GCP job accessing CoreWeave
 storage needs the object-storage keys and endpoint configuration. Keep artifacts
@@ -223,6 +222,20 @@ limit. Deploy both sides to exchange budget data.
 Peer calls default to a 60-second deadline unless the operation sets its own.
 A status-sync RPC that times out retries from the same cursor on the next peer cycle.
 Heartbeat runs separately and can remain healthy while sync stalls.
+
+The per-peer heartbeat and sync loops never exit on an error. Each failure is logged,
+counted, and retried on the next pass. Two counters, both tagged with `peer` and
+`error_type`, show a peer that keeps failing:
+
+| Counter | Extra tag | Counts |
+|---|---|---|
+| `iris_federation_loop_step_failures` | `loop`: `heartbeat` or `sync` | A whole pass that raised. |
+| `iris_federation_delivery_failures` | `delivery`: `handoff` or `cancel` | One handoff or routed cancel that will be retried. |
+
+A rising `sync` or `handoff` count while `list-peers` still reports the peer reachable means
+work is promoted to the peer but not delivered. Each sync pass delivers a bounded batch of
+pending handoffs and tries the ones that have failed least often first, so handoffs that fail
+every time cannot block newer ones.
 
 There is no `iris peers` command. Reachability, advertised shapes, and free capacity come
 from the `ListPeers` RPC; handoff state lives in the parent's `federated_jobs` table.

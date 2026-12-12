@@ -6,7 +6,7 @@
 ``VllmEnvironment`` appends ``serve <model> ... --port <p>``, so ``--port`` is read from argv.
 
 Modes:
-  serve                          Answer /v1/models with 200.
+  serve                          Answer /v1/models and report native chat DP ranks.
   hang <counter>                 Record the start, then sleep without becoming ready.
   stuck-fault <counter> [error]  Log a streamer fault while the parent stays alive.
   exit                           Exit successfully without becoming ready.
@@ -14,10 +14,12 @@ Modes:
   record-engine-timeout <path>   Record the engine timeout env, then answer /v1/models.
 """
 
+import argparse
 import json
 import os
 import sys
 import time
+from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -32,6 +34,9 @@ class FakeVllmLauncher:
         return [sys.executable, str(Path(__file__).resolve()), *self._mode_args]
 
     def env(self) -> dict[str, str]:
+        return {}
+
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
         return {}
 
     def cache_identity(self) -> str:
@@ -50,12 +55,29 @@ def _record_start(counter: str) -> int:
 
 def _serve() -> None:
     port = int(sys.argv[sys.argv.index("--port") + 1])
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--data-parallel-size", "--data_parallel_size", "-dp", type=int, default=1)
+    native, _ = parser.parse_known_args()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b'{"data": [{"id": "fake-model"}]}')
+
+        def do_POST(self) -> None:
+            if self.path != "/v1/chat/completions":
+                self.send_error(404)
+                return
+            self.rfile.read(int(self.headers["Content-Length"]))
+            rank = int(self.headers.get("X-data-parallel-rank", "0"))
+            if not 0 <= rank < native.data_parallel_size:
+                self.send_error(400, "Native DP rank is out of range")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"rank": rank}).encode())
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             pass

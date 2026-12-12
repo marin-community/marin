@@ -5,7 +5,8 @@ import torch
 from marinskyrl.distillation import DistillationRewardMode
 from omegaconf import DictConfig, OmegaConf
 
-from skyrl_train.config.objective_spec import LossReduction, TopKLossParams
+from skyrl_train.config.objective_spec import LossReduction, ScoreCentering, TopKLossParams
+from skyrl_train.objective.score_centering import ppo_tis_score_centering_correction
 from skyrl_train.config.ftpo import FTPOConfig
 from skyrl_train.ftpo import FTPOInputs, ftpo_loss
 from skyrl_train.objective.dpo import DPOInputs
@@ -35,6 +36,15 @@ class FTPOAuxiliaryBatch:
 
 
 @dataclass(frozen=True)
+class CandidateScores:
+    """Full-vocabulary log probabilities for the same [batch, response, K] behavior IDs."""
+
+    current: torch.Tensor
+    pre_update: torch.Tensor
+    behavior: torch.Tensor
+
+
+@dataclass(frozen=True)
 class ObjectiveMicroBatch:
     policy: PolicyLossInputs
     policy_data_weights: torch.Tensor
@@ -42,8 +52,7 @@ class ObjectiveMicroBatch:
     token_entropy: torch.Tensor
     teacher: TopKTeacherBatch | None
     correction_weights: torch.Tensor | None = None
-    # Differentiable per-token correction, before policy/THINK weights and global reduction.
-    score_centering: torch.Tensor | None = None
+    candidates: CandidateScores | None = None
     structural: FTPOAuxiliaryBatch | None = None
 
 
@@ -78,7 +87,7 @@ def build_objective_micro_batch(
     ftpo: FTPOInputs | None = None,
     pair_roles: torch.Tensor | None = None,
     correction_weights: torch.Tensor | None = None,
-    score_centering: torch.Tensor | None = None,
+    candidates: CandidateScores | None = None,
     structural: FTPOAuxiliaryBatch | None = None,
 ) -> ObjectiveMicroBatch:
     """Prepare finite values at masked positions, retaining correction gradients."""
@@ -111,7 +120,7 @@ def build_objective_micro_batch(
         token_entropy=sanitize(token_entropy),
         teacher=teacher,
         correction_weights=None if correction_weights is None else sanitize(correction_weights).detach(),
-        score_centering=None if score_centering is None else sanitize(score_centering),
+        candidates=candidates,
         structural=structural,
     )
 
@@ -124,6 +133,7 @@ def compute_policy_objective(
     config: DictConfig,
     loss_scale: float,
     report_scale: float,
+    centering: ScoreCentering | None = None,
 ) -> PolicyObjective:
     """Compose globally normalized rows with separate backward and reporting scales."""
     teacher_only = (
@@ -134,17 +144,28 @@ def compute_policy_objective(
     assert policy.values.shape == batch.policy.log_probs.shape
     common = {"max_seq_len": counts.max_seq_len, "nonzero_advantage_rows": counts.nonzero_advantage_rows}
     mode = LossReduction(config.loss_reduction)
+    values = policy.values
+    weights = batch.correction_weights
+    if centering is not None:
+        scores = batch.candidates
+        if scores is None or weights is None:
+            raise ValueError("score centering requires candidate scores and sampled token TIS weights")
+        correction = ppo_tis_score_centering_correction(
+            scores.current,
+            scores.pre_update,
+            scores.behavior,
+            batch.policy.advantages,
+            batch.policy.loss_mask,
+            tis_cap=centering.tis_cap,
+            eps_clip_low=config.eps_clip_low,
+            eps_clip_high=config.eps_clip_high,
+        )
+        # The expectation already integrates TIS. Only the sampled action needs its weight here.
+        values = values * weights + correction.loss
+        weights = None
     policy_row = reduce_to_step(
-        policy.values,
-        batch.policy_data_weights,
-        counts.policy,
-        mode,
-        numerator_weights=batch.correction_weights,
-        **common,
+        values, batch.policy_data_weights, counts.policy, mode, numerator_weights=weights, **common
     )
-    if batch.score_centering is not None:
-        # The correction already integrates TIS; sampled-action weights apply only to PPO.
-        policy_row += reduce_to_step(batch.score_centering, batch.policy_data_weights, counts.policy, mode, **common)
     mask = batch.policy.loss_mask
     entropy = reduce_to_step(batch.token_entropy, mask, counts.mask, LossReduction.TOKEN_MEAN, **common)
     if config.use_kl_loss:

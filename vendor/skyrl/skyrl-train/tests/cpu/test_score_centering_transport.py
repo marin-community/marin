@@ -122,14 +122,14 @@ async def test_chat_retries_preserve_exact_prefix_heads_and_policy_stamps(compac
             "model": "dummy-model",
             "messages": [{"role": "user", "content": "Hi"}],
             "max_tokens": 8,
-            "logprobs": True,
-            "top_logprobs": 1,
             "_skyrl_exact_prompt_token_ids": [1, 2, 3, 4, 5],
         },
         "headers": {"Content-Type": "application/json"},
     }
     if compact:
         request[CHAT_TOPK_WIDTH_KEY] = 2
+    else:
+        request["json"].update(logprobs=True, top_logprobs=1)
     output = await client.chat_completion(request)
     assert len(engine.calls) == 3
     assert engine.calls[0]["json"]["_skyrl_exact_prompt_token_ids"] == [1, 2, 3, 4, 5]
@@ -196,8 +196,7 @@ async def test_direct_chat_client_captures_exact_student_topk_ids():
     )
 
     body = engine.chat_completion.await_args.args[0]["json"]
-    assert body["top_logprobs"] == 3
-    assert body["return_tokens_as_token_ids"] is True
+    assert {"logprobs", "top_logprobs", "return_tokens_as_token_ids"}.isdisjoint(body)
     assert engine.chat_completion.await_args.args[0][CHAT_TOPK_WIDTH_KEY] == 2
     np.testing.assert_array_equal(output["student_topk_indices"], [[[2, 3], [10, 11]]])
     np.testing.assert_allclose(output["behavior_topk_logprobs"], [[[-0.1, -0.2], [-0.1, -0.2]]], rtol=0, atol=1e-7)

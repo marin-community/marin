@@ -14,7 +14,8 @@ app (the app directory and the caller's identity); ``/`` lists the apps. A per-a
 Content-Security-Policy restricts what the page may fetch to itself, the manifest's
 ``connect_src``, and the configured Loom origin for apps that enable the agent panel.
 The public-applet deployment uses the same kernel without named application routes and
-admits only GET and HEAD routes for applets whose stored mode is public.
+admits only GET and HEAD routes for applets whose stored mode is public, including through
+the named hosts it is configured to resolve.
 """
 
 import html
@@ -26,9 +27,11 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from email.utils import format_datetime
 from enum import StrEnum
 from typing import Literal
 from urllib.parse import urlencode, urlparse
+from xml.etree import ElementTree as ET
 
 import httpx
 import sqlalchemy
@@ -60,12 +63,14 @@ from marina.applets import (
     AppletMode,
     AppletNotFound,
     AppletPackage,
+    AppletRelease,
     AppletRuntime,
     AppletStore,
     IndexFallback,
     InvalidQuery,
     PublishResult,
     QueryLimitExceeded,
+    applet_revision_path,
     read_applet_package,
     validate_backend_import,
 )
@@ -78,6 +83,12 @@ from marina.runtime import RuntimeConfig, load_runtime_config
 INDEX_FILE = "index.html"
 DIRECTORY_PAGE_SIZE = 50
 DIRECTORY_CACHE_CONTROL = "private, no-store"
+RSS_PATH = "/rss.xml"
+RSS_MEDIA_TYPE = "application/rss+xml"
+RSS_RELEASE_LIMIT = 50
+RSS_TITLE = "Marina app releases"
+# TOML string escapes can produce characters that XML 1.0 cannot represent.
+INVALID_XML_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 # A file committed as `x.gz` is served at `x` with a Content-Encoding header, so a large
 # static asset can live in the repository compressed.
 PRECOMPRESSED_SUFFIX = ".gz"
@@ -394,6 +405,28 @@ def directory_url(sort: str, order: str, page: int = 1) -> str:
     return "/?" + html.escape(urlencode({"sort": sort, "order": order, "page": page}))
 
 
+def release_feed(releases: list[AppletRelease], origin: str, applet_origin: str) -> bytes:
+    rss = ET.Element("rss", version="2.0")
+    channel = ET.SubElement(rss, "channel")
+    ET.SubElement(channel, "title").text = RSS_TITLE
+    ET.SubElement(channel, "link").text = f"{origin}/"
+    ET.SubElement(channel, "description").text = "Recent app releases on Marina."
+    for release in releases:
+        link = (
+            f"{origin}/{release.name}/"
+            if release.name
+            else applet_origin + applet_revision_path(release.applet_id, release.version)
+        )
+        item = ET.SubElement(channel, "item")
+        title = INVALID_XML_CHARACTERS.sub("", release.title)
+        ET.SubElement(item, "title").text = f"{title} (v{release.version})"
+        ET.SubElement(item, "link").text = link
+        ET.SubElement(item, "guid", isPermaLink="false").text = f"marina:{release.applet_id}:{release.version}"
+        ET.SubElement(item, "pubDate").text = format_datetime(release.published_at.astimezone(UTC), usegmt=True)
+        ET.SubElement(item, "description").text = html.escape(INVALID_XML_CHARACTERS.sub("", release.description))
+    return ET.tostring(rss, encoding="utf-8", xml_declaration=True)
+
+
 def landing_page(
     entries: list[dict[str, object]],
     sort: Literal["name", "released"] = "released",
@@ -461,10 +494,12 @@ def landing_page(
     )
     count = f"Showing {start + 1}&ndash;{min(start + DIRECTORY_PAGE_SIZE, total)} of {total} apps" if total else "0 apps"
     return (
-        """<!doctype html>
+        f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Marina — Apps</title>
-<style>
+<link rel="alternate" type="{RSS_MEDIA_TYPE}" title="{RSS_TITLE}" href="{RSS_PATH}">
+"""
+        """<style>
 :root { color-scheme: light dark; --ink:#17181c; --paper:#fcfbf8; --panel:#fff;
   --edge:#e2ded2; --muted:#6d6a60; --mark:#1f5c4a; }
 * { box-sizing:border-box; }
@@ -505,7 +540,7 @@ td:first-child { width:52%; min-width:16rem; }
 </style></head><body><header><a class="wordmark" href="/">Marina</a></header>
 <main><div class="list-heading"><h1>All apps</h1><span class="count">"""
         + count
-        + '</span></div><p class="intro">Your team&#39;s tools, together in Marina.</p>'
+        + f'</span></div><p class="intro"><a href="{RSS_PATH}">RSS feed for app releases</a></p>'
         + directory
         + pagination
         + "</main></body></html>"
@@ -779,7 +814,7 @@ def create_app(config: MarinaConfig) -> ASGIApp:
             raise HTTPException(status_code=503, detail="Marina has no database configured")
         return applet_store
 
-    def require_applet_read(applet_id: uuid.UUID, request: Request) -> None:
+    def require_applet_read(applet_id: uuid.UUID, request: Request, *, version: int | None = None) -> None:
         if config.surface is MarinaSurface.AUTHENTICATED:
             request_identity(request)
             return
@@ -787,9 +822,10 @@ def create_app(config: MarinaConfig) -> ASGIApp:
             raise HTTPException(status_code=404, detail="applet not found")
         try:
             mode = applet_store.access_mode(applet_id)
+            selected_version = applet_store.current_version(applet_id) if version is not None else None
         except AppletNotFound as error:
             raise HTTPException(status_code=404, detail="applet not found") from error
-        if mode is not AppletMode.PUBLIC:
+        if mode is not AppletMode.PUBLIC or (version is not None and version != selected_version):
             raise HTTPException(status_code=404, detail="applet not found")
 
     @api.get("/healthz", include_in_schema=False)
@@ -894,6 +930,18 @@ def create_app(config: MarinaConfig) -> ASGIApp:
             landing_page(
                 applet_directory(applet_store, config.applet_origin, config.public_applet_origin), sort, order, page
             ),
+            headers={"Cache-Control": DIRECTORY_CACHE_CONTROL},
+        )
+
+    @api.get(RSS_PATH, include_in_schema=False)
+    @requires_auth
+    def app_release_feed(request: Request) -> Response:
+        origin = (config.canonical_origin or str(request.base_url)).rstrip("/")
+        applet_origin = (config.applet_origin or origin).rstrip("/")
+        releases = applet_store.recent_releases(RSS_RELEASE_LIMIT) if applet_store is not None else []
+        return Response(
+            release_feed(releases, origin, applet_origin),
+            media_type=RSS_MEDIA_TYPE,
             headers={"Cache-Control": DIRECTORY_CACHE_CONTROL},
         )
 
@@ -1090,7 +1138,7 @@ def create_app(config: MarinaConfig) -> ASGIApp:
         except AppletNotFound as error:
             raise HTTPException(status_code=404, detail="applet not found") from error
         return RedirectResponse(
-            f"/a/{applet_id}/v/{version}/",
+            applet_revision_path(applet_id, version),
             status_code=307,
             headers={"Cache-Control": "no-cache"},
         )
@@ -1154,7 +1202,7 @@ def create_app(config: MarinaConfig) -> ASGIApp:
     @public
     async def versioned_applet_api_read(applet_id: uuid.UUID, version: int, path: str, request: Request) -> Response:
         if config.surface is MarinaSurface.PUBLIC_APPLETS:
-            await run_in_threadpool(require_applet_read, applet_id, request)
+            await run_in_threadpool(require_applet_read, applet_id, request, version=version)
         identity = None if config.surface is MarinaSurface.PUBLIC_APPLETS else request_identity(request)
         return await dispatch_applet_api(applet_store, applet_runtime, applet_id, version, path, request, identity)
 
@@ -1230,7 +1278,7 @@ def create_app(config: MarinaConfig) -> ASGIApp:
     )
     @public
     def applet_root(applet_id: uuid.UUID, version: int, request: Request) -> Response:
-        require_applet_read(applet_id, request)
+        require_applet_read(applet_id, request, version=version)
         return applet_file_response(applet_id, version, "", request)
 
     @api.api_route(
@@ -1240,7 +1288,7 @@ def create_app(config: MarinaConfig) -> ASGIApp:
     )
     @public
     def applet_file(applet_id: uuid.UUID, version: int, path: str, request: Request) -> Response:
-        require_applet_read(applet_id, request)
+        require_applet_read(applet_id, request, version=version)
         return applet_file_response(applet_id, version, path, request)
 
     if config.applet_origin is not None:
@@ -1365,10 +1413,11 @@ def create_app(config: MarinaConfig) -> ASGIApp:
         return response
 
     authenticated = RouteAuthMiddleware(api, policy)
-    if config.surface is MarinaSurface.PUBLIC_APPLETS:
-        return public_applet_surface(authenticated)
-    if config.applet_domains:
-        if applet_store is None:
-            raise ValueError(f"{APPLET_DOMAINS_ENV} requires a database")
-        return named_applet_hosts(authenticated, applet_store, config.applet_domains)
-    return authenticated
+    served = public_applet_surface(authenticated) if config.surface is MarinaSurface.PUBLIC_APPLETS else authenticated
+    if not config.applet_domains:
+        return served
+    if applet_store is None:
+        raise ValueError(f"{APPLET_DOMAINS_ENV} requires a database")
+    # On the public surface, the rewritten /a/<id>/ routes still check the bound app's stored
+    # mode on each request, so a host bound to a private app answers 404.
+    return named_applet_hosts(served, applet_store, config.applet_domains)

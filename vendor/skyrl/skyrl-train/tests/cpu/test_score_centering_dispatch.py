@@ -1,7 +1,11 @@
-"""Candidate heads survive real task execution and training-data projection."""
+"""Candidate rows survive real task execution and training-data projection."""
 
 import numpy as np
 import pytest
+from rigging.task_errors import RetrySettings
+from shellbox.context import ShellboxContext
+from skyrl_train.config.objective_spec import validate_objective
+from skyrl_train.rollouts.context import RolloutRequestSpec
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
@@ -14,12 +18,15 @@ from tests.cpu.task_specs import lowered_task, task_input, text_task
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("topk", [0, 32, 128])
-async def test_training_task_retains_heads(topk):
+async def test_training_task_retains_candidates(topk):
     ids = np.tile(np.arange(topk or 1, dtype=np.int32), (4, 1))
     scores = np.full(ids.shape, -np.log(128), dtype=np.float32)
 
     class Tokenizer:
         eos_token_id = 99
+
+        def encode(self, text, add_special_tokens):
+            return [99]
 
         def apply_chat_template(self, messages, **kwargs):
             return [1]
@@ -51,7 +58,12 @@ async def test_training_task_retains_heads(topk):
         sampling_params={"logprobs": topk},
     )
     worker = TaskRolloutWorker(
-        config, WholeTaskProjection(config, Tokenizer()), DirectModelClient(Engine()), {}, shutdown_timeout=5
+        config,
+        WholeTaskProjection(config, Tokenizer()),
+        DirectModelClient(Engine()),
+        ShellboxContext(),
+        RetrySettings(jitter=0),
+        shutdown_timeout=5,
     )
     writer = Writer()
     try:
@@ -66,3 +78,18 @@ async def test_training_task_retains_heads(topk):
         np.testing.assert_array_equal(batch["behavior_topk_logprobs"][0], scores)
     else:
         assert batch.get("student_topk_indices") is None
+
+
+def test_score_centering_uses_tis_and_requests_candidates_only_when_enabled():
+    config = get_default_config()
+    algorithm = config.trainer.algorithm
+    algorithm.off_policy_correction = "tis"
+    config.generator.sampling_params.logprobs = 0
+    validate_objective(config)
+    assert RolloutRequestSpec.from_config(config).sampling_params["logprobs"] == 0
+    algorithm.score_centering_enabled = True
+    validate_objective(config)
+    assert RolloutRequestSpec.from_config(config).sampling_params["logprobs"] == 128
+    algorithm.off_policy_correction = "seq_mask_tis"
+    with pytest.raises(ValueError, match="token-level TIS"):
+        validate_objective(config)

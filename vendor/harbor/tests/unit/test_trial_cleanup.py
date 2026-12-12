@@ -6,10 +6,13 @@ import logging
 import tempfile
 from pathlib import Path
 
-from harbor_config.errors import ErrorCategory, error_category
+from rigging.task_errors import ErrorCategory, error_category
+from harbor_config.errors import ERROR_CATEGORIES
 
 import harbor.environments.factory as environment_factory
 import pytest
+from harbor.agents.factory import AgentFactory
+from harbor.models.agent.name import AgentName
 from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment
 from harbor.environments.capabilities import EnvironmentCapabilities
@@ -23,6 +26,13 @@ from harbor.models.trial.config import (
     VerifierConfig,
 )
 from harbor.models.trial.result import TrialResult
+from harbor.agents.terminus_2.tmux_session import TmuxCommandError
+from harbor.archive import open_archive
+from harbor.trial.errors import PhaseCancellationError
+from harbor.trial.hooks import TrialEvent, TrialHookEvent
+from harbor_config.models.job.config import ArchiveConfig
+from daytona import DaytonaError
+from finestore.reader import ReadView
 from harbor.job import Job
 from harbor.trial.trial import Trial
 
@@ -280,7 +290,7 @@ async def _make_trial(
     config = TrialConfig(
         task=TaskConfig(path=task_dir),
         trials_dir=trials_dir,
-        agent=AgentConfig(import_path="tests.unit.test_trial_cleanup:HangingAgent"),
+        agent=AgentConfig(name=AgentName.PI),
         environment=EnvironmentConfig(
             type=EnvironmentType.LOCAL,
             delete=True,
@@ -350,8 +360,7 @@ class TestStopBoundedByWallClock:
                 task=TaskConfig(path=task_dir),
                 trials_dir=trials_dir,
                 agent=AgentConfig(
-                    import_path="tests.unit.test_trial_cleanup:QuickAgent"
-                ),
+                    name=AgentName.CODEX),
                 environment=EnvironmentConfig(
                     type=EnvironmentType.LOCAL,
                     delete=True,
@@ -375,7 +384,7 @@ class TestStopBoundedByWallClock:
             assert result.exception_info is not None
             assert result.verifier_result is None
             assert (
-                error_category(result.exception_info.exception_type)
+                error_category(result.exception_info.exception_type, categories=ERROR_CATEGORIES)
                 is ErrorCategory.INFRASTRUCTURE
             )
             assert Job._is_resume_retryable_result(result)
@@ -398,8 +407,7 @@ class TestPrepareLogsForHostCalledDuringTrial:
                 task=TaskConfig(path=task_dir),
                 trials_dir=trials_dir,
                 agent=AgentConfig(
-                    import_path="tests.unit.test_trial_cleanup:QuickAgent"
-                ),
+                    name=AgentName.CODEX),
                 environment=EnvironmentConfig(
                     type=EnvironmentType.LOCAL,
                 ),
@@ -435,7 +443,7 @@ async def test_environment_failure_logs_error_with_traceback(
     config = TrialConfig(
         task=TaskConfig(path=task_dir),
         trials_dir=trials_dir,
-        agent=AgentConfig(import_path="tests.unit.test_trial_cleanup:QuickAgent"),
+        agent=AgentConfig(name=AgentName.CODEX),
         environment=EnvironmentConfig(
             type=EnvironmentType.LOCAL,
             delete=True,
@@ -475,8 +483,7 @@ async def test_output_recovery_failure_is_persisted_as_secondary_exception(
         task=TaskConfig(path=task_dir),
         trials_dir=trials_dir,
         agent=AgentConfig(
-            import_path="tests.unit.test_trial_cleanup:TruncatedOutputAgent"
-        ),
+            name=AgentName.OPENCODE),
         environment=EnvironmentConfig(
             type=EnvironmentType.LOCAL,
         ),
@@ -496,3 +503,82 @@ async def test_output_recovery_failure_is_persisted_as_secondary_exception(
     assert [
         error["exception_type"] for error in persisted["secondary_exception_info"]
     ] == ["UnicodeDecodeError"]
+
+
+@pytest.mark.parametrize(
+    "run_error",
+    [
+        PhaseCancellationError("Trial phase failed while stopping its commands"),
+        DaytonaError("Failed to execute command: "),
+        TmuxCommandError("tmux capture failed: return_code=2"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_failed_session_cleanup_after_a_confirmed_stop_completes_and_seals(
+    tmp_path: Path, monkeypatch, run_error: Exception
+) -> None:
+    """A trial whose agent failed and whose session cleanup then failed is still a
+    complete failed attempt once its environment stop succeeds, so the archive seals."""
+
+    class FailingAgent(QuickAgent):
+        async def run(self, instruction, environment, context) -> None:
+            raise run_error
+
+        async def cleanup(self, environment: BaseEnvironment) -> None:
+            raise RuntimeError("tmux kill-session failed")
+
+    monkeypatch.setitem(AgentFactory._AGENT_MAP, AgentName.CODEX, FailingAgent)
+    monkeypatch.setattr(
+        environment_factory, "_load_environment_class", lambda _: MountedEnvironment
+    )
+    task_dir = _create_task_dir(tmp_path)
+    trials_dir = tmp_path / "trials"
+    trials_dir.mkdir()
+    config = TrialConfig(
+        task=TaskConfig(path=task_dir),
+        trials_dir=trials_dir,
+        agent=AgentConfig(name=AgentName.CODEX),
+        environment=EnvironmentConfig(type=EnvironmentType.LOCAL, delete=True),
+        verifier=VerifierConfig(disable=True),
+    )
+    trial = await Trial.create(config)
+
+    result = await trial.run()
+
+    assert trial.agent_environment.stop_call_count == 1
+    assert result.exception_info is not None
+    assert result.exception_info.exception_type == type(run_error).__name__
+    assert [error.exception_message for error in result.secondary_exception_info] == [
+        "Could not confirm agent session cleanup"
+    ]
+    assert result.completion is not None
+    persisted = TrialResult.model_validate_json(trial.paths.result_path.read_text())
+    assert persisted.completion == result.completion
+
+    root = str(tmp_path / "archive")
+    archive = open_archive(
+        ArchiveConfig(root=root, dataset="mybench"), trials_dir=trials_dir
+    )
+    assert archive is not None
+    await archive.on_trial_end(
+        TrialHookEvent(
+            event=TrialEvent.END,
+            trial_id=result.trial_name,
+            task_name=result.task_name,
+            config=result.config,
+            result=result,
+        )
+    )
+    await archive.finalize([result])
+    archive.seal()
+    archive.close()
+    assert ReadView(root).is_sealed()
+
+
+@pytest.fixture(autouse=True)
+def register_test_agents(monkeypatch):
+    monkeypatch.setitem(AgentFactory._AGENT_MAP, AgentName.PI, HangingAgent)
+    monkeypatch.setitem(AgentFactory._AGENT_MAP, AgentName.CODEX, QuickAgent)
+    monkeypatch.setitem(
+        AgentFactory._AGENT_MAP, AgentName.OPENCODE, TruncatedOutputAgent
+    )

@@ -62,7 +62,8 @@ forwarded from the legacy `telemetry_v1` root can route to service-specific name
 the hub registers each missing destination with its canonical server-owned schema and
 managed storage policy before appending the routed rows. Rows of a table with a
 `cluster` column are stamped with the origin and skipped if they
-already carry a foreign one, so a hub's own relayed rows never loop. The cursor is
+already name another cluster, so relayed rows never loop. A row already named for the
+sender's own `forwarding.cluster` is forwarded like an unnamed one. The cursor is
 durable, so a restart resumes rather than replays.
 
 `telemetry_v1.*` and `levanter.metrics` are server-owned at both ends of federation. A JWT sender's
@@ -237,18 +238,17 @@ each namespace this process registers for itself that is not registered.
 carries the per-namespace error, first-failure time, and attempt count, and the
 dashboard's System page renders it.
 
-The deploy paths gate on the body: the VM bootstrap loop and `_wait_health_via_ssh`
-(which is what makes `safe_deploy` auto-rollback fire), plus the `infra/finelog`
-Pulumi stack's post-rollout `finelog deploy verify`. A binary that cannot register
-`telemetry_v1` fails its own deploy.
+The `infra/finelog` Pulumi stack's post-rollout `finelog deploy verify` gates on
+the body (which triggers automatic ReplicaSet rollback in `marin-deploy finelog rollout`).
+A binary that cannot register its server-owned namespaces fails its own deploy.
 
 ## Changing a server-owned schema
 
 `log`, the semantic `telemetry_v1.*` tables, and `levanter.metrics` are registered by the server itself, and every boot
 re-merges this binary's definition against the schema that deployment's catalog
 persisted. A merge that fails wedges the namespace for as long as the image is
-deployed, so `/health` reports it (`server/ingest_health.rs`) and `safe_deploy
-rollout` rolls back on it. To decide a schema change ahead of a deploy, boot
+deployed, so `/health` reports it (`server/ingest_health.rs`) and
+`marin-deploy finelog rollout` rolls back on it. To decide a schema change ahead of a deploy, boot
 the candidate over a copy of that deployment's catalog with `--mode shadow` and
 read `/health`. Register through `schema::stored_form` so what you check is the
 schema `register_table` merges.

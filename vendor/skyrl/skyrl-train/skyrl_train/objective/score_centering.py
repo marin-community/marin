@@ -20,15 +20,14 @@ from torch.nn.utils.rnn import pad_sequence
 from skyrl_train.tensor_math import LOG_PROB_DELTA_CLIP
 from skyrl_train.distillation import INVALID_TOPK_INDEX
 
-TAIL_MASS_FLOOR = 1e-6
 PROBABILITY_MASS_TOLERANCE = 1e-4
 
 
 class ScoreCenteringTerms(NamedTuple):
-    """Advantage-scaled additive loss and detached, unscaled head coefficients."""
+    """Advantage-scaled additive loss and detached, unscaled candidate coefficients."""
 
     loss: torch.Tensor
-    head_coefficients: torch.Tensor
+    candidate_coefficients: torch.Tensor
 
 
 def ppo_tis_score_centering_correction(
@@ -42,14 +41,14 @@ def ppo_tis_score_centering_correction(
     eps_clip_low: float,
     eps_clip_high: float,
 ) -> ScoreCenteringTerms:
-    """Return the advantage-scaled loss and detached, unscaled head coefficients.
+    """Return the advantage-scaled loss and detached, unscaled candidate coefficients.
 
-    On loss-eligible positions, the loss derivative with respect to head logprobs
-    is ``advantages[..., None] * head_coefficients``. Coefficients already
+    On loss-eligible positions, the loss derivative with respect to candidate logprobs
+    is ``advantages[..., None] * candidate_coefficients``. Coefficients already
     integrate TIS and PPO clipping. The caller owns policy weights and reduction.
 
-    The head contains exact full-vocabulary logprobs for the same top-k token
-    IDs under all three policies. Outside the head, q and o are modeled as
+    The candidates carry exact full-vocabulary logprobs for the same top-k token
+    IDs under all three policies. Outside those IDs, q and o are modeled as
     rescaled copies of p, each preserving its measured tail mass. This keeps
     their ratios and PPO clip decision constant over the modeled tail.
     """
@@ -72,51 +71,29 @@ def ppo_tis_score_centering_correction(
     compute_dtype = torch.float64 if current_topk_logprobs.dtype == torch.float64 else torch.float32
     masked_logprob = -math.log(shape[-1] + 1)
     current = current_topk_logprobs.to(compute_dtype).masked_fill(~valid, masked_logprob)
-    old = old_topk_logprobs.to(compute_dtype).masked_fill(~valid, masked_logprob)
-    behavior = behavior_topk_logprobs.to(compute_dtype).masked_fill(~valid, masked_logprob)
-    if not all(torch.isfinite(tensor).all() for tensor in (current, old, behavior)):
-        raise ValueError("score centering requires finite head logprobs on every supplied position")
 
-    current_mass = current.exp()
-    old_mass = old.exp()
-    behavior_mass = behavior.exp()
-    if torch.any(current_mass.sum(dim=-1) > 1 + PROBABILITY_MASS_TOLERANCE) or torch.any(
-        old_mass.sum(dim=-1) > 1 + PROBABILITY_MASS_TOLERANCE
-    ):
-        raise ValueError("trainer top-k probabilities exceed full-vocabulary mass")
-    if torch.any(behavior_mass.sum(dim=-1) > 1 + PROBABILITY_MASS_TOLERANCE):
-        raise ValueError("behavior top-k probabilities exceed full-vocabulary mass")
+    def include_tail(scores: torch.Tensor) -> torch.Tensor:
+        # The last column is the omitted mass. Use a finite log for a numerically empty tail.
+        remaining = 1 - scores.exp().sum(dim=-1, keepdim=True)
+        if not torch.isfinite(scores).all() or torch.any(remaining < -PROBABILITY_MASS_TOLERANCE):
+            raise ValueError("candidate scores must be finite full-vocabulary log probabilities")
+        return torch.cat((scores, remaining.clamp_min(torch.finfo(compute_dtype).tiny).log()), -1)
 
-    p_tail = (1 - current_mass.sum(dim=-1)).clamp_min(TAIL_MASS_FLOOR)
-    o_tail = (1 - old_mass.sum(dim=-1)).clamp_min(TAIL_MASS_FLOOR)
-    q_tail = (1 - behavior_mass.sum(dim=-1)).clamp_min(TAIL_MASS_FLOOR)
-
-    ppo_delta = current - old
-    ppo_ratio = ppo_delta.clamp(-LOG_PROB_DELTA_CLIP, LOG_PROB_DELTA_CLIP).exp()
-    # Match compute_correction's upper truncation without introducing a lower
-    # ratio floor. PPO's bounded exponential has zero gradient outside its bounds.
-    tis_weight = (old - behavior).clamp(max=math.log(tis_cap)).exp()
-    positive = advantages.unsqueeze(-1) >= 0
-    active = torch.where(positive, ppo_ratio <= 1 + eps_clip_high, ppo_ratio >= 1 - eps_clip_low)
-    active &= ppo_delta.abs() <= LOG_PROB_DELTA_CLIP
-    head_coefficient = behavior_mass * tis_weight * ppo_ratio * active
-
-    # On the modeled tail, old_v / p_v = o_tail / p_tail and
-    # q_v / p_v = q_tail / p_tail. The resulting weighted score coefficient
-    # can therefore be collapsed with sum_v p_v * score_v = 0.
-    behavior_over_p = q_tail / p_tail
-    tail_ppo_ratio = p_tail / o_tail
-    tail_tis_weight = (o_tail / q_tail).clamp(max=tis_cap)
-    tail_active = torch.where(
-        advantages >= 0,
-        tail_ppo_ratio <= 1 + eps_clip_high,
-        tail_ppo_ratio >= 1 - eps_clip_low,
-    )
-    tail_coefficient = behavior_over_p * tail_tis_weight * tail_ppo_ratio * tail_active
-    residual = head_coefficient - tail_coefficient.unsqueeze(-1) * current_mass
-    coefficients = residual.detach()
-    correction = advantages * (coefficients * current).sum(dim=-1)
-    return ScoreCenteringTerms(correction.masked_fill(~loss_mask.to(torch.bool), 0), coefficients)
+    with torch.no_grad():
+        p = include_tail(current)
+        o = include_tail(old_topk_logprobs.to(compute_dtype).masked_fill(~valid, masked_logprob))
+        q = include_tail(behavior_topk_logprobs.to(compute_dtype).masked_fill(~valid, masked_logprob))
+        delta = p - o
+        ratio = delta.clamp(-LOG_PROB_DELTA_CLIP, LOG_PROB_DELTA_CLIP).exp()
+        active = torch.where(advantages[..., None] >= 0, ratio <= 1 + eps_clip_high, ratio >= 1 - eps_clip_low)
+        active &= delta.abs() <= LOG_PROB_DELTA_CLIP
+        # q * min(o/q, cap) * p/o = p * min(1, cap * q/o). The multiplier
+        # is constant across the modeled tail. Subtract it from every entry
+        # using sum_v p_v * grad(log p_v) = 0, leaving only K terms.
+        multiplier = (math.log(tis_cap) + q - o).clamp_max(0).exp() * active
+        coefficients = current.exp() * (multiplier[..., :-1] - multiplier[..., -1:])
+        scale = advantages.detach().masked_fill(~loss_mask.bool(), 0)
+    return ScoreCenteringTerms(scale * (coefficients * current).sum(dim=-1), coefficients)
 
 
 def collate_score_centering(
@@ -128,12 +105,12 @@ def collate_score_centering(
     *,
     sampled_logprobs: torch.Tensor,
 ) -> dict[str, torch.Tensor]:
-    """Pad full response heads, mask loss holes and validate behavior probabilities.
+    """Pad full response candidates, mask loss holes and validate behavior probabilities.
 
     Rows share response order and shape [response, top_k]. Returned learner
     fields ``score_topk_indices`` and ``score_behavior_logprobs`` have shape
     [batch, response, top_k] and invalid-ID/NaN padding. Sampled scores must agree where the
-    chosen token is in the head. Callers own evidence provenance.
+    chosen token is among the candidates. Callers own evidence provenance.
     """
     size = len(response_token_ids)
     if top_k <= 0 or any(len(rows) != size for rows in (index_rows, behavior_rows, loss_masks)):

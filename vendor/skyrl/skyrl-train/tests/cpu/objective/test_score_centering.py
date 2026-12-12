@@ -3,7 +3,7 @@
 import numpy as np
 import torch
 
-from skyrl_train.objective.score_centering import collate_score_centering
+from skyrl_train.objective.score_centering import collate_score_centering, ppo_tis_score_centering_correction
 from skyrl_train.training_batch import TrainingBatchIterator, TrainingInputBatch
 
 
@@ -64,3 +64,33 @@ def test_score_evidence_survives_collation_serialization_and_microbatching(tmp_p
             torch.testing.assert_close(
                 getattr(experience, name), expected[row : row + 1], atol=0, rtol=0, equal_nan=True
             )
+
+
+def test_sub_micro_tail_matches_dense_ppo_with_only_current_policy_gradients():
+    # A floor of 1e-6 would make these unequal tails look identical.
+    p = torch.tensor([0.6, 0.3999996, 4e-7], dtype=torch.float64)
+    o = torch.tensor([0.55, 0.4499996, 4e-7], dtype=torch.float64)
+    q = torch.tensor([0.8, 0.19999995, 5e-8], dtype=torch.float64)
+    logits = p.log().requires_grad_()
+    logp = logits.log_softmax(-1)
+    ratio = logp.exp() / o
+    expected = (q * (o / q).clamp(max=2) * torch.minimum(ratio, ratio.clamp(0.8, 1.2))).sum()
+    expected_grad = torch.autograd.grad(expected, logits, retain_graph=True)[0]
+    old = o[:2].log().view(1, 1, 2).requires_grad_()
+    behavior = q[:2].log().view(1, 1, 2).requires_grad_()
+    advantage = torch.ones(1, 1, requires_grad=True)
+    correction = ppo_tis_score_centering_correction(
+        logp[:2].view(1, 1, 2),
+        old,
+        behavior,
+        advantage,
+        torch.ones(1, 1),
+        tis_cap=2,
+        eps_clip_low=0.2,
+        eps_clip_high=0.2,
+    )
+    correction.loss.sum().backward()
+    torch.testing.assert_close(logits.grad, expected_grad, atol=1e-12, rtol=0)
+    expected_value = ((torch.minimum(p[:2], 2 * q[:2] * p[:2] / o[:2]) - 2 * q[2] / o[2] * p[:2]) * logp[:2]).sum()
+    torch.testing.assert_close(correction.loss.squeeze(), expected_value, atol=1e-9, rtol=0)
+    assert old.grad is behavior.grad is advantage.grad is None

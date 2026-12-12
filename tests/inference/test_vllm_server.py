@@ -27,6 +27,7 @@ from marin.inference.vllm_server import (
     VllmEnvironment,
     VllmLauncherWithEnvironment,
     VllmServerHandle,
+    VllmType,
     _engine_kwargs_to_cli_args,
     _linux_process_group_status,
     _LogPump,
@@ -41,7 +42,7 @@ from marin.testing.inference.fake_vllm_server import FakeVllmLauncher
 from prometheus_client.parser import text_string_to_metric_families
 from rigging import telemetry
 from rigging.telemetry.prometheus import PrometheusCollector, PrometheusScraper
-from rigging.testing import RecordingTelemetryTransport
+from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
 
 
 def test_engine_kwargs_forward_dtype_to_vllm_command() -> None:
@@ -101,7 +102,7 @@ vllm:late_histogram_created{{engine="0"}} 1
 def test_vllm_metric_overflow_rejects_whole_batch_and_recovers(monkeypatch: pytest.MonkeyPatch) -> None:
     telemetry.shutdown(0.01)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     telemetry.configure(endpoint="http://finelog/v1/telemetry", service="vllm", attributes={"job_id": "/serve"})
     scrapes = iter(
         (
@@ -404,6 +405,113 @@ def test_subprocess_environment_overrides_reach_vllm():
         cache.close()
 
 
+_STREAMER_MEMORY_LIMIT_ENV = vllm_server._RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR
+_LOAD_FORMAT_OPTION = vllm_server._VLLM_LOAD_FORMAT_OPTION
+_LOADER_EXTRA_CONFIG_OPTION = vllm_server._VLLM_LOADER_EXTRA_CONFIG_OPTION
+_RUNAI_STREAMER = vllm_server._RUNAI_STREAMER_LOAD_FORMAT
+_DISTRIBUTED_LOADER_CONFIG = '{"distributed":true}'
+_NON_DISTRIBUTED_LOADER_CONFIG = '{"distributed":false}'
+_DISTRIBUTED_RUNAI_ARGS = (
+    _LOAD_FORMAT_OPTION,
+    _RUNAI_STREAMER,
+    _LOADER_EXTRA_CONFIG_OPTION,
+    _DISTRIBUTED_LOADER_CONFIG,
+)
+_FORK_STREAMER_LIMIT = str(16 << 30)
+_CALLER_STREAMER_LIMIT = str(64 << 30)
+
+
+def _prepared_environment(launcher, extra_cli_args: tuple[str, ...] = ()) -> dict[str, str]:
+    cache, environment = _prepare_vllm_compilation_cache(
+        model_name_or_path="fake-model",
+        extra_cli_args=list(extra_cli_args),
+        launcher=launcher,
+        mode=VllmCompilationCacheMode.CALLER_MANAGED,
+    )
+    cache.close()
+    return environment
+
+
+@pytest.mark.parametrize(
+    ("extra_cli_args", "expected_memory_limit"),
+    [
+        pytest.param(_DISTRIBUTED_RUNAI_ARGS, _FORK_STREAMER_LIMIT, id="distributed"),
+        pytest.param(
+            ("--load_format", "runai_streamer", "--model_loader_extra_config", '{"distributed": true}'),
+            _FORK_STREAMER_LIMIT,
+            id="underscore-spellings",
+        ),
+        pytest.param(
+            ("--load-format=runai_streamer", '--model-loader-extra-config={"distributed":true}'),
+            _FORK_STREAMER_LIMIT,
+            id="equals-form",
+        ),
+        pytest.param(
+            (_LOAD_FORMAT_OPTION, _RUNAI_STREAMER, _LOADER_EXTRA_CONFIG_OPTION, _NON_DISTRIBUTED_LOADER_CONFIG),
+            None,
+            id="non-distributed",
+        ),
+        pytest.param((_LOAD_FORMAT_OPTION, _RUNAI_STREAMER), None, id="non-distributed-default"),
+        pytest.param(
+            (_LOAD_FORMAT_OPTION, _RUNAI_STREAMER, _LOADER_EXTRA_CONFIG_OPTION, "not-json"),
+            None,
+            id="unreadable-loader-config",
+        ),
+        pytest.param(
+            (_LOAD_FORMAT_OPTION, "runai_streamer_sharded", _LOADER_EXTRA_CONFIG_OPTION, _DISTRIBUTED_LOADER_CONFIG),
+            None,
+            id="sharded-load-format",
+        ),
+        pytest.param(
+            (_LOAD_FORMAT_OPTION, "safetensors", _LOADER_EXTRA_CONFIG_OPTION, _DISTRIBUTED_LOADER_CONFIG),
+            None,
+            id="safetensors-load-format",
+        ),
+        pytest.param((_LOAD_FORMAT_OPTION, "auto"), None, id="auto-load-format"),
+    ],
+)
+def test_fork_streamer_limit_applies_only_to_distributed_loading(
+    monkeypatch: pytest.MonkeyPatch, extra_cli_args: tuple[str, ...], expected_memory_limit: str | None
+) -> None:
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    monkeypatch.delenv(_STREAMER_MEMORY_LIMIT_ENV, raising=False)
+
+    environment = _prepared_environment(IsolatedCudaVllm(source=VllmType.MARIN_FORK), extra_cli_args)
+
+    assert environment.get(_STREAMER_MEMORY_LIMIT_ENV) == expected_memory_limit
+
+
+def test_upstream_cuda_launcher_keeps_the_streamer_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    monkeypatch.delenv(_STREAMER_MEMORY_LIMIT_ENV, raising=False)
+
+    environment = _prepared_environment(IsolatedCudaVllm(version="0.34.0"), _DISTRIBUTED_RUNAI_ARGS)
+
+    assert _STREAMER_MEMORY_LIMIT_ENV not in environment
+
+
+def test_ambient_streamer_memory_limit_wins_over_the_fork_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    monkeypatch.setenv(_STREAMER_MEMORY_LIMIT_ENV, _CALLER_STREAMER_LIMIT)
+
+    environment = _prepared_environment(IsolatedCudaVllm(source=VllmType.MARIN_FORK), _DISTRIBUTED_RUNAI_ARGS)
+
+    assert environment[_STREAMER_MEMORY_LIMIT_ENV] == _CALLER_STREAMER_LIMIT
+
+
+def test_caller_streamer_memory_limit_wins_over_the_fork_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    monkeypatch.delenv(_STREAMER_MEMORY_LIMIT_ENV, raising=False)
+    launcher = VllmLauncherWithEnvironment(
+        IsolatedCudaVllm(source=VllmType.MARIN_FORK),
+        {_STREAMER_MEMORY_LIMIT_ENV: _CALLER_STREAMER_LIMIT},
+    )
+
+    environment = _prepared_environment(launcher, _DISTRIBUTED_RUNAI_ARGS)
+
+    assert environment[_STREAMER_MEMORY_LIMIT_ENV] == _CALLER_STREAMER_LIMIT
+
+
 def _environment(
     launcher: FakeVllmLauncher, *, timeout_seconds: float = 30, extra_args: list[str] | None = None
 ) -> VllmEnvironment:
@@ -520,6 +628,17 @@ def test_serves_when_startup_succeeds():
     with _environment(FakeVllmLauncher("serve")) as environment:
         _wait_until_ready(environment)
         assert environment.model_id == "fake-model"
+
+
+def test_native_launch_forwards_api_key_without_logging_it(tmp_path, caplog):
+    api_key = "synthetic-native-api-key"
+    argv_path = tmp_path / "native-argv.json"
+    caplog.set_level(logging.INFO, logger="marin.inference.vllm_server")
+    with _environment(FakeVllmLauncher("record-args", str(argv_path)), extra_args=["--api-key", api_key]) as environment:
+        _wait_until_ready(environment)
+    argv = json.loads(argv_path.read_text())
+    assert argv[argv.index("--api-key") + 1] == api_key
+    assert api_key not in caplog.text
 
 
 @pytest.mark.parametrize(

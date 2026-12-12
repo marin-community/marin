@@ -7,7 +7,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from skyrl_train.inference_engines.vllm.compact_chat import CompactChatEngineClient
+from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
+from skyrl_train.inference_engines.response_topk import CHAT_TOPK_WIDTH_KEY, CHOICE_TOPK_KEY, select_flat_response_topk
+from skyrl_train.inference_engines.vllm.compact_chat import CompactChatEngineClient, chat_capture_width
+from skyrl_train.inference_engines.vllm.utils import apply_openai_sampling
 
 
 @dataclass
@@ -50,8 +53,7 @@ async def test_compact_chat_preserves_full_vocabulary_probabilities_and_sampling
             yield _output(sampling_params.logprobs, sampling_params.temperature)[0]
 
     engine = Engine()
-    requests = set()
-    client = CompactChatEngineClient(engine, requests)
+    client = CompactChatEngineClient(engine)
     params = SamplingParams(temperature=temperature)
     with client.capture(2) as capture:
         outputs = [output async for output in client.generate([1, 2], params, "chat-1", data_parallel_rank=3)]
@@ -72,15 +74,14 @@ async def test_compact_chat_preserves_full_vocabulary_probabilities_and_sampling
     assert token_ids == outputs[0].outputs[0].token_ids == [6, 2]
     assert outputs[0].outputs[0].text == "answer"
     assert outputs[0].outputs[0].finish_reason == "stop"
-    assert engine.received == ([1, 2], SamplingParams(temperature, 3, True), "chat-1", {"data_parallel_rank": 3})
+    assert engine.received == ([1, 2], SamplingParams(temperature, 2, True), "chat-1", {"data_parallel_rank": 3})
     assert params == SamplingParams(temperature=temperature)
     assert selected.topk_indices.dtype == np.int32
     assert selected.topk_logprobs.dtype == np.float32
-    assert not requests
 
 
 @pytest.mark.asyncio
-async def test_concurrent_compact_and_ordinary_chats_keep_separate_heads():
+async def test_concurrent_compact_and_ordinary_chats_keep_separate_candidates():
     class Engine:
         def __init__(self):
             self.started = set()
@@ -96,7 +97,7 @@ async def test_concurrent_compact_and_ordinary_chats_keep_separate_heads():
             else:
                 yield _output(sampling_params.logprobs)[0]
 
-    client = CompactChatEngineClient(Engine(), set())
+    client = CompactChatEngineClient(Engine())
 
     async def compact(request_id, width):
         with client.capture(width) as capture:
@@ -134,8 +135,7 @@ async def test_incomplete_chat_closes_engine_iterator_and_releases_capture(endin
                 self.active.remove(request_id)
 
     engine = Engine()
-    requests = set()
-    client = CompactChatEngineClient(engine, requests)
+    client = CompactChatEngineClient(engine)
     with client.capture(2) as capture:
         iterator = client.generate([1], SamplingParams(), "interrupted")
         assert not (await anext(iterator)).finished
@@ -152,7 +152,6 @@ async def test_incomplete_chat_closes_engine_iterator_and_releases_capture(endin
                 await pending
     assert capture.response is None
     assert not engine.active
-    assert not requests
 
 
 @pytest.mark.asyncio
@@ -164,10 +163,60 @@ async def test_abort_before_first_token_keeps_empty_aligned_evidence():
                 outputs=[SimpleNamespace(token_ids=[], logprobs=None, finish_reason="abort")],
             )
 
-    client = CompactChatEngineClient(Engine(), set())
+    client = CompactChatEngineClient(Engine())
     with client.capture(128) as capture:
         output = [output async for output in client.generate([1], SamplingParams(), "empty")]
     ids, selected = capture.response
     assert ids == selected.sampled_logprobs == []
     assert selected.topk_indices.shape == selected.topk_logprobs.shape == (0, 128)
     assert output[0].outputs[0].finish_reason == "abort"
+
+
+@pytest.mark.asyncio
+async def test_chat_matches_generate_at_tied_boundary_and_rejects_token_drift():
+    # Both rows have a sampled column followed by two candidates. The first
+    # token falls outside the top two, the second is tied at the boundary.
+    flat = SimpleNamespace(
+        start_indices=[0, 3],
+        end_indices=[3, 6],
+        token_ids=[8, 2, 5, 4, 3, 9],
+        logprobs=[-12500, -0.5, -1.5, -2, -1, -2],
+    )
+    tokens = [8, 4]
+
+    class Engine:
+        async def generate(self, prompt, sampling_params, request_id):
+            yield SimpleNamespace(finished=True, outputs=[SimpleNamespace(token_ids=tokens, logprobs=flat)])
+
+    client = CompactChatEngineClient(Engine())
+    with client.capture(2) as capture:
+        async for _ in client.generate([1], SamplingParams(), "chat"):
+            pass
+    with pytest.raises(ValueError, match="token IDs"):
+        capture.attach({"choices": [{"token_ids": [8, 3]}]})
+    response = {"choices": [{"token_ids": tokens}]}
+    capture.attach(response)
+    actual = response["choices"][0][CHOICE_TOPK_KEY]
+    generated = select_flat_response_topk(flat, tokens, 2)
+    assert actual.sampled_logprobs == generated.sampled_logprobs == [-12500, -2]
+    np.testing.assert_array_equal(actual.topk_indices, [[2, 5], [3, 4]])
+    np.testing.assert_array_equal(actual.topk_indices, generated.topk_indices)
+    np.testing.assert_array_equal(actual.topk_logprobs, generated.topk_logprobs)
+
+
+def test_native_capture_enforces_training_sampling_and_keeps_public_echo_options():
+    defaults = {"temperature": 0.7}
+    body = {EXACT_PROMPT_TOKEN_IDS_KEY: [1, 2], "echo": True}
+    payload = {"json": body, CHAT_TOPK_WIDTH_KEY: 128}
+    width = chat_capture_width(payload, "/chat/completions")
+    for override in ({"top_p": 0.7}, {"temperature": 0.8}):
+        with pytest.raises(ValueError):
+            apply_openai_sampling({**body, **override}, defaults, True, capture_width=width)
+    for extra in ({}, {"prompt_logprobs": 3}):
+        public = {**body, **extra, "logprobs": True, "top_logprobs": 5}
+        width = chat_capture_width({"json": public}, "/chat/completions")
+        resolved = apply_openai_sampling(public, defaults, True, capture_width=width)
+        assert resolved["logprobs"] and resolved["echo"] and resolved["top_logprobs"] == 5
+        assert resolved.get("prompt_logprobs") == extra.get("prompt_logprobs")
+        with pytest.raises(ValueError):
+            chat_capture_width({**payload, "json": public}, "/chat/completions")

@@ -15,8 +15,6 @@ import json
 import pytest
 from marin.execution.step_spec import StepSpec
 from marin.processing.classification.deduplication.cluster_text import ClusterTextParams
-from marin.processing.classification.deduplication.fuzzy_dups import compute_fuzzy_dups_attrs_step
-from marin.processing.classification.deduplication.fuzzy_minhash import compute_minhash_attrs_step
 from marin.processing.classification.deduplication.large_clusters import LargeClusterParams
 
 from experiments.datakit import reference_pipeline
@@ -25,7 +23,6 @@ from experiments.datakit.reference_pipeline import (
     PoolConfig,
     decontamination_steps,
     reference_datakit_steps,
-    zephyr_datakit_steps,
 )
 
 
@@ -74,17 +71,16 @@ def test_output_prefix_routes_every_step_without_changing_identity():
 
     assert routed.keys() == default.keys()
     for name, step in routed.items():
+        if step.fn is None:
+            continue  # a pre-built input, such as the prepared item table, stays where it was prepared
         assert step.output_path.startswith("gs://marin-test-region/tmp/ttl=1d/ferry/"), name
         assert step.name_with_hash == default[name].name_with_hash, name
 
 
-def test_no_region_path_in_hash_attrs_except_known_bloom_gap():
+def test_no_region_path_in_hash_attrs():
     # A region-specific gs:// path in a hash means byte-identical data gets a
-    # different output path per region. The only remaining leak is the decontam
-    # bloom's eval root (tracked follow-up); everything else must be clean.
+    # different output path per region.
     for step in _build().all_steps:
-        if step.name == "datakit/bloom/_combined_fixed":
-            continue
         assert "gs://" not in json.dumps(step.hash_attrs, default=str), f"{step.name} leaks a gs:// path into its hash"
 
 
@@ -121,8 +117,8 @@ def test_minhash_params_rekey_minhash_and_dedup():
     assert changed["datakit/dedup"].hash_id != base["datakit/dedup"].hash_id
 
 
-def test_decon_drop_set_tracks_normalized_source_identity():
-    base = _steps_by_name(_build())["datakit/decon_drop/_combined"].hash_id
+def test_decon_keys_track_normalized_source_identity():
+    base = _steps_by_name(_build())["datakit/decontam/_keys"].hash_id
     sources = _sources()
     sources["a"] = dataclasses.replace(sources["a"], hash_attrs={"revision": 1})
     changed = reference_datakit_steps(
@@ -131,7 +127,7 @@ def test_decon_drop_set_tracks_normalized_source_identity():
         quality_model_version="pooled-junkgate2",
         scale=SMOKE_SCALE,
     )
-    assert _steps_by_name(changed)["datakit/decon_drop/_combined"].hash_id != base
+    assert _steps_by_name(changed)["datakit/decontam/_keys"].hash_id != base
 
 
 def test_decontamination_mark_subset_preserves_full_graph_identity():
@@ -140,18 +136,8 @@ def test_decontamination_mark_subset_preserves_full_graph_identity():
     subset = decontamination_steps(sources, scale=SMOKE_SCALE, mark_source_names=["a"])
 
     assert list(subset.marks) == ["a"]
-    assert subset.bloom.hash_id == full.bloom.hash_id
-    assert subset.drop_sets.hash_id == full.drop_sets.hash_id
+    assert subset.keys.hash_id == full.keys.hash_id
     assert subset.marks["a"].hash_id == full.marks["a"].hash_id
-
-
-def test_decontamination_eval_root_rekeys_bloom(monkeypatch):
-    monkeypatch.setenv("MARIN_PREFIX", "gs://first-region")
-    first = decontamination_steps(_sources(), scale=SMOKE_SCALE)
-    monkeypatch.setenv("MARIN_PREFIX", "gs://second-region")
-    second = decontamination_steps(_sources(), scale=SMOKE_SCALE)
-
-    assert first.bloom.hash_id != second.bloom.hash_id
 
 
 def test_centroid_seed_rekeys_training():
@@ -218,38 +204,6 @@ def test_centroids_version_not_path_drives_identity():
         return _steps_by_name(result)["datakit/cluster_assign/a"].hash_id
 
     assert assign_hash("gs://region-a/centroids") == assign_hash("gs://region-b/centroids")
-
-
-def test_dedup_step_builders_match_the_datakit_graph_identity():
-    """A step built by the helpers must resolve to the artifacts the DAG produced.
-
-    The two constructions hashed different key names, so a helper-built step
-    pointed at a fresh output tree and would recompute every MinHash source.
-    """
-    sources = _sources()
-    graph = zephyr_datakit_steps(sources, SMOKE_SCALE)
-    minhash = {
-        name: compute_minhash_attrs_step(
-            name=f"datakit/minhash/{name}",
-            normalize=step,
-            num_perms=SMOKE_SCALE.minhash.num_perms,
-            num_bands=SMOKE_SCALE.minhash.num_bands,
-            ngram_size=SMOKE_SCALE.minhash.ngram_size,
-            text_cap_chars=SMOKE_SCALE.minhash.text_cap_chars,
-            seed=SMOKE_SCALE.minhash.seed,
-        )
-        for name, step in sources.items()
-    }
-    dedup = compute_fuzzy_dups_attrs_step(
-        name="datakit/dedup",
-        minhash_steps=list(minhash.values()),
-        max_parallelism=SMOKE_SCALE.dedup_max_parallelism,
-    )
-
-    assert {name: step.hash_id for name, step in minhash.items()} == {
-        name: step.hash_id for name, step in graph.minhash.items()
-    }
-    assert dedup.hash_id == graph.fuzzy_dedup.hash_id
 
 
 @pytest.mark.parametrize("parameter", ["plan", "text", "rule", "limits"])

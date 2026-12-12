@@ -1,6 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import argparse
+import contextlib
 import dataclasses
 import functools
 import json
@@ -22,6 +24,7 @@ from urllib.parse import urlparse
 
 import requests
 from iris.cluster.log_highlights import extract_failure_highlights
+from iris.cluster.runtime.env import SCRATCH_CACHE_PATH
 from iris.runtime import telemetry as runtime_telemetry
 from prometheus_client.core import Metric as PrometheusMetric
 from rigging import telemetry
@@ -36,20 +39,28 @@ from marin.external_dependencies import (
     TPU_INFERENCE_FORK_REQUIREMENT,
     VLLM_FORK_REQUIREMENT,
     VLLM_GPU_RELEASE,
+    VllmGpuRelease,
 )
+from marin.inference.backend import OPENAI_API_SUFFIX
 from marin.inference.config import (
     STANDARD_VLLM_METRIC_FAMILIES,
+    VLLM_DATA_PARALLEL_SIZE_FLAGS,
     VLLM_METRIC_PREFIX,
     WORKER_PYTHON_VERSION,
     InferenceModelConfig,
+    UpstreamVllmNightly,
     VllmCompilationCacheMode,
+    VllmRouterConfig,
+    normalize_vllm_option,
+    vllm_option_flags,
 )
-from marin.inference.vllm_cache import VllmCompilationCache, VllmCompileIdentity
+from marin.inference.vllm_cache import VllmCompilationCache, VllmCompilationCacheReference, VllmCompileIdentity
 from marin.inference.vllm_release import (
     current_vllm_gpu_wheel,
     vllm_gpu_wheel_provenance,
     vllm_gpu_wheel_requirement,
 )
+from marin.inference.vllm_router import RunningVllmRouter, vllm_router
 
 logger = logging.getLogger(__name__)
 # Bounded tail for the failure path and diagnostics(); the full stream reaches the job log, so
@@ -62,9 +73,6 @@ _REMOVED_VLLM_MODE_MESSAGE = (
     "MARIN_VLLM_MODE no longer selects a vLLM backend; the Docker sidecar implementation was removed. "
     "Unset MARIN_VLLM_MODE or set it to 'native'."
 )
-# Pin the RunAI loader for both CUDA variants. The upstream vllm[runai] extra allows a compatible
-# range, while the Marin git fork does not bundle it.
-_RUNAI_STREAMER_REQUIREMENT = "runai-model-streamer[s3]==0.16.1"
 _UPSTREAM_CUDA_TORCH_BACKEND = "cu130"
 _PYTORCH_WHEEL_INDEX_BASE = "https://download.pytorch.org/whl"
 _NO_NATIVE_LOG_DIRECTORY = "<no log directory available for native vLLM server>"
@@ -100,8 +108,49 @@ if nvrtc.is_file() and not nvrtc_link.exists():
     nvrtc_link.symlink_to(nvrtc.name)
 os.environ["CUDA_HOME"] = str(cuda_home)
 os.environ["PATH"] = os.pathsep.join((str(nvcc.parent), os.environ["PATH"]))
-os.execvp(sys.argv[1], sys.argv[1:])
 """
+_CUDA_EXEC = """os.execvp(sys.argv[1], sys.argv[1:])
+"""
+# A pip-installed vLLM leaves FlashInfer's precompiled kernels to be downloaded file by file on first use, and
+# every tensor parallel worker contends for each file's lock. Upstream installs instead add the flashinfer-cubin
+# wheel matching the installed FlashInfer, which FlashInfer reads its kernels from. The wheel is installed once
+# per FlashInfer version into a node-cache directory and put on PYTHONPATH before vLLM starts.
+_FLASHINFER_CUBIN_INDEX = "https://flashinfer.ai/whl/flashinfer-cubin/"
+_FLASHINFER_CUBIN_CACHE_SUBDIR = "flashinfer-cubin"
+
+
+def _flashinfer_cubin_bootstrap(cache_root: str) -> str:
+    return f"""\
+import shutil
+import subprocess
+import tempfile
+
+flashinfer_version = importlib.metadata.version("flashinfer-python")
+cubin_root = Path({cache_root!r})
+cubin_site = cubin_root / flashinfer_version
+if not cubin_site.is_dir():
+    cubin_root.mkdir(parents=True, exist_ok=True)
+    staging = tempfile.mkdtemp(dir=cubin_root)
+    try:
+        subprocess.run(
+            [
+                "uv", "pip", "install", "--no-deps", "--python", sys.executable, "--target", staging,
+                "--find-links", {_FLASHINFER_CUBIN_INDEX!r}, f"flashinfer-cubin=={{flashinfer_version}}",
+            ],
+            check=True,
+        )
+        os.rename(staging, cubin_site)
+    except OSError:
+        # Another task on this node installed the same version first.
+        if not cubin_site.is_dir():
+            raise
+    finally:
+        # A failed install, or a copy that lost the rename to another task, stays out of the node cache.
+        shutil.rmtree(staging, ignore_errors=True)
+os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (str(cubin_site), os.environ.get("PYTHONPATH"))))
+"""
+
+
 _PYTHON_FILE_BOOTSTRAP = """\
 import runpy
 import sys
@@ -110,6 +159,19 @@ entrypoint = sys.argv.pop(1)
 runpy.run_path(entrypoint, run_name="__main__")
 """
 _AWS_CONFIG_FILE_ENV_VAR = "AWS_CONFIG_FILE"
+_RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR = "RUNAI_STREAMER_MEMORY_LIMIT"
+# RunAI 0.16.1 (the Marin fork's streamer) raises its distributed streamer to an unlimited CPU read
+# buffer per loading rank when the variable is unset; a 1.07 TB export filled its 880 GiB container
+# at 28% of loading that way. Its non-distributed loader already defaults to a 40 GB buffer and
+# rejects tensors larger than the limit, so only distributed loading gets the tighter bound.
+_MARIN_FORK_STREAMER_MEMORY_LIMIT = str(16 << 30)
+# RunAI loader options. These spellings must match what vLLM's ``serve`` parser accepts, because
+# the backend writes the default loader config and the launcher reads the resulting args.
+_VLLM_LOAD_FORMAT_OPTION = "--load-format"
+_VLLM_LOADER_EXTRA_CONFIG_OPTION = "--model-loader-extra-config"
+_RUNAI_STREAMER_LOAD_FORMAT = "runai_streamer"
+_DISTRIBUTED_LOADER_KEY = "distributed"
+_DISTRIBUTED_LOADER_CONFIG = json.dumps({_DISTRIBUTED_LOADER_KEY: True}, separators=(",", ":"))
 # The AWS error is terminal in RunAI Streamer 0.16.1: a failed ranged GET fails the whole read.
 # Detect it directly instead of waiting for the Python worker to emit the later libstreamer wrapper error.
 _RUNAI_STREAMER_READ_MARKERS = (
@@ -147,6 +209,13 @@ class VllmLauncher(Protocol):
         """Extra environment variables to overlay on the vLLM subprocess env."""
         ...
 
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
+        """Environment variables to add only when the child environment does not set them.
+
+        ``extra_cli_args`` is the vLLM serve options this launch will use.
+        """
+        ...
+
     def cache_identity(self) -> str:
         """Exact launcher inputs that can affect compilation."""
         ...
@@ -167,6 +236,9 @@ class VllmLauncherWithEnvironment:
         environment.update(self.environment)
         return environment
 
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
+        return self.launcher.default_env(extra_cli_args)
+
     def cache_identity(self) -> str:
         return self.launcher.cache_identity()
 
@@ -185,6 +257,9 @@ class PreinstalledVllm:
     def env(self) -> dict[str, str]:
         return {}
 
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
+        return {}
+
     def cache_identity(self) -> str:
         return f"preinstalled:{VLLM_FORK_REQUIREMENT}:{TPU_INFERENCE_FORK_REQUIREMENT}:{WORKER_PYTHON_VERSION}"
 
@@ -199,6 +274,15 @@ class VllmType(StrEnum):
 @dataclass(frozen=True)
 class _CudaVllmInstall:
     requirement: str
+    streamer_requirement: str
+    streamer_memory_limit: str | None
+    """``RUNAI_STREAMER_MEMORY_LIMIT`` for distributed loading with this streamer build.
+
+    ``None`` keeps the streamer's own default. RunAI 0.16.1 applies the value to each loading rank
+    and raises its distributed buffer to unlimited when unset, so the Marin fork pins a bound.
+    RunAI 0.17.1 reads it as a node total divided across the host's ranks and already defaults to
+    40 GB, so upstream keeps that default.
+    """
     torch_backend: str
     toolchain_version: str
     torch_install_args: tuple[str, ...]
@@ -216,29 +300,35 @@ class IsolatedCudaVllm:
 
     source: VllmType = VllmType.UPSTREAM
     version: str | None = None
-    """Exact PyPI pin; required for ``UPSTREAM`` and ignored for ``MARIN_FORK``."""
+    """Exact version pin; required for ``UPSTREAM`` and ignored for ``MARIN_FORK``."""
+    nightly: UpstreamVllmNightly | None = None
+    """Per-commit wheel index and CUDA build for an unreleased upstream ``version``."""
     extra_requirements: tuple[str, ...] = ()
     """Pinned vLLM plugins installed into the same isolated CUDA environment."""
     # Match the workspace interpreter so cloudpickled entrypoints stay compatible.
     python_version: str = WORKER_PYTHON_VERSION
+    release: VllmGpuRelease = VLLM_GPU_RELEASE
+    """Verified Marin fork release; callers may pin a profile without changing shared defaults."""
 
     def __post_init__(self) -> None:
         if self.source is VllmType.UPSTREAM and not self.version:
             raise ValueError("IsolatedCudaVllm(UPSTREAM) requires an explicit vLLM version.")
+        if self.nightly is not None and self.source is not VllmType.UPSTREAM:
+            raise ValueError("a vLLM nightly pin requires upstream vLLM")
 
     def _install(self) -> _CudaVllmInstall:
         if self.source is VllmType.MARIN_FORK:
-            wheel = current_vllm_gpu_wheel(VLLM_GPU_RELEASE)
-            provenance = json.dumps(
-                dataclasses.asdict(vllm_gpu_wheel_provenance(VLLM_GPU_RELEASE, wheel)), sort_keys=True
-            )
+            wheel = current_vllm_gpu_wheel(self.release)
+            provenance = json.dumps(dataclasses.asdict(vllm_gpu_wheel_provenance(self.release, wheel)), sort_keys=True)
             return _CudaVllmInstall(
                 requirement=vllm_gpu_wheel_requirement(wheel),
-                torch_backend=VLLM_GPU_RELEASE.torch_backend,
-                toolchain_version=CUDA_TOOLCHAIN_VERSION_BY_BACKEND[VLLM_GPU_RELEASE.torch_backend],
+                streamer_requirement="runai-model-streamer[s3]==0.16.1",
+                streamer_memory_limit=_MARIN_FORK_STREAMER_MEMORY_LIMIT,
+                torch_backend=self.release.torch_backend,
+                toolchain_version=CUDA_TOOLCHAIN_VERSION_BY_BACKEND[self.release.torch_backend],
                 torch_install_args=(
                     "--index",
-                    f"{_PYTORCH_WHEEL_INDEX_BASE}/{VLLM_GPU_RELEASE.torch_backend}",
+                    f"{_PYTORCH_WHEEL_INDEX_BASE}/{self.release.torch_backend}",
                     "--index",
                     f"{_PYTORCH_WHEEL_INDEX_BASE}/cpu",
                     "--index-strategy",
@@ -252,11 +342,20 @@ class IsolatedCudaVllm:
                     provenance,
                 ),
             )
+        torch_backend = _UPSTREAM_CUDA_TORCH_BACKEND if self.nightly is None else self.nightly.torch_backend
+        # A nightly's index is consulted before PyPI, so the pinned dev version resolves from it.
+        index_args = () if self.nightly is None else ("--extra-index-url", self.nightly.index_url)
         return _CudaVllmInstall(
             requirement=f"vllm[runai]=={self.version}",
-            torch_backend=_UPSTREAM_CUDA_TORCH_BACKEND,
-            toolchain_version=CUDA_TOOLCHAIN_VERSION_BY_BACKEND[_UPSTREAM_CUDA_TORCH_BACKEND],
-            torch_install_args=("--torch-backend", _UPSTREAM_CUDA_TORCH_BACKEND),
+            streamer_requirement="runai-model-streamer[s3]==0.17.1",
+            streamer_memory_limit=None,
+            torch_backend=torch_backend,
+            toolchain_version=(
+                CUDA_TOOLCHAIN_VERSION_BY_BACKEND[torch_backend]
+                if self.nightly is None
+                else self.nightly.cuda_toolchain_version
+            ),
+            torch_install_args=(*index_args, "--torch-backend", torch_backend),
             executable="vllm",
         )
 
@@ -267,11 +366,11 @@ class IsolatedCudaVllm:
             "--from",
             install.requirement,
             "--with",
-            _RUNAI_STREAMER_REQUIREMENT,
+            install.streamer_requirement,
         ]
         if self.source is VllmType.MARIN_FORK:
             # The promoted release records the CUDA torch build; pin it so a conflict cannot select CPU torch.
-            command.extend(("--with", f"torch=={VLLM_GPU_RELEASE.torch_version}"))
+            command.extend(("--with", f"torch=={self.release.torch_version}"))
         for package in _CUDA_TOOLCHAIN_PACKAGES:
             requirement = f"{package}=={install.toolchain_version}"
             command.extend(("--with", requirement))
@@ -279,11 +378,15 @@ class IsolatedCudaVllm:
             command.extend(("--with", requirement))
         command.extend(("--python", self.python_version))
         command.extend(install.torch_install_args)
+        flashinfer_bootstrap = ""
+        if self.source is VllmType.UPSTREAM:
+            cache_root = SCRATCH_CACHE_PATH if os.path.isdir(SCRATCH_CACHE_PATH) else tempfile.gettempdir()
+            flashinfer_bootstrap = _flashinfer_cubin_bootstrap(f"{cache_root}/{_FLASHINFER_CUBIN_CACHE_SUBDIR}")
         command.extend(
             (
                 "python",
                 "-c",
-                _CUDA_NVCC_BOOTSTRAP,
+                _CUDA_NVCC_BOOTSTRAP + flashinfer_bootstrap + _CUDA_EXEC,
                 install.executable,
                 *install.executable_args,
             )
@@ -298,10 +401,16 @@ class IsolatedCudaVllm:
         }
         return environment
 
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
+        streamer_memory_limit = self._install().streamer_memory_limit
+        if streamer_memory_limit is None or not _runai_streamer_loads_distributed(extra_cli_args):
+            return {}
+        return {_RUNAI_STREAMER_MEMORY_LIMIT_ENV_VAR: streamer_memory_limit}
+
     def cache_identity(self) -> str:
         install = self._install()
         toolchain_version = install.toolchain_version
-        torch_identity = VLLM_GPU_RELEASE.torch_version if self.source is VllmType.MARIN_FORK else install.torch_backend
+        torch_identity = self.release.torch_version if self.source is VllmType.MARIN_FORK else install.torch_backend
         identity = f"cuda:{install.requirement}:{self.python_version}:{torch_identity}:{toolchain_version}"
         if self.extra_requirements:
             return f"{identity}:{self.extra_requirements}"
@@ -354,6 +463,9 @@ class IsolatedTpuVllm:
         # vLLM targets CUDA unless VLLM_TARGET_DEVICE is set; the uvx build subprocess
         # inherits this from the launch environment.
         return {"VLLM_TARGET_DEVICE": "tpu"}
+
+    def default_env(self, extra_cli_args: Sequence[str]) -> dict[str, str]:
+        return {}
 
     def cache_identity(self) -> str:
         return f"tpu:{self.vllm_ref}:{self.tpu_inference_ref}:{self.python_version}:{self.torch_backend}"
@@ -689,8 +801,41 @@ def _maybe_enable_streaming(model: InferenceModelConfig) -> InferenceModelConfig
     # Default to the non-sharded streamer for maximum compatibility.
     # `runai_streamer_sharded` only works for checkpoints that are already sharded
     # into `model-rank-*-part-*.safetensors`.
-    engine_kwargs["load_format"] = "runai_streamer"
+    engine_kwargs["load_format"] = _RUNAI_STREAMER_LOAD_FORMAT
     return dataclasses.replace(model, engine_kwargs=engine_kwargs)
+
+
+def _last_serve_option_value(extra_cli_args: Sequence[str], option: str) -> str | None:
+    """Return the last value vLLM receives for ``option``.
+
+    Accepts both ``--flag value`` and ``--flag=value``, so it matches how vLLM's parser resolves a
+    repeated option.
+    """
+    value = None
+    for index, arg in enumerate(extra_cli_args):
+        name, equals, inline = arg.partition("=")
+        if normalize_vllm_option(name) != option:
+            continue
+        if equals:
+            value = inline
+        elif index + 1 < len(extra_cli_args):
+            value = extra_cli_args[index + 1]
+    return value
+
+
+def _runai_streamer_loads_distributed(extra_cli_args: Sequence[str]) -> bool:
+    """Return whether the vLLM serve args select RunAI's distributed streamer."""
+    if _last_serve_option_value(extra_cli_args, _VLLM_LOAD_FORMAT_OPTION) != _RUNAI_STREAMER_LOAD_FORMAT:
+        return False
+    loader_config = _last_serve_option_value(extra_cli_args, _VLLM_LOADER_EXTRA_CONFIG_OPTION)
+    if loader_config is None:
+        return False
+    try:
+        parsed_config = json.loads(loader_config)
+    except json.JSONDecodeError:
+        # vLLM rejects an unreadable loader config before it streams, so leave this loader unbound.
+        return False
+    return isinstance(parsed_config, dict) and parsed_config.get(_DISTRIBUTED_LOADER_KEY) is True
 
 
 def _engine_kwargs_to_cli_args(engine_kwargs: dict) -> list[str]:
@@ -700,7 +845,7 @@ def _engine_kwargs_to_cli_args(engine_kwargs: dict) -> list[str]:
         args.extend(["--dtype", str(dtype)])
     load_format = engine_kwargs.get("load_format")
     if load_format is not None:
-        args.extend(["--load-format", load_format])
+        args.extend([_VLLM_LOAD_FORMAT_OPTION, load_format])
     max_model_len = engine_kwargs.get("max_model_len")
     if max_model_len is not None:
         args.extend(["--max-model-len", str(max_model_len)])
@@ -769,8 +914,56 @@ def _get_first_model_id(server_url: str) -> str:
     return str(model_id)
 
 
+def _router_data_parallel_size(extra_cli_args: Sequence[str]) -> int:
+    """Return configured global DP size; reject balancing modes that hide ranks."""
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument(*VLLM_DATA_PARALLEL_SIZE_FLAGS, type=int, default=1)
+    parser.add_argument(*vllm_option_flags("--data-parallel-size-local"), type=int)
+    parser.add_argument(*vllm_option_flags("--data-parallel-rank"), type=int)
+    parser.add_argument(*vllm_option_flags("--data-parallel-start-rank"), type=int)
+    parser.add_argument(*vllm_option_flags("--nnodes"), type=int, default=1)
+    parser.add_argument("--headless", action="store_true")
+    parser.add_argument(*vllm_option_flags("--data-parallel-hybrid-lb"), action=argparse.BooleanOptionalAction)
+    parser.add_argument(*vllm_option_flags("--data-parallel-external-lb"), action=argparse.BooleanOptionalAction)
+    parser.add_argument(
+        *vllm_option_flags("--data-parallel-multi-port-external-lb"), action=argparse.BooleanOptionalAction
+    )
+    native_args = []
+    for arg in extra_cli_args:
+        option, equals, value = arg.partition("=")
+        native_args.append(f"{normalize_vllm_option(option)}{equals}{value}")
+    topology, _ = parser.parse_known_args(native_args)
+    local_dp = topology.data_parallel_size_local
+    if local_dp is None and topology.nnodes > 1:
+        local_dp = max(topology.data_parallel_size // topology.nnodes, 1)
+    # A rank selects external balancing; a partial local group with a start rank
+    # selects hybrid balancing even without an explicit load-balancer flag.
+    if (
+        topology.data_parallel_hybrid_lb
+        or topology.data_parallel_external_lb
+        or topology.data_parallel_multi_port_external_lb
+        or topology.data_parallel_rank is not None
+        or (
+            not topology.headless
+            and topology.data_parallel_start_rank is not None
+            and local_dp is not None
+            and local_dp != topology.data_parallel_size
+        )
+    ):
+        raise ValueError("session routing requires vLLM's global internal DP load balancer")
+    return topology.data_parallel_size
+
+
+CompilationCacheReadyHook = Callable[[VllmCompilationCacheReference | None], None]
+"""Called after cache restore and before the vLLM process launches."""
+
+
 class VllmEnvironment:
-    """Manage vLLM server lifecycle and eval-client configuration."""
+    """Manage native vLLM and an optional router.
+
+    With ``wait_for_ready=False``, call ``wait_until_ready()`` before using ``server_url``.
+    Router rank count comes from the final native arguments.
+    """
 
     def __init__(
         self,
@@ -783,7 +976,10 @@ class VllmEnvironment:
         launcher: VllmLauncher | None = None,
         compilation_cache_mode: VllmCompilationCacheMode = VllmCompilationCacheMode.MANAGED,
         extra_metric_families: frozenset[str] = frozenset(),
+        router: VllmRouterConfig | None = None,
+        router_port: int | None = None,
         wait_for_ready: bool = True,
+        on_compilation_cache_ready: CompilationCacheReadyHook | None = None,
     ) -> None:
         validate_vllm_mode_env()
         self.model_name_or_path, self.model = resolve_model_name_or_path(model)
@@ -791,11 +987,17 @@ class VllmEnvironment:
         self.port = port if port is not None else _DEFAULT_VLLM_PORT
         self.timeout_seconds = timeout_seconds
         self.extra_cli_args = [*_engine_kwargs_to_cli_args(self.model.engine_kwargs), *(extra_args or [])]
+        self._router_data_parallel_size = _router_data_parallel_size(self.extra_cli_args) if router is not None else 1
         # Default to the preinstalled vLLM on PATH (GPU task-image serving); TPU and
         # GPU-fork serving pass an isolated uvx launcher.
         self.launcher: VllmLauncher = launcher or PreinstalledVllm()
         self.compilation_cache_mode = compilation_cache_mode
+        self.on_compilation_cache_ready = on_compilation_cache_ready
         self.extra_metric_families = extra_metric_families
+        self.router_config = router
+        self.router_port = router_port
+        self.router: RunningVllmRouter | None = None
+        self._router_context = contextlib.ExitStack()
         self._ready_on_enter = wait_for_ready
 
         self.vllm_server: VllmServerHandle | None = None
@@ -825,9 +1027,13 @@ class VllmEnvironment:
         self.close()
 
     def close(self) -> None:
-        if self.vllm_server is not None:
-            self.vllm_server.stop()
-            self.vllm_server = None
+        try:
+            self._router_context.close()
+        finally:
+            self.router = None
+            if self.vllm_server is not None:
+                self.vllm_server.stop()
+                self.vllm_server = None
         self.model_id = None
         self._command = None
 
@@ -836,7 +1042,7 @@ class VllmEnvironment:
         *,
         poll_interval_seconds: float = 5,
     ) -> None:
-        """Wait once for the running vLLM process to become HTTP-ready."""
+        """Wait for native vLLM and the optional router to become HTTP-ready."""
         if self.model_id is not None:
             return
         if self.vllm_server is None:
@@ -860,6 +1066,18 @@ class VllmEnvironment:
                 extra_metric_families=self.extra_metric_families,
             )
             self.model_id = _get_first_model_id(self.vllm_server.server_url)
+            if self.router_config is not None:
+                self.router = self._router_context.enter_context(
+                    vllm_router(
+                        self.router_config,
+                        self.worker_server_url.removesuffix(OPENAI_API_SUFFIX),
+                        data_parallel_size=self._router_data_parallel_size,
+                        host=self.host,
+                        port=self.router_port,
+                        startup_timeout_seconds=self.timeout_seconds,
+                        check_dependencies=self.check_alive,
+                    )
+                )
         except Exception:
             self._report_failure_and_close("Failed to make vLLM environment ready")
             raise
@@ -881,6 +1099,7 @@ class VllmEnvironment:
             launcher=self.launcher,
             compilation_cache_mode=self.compilation_cache_mode,
             log_prefix="vllm_server_",
+            on_compilation_cache_ready=self.on_compilation_cache_ready,
         )
 
     def _report_failure_and_close(self, message: str) -> None:
@@ -898,10 +1117,30 @@ class VllmEnvironment:
             logger.warning("vLLM teardown failed after a startup failure", exc_info=True)
 
     @property
+    def command(self) -> tuple[str, ...]:
+        """Return the effective argv used to launch the native vLLM process."""
+        if self._command is None:
+            raise RuntimeError("vLLM server is not running in this environment.")
+        return tuple(self._command)
+
+    @property
     def server_url(self) -> str:
+        """OpenAI URL, including ``/v1``; routed after readiness when enabled."""
+        if self.router is not None:
+            return self.router.server_url
+        return self.worker_server_url
+
+    @property
+    def worker_server_url(self) -> str:
+        """Direct native OpenAI URL, including ``/v1``."""
         if self.vllm_server is None:
             raise RuntimeError("vLLM server is not running in this environment.")
         return self.vllm_server.server_url
+
+    @property
+    def metrics_url(self) -> str:
+        """Native worker metrics URL, including ``/metrics``, with or without routing."""
+        return f"{self.worker_server_url.removesuffix(OPENAI_API_SUFFIX)}/metrics"
 
     def debug_snapshot(self) -> dict[str, str | int | None]:
         return {
@@ -926,6 +1165,8 @@ class VllmEnvironment:
     def check_alive(self) -> None:
         if self.vllm_server is None:
             raise RuntimeError("vLLM server is not running in this environment.")
+        if self.router is not None:
+            self.router.check_alive()
         return_code = self.vllm_server.process.poll()
         if return_code is None:
             return
@@ -971,6 +1212,10 @@ _VLLM_ENV_DEFAULTS: tuple[tuple[str, str], ...] = (
     # RunAI otherwise writes no internal logs. WARNING is its default level, so this exposes the
     # final S3 exception without enabling per-request debug output.
     ("RUNAI_STREAMER_LOG_TO_STDERR", "1"),
+    # Iris delivers CoreWeave S3 credentials through an AWS credential_process profile.
+    # RunAI's default native C++ credential chain does not execute credential_process, while
+    # its boto3 session path resolves the mounted profile cleanly.
+    ("RUNAI_STREAMER_NO_BOTO3_SESSION", "0"),
     # Large object-store checkpoints can legitimately take longer than vLLM's 600-second default
     # to stream on a busy cluster. Keep the frontend alive through load and initialization; Marin's
     # outer inference readiness timeout remains the whole-server failure boundary.
@@ -998,6 +1243,8 @@ def _prepare_vllm_compilation_cache(
     mode: VllmCompilationCacheMode,
 ) -> tuple[VllmCompilationCache, dict[str, str]]:
     native_env = _vllm_env()
+    for key, value in launcher.default_env(extra_cli_args or ()).items():
+        native_env.setdefault(key, value)
     native_env.update(launcher.env())
     cache = VllmCompilationCache.prepare(
         launcher_identity=launcher.cache_identity(),
@@ -1166,6 +1413,7 @@ def _start_vllm_native_process(
     launcher: VllmLauncher,
     compilation_cache_mode: VllmCompilationCacheMode = VllmCompilationCacheMode.MANAGED,
     log_prefix: str,
+    on_compilation_cache_ready: CompilationCacheReadyHook | None = None,
 ) -> tuple[VllmServerHandle, list[str]]:
     """Start ``vllm serve`` without imposing an HTTP readiness policy."""
     extra_cli_args = _guard_vllm_eager_args(extra_cli_args)
@@ -1176,6 +1424,7 @@ def _start_vllm_native_process(
         port=port,
         extra_cli_args=extra_cli_args,
     )
+    logger.info("vLLM runtime: %s", launcher.cache_identity())
     log_dir = tempfile.mkdtemp(prefix=log_prefix)
     cache, native_env = _prepare_vllm_compilation_cache(
         model_name_or_path=model_name_or_path,
@@ -1184,11 +1433,18 @@ def _start_vllm_native_process(
         mode=compilation_cache_mode,
     )
     try:
+        if on_compilation_cache_ready is not None:
+            on_compilation_cache_ready(cache.reference())
+    except Exception:
+        cache.close()
+        shutil.rmtree(log_dir, ignore_errors=True)
+        raise
+    try:
         return (
             _launch_vllm_process(
                 command=command,
                 environment=native_env,
-                server_url=f"http://{host}:{port}/v1",
+                server_url=f"http://{host}:{port}{OPENAI_API_SUFFIX}",
                 port=port,
                 log_dir=log_dir,
                 compilation_cache=cache,

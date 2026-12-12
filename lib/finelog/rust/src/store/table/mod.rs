@@ -18,10 +18,10 @@ pub(crate) mod controller;
 pub mod flush;
 pub mod index_artifacts;
 pub mod ingest;
-mod key_bounds;
 pub mod maintenance;
 pub mod query_view;
 pub mod runtime;
+mod segment_bounds;
 pub mod segment_format;
 pub mod segment_view;
 pub mod spec_migration;
@@ -191,6 +191,11 @@ impl TableManager {
         for runtime in self.runtimes() {
             runtime.update_maintenance_profile(profile.clone());
         }
+    }
+
+    /// The acknowledgement boundary current and future tables follow.
+    pub fn ack_durability(&self) -> AckDurability {
+        *self.ack_durability.lock().unwrap()
     }
 
     /// Apply one acknowledgement boundary to current and future tables.
