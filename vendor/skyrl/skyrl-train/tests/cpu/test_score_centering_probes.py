@@ -12,6 +12,7 @@ import torch
 from skyrl_train.config.objective_spec import off_policy_correction, validate_objective
 from skyrl_train.distributed.dispatch import ActorInfo, MeshRank
 from skyrl_train.objective.correction import compute_correction
+from skyrl_train.objective.score_centering_probe import hypothetical_score_probe
 from skyrl_train.objective.losses import ppo_policy_loss
 from skyrl_train.objective.objective import build_objective_micro_batch, compute_policy_objective
 from skyrl_train.objective.reduction import step_counts
@@ -108,7 +109,7 @@ async def _ignore(groups: list[RolloutGroup]) -> None:
     pass
 
 
-def _context(config, workers, tmp_path, size, staleness=0):
+def _context(config, workers, tmp_path, size, staleness=0, policy=CONTENT_POLICY):
     uids = [str(index) for index in range(16)]
     buffer_config = RolloutBufferConfig(size, size, staleness, BatchPolicy.FULL_BATCH, None, None)
     return TrainingContext(
@@ -122,7 +123,7 @@ def _context(config, workers, tmp_path, size, staleness=0):
         ),
         buffer_config,
         _InProcessActor(RolloutBuffer(buffer_config)),
-        CONTENT_POLICY,
+        policy,
         RolloutRequestSpec.from_config(config),
         workers,
         ObjectStorePayloads(str(tmp_path)),
@@ -166,6 +167,25 @@ async def test_resume_with_probes_disabled_ignores_queued_positions(monkeypatch,
     finally:
         await context.close()
     config.trainer.algorithm.score_centering_probe.interval = 0
+    # Enabling full SC instead requires re-sampling. Sparse rows cannot supply dense candidates.
+    config.trainer.algorithm.score_centering_enabled = True
+    dense_policy = RolloutContentPolicy(
+        GroupAdmissionPolicy(
+            CONTENT_POLICY.admission.invariant,
+            rollout_logprobs_required=True,
+            student_topk_width=config.trainer.algorithm.score_centering_top_k,
+        ),
+        GroupSelectionPolicy(None),
+    )
+    dense = _context(config, Workers(), tmp_path, size=1, staleness=1, policy=dense_policy)
+    try:
+        await dense.load_state_dict(state)
+        regenerated = await dense.state_dict()
+        assert not regenerated.ready
+        assert regenerated.loader.retries[0]["uid"] == state.ready[0].verdict.uid
+    finally:
+        await dense.close()
+    config.trainer.algorithm.score_centering_enabled = False
     restored = _context(config, Workers(), tmp_path, size=1, staleness=1)
     await restored.load_state_dict(state)
     restored.start()
@@ -378,18 +398,7 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
             trainer._finish_score_probe(batch)
             metrics = trainer.all_metrics
             prefix = "score_centering_probe/"
-            # At current=old, min(p, 2*q)=[.25,.25] and the proportional tail
-            # cancels p. The first candidate leaves -.25*log(.5) per unit A.
-            unit = float(-0.25 * torch.tensor(0.5, dtype=torch.float64).log())
-            assert metrics[prefix + "unit_advantage_loss_abs_mean"] == pytest.approx(unit, abs=1e-7)
-            assert metrics[prefix + "hypothetical_loss_mean"] == pytest.approx(
-                0 if flat_rewards else unit / 3, abs=1e-7
-            )
-            assert metrics[prefix + "hypothetical_loss_abs_mean"] == pytest.approx(
-                0 if flat_rewards else unit, abs=1e-7
-            )
             assert metrics[prefix + "zero_advantage_fraction"] == pytest.approx(1 if flat_rewards else 1 / 3)
-            assert metrics[prefix + "ordinary_loss_abs_mean"] == pytest.approx(0 if flat_rewards else 2.0, abs=1e-7)
             reference_logits = current.log().requires_grad_()
             reference_logp = reference_logits.log_softmax(-1)
             # An independent dense expectation of the ordinary clipped loss's
@@ -408,7 +417,7 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
             if not flat_rewards:
                 assert metrics[prefix + "logit_correction_l1_ratio"] == pytest.approx(unit_l1 / 2, abs=1e-7)
             assert metrics[prefix + "sampled_tis_clipped_fraction"] == 1
-            assert metrics[prefix + "old_behavior_log_ratio_abs_mean"] == pytest.approx(float(np.log(4)))
+            assert metrics[prefix + "student_behavior_log_ratio_abs_mean"] == pytest.approx(float(np.log(4)))
             assert metrics[prefix + "coverage"] == 0.75
             assert metrics[prefix + "source_age_max"] == 3
             assert metrics[prefix + "long_responses"] == 1
@@ -417,7 +426,7 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
                 assert metrics[prefix + source + "_source_tokens"] == 1
                 assert metrics[prefix + "long_response/" + source + "_tokens"] == 1
             omitted = (130 - candidate_count) / 128
-            assert metrics[prefix + "current_omitted_mass_mean"] == pytest.approx(0.25 * omitted, abs=1e-7)
+            assert metrics[prefix + "student_omitted_mass_mean"] == pytest.approx(0.25 * omitted, abs=1e-7)
             assert metrics[prefix + "behavior_omitted_mass_mean"] == pytest.approx(0.75 * omitted, abs=1e-7)
             assert not any(key.startswith("score_") for key in batch)
         results.append(
@@ -438,8 +447,6 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
 
 
 def test_probe_counts_each_response_once_and_rejects_future_samples():
-    from skyrl_train.objective.score_centering_probe import hypothetical_score_probe
-
     # Two positions in the long response and only one in the short response.
     scores = torch.full((2, 2), -1.0)
     steps = torch.tensor([[3, 3], [2, -1]])

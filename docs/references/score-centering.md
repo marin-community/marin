@@ -45,6 +45,8 @@ and numeric scores over the native client. Remote inference lacks this channel.
 Use tensor and sequence parallel size one. Context parallel size one supports
 padded and packed batches. Larger context parallel sizes require packing.
 SC excludes distillation, auxiliary FTPO and other policy losses.
+If a checkpoint contains queued groups without the required K candidates,
+the loader regenerates those prompts when you resume with SC enabled.
 
 ## What the correction estimates
 
@@ -72,6 +74,10 @@ PPO detaches the coefficients and differentiates the correction only through
 current student log probabilities. The correction already includes TIS.
 PPO weights the sampled loss by TIS once, adds the correction, then applies
 the same mask, policy data weights and whole-step reduction to both terms.
+The correction is a surrogate for its gradient. When the omitted mass is
+near float32 precision, rounding can change its value substantially while
+barely changing that gradient. Avoid using the reported policy loss to
+measure the size of the gradient correction.
 
 ## Chat and generate
 
@@ -84,8 +90,8 @@ echo use vLLM's normal formatting and prompt scoring.
 
 ## Estimate the correction during ordinary PPO
 
-A probe estimates how much SC would change the loss and the gradient with
-respect to the logits at the start of an update. This lets you check the size
+A probe estimates how much SC would change the gradient with respect to
+the logits at the start of an update. This lets you check the size
 of the correction before enabling it. The optimizer still runs ordinary
 PPO with TIS. Full SC already scores every eligible position and disables
 these probes.
@@ -115,14 +121,12 @@ tensors before optimization.
 Read `score_centering_probe/coverage` as the fraction of loss tokens sampled.
 The reported means describe those positions. Rejected groups, asynchronous
 rollouts and the cap per response can change which tokens they represent.
-`hypothetical_loss_abs_mean` measures the size of the extra loss term.
 `logit_correction_l1_ratio` divides the sum of the correction's absolute
 logit gradients by the corresponding sum for ordinary PPO. The ratio is
 absent when the denominator is zero. Unit-advantage metrics use A = 1.
 These measurements cannot predict parameter updates or learning benefit.
 
-The metric names `old` and `current` both refer to the pre-update student.
-The sampled student-to-behavior log ratio compares scoring engines for
+The sampled `student_behavior_log_ratio_mean` compares scoring engines for
 fresh tokens. For stale tokens it also includes policy drift. Tokens without
 a policy stamp count as unknown.
 

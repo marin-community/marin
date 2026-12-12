@@ -1,13 +1,27 @@
 """Candidate rows survive real task execution and training-data projection."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from rigging.task_errors import RetrySettings
 from shellbox.context import ShellboxContext
 from skyrl_train.config.objective_spec import validate_objective
-from skyrl_train.rollouts.context import RolloutRequestSpec
+from skyrl_train.dynamic_sampling import GroupSelectionPolicy
+from skyrl_train.group_admission import GroupAdmissionPolicy, GroupAdvantageInvariant
+from skyrl_train.rollouts.context import RolloutRequestSpec, TrainingContext, TrainingContextState
+from skyrl_train.rollouts.loader import PromptLoaderState
+from skyrl_train.rollouts.payloads import ObjectStorePayloads
 from skyrl_train.config.utils import get_default_config
-from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
+from skyrl_train.rollouts.buffer import (
+    BatchPolicy,
+    RolloutBuffer,
+    RolloutBufferConfig,
+    RolloutContentPolicy,
+    RolloutGroup,
+    RolloutLease,
+    RolloutTask,
+)
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient
@@ -113,3 +127,52 @@ def test_score_centering_requires_token_tis_and_uses_default_candidate_width():
     algorithm.off_policy_correction = "seq_mask_tis"
     with pytest.raises(ValueError, match="token-level TIS"):
         validate_objective(config)
+
+
+@pytest.mark.asyncio
+async def test_resume_regenerates_only_prompts_missing_required_candidates(tmp_path):
+    config = RolloutBufferConfig(2, 2, 1, BatchPolicy.FULL_BATCH, None, None)
+    payloads = ObjectStorePayloads(str(tmp_path))
+    original, restored = RolloutBuffer(config), RolloutBuffer(config)
+
+    def policy(width):
+        return RolloutContentPolicy(
+            GroupAdmissionPolicy(
+                GroupAdvantageInvariant.exact_physical(physical_group_size=1),
+                rollout_logprobs_required=True,
+                student_topk_width=width,
+            ),
+            GroupSelectionPolicy(None),
+        )
+
+    writer = payloads.writer(SimpleNamespace(commit=SimpleNamespace(remote=original.commit)), policy(None))
+    await original.publish(1)
+    for uid in ("sparse", "dense"):
+        batch = {
+            "prompt_token_ids": [[1]],
+            "response_ids": [[2]],
+            "loss_masks": [[1]],
+            "rollout_logprobs": [np.array([-0.7])],
+            "rewards": [1.0],
+        }
+        if uid == "dense":
+            batch.update(student_topk_indices=[np.array([[2, 3]])], behavior_topk_logprobs=[np.array([[-0.7, -1.0]])])
+        await writer.write_rollout(await original.acquire_lease(), RolloutGroup(batch, uid, 1, {"uid": uid}))
+
+    saved = TrainingContextState(
+        PromptLoaderState({}, [{"uid": "in-flight"}]), original.snapshot().ready, str(tmp_path)
+    )
+    states = []
+    context = TrainingContext(
+        SimpleNamespace(load_state_dict=states.append),
+        config,
+        SimpleNamespace(restore=SimpleNamespace(remote=restored.restore)),
+        policy(2),
+        None,
+        None,
+        payloads,
+        rollout_spans=False,
+    )
+    await context.load_state_dict(saved)
+    assert [group.verdict.uid for group in restored.snapshot().ready] == ["dense"]
+    assert [prompt["uid"] for prompt in states[0].retries] == ["sparse", "in-flight"]

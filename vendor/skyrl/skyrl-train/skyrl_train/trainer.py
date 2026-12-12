@@ -2177,8 +2177,7 @@ class RayPPOTrainer:
             )
         # The checkpoint can contain groups generated with probes enabled.
         # Only today's configuration decides whether to score those positions.
-        elif interval := score_probe_interval(self.cfg.trainer.algorithm):
-            self.all_metrics["score_centering_probe/interval"] = float(interval)
+        elif score_probe_interval(self.cfg.trainer.algorithm):
             self.all_metrics["score_centering_probe/observed"] = 0.0
             self.all_metrics["score_centering_probe/sampled_tokens"] = 0.0
             if "score_probe_positions" in trajectory_batch:

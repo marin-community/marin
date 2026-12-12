@@ -37,13 +37,7 @@ from rigging.task_errors import (
     retry_delay,
 )
 from shellbox.context import ShellboxContext
-from shellbox.machine import (
-    CommandOutputLost,
-    MachineCancelled,
-    MachineOperationFailed,
-    MachineTerminated,
-    MachineUnavailable,
-)
+from shellbox.machine import CommandOutputLost, MachineCancelled, MachineOperationFailed, MachineTerminated, MachineUnavailable
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
 from verifyit.modes.grade_judge import JudgeConnection
@@ -532,8 +526,7 @@ class TaskRolloutWorker:
         completed = group.rollouts
         trajectory_ids = request.trajectory_ids or _unkeyed_trajectory_ids([spec.task.id for spec in lowered_tasks])
         group_ids = {
-            instance: group.group_id or uuid4().hex
-            for instance in dict.fromkeys(row.instance_id for row in trajectory_ids)
+            instance: group.group_id or uuid4().hex for instance in dict.fromkeys(row.instance_id for row in trajectory_ids)
         }
         require_logprobs = logprobs_requested(request, self.trajectory_runner_cfg)
         max_input_length = int(self.trajectory_runner_cfg.max_input_length)
@@ -577,7 +570,6 @@ class TaskRolloutWorker:
             machine_slots = (
                 self.training_machine_slots if phase == "train" and lowered.task_machine is not None else nullcontext()
             )
-
             async def run_attempt(retry_index: int) -> TrainingRollout:
                 rollout_id = uuid4().hex
                 result = None
@@ -592,7 +584,9 @@ class TaskRolloutWorker:
                                 )
                             raise
                         except GradedRolloutInterrupted as interruption:
-                            graded = GradedRollout(interruption.rollout, interruption.grade, interruption.grade_source)
+                            graded = GradedRollout(
+                                interruption.rollout, interruption.grade, interruption.grade_source
+                            )
                             # Preserve the partial attempt if failure classification raises.
                             result = replace(training_rollout(graded, lowered), stop_reason=_ERROR_STOP_REASON)
                             result = _failed_rollout(interruption, lowered, result)
@@ -638,7 +632,9 @@ class TaskRolloutWorker:
                 if self.archive is not None:
                     # The write can complete after cancellation, so transfer ownership before awaiting it.
                     finished = completed.pop(index)
-                    await asyncio.to_thread(self.archive.write_group, (finished,), group.metadata, sampling)
+                    await asyncio.to_thread(
+                        self.archive.write_group, (finished,), group.metadata, sampling
+                    )
                 logger.info("Retrying task {} after an infrastructure failure", task.id)
                 with rollout_wait("retry_backoff"):
                     await self.retry_wait(delay)
@@ -763,9 +759,7 @@ class TaskRolloutWorker:
                     failures.append(TimeoutError("Task rollouts did not stop before the shutdown deadline"))
             contexts = {self.training_machines, self.evaluation_machines}
             timeout = max(0, deadline - asyncio.get_running_loop().time())
-            results = await asyncio.gather(
-                *(context.close(timeout=timeout) for context in contexts), return_exceptions=True
-            )
+            results = await asyncio.gather(*(context.close(timeout=timeout) for context in contexts), return_exceptions=True)
             failures.extend(result for result in results if isinstance(result, Exception))
         finally:
             if self.verifier_executor is not None:

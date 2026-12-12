@@ -1,4 +1,4 @@
-"""Estimate how score centering would change ordinary PPO before an update.
+"""Estimate the score-centering logit gradient before an ordinary PPO update.
 
 The behavior policy sampled the rollout. The student is the learner scored
 before its update, so its current and PPO snapshot probabilities coincide.
@@ -95,7 +95,7 @@ def hypothetical_score_probe(
     eps_clip_low: float,
     eps_clip_high: float,
 ) -> dict[str, float]:
-    """Estimate the extra per-token loss and logit gradient at the student snapshot.
+    """Estimate the correction to each token's logit gradient at the student snapshot.
 
     PPO clipping is inactive for either advantage sign at this snapshot, so
     scale one unit-advantage correction by the finalized advantages.
@@ -114,47 +114,36 @@ def hypothetical_score_probe(
         eps_clip_low=eps_clip_low,
         eps_clip_high=eps_clip_high,
     )
-    unit_correction = terms.loss
     residual = terms.candidate_coefficients[valid]
     count = int(valid.sum())
-    # Historical metric keys use old and current for the same pre-update student.
     metrics = {
         "observed": float(count > 0),
         "sampled_tokens": float(count),
         "sampled_responses": float(valid.any(-1).sum()),
         "loss_tokens": float(loss_tokens),
         "coverage": count / loss_tokens if loss_tokens else 0.0,
-        "training_step": float(training_step),
-        "current_equals_old": 1.0,
     }
     if not count:
         return {f"score_centering_probe/{name}": value for name, value in metrics.items()}
-    unit_advantage = unit_correction[valid]
-    student_mass = student_candidates[valid].float().exp().sum(-1)
+    p = student_candidates[valid].to(residual.dtype).exp()
+    student_mass = p.sum(-1)
     behavior_mass = behavior_candidates[valid].float().exp().sum(-1)
     delta = (student_sampled - behavior_sampled)[valid]
-    values = advantages[valid] * unit_advantage
     ordinary = -advantages[valid] * delta.clamp(max=math.log(tis_cap)).exp()
-    p = student_candidates[valid].to(unit_advantage.dtype).exp()
     total = residual.sum(-1)
     unit_logit_l1 = (residual - p * total[:, None]).abs().sum(-1)
-    unit_logit_l1 += (1 - p.sum(-1)).clamp_min(0) * total.abs()
+    unit_logit_l1 += (1 - student_mass).clamp_min(0) * total.abs()
     logit_l1 = advantages[valid].abs() * unit_logit_l1
     ordinary_logit_l1 = 2 * ordinary.abs() * (1 - student_sampled[valid].exp())
     metrics.update(
         {
-            "hypothetical_loss_mean": float(values.mean()),
-            "hypothetical_loss_abs_mean": float(values.abs().mean()),
-            "unit_advantage_loss_mean": float(unit_advantage.mean()),
-            "unit_advantage_loss_abs_mean": float(unit_advantage.abs().mean()),
-            "ordinary_loss_abs_mean": float(ordinary.abs().mean()),
             "unit_advantage_logit_correction_l1_mean": float(unit_logit_l1.mean()),
             "logit_correction_l1_mean": float(logit_l1.mean()),
             "ordinary_logit_gradient_l1_mean": float(ordinary_logit_l1.mean()),
-            "current_omitted_mass_mean": float((1 - student_mass).clamp_min(0).mean()),
+            "student_omitted_mass_mean": float((1 - student_mass).clamp_min(0).mean()),
             "behavior_omitted_mass_mean": float((1 - behavior_mass).clamp_min(0).mean()),
-            "old_behavior_log_ratio_mean": float(delta.mean()),
-            "old_behavior_log_ratio_abs_mean": float(delta.abs().mean()),
+            "student_behavior_log_ratio_mean": float(delta.mean()),
+            "student_behavior_log_ratio_abs_mean": float(delta.abs().mean()),
             "sampled_tis_clipped_fraction": float((delta > math.log(tis_cap)).float().mean()),
             "zero_advantage_fraction": float((advantages[valid] == 0).float().mean()),
             "zero_tail_fraction": float(((1 - student_mass <= 0) | (1 - behavior_mass <= 0)).float().mean()),
@@ -164,7 +153,7 @@ def hypothetical_score_probe(
         metrics["logit_correction_l1_ratio"] = float(logit_l1.sum() / ordinary_logit_l1.sum())
     metrics.update(
         _coverage_by_position_and_source(
-            valid, response_positions, response_lengths, training_step, source_steps, delta, values
+            valid, response_positions, response_lengths, training_step, source_steps, delta
         )
     )
     return {f"score_centering_probe/{name}": value for name, value in metrics.items()}
@@ -177,7 +166,6 @@ def _coverage_by_position_and_source(
     training_step: int,
     source_steps: torch.Tensor,  # [B, S]
     delta: torch.Tensor,  # [valid tokens] student minus behavior log probabilities
-    values: torch.Tensor,  # [valid tokens] hypothetical loss corrections
 ) -> dict[str, float]:
     """Describe which response offsets and behavior policy versions contributed."""
     metrics = {}
@@ -199,12 +187,13 @@ def _coverage_by_position_and_source(
     for name, selected in (("fresh", known & (age == 0)), ("stale", known & (age > 0)), ("unknown", ~known)):
         metrics[f"{name}_source_tokens"] = float(selected.sum())
         if selected.any():
-            metrics[f"{name}_old_behavior_log_ratio_abs_mean"] = float(delta[selected].abs().mean())
-            metrics[f"{name}_hypothetical_loss_abs_mean"] = float(values[selected].abs().mean())
+            metrics[f"{name}_student_behavior_log_ratio_abs_mean"] = float(delta[selected].abs().mean())
         selected_long = selected & long_response
         metrics[f"long_response/{name}_tokens"] = float(selected_long.sum())
         if selected_long.any():
-            metrics[f"long_response/{name}_old_behavior_log_ratio_abs_mean"] = float(delta[selected_long].abs().mean())
+            metrics[f"long_response/{name}_student_behavior_log_ratio_abs_mean"] = float(
+                delta[selected_long].abs().mean()
+            )
     if known.any():
         metrics["source_age_mean"] = float(age[known].float().mean())
         metrics["source_age_max"] = float(age[known].max())
