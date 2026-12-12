@@ -161,6 +161,8 @@ def test_publish_cli_rebuilds_stored_measurements(
     row = marina.by_attempt("native-attempt")
     assert (row.optimizer_steps, row.elapsed_seconds, row.failed_facts) == (steps, elapsed, failed)
     assert row.status == ("failed" if failed else "succeeded")
+    if failed:
+        assert row.diagnostics.failure is None
     if control:
         assert record.index is not None
         assert row.is_control and row.preset_version == record.index.preset_version

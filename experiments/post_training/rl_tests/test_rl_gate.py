@@ -4,6 +4,7 @@ import fcntl
 import json
 import math
 import re
+import shutil
 import subprocess
 import sys
 from copy import deepcopy
@@ -48,6 +49,7 @@ from experiments.post_training.rl_tests.fixtures import (
     KL,
     RL_TEST_MARKS,
     cohort_from_fixtures,
+    compare,
     controls,
     edit_metrics,
     edit_receipt,

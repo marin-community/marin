@@ -407,7 +407,7 @@ def build_record(
         failed.append("required_gate_report")
     try:
         comparison_config = config_values(redact_value(gate.comparison_document(attempt.native.config, launch)))
-    except (InvalidComparison, KeyError):
+    except (InvalidComparison, AttributeError, KeyError, TypeError):
         if index is None:
             raise
         comparison_config = None

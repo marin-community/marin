@@ -189,6 +189,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     assert parse_qs(urlsplit(journey.page.url).fragment) == {"view": ["runs"]}
     picker.select_option("native-second")
     expect(dialog).to_contain_text("eval_lite_100@25/task_coverage")
+    expect(row).to_contain_text("Failed · eval_lite_100@25/task_coverage")
     expect(dialog.get_by_role("link", name="Hublot", exact=True)).to_have_attribute(
         "href", "/hublot/?" + urlencode({"run": record["iris_job_id"], "date": "2026-11-03"})
     )

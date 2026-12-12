@@ -30,6 +30,7 @@ from marin.execution.lazy import OUT, ArtifactStep, apply, materialized_config, 
 from marin.rl.cli import RUN_INDEX_ENV
 from marin.rl.skyrl import ArtifactHfModel
 from marin.training.training import LevanterCheckpoint
+from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance
 
 from experiments.post_training import rl as snowball
