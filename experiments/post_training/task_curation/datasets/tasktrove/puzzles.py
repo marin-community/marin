@@ -8,6 +8,8 @@ item, numbers and coordinates with the symbolic math comparator, and other answe
 """
 
 import json
+import re
+from collections import Counter
 
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import answer_task, source_defect, unsupported
@@ -33,6 +35,8 @@ ANSWER_TYPES = frozenset({"choice", "exact", "ordered_list", "number", "coords"}
 MATH_ANSWER_TYPES = frozenset({"number", "coords"})
 REWRITE_REASON = "Adapt the puzzle's answer-file delivery to the assistant response"
 
+SORT_REQUEST = re.compile(r"sort these words in (ascending|descending) order[^:]*:\s*([^\n]+)", re.IGNORECASE)
+
 RUBRIC = """
 Identify the actual puzzle, givens, requested result, and answer format. Reject absent diagrams or inputs rather than
 guessing them. Difficult reasoning alone is not a defect.
@@ -56,6 +60,23 @@ def puzzle_spec(expected: str, answer_type: str) -> Spec:
     return ExactSpec(expected=(expected,))
 
 
+def sort_direction_gold(instruction: str, gold: str) -> str | None:
+    """Repair sort order when the instruction and gold contain the same words.
+
+    The v2 archive ships ascending golds for both directions (#12722). Keep
+    the shipped gold when the words or their counts differ.
+    """
+    match = SORT_REQUEST.search(instruction)
+    if match is None:
+        return None
+    words = [item.strip() for item in match.group(2).split(",") if item.strip()]
+    requested = [item.strip() for item in gold.split(",") if item.strip()]
+    if not words or Counter(word.casefold() for word in words) != Counter(item.casefold() for item in requested):
+        return None
+    regenerated = sorted(words, reverse=match.group(1) == "descending")
+    return None if regenerated == requested else ", ".join(regenerated)
+
+
 def convert_puzzle(row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     instruction, gold = row.data["instruction"], archive_file(row.data, "tests/gold.json")
     if not instruction.strip() or gold is None:
@@ -67,6 +88,9 @@ def convert_puzzle(row: RawRow, _context: ConversionContext) -> TaskSpec | Norma
             raise ValueError("Puzzle reference must contain a nonempty answer and supported answer type")
     except (ValueError, KeyError, TypeError) as error:
         return unsupported("invalid_puzzle_key", str(error))
+    regenerated = sort_direction_gold(instruction, expected) if answer_type == "ordered_list" else None
+    if regenerated is not None:
+        expected = regenerated
     task = answer_task(
         row, prompt=replace_phrases(instruction, ANSWER_FILE_DELIVERY), spec=puzzle_spec(expected, answer_type)
     )
@@ -90,7 +114,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 tags=("agentic", "multi-turn"),
                 notes=(
                     "Numeric compare on real puzzles. Gold lives in /tests, which the harness must hide; "
-                    "fine under the new grader."
+                    "fine under the new grader. v3 regenerates Alphabetical_sorting golds in the requested "
+                    "direction; the v2 gold key is ascending regardless of direction (#12722)."
                 ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),
@@ -98,7 +123,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-puzzles",
                 source=tasktrove_source(PUZZLES_CONFIG),
                 convert=TaskTroveConverter(PUZZLES_CONFIG, convert_puzzle),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=Controls(golden=reference_reply),

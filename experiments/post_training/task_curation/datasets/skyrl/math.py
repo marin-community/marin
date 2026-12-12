@@ -198,9 +198,78 @@ def convert_dapo_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     return _message_math_task(row, messages, str(reward["ground_truth"]), evidence)
 
 
+def _problem_key(problem: str) -> str:
+    """The casefolded problem text without whitespace; fix tables and lookups share it."""
+    return re.sub(r"\s+", "", problem).casefold()
+
+
+DEEPSCALER_REFERENCE_FIXES: dict[str, str] = {
+    _problem_key(problem): answer
+    for problem, answer in {
+        # "3510" is not the closest multiple of 15 to 3500 (3495 is 5 away; 3510 is 10 away).
+        "What multiple of 15 is closest to 3500?": "3495",
+        # For these points on a unit regular tetrahedron, PQ^2 = 5/9. The shipped label is 2/3.
+        (
+            "Given a regular tetrahedron with vertices $A, B, C$, and $D$ and edge length 1, where point $P$ "
+            "lies on edge $AC$ one third of the way from vertex $A$ to vertex $C$, and point $Q$ lies on edge "
+            "$BD$ one third of the way from vertex $B$ to vertex $D$, calculate the least possible distance "
+            "between points $P$ and $Q$."
+        ): r"\frac{\sqrt{5}}{3}",
+        # The upstream release carries this problem twice with labels 1000 and 2000; counting
+        # b1 <= 3000 with b1 < b2, b3, b4 gives 1000 (exactly the b1 = 1 mod 3 class).
+        (
+            "Let $b_1, b_2, \\ldots$ be a sequence determined by the rule $b_n= \\frac{b_{n-1}}{3}$ if $b_{n-1}$ "
+            "is divisible by 3, and $b_n = 2b_{n-1} + 2$ if $b_{n-1}$ is not divisible by 3. Determine how many "
+            "positive integers $b_1 \\le 3000$ are such that $b_1$ is less than each of $b_2$, $b_3$, and $b_4$."
+        ): "1000",
+        # Same problem shipped with labels -3/4 and -4/3; the expression is identically -4/3 under the
+        # constraint (p - q)(r - s)/((q - r)(s - p)) = 3/7.
+        (
+            "Let $p,$ $q,$ $r,$ $s$ be real numbers such that \\[\\frac{(p - q)(r - s)}{(q - r)(s - p)} = "
+            "\\frac{3}{7}.\\]Find the sum of all possible values of \\[\\frac{(p - r)(q - s)}{(p - q)(r - s)}.\\]"
+        ): r"-\frac{4}{3}",
+        # 10!/(2^6 * 3^3) = 2100; the release also ships this problem labelled 1050 and 350.
+        "Find $n$ such that $2^6 \\cdot 3^3 \\cdot n = 10!$.": "2100",
+        # Residues mod 5: 20 + 20 from classes {1} and {2}, plus one element of class 0 = 41; the
+        # release also ships 40 and 60.
+        (
+            "Let $T$ be a subset of $\\{1,2,3,...,100\\}$ such that no pair of distinct elements in $T$ has a "
+            "sum divisible by $5$. What is the maximum number of elements in $T$?"
+        ): "41",
+    }.items()
+}
+"""Hand-verified label corrections for DeepScaleR rows (#12728): the key is the whitespace-stripped,
+casefolded problem and the value is the corrected reference."""
+
+DEEPSCALER_REJECTED_PROBLEMS: frozenset[str] = frozenset(
+    _problem_key(problem)
+    for problem in (
+        # cos A + cos B cos C = sin B sin C < 1 on nondegenerate triangles, so no maximum exists; the
+        # release ships this problem with two different labels (5/2 is impossible, 1/sqrt(2) is not the
+        # supremum), so the reference is unusable rather than fixable.
+        ("Among all triangles $ABC,$ find the maximum value of $\\cos A + \\cos B \\cos C.$"),
+    )
+)
+
+
 def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    problem, reference = row.data.get("problem"), row.data.get("answer")
+    if not isinstance(problem, str):
+        return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
+    key = _problem_key(problem)
+    if key in DEEPSCALER_REJECTED_PROBLEMS:
+        return source_defect(
+            "ill_posed_reference", "ill-posed problem: no maximum exists and the shipped labels disagree"
+        )
+    corrected = DEEPSCALER_REFERENCE_FIXES.get(key)
+    if corrected is None or corrected == reference:
+        return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
+    # A hand-verified wrong label: grade against the corrected value and keep the shipped label as evidence.
     return math_answer_task(
-        row, prompt=row.data.get("problem"), answer=row.data.get("answer"), evidence=_fields(row, SOLUTION_FIELDS)
+        row,
+        prompt=problem,
+        answer=corrected,
+        evidence={**_fields(row, SOLUTION_FIELDS), "shipped_reference": reference},
     )
 
 
@@ -290,7 +359,7 @@ def convert_svamp(row: RawRow, _context: ConversionContext) -> TaskSpec | Import
 
 @dataclass(frozen=True)
 class MathSource:
-    ("One SkyRL math source; ``controls=None`` for numeric answers the structural checks " "cover.")
+    """One SkyRL math source; ``controls=None`` for numeric answers the structural checks cover."""
 
     name: str
     source: HfSource | UrlSource
@@ -299,6 +368,8 @@ class MathSource:
     rubric: str
     controls: Controls | None = MATH_CONTROLS
     info: SourceInfo = field(kw_only=True)
+    version: str = "1"
+    """Recipe version; bumped when a source's conversion is repaired so its variant re-mints."""
 
 
 SOURCES = (
@@ -403,6 +474,7 @@ SOURCES = (
         convert_deepscaler,
         IntendedUse.TRAIN,
         DEEPSCALER_RUBRIC,
+        version="2",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="deepscaler",
@@ -574,7 +646,7 @@ def math_source(source: MathSource) -> RlDataSource[CurationRecipe]:
             name=source.name,
             source=source.source,
             convert=source.convert,
-            version="1",
+            version=source.version,
             intended_use=source.intended_use,
             rubric=source.rubric,
             controls=source.controls,

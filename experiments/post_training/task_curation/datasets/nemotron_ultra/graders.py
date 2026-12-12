@@ -11,6 +11,7 @@ an unavailable live environment or cohort grader retain a ``NoGrader`` contract.
 import copy
 import json
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -414,6 +415,15 @@ def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> Normalized
     return replace(normalized, task=task)
 
 
+ABSENT_CONTEXT_REFERENCE = re.compile(
+    r"\bthe passage\b|\bin the passage\b|\bthe excerpt\b|\bthe transcript\b|\bthe document\b"
+    r"|\bcited in the\b|\bthe study\b|\bthe text\b(?!/)|\bthe abstract\b",
+    re.IGNORECASE,
+)
+"""A question that cites prose context the abstention contract does not carry (#12712): the upstream
+source stripped its retrieval passages, so such rows can only be answered by abstaining."""
+
+
 def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Score abstention and semantic correctness with the source's three-way judge prompt."""
     request = text_request(row.data, (ABSTENTION_AGENT,))
@@ -423,6 +433,11 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
     answer = request.contract.get("answer")
     if not isinstance(question, str) or not question.strip() or not isinstance(answer, str) or not answer.strip():
         return source_defect("invalid_abstention_contract", "Abstention rows require a nonempty question and answer")
+    if ABSENT_CONTEXT_REFERENCE.search(question):
+        return source_defect(
+            "missing_referenced_context",
+            "The question cites a passage, article, study or document that the row does not carry",
+        )
     spec = JudgeSpec(
         references=(answer,),
         question=question,
