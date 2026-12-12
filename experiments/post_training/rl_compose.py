@@ -10,6 +10,7 @@ import os
 from collections.abc import Iterator
 from dataclasses import asdict, fields, replace
 from datetime import datetime
+from fractions import Fraction
 from pathlib import Path, PurePosixPath
 
 import click
@@ -592,10 +593,17 @@ def run_spec(
     if holdout is not None:
         training_selection = curriculum_holdout_step(training_selection, holdout)
     chosen = preset.evaluations
-    if preset.batch_mix is not None:
+    # A holdout's remainder cannot guarantee the selection's per-family pools (see curriculum_preset).
+    shares = summary.get("training_family_shares") if holdout is None else None
+    batch_mix = (
+        presets.BatchMix({family: Fraction(share) for family, share in shares.items()})
+        if shares is not None
+        else preset.batch_mix
+    )
+    if batch_mix is not None:
         assert isinstance(workload, presets.Training)
         try:
-            groups = preset.batch_mix.groups(
+            groups = batch_mix.groups(
                 workload.plan.train_batch_size,
                 {family for family, rows in summary.get("training_family_counts", {}).items() if rows > 0},
             )

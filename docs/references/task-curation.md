@@ -132,6 +132,8 @@ default selection's `full_validation.parquet` in `exclusions`.
 [Snowball 100K](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k.json) pins the development panel.
 [Snowball 100K agentic](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_sets/snowball-100k-agentic.json) pins EvalLite.
 Optional `source_limits` must cover the sources and sum to the family quotas.
+Optional `family_mix` sets how RL training batches divide prompt groups among families: `proportional` (the default) sets no per-batch quota, `uniform` gives each family an equal share, and a mapping such as `{"agentic": "1/2", "nonagentic": "1/2"}` gives explicit shares that cover every family and sum to 1.
+The selection publishes the resolved shares as `training_family_shares` in its summary, and the RL runner turns them into whole prompt groups per family at the run's batch size.
 The launcher checks the candidate's development panel and the preset's full EvalLite exclusion.
 
 `lock NAME --adopt VERSION` checks the stored recipe and records its version and current source pins without rebuilding.

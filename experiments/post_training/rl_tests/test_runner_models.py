@@ -92,6 +92,18 @@ def test_mixed_candidate_derives_family_batches_and_required_credentials(selecti
     }
 
 
+def test_selection_family_shares_set_family_batches(selection):
+    summary_path = Path(selection.path()) / "summary.json"
+    summary = json.loads(summary_path.read_text())
+    summary["training_family_shares"] = {"agentic": "3/8", "nonagentic": "5/8"}
+    summary_path.write_text(json.dumps(summary))
+    preset = SNOWBALL.by_name["train-medium-agentic"]
+    run = rl.build_experiment(preset, table=SNOWBALL, tasks=selection, settings=("trainer.train_batch_size=128",))
+    assert run.inputs is not None
+    buffer = rl_gate.compose_preset(preset, run.inputs)["skyrl"]["trainer"]["rollout_buffer"]
+    assert buffer["groups_per_family"] == {"agentic": 48, "nonagentic": 80}
+
+
 @pytest.mark.parametrize(
     ("path", "value", "error"),
     [

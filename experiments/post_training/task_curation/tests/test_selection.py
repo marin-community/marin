@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -73,6 +74,7 @@ from experiments.post_training.task_curation.selection import (
     TRAIN_FILENAME,
     VALIDATION_FILENAME,
     EvalLiteRecipe,
+    FamilyMix,
     GraderKind,
     HeldoutSource,
     PanelFormat,
@@ -538,6 +540,7 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
             admitted_skip.model_copy(update={"format": PanelFormat.TASK_DIGEST}),
         ),
         admitted_graders=LOCAL_GRADERS | {GraderKind.HARNESS},
+        family_mix={"agentic": Fraction(1, 4), "nonagentic": Fraction(3, 4)},
     )
     curated = {
         one_turn: admitted_source(tmp_path / "curated", [one_turn_task, skipped_admitted], task_json=schema_030_json)
@@ -566,6 +569,7 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
     assert summary["source_counts"][one_turn]["skipped"] == 1
     assert set(summary["skipped_task_ids"]) == {skipped.id, skipped_admitted.id}
     assert summary["harness_graded_datasets"] == ["long-loop-smartie-swesmith"]
+    assert summary["training_family_shares"] == {"agentic": "1/4", "nonagentic": "3/4"}
     assert summary["grader_kind_counts"]["train"]["harness"] == 1
     assert summary["source_counts"][release.uri] == {
         "input": 4,
@@ -978,6 +982,36 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, fault, message):
         run(step)
     assert message in error_chain(error.value)
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
+
+
+@pytest.mark.parametrize(
+    "family_mix",
+    [
+        {"agentic": Fraction(1, 2)},
+        {"agentic": Fraction(1, 2), "nonagentic": Fraction(1, 4)},
+        {"agentic": Fraction(0), "nonagentic": Fraction(1)},
+    ],
+    ids=["missing-family", "short-sum", "zero-share"],
+)
+def test_selection_refuses_family_shares_that_do_not_split_the_batch(tmp_path, family_mix):
+    release = released_training(tmp_path / "release.parquet", source_task("agent-task"))
+    settings = released_recipe(
+        release,
+        sources={"fixture:first": "nonagentic"},
+        family_limits={"agentic": 1, "nonagentic": 1},
+        family_mix=family_mix,
+    )
+    with pytest.raises(ValueError, match="Family shares must cover exactly the families"):
+        task_selection_step({"fixture:first": ArtifactStep.adopt("curated/first", "2026.11.19.1", "/fixture")}, settings)
+
+
+def test_uniform_family_mix_splits_the_batch_equally(tmp_path):
+    settings = recipe(tmp_path).model_copy(update={"family_limits": {"calendar": 1, "math": 1, "code": 2}})
+    assert selection_module.family_shares(settings.model_copy(update={"family_mix": FamilyMix.UNIFORM})) == {
+        "calendar": Fraction(1, 3),
+        "code": Fraction(1, 3),
+        "math": Fraction(1, 3),
+    }
 
 
 def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:

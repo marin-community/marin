@@ -428,6 +428,7 @@ class Preset:
     retention: SkyRLRetentionPolicy
     temporary_output: bool = False
     export: CheckpointPolicy = "none"
+    # Applies when the training selection publishes no family shares or the run holds out training rows.
     batch_mix: BatchMix | None = None
     held_out_tasks: str | None = None
     checkpoint_evaluation: tuple[CheckpointCohort, ...] = ()
