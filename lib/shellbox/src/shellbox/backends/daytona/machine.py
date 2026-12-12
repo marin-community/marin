@@ -67,6 +67,7 @@ from shellbox.machine import (
     ExitReason,
     MachineCapability,
     MachineDiskFull,
+    MachineOperationFailed,
     MachineSpec,
     MachineStartupRefused,
     MachineTerminated,
@@ -113,6 +114,40 @@ STOP_COMMAND = (
     'case "$pid" in ""|*[!0-9]*) exit 1;; esac; '
     '[ "$pid" -gt 1 ] || exit 1; set -- "$pid"; ' + KILL_PROCESS_GROUP_COMMAND + ' && exit 0; fi; [ -f "$completed" ]'
 )
+
+
+# An offline sandbox may reach only TEST-NET-1 (RFC 5737), which is never routed. On the Daytona RL account,
+# ``network_block_all=True`` was measured (2026-12-11) to leave outbound TCP open, both on a running sandbox for over
+# five minutes and on a sandbox created with it, while this allow-list closed egress within about five seconds.
+CUTOFF_ALLOW_LIST = "192.0.2.0/24"
+OFFLINE_NETWORK: Mapping[str, str | bool] = {"network_allow_list": CUTOFF_ALLOW_LIST}
+CUTOFF_TIMEOUT = 60.0
+CUTOFF_POLL = 5.0
+# One probe tries each target for at most 5 s; a probe that has not answered by then has stalled.
+CUTOFF_PROBE_TIMEOUT = 30.0
+PROBE_OPEN = "OPEN"
+PROBE_CLOSED = "CLOSED"
+PROBE_UNAVAILABLE = "NO_PROBE"
+# Only an explicit CLOSED counts as offline; a missing tool or any other output fails closed.
+EGRESS_PROBE_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443))
+
+
+def egress_probe(targets: tuple[tuple[str, int], ...]) -> str:
+    """A root script that prints OPEN if any target accepts a TCP connection, CLOSED if none does.
+
+    Before probing it proves the probe works: a connection to a closed loopback port must be refused. A bash
+    without ``/dev/tcp`` support or a missing ``timeout`` prints NO_PROBE instead of a false CLOSED.
+    """
+    tools = f"command -v timeout >/dev/null && command -v bash >/dev/null || {{ echo {PROBE_UNAVAILABLE}; exit 0; }}"
+    control = (
+        "case $(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/1' 2>&1) in "
+        f"*'onnection refused'*) ;; *) echo {PROBE_UNAVAILABLE}; exit 0;; esac"
+    )
+    attempts = "; ".join(
+        f"timeout 5 bash -c 'exec 3<>/dev/tcp/{address}/{port}' 2>/dev/null && {{ echo {PROBE_OPEN}; exit 0; }}"
+        for address, port in targets
+    )
+    return f"{tools}; {control}; {attempts}; echo {PROBE_CLOSED}"
 
 
 def _control_command(script: str) -> str:
@@ -295,7 +330,11 @@ class DaytonaNetworkPolicy:
         return cls(DaytonaNetworkMode(policy["mode"]), policy.get("value"))
 
     def parameters(self) -> dict[str, str | bool]:
-        """Return the provider's mutually exclusive network policy fields."""
+        """Return the provider's mutually exclusive network policy fields.
+
+        ``BLOCK_ALL`` is sent as the unroutable allow-list, because the provider's own block-all setting does not
+        stop egress.
+        """
         mode = DaytonaNetworkMode(self.mode)
         if mode in (DaytonaNetworkMode.NETWORK_ALLOW_LIST, DaytonaNetworkMode.DOMAIN_ALLOW_LIST):
             if not self.value:
@@ -303,7 +342,9 @@ class DaytonaNetworkPolicy:
             return {mode.value: self.value}
         if self.value is not None:
             raise ValueError(f"{self.mode} does not accept an allow list")
-        return {"network_block_all": mode == DaytonaNetworkMode.BLOCK_ALL}
+        if mode == DaytonaNetworkMode.BLOCK_ALL:
+            return dict(OFFLINE_NETWORK)
+        return {"network_block_all": False}
 
 
 def _json_error_response(error: DaytonaError) -> bool:
@@ -378,6 +419,30 @@ class DaytonaMachine(ProcessMachine):
     async def _control(self, script: str):
         """Run a root command that is safe to run twice, repeating a request that failed in transit."""
         return await retry_transient(lambda: self.sandbox.process.exec(_control_command(script), cwd=CONTROL_CWD))
+
+    async def _require_no_egress(self) -> None:
+        """Prove from inside the sandbox, as root, that public IPv4 addresses refuse TCP connections.
+
+        The provider applies a network policy asynchronously, so the probe repeats every ``CUTOFF_POLL`` seconds for
+        up to ``CUTOFF_TIMEOUT`` seconds. Only an explicit CLOSED passes; OPEN, NO_PROBE or a failed probe raises.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CUTOFF_TIMEOUT
+        while True:
+            try:
+                async with asyncio.timeout(CUTOFF_PROBE_TIMEOUT):
+                    probe = await self._control(egress_probe(EGRESS_PROBE_TARGETS))
+            except TimeoutError as error:
+                raise MachineOperationFailed("The Daytona sandbox's egress probe did not answer") from error
+            # The provider may print shell diagnostics, such as a failed getcwd, before the script's answer.
+            answer = (probe.result.strip().splitlines() or [""])[-1]
+            if (probe.exit_code == 0 and answer != PROBE_OPEN) or loop.time() >= deadline:
+                break
+            await asyncio.sleep(CUTOFF_POLL)
+        if probe.exit_code or answer != PROBE_CLOSED:
+            raise MachineOperationFailed(
+                f"The Daytona sandbox has egress although its network is blocked: {probe.result.strip()!r}"
+            )
 
     async def _require_user_switch(self) -> None:
         if self._user_switch_checked:
@@ -891,6 +956,8 @@ class DaytonaMachineFactory(MachineFactory):
         self.create_timeout = create_timeout
         self.output_collection_timeout = output_collection_timeout
         self._online_network = {"network_block_all": False} if network_policy is None else network_policy.parameters()
+        # A ``block_all`` policy makes every spec offline, including specs that allow the network.
+        self._online_blocks_all = self._online_network == OFFLINE_NETWORK
         self.image_build = image_build
 
     def _clients(self) -> Callable[[], AsyncDaytona]:
@@ -908,11 +975,15 @@ class DaytonaMachineFactory(MachineFactory):
             raise UnsupportedMachineSpec(UNSUPPORTED_USER_GROUP)
         return source
 
-    def _network_parameters(self, spec: MachineSpec) -> dict[str, str | bool]:
-        network = self._online_network if spec.network is NetworkPolicy.ALLOW else {"network_block_all": True}
-        if network.get("network_block_all") and MachineCapability.NETWORK in spec.capabilities:
+    def _offline(self, spec: MachineSpec) -> bool:
+        return spec.network is not NetworkPolicy.ALLOW or self._online_blocks_all
+
+    def _network_parameters(self, spec: MachineSpec) -> Mapping[str, str | bool]:
+        if not self._offline(spec):
+            return self._online_network
+        if MachineCapability.NETWORK in spec.capabilities:
             raise UnsupportedMachineSpec("Daytona guest policy blocks required network access")
-        return network
+        return OFFLINE_NETWORK
 
     def matches(self, spec: MachineSpec) -> bool:
         try:
@@ -993,5 +1064,7 @@ class DaytonaMachineFactory(MachineFactory):
             )
             if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
                 await machine._require_user_switch()
+            if self._offline(spec):
+                await machine._require_no_egress()
             machine.resources = lifetime.pop_all()
             return machine
