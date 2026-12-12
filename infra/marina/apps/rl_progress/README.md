@@ -8,6 +8,21 @@ to see other experiments. Filter by kind, status, user, preset or name, issue nu
 or whether the attempt started in the past 7 or 30 days. The URL hash keeps the
 table filters when you share the page.
 
+**Overview** shows completed main controls on the current version, the last observed
+nightly result, pending handoffs, and runs beyond twice the median completed control
+duration. **Presets** adds version markers, a task-family selector, and optional
+control spread, step-0 references and truncation. A control band uses the sample
+standard deviation of up to five recent eligible controls when their scores share
+an evaluation identity. Points show the candidate's difference in control SD units.
+Speed presets show the recorded phase medians. Asynchronous phases can overlap.
+
+Use **Compare** to select two attempts from the plot or table. The comparison shows
+both attempts and the configuration keys that differ. **Runs** sorts by the last
+recorded kept storage size. Hublot opens by native run ID and includes the Rollouts
+tab link for attempts with an archived agentic rollout. **Compute** groups reserved
+compute and failures by terminal week and preset. Storage totals count each listed
+output root once. Missing storage, timing and inference telemetry appears as unavailable.
+
 The table starts with the newest 50 matching runs. **Show more** adds the next 50.
 Each row has an attempt picker and links to recorded W&B, Grafana, issue, commit,
 and Iris details. Click the row or press Enter to open its selected attempt.

@@ -165,6 +165,9 @@ class LocalLaunchBackend:
             (checkpoint_root / CHECKPOINT_MARKER_FILENAME).write_text(self.checkpoint_marker)
         status = SimpleNamespace(
             state=JobState(self.outcome.job_state),
+            tasks=(),
+            error_message="",
+            exit_code=self.outcome.exit_code,
             started_at=Timestamp.from_seconds(datetime(2026, 11, 7, 1, tzinfo=timezone.utc).timestamp()),
             finished_at=Timestamp.from_seconds(datetime(2026, 11, 7, 2, tzinfo=timezone.utc).timestamp()),
         )

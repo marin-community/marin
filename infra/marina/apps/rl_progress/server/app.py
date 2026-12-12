@@ -5,8 +5,8 @@
 
 import gzip
 import json
-import re
 from collections.abc import Iterable, Iterator
+from datetime import UTC, datetime
 from threading import Lock
 from typing import Any
 
@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from finestore.rl.rl_progress import (
     AttemptCompute,
     AttemptSummary,
+    ControlHealth,
     completed_controls,
     iris_allocation,
     iris_window_seconds,
@@ -23,6 +24,8 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import ProgrammingError
+
+from .analytics import configuration_changes, preset_view
 
 _RETAINED_FIELDS = (
     "issue",
@@ -37,8 +40,10 @@ _RETAINED_FIELDS = (
     "base_preset_version",
     "launch_config",
     "compute",
+    "diagnostics",
 )
-_TRACKER_STATISTIC = re.compile(r"family_mean|mean|family/[^/]+/mean")
+_TRACKER_STATISTICS = frozenset(("family_mean", "mean"))
+_TRACKER_COMPARISON_FIELDS = ("metric", "role", "control", "run", "delta_percent", "noise_percent", "passes")
 _TRACKER_FIELDS = (
     "run_id",
     "native_run_id",
@@ -107,10 +112,46 @@ _UPSERT = text(
             SELECT jsonb_object_agg(key, COALESCE(NULLIF(EXCLUDED.record -> key, 'null'::jsonb),
                                                   rl_runs.record -> key, 'null'::jsonb))
             FROM unnest(CAST(:retained_fields AS text[])) AS retained(key)
-        )
+        ) || CASE
+            WHEN EXCLUDED.record -> 'diagnostics' IS NOT NULL
+                AND EXCLUDED.record #>> '{diagnostics,storage_bytes}' IS NULL
+                AND rl_runs.record #>> '{diagnostics,storage_bytes}' IS NOT NULL
+            THEN jsonb_build_object('diagnostics', jsonb_set(EXCLUDED.record -> 'diagnostics',
+                '{storage_bytes}', rl_runs.record #> '{diagnostics,storage_bytes}'))
+            ELSE '{}'::jsonb END
       END
     RETURNING record"""
 )
+_VIEW_MODEL = "COALESCE(tracker->>'model', '')"
+_VIEW_PRESET = "COALESCE(tracker->>'series', '')"
+_VIEW_GROUP = f"{_VIEW_MODEL}, {_VIEW_PRESET}"
+_VIEW_ROWS = text(
+    f"""SELECT {_VIEW_GROUP}, jsonb_agg(
+        (record - 'grader_report' - 'launch_config') || jsonb_build_object(
+            'compute', tracker -> 'compute',
+            'launch_config', CASE WHEN tracker ->> 'branch' = 'main' AND tracker ->> 'is_control' = 'true'
+                THEN record -> 'launch_config' END
+        )) FROM rl_runs
+    WHERE tracker_imported_at = imported_at AND NOT jsonb_exists(tracker, 'error')
+        AND (CAST(:model AS text) IS NULL OR ({_VIEW_GROUP}) = (:model, :preset))
+    GROUP BY {_VIEW_GROUP}"""
+)
+_VIEW_UPSERT = text(
+    """INSERT INTO rl_tracker_views (model, preset, projection)
+    VALUES (:model, :preset, CAST(:projection AS jsonb))
+    ON CONFLICT (model, preset) DO UPDATE SET projection = EXCLUDED.projection"""
+)
+
+
+def _update_views(connection: Connection, model: str | None = None, preset: str | None = None) -> None:
+    groups = connection.execute(_VIEW_ROWS, {"model": model, "preset": preset}).all()
+    if model is not None and not groups:
+        connection.execute(
+            text("DELETE FROM rl_tracker_views WHERE model = :model AND preset = :preset"),
+            {"model": model, "preset": preset},
+        )
+    for name, series, rows in groups:
+        connection.execute(_VIEW_UPSERT, {"model": name, "preset": series, "projection": json.dumps(preset_view(rows))})
 
 
 def migrate(connection: Connection) -> None:
@@ -136,7 +177,8 @@ def migrate(connection: Connection) -> None:
     connection.execute(
         text(
             "UPDATE rl_runs SET tracker_imported_at = NULL "
-            "WHERE tracker_imported_at IS NOT NULL AND NOT (tracker ?| ARRAY['compute', 'error'])"
+            "WHERE tracker_imported_at IS NOT NULL AND NOT jsonb_exists(tracker, 'error') "
+            "AND tracker ->> 'projection_version' IS DISTINCT FROM '2'"
         )
     )
     projections = [
@@ -150,6 +192,24 @@ def migrate(connection: Connection) -> None:
     ]
     if projections:
         connection.execute(_STORE_TRACKER, projections)
+    connection.execute(
+        text(
+            """CREATE TABLE IF NOT EXISTS rl_tracker_views (
+            model text NOT NULL, preset text NOT NULL, projection jsonb NOT NULL,
+            PRIMARY KEY (model, preset)
+        )"""
+        )
+    )
+    connection.execute(
+        text(
+            """CREATE TABLE IF NOT EXISTS rl_control_health (
+            model text NOT NULL, preset text NOT NULL, report jsonb NOT NULL,
+            PRIMARY KEY (model, preset)
+        )"""
+        )
+    )
+    connection.execute(text(f"CREATE INDEX IF NOT EXISTS rl_runs_preset ON rl_runs (({_VIEW_MODEL}), ({_VIEW_PRESET}))"))
+    _update_views(connection)
 
 
 def _validated_record(row) -> tuple[dict, AttemptSummary]:
@@ -164,6 +224,7 @@ def _validated_record(row) -> tuple[dict, AttemptSummary]:
 
 def _tracker_record(record: dict, summary: AttemptSummary, allocation: object) -> dict:
     result = {field: record[field] for field in _TRACKER_FIELDS if field in record}
+    result["projection_version"] = 2
     compute = summary.compute
     if compute is None:
         iris_seconds = iris_window_seconds(summary.started_at, summary.completed_at)
@@ -177,18 +238,25 @@ def _tracker_record(record: dict, summary: AttemptSummary, allocation: object) -
             allocation, reserved_seconds=iris_seconds, training_seconds=training_seconds
         )
     result["compute"] = compute.model_dump(mode="json", exclude={"step_gpu_hours"}) if compute else None
+    if summary.diagnostics:
+        if summary.diagnostics.failure:
+            result["failure_reason"] = summary.diagnostics.failure
+        if summary.diagnostics.rollout_archive:
+            result["rollout_archive"] = True
     result["evaluations"] = [
         {"run": evaluation.get("run"), "evaluation_score": evaluation["evaluation_score"]}
         for evaluation in record.get("evaluations", ())
-        if (score := evaluation.get("evaluation_score"))
-        and score["final"]
-        and _TRACKER_STATISTIC.fullmatch(score["statistic"])
+        if (score := evaluation.get("evaluation_score")) and score["final"] and score["statistic"] in _TRACKER_STATISTICS
     ]
     if report := record.get("gate_result"):
         result["gate_result"] = {
             field: report[field] for field in ("verdict", "effect", "reason", "replicates", "invariants")
         }
-        result["gate_result"]["comparisons"] = [row for row in report["comparisons"] if row["role"] != "slice"]
+        result["gate_result"]["comparisons"] = [
+            {field: row[field] for field in _TRACKER_COMPARISON_FIELDS if row.get(field) is not None}
+            for row in report["comparisons"]
+            if row["role"] != "slice"
+        ]
     return result
 
 
@@ -227,6 +295,7 @@ def _listing(entries: Iterable[tuple[dict, AttemptSummary | None]], *, tracker: 
             summaries.append(AttemptSummary.model_construct(**record))
         if tracker:
             record.pop("base_commit", None)
+            record.pop("projection_version", None)
         records.append(record)
     controls = {(summary.run_id, summary.attempt_id) for summary in completed_controls(summaries)}
     for record in records:
@@ -257,6 +326,11 @@ def create_api(services):
             with engine.begin() as connection:
                 # Assign import times in commit order across publisher processes.
                 connection.execute(text("LOCK TABLE rl_runs IN SHARE ROW EXCLUSIVE MODE"))
+                identity = {"run_id": summary.run_id, "attempt_id": summary.attempt_id}
+                previous_group = connection.execute(
+                    text(f"SELECT {_VIEW_GROUP} FROM rl_runs WHERE run_id = :run_id AND attempt_id = :attempt_id"),
+                    identity,
+                ).one_or_none()
                 incoming = summary.model_dump(mode="json")
                 if older_publication:
                     del incoming["commit"]
@@ -300,6 +374,10 @@ def create_api(services):
                         "tracker": json.dumps(tracker, allow_nan=False),
                     },
                 )
+                group = summary.model or "", summary.series or ""
+                _update_views(connection, *group)
+                if previous_group is not None and tuple(previous_group) != group:
+                    _update_views(connection, *previous_group)
                 if older_publication:
                     response = {key: normalized.get(key, incoming.get(key)) for key in record}
                     groups = (
@@ -363,12 +441,28 @@ def create_api(services):
                 .mappings()
                 .one_or_none()
             )
-        if row is None:
-            raise HTTPException(404, detail="No record for this attempt")
-        try:
-            record, _ = _validated_record(row)
-        except ValueError as error:
-            raise HTTPException(422, detail="Stored attempt failed validation") from error
+            if row is None:
+                raise HTTPException(404, detail="No record for this attempt")
+            try:
+                record, summary = _validated_record(row)
+            except ValueError as error:
+                raise HTTPException(422, detail="Stored attempt failed validation") from error
+            if summary.branch != "main" and summary.model and summary.series:
+                points = connection.execute(
+                    text(
+                        """SELECT item -> 2 FROM rl_tracker_views, jsonb_array_elements(projection -> 'trend') AS item
+                        WHERE model = :model AND preset = :preset
+                            AND item ->> 0 = :run_id AND item ->> 1 = :attempt_id"""
+                    ),
+                    {"model": summary.model, "preset": summary.series, "run_id": run_id, "attempt_id": attempt_id},
+                ).scalar_one_or_none()
+                noise = {
+                    metric: value["noise"] * (-1 if metric == "Trainer seconds per optimizer update" else 1)
+                    for metric, value in (points or {}).items()
+                    if "noise" in value
+                }
+                if noise:
+                    record["score_noise"] = noise
         return record
 
     @api.get("/configuration")
@@ -401,5 +495,101 @@ def create_api(services):
         if row is None:
             raise HTTPException(404, detail="Unknown native attempt")
         return dict(row)
+
+    @api.get("/trend")
+    def trend(model: str, preset: str):
+        with engine.connect() as connection:
+            return (
+                connection.execute(
+                    text("SELECT projection -> 'trend' FROM rl_tracker_views WHERE model = :model AND preset = :preset"),
+                    {"model": model, "preset": preset},
+                ).scalar_one_or_none()
+                or []
+            )
+
+    @api.get("/compute")
+    def compute():
+        with engine.connect() as connection:
+            return [
+                (model, preset, resources)
+                for model, preset, resources in connection.execute(
+                    text("SELECT model, preset, projection -> 'resources' FROM rl_tracker_views ORDER BY model, preset")
+                )
+            ]
+
+    @api.get("/diagnostics")
+    def diagnostics():
+        with engine.connect() as connection:
+            return connection.execute(
+                text(
+                    """SELECT COALESCE(jsonb_agg(jsonb_build_array(
+                    run_id, attempt_id, record #> '{diagnostics,storage_bytes}'
+                )), '[]') FROM rl_runs WHERE record #>> '{diagnostics,storage_bytes}' IS NOT NULL"""
+                )
+            ).scalar_one()
+
+    @api.post("/control-health")
+    def publish_control_health(report: ControlHealth):
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    """INSERT INTO rl_control_health (model, preset, report)
+                VALUES (:model, :preset, CAST(:report AS jsonb))
+                ON CONFLICT (model, preset) DO UPDATE SET
+                    report = rl_control_health.report || EXCLUDED.report"""
+                ),
+                {"model": report.model, "preset": report.preset, "report": report.model_dump_json(exclude_none=True)},
+            )
+        return report
+
+    @api.get("/control-health")
+    def control_health():
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    """SELECT model, preset, projection -> 'health', report
+                FROM rl_tracker_views FULL JOIN rl_control_health USING (model, preset) ORDER BY model, preset"""
+                )
+            )
+            now = datetime.now(UTC)
+            return [
+                {
+                    "model": model,
+                    "preset": preset,
+                    "version": version,
+                    "succeeded": (view or {}).get("succeeded", {}).get(version, 0),
+                    "pending": (report or {}).get("pending"),
+                    "nightly_at": (report or {}).get("nightly_at"),
+                    "nightly_result": (report or {}).get("nightly_result"),
+                    "stale": [
+                        item[:3] for item in (view or {}).get("stale_after", ()) if datetime.fromisoformat(item[3]) < now
+                    ],
+                }
+                for model, preset, view, report in rows
+                if (version := (report or {}).get("version") or (view or {}).get("version")) is not None
+            ]
+
+    @api.get("/compare")
+    def compare(left_run: str, left_attempt: str, right_run: str, right_attempt: str):
+        with engine.connect() as connection:
+            records = connection.execute(
+                text(
+                    """SELECT run_id, attempt_id, record - 'grader_report' AS record FROM rl_runs
+                WHERE (run_id, attempt_id) IN ((:left_run, :left_attempt), (:right_run, :right_attempt))"""
+                ),
+                {
+                    "left_run": left_run,
+                    "left_attempt": left_attempt,
+                    "right_run": right_run,
+                    "right_attempt": right_attempt,
+                },
+            ).mappings()
+            selected = {(row["run_id"], row["attempt_id"]): row["record"] for row in records}
+        left = selected.get((left_run, left_attempt))
+        right = selected.get((right_run, right_attempt))
+        if left is None or right is None:
+            raise HTTPException(404, detail="No record for one of the selected attempts")
+        diff = configuration_changes(left.pop("launch_config", None), right.pop("launch_config", None))
+        return {"attempts": [left, right], "configuration_changes": diff}
 
     return api

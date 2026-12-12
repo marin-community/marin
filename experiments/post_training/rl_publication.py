@@ -8,7 +8,10 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
+import statistics
 from collections.abc import Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -19,14 +22,17 @@ from finestore.rl.rl_progress import (
     GRADER_REPORT_FILENAME,
     GRADER_REPORTS_DIR,
     AttemptCompute,
+    AttemptDiagnostics,
     AttemptSummary,
     Comparison,
     ComparisonRole,
+    FailureReason,
     GateResult,
     GraderReport,
     iris_allocation,
     iris_window_seconds,
 )
+from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE
 from finestore.rl.run_records import (
     METRIC_ATTEMPT_IDS,
     AttemptRecord,
@@ -46,9 +52,11 @@ from marin.rl.skyrl_records import (
     recorded_launch,
 )
 from pydantic import BaseModel, Field, ValidationError
+from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from rigging.redaction import redact_value
+from rigging.redaction import redact_string, redact_value
+from rolloutengine.agents.pi.agent import PI_HARNESS
 
 from experiments.post_training import rl_gate as gate
 from experiments.post_training import rl_presets as presets
@@ -104,6 +112,102 @@ class _TerminalMeasurements:
     elapsed_seconds: float | None = None
     elapsed_excluding_eval_seconds: float | None = None
     compute: AttemptCompute | None = None
+    diagnostics: AttemptDiagnostics | None = None
+
+
+def _failure_reason(state: str | None, error: str, code: int | None) -> FailureReason:
+    evidence = error.lower()
+    if state == "preempted" or re.search(r"\bpreempt(?:ed|ion)\b", evidence):
+        return FailureReason.PREEMPTED
+    if re.search(r"\b(?:oomkilled|out of memory|outofmemoryerror)\b", evidence):
+        return FailureReason.OUT_OF_MEMORY
+    if re.search(r"\b(?:timed out|timeout(?:error)?|deadline exceeded)\b", evidence):
+        return FailureReason.TIMEOUT
+    if state == "killed":
+        return FailureReason.CANCELLED
+    if state in {"worker_failed", "unschedulable"}:
+        return FailureReason.INFRASTRUCTURE
+    if (code is not None and 0 < code < 126) or re.search(r"\b\w*(?:Error|Exception):", error):
+        return FailureReason.CRASH
+    return FailureReason.UNKNOWN
+
+
+def _storage_bytes(root: str, attempt_id: str) -> int | None:
+    path = StoragePath(root)
+    if not path.is_remote:
+        return None
+    cache = path / "tracker-storage" / f"{attempt_id}.json"
+    try:
+        try:
+            return int(cache.read_text())
+        except FileNotFoundError:
+            pass
+        fs, prefix = url_to_fs(str(path))
+        child = prefix.rstrip("/") + "/"
+        size = sum(
+            obj["size"]
+            for name, obj in fs.find(prefix, detail=True).items()
+            if name.startswith(child) and obj["type"] == "file" and not name.startswith(child + "tracker-storage/")
+        )
+        cache.write_text(str(size))
+        return size
+    except (OSError, KeyError, ValueError) as error:
+        logger.warning("Cannot measure kept storage for attempt %s: %s", attempt_id, type(error).__name__)
+        return None
+
+
+def _attempt_diagnostics(
+    attempt: AttemptRecord, preset: presets.Preset, metrics: Mapping[int, Mapping[str, object]], failed: bool
+) -> AttemptDiagnostics:
+    result = attempt.native.result
+    error = result.iris_error or result.failure or ""
+    reason = _failure_reason(result.iris_job_state, error, result.iris_exit_code) if failed else None
+    diagnostics = AttemptDiagnostics(
+        failure=reason,
+        error_line=redact_string(next((line.strip() for line in error.splitlines() if line.strip()), ""))[:512] or None,
+    )
+    timings = {
+        "rollout": ("timing/generate", "generate/wall_seconds"),
+        "training": ("timing/run_training",),
+        "weight sync": ("timing/sync_weights", "timing/step_wall/weight_sync"),
+        "waiting": ("timing/wait_for_generation_buffer", "timing/step_wall/group_admission"),
+    }
+    observed: dict[str, list[float]] = {phase: [] for phase in timings}
+    for step, row in metrics.items():
+        sources = row.get(METRIC_ATTEMPT_IDS)
+        if not isinstance(sources, dict):
+            continue
+        own = {
+            key: float(value)
+            for key, value in row.items()
+            if sources.get(key) == attempt.attempt_id
+            and type(value) in (int, float)
+            and math.isfinite(value)
+            and value >= 0
+        }
+        truncation = own.get("eval/all/length_stop_fraction", own.get("consumed/length_stop_fraction"))
+        if truncation is not None and truncation <= 1:
+            diagnostics.truncation[step] = truncation
+        if preset.name.startswith("speed-") and step in preset.measured:
+            for phase, keys in timings.items():
+                if (seconds := next((own[key] for key in keys if key in own), None)) is not None:
+                    observed[phase].append(seconds)
+    diagnostics.step_seconds.update({phase: statistics.median(values) for phase, values in observed.items() if values})
+    return diagnostics
+
+
+def _has_agentic_rollouts(root: str, attempt: AttemptRecord) -> bool:
+    if attempt.rollout_metadata is None:
+        return False
+    view = ReadView(run_records_root(root))
+    with closing(
+        view.iter_rows(
+            ROLLOUT_ATTEMPTS_TABLE,
+            columns=("attempt_id",),
+            where=[("attempt_id", "==", attempt.attempt_id), ("harness", "==", PI_HARNESS)],
+        )
+    ) as rows:
+        return next(rows, None) is not None
 
 
 def _attempt_compute(attempt: AttemptRecord, metrics: Mapping[int, Mapping[str, object]]) -> AttemptCompute | None:
@@ -199,7 +303,13 @@ def _terminal_measurements(
     if elapsed_excluding_eval is None and isinstance(preset.recipe.layout.workload, presets.Training):
         evidence.append("Training time excluding evaluation is unknown for this checkpoint lineage.")
     return _TerminalMeasurements(
-        failed, evaluations, optimizer_steps, elapsed, elapsed_excluding_eval, _attempt_compute(attempt, metrics)
+        failed,
+        evaluations,
+        optimizer_steps,
+        elapsed,
+        elapsed_excluding_eval,
+        _attempt_compute(attempt, metrics),
+        _attempt_diagnostics(attempt, preset, metrics, bool(failed)),
     )
 
 
@@ -292,6 +402,9 @@ def build_record(
         failed.append("coordinator_interrupted")
     if gate_failure:
         failed.append("required_gate_report")
+    diagnostics = measured.diagnostics or _attempt_diagnostics(attempt, preset, {}, bool(failed))
+    if failed and diagnostics.failure is None:
+        diagnostics.failure = FailureReason.UNKNOWN
     if not provenance and index is None and terminal:
         evidence.append("Recorded source provenance is unavailable.")
     if index is not None and index.base_preset_version is None:
@@ -344,6 +457,7 @@ def build_record(
         elapsed_seconds=measured.elapsed_seconds,
         elapsed_excluding_eval_seconds=measured.elapsed_excluding_eval_seconds,
         compute=measured.compute,
+        diagnostics=diagnostics,
         optimizer_steps=measured.optimizer_steps,
         evaluations=measured.evaluations,
         grader_report=grader_report,
@@ -553,6 +667,11 @@ def publish_runs(
                     gate_name=read_record(gate_path).name if current_report is not None else None,
                     gate_failure=missing_gate,
                 )
+                if selected_id == current_id and receipt.native.result.state.is_terminal:
+                    assert record.diagnostics is not None
+                    export_root = recorded_launch(receipt).export_root
+                    record.diagnostics.storage_bytes = _storage_bytes(path, selected_id)
+                    record.diagnostics.rollout_archive = _has_agentic_rollouts(export_root, receipt)
                 if issue is not None:
                     assigned = assign_issue(recorded_launch(receipt).export_root, receipt.run_id, selected_id, issue)
                     record = record.model_copy(update={"issue": assigned})

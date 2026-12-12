@@ -274,9 +274,15 @@ class FakeMarina:
     def __init__(self, monkeypatch, *, initial=()):
         self.rows = {(record.run_id, record.attempt_id): record for record in initial}
         self.history = []
+        self.control_health = {}
         self.fail_once = set()
         monkeypatch.setattr(rl_index, "list_attempts", lambda _url=None: list(self.rows.values()))
         monkeypatch.setattr(rl_publication, "publish_result", self.publish)
+        monkeypatch.setattr(rl_index, "publish_control_health", self.publish_control_health)
+
+    def publish_control_health(self, report):
+        key = report.model, report.preset
+        self.control_health.setdefault(key, {}).update(report.model_dump(exclude_none=True))
 
     def publish(self, record, _url):
         if record.attempt_id in self.fail_once:

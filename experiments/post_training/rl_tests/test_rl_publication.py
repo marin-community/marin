@@ -398,6 +398,9 @@ def test_nightly_retries_publication_and_refills_deficit(
         selectors = "snowball/speed-short mochi"
         assert nightly_tick(monkeypatch, state_dir, "dec-1", selectors, nightly=True) == 0
         assert launcher.requests == {("speed-short", "dec-1"): 2, ("learning-medium", "dec-1"): 1}
+        health = marina.control_health["mochi", "learning-medium"]
+        assert health["nightly_at"] == datetime(2026, 12, 1, tzinfo=UTC)
+        assert health["nightly_result"] == "submitted" and health["version"]
         assert marina.by_attempt("mochi-attempt").status == "failed" and not mochi_pending.exists()
         launcher.requests.clear()
         assert nightly_tick(monkeypatch, state_dir, "dec-2", selectors, nightly=True) == 0
@@ -636,3 +639,35 @@ def test_snowball_publication_updates_attempts_and_publishes_controls(rl_progres
     index = read_stored_skyrl_attempts(outputs[0])[1]["control-r0"].index
     controls = gate.select_controls(index, service_url="http://localhost")
     assert {attempt.attempt_id for attempt in controls.attempts} == {row["attempt_id"] for row in rows}
+
+
+@pytest.mark.parametrize(
+    ("state", "error", "code", "reason"),
+    [
+        ("worker_failed", "Task preempted", None, "preempted"),
+        ("failed", "Torch OutOfMemoryError: allocator", 1, "out of memory"),
+        ("failed", "Task deadline exceeded", 137, "timeout"),
+        ("failed", "ValueError: shape mismatch", 2, "crash"),
+        ("worker_failed", "Worker unreachable", None, "infrastructure"),
+        ("killed", "", 137, "cancelled"),
+        ("failed", "", 137, "unknown"),
+    ],
+)
+def test_publication_classifies_recorded_terminal_evidence(state, error, code, reason):
+    assert publication._failure_reason(state, error, code) == reason
+
+
+def test_terminal_storage_reuses_its_cached_listing():
+    root = "memory://tracker-fixture/run"
+    fs, path = url_to_fs(root)
+    try:
+        fs.pipe(f"{path}/checkpoint/tensor", b"x" * 31)
+        fs.pipe(f"{path}/rollouts/table", b"x" * 23)
+        fs.pipe(f"{path}-another/tensor", b"x" * 100)
+        assert publication._storage_bytes(root, "final") == 54
+        fs.rm(f"{path}/checkpoint/tensor")
+        assert publication._storage_bytes(root, "final") == 54
+        assert publication._storage_bytes(root, "retry") == 23
+    finally:
+        fs.rm(path, recursive=True)
+        fs.rm(f"{path}-another", recursive=True)

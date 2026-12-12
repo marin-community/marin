@@ -1,0 +1,95 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+from math import sqrt
+
+import pytest
+
+from infra.marina.apps.rl_progress.server.analytics import configuration_changes, preset_view
+
+
+def test_control_spread_uses_eligible_comparable_replicates():
+    def attempt(name, score, day, *, is_control=True, dirty=False):
+        return {
+            "run_id": name,
+            "attempt_id": name,
+            "evaluations": [
+                {
+                    "run": score,
+                    "evaluation_score": {
+                        "profile": "eval",
+                        "statistic": "mean",
+                        "final": True,
+                        "comparability": "tasks-a",
+                        "step": 25,
+                    },
+                }
+            ],
+            "is_control": is_control,
+            "dirty": dirty,
+            "model": "snowball",
+            "series": "learning-medium",
+            "preset_version": "existing" if is_control else "candidate",
+            "base_preset_version": "existing",
+            "base_commit": "a" * 40,
+            "commit": "a" * 40,
+            "branch": "main" if is_control else "branch",
+            "artifact_uri": "s3://fixture/" + name,
+            "completed_at": f"2026-12-{day:02}T12:00:00Z",
+            "status": "succeeded",
+        }
+
+    population = [attempt("first", 0.2, 1), attempt("second", 0.4, 2), attempt("dirty", 0.9, 3, dirty=True)]
+    candidate = attempt("candidate", 0.5, 3, is_control=False)
+    population.append(candidate)
+    view = preset_view(population)
+    chart = {row[1]: row[2] for row in view["trend"]}
+    assert chart["candidate"]["eval/mean"]["band"] == pytest.approx((0.3, sqrt(0.02), 2))
+    assert chart["candidate"]["eval/mean"]["noise"] == pytest.approx(0.2 / sqrt(0.02))
+    candidate["evaluations"][0]["evaluation_score"]["comparability"] = "tasks-b"
+    assert not any(row[1] == "candidate" for row in preset_view(population)["trend"])
+
+
+def test_version_diff_preserves_missing_and_null_settings():
+    before = {"unchanged": 1, "trainer": {"added": None, "batch_size": 32}}
+    after = {"unchanged": 1, "trainer": {"batch_size": 64, "removed": None}}
+    assert configuration_changes(before, after) == [
+        ("trainer.added", None, None, True, False),
+        ("trainer.batch_size", 32, 64, True, True),
+        ("trainer.removed", None, None, False, True),
+    ]
+    assert configuration_changes(None, after) is None
+
+
+def test_weekly_resources_count_kept_output_once_and_weight_idle_time():
+    rows = [
+        {
+            "run_id": key,
+            "attempt_id": key,
+            "status": outcome,
+            "artifact_uri": "s3://fixture/same-output",
+            "completed_at": day,
+            "compute": {"accelerator": "GB200", "reserved_gpu_hours": 2},
+            "diagnostics": {
+                "failure": "preempted" if outcome == "failed" else None,
+                "storage_bytes": size,
+                "inference_idle_seconds": idle,
+                "inference_observed_seconds": observed,
+            },
+        }
+        for key, outcome, day, size, idle, observed in (
+            ("lost", "failed", "2026-12-01T00:00:00Z", 70, 3, 12),
+            ("finished", "succeeded", "2026-12-02T00:00:00Z", 110, 9, 12),
+        )
+    ]
+    resources = preset_view(rows)["resources"]
+    assert (resources["kept_bytes"], resources["listed_roots"]) == (110, 1)
+    assert resources["weeks"]["2026-11-30"] == {
+        "preempted runs": 1,
+        "succeeded runs": 1,
+        "preempted hours": 5,
+        "succeeded hours": 5,
+        "measured runs": 2,
+        "idle seconds": 12,
+        "observed seconds": 24,
+    }

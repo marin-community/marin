@@ -15,7 +15,7 @@ from pathlib import Path
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from finestore.rl.rl_progress import completed_controls
+from finestore.rl.rl_progress import ControlHealth, completed_controls
 from iris.cli.connect import open_iris_client
 from iris.client.client import IrisClient
 from iris.cluster.backends.k8s.tasks import POD_DELETED_TERMINAL_REASON
@@ -118,6 +118,9 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
     configure_coreweave_s3()
     failed = False
     blocked = set()
+    failed_presets = set()
+    health = {}
+    now = datetime.now(UTC) if nightly else None
     owner = resolve_job_user()
     with open_iris_client(config_file=Path(IRIS_HUB_CLUSTER_CONFIG), workspace=rl_compose.REPO_ROOT) as client:
         for model, preset in select_presets(""):
@@ -128,6 +131,7 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                     submission = rl_publication.ControlSubmission.model_validate_json(path.read_text())
                 except FileNotFoundError:
                     continue
+                health[target] = ControlHealth(model=model, preset=preset.name, pending=1)
                 job = JobName.from_wire(submission.job)
                 try:
                     state = client.job_state(job)
@@ -153,40 +157,50 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                 if result.unserved_records:
                     raise RuntimeError(f"Publication remains pending for {submission.job}")
                 check_coordinator = len(result.attempts) < len(submission.outputs)
+                ineligible = False
                 for attempt in result.ineligible_controls:
                     native = attempt.native.result
                     if native.state.is_terminal:
-                        failed |= not _was_interrupted(client, native.iris_job_state, native.iris_job_id)
+                        ineligible |= not _was_interrupted(client, native.iris_job_state, native.iris_job_id)
                     else:
                         check_coordinator = True
-                failed |= check_coordinator and not _was_interrupted(client, state, submission.job)
+                if ineligible or (check_coordinator and not _was_interrupted(client, state, submission.job)):
+                    failed_presets.add(target)
                 path.rm()
+                health[target].pending = 0
             except Exception as error:
                 print(f"{model}/{preset.name}: {error}", file=sys.stderr)
                 blocked.add(target)
-                failed = True
-        if nightly:
+                failed_presets.add(target)
+        failed |= bool(failed_presets)
+        if now is not None:
             mochi_presets = [preset for model, preset in selected if model == MOCHI.model]
             if mochi_presets:
-                mochi_preset = mochi_presets[datetime.now(UTC).toordinal() % len(mochi_presets)]
+                mochi_preset = mochi_presets[now.toordinal() % len(mochi_presets)]
                 selected = [
                     (model, preset) for model, preset in selected if model != MOCHI.model or preset is mochi_preset
                 ]
         records = rl_index.list_attempts()
         for model, preset in selected:
+            key = (model, preset.name)
+            entry = health.setdefault(key, ControlHealth(model=model, preset=preset.name, pending=0))
+            entry.nightly_at = now
+            status = "pending"
             try:
                 target = f"{model}/{preset.name}"
-                if (model, preset.name) in blocked:
+                if key in blocked:
                     print(f"Skipping {target}: pending record")
                     continue
                 prefix = sanitize_job_name(rl.control_name_prefix(preset, _TABLES[model])) + "-"
                 if _active_jobs(client, f"/{owner}/{prefix}"):
                     print(f"Skipping {target}: active coordinator")
+                    entry.pending = 1
                     continue
+                version = rl_gate.config_version(rl_gate.compose_preset(preset))
+                entry.version = version
                 if nightly and model == MOCHI.model:
                     count = 1
                 else:
-                    version = rl_gate.config_version(rl_gate.compose_preset(preset))
                     cohort = completed_controls(records, model=model, preset=preset.name, version=version)
                     count = max(1, rl_gate.CONTROL_COUNT - len(cohort))
                 path = state_dir / f"{model}-{preset.name}.json"
@@ -206,9 +220,19 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                     check=False,
                 )
                 failed |= result.returncode != 0
+                status = "failed" if result.returncode else "submitted"
+                entry.pending = int(path.exists())
             except (ValueError, OSError, RuntimeError, ConnectError) as error:
                 print(f"{model}/{preset.name}: {error}", file=sys.stderr)
                 failed = True
+                status = "failed"
+            finally:
+                entry.nightly_result = status if nightly else None
+    for entry in health.values():
+        if now is not None and (entry.model, entry.preset) in failed_presets:
+            entry.nightly_at = now
+            entry.nightly_result = "failed"
+        rl_index.publish_control_health(entry)
     return int(failed)
 
 

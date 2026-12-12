@@ -86,6 +86,46 @@ class Comparison(BaseModel):
 
 Count = Annotated[StrictInt, Field(ge=0)]
 Identity = Annotated[str, Field(min_length=1)]
+Seconds = Annotated[FiniteFloat, Field(ge=0)]
+Fraction = Annotated[FiniteFloat, Field(ge=0, le=1)]
+
+
+class FailureReason(StrEnum):
+    PREEMPTED = "preempted"
+    CANCELLED = "cancelled"
+    OUT_OF_MEMORY = "out of memory"
+    TIMEOUT = "timeout"
+    CRASH = "crash"
+    INFRASTRUCTURE = "infrastructure"
+    UNKNOWN = "unknown"
+
+
+class AttemptDiagnostics(BaseModel):
+    failure: FailureReason | None = None
+    error_line: str | None = None
+    truncation: dict[Count, Fraction] = Field(default_factory=dict)
+    step_seconds: dict[Literal["rollout", "training", "weight sync", "waiting"], Seconds] = Field(default_factory=dict)
+    rollout_archive: bool = False
+    storage_bytes: Count | None = None
+    inference_idle_seconds: Seconds | None = None
+    inference_observed_seconds: Seconds | None = None
+
+    @model_validator(mode="after")
+    def valid_idle_window(self):
+        if self.inference_idle_seconds is not None and (
+            self.inference_observed_seconds is None or self.inference_idle_seconds > self.inference_observed_seconds
+        ):
+            raise ValueError("Idle inference time needs a measured window that covers it")
+        return self
+
+
+class ControlHealth(BaseModel):
+    model: Identity
+    preset: Identity
+    version: Identity | None = None
+    pending: Count
+    nightly_at: datetime | None = None
+    nightly_result: Literal["submitted", "pending", "failed"] | None = None
 
 
 class GateResult(BaseModel):
@@ -233,6 +273,7 @@ class AttemptSummary(BaseModel):
     elapsed_seconds: Annotated[FiniteFloat, Field(ge=0)] | None
     elapsed_excluding_eval_seconds: Annotated[FiniteFloat, Field(ge=0)] | None = None
     compute: AttemptCompute | None = Field(default=None, exclude_if=lambda value: value is None)
+    diagnostics: AttemptDiagnostics | None = Field(default=None, exclude_if=lambda value: value is None)
     timing_scope: Identity
     status: Literal["running", "succeeded", "failed"]
     optimizer_steps: Count | None
