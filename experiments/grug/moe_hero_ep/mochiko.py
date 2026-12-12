@@ -7,9 +7,9 @@ Each rung runs five stages, each initialized from the previous stage's final che
 
     4K pretraining -> 16K -> 65K -> 262K -> SFT at 262K
 
-Pretraining is the scaling ladder of ``launch_h100_scaling_ladder.py`` (791 tokens per active parameter) with
+Pretraining is the scaling ladder of ``launch_small_ladder.py`` (791 tokens per active parameter) with
 the Harrier-to-September mixture switch at 25% of training, as on the Mix25 ladder. The context phases are
-``launch_h100_ladder_lce.py`` and the SFT is ``launch_h100_ladder_sft.py``.
+``launch_small_ladder_lce.py`` and the SFT is ``launch_small_ladder_sft.py``.
 
 d512 through d1536 train on 8-H100 nodes, with the layouts each of their stages trained with. d2048 trains every
 stage on 16 GB200 nodes, one NVLink domain. The 262K stages split each sequence over a context axis. d1536 at
@@ -34,18 +34,18 @@ from marin.execution.lazy import ArtifactStep
 from marin.experiment.cli import build_options
 
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
-from experiments.grug.moe_hero_ep.launch_h100_ladder_lce import (
+from experiments.grug.moe_hero_ep.launch_small_ladder import (
+    LADDER_SIZES,
+    build_small_ladder_run,
+)
+from experiments.grug.moe_hero_ep.launch_small_ladder_lce import (
     LCE_16K,
     LCE_65K,
     LCE_262K,
     LCEPhase,
-    build_h100_ladder_lce_run,
+    build_small_ladder_lce_run,
 )
-from experiments.grug.moe_hero_ep.launch_h100_ladder_sft import build_h100_ladder_sft_run
-from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
-    LADDER_SIZES,
-    build_h100_ladder_run,
-)
+from experiments.grug.moe_hero_ep.launch_small_ladder_sft import build_small_ladder_sft_run
 from experiments.post_training.mochi_sft import MOCHI_SFT
 
 # The Mix25 ladder's Harrier-to-September switch.
@@ -88,7 +88,7 @@ def mochiko_stages(size: str, *, seed: int = 0, stop_after: str = "sft") -> list
     def context_phase(
         stage: str, phase: LCEPhase, previous: ArtifactStep[HeroThroughputResult], layout: Layout
     ) -> ArtifactStep[HeroThroughputResult]:
-        return build_h100_ladder_lce_run(
+        return build_small_ladder_lce_run(
             run_id=f"{tag}-{stage}",
             size=size,
             phase=phase,
@@ -100,7 +100,7 @@ def mochiko_stages(size: str, *, seed: int = 0, stop_after: str = "sft") -> list
             version=CONTEXT_STAGE_VERSION,
         )
 
-    ctx4k = build_h100_ladder_run(
+    ctx4k = build_small_ladder_run(
         run_id=f"{tag}-ctx4k",
         size=size,
         seed=seed,
@@ -113,7 +113,7 @@ def mochiko_stages(size: str, *, seed: int = 0, stop_after: str = "sft") -> list
     stages = [ctx4k, ctx16k, ctx65k, ctx262k]
     if stop_after != "sft":
         return stages[: STAGES.index(stop_after) + 1]
-    sft = build_h100_ladder_sft_run(
+    sft = build_small_ladder_sft_run(
         run_id=f"{tag}-sft",
         size=size,
         recipe=MOCHI_SFT,

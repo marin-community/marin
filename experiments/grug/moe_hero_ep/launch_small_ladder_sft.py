@@ -54,20 +54,6 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
     validate_model_split,
 )
 from experiments.grug.moe_hero_ep.heuristic import build_hero_configs
-from experiments.grug.moe_hero_ep.launch_h100_ladder_lce import LCE_262K, lce_continuation, lce_model
-from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
-    MAX_RETRIES_FAILURE,
-    MAX_TASK_FAILURES,
-    PROCESS_STALL_TIMEOUT,
-    STARTUP_TIMEOUT,
-    STEP_TIMEOUT,
-    WATCH_INTERVAL,
-    LadderSchedule,
-    final_checkpoint_path,
-    ladder_layout,
-    ladder_resources,
-    ladder_schedule,
-)
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
     REPLAY_COMPONENT_PREFIX,
     SFT_DECAY_FRACTION,
@@ -81,6 +67,20 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
     special_token_init,
 )
 from experiments.grug.moe_hero_ep.launch_scaling_ladder import LADDER_RACKS
+from experiments.grug.moe_hero_ep.launch_small_ladder import (
+    MAX_RETRIES_FAILURE,
+    MAX_TASK_FAILURES,
+    PROCESS_STALL_TIMEOUT,
+    STARTUP_TIMEOUT,
+    STEP_TIMEOUT,
+    WATCH_INTERVAL,
+    LadderSchedule,
+    final_checkpoint_path,
+    ladder_layout,
+    ladder_resources,
+    ladder_schedule,
+)
+from experiments.grug.moe_hero_ep.launch_small_ladder_lce import LCE_262K, lce_continuation, lce_model
 from experiments.grug.moe_hero_ep.sft_recipe import MochiSFT
 from experiments.grug.moe_hero_ep.train import (
     GrugRunConfig,
@@ -155,7 +155,7 @@ def replay_sequence_counts(plan: LadderSftPlan, replay_weights: Mapping[str, flo
     return {name: count for name, count in counts.items() if count > 0}
 
 
-def build_h100_ladder_sft_run(
+def build_small_ladder_sft_run(
     *,
     run_id: str,
     size: str,
@@ -252,6 +252,7 @@ def build_h100_ladder_sft_run(
                     f"shape-{size}",
                     "full-ab-2026.09.29",
                 ],
+                # The W&B group of the ladder's earlier H100 runs, kept so every rung's runs group together.
                 group="h100-ladder-sft",
                 name=run_id,
                 replicate_path=ctx.output_path,

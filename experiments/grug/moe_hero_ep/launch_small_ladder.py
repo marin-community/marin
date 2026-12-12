@@ -18,7 +18,7 @@ of one NVLink domain for d2048.
 Use ``--batch-size`` for one-off batch comparisons. The step count and compute-scaled optimizer are
 recomputed from the override unless ``--num-steps`` is also set.
 
-Later stages of a rung (``launch_h100_ladder_lce.py``, ``launch_h100_ladder_sft.py``) keep this schedule's
+Later stages of a rung (``launch_small_ladder_lce.py``, ``launch_small_ladder_sft.py``) keep this schedule's
 optimizer and data stages.
 """
 
@@ -385,6 +385,7 @@ def build_ladder_stage_run(
                     HARRIER_MIX_2026_08_18_TAG,
                     *([LONG_CONTEXT_TAG] if length_statistics is not None else []),
                 ],
+                # The W&B group of the ladder's earlier H100 runs, kept so every rung's runs group together.
                 group="moe-hero-ep-h100-scaling-ladder",
                 name=run_id,
                 replicate_path=ctx.output_path,
@@ -469,7 +470,7 @@ def build_ladder_stage_run(
     )
 
 
-def build_h100_ladder_run(
+def build_small_ladder_run(
     *,
     run_id: str,
     size: str,
@@ -553,7 +554,7 @@ def main(
     checkpoint_every: int | None,
     wandb_project: str,
 ) -> ArtifactStep[HeroThroughputResult]:
-    return build_h100_ladder_run(
+    return build_small_ladder_run(
         run_id=run_id,
         size=size,
         num_steps=num_steps,
