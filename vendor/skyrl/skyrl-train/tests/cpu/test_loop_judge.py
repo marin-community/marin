@@ -147,7 +147,7 @@ async def test_restored_105_model_reaches_together_and_changes_persisted_judge_i
     assert [receipt["model"] for receipt in receipts] == expected_models
     assert receipts[0]["rubric_sha256"] == receipts[1]["rubric_sha256"]
     assert receipts[0]["judge_sha256"] != receipts[1]["judge_sha256"]
-    # Pin the #105 rubric and complete JudgeSpec, including its transport limits.
+    # Pin the validated rubric and complete JudgeSpec, including its transport limits.
     assert receipts[1]["judge_sha256"] == "24d4b05119306dde910db55c718489fe9c9dc46c24e03b798003efe21ff1b169"
     for request in requests:
         assert "provider" not in request

@@ -49,9 +49,8 @@ COMBINED_BATCH_MIX = BatchMix(
     }
 )
 
-# #12975 makes the masked-timeout policy explicit whenever the judge is enabled.
-# The combined treatment judges a masked wall-clock timeout and un-masks a
-# flagged loop; every other loop-judge setting is the #105 treatment's.
+# The treatment judges masked wall-clock timeouts and restores a flagged loop's
+# loss mask. Other judge settings come from the loop-judge preset.
 _MASKED_TIMEOUT_JUDGE = RecipePatch(
     generator=sections.Generator(
         loop_judge=sections.LoopJudge(
