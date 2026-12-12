@@ -110,8 +110,10 @@ export const failureReason = (run) => (run.diagnostics?.failure
 
 export function resultMetric(run) {
   const points = run.points ?? {}, objective = run.gate_result?.objective;
+  const keys = Object.keys(points);
   return points[objective] ? objective
-    : Object.keys(points).find((key) => key !== IDLE_SHARE && key !== 'trainer_seconds')
+    : keys.find((key) => key.endsWith('/family_mean'))
+    ?? keys.find((key) => key !== IDLE_SHARE && key !== 'trainer_seconds')
     ?? (points.trainer_seconds && 'trainer_seconds');
 }
 
@@ -163,7 +165,8 @@ export function controlHistory(runs) {
 const hasProgress = (run) => Object.keys(run.points ?? {}).length > 0;
 
 function comparable(previous, next) {
-  return previous.comparability != null && previous.comparability === next.comparability;
+  return previous.run.preset_version === next.run.preset_version
+    && previous.comparability != null && previous.comparability === next.comparability;
 }
 
 const provenance = (run) => `${run.branch ?? 'unknown branch'} · commit ${run.commit ?? 'unknown'} · preset ${run.preset_version ?? 'unknown'}`;
@@ -270,7 +273,7 @@ function panelBars(parent, rows, x, y, width, values) {
 function drawProgress(rows, metric, width, axis, options, initialOnly) {
   const scatter = axis === 'reserved' || axis === 'training', detailed = !options.summary && !scatter;
   const { label, format, lowerIsBetter } = metricDescriptor(metric);
-  const panelHeight = 112, panelGap = 48, top = detailed ? 43 : 20, bottom = top + 138;
+  const panelHeight = 112, panelGap = 64, top = detailed ? 43 : 20, bottom = top + 138;
   const points = rows.filter((row) => Number.isFinite(row.value));
   const latest = scatter ? points.reduce((current, row) => row.control && row.time > (current?.time ?? -Infinity) ? row : current, null) : null;
   const currentBand = latest?.facts?.band, currentStart = latest?.facts?.initial;

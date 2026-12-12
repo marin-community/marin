@@ -27,7 +27,7 @@ let health = null;
 let purposes = '';
 let fleetResources;
 let shownWeekly;
-let runs = [];
+let runs = [], sortedRuns;
 let trackerEtag;
 let controlModels = new Set();
 let visibleLimit = PAGE_SIZE;
@@ -60,6 +60,9 @@ const fetchView = (path, project = (data) => data) => {
   return viewData.get(path);
 };
 const attemptTime = (run) => Date.parse(run.started_at ?? run.run_date ?? run.completed_at) || 0;
+const newestFirst = (records) => records.map((run) => [attemptTime(run), run])
+  .sort(([a, left], [b, right]) => b - a || right.attempt_id.localeCompare(left.attempt_id)).map(([, run]) => run);
+const orderedRuns = () => sortedRuns ??= newestFirst(runs);
 function groupedRuns(records) {
   const groups = new Map();
   for (const run of records) {
@@ -102,8 +105,9 @@ function selectedFromHash() {
   if (!runId) return null;
   const attemptId = params.get('attempt');
   const matches = (run) => attemptId == null || run.attempt_id === attemptId;
-  return runs.find((run) => run.run_id === runId && matches(run))
-    ?? runs.find((run) => run.native_run_id === runId && matches(run));
+  const choices = attemptId == null ? orderedRuns() : runs;
+  return choices.find((run) => run.run_id === runId && matches(run))
+    ?? choices.find((run) => run.native_run_id === runId && matches(run));
 }
 
 function disclosure(title, read, display) {
@@ -179,7 +183,7 @@ async function showDetails(run) {
   const config = run.has_launch_config ? configuration(run, request.signal) : null;
   body.replaceChildren(attemptLinks(run, { detail: true, config }));
   const key = presetKey(run.model, run.series);
-  const newest = histories?.get(key)?.find((candidate) => candidate.is_main_control && candidate.status === 'succeeded');
+  const newest = newestFirst(histories?.get(key)?.filter((candidate) => candidate.is_main_control && candidate.status === 'succeeded') ?? [])[0];
   const actions = element('div', null, { class: 'actions' });
   const compareWith = element('button', 'Compare with…');
   compareWith.onclick = () => {
@@ -209,7 +213,7 @@ async function showDetails(run) {
   const comparison = histories?.has(key) ? presetFacts(key).catch(() => null) : null;
   const attempt = readAttempt(run, request.signal);
   const renderer = import('./details.js');
-  void import('./mini_eval.js').then(({ loadMiniEval }) => loadMiniEval(run.native_run_id, miniEval, request.signal, attempt)).catch((error) => {
+  void import('./mini_eval.js').then(({ loadMiniEval }) => loadMiniEval(run, miniEval, request.signal, attempt, comparison)).catch((error) => {
     if (!request.signal.aborted) miniEval.append(element('p', error.message, { role: 'alert' }));
   });
   try {
@@ -257,8 +261,8 @@ function followHash() {
   }
   if (comparisons && !['preset', 'runs'].includes(activeView)) setComparison(false);
   for (const button of document.querySelectorAll('.tracker-nav button[data-view]')) {
-    if (button.dataset.view === activeView) button.setAttribute('aria-current', 'page');
-    else button.removeAttribute('aria-current');
+    const current = button.dataset.view === activeView;
+    if (current !== button.hasAttribute('aria-current')) button.ariaCurrent = current ? 'page' : null;
   }
   for (const [key, [id, defaultValue = '']] of Object.entries(URL_CONTROLS)) {
     const input = $(id), before = input.value;
@@ -266,7 +270,7 @@ function followHash() {
     if (input.type === 'checkbox') { input.checked = value === '1'; continue; }
     if (key === 'p' && value && histories.has(value) && ![...input.options].some((option) => option.value === value))
       input.add(new Option(value.replace('/', ' · '), value));
-    input.value = value;
+    if (input.value !== value) input.value = value;
     if (input instanceof HTMLSelectElement && input.selectedIndex === -1) input.selectedIndex = 0;
     if (input.value !== before && input.closest('#run-filters')) visibleLimit = PAGE_SIZE;
   }
@@ -288,7 +292,10 @@ function runKind(run) {
 }
 function render() {
   const detailed = activeView === 'preset', preset = $('progress-preset').value;
-  for (const panel of document.querySelectorAll('[data-views]')) panel.hidden = !panel.dataset.views.includes(activeView);
+  for (const panel of document.querySelectorAll('[data-views]')) {
+    const hide = !panel.dataset.views.includes(activeView);
+    if (panel.hidden !== hide) panel.hidden = hide;
+  }
   if (activeView !== 'runs') {
     if (preset) renderPlots(histories.get(preset));
     else {
@@ -312,7 +319,7 @@ function render() {
   if (sameValues(tableRendered, tableKey)) return;
   tableRendered = tableKey;
   if (!sameValues(tableSelection?.key, filterKey)) {
-    const matching = detailed ? histories.get(preset) ?? [] : runs.filter((run) =>
+    const matching = detailed ? newestFirst(histories.get(preset) ?? []) : orderedRuns().filter((run) =>
       (!model || (model === CONTROL_MODELS ? controlModels.has(run.model) : run.model === model))
       && (!kind || runKind(run) === kind) && (!status || run.status === status) && (!user || run.user === user)
       && (!search || [run.label, series(run)].some((value) => value.toLowerCase().includes(search)))
@@ -411,28 +418,29 @@ function renderRows(selection, sort, trend) {
   const { matching, groups } = selection;
   const ascending = sort.endsWith('-asc'), sortKey = sort.replace(/-asc$/, '');
   const columns = RUN_COLUMNS.filter(([key]) => key !== 'sd' || activeView === 'preset');
-  const score = columns.find(([key]) => key === sortKey)?.[2];
-  let selected = [...groups.values()].map((attempts) => {
-    const picked = selectedAttempts.get(attempts[0].run_id);
-    return attempts.find((run) => run.attempt_id === picked) ?? (score
-      ? attempts.reduce((largest, run) => (score(run, trend) ?? -Infinity) > (score(largest, trend) ?? -Infinity) ? run : largest)
-      : attempts[0]);
-  });
-  if (score) {
-    const direction = ascending ? 1 : -1;
-    const scored = selected.map((run) => [run, score(run, trend)]);
-    scored.sort(([, a], [, b]) => Number.isFinite(a)
-      ? (Number.isFinite(b) ? direction * (a - b) : -1) : Number.isFinite(b) ? 1 : 0);
-    selected = scored.map(([run]) => run);
-  }
-  selection.metrics ??= columns.map(([key, label, value, format, optional]) => ({
-    key, label, value, format, optional,
-    max: matching.reduce((largest, run) => {
+  if (!selection.values) {
+    const maxima = columns.map(() => null);
+    selection.values = new Map(matching.map((run) => [run, columns.map(([, , value], index) => {
       const measured = value(run, trend);
-      return Number.isFinite(measured) ? Math.max(largest ?? 0, Math.abs(measured)) : largest;
-    }, null),
-  })).filter(({ optional, max }) => !optional || max != null);
-  const metrics = selection.metrics;
+      if (Number.isFinite(measured)) maxima[index] = Math.max(maxima[index] ?? 0, Math.abs(measured));
+      return measured;
+    })]));
+    selection.metrics = columns.map(([key, label, , format, optional], index) => ({ key, label, format, index, max: maxima[index], optional }))
+      .filter(({ optional, max }) => !optional || max != null);
+  }
+  const metrics = selection.metrics, index = columns.findIndex(([key]) => key === sortKey);
+  const score = (run) => selection.values.get(run)[index] ?? -Infinity;
+  const selected = [...groups.values()].map((attempts) => {
+    const picked = selectedAttempts.get(attempts[0].run_id);
+    return (picked && attempts.find((run) => run.attempt_id === picked))
+      || (index < 0 ? attempts[0] : attempts.reduce((largest, run) => score(run) > score(largest) ? run : largest));
+  });
+  if (index >= 0) selected.sort((a, b) => {
+    const left = score(a), right = score(b);
+    if (left === right) return 0;
+    if (left === -Infinity || right === -Infinity) return left === -Infinity ? 1 : -1;
+    return (ascending ? 1 : -1) * (left - right);
+  });
   const headings = $('run-columns'), existing = [...headings.querySelectorAll('[data-column]')];
   if (!sameValues(existing.map((head) => head.dataset.column), metrics.map(({ key }) => key))) {
     existing.forEach((head) => head.remove());
@@ -495,8 +503,8 @@ function renderRows(selection, sort, trend) {
     const preset = element('td');
     preset.append(presetName(run.model, run.series, viewRoute('preset', presetKey(run.model, run.series)), description(run.model, run.series)));
     if (run.compute) preset.append(element('div', `${run.compute.devices}×${run.compute.accelerator}`, { class: 'note' }));
-    tr.append(name, preset, ...metrics.map(({ key, max, value, format }) => {
-      const measured = value(run, trend);
+    tr.append(name, preset, ...metrics.map(({ key, max, index, format }) => {
+      const measured = selection.values.get(run)[index];
       const cell = element('td', null, { class: 'num' });
       cell.append(key === 'sd' ? deviation(measured, metricDescriptor(resultMetric(run) ?? '').lowerIsBetter)
         : meter(measured, max, Number.isFinite(measured) ? format(measured, run) : '—',
@@ -637,8 +645,8 @@ async function refresh() {
     const etag = response.headers.get('ETag');
     if (etag && etag === trackerEtag) return;
     const data = await response.json();
-    runs = data.runs.map((run) => [attemptTime(run), run])
-      .sort(([a, left], [b, right]) => b - a || right.attempt_id.localeCompare(left.attempt_id)).map(([, run]) => run);
+    runs = data.runs;
+    sortedRuns = undefined;
     setGb200H100Equivalent(data.gb200_h100_equivalent);
     trackerEtag = etag;
     generation += 1;

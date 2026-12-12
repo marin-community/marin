@@ -1,10 +1,10 @@
-import { element, fmt, h100Hours, plotFrame, svg } from './progress.js';
+import { attemptKey, element, fmt, h100Hours, plotFrame, resultMetric, svg } from './progress.js';
 
 const EVALDASH = '/a/04ce4ca4-6904-4de8-8a78-e7e86f8de615/api/runs';
 const MINI_VERSION = 'marin-2026-11-30-mini';
 const AXES = [['step', 'Step'], ['time', 'Time'], ['h100', 'H100-h']];
 
-function draw(mini, gate, label, attempt, width, axis) {
+function draw(mini, gate, label, attempt, width, axis, band) {
   const nativeHours = (row) => row.rl_attempt_id !== attempt.attempt_id ? null : row.rl_step === 0
     ? 0 : attempt.compute?.step_gpu_hours?.[row.rl_step];
   const hours = (row) => nativeHours(row) === 0 ? 0 : h100Hours(attempt.compute, nativeHours(row));
@@ -14,15 +14,14 @@ function draw(mini, gate, label, attempt, width, axis) {
   const all = series.flat();
   if (!all.length) return element('p', 'No recorded measurements for this axis.', { class: 'note' });
   const positions = all.map(coordinate), scores = all.map((row) => row.score);
-  const comparison = attempt.gate_result?.comparisons?.find((row) => row.sd > 0 && Number.isFinite(row.control) && row.metric.endsWith('/family_mean'));
-  if (comparison) scores.push(comparison.control - comparison.sd, comparison.control + comparison.sd);
+  if (band) scores.push(band[0] - band[1], band[0] + band[1]);
   const endpoints = [all.find((row) => coordinate(row) === Math.min(...positions)), all.find((row) => coordinate(row) === Math.max(...positions))];
   const ticks = [...new Set(endpoints)].map((row) => [coordinate(row), axis === 'step' ? `Step ${row.rl_step}` : fmt.oneDecimal(coordinate(row)),
     axis === 'step' && hours(row) > 0 ? `${fmt.oneDecimal(hours(row))} H100-h` : null]);
   const { chart, x, y, right } = plotFrame(width, `${label} by ${axis === 'step' ? 'training step' : AXES.find(([key]) => key === axis)[1]}`,
     positions, scores, fmt.pct, axis === 'time' ? 'Training minutes' : axis === 'h100' ? 'Training H100-equivalent hours' : null, ticks);
-  if (comparison) chart.append(svg('path', { class: 'control-bracket', 'aria-label': 'Control mean ± one SD',
-    d: `M${right - 6} ${y(comparison.control + comparison.sd)}h6V${y(comparison.control - comparison.sd)}h-6` }));
+  if (band) chart.append(svg('path', { class: 'control-bracket', 'aria-label': 'Control mean ± one SD',
+    d: `M${right - 6} ${y(band[0] + band[1])}h6V${y(band[0] - band[1])}h-6` }));
   for (const [index, rows] of series.entries()) {
     if (!rows.length) continue;
     const className = index ? 'score-gate' : 'history-chain';
@@ -37,14 +36,14 @@ function draw(mini, gate, label, attempt, width, axis) {
   return chart;
 }
 
-export async function loadMiniEval(runId, container, signal, storedAttempt) {
+export async function loadMiniEval(run, container, signal, storedAttempt, comparison) {
   const section = element('section', null, { 'aria-busy': 'true' });
   const status = element('p', 'Loading checkpoint scores…', { class: 'note loading' });
-  section.append(element('h3', 'Mini-eval checkpoints'), status);
+  section.append(element('h3', 'Evaluation scores'), status);
   container.append(section);
   let mini = [];
   try {
-    const id = runId || (await storedAttempt).native_run_id;
+    const id = run.native_run_id || (await storedAttempt).native_run_id;
     if (id) {
       const query = new URLSearchParams({ rl_run: id, version: MINI_VERSION, status: 'succeeded', limit: '500' });
       const response = await fetch(`${EVALDASH}?${query}`, { signal });
@@ -55,13 +54,17 @@ export async function loadMiniEval(runId, container, signal, storedAttempt) {
   } catch (error) {
     if (!signal.aborted) status.textContent = 'Mini-eval scores are unavailable.';
   }
-  const attempt = await storedAttempt;
+  const [attempt, facts] = await Promise.all([storedAttempt, comparison]);
   if (signal.aborted) return;
   section.setAttribute('aria-busy', 'false');
   status.classList.remove('loading');
+  const metric = resultMetric(run);
   const gate = (attempt.evaluations ?? []).flatMap(({ evaluation_score: score, run }) =>
-    score && score.statistic === 'family_mean' && Number.isFinite(run)
+    score && `${score.profile}/${score.statistic}` === metric && Number.isFinite(run)
       ? [{ rl_step: score.step, score: run, rl_attempt_id: attempt.attempt_id }] : []);
+  const report = attempt.gate_result?.comparisons?.find((row) => row.sd > 0 && Number.isFinite(row.control) && row.metric.endsWith('/family_mean'));
+  const trendBand = facts?.trend.get(attemptKey(run))?.points?.[metric]?.band;
+  const band = gate.length ? trendBand ?? (report && [report.control, report.sd]) : null;
   const byEvaluation = new Map(), steps = new Set(), unknown = element('ul');
   for (const row of mini) {
     if (!Number.isInteger(row.rl_step)) {
@@ -90,7 +93,7 @@ export async function loadMiniEval(runId, container, signal, storedAttempt) {
     const render = () => {
       for (const button of controls.children) button.setAttribute('aria-pressed', String(button.dataset.scoreAxis === axis));
       if (figure.clientWidth) figure.replaceChildren(draw(picker.value ? [...byEvaluation.get(picker.value).values()] : pooled,
-        gate, picker.selectedOptions[0]?.text ?? 'Gate evaluations', attempt, figure.clientWidth, axis));
+        gate, picker.selectedOptions[0]?.text ?? 'Gate evaluations', attempt, figure.clientWidth, axis, band));
     };
     for (const [key, text] of AXES) {
       const button = element('button', text, { 'data-score-axis': key });

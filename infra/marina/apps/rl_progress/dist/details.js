@@ -94,7 +94,7 @@ export function renderDetails(run, body, trend, summary, scores) {
         const score = row.evaluation_score, value = score?.final && trend?.points?.[`${score.profile}/${score.statistic}`];
         return [row.metric, row.run == null ? null : fmt.score(row.run), row.tasks, fmt.pct(value?.gain),
           fmt.pct(value?.truncation), deviation(value?.noise, false)];
-      })));
+      }), { className: 'evaluation-table' }));
   }
   const evidence = element('ul', null, { class: 'evidence' });
   for (const text of run.evidence ?? []) evidence.append(element('li', text));

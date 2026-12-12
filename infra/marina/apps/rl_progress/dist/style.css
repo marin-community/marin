@@ -119,6 +119,8 @@ table col.setting { width: 38%; }
 table col.value { width: 26%; }
 table col.delta { width: 10%; }
 .grader-table td:first-child { max-width: 24rem; overflow-wrap: anywhere; }
+.evaluation-table { min-width: 0; }
+.evaluation-table td:first-child { overflow-wrap: anywhere; }
 dialog {
   width: min(880px, 94vw); min-height: min(60vh, 520px); max-height: 90vh; padding: 0; overflow: hidden;
   border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text); background: var(--surface);
