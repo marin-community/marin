@@ -14,16 +14,21 @@ import pytest
 import yaml
 from click.testing import CliRunner
 from fray.types import ANY_REGION, JobTags
+from iris.client.client import IrisContext, iris_ctx_scope
+from iris.cluster.client.job_info import set_job_info
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
-from marin.rl.skyrl import IrisSkyRLExecution, skyrl_execution
+from marin.execution.step_status import StatusFile
+from marin.rl.skyrl import IrisSkyRLExecution, SkyRLPolicyModel, skyrl_execution
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
+from rigging.filesystem.step_status import STATUS_SUCCESS
 from rigging.filesystem.storage_path import StoragePath
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.documents import set_path
 
-from experiments.post_training import rl, rl_compose, rl_gate
+from experiments.evaluation.pipeline import EvaluationResult
+from experiments.post_training import rl, rl_compose, rl_gate, rl_mini
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_measurements import read_run_inputs
 from experiments.post_training.rl_presets import BatchMix
@@ -32,10 +37,13 @@ from experiments.post_training.rl_tests.fixtures import (
     fake_iris,
     fake_s3,
     printed_status,
+    write_artifact_record,
     write_published_artifact,
+    write_skyrl_run_record,
 )
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE
+from vendor.skyrl.marinskyrl.checkpoint_paths import checkpoint_scores_path
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
 
@@ -521,6 +529,20 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         ("mochi", "train-long-agentic-curriculum", ("--checkpoint-every", "6"), "owns its checkpoint policy", None),
         ("snowball", "learning-medium", ("--sft", "unknown"), "uses default-model controls", None),
         ("snowball", "train-long", ("--mini", "lite", "--export", "none"), "selects no export", None),
+        (
+            "snowball",
+            "train-long",
+            ("--mini-during-run", "--export", "none"),
+            "requires periodic checkpoints and --export latest",
+            None,
+        ),
+        (
+            "snowball",
+            "train-long",
+            ("--mini-during-run", "--mini", "lite", "--checkpoints", "latest", "--export", "latest"),
+            "uses the full mini at the end",
+            None,
+        ),
         ("snowball", "speed-short", ("--sft", "unknown"), "does not accept --sft", None),
         (
             "snowball",
@@ -601,9 +623,53 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
     mini_secrets = {"OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY"}
     for name in mini_secrets | {"DAYTONA_RL_API_KEY", "WANDB_API_KEY"}:
         (tmp_path / name).write_text(name.lower())
-    client, _ = fake_iris(monkeypatch, "mini-coordinator")
+    client, job = fake_iris(monkeypatch, "mini-coordinator")
     argv = ("--preset", preset, "--version", rl_compose.RUN_ARTIFACT_VERSION, "--tasks", SELECTION_IDENTITY)
     argv += ("--checkpoints", "latest", "--export", "latest", "--run", *scoring)
+    during_run = scoring[0] == "--mini-during-run"
+    if during_run:
+        selected = replace(MOCHI.by_name[preset], checkpoints="latest", checkpoint_every=1, export="latest")
+        (train,) = rl.build_experiment(
+            selected, table=MOCHI, tasks=rl_compose.selection_artifact(SELECTION_IDENTITY)
+        ).runs
+        run_path = Path(train.path(rl_compose.run_prefix(selected)))
+        policy = run_path / "policy"
+        policy.mkdir(parents=True)
+        (policy / "generation_config.json").write_text('{"temperature": 0.6, "top_p": 0.95}')
+        write_skyrl_run_record(
+            run_path,
+            train.name,
+            train.version,
+            fingerprint=train.fingerprint(),
+            attempt_id="cached-mini",
+            global_step=3,
+            hf_model_uri=str(policy),
+        )
+        StatusFile(str(run_path), "fixture").write_status(STATUS_SUCCESS)
+        assert selected.then is not None
+        health = selected.then(train)
+        health_path = health.path()
+        write_artifact_record(Path(health_path), health.name, health.version, Artifact, fingerprint=health.fingerprint())
+        StatusFile(health_path, "fixture").write_status(STATUS_SUCCESS)
+        for evaluation in rl_mini.mini_steps(
+            SkyRLPolicyModel(train),
+            rl_mini.MINI_SERVING["mochi"],
+            "full",
+            federated_cluster=selected.recipe.layout.cluster,
+        ):
+            path = evaluation.path()
+            result = EvaluationResult(
+                path=path, group_id="fixture", records_prefix=str(tmp_path), run_ids=(), results_paths=()
+            )
+            write_artifact_record(
+                Path(path),
+                evaluation.name,
+                evaluation.version,
+                EvaluationResult,
+                fingerprint=evaluation.fingerprint(),
+                result=result.result_payload(),
+            )
+            StatusFile(path, "fixture").write_status(STATUS_SUCCESS)
     module = "experiments.post_training.mochi_rl"
     command = rl.command(MOCHI, argv=argv, entry_module=module)
     runner = CliRunner()
@@ -614,3 +680,15 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
     environment = submission["environment"]
     assert {name: environment.secrets[name] for name in mini_secrets} == {name: name.lower() for name in mini_secrets}
     assert not mini_secrets & environment.env_vars.keys()
+    if during_run:
+        with monkeypatch.context() as coordinator, iris_ctx_scope(IrisContext(job, client=client)):
+            for name, value in environment.env_vars.items():
+                coordinator.setenv(name, value)
+            coordinator.setenv("IRIS_TASK_ID", f"{job}/0")
+            try:
+                completed = runner.invoke(command, argv)
+            finally:
+                set_job_info(None)
+        assert completed.exit_code == 0, (completed.output, completed.exception)
+        saved = checkpoint_scores_path(str(run_path / "exports")) / "cached-mini" / "3.json"
+        assert json.loads(saved.read_text())["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
