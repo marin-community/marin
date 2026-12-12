@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import dataclasses
 import json
 import logging
@@ -32,6 +33,7 @@ from levanter.checkpoint import CheckpointerConfig, discover_checkpoint_candidat
 from levanter.data.text.datasets import LmDataConfig
 from levanter.data.text.examples import GrugLmExample
 from levanter.distributed import DistributedConfig
+from levanter.grug._moe import ep_ragged_all_to_all
 from levanter.grug.attention import AttentionMask
 from levanter.grug.grug_moe import (
     MOE_DROPPED_ASSIGNMENTS_METRIC,
@@ -39,6 +41,7 @@ from levanter.grug.grug_moe import (
     MOE_SENDER_DROPPED_ASSIGNMENTS_METRIC,
     MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC,
     MOE_VALID_ASSIGNMENTS_METRIC,
+    ExpertMxfp8,
 )
 from levanter.testing.devices import use_test_devices
 from levanter.tracker.json_logger import JsonLoggerConfig
@@ -784,6 +787,50 @@ def test_only_the_ragged_transport_offloads_the_layer_carry(moe_implementation, 
     assert config.model.remat_mode == expected_remat_mode
 
 
+@pytest.mark.parametrize(
+    ("expert_mxfp8", "expectation"),
+    [
+        # The hero default keeps bf16 experts, which run on any device.
+        (None, contextlib.nullcontext()),
+        # MXFP8 reaches the ragged expert-MLP selector, which refuses to run bf16 experts in its place.
+        (ExpertMxfp8.ALL, pytest.raises(ValueError, match="SM100")),
+        (ExpertMxfp8.NVFP4, pytest.raises(ValueError, match="SM100")),
+    ],
+    ids=["hero_default", "mxfp8", "nvfp4"],
+)
+def test_expert_mxfp8_option_reaches_the_hero_expert_mlp(expert_mxfp8, expectation, monkeypatch):
+    monkeypatch.setattr(ep_ragged_all_to_all, "_sm100_gpu_present", lambda: False)
+    monkeypatch.setattr(ep_ragged_all_to_all, "nvidia_compute_capability", lambda: None)
+    step = launch.build_diagnostic_run(
+        run_id="expert-mxfp8", dp_racks=1, num_steps=1, version="dev", expert_mxfp8=expert_mxfp8, eval_every=1
+    )
+    run = step.build_config(StepContext.for_fingerprint(step.runtime_args, step.deps))
+    cfg = run.model
+    assert run.eval.eval_current == (cfg.expert_mxfp8 != ExpertMxfp8.NONE)
+    assert run.eval.dropless_eval == (cfg.expert_mxfp8 == ExpertMxfp8.NONE)
+    mesh = AbstractMesh(
+        axis_sizes=(1, 1, 2, 1, 1),
+        axis_names=("replica_dcn", "data", "expert", "context", "model"),
+        axis_types=(AxisType.Explicit,) * 5,
+    )
+    compute = jmp.get_policy("params=float32,compute=bfloat16")
+    token_spec = P(("replica_dcn", "data", "expert"), None)
+
+    def moe_layer(x, token_valid):
+        key = jax.random.key(1) if cfg.expert_mxfp8 == ExpertMxfp8.NVFP4 else None
+        return compute.cast_to_compute(model.MoEMLP.init(cfg, key=jax.random.key(0)))(x, token_valid, rounding_key=key)[
+            0
+        ]
+
+    with use_abstract_mesh(mesh):
+        x = jax.ShapeDtypeStruct(
+            (2, 8, cfg.hidden_dim), jnp.bfloat16, sharding=NamedSharding(mesh, P(*token_spec, None))
+        )
+        token_valid = jax.ShapeDtypeStruct((2, 8), jnp.bool_, sharding=NamedSharding(mesh, token_spec))
+        with expectation:
+            assert jax.eval_shape(moe_layer, x, token_valid).shape == x.shape
+
+
 def test_ep_newton_schulz_returns_to_expert_sharding():
     mesh = AbstractMesh(
         axis_sizes=(1, 1, 64, 1, 1),
@@ -974,6 +1021,30 @@ def test_dropless_local_transform_swaps_moe_backend_and_shares_weights():
     swapped_leaves = jax.tree_util.tree_leaves(swapped)
     assert len(orig_leaves) == len(swapped_leaves)
     assert all(a is b for a, b in zip(orig_leaves, swapped_leaves, strict=True))
+
+
+def test_dropless_eval_of_mxfp8_experts_computes_the_bf16_expert_function():
+    # The local dropless backends have no MXFP8 expert MLP and refuse MXFP8, so the dropless eval
+    # scores an MXFP8-trained model's weights with bf16 experts: the function a bf16 model's
+    # dropless eval computes from the same weights.
+    mesh = Mesh(
+        np.asarray(jax.devices()[:1]).reshape(1, 1, 1, 1, 1),
+        ("replica_dcn", "data", "expert", "context", "model"),
+        axis_types=(AxisType.Explicit,) * 5,
+    )
+    # MXFP8 configs need expert widths that are multiples of the kernels' 128-wide scale tiles.
+    bf16_config = dataclasses.replace(
+        _latent_config(), moe_implementation="ragged_all_to_all", hidden_dim=128, intermediate_dim=128
+    )
+    mxfp8_config = dataclasses.replace(bf16_config, expert_mxfp8=ExpertMxfp8.ALL)
+    tokens = jax.random.randint(jax.random.key(1), (2, bf16_config.max_seq_len), 0, bf16_config.vocab_size)
+    dropless_logits = eqx.filter_jit(lambda m, t: train._to_dropless_local(m, implementation="scatter").logits(t))
+
+    with set_mesh(mesh):
+        expected = dropless_logits(model.Transformer.init(bf16_config, key=jax.random.key(0)), tokens)
+        actual = dropless_logits(model.Transformer.init(mxfp8_config, key=jax.random.key(0)), tokens)
+
+    np.testing.assert_array_equal(np.asarray(actual), np.asarray(expected))
 
 
 def test_eval_every_adds_the_held_out_suites_as_dependencies():
@@ -1304,8 +1375,9 @@ class _TinyWatchModel(eqx.Module):
         reduction,
         logsumexp_weight,
         return_router_metrics,
+        rounding_key=None,
     ):
-        del mask, reduction, logsumexp_weight, return_router_metrics
+        del rounding_key, mask, reduction, logsumexp_weight, return_router_metrics
         error = self.weight * tokens.astype(self.weight.dtype) - loss_weight
         return jnp.mean(error**2), {}
 
@@ -1359,7 +1431,7 @@ def test_inline_watch_computes_stats_on_every_train_step(monkeypatch):
         pending_qb_betas=jnp.zeros((1, 1)),
     )
 
-    def loss_and_grads(current_params, batch, mp, z_loss):
+    def loss_and_grads(current_params, batch, mp, z_loss, *, rounding_key=None):
         del batch, mp, z_loss
         loss = current_params.weight**2
         grads = _TinyWatchModel(weight=2 * current_params.weight)
@@ -1474,7 +1546,7 @@ def test_fp32_host_master_accumulates_updates_before_bfloat16_cast(monkeypatch):
         pending_qb_betas=jnp.zeros((1, 1)),
     )
 
-    def loss_and_grads(current_params, batch, mp, z_loss):
+    def loss_and_grads(current_params, batch, mp, z_loss, *, rounding_key=None):
         del current_params, batch, mp, z_loss
         loss = jnp.array(0.0)
         grads = _TinyWatchModel(weight=jnp.array(0.01, dtype=jnp.bfloat16))
@@ -1691,7 +1763,7 @@ def test_clipped_train_step_updates_with_the_clipped_gradient_and_logs_the_raw_n
         pending_qb_betas=jnp.zeros((1, 1)),
     )
 
-    def loss_and_grads(current_params, batch, mp, z_loss):
+    def loss_and_grads(current_params, batch, mp, z_loss, *, rounding_key=None):
         del batch, mp, z_loss
         loss = current_params.weight**2
         grads = _TinyWatchModel(weight=2 * current_params.weight)
@@ -1724,7 +1796,7 @@ def test_a_clipping_run_restores_a_checkpoint_saved_without_clipping(tmp_path, m
     monkeypatch.setattr(train, "_tree_to_memory_kind", lambda tree, memory_kind: tree)
     monkeypatch.setattr(train, "apply_qb_betas", lambda model, qb_betas: model)
 
-    def large_gradients(current_params, batch, mp, z_loss):
+    def large_gradients(current_params, batch, mp, z_loss, *, rounding_key=None):
         del batch, mp, z_loss
         grads = jax.tree.map(lambda p: jnp.full_like(p, 10.0), current_params)
         return (jnp.array(0.0), {"qb_beta_per_layer": jnp.zeros((1, 1))}), grads
