@@ -9,6 +9,8 @@ gradient clip, router bias mode and capacity factor, and scales the rest:
 - Steps: the recipe's share of Mochi's pretraining tokens, applied to the rung's own pretraining tokens (4K
   schedule plus all three LCE phases). The rung therefore sees a uniform sample of the SFT stores rather than
   a full epoch.
+- Mixture: one block spans the whole run. The recipe's replay share of the run's sequences is split over the
+  Harrier long-context components by largest remainder, and the rest come from the pooled SFT stores.
 - Learning rates: the recipe's Muon and Adam rates, each as a ratio of Mochi's peak Muon rate, applied to the
   rung's peak Muon rate. Constant, then a linear decay to 0.1x over the final tenth, with no warmup or weight
   decay.
@@ -21,6 +23,7 @@ per step of one Mochi rack.
 
 import dataclasses
 import logging
+from collections.abc import Mapping
 
 import jmp
 from fray.cluster import ResourceConfig
@@ -29,7 +32,7 @@ from levanter.callbacks.progress_watchdog import ProgressWatchdogConfig
 from levanter.callbacks.watch import WatchConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.data.mixture import StopStrategy
-from levanter.data.text.datasets import ConcatDatasetComponent, LmDataConfig
+from levanter.data.text.datasets import ConcatDatasetComponent, DatasetComponentBase, LmDataConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
 from levanter.utils.mesh import MeshConfig
@@ -109,6 +112,10 @@ class LadderSftPlan:
     def decay_steps(self) -> int:
         return max(2, round(self.steps * SFT_DECAY_FRACTION))
 
+    @property
+    def run_sequences(self) -> int:
+        return self.steps * self.batch_size
+
 
 def ladder_sft_plan(schedule: LadderSchedule, recipe: MochiSFT) -> LadderSftPlan:
     """``recipe`` scaled to the rung whose 4K schedule is ``schedule``, starting after its 262K phase."""
@@ -131,6 +138,22 @@ def ladder_sft_plan(schedule: LadderSchedule, recipe: MochiSFT) -> LadderSftPlan
         muon_lr=recipe.muon_lr * lr_scale,
         adam_lr=recipe.adam_lr * lr_scale,
     )
+
+
+def replay_sequence_counts(plan: LadderSftPlan, replay_weights: Mapping[str, float]) -> dict[str, int]:
+    """Sequences each replay component contributes to the run, for components that contribute any.
+
+    The run's replay sequences are split in proportion to ``replay_weights`` by largest remainder. A short
+    run has fewer replay sequences than replay components, so the smallest components get none.
+    """
+    replay_sequences = round(plan.replay_fraction * plan.run_sequences)
+    total = sum(replay_weights.values())
+    targets = {name: replay_sequences * weight / total for name, weight in replay_weights.items()}
+    counts = {name: int(target) for name, target in targets.items()}
+    remainder = replay_sequences - sum(counts.values())
+    for name in sorted(targets, key=lambda name: (-(targets[name] % 1), name))[:remainder]:
+        counts[name] += 1
+    return {name: count for name, count in counts.items() if count > 0}
 
 
 def build_h100_ladder_sft_run(
@@ -262,26 +285,26 @@ def build_h100_ladder_sft_run(
         )
         replay_stage = replay.train_weights[0][1] if isinstance(replay.train_weights, list) else replay.train_weights
         assert replay_stage is not None
-        replay_total = sum(weight for weight in replay_stage.values() if weight > 0)
-        components = {
+        replay_counts = replay_sequence_counts(plan, {name_: w for name_, w in replay_stage.items() if w > 0})
+        components: dict[str, DatasetComponentBase] = {
             SFT_POOLED_COMPONENT: ConcatDatasetComponent(
                 children={n: _store_component(s) for n, s in sorted(stores.items())}
             )
         }
-        weights = {SFT_POOLED_COMPONENT: 1.0 - plan.replay_fraction}
-        for name_, weight in replay_stage.items():
-            if weight <= 0:
-                continue
+        counts = {SFT_POOLED_COMPONENT: plan.run_sequences - sum(replay_counts.values())}
+        for name_, count in replay_counts.items():
             components[REPLAY_COMPONENT_PREFIX + name_] = replay.components[name_]
-            weights[REPLAY_COMPONENT_PREFIX + name_] = plan.replay_fraction * weight / replay_total
+            counts[REPLAY_COMPONENT_PREFIX + name_] = count
         data = LmDataConfig(
             tokenizer=SFT_TOKENIZER,
             cache_dir=None,
             components=components,
-            train_weights=weights,
+            train_weights={name_: count / plan.run_sequences for name_, count in counts.items()},
             auto_build_caches=False,
             shuffle=True,
             block_cross_document_attention=True,
+            # One block spans the run, so the mixture draws exactly ``counts``.
+            mixture_block_size=plan.run_sequences,
             stop_strategy=StopStrategy.RESTART_STRATEGY,
             mixture_start_step=plan.start_step,
         )
