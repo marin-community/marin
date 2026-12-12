@@ -8,7 +8,6 @@ from collections.abc import Sequence
 MAX_PERIOD = 2048
 MIN_COPIES = 6
 MIN_REPEAT_TOKENS = 1024
-REPETITION_DETECTED = "repetition_detected"
 
 
 def has_repeating_suffix(tokens: Sequence[int]) -> bool:

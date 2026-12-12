@@ -11,7 +11,7 @@ from uuid import uuid4
 import numpy as np
 from transformers import PreTrainedTokenizerBase
 from rolloutengine.harness.core import OUTPUT_LIMIT_OPTION_KEYS
-from rolloutengine.models import REPETITION_STOP_REASON, ModelRequestError, RenderedRequestFailure, RolloutContractError
+from rolloutengine.models import ModelRequestError, RenderedRequestFailure, RolloutContractError
 
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import final_answer_text
 from verifyit.reasoning_markup import (
@@ -40,7 +40,6 @@ from skyrl_train.inference_engines.chat_template import (
     template_error_from_exception,
 )
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
-from skyrl_train.inference_engines.repetition import REPETITION_DETECTED
 from skyrl_train.inference_engines.chat_template import assistant_prefix_token_ids
 from skyrl_train.inference_engines.response_topk import select_chat_response_topk
 from skyrl_train.trajectory_runners.types import TokenProvenance
@@ -477,9 +476,7 @@ class DirectModelClient:
                 error = RuntimeError("vLLM chat completion did not return exact token IDs")
                 raise RenderedRequestFailure(error, tuple(prompt_ids)) from error
             tokenizer = self._client.tokenizer
-            stop_reason = (
-                REPETITION_STOP_REASON if choice.get("stop_reason") == REPETITION_DETECTED else choice["finish_reason"]
-            )
+            stop_reason = choice["finish_reason"]
             message = _replace_lone_surrogates(choice["message"])
             text = _visible_text(tokenizer, response_ids, stop_reason, message.get("content") or "")
             if message.get("content") is not None:

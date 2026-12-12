@@ -6,7 +6,7 @@
 from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 from vllm.v1.request import Request, RequestStatus
 
-from skyrl_train.inference_engines.repetition import MIN_REPEAT_TOKENS, REPETITION_DETECTED, has_repeating_suffix
+from skyrl_train.inference_engines.repetition import MIN_REPEAT_TOKENS, has_repeating_suffix
 
 CHECK_INTERVAL = 64
 
@@ -34,6 +34,5 @@ class RepetitionStoppingScheduler(AsyncScheduler):
             and has_repeating_suffix(request.output_token_ids)
         ):
             request.status = RequestStatus.FINISHED_REPETITION
-            request.stop_reason = REPETITION_DETECTED
             stopped = True
         return new_token_ids, stopped

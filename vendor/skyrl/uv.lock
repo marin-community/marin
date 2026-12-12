@@ -3241,8 +3241,8 @@ vllm = [
     { name = "torchcodec", marker = "sys_platform == 'linux'" },
     { name = "torchdata", marker = "sys_platform == 'linux'" },
     { name = "torchvision", marker = "sys_platform == 'linux'" },
-    { name = "vllm", version = "0.0.0.dev20261124+marin.36cef9c0caf3.cu132", source = { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261124-36cef9c0caf3/vllm-0.0.0.dev20261124+marin.36cef9c0caf3.cu132-cp38-abi3-manylinux_2_28_aarch64.whl" }, marker = "platform_machine != 'x86_64' and sys_platform == 'linux' and extra != 'extra-10-marinskyrl-cpu' or extra == 'extra-10-marinskyrl-cpu' and (extra == 'extra-10-marinskyrl-cuda' or extra == 'extra-10-marinskyrl-megatron' or extra == 'extra-10-marinskyrl-vllm')" },
-    { name = "vllm", version = "0.0.0.dev20261124+marin.36cef9c0caf3.cu132", source = { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261124-36cef9c0caf3/vllm-0.0.0.dev20261124+marin.36cef9c0caf3.cu132-cp38-abi3-manylinux_2_28_x86_64.whl" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-10-marinskyrl-cpu' or extra == 'extra-10-marinskyrl-cpu' and (extra == 'extra-10-marinskyrl-cuda' or extra == 'extra-10-marinskyrl-megatron' or extra == 'extra-10-marinskyrl-vllm')" },
+    { name = "vllm", version = "0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1", source = { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261212-ea031fb0a6d6/vllm-0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1-cp38-abi3-manylinux_2_28_aarch64.whl" }, marker = "platform_machine != 'x86_64' and sys_platform == 'linux' and extra != 'extra-10-marinskyrl-cpu' or extra == 'extra-10-marinskyrl-cpu' and (extra == 'extra-10-marinskyrl-cuda' or extra == 'extra-10-marinskyrl-megatron' or extra == 'extra-10-marinskyrl-vllm')" },
+    { name = "vllm", version = "0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1", source = { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261212-ea031fb0a6d6/vllm-0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1-cp38-abi3-manylinux_2_28_x86_64.whl" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-10-marinskyrl-cpu' or extra == 'extra-10-marinskyrl-cpu' and (extra == 'extra-10-marinskyrl-cuda' or extra == 'extra-10-marinskyrl-megatron' or extra == 'extra-10-marinskyrl-vllm')" },
 ]
 
 [package.dev-dependencies]
@@ -3377,9 +3377,9 @@ requires-dist = [
     { name = "transformers", specifier = "==5.16.1" },
     { name = "uvicorn" },
     { name = "verifiable-instructions", git = "https://github.com/abukharin-nv/verifiable-instructions.git?rev=f46a5ac87b1400a4f8973039844b6be9b56e3faf" },
-    { name = "vllm", marker = "platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'vllm'", url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261124-36cef9c0caf3/vllm-0.0.0.dev20261124+marin.36cef9c0caf3.cu132-cp38-abi3-manylinux_2_28_aarch64.whl" },
-    { name = "vllm", marker = "platform_machine != 'aarch64' and platform_machine != 'x86_64' and sys_platform == 'linux' and extra == 'vllm'", specifier = "==0.0.0.dev20261124+marin.36cef9c0caf3.cu132" },
-    { name = "vllm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'vllm'", url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261124-36cef9c0caf3/vllm-0.0.0.dev20261124+marin.36cef9c0caf3.cu132-cp38-abi3-manylinux_2_28_x86_64.whl" },
+    { name = "vllm", marker = "platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'vllm'", url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261212-ea031fb0a6d6/vllm-0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1-cp38-abi3-manylinux_2_28_aarch64.whl" },
+    { name = "vllm", marker = "platform_machine != 'aarch64' and platform_machine != 'x86_64' and sys_platform == 'linux' and extra == 'vllm'", specifier = "==0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1" },
+    { name = "vllm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'vllm'", url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261212-ea031fb0a6d6/vllm-0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1-cp38-abi3-manylinux_2_28_x86_64.whl" },
     { name = "wandb" },
     { name = "xmltodict" },
 ]
@@ -7328,8 +7328,8 @@ wheels = [
 
 [[package]]
 name = "vllm"
-version = "0.0.0.dev20261124+marin.36cef9c0caf3.cu132"
-source = { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261124-36cef9c0caf3/vllm-0.0.0.dev20261124+marin.36cef9c0caf3.cu132-cp38-abi3-manylinux_2_28_aarch64.whl" }
+version = "0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1"
+source = { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261212-ea031fb0a6d6/vllm-0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1-cp38-abi3-manylinux_2_28_aarch64.whl" }
 resolution-markers = [
     "platform_machine == 'aarch64' and sys_platform == 'linux'",
 ]
@@ -7411,7 +7411,7 @@ dependencies = [
     { name = "xgrammar", marker = "platform_machine != 'x86_64' and sys_platform == 'linux'" },
 ]
 wheels = [
-    { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261124-36cef9c0caf3/vllm-0.0.0.dev20261124+marin.36cef9c0caf3.cu132-cp38-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:cb6d912d4f84ebf0e085b121041ac321d445cc052a8d20f538dfbee86c3a29c7" },
+    { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261212-ea031fb0a6d6/vllm-0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1-cp38-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:9f078cfdff2b91815f0e8bd6ec2ba20eb99a0e15aa92ff361a514c9236ccb21c" },
 ]
 
 [package.metadata]
@@ -7521,8 +7521,8 @@ provides-extras = ["zen", "bench", "tensorizer", "fastsafetensors", "instanttens
 
 [[package]]
 name = "vllm"
-version = "0.0.0.dev20261124+marin.36cef9c0caf3.cu132"
-source = { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261124-36cef9c0caf3/vllm-0.0.0.dev20261124+marin.36cef9c0caf3.cu132-cp38-abi3-manylinux_2_28_x86_64.whl" }
+version = "0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1"
+source = { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261212-ea031fb0a6d6/vllm-0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1-cp38-abi3-manylinux_2_28_x86_64.whl" }
 resolution-markers = [
     "platform_machine == 'x86_64' and sys_platform == 'linux'",
 ]
@@ -7604,7 +7604,7 @@ dependencies = [
     { name = "xgrammar", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
 ]
 wheels = [
-    { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261124-36cef9c0caf3/vllm-0.0.0.dev20261124+marin.36cef9c0caf3.cu132-cp38-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:173cb72e7dc47a182f40f9a4178a9200422dfd019b3b059431bc21625a123cbc" },
+    { url = "https://github.com/marin-community/vllm/releases/download/marin-vllm-gpu-20261212-ea031fb0a6d6/vllm-0.0.0.dev20261212+marin.ea031fb0a6d6.cu132.manual1-cp38-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:edf04d48423566a6d3887213c1accf1c8e16f6188cc9f8b891f8171fef1502fa" },
 ]
 
 [package.metadata]

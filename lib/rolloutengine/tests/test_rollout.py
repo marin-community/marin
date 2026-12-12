@@ -973,13 +973,12 @@ async def test_reasoning_only_response_grades_missing_answer_or_existing_files(s
         verifier_machine=machine_runtime(),
     )
     assert (submitted.grade.status, submitted.grade.reward) == (Outcome.GRADED, 1.0)
-    if stop_reason == "repetition":
-        conversation = submitted.rollout.conversations[-1]
-        assert submitted.rollout.stop_reason == stop_reason
-        assert conversation.response_token_ids == (20, 90, 91, 21)
-        assert conversation.logprobs == (-0.5, 0.0, 0.0, -0.5)
-        assert conversation.loss_mask == (1, 0, 0, 1)
-        assert conversation.steps[-1].transition.done
+    conversation = submitted.rollout.conversations[-1]
+    assert submitted.rollout.stop_reason == stop_reason
+    assert conversation.response_token_ids == (20, 90, 91, 21)
+    assert conversation.logprobs == (-0.5, 0.0, 0.0, -0.5)
+    assert conversation.loss_mask == (1, 0, 0, 1)
+    assert conversation.steps[-1].transition.done
 
 
 @pytest.mark.parametrize("answer,reward", [("12", 1.0), ("13", 0.0)])
