@@ -525,7 +525,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     measured = {row[1]: row[2] for row in timeline}
     assert measured[branch["attempt_id"]]["eval_lite/family_mean"]["band"] == pytest.approx((0.45, 0.070710678, 2))
     page.get_by_role("button", name="Presets", exact=True).click()
-    marker = chart.get_by_role("button", name="Preset version changed").first
+    marker = chart.locator('line[data-attempt="control-2"][role="button"]')
     marker.press("Enter")
     expect(page.locator("#version-detail")).to_contain_text("skyrl.trainer.max_steps")
     page.get_by_role("checkbox", name="Control spread").check()
