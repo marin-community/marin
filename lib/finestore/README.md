@@ -154,6 +154,11 @@ user commit for each primary key before applying filters on non-key columns. Com
 preserves each row's original commit sequence, so reorganizing files never makes an
 older value outrank a concurrent write.
 
+`ReadView.projected_scan` reads selected Arrow columns from independent fragments.
+Each batch carries a version handle for its source rows, including superseded
+versions. Callers can transform each batch and pass the handles in the same order
+to `scan.newest_indices` to select the latest visible results.
+
 Each shard records the range of primary keys it holds when the key columns are
 strings and integers. A lookup with `==` on a prefix of the primary key, or `in` on its
 first column, skips shards whose range excludes the value.

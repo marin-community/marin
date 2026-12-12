@@ -153,6 +153,42 @@ def test_iter_rows_streams_latest_values_in_primary_key_order(archive_root):
     ]
 
 
+def test_projected_scan_resolves_versions_across_compaction(archive_root):
+    flush_interval = 3600
+    with DataStore.open(archive_root, writer_id="w1", flush_interval=flush_interval) as store:
+        table = store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
+        table.extend(
+            [{"doc_id": key, "payload": [{"score": score, "text": "detail"}]} for key, score in [("a", 10), ("b", 20)]]
+        )
+        store.flush()
+        table.append({"doc_id": "a", "payload": [{"score": 30, "text": "updated"}]})
+        store.flush()
+        before = ReadView(archive_root)
+
+    compact_table(archive_root, "samples")
+    with DataStore.open(archive_root, writer_id="w2", flush_interval=flush_interval) as store:
+        table = store.table("samples", primary_key=("doc_id",), on_conflict=OnConflict.SUPERSEDE)
+        table.append({"doc_id": "a", "payload": [{"score": 40, "text": "latest"}]})
+        store.flush()
+        after = ReadView(archive_root)
+
+    def scores(view: ReadView) -> list[dict]:
+        scan = view.projected_scan("samples", columns=["doc_id", "payload.list.element.score"], batch_size=1)
+        compact = []
+        versions = []
+        for fragment in scan.fragments:
+            with closing(fragment):
+                for rows, identity in fragment:
+                    payload = rows["payload"]
+                    assert payload.type.value_type.names == ["score"]
+                    compact.append(pa.record_batch({"doc_id": rows["doc_id"], "score": payload.values.field("score")}))
+                    versions.append(identity)
+        return pa.Table.from_batches(compact).take(scan.newest_indices(versions)).to_pylist()
+
+    assert scores(before) == [{"doc_id": "a", "score": 30}, {"doc_id": "b", "score": 20}]
+    assert scores(after) == [{"doc_id": "a", "score": 40}, {"doc_id": "b", "score": 20}]
+
+
 def test_supersede_keeps_latest_seq(archive_root):
     root = archive_root
     with DataStore.open(root, writer_id="w1") as store:

@@ -56,6 +56,9 @@ _MERGE_BATCH_BYTES = 1024 * 1024
 _ROW_GROUP_PREFETCH_BYTES = 4 * 1024 * 1024
 _ROW_GROUP_PREFETCH_WORKERS = 32
 
+_PROJECTED_SHARD_BUFFER_BYTES = 32 * 1024 * 1024
+_VERSION_COLUMNS = (SystemColumns.SEQUENCE, SystemColumns.COMMIT, SystemColumns.GENERATION)
+
 
 @dataclass
 class BlobReadDiagnostics:
@@ -532,6 +535,55 @@ def _byte_slices(rows: pa.Table, max_bytes: int) -> Iterator[pa.Table]:
         yield rows.slice(start, step)
 
 
+@dataclass(frozen=True)
+class BatchVersions:
+    """The identity and versions of the rows in one projected batch."""
+
+    _rows: pa.RecordBatch
+
+
+@dataclass(frozen=True)
+class ProjectedScan:
+    """Independent, single-use batch readers for one table in a pinned snapshot."""
+
+    fragments: tuple[Generator[tuple[pa.RecordBatch, BatchVersions], None, None], ...]
+    _primary_key: tuple[str, ...]
+    _history_floor: int
+
+    def newest_indices(self, versions: Sequence[BatchVersions]) -> pa.Array:
+        """Find the newest visible rows using version batches from this scan.
+
+        Keep the version batches in the same order as their corresponding
+        output rows. The positions index that concatenated row order.
+        """
+        if not versions:
+            return pa.array([], type=pa.int64())
+        rows = pa.concat_tables(
+            [pa.Table.from_batches([batch._rows]) for batch in versions], promote_options="permissive"
+        )
+        indices = newest_indices(rows, self._primary_key)
+        if self._history_floor:
+            indices = indices.filter(pc.greater(rows[SystemColumns.COMMIT].take(indices), self._history_floor))
+        return indices
+
+
+def _read_projected_fragment(
+    shard: Shard, filesystem: PyFileSystem, columns: Sequence[str], primary_key: tuple[str, ...], batch_size: int
+) -> Generator[tuple[pa.RecordBatch, BatchVersions], None, None]:
+    identity = (*primary_key, *_VERSION_COLUMNS)
+    read_columns = list(dict.fromkeys((*identity, *columns)))
+    implicit = set(identity).difference(columns)
+    with ExitStack() as stack:
+        source = stack.enter_context(filesystem.open_input_file(shard.path))
+        if shard.size_bytes <= _PROJECTED_SHARD_BUFFER_BYTES:
+            source = stack.enter_context(pa.BufferReader(source.read_buffer(shard.size_bytes)))
+        parquet = stack.enter_context(pq.ParquetFile(source))
+        for batch in parquet.iter_batches(columns=read_columns, batch_size=batch_size, use_threads=False):
+            rows = batch.select([name for name in batch.column_names if name not in implicit])
+            keys = batch.select([name for name in identity if name in batch.column_names])
+            yield rows, BatchVersions(_resolved_version_columns(keys, shard.commit_sequence, shard.generation))
+
+
 def _read_plan(
     filesystem: PyFileSystem,
     shards: tuple[_ReadableShard, ...],
@@ -960,6 +1012,24 @@ class ReadView(_ReadOperations):
         self._read_filesystem: PyFileSystem | None = None
         self._cache_bytes = cache_bytes
         self._filesystem_lock = threading.Lock()
+
+    def projected_scan(self, table: str, *, columns: Sequence[str], batch_size: int) -> ProjectedScan:
+        """Project Parquet fields from independently readable fragments.
+
+        ``columns`` accepts nested Parquet paths. Each fragment yields the
+        requested fields present in its schema.
+
+        Each fragment yields projected Arrow batches and their row versions,
+        including superseded rows. Read the fragments in any order and pass
+        their versions to the scan to select one visible row per key.
+        """
+        shards = self.list_shards(table)
+        if not shards:
+            return ProjectedScan((), (), self._history_floor)
+        keys = self.primary_key(table)
+        filesystem = self._filesystem(table)
+        fragments = tuple(_read_projected_fragment(shard, filesystem, columns, keys, batch_size) for shard in shards)
+        return ProjectedScan(fragments, keys, self._history_floor)
 
     def _shard_sizes(self, table: str) -> Mapping[str, int]:
         return {shard.path: shard.size_bytes for shard in self.list_shards(table)}
