@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tarfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,6 +15,7 @@ from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 from transformers.utils.chat_template_utils import render_jinja_template
 
+from experiments.tool_conversion import kernel
 from experiments.tool_conversion.archive import archive_bytes, commit_batch, read_json, write_immutable
 from experiments.tool_conversion.convert import CampaignScopeError, Disposition, convert_trace, parse_trace
 from experiments.tool_conversion.export import digest, export_conversion
@@ -145,6 +147,26 @@ def test_unreviewed_selection_is_rejected_before_creating_outputs(tmp_path):
             row_limit=None,
         )
     assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize(
+    "code,expected_stdout,expected_exit_code",
+    [("print('direct-exec')", "direct-exec\n", 0), ("raise ValueError('cell failed')", "", 1)],
+    ids=["success", "error"],
+)
+def test_kernel_client_runs_cells_without_jupyter(tmp_path, code, expected_stdout, expected_exit_code):
+    client = Path(kernel.__file__).with_name("kernel_client.py")
+    # Skip site initialization so the test does not depend on installed Jupyter packages.
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(client), str(tmp_path / "kernel.json")],
+        input=code,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == expected_exit_code
+    assert result.stdout == expected_stdout
+    assert result.stderr
 
 
 def test_parallel_notebook_calls_do_not_imply_cell_execution_order():
