@@ -83,6 +83,9 @@ from experiments.post_training.task_curation.pipeline import (
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
+STEM_MCQA = "ultra_sft_step3200_stem_mcqa"
+STEM_MCQA_RIMA = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+
 ULTRA_REPO = "nvidia/Nemotron-RL-Ultra-Training-Blends"
 ULTRA_REVISION = "482392c14c6418e26804ea2e5d10359df9877df4"
 NAME_PREFIX = "nemotron_ultra_"
@@ -457,8 +460,8 @@ COMPONENTS: dict[str, Component] = {
     "ultra_sft_step3200_nvarc_transductive": NVARC,
     "ultra_sft_step3200_rdkit": RDKIT,
     "ultra_sft_step3200_reasoning_gym": REASONING_GYM,
-    "ultra_sft_step3200_stem_mcqa": MCQA,
-    "ultra_sft_step3200_stem_mcqa_cot_rima_new": MCQA,
+    STEM_MCQA: MCQA,
+    STEM_MCQA_RIMA: MCQA,
     "ultra_sft_step3200_structured_outputs_v2": STRUCTURED_OUTPUT,
     "ultra_sft_step3200_structured_outputs_v3": STRUCTURED_OUTPUT,
     f"ultra_sft_step3200_swe_pivot_len40k/{SweSplit.SWE_GYM}": SWE_NEXT_ACTION,
@@ -481,8 +484,8 @@ REASONING_GYM_RECIPE_VERSION = "11"
 REASONING_MARKUP_RECIPE_VERSION = "8"
 PARENT_COMPARISON_RECIPE_VERSION = "10"
 RECIPE_VERSIONS = {
-    "ultra_sft_step3200_stem_mcqa": MCQA_RECIPE_VERSION,
-    "ultra_sft_step3200_stem_mcqa_cot_rima_new": MCQA_RECIPE_VERSION,
+    STEM_MCQA: MCQA_RECIPE_VERSION,
+    STEM_MCQA_RIMA: MCQA_RECIPE_VERSION,
     "ultra_sft_step3200_nvarc_transductive": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v3": REPAIRED_RECIPE_VERSION,
@@ -720,21 +723,21 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             family="reasoning-gym",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
         ),
-        "ultra_sft_step3200_stem_mcqa": SourceInfo(
+        STEM_MCQA: SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="nemotron_ultra_mopd",
             upstream_name="nemotron_ultra_mopd",
-            subset="ultra_sft_step3200_stem_mcqa",
+            subset=STEM_MCQA,
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
         ),
-        "ultra_sft_step3200_stem_mcqa_cot_rima_new": SourceInfo(
+        STEM_MCQA_RIMA: SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="nemotron_ultra_mopd",
             upstream_name="nemotron_ultra_mopd",
-            subset="ultra_sft_step3200_stem_mcqa_cot_rima_new",
+            subset=STEM_MCQA_RIMA,
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
@@ -948,21 +951,21 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
                 "module's converter."
             ),
         ),
-        "ultra_sft_step3200_stem_mcqa": SourceInfo(
+        STEM_MCQA: SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="nemotron_ultra_rlvr1",
             upstream_name="nemotron_ultra_rlvr1",
-            subset="ultra_sft_step3200_stem_mcqa",
+            subset=STEM_MCQA,
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
         ),
-        "ultra_sft_step3200_stem_mcqa_cot_rima_new": SourceInfo(
+        STEM_MCQA_RIMA: SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="nemotron_ultra_rlvr1",
             upstream_name="nemotron_ultra_rlvr1",
-            subset="ultra_sft_step3200_stem_mcqa_cot_rima_new",
+            subset=STEM_MCQA_RIMA,
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
@@ -1150,21 +1153,21 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             family="reasoning-gym",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
         ),
-        "ultra_sft_step3200_stem_mcqa": SourceInfo(
+        STEM_MCQA: SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="nemotron_ultra_rlvr2",
             upstream_name="nemotron_ultra_rlvr2",
-            subset="ultra_sft_step3200_stem_mcqa",
+            subset=STEM_MCQA,
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
             tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
         ),
-        "ultra_sft_step3200_stem_mcqa_cot_rima_new": SourceInfo(
+        STEM_MCQA_RIMA: SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="nemotron_ultra_rlvr2",
             upstream_name="nemotron_ultra_rlvr2",
-            subset="ultra_sft_step3200_stem_mcqa_cot_rima_new",
+            subset=STEM_MCQA_RIMA,
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",

@@ -16,6 +16,8 @@ sys.path.insert(0, "/tests")
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import final_answer_text
 from skyrl_gym.envs.nemotron_ultra.mcqa import grade_mcqa
 
+RIMA_DATASET = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+
 
 def normalized_option(text: str) -> str:
     """Normalize math delimiters, text units and numeric radicals for literal comparison."""
@@ -28,9 +30,9 @@ def normalized_option(text: str) -> str:
 
 
 def score_answer(answer: str, contract: dict) -> tuple[float, dict]:
-    """Grade a final selection, validating echoed option text on the two RiMA templates."""
+    """Accept an unadorned final selection on the brace and asterisk RiMA templates."""
     reward, detail = grade_mcqa(answer, contract)
-    if contract.get("dataset") != "ultra_sft_step3200_stem_mcqa_cot_rima_new":
+    if contract.get("dataset") != RIMA_DATASET:
         return reward, detail
 
     # Only relax the decoration around the selected letter on these two row templates.
