@@ -1,18 +1,20 @@
 """The schedule of broadcasts for expert-block weight sync.
 
-Trainer ranks are Megatron ranks. Receivers are vLLM workers, one per expert-parallel rank,
-pipeline stage and replica. Both sides run TP=1. Each expert matrix is broadcast once, from a
+Trainer ranks are Megatron ranks. Each receiver replica has one worker per expert-parallel
+rank and pipeline stage. Both sides run TP=1. Each expert matrix is broadcast once, from a
 trainer rank that holds it to the receivers that serve that expert. There is one NCCL group
 per (root, receiver stage, receiver expert block). Trainer and receiver EP sizes may differ.
 
-Dense weights use the same groups. Each slice goes from a root of its stage to one receiver
-per replica, which broadcasts it to the other workers of that stage over a node-local group.
+Each dense slice goes from a trainer root to one worker per replica stage. In local broadcast
+mode, that worker forwards the slice over a node-local group. In leader mode, expert rank zero
+receives the slice for replication by the receiver runtime.
 
 Participants are numbered trainers first, by rank, then receivers.
 """
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
+from enum import StrEnum
 from itertools import product
 from typing import Any, get_args, get_origin
 
@@ -38,7 +40,7 @@ class TrainerRank:
 
 @dataclass(frozen=True)
 class ReceiverRank:
-    """A vLLM worker. ``pp`` is its pipeline stage."""
+    """A receiver worker. ``pp`` is its pipeline stage."""
 
     rank: int
     replica: int
@@ -98,9 +100,15 @@ class DenseBroadcast:
     source: DenseSlice
     group: str
     root: int
-    # One receiver per replica gets the slice from the root, then broadcasts it on its local group.
+    # Receivers that get the slice directly from the trainer root.
     landings: tuple[int, ...]
     local_groups: tuple[str, ...]
+
+    def destinations(self, groups: Mapping[str, Group]) -> tuple[int, ...]:
+        """Return the participants that receive this slice."""
+        if not self.local_groups:
+            return self.landings
+        return tuple(participant for name in self.local_groups for participant in groups[name].members)
 
 
 @dataclass(frozen=True)
@@ -118,6 +126,13 @@ def receiver_participant(trainer_count: int, receiver: ReceiverRank) -> int:
     return trainer_count + receiver.rank
 
 
+class DenseDistribution(StrEnum):
+    """Select how each receiver replica distributes dense slices."""
+
+    LOCAL_BROADCAST = "local_broadcast"
+    REPLICA_LEADER = "replica_leader"
+
+
 def build_schedule(
     trainers: Sequence[TrainerRank],
     receivers: Sequence[ReceiverRank],
@@ -129,6 +144,7 @@ def build_schedule(
     receiver_layers_by_pp: Sequence[Sequence[int]],
     dense_holders: Mapping[str, Sequence[int]],
     dense_numel: Mapping[str, int],
+    dense_distribution: DenseDistribution,
 ) -> Schedule:
     """Build the schedule from the inventories. It touches no tensors and does no communication.
 
@@ -184,7 +200,7 @@ def build_schedule(
         raise ValueError("Expert entries do not cover every layer, expert and projection exactly once")
     per_receiver_block = num_experts // receiver_ep
     experts = []
-    expert_roots: dict[tuple[int, int], set[int]] = {}
+    dense_roots: dict[tuple[int, int], set[int]] = {}
     for key in sorted(entries, key=lambda item: entries[item].name):
         entry = entries[key]
         # --- Unequal EP sizes: the group is keyed by the receiver's expert block ---
@@ -195,13 +211,15 @@ def build_schedule(
         # block to spread the sending across them.
         root = ranks[(entry.pp + block) % len(ranks)]
         experts.append(ExpertBroadcast(entry, group_for(root, stage, block), root, receivers_of(stage, block)))
-        expert_roots.setdefault((entry.pp, stage), set()).add(root)
+        if dense_distribution == DenseDistribution.LOCAL_BROADCAST or block == 0:
+            dense_roots.setdefault((entry.pp, stage), set()).add(root)
 
     # --- Receiver pipeline stages: one local group per replica stage ---
     local_groups = {}
-    for replica, stage in product(range(replica_count), range(receiver_pp_count)):
-        name = f"{LOCAL_GROUP_PREFIX}{replica}-{stage}"
-        local_groups[name] = Group(name, tuple(receivers_of(stage, block)[replica] for block in range(receiver_ep)))
+    if dense_distribution == DenseDistribution.LOCAL_BROADCAST:
+        for replica, stage in product(range(replica_count), range(receiver_pp_count)):
+            name = f"{LOCAL_GROUP_PREFIX}{replica}-{stage}"
+            local_groups[name] = Group(name, tuple(receivers_of(stage, block)[replica] for block in range(receiver_ep)))
 
     # --- Dense transfers: each slice once, from a rank that is already a root where possible ---
     dense_holder_ranks: dict[tuple, list[int]] = {}
@@ -228,50 +246,56 @@ def build_schedule(
                 raise ValueError(f"Dense slice of {name} has unsupported dtype {item.wire_dtype}")
             for stage in dense_holders[name]:
                 candidates = sorted(
-                    set(dense_holder_ranks[item.identity()]) & expert_roots.get((item.pp, stage), set())
+                    set(dense_holder_ranks[item.identity()]) & dense_roots.get((item.pp, stage), set())
                 )
                 if not candidates:
                     candidates = dense_holder_ranks[item.identity()]
                 root = candidates[counter % len(candidates)]
                 counter += 1
-                # Reuse a group this root already has for the stage. Otherwise give it one for its own block.
-                existing = [
-                    group
-                    for group in groups.values()
-                    if group.members[0] == root and group.name.startswith(f"expert-{root}-{stage}-")
-                ]
-                if existing:
-                    group_name = existing[0].name
-                    block = int(group_name.rsplit("-", 1)[1])
-                else:
-                    block = root % receiver_ep
+                if dense_distribution == DenseDistribution.REPLICA_LEADER:
+                    block = 0
                     group_name = group_for(root, stage, block)
-                dense_broadcasts.append(
-                    DenseBroadcast(
-                        item,
-                        group_name,
-                        root,
-                        receivers_of(stage, block),
-                        tuple(f"{LOCAL_GROUP_PREFIX}{replica}-{stage}" for replica in range(replica_count)),
+                    fanout = ()
+                else:
+                    existing = next(
+                        (
+                            group.name
+                            for group in groups.values()
+                            if group.members[0] == root and group.name.startswith(f"expert-{root}-{stage}-")
+                        ),
+                        None,
                     )
-                )
+                    block = int(existing.rsplit("-", 1)[1]) if existing else root % receiver_ep
+                    group_name = existing or group_for(root, stage, block)
+                    fanout = tuple(f"{LOCAL_GROUP_PREFIX}{replica}-{stage}" for replica in range(replica_count))
+                dense_broadcasts.append(DenseBroadcast(item, group_name, root, receivers_of(stage, block), fanout))
 
-    receiver_bytes = {receiver_participant(trainer_count, row): 0 for row in receivers}
+    return _schedule_with_receiver_totals(
+        trainer_count, receivers, {**groups, **local_groups}, experts, dense_broadcasts
+    )
+
+
+def _schedule_with_receiver_totals(
+    trainer_count: int,
+    receivers: Sequence[ReceiverRank],
+    groups: Mapping[str, Group],
+    experts: Sequence[ExpertBroadcast],
+    dense: Sequence[DenseBroadcast],
+) -> Schedule:
+    receiver_bytes = {receiver_participant(trainer_count, receiver): 0 for receiver in receivers}
     receiver_experts = dict.fromkeys(receiver_bytes, 0)
-    for broadcast in experts:
-        for destination in broadcast.destinations:
-            receiver_bytes[destination] += broadcast.entry.nbytes
-            receiver_experts[destination] += 1
-    for item in dense_broadcasts:
-        stage = int(item.local_groups[0].rsplit("-", 1)[1])
-        for block in range(receiver_ep):
-            for participant in receivers_of(stage, block):
-                receiver_bytes[participant] += item.source.nbytes
+    for transfer in experts:
+        for participant in transfer.destinations:
+            receiver_bytes[participant] += transfer.entry.nbytes
+            receiver_experts[participant] += 1
+    for transfer in dense:
+        for participant in transfer.destinations(groups):
+            receiver_bytes[participant] += transfer.source.nbytes
     return Schedule(
         trainer_count,
-        tuple(groups.values()) + tuple(local_groups.values()),
+        tuple(groups.values()),
         tuple(experts),
-        tuple(dense_broadcasts),
+        tuple(dense),
         tuple(sorted(receiver_bytes.items())),
         tuple(sorted(receiver_experts.items())),
     )
