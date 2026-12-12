@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Continue an H100 ladder rung past its 4K schedule through Mochi's long-context phases.
+"""Continue a scaling-ladder rung past its 4K schedule through Mochi's long-context phases.
 
 Each phase is scaled to the rung's schedule by the share Mochi spent at that length: ``LCE_16K`` trains at
 16K (qk_mult 1.48) for 29.3% of the schedule, ``LCE_65K`` at 65K (qk_mult 1.66) for 4.7%, and ``LCE_262K``

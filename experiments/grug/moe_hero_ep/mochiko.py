@@ -1,25 +1,28 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Mochikos: H100 ladder rungs taken through every stage of Mochi's recipe, scaled to the rung.
+"""Mochikos: scaling-ladder rungs taken through every stage of Mochi's recipe, scaled to the rung.
 
 Each rung runs five stages, each initialized from the previous stage's final checkpoint:
 
     4K pretraining -> 16K -> 65K -> 262K -> SFT at 262K
 
-Pretraining is the H100 scaling ladder (791 tokens per active parameter) with the Harrier-to-September
-mixture switch at 25% of training, as on the Mix25 ladder. The context phases are
+Pretraining is the scaling ladder of ``launch_h100_scaling_ladder.py`` (791 tokens per active parameter) with
+the Harrier-to-September mixture switch at 25% of training, as on the Mix25 ladder. The context phases are
 ``launch_h100_ladder_lce.py`` and the SFT is ``launch_h100_ladder_sft.py``.
 
-The layouts are the ones each stage trained with on 8-H100 nodes. The 262K stages split each sequence over a
-context axis. d1536 at 262K runs out of memory on 2 nodes with context axis 8 and stalls in its first update
-on 4 nodes with context axis 8, as in marin-community/marin#11440.
+d512 through d1536 train on 8-H100 nodes, with the layouts each of their stages trained with. d2048 trains every
+stage on 16 GB200 nodes, one NVLink domain. The 262K stages split each sequence over a context axis. d1536 at
+262K runs out of memory on 2 nodes with context axis 8 and stalls in its first update on 4 nodes with context
+axis 8, as in marin-community/marin#11440.
 
 The pretraining and context stages have a fixed version, ``CONTEXT_STAGE_VERSION``; ``--version`` sets the
 SFT's. The seed-0 stages at that version already exist under ``s3://marin-us-east-02a/marin``: they hold the
 final checkpoints of the Mix25 ladder's runs of the same recipe, copied there once. Run with
 ``MARIN_PREFIX=s3://marin-us-east-02a/marin`` on every cluster, so those stages are served from cache and
-only the SFT trains. ``--stop-after ctx262k`` builds the stages before the SFT.
+only the SFT trains. d2048 has no cached stages and trains all five on GB200, so it runs with
+``MARIN_PREFIX=s3://marin-us-east-08a/marin`` to keep its checkpoints next to the GB200 cluster.
+``--stop-after ctx262k`` builds the stages before the SFT.
 
     python -m experiments.grug.moe_hero_ep.mochiko --size d512 --version 2026.12.11 --run
 """
@@ -40,7 +43,7 @@ from experiments.grug.moe_hero_ep.launch_h100_ladder_lce import (
 )
 from experiments.grug.moe_hero_ep.launch_h100_ladder_sft import build_h100_ladder_sft_run
 from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
-    H100_LADDER_SIZES,
+    LADDER_SIZES,
     build_h100_ladder_run,
 )
 from experiments.post_training.mochi_sft import MOCHI_SFT
@@ -68,10 +71,12 @@ MOCHIKO_LAYOUTS = {
     "d768": RungLayouts(ctx16k=Layout(2, 1), ctx65k=Layout(1, 1), ctx262k=Layout(2, 8), sft=Layout(2, 8)),
     "d1024": RungLayouts(ctx16k=Layout(4, 1), ctx65k=Layout(1, 1), ctx262k=Layout(2, 8), sft=Layout(2, 8)),
     "d1536": RungLayouts(ctx16k=Layout(8, 1), ctx65k=Layout(4, 4), ctx262k=Layout(4, 4), sft=Layout(4, 4)),
+    "d2048": RungLayouts(ctx16k=Layout(16, 1), ctx65k=Layout(16, 1), ctx262k=Layout(16, 4), sft=Layout(16, 4)),
 }
 
 STAGES = ("ctx4k", "ctx16k", "ctx65k", "ctx262k", "sft")
-# The pretraining and context stages' version. Seed 0's artifacts at this version are the Mix25 ladder's runs.
+# The pretraining and context stages' version. Seed 0's artifacts at this version are the Mix25 ladder's runs, for
+# d512 through d1536.
 CONTEXT_STAGE_VERSION = "2026.12.11"
 
 
@@ -125,7 +130,7 @@ def mochiko_stages(size: str, *, seed: int = 0, stop_after: str = "sft") -> list
     "sizes",
     required=True,
     multiple=True,
-    type=click.Choice(H100_LADDER_SIZES),
+    type=click.Choice(LADDER_SIZES),
     help="Rung to build; repeatable. Each rung's stages run in order.",
 )
 @click.option("--seed", type=int, default=0, show_default=True, help="Trainer seed for pretraining and LCE.")

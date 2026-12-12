@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""SFT an H100 ladder rung after its 262K LCE phase, on a Mochi SFT recipe scaled down to the rung.
+"""SFT a scaling-ladder rung after its 262K LCE phase, on a Mochi SFT recipe scaled down to the rung.
 
 The recipe is a ``MochiSFT``, such as the production ``MOCHI_SFT``. The rung keeps the recipe's replay share,
 gradient clip, router bias mode and capacity factor, and scales the rest:
@@ -26,7 +26,6 @@ import logging
 from collections.abc import Mapping
 
 import jmp
-from fray.cluster import ResourceConfig
 from levanter.callbacks.profiler import ProfilerConfig
 from levanter.callbacks.progress_watchdog import ProgressWatchdogConfig
 from levanter.callbacks.watch import WatchConfig
@@ -60,13 +59,13 @@ from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
     MAX_RETRIES_FAILURE,
     MAX_TASK_FAILURES,
     PROCESS_STALL_TIMEOUT,
-    RESUME_SAVE_INTERVAL,
     STARTUP_TIMEOUT,
     STEP_TIMEOUT,
     WATCH_INTERVAL,
     LadderSchedule,
     final_checkpoint_path,
     ladder_layout,
+    ladder_resources,
     ladder_schedule,
 )
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
@@ -168,8 +167,9 @@ def build_h100_ladder_sft_run(
 ) -> ArtifactStep[HeroThroughputResult]:
     """SFT ``size`` on ``recipe`` from the final checkpoint of ``initialize_from``, its 262K phase's run.
 
-    ``nodes`` overrides the rung's 8-GPU node count; the global batch is unchanged. ``context_axis_size``
-    splits each sequence over that many GPUs of a node, leaving the rest of the node to the expert axis.
+    ``nodes`` overrides the rung's node count; the global batch is unchanged. ``context_axis_size`` splits each
+    sequence over that many GPUs of a replica, leaving the rest of the replica to the expert axis (see
+    ``ladder_layout``).
     """
     layout = ladder_layout(size, nodes=nodes, context_axis_size=context_axis_size)
     rung, expert_axis_size, batch_shards = layout.rung, layout.expert_axis_size, layout.batch_shards
@@ -208,15 +208,13 @@ def build_h100_ladder_sft_run(
         save_checkpoints=True,
         expert_axis_size=expert_axis_size,
         context_axis_size=context_axis_size,
-        replica_axis_size=rung.task_count,
+        replica_axis_size=layout.replica_axis_size,
         max_grad_norm=recipe.max_grad_norm,
         router_bias_mode=recipe.router_bias_mode,
         special_tokens=special_token_init(plan.start_step),
         sharding_dump_path=None,
     )
-    train_resources = ResourceConfig.with_gpu(
-        "H100", count=rung.gpus_per_task, cpu=32, ram="600g", disk="900g", replicas=rung.task_count
-    )
+    train_resources = ladder_resources(rung)
     name = f"grug/{run_id}"
     version = resolve_version(name, version)
     length_statistics = harrier_length_statistics()
@@ -245,7 +243,15 @@ def build_h100_ladder_sft_run(
                 save_code=False,
                 entity="marin-community",
                 project=SFT_WANDB_PROJECT,
-                tags=["grug", "moe", "sft", "scaling-ladder", "h100", f"shape-{size}", "full-ab-2026.09.29"],
+                tags=[
+                    "grug",
+                    "moe",
+                    "sft",
+                    "scaling-ladder",
+                    rung.node.variant.lower(),
+                    f"shape-{size}",
+                    "full-ab-2026.09.29",
+                ],
                 group="h100-ladder-sft",
                 name=run_id,
                 replicate_path=ctx.output_path,
@@ -269,7 +275,7 @@ def build_h100_ladder_sft_run(
             checkpointer=CheckpointerConfig(
                 base_path=permanent_checkpoint_path,
                 temporary_base_path=temporary_checkpoint_base_path(ctx.output_path),
-                save_interval=RESUME_SAVE_INTERVAL,
+                save_interval=rung.resume_save_interval,
                 keep=None,
                 append_run_id_to_base_path=False,
                 delete_old_temp_checkpoints=True,
