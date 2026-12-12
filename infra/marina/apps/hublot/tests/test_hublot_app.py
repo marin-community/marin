@@ -358,6 +358,20 @@ def test_live_rollouts_reconcile_corrections_after_compaction(
     assert rollout_page(api, commit_id=first["commit_id"], sort="generated_tokens", limit=50) == first
 
 
+def test_pinned_table_and_live_refresh_share_the_reader(api: TestClient, saved_archive: SimulatedS3) -> None:
+    first = rollout_page(api)
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([rollout_fixture("train", "late", size=3, task="Late")], {})
+    current = rollout_page(api)
+    assert current["total"] == first["total"] + 1
+    assert current["latest_finish_ms"] == max(row["finished_at_ms"] for row in current["rows"])
+    assert rollout_page(api, commit_id=first["commit_id"]) == first
+    before = saved_archive.log.snapshot()
+    assert rollout_page(api) == current
+    assert rollout_page(api, commit_id=first["commit_id"], offset=25)["total"] == first["total"]
+    assert saved_archive.log.delta(before).bytes_read < 1024
+
+
 def test_rollouts_page_loads_lazily_and_sorts_all_saved_attempts(api: TestClient, saved_archive: SimulatedS3) -> None:
     requests_before = saved_archive.log.snapshot().requests
     assert api.get("/run", params={"run": "iris:fixture"}).status_code == 200

@@ -440,15 +440,22 @@ function App() {
   }, [fineViews, metricCache, range]);
   const metricViews = useMemo(() => {
     return Object.fromEntries([...metricCards].flatMap((id) => {
+      // Keep completed curves visible while the next window loads.
+      const prior = (key) => metricCache[key]?.find((entry) =>
+        entry.next == null && entry.window.from === range?.from && entry.window.to < range.to);
+      const cached = prior(id) ?? prior(metricGroupByCard[id]);
       const preview = sampledViews[sampledGroup(id)];
       const view = fineViews[id] ?? (id === ROLLOUT_CARD ? cachedRolloutView : null) ?? (preview && cards[id] ? {
         ...preview,
         series: Object.fromEntries(cards[id].series.filter((name) => name in preview.series)
           .map((name) => [name, preview.series[name]])),
-      } : preview);
+      } : preview) ?? (cached && {
+        window: cached.window, cached: true, bucketMs: cached.bucketMs,
+        series: cached.seriesByCard?.[id] ?? cached.series,
+      });
       return view ? [[id, view]] : [];
     }));
-  }, [cachedRolloutView, fineViews, sampledViews]);
+  }, [cachedRolloutView, fineViews, metricCache, range, sampledViews]);
   const model = useMemo(() => {
     if (!overview) return null;
     const series = Object.assign({ ...overview.series }, ...Object.values(metricViews).map((result) => result.series));
@@ -523,7 +530,9 @@ function App() {
     setRunInput(id);
     setDateHint(date);
     setInputError('');
-    setPaused(false);
+    const sameRun = resolution && (id === resolution.result.run.id || id === resolution.id) && date === resolution.date;
+    const heldRange = sameRun && paused ? range : null;
+    if (!sameRun) setPaused(false);
     setChecked(null);
     setOverview(null);
     setResolution(null);
@@ -534,7 +543,7 @@ function App() {
     setDetailLoad(null);
     setHover(null);
     setPoint(null);
-    if (!resolution || (id !== resolution.result.run.id && id !== resolution.id) || date !== resolution.date) {
+    if (!sameRun) {
       setExpanded(false);
       setPins([]);
       setSelected(null);
@@ -570,7 +579,7 @@ function App() {
         if (!next) return;
         setChecked(Date.now());
         setOverview(next);
-        setRange(result.window);
+        setRange(heldRange && covers(result, heldRange) ? heldRange : result.window);
         setLoad({ state: 'ready' });
       } catch (error) {
         if (!pending.signal.aborted) {
@@ -590,11 +599,14 @@ function App() {
     };
   }, [id, date, runView, runRequest]);
 
-  const refresh = useRunRefresh(resolved, navigation, load.state === 'ready' && !paused, detailRequest, (result, next) => {
+  const refresh = useRunRefresh(resolved, navigation, load.state === 'ready' && (runView === 'rollouts' || !paused), detailRequest, (result, next) => {
     if (next) {
       setOverview(next);
-      setRange(result.window);
-      setDetailRequests([]);
+      // Finish the current set of metric pages while the timeline keeps advancing.
+      if (!nextRead || result.run.end_ms != null) {
+        setRange(result.window);
+        setDetailRequests([]);
+      }
     }
     setResolution({ id, date, runView, result });
   });
@@ -691,9 +703,6 @@ function App() {
   }
 
   function navigate(link) {
-    if (runView === 'rollouts' && resolved) {
-      setRolloutLocation({ run: resolved.run.id, search: window.location.search });
-    }
     if (window.location.search !== link) history.pushState(null, '', link);
     setNavigation(runLocation());
   }
@@ -813,6 +822,7 @@ function App() {
     return { label: 'Chart data incomplete', percent, onRetry: () => missingMetrics.forEach(retryMetrics) };
   }
 
+  const visibleRange = !paused && !ended && model ? model.window : range;
   const metricsProgress = progressForMetrics();
   return (
     <div className="app">
@@ -873,15 +883,15 @@ function App() {
       </main>}
       {runView === 'rollouts' && resolved && <main className="rollouts-page">
         <Suspense fallback={<p role="status">Opening Rollouts…</p>}>
-          <Rollouts ended={ended} runError={refresh?.error} key={resolved.run.id} run={resolved.run.id} date={date} urlSearch={navigation.search}
+          <Rollouts setRolloutLocation={setRolloutLocation} ended={ended} runError={refresh?.error} key={resolved.run.id} run={resolved.run.id} date={date} urlSearch={navigation.search}
             read={readForeground} navigate={navigate} followLink={followLink} />
         </Suspense>
       </main>}
       {runView === 'overview' && model && range && <main className="dashboard">
         <LiveStatus ended={ended} paused={paused} checked={refresh?.checked ?? checked} latest={model.window.to - 1}
-          error={refresh?.error} waiting={!model.phases.length && model.window.to - model.window.from <= MIN_WINDOW_MS} onPause={() => setPaused(true)}
+          error={refresh?.error} waiting={!model.phases.length && model.window.to - model.window.from <= MIN_WINDOW_MS} onPause={() => selectRange(visibleRange)}
           onResume={ended ? null : () => { setPaused(false); setPoint(null); setRange(model.window); }} />
-        <TimeBar loaded={model.window} range={range} setRange={selectRange} cursor={cursor}
+        <TimeBar loaded={model.window} range={visibleRange} setRange={selectRange} cursor={cursor}
           waits={waits} origin={origin} hasRunStart={model.run.start_ms != null}
           reset={() => selectRange(model.window)} />
         <div className={'workspace' + (resizing ? ' resizing' : '') + (inspectorOpen ? '' : ' inspector-folded')} ref={workspace}
@@ -892,7 +902,7 @@ function App() {
               <FlowLegend />
             </div>
             <Flow model={model} availableCards={availableCards} loadingCards={loadingCards} expanded={expanded} setExpanded={setExpanded} selected={selected}
-              onInspect={inspect} onInfo={setInfoNode} range={range} cursor={cursor} resizing={resizing} />
+              onInspect={inspect} onInfo={setInfoNode} range={visibleRange} cursor={cursor} resizing={resizing} />
             <div className="flow-foot">
               <span>{cursor === null ? 'Latest point in view' : 'At ' + elapsed(cursor, origin) + ' elapsed'}</span>
               {fleetError ? <div className="fleet-error">
@@ -937,10 +947,10 @@ function App() {
               {chartOrder.map((id) => {
                 const detail = detailForCard(id);
                 return <InspectorCard key={id} id={id} edge={edgeMap.get(id)}
-                  model={inspectorModel} availableCards={availableCards} range={range} origin={origin} hover={hover} setHover={setHover}
+                  model={inspectorModel} availableCards={availableCards} range={visibleRange} origin={origin} hover={hover} setHover={setHover}
                   detail={detail} metricsProgress={metricsProgress} onSelectUnit={setInferenceUnit}
                   onLoadDetail={() => loadDetail(detail.card)} onRetryMetrics={() => retryMetrics(detail.key)}
-                  cursor={activeCursor} point={point?.id === id ? point : null} onPoint={(next) => { if (next) setPaused(true); setPoint(next); }} onInspect={inspect}
+                  cursor={activeCursor} point={point?.id === id ? point : null} onPoint={(next) => { if (next) selectRange(visibleRange); setPoint(next); }} onInspect={inspect}
                   onPin={(pin) => setPins((current) => current.includes(pin) ? current : [...current, pin])}
                   onClose={closeCard} onMove={moveCard} onFocusSpan={focusSpan}
                   pinned={pins.includes(id)} pinIndex={pins.indexOf(id)} pinCount={pins.length}

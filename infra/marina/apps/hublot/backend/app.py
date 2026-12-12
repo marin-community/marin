@@ -598,7 +598,7 @@ def create_api(_services: Services) -> FastAPI:
     slot = process_cache.get_or_create("hublot.read_slot", (), lambda: threading.BoundedSemaphore(1))
     # Keep a plain, typed record that all loaded app revisions can share.
     pace = process_cache.get_or_create("hublot.sample_pace", (url,), lambda: ReadPace(next_start=0.0))
-    indexes = process_cache.get_or_create("hublot.rollout_indexes.v4", (url,), rollouts.RolloutIndexes)
+    indexes = process_cache.get_or_create("hublot.rollout_indexes.v5", (url,), rollouts.RolloutIndexes)
 
     @contextmanager
     def finelog_reader(*, background: bool = False) -> Iterator[ReadRows]:
@@ -688,6 +688,17 @@ def create_api(_services: Services) -> FastAPI:
             return JSONResponse({"state": "absent"}, headers=NO_STORE)
         return index
 
+    def rollout_response(index: rollouts.RolloutSummary, page: rollouts.RolloutPage | rollouts.TaskPage) -> JSONResponse:
+        return JSONResponse(
+            {
+                **page,
+                "commit_id": index.commit_id,
+                "has_timing": index.has_timing,
+                "latest_finish_ms": index.latest_finish_ms,
+            },
+            headers=NO_STORE,
+        )
+
     @api.get("/rollout-tasks")
     def get_rollout_tasks(
         lookup: Annotated[rollouts.RunLookup, Depends(_rollout_lookup)],
@@ -702,7 +713,7 @@ def create_api(_services: Services) -> FastAPI:
             return index
         with _archive_errors():
             page = rollouts.task_page(index.path, term=q, sort=sort, order=order, offset=offset, limit=limit)
-            return JSONResponse({**page, "commit_id": index.commit_id, "has_timing": index.has_timing}, headers=NO_STORE)
+            return rollout_response(index, page)
 
     @api.get("/rollouts")
     def get_rollouts(
@@ -733,7 +744,7 @@ def create_api(_services: Services) -> FastAPI:
             page = rollouts.rollout_page(
                 index.path, matches=matches, sort=sort, order=order, offset=offset, limit=limit, task=selected_task
             )
-            return JSONResponse({**page, "commit_id": index.commit_id, "has_timing": index.has_timing}, headers=NO_STORE)
+            return rollout_response(index, page)
 
     @api.get("/rollout")
     def get_rollout(

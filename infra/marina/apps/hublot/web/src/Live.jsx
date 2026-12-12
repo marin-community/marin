@@ -3,25 +3,26 @@ import { useEffect, useEffectEvent, useState } from 'react';
 const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 
 // Schedule from completion so a slow read never queues more work.
-export function usePoll(key, delay, read) {
+export function usePoll(key, delay, read, immediate = false) {
   const tick = useEffectEvent(read);
   useEffect(() => {
     if (!key) return;
     const controller = new AbortController();
     let timer;
-    async function poll() {
-      if (!document.hidden) await tick(controller.signal);
+    async function poll(first = false) {
+      if (first || !document.hidden) await tick(controller.signal);
       if (!controller.signal.aborted) timer = setTimeout(poll, delay);
     }
-    timer = setTimeout(poll, delay);
+    if (immediate) poll(true);
+    else timer = setTimeout(poll, delay);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [key, delay]);
+  }, [key, delay, immediate]);
 }
 
-export function LiveStatus({ ended, paused, checked, latest, error, waiting, onPause, onResume, once, children }) {
+export function LiveStatus({ ended, paused, checked, latest, error, waiting, loading, finished, onPause, onResume, once, children }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (ended || paused) return;
@@ -29,10 +30,17 @@ export function LiveStatus({ ended, paused, checked, latest, error, waiting, onP
     return () => clearInterval(timer);
   }, [ended, paused]);
   const stale = (checked && now - checked > 45000) || (latest && now - latest > 120000);
-  const label = ended ? 'Run ended' : paused ? 'Paused' : error ? 'Stale' : waiting ? 'Waiting' : stale ? 'Stale' : 'Live';
+  let label = 'Live';
+  if (ended) label = 'Run ended';
+  else if (paused) label = 'Paused';
+  else if (error) label = checked ? 'Stale' : 'Error';
+  else if (loading) label = 'Loading';
+  else if (waiting) label = 'Waiting';
+  else if (stale) label = 'Stale';
   return <div className="live-strip">
     <strong data-state={label}>{label}</strong>
-    {latest && <span>Latest activity {clock.format(latest)}</span>}
+    {latest && <span>Latest activity {ended ? new Date(latest).toLocaleString() : clock.format(latest)}</span>}
+    {finished != null && <span>Latest saved attempt finished {new Date(finished).toLocaleString()}</span>}
     {checked && <span>Checked {clock.format(checked)}</span>}
     {error && <span role="alert">{error}</span>}
     {children}

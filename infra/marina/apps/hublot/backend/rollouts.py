@@ -25,6 +25,7 @@ from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_
 from .archive import before_compaction
 from .query_contract import RolloutSort, RolloutTaskSort
 
+MAX_READY_INDEXES = 2
 INDEX_IDLE_TIMEOUT = 30 * 60
 INDEX_MAX_PAGES = 393_216  # 1.5 GiB at SQLite's 4 KiB page size.
 SEARCH_COUNT = 3
@@ -331,8 +332,14 @@ def _summary_rows(
                 through < middle.row_commit_upper_bound <= end.row_commit_upper_bound
                 and replace(middle, row_commit_upper_bound=end.row_commit_upper_bound) == end
             ):
-                parts.extend(filter(None, executor.map(summarize_shard, changed_shards(earlier, through))))
-                through = middle.row_commit_upper_bound
+                try:
+                    updates = list(filter(None, executor.map(summarize_shard, changed_shards(earlier, through))))
+                except FileNotFoundError:
+                    # The compacted snapshot can outlive its input files.
+                    updates = None
+                if updates is not None:
+                    parts.extend(updates)
+                    through = middle.row_commit_upper_bound
         parts.extend(filter(None, executor.map(summarize_shard, changed_shards(view, through))))
     if not parts:
         return None
@@ -545,10 +552,10 @@ class RolloutSummary:
         try:
             with closing(sqlite3.connect(self.path)) as db:
                 _build_summary(self.tables, db)
-                self.has_timing = (
-                    db.execute("SELECT 1 FROM attempts WHERE conversation_seconds IS NOT NULL LIMIT 1").fetchone()
-                    is not None
-                )
+                self.latest_finish_ms, timing = db.execute(
+                    "SELECT max(finished_at_ms), count(conversation_seconds) FROM attempts"
+                ).fetchone()
+                self.has_timing = timing > 0
         except BaseException:
             self.directory.cleanup()
             raise
@@ -596,14 +603,22 @@ class _IndexBuild:
 
 
 class RolloutIndexes:
-    """Share a single summary across lists, task rankings and details for the same snapshot."""
+    """Share recent snapshots so a second viewer can page without evicting the live table."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hublot-rollouts")
         self.search_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hublot-rollout-search")
         self._pending: _IndexBuild | None = None
-        self._ready: _IndexBuild | None = None
+        self._ready: OrderedDict[RunLookup, _IndexBuild] = OrderedDict()
+
+    def _cached(self, key: RunLookup, now: float) -> _IndexBuild | None:
+        for item in reversed(self._ready.values()):
+            if now - item.accessed < INDEX_IDLE_TIMEOUT and item.matches(key):
+                item.accessed = now
+                self._ready.move_to_end(item.key)
+                return item
+        return None
 
     def start(
         self, key: RunLookup, build: Callable[[RolloutSummary | None], RolloutSummary | None]
@@ -611,13 +626,12 @@ class RolloutIndexes:
         """Return the active future and whether it belongs to the requested snapshot."""
         with self._lock:
             now = time.monotonic()
-            current = self._ready
-            previous = None
-            if current and now - current.accessed < INDEX_IDLE_TIMEOUT and current.key[:2] == key[:2]:
-                if key.commit_id is not None and current.matches(key):
-                    current.accessed = now
-                    return current.future, True
-                previous = current.prepared()
+            current = self._cached(key, now)
+            if current and key.commit_id is not None:
+                return current.future, True
+            if current is None and key.commit_id is not None:
+                current = self._cached(key._replace(commit_id=None), now)
+            previous = current.prepared() if current else None
             if self._pending is not None:
                 return self._pending.future, self._pending.key == key
             self._pending = _IndexBuild(key, self._executor.submit(build, previous), now)
@@ -627,14 +641,17 @@ class RolloutIndexes:
         """Keep the last successful index available through slow or failed refreshes."""
         with self._lock:
             if self._pending and self._pending.future is started:
-                if started.exception() is None:
-                    self._ready = self._pending
+                if started.exception() is None and started.result() is not None:
+                    key = self._pending.key
+                    self._ready[key] = self._pending
+                    self._ready.move_to_end(key)
+                    if len(self._ready) > MAX_READY_INDEXES:
+                        self._ready.popitem(last=False)
                 self._pending = None
 
     def prepared_view(self, key: RunLookup) -> ReadView | None:
         with self._lock:
-            current = self._ready
-            if current and time.monotonic() - current.accessed < INDEX_IDLE_TIMEOUT and current.matches(key):
-                if index := current.prepared():
-                    return index.view
+            current = self._cached(key, time.monotonic())
+            if current and (index := current.prepared()):
+                return index.view
         return None

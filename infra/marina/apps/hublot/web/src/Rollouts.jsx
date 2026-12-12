@@ -253,7 +253,7 @@ function useColumns() {
   return [columnVisibility, setColumnVisibility];
 }
 
-function useRolloutRequest(path, query, read, following) {
+function useRolloutRequest(path, query, read, following, paused) {
   const [request, setRequest] = useState(null);
   const [retry, setRetry] = useState(0);
   const current = request?.path === path && request.query === query ? request : null;
@@ -263,29 +263,23 @@ function useRolloutRequest(path, query, read, following) {
       const data = await read(path, query, { signal });
       if (signal.aborted) return;
       if (data.state === 'loading') {
-        setRequest({ ...current, path, query, data: current?.data ?? data, loading: true, manual: !following });
+        setRequest({ ...current, path, query, retry, data: current?.data ?? data, loading: true, manual: !following });
       } else {
-        setRequest({ path, query, data, checked: Date.now() });
+        setRequest({ path, query, retry, data, checked: Date.now() });
       }
     } catch (error) {
-      if (!signal.aborted) setRequest({ ...current, path, query, loading: false, error: error.message });
+      if (!signal.aborted) setRequest({ ...current, path, query, retry, loading: false, error: error.message });
     }
   }
 
-  useEffect(() => {
-    const pending = new AbortController();
-    load(pending.signal);
-    return () => pending.abort();
-  }, [path, query, retry]);
-
   const loading = current?.loading && (!current.checked || following || current.manual);
-  usePoll(current && (following || loading) ? path + query : null, loading ? buildPollMs : 10000, load);
-  return { current, reload: () => {
-    setRetry((count) => count + 1);
-  } };
+  const immediate = !current || (retry !== current.retry && (!paused || !current.checked));
+  const key = immediate || following || loading ? path + query + ':' + retry : null;
+  usePoll(key, loading ? buildPollMs : 10000, load, immediate);
+  return { current, reload: () => setRetry((count) => count + 1) };
 }
 
-export default function Rollouts({ run, date, ended, runError, urlSearch: search, read, navigate, followLink }) {
+export default function Rollouts({ run, date, ended, runError, setRolloutLocation, urlSearch: search, read, navigate, followLink }) {
   const request = rolloutRequest(run, date, search);
   const { detail, query, path, term, keys, task, ranking, location } = request;
   const [input, setInput] = useState(term);
@@ -294,7 +288,7 @@ export default function Rollouts({ run, date, ended, runError, urlSearch: search
   const pinned = location.has('commit_id');
   const inspect = Boolean(term) || request.page > 0 || task !== null;
   const hold = paused || pinned || detail || inspect;
-  const { current, reload } = useRolloutRequest(path, query, read, !hold && !ended);
+  const { current, reload } = useRolloutRequest(path, query, read, !hold && !ended, paused);
   useEffect(() => { setInput(term); }, [term, path, task]);
   const data = current?.data;
   if (data?.commit_id) location.set('commit_id', data.commit_id);
@@ -304,7 +298,8 @@ export default function Rollouts({ run, date, ended, runError, urlSearch: search
       pinned.set('commit_id', data.commit_id);
       history.replaceState(null, '', '?' + pinned);
     }
-  }, [data?.commit_id, search]);
+    setRolloutLocation({ run, search: hold || ended ? window.location.search : search });
+  }, [data?.commit_id, search, run, hold, ended, setRolloutLocation]);
 
   function submitSearch(text) {
     const params = listParams(location);
@@ -331,7 +326,8 @@ export default function Rollouts({ run, date, ended, runError, urlSearch: search
   }
   return <>
     <LiveStatus ended={ended} paused={hold} checked={current?.checked} once={inspect}
-      error={runError || (current?.checked && current.error)} waiting={!data?.total}
+      error={runError || current?.error} finished={data?.latest_finish_ms}
+      loading={!data || data.state === 'loading'} waiting={!data?.total}
       onPause={() => setPaused(true)} onResume={latest}>
       <span>A finished attempt may wait for its group and grading before it appears.</span>
     </LiveStatus>
@@ -360,7 +356,6 @@ export default function Rollouts({ run, date, ended, runError, urlSearch: search
       </form>}
     </div>
     {current?.error && !current.checked ? <div className="rollout-state" role="alert">
-      <p>{current.error}</p>
       <button type="button" onClick={reload}>Retry</button>
     </div> : !data || data.state === 'loading' ? <p className="rollout-state" role="status">
       {detail ? 'Loading rollout…' : data?.stage === 'search' ? 'Searching saved rollout text…'
