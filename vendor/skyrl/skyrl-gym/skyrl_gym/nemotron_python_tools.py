@@ -1,0 +1,51 @@
+"""Serve the NeMo Gym ``ns_tools_simple_agent`` stateful Python tool to TaskSpec shell harnesses.
+
+Each attempt runs one persistent interpreter on the task machine with a 10-second limit per call.
+"""
+
+import json
+from dataclasses import dataclass
+
+from pydantic import JsonValue
+from rolloutengine.harness.shell import ToolCallResult, ToolContext
+from taskcompendium.models import FunctionDefinition, ProviderRequirement
+from taskcompendium.nemotron_python import (
+    PYTHON_CALL_TIMEOUT,
+    PYTHON_TOOL_NAME,
+    declared_tools,
+)
+
+from skyrl_gym.python_execution import PythonKernel
+
+INVALID_ARGUMENTS = json.dumps({"error": f"{PYTHON_TOOL_NAME} requires a string code argument"})
+
+
+@dataclass
+class NemotronPythonSession:
+    kernel: PythonKernel
+
+    async def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolCallResult:
+        if name != PYTHON_TOOL_NAME:
+            return ToolCallResult(json.dumps({"error": f"Unknown tool: {name}"}))
+        code = arguments.get("code")
+        if not isinstance(code, str):
+            return ToolCallResult(INVALID_ARGUMENTS)
+        result = await self.kernel.execute(code, timeout=PYTHON_CALL_TIMEOUT)
+        return ToolCallResult((result.stdout + result.stderr).decode(errors="replace").removesuffix("\n"))
+
+    async def close(self) -> None:
+        await self.kernel.close()
+
+
+class NemotronPythonProvider:
+    """Advertise the requirement's declared tools and run them in a task-machine interpreter."""
+
+    def tools(self, requirement: ProviderRequirement) -> tuple[FunctionDefinition, ...]:
+        return declared_tools(requirement)
+
+    async def open(self, context: ToolContext) -> NemotronPythonSession:
+        if context.machine is None:
+            raise ValueError(f"{PYTHON_TOOL_NAME} requires a task machine")
+        kernel = PythonKernel(context.machine)
+        await kernel.start()
+        return NemotronPythonSession(kernel)
