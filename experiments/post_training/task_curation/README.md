@@ -23,6 +23,20 @@ Snowball and Mochi read the Snowball 100K training lock and the EvalLite
 evaluation lock. The [mixed selection's release record](https://github.com/marin-community/marin/pull/11728)
 includes its run evidence.
 
+## Checking a selection's mix
+
+`mix_check report` describes a selection's `train.parquet`: tasks per family, source, sub-source, difficulty, topic, agentic flag, answer type and grader kind, cross-tabs, missing labels, exact and contract duplicates, near-duplicate prompts (compared on letters and digits only, so prompts differing only in symbols also count) and template duplicates, and mismatches against the selection's `summary.json`. With `--policy`, it also replays the trainer's prompt loader over the selection and reports how many draws each bucket gets, how many tasks are never drawn and how often drawn tasks repeat. Policies are YAML files; [mix_policies/](mix_policies/) holds the 105/115 family quota and the uniform baseline, and `mix_simulation.py` documents the fields.
+
+```bash
+uv run python -m experiments.post_training.task_curation.mix_check report <selection-dir-or-train.parquet> --out <dir> \
+    --policy experiments/post_training/task_curation/mix_policies/combined-105-115.yaml \
+    --policy experiments/post_training/task_curation/mix_policies/uniform.yaml \
+    --difficulty-labels <pass-rate-labels.parquet> --drops <drops.parquet>
+uv run python -m experiments.post_training.task_curation.mix_check compare <old-selection> <new-selection> --out <dir>
+```
+
+A family quota must name exactly the selection's families, so a selection with other families needs its own policy file. `compare` also accepts an earlier report directory in place of a selection. `--difficulty-labels` fills difficulty only where the selection left it unrated, by finding each task's prompt inside a labelled prompt. The replay runs in the SkyRL CPU runtime, assumes the trainer reads rows in `train.parquet` order, and leaves out stale regenerations, quarantine and dynamic sampling. It also counts every row as drawable, while the trainer drops rows whose prompt is longer than `max_prompt_length` tokens before sampling.
+
 ## Local conversion loop
 
 From the repository root:
