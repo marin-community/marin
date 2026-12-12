@@ -55,7 +55,9 @@ LOOM_TLS_SECRET_NAME = "loom-tls"
 LOOM_DEPLOYMENT_CONFIGMAP_NAME = "loom-deployment-manifest"
 DIND_CONFIGMAP_NAME = "loom-dind-config"
 CONTROL_PLANE_SECRET_NAME = "loom-control-plane-secrets"
-CONTROL_PLANE_VAULT_PATH = "loom/control-plane/env"
+CONTROL_PLANE_VAULT_PATH_PREFIX = "loom/control-plane"
+CONTROL_PLANE_VAULT_PATH = f"{CONTROL_PLANE_VAULT_PATH_PREFIX}/env"
+CONTROL_PLANE_SECRET_LEAF = re.compile(r"^[a-z0-9-]+$")
 PROFILE_VAULT_PATH_PREFIX = "loom/profiles"
 
 CONTROL_PLANE_NODE_LABEL = "marin.oa.dev/control-plane"
@@ -90,9 +92,53 @@ MCP_ACCESS_NONE = "none"
 MCP_ACCESS_ALL = "all"
 MCP_ACCESS_GROUPS = "groups"
 MCP_ACCESS_MODES = frozenset({MCP_ACCESS_NONE, MCP_ACCESS_ALL, MCP_ACCESS_GROUPS})
+BUILTIN_MCP_GROUPS = frozenset(
+    {
+        "artifact",
+        "channel",
+        "context",
+        "github",
+        "issue",
+        "messaging",
+        "permissions",
+        "session",
+        "watch",
+    }
+)
+REMOTE_MCP_SEGMENT = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+REMOTE_MCP_HEADER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+ENV_VAR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+RESERVED_LOOM_ENV_NAMES = frozenset({"RUST_BACKTRACE", "DOCKER_HOST", "RIGGING_SECRETS_DIR"})
+REMOTE_MCP_AUTH_NONE = "none"
+REMOTE_MCP_AUTH_ENVIRONMENT = "environment"
+REMOTE_MCP_AUTH_CF_ACCESS_SERVICE_TOKEN = "cf_access_service_token"
 BUILTIN_WATCH_PROFILE = "watch"
 FILE_SECRET_REF = re.compile(r"^file:/run/rigging/secrets/(?P<bundle>[a-z0-9-]+)/(?P<key>[A-Za-z_][A-Za-z0-9_]*)$")
 PROFILE_BUNDLE_NAME = re.compile(r"^[a-z0-9-]+$")
+
+
+def _validate_control_plane_vault_path(vault_path: str) -> str:
+    """Validate a KV-v2 path under `loom/control-plane/<leaf>` and return the leaf segment."""
+    if "hai-gcp-models" in vault_path or vault_path.startswith(("projects/", "gcp-secret://")):
+        raise ValueError(
+            f"control-plane secret path {vault_path!r} must not reference GCP Secret Manager; "
+            f"use {CONTROL_PLANE_VAULT_PATH_PREFIX}/<leaf>"
+        )
+    prefix = f"{CONTROL_PLANE_VAULT_PATH_PREFIX}/"
+    if not vault_path.startswith(prefix):
+        raise ValueError(f"control-plane secret path {vault_path!r} must be under {prefix}")
+    leaf = vault_path.removeprefix(prefix)
+    if not CONTROL_PLANE_SECRET_LEAF.fullmatch(leaf):
+        raise ValueError(f"control-plane secret path {vault_path!r} leaf must match {CONTROL_PLANE_SECRET_LEAF.pattern}")
+    return leaf
+
+
+def control_plane_secret_name(vault_path: str) -> str:
+    """Derive the K8s Secret name for a `loom/control-plane/<leaf>` VaultStaticSecret."""
+    if vault_path == CONTROL_PLANE_VAULT_PATH:
+        return CONTROL_PLANE_SECRET_NAME
+    leaf = _validate_control_plane_vault_path(vault_path)
+    return f"loom-{leaf}"
 
 
 def profile_role_name(bundle: str) -> str:
@@ -588,6 +634,228 @@ def _as_bool(value: object, name: str, *, default: bool = False) -> bool:
 
 
 @dataclass(frozen=True)
+class RemoteMcpNoAuthConfig:
+    """Unauthenticated remote MCP server configuration."""
+
+    def manifest(self) -> dict[str, str]:
+        return {"type": REMOTE_MCP_AUTH_NONE}
+
+
+@dataclass(frozen=True)
+class RemoteMcpEnvironmentAuthConfig:
+    """Single-header remote MCP authentication sourced from one runtime env var."""
+
+    header: str
+    environment: str
+    prefix: str
+
+    def manifest(self) -> dict[str, str]:
+        return {
+            "type": REMOTE_MCP_AUTH_ENVIRONMENT,
+            "header": self.header,
+            "environment": self.environment,
+            "prefix": self.prefix,
+        }
+
+
+@dataclass(frozen=True)
+class RemoteMcpCfAccessServiceTokenAuthConfig:
+    """Cloudflare Access service-token authentication sourced from OpenBao/VSO env vars.
+
+    `vault_path`, when set, binds a dedicated `VaultStaticSecret` under
+    `loom/control-plane/<leaf>` and injects `client_id_env` and `client_secret_env`
+    into the `loom` server container via Kubernetes `secretKeyRef`. Only the env var
+    names (never secret values or OpenBao paths) are emitted into `deployment.json`.
+    """
+
+    client_id_env: str
+    client_secret_env: str
+    vault_path: str | None = None
+
+    def manifest(self) -> dict[str, str]:
+        return {
+            "type": REMOTE_MCP_AUTH_CF_ACCESS_SERVICE_TOKEN,
+            "client_id_env": self.client_id_env,
+            "client_secret_env": self.client_secret_env,
+        }
+
+
+type RemoteMcpAuthConfig = (
+    RemoteMcpNoAuthConfig | RemoteMcpEnvironmentAuthConfig | RemoteMcpCfAccessServiceTokenAuthConfig
+)
+
+
+def _validate_remote_mcp_env_name(name: str, field: str, identity: str) -> str:
+    if not ENV_VAR_NAME.fullmatch(name) or name.startswith(("LOOM_", "WEAVER_")) or name in RESERVED_LOOM_ENV_NAMES:
+        raise ValueError(f"remote MCP {identity!r} {field} must be a valid non-reserved environment variable name")
+    return name
+
+
+def _parse_aliased_string(
+    mapping: Mapping[str, object],
+    camel_key: str,
+    snake_key: str,
+    *,
+    owner: str,
+    required: bool,
+) -> str | None:
+    has_camel = camel_key in mapping and mapping[camel_key] is not None
+    has_snake = snake_key in mapping and mapping[snake_key] is not None
+    if has_camel and has_snake:
+        if mapping[camel_key] != mapping[snake_key]:
+            raise ValueError(f"{owner} specifies conflicting {camel_key} and {snake_key}")
+    raw_value = mapping[camel_key] if has_camel else (mapping[snake_key] if has_snake else None)
+    if raw_value is None:
+        if required:
+            raise ValueError(f"{owner} requires {camel_key}")
+        return None
+    if not isinstance(raw_value, str):
+        raise ValueError(f"{owner} {camel_key} must be a string")
+    stripped = raw_value.strip()
+    if not stripped:
+        raise ValueError(f"{owner} {camel_key} must be a non-empty string")
+    return stripped
+
+
+def _parse_remote_mcp_auth(value: object, identity: str) -> RemoteMcpAuthConfig:
+    if not isinstance(value, dict):
+        raise ValueError(f"remote MCP {identity!r} auth must be an object")
+    raw_type = value.get("type", REMOTE_MCP_AUTH_NONE)
+    if not isinstance(raw_type, str):
+        raise ValueError(f"remote MCP {identity!r} auth.type must be a string")
+    auth_type = raw_type.strip()
+    if auth_type == REMOTE_MCP_AUTH_NONE:
+        extra = sorted(set(value) - {"type"})
+        if extra:
+            raise ValueError(f"remote MCP {identity!r} auth.type 'none' does not accept fields: {', '.join(extra)}")
+        return RemoteMcpNoAuthConfig()
+    if auth_type == "iap":
+        raise ValueError(
+            f"remote MCP {identity!r} auth.type 'iap' is not supported on CoreWeave; use 'cf_access_service_token'"
+        )
+    if auth_type == REMOTE_MCP_AUTH_ENVIRONMENT:
+        extra = sorted(set(value) - {"type", "header", "environment", "prefix"})
+        if extra:
+            raise ValueError(f"remote MCP {identity!r} environment auth has unsupported fields: {', '.join(extra)}")
+        raw_header = value.get("header")
+        raw_environment = value.get("environment")
+        raw_prefix = value.get("prefix", "")
+        if not isinstance(raw_header, str) or not isinstance(raw_environment, str) or not isinstance(raw_prefix, str):
+            raise ValueError(f"remote MCP {identity!r} environment auth requires string header, environment, and prefix")
+        header = raw_header.strip()
+        environment = raw_environment.strip()
+        if not REMOTE_MCP_HEADER_NAME.fullmatch(header):
+            raise ValueError(f"remote MCP {identity!r} environment auth requires a valid header name")
+        _validate_remote_mcp_env_name(environment, "auth.environment", identity)
+        if len(raw_prefix) > 128 or any(ch in raw_prefix for ch in ("\r", "\n", "\0")):
+            raise ValueError(f"remote MCP {identity!r} auth prefix must be a single line of at most 128 bytes")
+        return RemoteMcpEnvironmentAuthConfig(header, environment, raw_prefix)
+    if auth_type == REMOTE_MCP_AUTH_CF_ACCESS_SERVICE_TOKEN:
+        allowed_keys = {
+            "type",
+            "clientIdEnv",
+            "client_id_env",
+            "clientSecretEnv",
+            "client_secret_env",
+            "vaultPath",
+            "vault_path",
+        }
+        extra = sorted(set(value) - allowed_keys)
+        if extra:
+            raise ValueError(
+                f"remote MCP {identity!r} cf_access_service_token auth has unsupported fields: {', '.join(extra)}"
+            )
+        owner = f"remote MCP {identity!r} cf_access_service_token auth"
+        client_id_env = _parse_aliased_string(value, "clientIdEnv", "client_id_env", owner=owner, required=True)
+        client_secret_env = _parse_aliased_string(
+            value, "clientSecretEnv", "client_secret_env", owner=owner, required=True
+        )
+        assert client_id_env is not None and client_secret_env is not None
+        _validate_remote_mcp_env_name(client_id_env, "auth.clientIdEnv", identity)
+        _validate_remote_mcp_env_name(client_secret_env, "auth.clientSecretEnv", identity)
+        if client_id_env == client_secret_env:
+            raise ValueError(f"{owner} clientIdEnv and clientSecretEnv must name distinct environment variables")
+        vault_path = _parse_aliased_string(value, "vaultPath", "vault_path", owner=owner, required=False)
+        if vault_path is not None:
+            _validate_control_plane_vault_path(vault_path)
+        return RemoteMcpCfAccessServiceTokenAuthConfig(client_id_env, client_secret_env, vault_path)
+    raise ValueError(f"remote MCP {identity!r} auth.type must be none, environment, or cf_access_service_token")
+
+
+@dataclass(frozen=True)
+class RemoteMcpConfig:
+    """Declarative Streamable HTTP remote MCP server registration for Loom."""
+
+    identity: str
+    label: str
+    description: str
+    url: str
+    auth: RemoteMcpAuthConfig
+    enabled: bool
+
+    @property
+    def group(self) -> str:
+        return self.identity.removeprefix("/").split("/", 1)[0]
+
+    @classmethod
+    def parse(cls, value: Mapping[str, object]) -> RemoteMcpConfig:
+        extra = sorted(set(value) - {"identity", "label", "description", "url", "auth", "enabled"})
+        if extra:
+            raise ValueError(f"remote MCP has unsupported fields: {', '.join(extra)}")
+        raw_identity = value.get("identity")
+        if not isinstance(raw_identity, str):
+            raise ValueError("remote MCP identity must be a string")
+        identity = raw_identity.strip()
+        parts = identity.removeprefix("/").split("/")
+        if not identity.startswith("/") or len(identity) > 160 or len(parts) < 2:
+            raise ValueError("remote MCP identity must be /group/name[/name...]")
+        if any(part in {".", ".."} or not REMOTE_MCP_SEGMENT.fullmatch(part) for part in parts):
+            raise ValueError(f"remote MCP {identity!r} identity segments are invalid")
+        if parts[0] in BUILTIN_MCP_GROUPS:
+            raise ValueError(f"remote MCP {identity!r} group {parts[0]!r} is reserved by a built-in Loom MCP group")
+        raw_label = value.get("label")
+        if not isinstance(raw_label, str) or not raw_label.strip() or len(raw_label.strip().encode("utf-8")) > 128:
+            raise ValueError(f"remote MCP {identity!r} requires a label of 1 to 128 bytes")
+        raw_description = value.get("description", "")
+        if not isinstance(raw_description, str) or len(raw_description.strip().encode("utf-8")) > 4096:
+            raise ValueError(f"remote MCP {identity!r} description must be a string of at most 4096 bytes")
+        raw_url = value.get("url")
+        if not isinstance(raw_url, str):
+            raise ValueError(f"remote MCP {identity!r} url must be a string")
+        url = raw_url.strip()
+        parsed_url = urlsplit(url)
+        if (
+            parsed_url.scheme != "https"
+            or not parsed_url.hostname
+            or parsed_url.username
+            or parsed_url.password
+            or parsed_url.fragment
+        ):
+            raise ValueError(f"remote MCP {identity!r} requires an HTTPS URL without credentials or a fragment")
+        enabled = value.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError(f"remote MCP {identity!r} enabled must be a boolean")
+        return cls(
+            identity=identity,
+            label=raw_label.strip(),
+            description=raw_description.strip(),
+            url=url,
+            auth=_parse_remote_mcp_auth(value.get("auth", {}), identity),
+            enabled=enabled,
+        )
+
+    def manifest(self) -> dict[str, object]:
+        return {
+            "identity": self.identity,
+            "label": self.label,
+            "description": self.description,
+            "url": self.url,
+            "auth": self.auth.manifest(),
+            "enabled": self.enabled,
+        }
+
+
+@dataclass(frozen=True)
 class DeploymentConfig:
     kube_context: str
     namespace: str
@@ -615,6 +883,7 @@ class DeploymentConfig:
     github_federations: tuple[GitHubFederationConfig, ...] = ()
     watches: tuple[WatchConfig, ...] = ()
     oauth_clients: tuple[OAuthClientConfig, ...] = ()
+    remote_mcps: tuple[RemoteMcpConfig, ...] = ()
 
     def __post_init__(self) -> None:
         if self.domain != self.domain.strip().rstrip(".") or "://" in self.domain or "/" in self.domain:
@@ -659,10 +928,68 @@ class DeploymentConfig:
             _validate_profile_reference(
                 "GitHub federation", federation.name, federation.profile, federation_names, profile_names
             )
+        remote_mcp_identities: set[str] = set()
+        reserved_k8s_secrets = {
+            CONTROL_PLANE_SECRET_NAME,
+            LOOM_TLS_SECRET_NAME,
+            *(profile_secret_name(bundle) for bundle in self.profile_secret_bundles),
+        }
+        remote_mcp_env_sources: dict[str, str] = {}
+        for remote in self.remote_mcps:
+            if remote.identity in remote_mcp_identities:
+                raise ValueError(f"duplicate remote MCP identity {remote.identity!r}")
+            remote_mcp_identities.add(remote.identity)
+            if isinstance(remote.auth, RemoteMcpCfAccessServiceTokenAuthConfig):
+                source_path = remote.auth.vault_path or CONTROL_PLANE_VAULT_PATH
+                if source_path != CONTROL_PLANE_VAULT_PATH:
+                    secret_name = control_plane_secret_name(source_path)
+                    if secret_name in reserved_k8s_secrets:
+                        raise ValueError(
+                            f"remote MCP {remote.identity!r} vaultPath {source_path!r} collides with "
+                            f"reserved Kubernetes Secret {secret_name!r}"
+                        )
+                for env_name in (remote.auth.client_id_env, remote.auth.client_secret_env):
+                    existing = remote_mcp_env_sources.get(env_name)
+                    if existing is not None and existing != source_path:
+                        raise ValueError(
+                            f"remote MCP env {env_name!r} maps to conflicting OpenBao paths "
+                            f"{existing!r} and {source_path!r}"
+                        )
+                    remote_mcp_env_sources[env_name] = source_path
         if self.prune_deployment and not (
-            self.settings or self.profiles or self.github_federations or self.watches or self.oauth_clients
+            self.settings
+            or self.profiles
+            or self.github_federations
+            or self.watches
+            or self.oauth_clients
+            or self.remote_mcps
         ):
             raise ValueError("pruneDeployment requires a non-empty runtime policy")
+
+    def remote_mcp_control_plane_vault_paths(self) -> tuple[str, ...]:
+        """Dedicated OpenBao KV-v2 paths under `loom/control-plane/` needed by remote MCPs."""
+        paths = {
+            remote.auth.vault_path
+            for remote in self.remote_mcps
+            if isinstance(remote.auth, RemoteMcpCfAccessServiceTokenAuthConfig)
+            and remote.auth.vault_path is not None
+            and remote.auth.vault_path != CONTROL_PLANE_VAULT_PATH
+        }
+        return tuple(sorted(paths))
+
+    def remote_mcp_secret_env_bindings(self) -> tuple[tuple[str, str], ...]:
+        """Sorted `(env_name, k8s_secret_name)` pairs projected onto the `loom` container."""
+        bindings: dict[str, str] = {}
+        for remote in self.remote_mcps:
+            if (
+                isinstance(remote.auth, RemoteMcpCfAccessServiceTokenAuthConfig)
+                and remote.auth.vault_path is not None
+                and remote.auth.vault_path != CONTROL_PLANE_VAULT_PATH
+            ):
+                secret_name = control_plane_secret_name(remote.auth.vault_path)
+                bindings[remote.auth.client_id_env] = secret_name
+                bindings[remote.auth.client_secret_env] = secret_name
+        return tuple(sorted(bindings.items()))
 
     @property
     def public_url(self) -> str:
@@ -730,6 +1057,17 @@ class DeploymentConfig:
             if isinstance(value, dict) or _raise_object_error(f"OAuth client {client_id!r}")
         ]
 
+        raw_remote_mcps = raw.get("remoteMcps")
+        if raw_remote_mcps is None:
+            raw_remote_mcps = []
+        if not isinstance(raw_remote_mcps, list):
+            raise ValueError("remoteMcps must be a list")
+        remote_mcps = [
+            RemoteMcpConfig.parse(value)
+            for value in raw_remote_mcps
+            if isinstance(value, dict) or _raise_object_error("each remote MCP")
+        ]
+
         raw_bundles = raw.get("profileSecretBundles")
         if raw_bundles is None:
             bundles: tuple[str, ...] = ()
@@ -765,6 +1103,7 @@ class DeploymentConfig:
             github_federations=tuple(github_federations),
             watches=tuple(watches),
             oauth_clients=tuple(oauth_clients),
+            remote_mcps=tuple(remote_mcps),
         )
 
     @classmethod
@@ -798,6 +1137,7 @@ class DeploymentConfig:
             "githubPullRequestRules": config.get_object("githubPullRequestRules"),
             "watches": config.get_object("watches") or {},
             "oauthClients": config.get_object("oauthClients") or {},
+            "remoteMcps": config.get_object("remoteMcps"),
         }
         return cls.from_mapping(raw)
 
@@ -819,7 +1159,9 @@ def deployment_manifest(config: DeploymentConfig) -> str:
         {
             "watches": [watch.manifest() for watch in sorted(config.watches, key=lambda watch: watch.name)],
             "settings": dict(config.settings),
-            "remote_mcps": [],
+            "remote_mcps": [
+                remote.manifest() for remote in sorted(config.remote_mcps, key=lambda remote: remote.identity)
+            ],
             "profiles": deployment_profiles(config.profiles),
             "federations": [mapping.manifest(config.public_url) for mapping in config.github_federations],
             "oauth_clients": [
@@ -1167,27 +1509,41 @@ def loom_deployment_args(
         ),
     )
 
+    loom_env: list[k8s.core.v1.EnvVarArgs] = [
+        k8s.core.v1.EnvVarArgs(name="RUST_BACKTRACE", value="1"),
+        k8s.core.v1.EnvVarArgs(name="LOOM_DOMAIN", value=config.domain),
+        k8s.core.v1.EnvVarArgs(name="LOOM_DATA_DIR", value=LOOM_STATE_MOUNT_PATH),
+        k8s.core.v1.EnvVarArgs(name="LOOM_RUNNER", value="docker"),
+        k8s.core.v1.EnvVarArgs(name="DOCKER_HOST", value=f"unix://{DIND_SOCKET_PATH}"),
+        k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_IMAGE", value=image_ref),
+        k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_ISOLATED_HOME", value="true"),
+        k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_NETWORK", value="loom-sessions"),
+        k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_API_URL", value=f"http://127.0.0.1:{LOOM_PORT}"),
+        k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_CPU_MILLICORES", value="1500"),
+        k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_MEMORY_MAX_GB", value="8"),
+        k8s.core.v1.EnvVarArgs(name="LOOM_CONTROL_PLANE_SECRETS_DIR", value=CONTROL_PLANE_SECRETS_MOUNT_PATH),
+        k8s.core.v1.EnvVarArgs(name="RIGGING_SECRETS_DIR", value=PROFILE_SECRETS_ROOT),
+    ]
+    for env_name, secret_name in config.remote_mcp_secret_env_bindings():
+        loom_env.append(
+            k8s.core.v1.EnvVarArgs(
+                name=env_name,
+                value_from=k8s.core.v1.EnvVarSourceArgs(
+                    secret_key_ref=k8s.core.v1.SecretKeySelectorArgs(
+                        name=secret_name,
+                        key=env_name,
+                    )
+                ),
+            )
+        )
+
     loom_container = k8s.core.v1.ContainerArgs(
         name="loom",
         image=image_ref,
         image_pull_policy="IfNotPresent",
         command=["loom", "server", "run", "--addr", f"0.0.0.0:{LOOM_PORT}"],
         ports=[k8s.core.v1.ContainerPortArgs(name="http", container_port=LOOM_PORT, protocol="TCP")],
-        env=[
-            k8s.core.v1.EnvVarArgs(name="RUST_BACKTRACE", value="1"),
-            k8s.core.v1.EnvVarArgs(name="LOOM_DOMAIN", value=config.domain),
-            k8s.core.v1.EnvVarArgs(name="LOOM_DATA_DIR", value=LOOM_STATE_MOUNT_PATH),
-            k8s.core.v1.EnvVarArgs(name="LOOM_RUNNER", value="docker"),
-            k8s.core.v1.EnvVarArgs(name="DOCKER_HOST", value=f"unix://{DIND_SOCKET_PATH}"),
-            k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_IMAGE", value=image_ref),
-            k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_ISOLATED_HOME", value="true"),
-            k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_NETWORK", value="loom-sessions"),
-            k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_API_URL", value=f"http://127.0.0.1:{LOOM_PORT}"),
-            k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_CPU_MILLICORES", value="1500"),
-            k8s.core.v1.EnvVarArgs(name="LOOM_SESSION_MEMORY_MAX_GB", value="8"),
-            k8s.core.v1.EnvVarArgs(name="LOOM_CONTROL_PLANE_SECRETS_DIR", value=CONTROL_PLANE_SECRETS_MOUNT_PATH),
-            k8s.core.v1.EnvVarArgs(name="RIGGING_SECRETS_DIR", value=PROFILE_SECRETS_ROOT),
-        ],
+        env=loom_env,
         # Control-plane credentials (GitHub App key, OAuth client secret, webhook secret)
         # are loaded exclusively into the `loom` server container.
         env_from=[
@@ -1487,7 +1843,7 @@ def create_infrastructure(config: DeploymentConfig) -> Infrastructure:
     )
 
     # Each OpenBao secret scope gets its own dedicated ServiceAccount, VaultAuth, and
-    # VaultStaticSecret matching the least-privilege roles in `infra/control-plane/openbao/bootstrap.sh`.
+    # VaultStaticSecret matching the least-privilege roles declared in `infra/openbao-config/`.
     secret_scopes: list[tuple[str, str, str, str]] = [
         (
             "control-plane",
@@ -1507,6 +1863,8 @@ def create_infrastructure(config: DeploymentConfig) -> Infrastructure:
     ]
     vault_auths: list[k8s.apiextensions.CustomResource] = []
     vault_secrets: list[k8s.apiextensions.CustomResource] = []
+    control_plane_vault_auth: k8s.apiextensions.CustomResource | None = None
+    control_plane_auth_name = f"{LOOM_CONTROL_PLANE_ROLE}-auth"
     for scope_key, role_name, vault_path, destination_secret in secret_scopes:
         scope_sa = k8s.core.v1.ServiceAccount(
             f"loom-vso-{scope_key}-sa",
@@ -1530,6 +1888,8 @@ def create_infrastructure(config: DeploymentConfig) -> Infrastructure:
             opts=pulumi.ResourceOptions(provider=provider, depends_on=[scope_sa]),
         )
         vault_auths.append(vault_auth)
+        if scope_key == "control-plane":
+            control_plane_vault_auth = vault_auth
 
         secret_manifest = vault_static_secret_manifest(
             config,
@@ -1546,6 +1906,28 @@ def create_infrastructure(config: DeploymentConfig) -> Infrastructure:
                 metadata=secret_manifest["metadata"],
                 spec=secret_manifest["spec"],
                 opts=pulumi.ResourceOptions(provider=provider, depends_on=[vault_auth]),
+            )
+        )
+
+    assert control_plane_vault_auth is not None
+    for remote_vault_path in config.remote_mcp_control_plane_vault_paths():
+        leaf = _validate_control_plane_vault_path(remote_vault_path)
+        destination_secret = control_plane_secret_name(remote_vault_path)
+        secret_manifest = vault_static_secret_manifest(
+            config,
+            name=destination_secret,
+            vault_auth_ref=control_plane_auth_name,
+            vault_path=remote_vault_path,
+            destination_secret=destination_secret,
+        )
+        vault_secrets.append(
+            k8s.apiextensions.CustomResource(
+                f"loom-vso-control-plane-{leaf}",
+                api_version=secret_manifest["apiVersion"],
+                kind=secret_manifest["kind"],
+                metadata=secret_manifest["metadata"],
+                spec=secret_manifest["spec"],
+                opts=pulumi.ResourceOptions(provider=provider, depends_on=[control_plane_vault_auth]),
             )
         )
 

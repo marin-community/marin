@@ -35,6 +35,7 @@ from infrastructure import (  # noqa: E402  # pyrefly: ignore[missing-import]
     DeploymentConfig,
     Infrastructure,
     ProfileConfig,
+    RemoteMcpConfig,
     create_infrastructure,
     deployment_manifest,
 )
@@ -59,19 +60,25 @@ class RecordingMocks(Mocks):
         return dict(args.args), []
 
 
-def load_cw_stack_config(*, manage_dns: bool = False) -> DeploymentConfig:
+def load_cw_raw_config(*, manage_dns: bool = False) -> dict[str, Any]:
     raw_yaml = yaml.safe_load((LOOM_CW_ROOT / "Pulumi.cw-us-east-02a.yaml").read_text())
     prefix = "marin-loom-cw:"
     stripped = {key.removeprefix(prefix): value for key, value in raw_yaml["config"].items() if key.startswith(prefix)}
     stripped["image"] = PINNED_TEST_IMAGE
     stripped["manageDns"] = manage_dns
-    return DeploymentConfig.from_mapping(stripped)
+    return stripped
 
 
-def run_stack(*, manage_dns: bool = False) -> tuple[Infrastructure, RecordingMocks]:
+def load_cw_stack_config(*, manage_dns: bool = False) -> DeploymentConfig:
+    return DeploymentConfig.from_mapping(load_cw_raw_config(manage_dns=manage_dns))
+
+
+def run_stack(
+    *, manage_dns: bool = False, config: DeploymentConfig | None = None
+) -> tuple[Infrastructure, RecordingMocks]:
     mocks = RecordingMocks()
     pulumi.runtime.set_mocks(mocks, project="marin-loom-cw", stack="cw-us-east-02a", preview=False)
-    infra = create_infrastructure(load_cw_stack_config(manage_dns=manage_dns))
+    infra = create_infrastructure(config or load_cw_stack_config(manage_dns=manage_dns))
     return infra, mocks
 
 
@@ -124,6 +131,13 @@ def test_cw_stack_config_has_zero_gcp_secret_refs_and_preserves_safe_settings() 
 
     for entry in manifest["profiles"]:
         assert entry["profile"]["instructions"], f"profile {entry['profile']['name']} missing shared AGENTS.md"
+        mcp_access = entry["profile"]["mcp_access"]
+        assert mcp_access["mode"] != "all", f"profile {entry['profile']['name']} must enumerate explicit MCP groups"
+        if entry["profile"]["name"] == "marina":
+            assert mcp_access == {"mode": "groups", "groups": ["marina-read"]}
+        else:
+            assert "marina" not in mcp_access["groups"]
+            assert "marina-read" not in mcp_access["groups"]
         for env_entry in entry["env"]:
             serialized = json.dumps(env_entry)
             assert "hai-gcp-models" not in serialized
@@ -131,6 +145,12 @@ def test_cw_stack_config_has_zero_gcp_secret_refs_and_preserves_safe_settings() 
             assert "projects/" not in serialized
             if "secret_ref" in env_entry:
                 assert env_entry["secret_ref"].startswith(f"file:{PROFILE_SECRETS_ROOT}/")
+
+    enabled_remote_groups = {
+        remote["identity"].removeprefix("/").split("/", 1)[0] for remote in manifest["remote_mcps"] if remote["enabled"]
+    }
+    assert "marina-read" in enabled_remote_groups
+    assert "marina" in enabled_remote_groups
 
     for watch in manifest["watches"]:
         assert watch["agent"]["prompt"], f"watch {watch['name']} missing shared prompt"
@@ -202,12 +222,24 @@ def test_rendered_deployment_pins_control_plane_nodepool_and_disables_k8s_sa_tok
             assert _get(sa.inputs, "automount_service_account_token", "automountServiceAccountToken") is False
 
         loom_container = next(c for c in pod_spec["containers"] if c["name"] == "loom")
-        env_map = {item["name"]: item["value"] for item in loom_container["env"]}
+        env_map = {item["name"]: item["value"] for item in loom_container["env"] if "value" in item}
         assert env_map["LOOM_RUNNER"] == "docker"
         assert env_map["DOCKER_HOST"] == f"unix://{DIND_SOCKET_PATH}"
         assert env_map["LOOM_SESSION_ISOLATED_HOME"] == "true"
         assert "LOOM_SESSION_HOME_VOLUME" not in env_map
         assert env_map["LOOM_DATA_DIR"] == LOOM_STATE_MOUNT_PATH
+
+        secret_ref_envs: dict[str, tuple[str, str]] = {}
+        for item in loom_container["env"]:
+            value_from = _get(item, "value_from", "valueFrom")
+            if value_from:
+                secret_ref = _get(value_from, "secret_key_ref", "secretKeyRef")
+                assert "value" not in item
+                secret_ref_envs[item["name"]] = (secret_ref["name"], secret_ref["key"])
+        assert secret_ref_envs == {
+            "MARINA_CF_ACCESS_CLIENT_ID": ("loom-marina-cf-access", "MARINA_CF_ACCESS_CLIENT_ID"),
+            "MARINA_CF_ACCESS_CLIENT_SECRET": ("loom-marina-cf-access", "MARINA_CF_ACCESS_CLIENT_SECRET"),
+        }
 
         pvc = by_name(mocks, "loom-state-pvc")
         assert pvc.inputs["metadata"]["name"] == LOOM_STATE_PVC_NAME
@@ -235,8 +267,17 @@ def test_dind_sidecar_is_isolated_with_ephemeral_storage_and_zero_secrets():
         assert dind["image"] == DIND_IMAGE
         assert f"--host=unix://{DIND_SOCKET_PATH}" in dind["args"]
         dind_env = {item["name"]: item["value"] for item in dind["env"]}
-        assert dind_env["DOCKER_TLS_CERTDIR"] == ""
+        assert dind_env == {"DOCKER_TLS_CERTDIR": ""}
         assert not _get(dind, "env_from", "envFrom")
+        assert not any(_get(item, "value_from", "valueFrom") for item in dind["env"])
+
+        init_containers = _get(pod_spec, "init_containers", "initContainers")
+        for init in init_containers:
+            assert not _get(init, "env_from", "envFrom")
+            assert not any(_get(item, "value_from", "valueFrom") for item in init["env"])
+            init_mounts = {m["name"] for m in _get(init, "volume_mounts", "volumeMounts")}
+            assert "control-plane-secrets" not in init_mounts
+            assert not any(name.startswith("profile-secret-") for name in init_mounts)
 
         dind_mounts = {m["name"]: m for m in _get(dind, "volume_mounts", "volumeMounts")}
         assert set(dind_mounts) == {"dind-socket", "dind-storage", "dind-daemon-config"}
@@ -328,6 +369,13 @@ def test_vso_vault_auth_and_scoped_static_secrets():
                 "kv-v2",
                 "loom/control-plane/env",
                 "secret/data/loom/control-plane/env",
+            ),
+            "loom-marina-cf-access": (
+                "loom-control-plane-auth",
+                "secret",
+                "kv-v2",
+                "loom/control-plane/marina-cf-access",
+                "secret/data/loom/control-plane/marina-cf-access",
             ),
             "loom-profile-claude-secrets": (
                 "loom-profile-claude-auth",
@@ -466,3 +514,295 @@ def test_dns_cutover_creates_unproxied_cloudflare_cname():
         assert dns.inputs["proxied"] is False
 
     return all_settled(infra).apply(check)
+
+
+def test_cw_stack_wires_marina_remote_mcps_with_cf_access_service_token_auth() -> None:
+    config = load_cw_stack_config()
+    manifest_text = deployment_manifest(config)
+    manifest = json.loads(manifest_text)
+
+    assert manifest["remote_mcps"] == [
+        {
+            "identity": "/marina-read/api",
+            "label": "Marina read-only API",
+            "description": "Search and call read-only checked-in Marina application APIs",
+            "url": "https://marina.oa.dev/api/marina/mcp/read/",
+            "auth": {
+                "type": "cf_access_service_token",
+                "client_id_env": "MARINA_CF_ACCESS_CLIENT_ID",
+                "client_secret_env": "MARINA_CF_ACCESS_CLIENT_SECRET",
+            },
+            "enabled": True,
+        },
+        {
+            "identity": "/marina/api",
+            "label": "Marina API",
+            "description": "Search and call checked-in Marina application APIs",
+            "url": "https://marina.oa.dev/api/marina/mcp/",
+            "auth": {
+                "type": "cf_access_service_token",
+                "client_id_env": "MARINA_CF_ACCESS_CLIENT_ID",
+                "client_secret_env": "MARINA_CF_ACCESS_CLIENT_SECRET",
+            },
+            "enabled": True,
+        },
+    ]
+    assert "vaultPath" not in manifest_text
+    assert "vault_path" not in manifest_text
+    assert "loom/control-plane/marina-cf-access" not in manifest_text
+
+
+def test_remote_mcps_manifest_order_is_deterministic_and_supports_all_auth_modes() -> None:
+    raw = load_cw_raw_config()
+    raw["settings"] = {}
+    raw["profiles"] = {}
+    raw["githubFederations"] = []
+    raw["githubPullRequestRules"] = None
+    raw["watches"] = {}
+    raw["oauthClients"] = {}
+    raw["pruneDeployment"] = True
+    raw["remoteMcps"] = [
+        {
+            "identity": "/zeta/api",
+            "label": "Zeta",
+            "url": "https://zeta.oa.dev/mcp/",
+            "auth": {
+                "type": "environment",
+                "header": "Authorization",
+                "environment": "ZETA_API_TOKEN",
+                "prefix": "Bearer ",
+            },
+        },
+        {
+            "identity": "/alpha/api",
+            "label": "Alpha",
+            "url": "https://alpha.oa.dev/mcp/",
+            "auth": {"type": "none"},
+            "enabled": False,
+        },
+        {
+            "identity": "/mid/api",
+            "label": "Mid",
+            "url": "https://mid.oa.dev/mcp/",
+            "auth": {
+                "type": "cf_access_service_token",
+                "client_id_env": "MID_CF_ACCESS_CLIENT_ID",
+                "client_secret_env": "MID_CF_ACCESS_CLIENT_SECRET",
+            },
+        },
+    ]
+
+    config = DeploymentConfig.from_mapping(raw)
+    manifest = json.loads(deployment_manifest(config))
+    assert [entry["identity"] for entry in manifest["remote_mcps"]] == ["/alpha/api", "/mid/api", "/zeta/api"]
+    assert manifest["remote_mcps"][0]["auth"] == {"type": "none"}
+    assert manifest["remote_mcps"][0]["enabled"] is False
+    assert manifest["remote_mcps"][1]["auth"] == {
+        "type": "cf_access_service_token",
+        "client_id_env": "MID_CF_ACCESS_CLIENT_ID",
+        "client_secret_env": "MID_CF_ACCESS_CLIENT_SECRET",
+    }
+    assert manifest["remote_mcps"][2]["auth"] == {
+        "type": "environment",
+        "header": "Authorization",
+        "environment": "ZETA_API_TOKEN",
+        "prefix": "Bearer ",
+    }
+
+
+@pulumi.runtime.test
+def test_remote_mcp_without_dedicated_vault_path_reuses_control_plane_env_secret():
+    raw = load_cw_raw_config()
+    raw["remoteMcps"] = [
+        {
+            "identity": "/marina-read/api",
+            "label": "Marina read-only API",
+            "url": "https://marina.oa.dev/api/marina/mcp/read/",
+            "auth": {
+                "type": "cf_access_service_token",
+                "clientIdEnv": "MARINA_CF_ACCESS_CLIENT_ID",
+                "clientSecretEnv": "MARINA_CF_ACCESS_CLIENT_SECRET",
+            },
+        }
+    ]
+    infra, mocks = run_stack(config=DeploymentConfig.from_mapping(raw))
+
+    def check(_: object) -> None:
+        vso_destinations = {
+            r.inputs["spec"]["destination"]["name"]
+            for r in by_type(mocks, "kubernetes:secrets.hashicorp.com/v1beta1:VaultStaticSecret")
+        }
+        assert "loom-marina-cf-access" not in vso_destinations
+        assert CONTROL_PLANE_SECRET_NAME in vso_destinations
+
+        pod_spec = by_name(mocks, "loom-deployment").inputs["spec"]["template"]["spec"]
+        loom = next(c for c in pod_spec["containers"] if c["name"] == "loom")
+        assert not any(_get(item, "value_from", "valueFrom") for item in loom["env"])
+
+    return all_settled(infra).apply(check)
+
+
+@pytest.mark.parametrize(
+    ("override", "match"),
+    [
+        ({"identity": "/marina/.."}, "segments"),
+        ({"identity": "/github/api"}, "reserved"),
+        ({"url": "http://marina.oa.dev/api/marina/mcp/"}, "HTTPS"),
+        ({"url": "https://user:pass@marina.oa.dev/api/marina/mcp/"}, "HTTPS"),
+        ({"auth": {"type": "iap", "audience": "client-id"}}, "not supported on CoreWeave"),
+        (
+            {"auth": {"type": "environment", "header": "Bad Header", "environment": "TOKEN"}},
+            "header",
+        ),
+        (
+            {"auth": {"type": "environment", "header": "Authorization", "environment": "LOOM_TOKEN"}},
+            "non-reserved environment",
+        ),
+        (
+            {
+                "auth": {
+                    "type": "environment",
+                    "header": "Authorization",
+                    "environment": "API_TOKEN",
+                    "prefix": "Bearer\nInjected",
+                }
+            },
+            "single line",
+        ),
+        (
+            {
+                "auth": {
+                    "type": "cf_access_service_token",
+                    "clientIdEnv": "123456.access",
+                    "clientSecretEnv": "MARINA_CF_ACCESS_CLIENT_SECRET",
+                }
+            },
+            "non-reserved environment",
+        ),
+        (
+            {
+                "auth": {
+                    "type": "cf_access_service_token",
+                    "clientIdEnv": "LOOM_GITHUB_CLIENT_ID",
+                    "clientSecretEnv": "MARINA_CF_ACCESS_CLIENT_SECRET",
+                }
+            },
+            "non-reserved environment",
+        ),
+        (
+            {
+                "auth": {
+                    "type": "cf_access_service_token",
+                    "clientIdEnv": "DOCKER_HOST",
+                    "clientSecretEnv": "MARINA_CF_ACCESS_CLIENT_SECRET",
+                }
+            },
+            "non-reserved environment",
+        ),
+        (
+            {
+                "auth": {
+                    "type": "cf_access_service_token",
+                    "clientId": "plaintext-id.access",
+                    "clientSecret": "plaintext-secret",
+                }
+            },
+            "unsupported fields",
+        ),
+        (
+            {
+                "auth": {
+                    "type": "cf_access_service_token",
+                    "clientIdEnv": "MARINA_CF_ACCESS_CLIENT_ID",
+                    "clientSecretEnv": "MARINA_CF_ACCESS_CLIENT_SECRET",
+                    "vaultPath": "marina/cf-access",
+                }
+            },
+            "loom/control-plane/",
+        ),
+        (
+            {
+                "auth": {
+                    "type": "cf_access_service_token",
+                    "clientIdEnv": "MARINA_CF_ACCESS_CLIENT_ID",
+                    "clientSecretEnv": "MARINA_CF_ACCESS_CLIENT_SECRET",
+                    "vaultPath": "loom/control-plane/../marina/cf-access",
+                }
+            },
+            "leaf",
+        ),
+        (
+            {
+                "auth": {
+                    "type": "cf_access_service_token",
+                    "clientIdEnv": "MARINA_CF_ACCESS_CLIENT_ID",
+                    "clientSecretEnv": "MARINA_CF_ACCESS_CLIENT_SECRET",
+                    "vaultPath": "projects/hai-gcp-models/secrets/marina/versions/latest",
+                }
+            },
+            "GCP Secret Manager",
+        ),
+    ],
+)
+def test_remote_mcp_rejects_unsafe_configurations(override: dict[str, object], match: str) -> None:
+    value: dict[str, object] = {
+        "identity": "/marina-read/api",
+        "label": "Marina read-only API",
+        "url": "https://marina.oa.dev/api/marina/mcp/read/",
+        "auth": {"type": "none"},
+    }
+    value.update(override)
+    with pytest.raises(ValueError, match=match):
+        RemoteMcpConfig.parse(value)
+
+
+def test_deployment_config_rejects_duplicate_conflicting_and_colliding_remote_mcps() -> None:
+    base_entry = {
+        "identity": "/marina-read/api",
+        "label": "Marina read-only API",
+        "url": "https://marina.oa.dev/api/marina/mcp/read/",
+        "auth": {
+            "type": "cf_access_service_token",
+            "vaultPath": "loom/control-plane/marina-cf-access",
+            "clientIdEnv": "MARINA_CF_ACCESS_CLIENT_ID",
+            "clientSecretEnv": "MARINA_CF_ACCESS_CLIENT_SECRET",
+        },
+    }
+
+    raw_dup = load_cw_raw_config()
+    raw_dup["remoteMcps"] = [base_entry, dict(base_entry)]
+    with pytest.raises(ValueError, match="duplicate remote MCP identity"):
+        DeploymentConfig.from_mapping(raw_dup)
+
+    raw_conflict = load_cw_raw_config()
+    raw_conflict["remoteMcps"] = [
+        base_entry,
+        {
+            **base_entry,
+            "identity": "/marina/api",
+            "auth": {
+                "type": "cf_access_service_token",
+                "vaultPath": "loom/control-plane/other-cf-access",
+                "clientIdEnv": "MARINA_CF_ACCESS_CLIENT_ID",
+                "clientSecretEnv": "MARINA_CF_ACCESS_CLIENT_SECRET",
+            },
+        },
+    ]
+    with pytest.raises(ValueError, match="conflicting OpenBao paths"):
+        DeploymentConfig.from_mapping(raw_conflict)
+
+    for colliding_leaf in ("control-plane-secrets", "tls", "profile-claude-secrets"):
+        raw_collide = load_cw_raw_config()
+        raw_collide["remoteMcps"] = [
+            {
+                **base_entry,
+                "auth": {
+                    "type": "cf_access_service_token",
+                    "vaultPath": f"loom/control-plane/{colliding_leaf}",
+                    "clientIdEnv": "MARINA_CF_ACCESS_CLIENT_ID",
+                    "clientSecretEnv": "MARINA_CF_ACCESS_CLIENT_SECRET",
+                },
+            }
+        ]
+        with pytest.raises(ValueError, match="collides with reserved Kubernetes Secret"):
+            DeploymentConfig.from_mapping(raw_collide)
