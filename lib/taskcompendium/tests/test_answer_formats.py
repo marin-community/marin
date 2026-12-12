@@ -181,6 +181,27 @@ def test_boxed_format_grades_the_last_balanced_box_or_the_whole_message(specific
     assert (result.status, result.reward) == (Outcome.GRADED, reward)
 
 
+@pytest.mark.parametrize(
+    "answer_format, reference, reply, reward",
+    [
+        (Boxed(), "parallelogram", r"$$\boxed{\text{parallelogram}}$$", 1.0),
+        (Boxed(), "parallelogram", r"\boxed{\text{rectangle}}", 0.0),
+        (Boxed(), "parallelogram", r"\boxed{\text{parallelogram}\text{ or rectangle}}", 0.0),
+        (Boxed(), r"\text{parallelogram}", r"\boxed{\text{parallelogram}}", 1.0),
+        (PlainText(), "parallelogram", r"\text{parallelogram}", 0.0),
+    ],
+)
+def test_boxed_exact_text_grades_the_complete_rendered_word(specification, answer_format, reference, reply, reward):
+    task = _revised(
+        specification,
+        answer_type=AnswerType.TEXT,
+        answer_format=answer_format,
+        grader=verifyit_package(ExactSpec(expected=(reference,))).grader,
+    )
+    result = grade_answer(task, _attempt(task, _reply(reply)))
+    assert (result.status, result.reward) == (Outcome.GRADED, reward)
+
+
 def test_plain_text_rejects_tool_call_evidence(specification):
     result = grade_answer(specification, _attempt(specification, _answer_action("12")))
     assert (result.status, result.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
