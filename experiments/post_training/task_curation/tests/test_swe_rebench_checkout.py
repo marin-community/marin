@@ -1,0 +1,117 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import base64
+import hashlib
+import json
+import os
+import shlex
+import subprocess
+import tomllib
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from pydantic import ValidationError
+
+from experiments.post_training.task_curation.datasets.swe_rebench_v2 import repair_release
+
+PROJECT_URL = "https://github.com/example/project"
+
+
+def archived_task(base: str) -> dict:
+    original = (
+        f"git clone -o origin {PROJECT_URL} /testbed\nchmod -R 777 /testbed\ncd /testbed\n"
+        f"git reset --hard {base}\ngit remote remove origin"
+    )
+    setup = shlex.join(["bash", "-c", "set -eu\n" + original + "\nprintf '%s' \"done\""])
+    manifest = "[environment.setup]\ncommand = " + json.dumps(setup) + "\n"
+    resource = {
+        "path": "task.toml",
+        "source": {"kind": "inline_file", "content_base64": base64.b64encode(manifest.encode()).decode()},
+    }
+    return {
+        "id": "fixture",
+        "context": {"events": [{"type": "message", "role": "user", "content": "Fix the project."}]},
+        "source": {"dataset": "fixture", "revision": "1", "row": "0", "importer_revision": "1"},
+        "answer_type": "workspace_state",
+        "answer_format": {"kind": "plain_text"},
+        "environment_requirements": {"setup_commands": [setup]},
+        "resources": {"verifier": [resource]},
+        "grader": {"kind": "none", "reason": "native harness"},
+        "tags": ["harbor"],
+    }
+
+
+def release_row(task: dict) -> dict:
+    encoded = json.dumps(task)
+    return {"path": "fixture", "task_spec": encoded, "task_sha256": hashlib.sha256(encoded.encode()).hexdigest()}
+
+
+def test_invalid_task_prevents_release_publication(tmp_path, monkeypatch):
+    task = archived_task("a" * 40)
+    source = tmp_path / "source.parquet"
+    destination = tmp_path / "release.parquet"
+    rows = [release_row(task), release_row({**task, "answer_type": "unknown"})]
+    pq.write_table(pa.Table.from_pylist(rows), source)
+    monkeypatch.setattr(repair_release, "SOURCE_SHA256", hashlib.sha256(source.read_bytes()).hexdigest())
+
+    with pytest.raises(ValidationError, match="answer_type"):
+        repair_release.repair_release(source, destination)
+
+    assert not destination.exists()
+
+
+def test_solver_checkout_contains_base_tree_and_no_later_objects(tmp_path):
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+
+    def git(*args: str, cwd: Path = upstream) -> str:
+        return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.org")
+    git("commit", "--allow-empty", "-qm", "release")
+    git("tag", "-a", "v1.0", "-m", "release v1.0")
+    (upstream / "source").write_text("base\n")
+    (upstream / "link").symlink_to("source")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    tree = git("rev-parse", "HEAD^{tree}")
+    (upstream / "source").write_text("fixed\n")
+    git("commit", "-qam", "reference fix")
+    future = git("rev-parse", "HEAD")
+    fixed_blob = git("rev-parse", "HEAD:source")
+    git("tag", "later")
+    checkout = tmp_path / "checkout"
+    task = archived_task(base)
+    row = repair_release.repaired_row(release_row(task))
+    assert hashlib.sha256(row["task_spec"].encode()).hexdigest() == row["task_sha256"]
+    repaired = json.loads(row["task_spec"])
+    (command,) = repaired["environment_requirements"]["setup_commands"]
+    (resource,) = repaired["resources"]["verifier"]
+    manifest = base64.b64decode(resource["source"]["content_base64"]).decode()
+    assert tomllib.loads(manifest)["environment"]["setup"]["command"] == command
+    assert repaired["id"] == task["id"] and repaired["grader"] == task["grader"] and repaired["tags"] == task["tags"]
+    command = command.replace("/testbed", str(checkout))
+    env = {
+        **os.environ,
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": f"url.{upstream.as_uri()}.insteadOf",
+        "GIT_CONFIG_VALUE_0": PROJECT_URL,
+    }
+    subprocess.run(["sh", "-c", command], env=env, check=True)
+    assert git("rev-parse", "HEAD", cwd=checkout) == base
+    assert git("write-tree", cwd=checkout) == tree
+    assert (checkout / "link").is_symlink()
+    assert git("status", "--porcelain", cwd=checkout) == ""
+    assert git("remote", cwd=checkout) == ""
+    assert git("tag", cwd=checkout) == "v1.0"
+    assert git("describe", "--tags", cwd=checkout) == git("describe", "--tags", base)
+    for obj in (future, fixed_blob):
+        assert subprocess.run(["git", "cat-file", "-e", obj], cwd=checkout).returncode != 0
+    (checkout / "source").write_text("solver edit\n")
+    assert git("diff", "--name-only", cwd=checkout) == "source"
