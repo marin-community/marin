@@ -186,19 +186,26 @@ class ExpertBlockSync:
         # CUDA broadcast path supports the trainer/receiver pair in colocated runs.
         backend = "gloo" if self.colocated else "nccl"
         init_info = {"schedule": to_wire(schedule), "rendezvous": asdict(self.store.rendezvous), "backend": backend}
+        setup_deadline = asyncio.get_running_loop().time() + self.timeout_seconds
         try:
-            bound = await asyncio.gather(
-                self._policy("trainer_init", init_info),
-                self._receivers("init_transfer_engine", {**init_info, "participants": participants}),
-            )
-        except BaseException:
-            await self.close()
+            async with asyncio.timeout_at(setup_deadline):
+                bound = await asyncio.gather(
+                    self._policy("trainer_init", init_info),
+                    self._receivers("init_transfer_engine", {**init_info, "participants": participants}),
+                )
+                reported = sorted(row["participant"] for rows in bound for row in rows)
+                expected = sorted(set(range(schedule.trainer_count)) | set(participants.values()))
+                if reported != expected:
+                    raise RuntimeError(f"Bound participants {reported} differ from the planned {expected}")
+        except BaseException as error:
+            # Failed peers can also block shutdown. Cleanup shares the existing setup
+            # budget, and its failure must preserve the original collective error.
+            try:
+                async with asyncio.timeout_at(setup_deadline):
+                    await self.close()
+            except Exception as cleanup_error:
+                error.add_note(f"Expert-block setup cleanup failed: {cleanup_error!r}")
             raise
-        reported = sorted(row["participant"] for rows in bound for row in rows)
-        expected = sorted(set(range(schedule.trainer_count)) | set(participants.values()))
-        if reported != expected:
-            await self.close()
-            raise RuntimeError(f"Bound participants {reported} differ from the planned {expected}")
         self.schedule = schedule
         self.root_bytes = Counter()
         for item in schedule.experts:
