@@ -38,6 +38,7 @@ from experiments.post_training.rl_presets import (
     curriculum_preset,
 )
 from experiments.post_training.task_curation.selection import VALIDATION_FILENAME
+from experiments.post_training.task_sets import task_set_ref
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
 _MODEL = ArtifactHfModel(
@@ -233,10 +234,10 @@ _TRAIN_LONG = Preset(
     accepts_init=True,
     checkpoints="none",
     data_settings=frozenset({"shuffle"}),
-    tasks="snowball-100k@2026.11.25.1",
+    tasks=task_set_ref("snowball-100k"),
     model=_MODEL,
     speculative_decoding_model=_DSPARK,
-    held_out_tasks="eval-lite@2026.11.25.1",
+    held_out_tasks=task_set_ref("eval-lite", "eval_lite"),
     evaluations=(_EVALUATION,),
     seed=20261020,
     sample_namespace="datasets/mochi-rl",

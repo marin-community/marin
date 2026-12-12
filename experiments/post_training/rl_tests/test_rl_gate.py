@@ -52,6 +52,7 @@ from experiments.post_training.rl_tests.fixtures import (
     edit_metrics,
     edit_receipt,
     evaluation_task_rows,
+    pin_fixture_manifest,
     write_metrics,
     write_receipt,
 )
@@ -412,3 +413,70 @@ def test_streaming_launcher_can_cancel_its_job_on_interrupt(tmp_path):
     with pytest.raises(KeyboardInterrupt):
         run_skyrl_cpu([sys.executable, "-I", str(worker), "interrupt", str(marker)], stream_stderr=True)
     assert marker.read_text() == "cancelled"
+
+
+def test_task_set_content_hash_is_order_independent_and_checked(recorded_runs):
+    preset = "learning-medium"
+    controls(recorded_runs, preset)
+    source = recorded_runs(preset, "users/test/task-content")
+    receipt = json.loads((source / "terminal.json").read_text())
+    descriptor = receipt["config"]["inputs"]["validation_data"][0]
+    original = Path(descriptor["uri"]) / descriptor["relative_path"]
+    rows = pq.read_table(original).to_pylist()
+    inactive = json.loads(rows[0]["task_spec"])
+    inactive["id"] = "retained-inactive"
+    panel_root = original.parent
+    pool_filename = "retained_pool.parquet"
+    manifest_path = panel_root / TASK_MANIFEST_FILENAME
+    annotations = pq.read_table(manifest_path).to_pylist()
+    summary_path = panel_root / "summary.json"
+    summary = json.loads(summary_path.read_text())
+    pool = pq.read_table(panel_root / summary["selection_strata"]["task_files"][0]).to_pylist()
+    annotations.append(
+        SelectionTaskRow(
+            task_id=inactive["id"],
+            task_digest=canonical_sha256(inactive),
+            state=MembershipState.RETIRED,
+        ).model_dump(mode="json")
+    )
+    pq.write_table(pa.Table.from_pylist(annotations, schema=arrow_schema(SelectionTaskRow)), manifest_path)
+    pin_fixture_manifest(panel_root.parent.name, panel_root)
+    pq.write_table(pa.Table.from_pylist([*pool, {"task_spec": json.dumps(inactive)}]), panel_root / pool_filename)
+    summary["selection_strata"]["task_files"] = [pool_filename]
+    summary_path.write_text(json.dumps(summary))
+    evaluation = snowball_model.SNOWBALL.by_name[preset].evaluations[0]
+    answers = measurements.read_answers(evaluation, str(source))
+    task_ids = set(answers["task_id"].to_pylist())
+    assert task_ids == {json.loads(row["task_spec"])["id"] for row in rows}
+    assert inactive["id"] not in task_ids
+    pq.write_table(pa.Table.from_pylist(list(reversed(rows))), original)
+    report = compare(preset, "--candidate", "users/test/task-content")
+    assert report["verdict"] == "pass", report
+    changed = recorded_runs(preset, "users/test/task-content-edited")
+    with edit_receipt(changed) as receipt:
+        descriptor = receipt["config"]["inputs"]["validation_data"][0]
+        copied = changed / "task-set-copy"
+        shutil.copytree(descriptor["uri"], copied)
+        descriptor["uri"] = str(copied)
+        receipt["config"]["skyrl"]["data"]["val_data"] = [dict(descriptor)]
+        path = copied / descriptor["relative_path"]
+        rows = pq.read_table(path).to_pylist()
+        task = json.loads(rows[0]["task_spec"])
+        task["context"]["events"][0]["content"] = "Return dog."
+        rows[0]["task_spec"] = json.dumps(task)
+        pq.write_table(pa.Table.from_pylist(rows), path)
+        annotations = pq.read_table(copied / TASK_MANIFEST_FILENAME).to_pylist()
+        for annotation in annotations:
+            if annotation["task_id"] == task["id"]:
+                annotation["task_digest"] = canonical_sha256(task)
+        pq.write_table(
+            pa.Table.from_pylist(annotations, schema=arrow_schema(SelectionTaskRow)), copied / TASK_MANIFEST_FILENAME
+        )
+        for filename in {pool_filename, *summary["selection_strata"]["active_files"]}:
+            pool = pq.read_table(copied / filename).to_pylist()
+            for row in pool:
+                if json.loads(row["task_spec"])["id"] == task["id"]:
+                    row["task_spec"] = json.dumps(task)
+            pq.write_table(pa.Table.from_pylist(pool), copied / filename)
+    report = compare(preset, "--candidate", "users/test/task-content-edited")
+    assert report["verdict"] == "invalid" and "TaskSpec content differs" in report["reason"], report
