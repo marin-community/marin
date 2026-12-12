@@ -18,7 +18,6 @@ from skyrl_train.distributed.utils import init_custom_process_group
 from skyrl_train.weight_sync.expert_block.schedule import Group
 
 WARMUP_VALUE = 1729
-SYNC_GROUP_CTAS = 1
 
 
 @dataclass(frozen=True)
@@ -65,13 +64,6 @@ def create_groups(
         for group in groups:
             if participant not in group.members:
                 continue
-            options = None
-            if backend == "nccl":
-                # Every receiver retains one communicator per policy pipeline stage.
-                # Bound each sync group's buffers without limiting training collectives.
-                options = dist.ProcessGroupNCCL.Options()
-                options.config.min_ctas = SYNC_GROUP_CTAS
-                options.config.max_ctas = SYNC_GROUP_CTAS
             created[group.name] = init_custom_process_group(
                 backend,
                 store=dist.PrefixStore(f"{rendezvous.namespace}/{group.name}", client),
@@ -79,7 +71,6 @@ def create_groups(
                 world_size=len(group.members),
                 group_name=group.name,
                 timeout=timedelta(seconds=rendezvous.timeout_seconds),
-                pg_options=options,
             )
     except BaseException:
         destroy_groups(created)
