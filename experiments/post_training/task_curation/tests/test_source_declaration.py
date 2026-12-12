@@ -80,6 +80,7 @@ def test_status_prefers_deprecated_then_excluded_then_inventory():
             build_path="test",
             origin=SourceOrigin.MARIN,
             tags=("deprecated",),
+            replacement_source_id="Marin:new",
         )
     )
     excluded = RlDataSource(
@@ -103,7 +104,9 @@ def test_status_prefers_deprecated_then_excluded_then_inventory():
         )
     )
     assert deprecated.declaration.status == "Deprecated"
+    assert deprecated.declaration.replacement_source_id == "Marin:new"
     assert excluded.declaration.status == "Deprecated"
+    assert excluded.declaration.replacement_source_id is None
     assert pointer.declaration.status == "Inventory"  # no pipeline: visible, never admitted
     runnable = RlDataSource(
         info=SourceInfo(

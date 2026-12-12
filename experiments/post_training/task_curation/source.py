@@ -120,6 +120,9 @@ class SourceReference:
     url: str
 
 
+DEPRECATED_TAG = "deprecated"
+"""The source tag that marks a declared source as superseded and out of admission."""
+
 EXCLUDED_TAG = "excluded"
 """The source tag that keeps a declared source out of admission."""
 
@@ -202,6 +205,13 @@ class SourceInfo:
 
     oversight: OversightEvidence | None = None
     """The review this source's admission rests on, with its evidence pointers."""
+
+    replacement_source_id: str | None = None
+    """Canonical source ID that supersedes this source when deprecated."""
+
+    def __post_init__(self) -> None:
+        if self.replacement_source_id is not None and DEPRECATED_TAG not in self.tags:
+            raise ValueError(f"Source {self.id} sets replacement_source_id without {DEPRECATED_TAG!r} tag")
 
     @property
     def id(self) -> str:
@@ -327,7 +337,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             is_benchmark="benchmark" in tags,
             kind="Generator" if "generator" in tags else "Dataset",
             status=next(
-                (label for tag, label in (("deprecated", "Deprecated"), (EXCLUDED_TAG, "Excluded")) if tag in tags),
+                (label for tag, label in ((DEPRECATED_TAG, "Deprecated"), (EXCLUDED_TAG, "Excluded")) if tag in tags),
                 "Inventory" if pipeline is None else "Available",
             ),
             pipeline=invocation,
@@ -338,6 +348,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             oracle_validation=info.oracle_validation,
             oversight=info.oversight.level if info.oversight else OversightLevel.NONE,
             oversight_evidence=info.oversight,
+            replacement_source_id=info.replacement_source_id,
             daytona_snapshot_threshold=(
                 DAYTONA_SAFE_SNAPSHOT_LIMIT if info.daytona_snapshot_count is not None else None
             ),
