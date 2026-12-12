@@ -51,6 +51,7 @@ from rigging.filesystem.atomic import fetch_file_atomic
 from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.fsutil.verified_copy import COMPLETION_MANIFEST
+from tokenizers import Tokenizer as HfBaseTokenizer
 from tqdm_loggable.auto import tqdm
 
 from levanter.model_cache import DEFAULT_COMPLETE_MARKER
@@ -1342,27 +1343,54 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         )
         return _add_legacy_rope_keys(dict_config)
 
-    def _load_reference_generation_config(self) -> GenerationConfigDict | None:
-        if self.reference_checkpoint is None:
-            return None
+    def _read_reference_file(self, filename: str) -> bytes | None:
+        """Return ``filename`` from the pinned reference checkpoint, or ``None`` when the checkpoint lacks it."""
         repo, revision = self._get_ref(self.reference_checkpoint)
         if _is_url_like(repo) or os.path.isdir(repo):
-            source = StoragePath(repo) / "generation_config.json"
             try:
-                contents = source.read_bytes()
+                return (StoragePath(repo) / filename).read_bytes()
             except FileNotFoundError:
                 return None
-        else:
-            try:
-                source_path = hf_hub_download(repo_id=repo, filename="generation_config.json", revision=revision)
-            except RemoteEntryNotFoundError:
-                return None
-            with open(source_path, "rb") as source_file:
-                contents = source_file.read()
+        try:
+            source_path = hf_hub_download(repo_id=repo, filename=filename, revision=revision)
+        except RemoteEntryNotFoundError:
+            return None
+        with open(source_path, "rb") as source_file:
+            return source_file.read()
+
+    def _load_reference_generation_config(self) -> GenerationConfigDict | None:
+        """Return the reference checkpoint's generation config, if it has one that applies to the exported tokenizer.
+
+        The config's token ids index the reference checkpoint's tokenizer, so with an exported tokenizer it is kept
+        only when that tokenizer gives every token in the reference's ``tokenizer.json`` the same id: the reference
+        tokenizer itself, or one padded or extended from it. A Qwen3 model trained with the Llama 3 tokenizer, or a
+        reference without ``tokenizer.json``, gets ``None``, and the export derives its settings from the exported
+        tokenizer.
+        """
+        if self.reference_checkpoint is None:
+            return None
+        contents = self._read_reference_file(GENERATION_CONFIG_FILENAME)
+        if contents is None:
+            return None
         config = json.loads(contents)
         if not isinstance(config, dict):
             raise ValueError(f"Reference generation config must be a JSON object: {self.reference_checkpoint}")
-        return config
+        if self.tokenizer is None:
+            return config
+        reference_tokenizer = self._read_reference_file("tokenizer.json")
+        if reference_tokenizer is None:
+            logger.info(
+                "Not preserving the generation config of %s: it has no tokenizer.json", self.reference_checkpoint
+            )
+            return None
+        reference_vocab = HfBaseTokenizer.from_buffer(reference_tokenizer).get_vocab()
+        if reference_vocab.items() <= self.tokenizer.get_vocab().items():
+            return config
+        logger.info(
+            "Not preserving the generation config of %s: the exported tokenizer gives its tokens other ids",
+            self.reference_checkpoint,
+        )
+        return None
 
     def save_pretrained(
         self,
@@ -1399,6 +1427,12 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         This is useful when using custom architectures, as it will allow the model to be loaded without the custom
         architecture code being present (using trust_remote_code=True). "Code" here means anything not stored in LFS.
         If None, will save code for models that aren't in the HF repo.
+        :param generation_config: explicit generation settings. Otherwise, preserves fields from
+        the pinned reference checkpoint's generation config, when present and when the exported
+        tokenizer gives every token of the reference checkpoint's tokenizer the same id. With a
+        tokenizer, the export adds inferred turn stops.
+        :param generation_config_defaults: caller policy for generation fields missing from the explicit or
+        preserved generation config.
         :param chat_template: if given, overrides the tokenizer's chat template in the exported checkpoint
         (written to both tokenizer_config.json and chat_template.jinja)
         :param export_host_budget_bytes: target for in-flight host arrays and safetensors serialization buffers.
@@ -1409,13 +1443,14 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         """
 
         def save_extra_metadata(local_path: str) -> None:
+            # Read the reference before writing: an export into the reference's own directory replaces its tokenizer.
+            preserved_generation_config = generation_config
+            if preserved_generation_config is None:
+                preserved_generation_config = self._load_reference_generation_config()
             if save_tokenizer and self.tokenizer is not None:
                 _save_tokenizer_pretrained(self.tokenizer, local_path, chat_template=chat_template)
             if save_feature_extractor and self.feature_extractor is not None:
                 self.feature_extractor.save_pretrained(local_path)
-            preserved_generation_config = generation_config
-            if preserved_generation_config is None:
-                preserved_generation_config = self._load_reference_generation_config()
             if self.tokenizer is None:
                 if preserved_generation_config is None:
                     logger.warning(
