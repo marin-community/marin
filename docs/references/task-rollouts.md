@@ -1021,8 +1021,10 @@ model tokenizer. Inputs above the configured budget are excluded in full and
 counted; they are never truncated. Preparation preserves the run-level split.
 
 Run preparation in regional Iris CPU jobs. Use separate run-hash partitions
-for each primary series, and finish every preparation receipt before fitting.
-The training entrypoint verifies those receipts and all Parquet hashes.
+for each primary series. The `catalog` command freezes completed per-run
+preparation receipts: `--selection ready` permits an initial fit while longer
+runs are still being prepared; `--selection complete` requires every run.
+The training entrypoint verifies the selected receipts and all Parquet hashes.
 
 `reward_runtime` adds pinned Accelerate and Flash Linear Attention packages to
 the Iris task's private GPU environment, then launches `reward_train` with

@@ -249,7 +249,7 @@ def main() -> None:
         train_dataset=train,
         eval_dataset=validation,
         processing_class=tokenizer,
-        data_collator=DataCollatorWithPadding(tokenizer, pad_to_multiple_of=8),
+        data_collator=DataCollatorWithPadding(tokenizer),
         compute_metrics=trainer_metrics,
         callbacks=[RegionalCheckpoints(args.output)],
     )
