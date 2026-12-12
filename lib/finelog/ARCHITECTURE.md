@@ -275,22 +275,12 @@ Separately, `finelog-migrate` (in the image) is the older one-off `telemetry_v1`
 2. **Shadow mode over a copied store**: copy a real store's *local* directory (catalog SQLite + newest segments + `.fidx` sidecars — not the bucket, which holds no index bundles), then boot `finelog-server --mode shadow --log-dir <copy>`. Shadow runs no maintenance — nothing compacts, evicts, migrates, or publishes — so the copy is a pure read rehearsal. The server refuses shadow with a `gs://`/`s3://` remote or forwarding configured. The benchmark harnesses (`finelog.benchmarks.query_measurement`, `log_query_bench`, `grafana_dashboard_bench`) run result-digest and latency comparisons against such a copy; `--debug-admin` additionally exposes `/debug/maintain`, `/debug/segments`, and `/debug/backdate` for parity harnesses (never in production).
 3. **Migration rehearsal on the copy**: boot the copy in *live* mode with `--remote-log-dir` pointing at a disposable prefix (a local directory or a `ttl=1d` GCS path), register the object-backed TableSpec, and let maintenance run the version-0 import end to end — backfill, activation, observation, retirement — comparing row counts, sequence coverage, and order-independent per-column query digests against the shadow baseline before migration, after migration, after compaction, and again from a second server cold-recovering the remote layout into an empty local store.
 
-### marin-dev
+### Production (CoreWeave)
 
-`marin-dev` is the natural staging target: its own archive (`gs://marin-us-central2/finelog/marin-dev`), cidr-only auth, no forwarding.
-
-1. Build and publish the image (`ops-docker-images.yaml` or `finelog build-image`).
-2. `uv run python lib/finelog/scripts/safe_deploy.py rollout marin-dev` — records the old digest, health-checks (`/health` body: `ok` vs `degraded`), auto-rolls-back on failure.
-3. Register **one** table with an object-backed TableSpec; watch the migration phases through `/api/segments` and the stats introspection; verify queries and dashboards against pre-migration digests.
-4. Rehearse the escape hatches on that table: `AbortTableMigration` mid-backfill, and rollback during the observation window.
-5. Restart the service after activation to prove metadata-only recovery against the real bucket (no eager downloads, sequence continuity).
-
-### Production
-
-1. **Order**: hub before senders (`OPS.md` rule) — `safe_deploy rollout marin` for the GCE hub, then per CoreWeave cluster `finelog deploy sync-secret <cluster>` + `uv run marin-deploy finelog rollout <cluster>` (captures the Deployment revision, `pulumi up`, verifies ingest health, restores the ReplicaSet on failure; `Recreate` strategy keeps the single-writer invariant).
+1. **Order**: hub before senders (`OPS.md` rule) — `uv run marin-deploy finelog rollout marin-cw` for the CoreWeave hub (`finelog-hub` on `cw-us-east-02a`), then per regional CoreWeave cluster `uv run marin-deploy finelog rollout <cluster>` (captures the Deployment revision, runs `pulumi up`, verifies ingest health, and restores the ReplicaSet on failure; `Recreate` strategy keeps the single-writer invariant).
 2. **Binary first, migration second.** The new binary serves legacy tables unchanged; nothing migrates until a TableSpec is registered. Roll the fleet, observe, then canary the object-backed spec on one production table.
 3. **Canary gates**: the fencing design makes a botched rollout safe by construction — an old pod that comes back cannot advance HEAD once the new pod claims the fence. `retain_orphans` suppresses legacy-archive orphan deletion while a version-0 import is in flight.
-4. **Rollback**: `safe_deploy rollback` / `marin-deploy finelog rollback --to-revision N` for the binary; `AbortTableMigration` or the observation-window rollback for a table-level retreat. Binary rollback is safe only before the new binary's first boot applies its ordered catalog schema migrations — an older binary refuses a newer catalog version — so after first boot the binary path is roll-forward. Table-level retreat stays available through each table's observation window either way.
+4. **Rollback**: `uv run marin-deploy finelog rollback <cluster> --to-revision N` for the binary; `AbortTableMigration` or the observation-window rollback for a table-level retreat. Binary rollback is safe only before the new binary's first boot applies its ordered catalog schema migrations — an older binary refuses a newer catalog version — so after first boot the binary path is roll-forward. Table-level retreat stays available through each table's observation window either way.
 
 ### What retires when
 

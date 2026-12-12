@@ -29,6 +29,7 @@ from iris.cluster.controller.auth import MAX_ENDPOINT_TOKEN_TTL_SECONDS
 from iris.cluster.types import JobName
 from iris.rpc import controller_pb2, job_pb2
 from iris.time_proto import timestamp_to_proto
+from jinja2 import Template
 from marin.external_dependencies import CUDA_TOOLCHAIN_VERSION_BY_BACKEND, VLLM_GPU_RELEASE
 from marin.inference import iris_vllm, vllm_server
 from marin.inference.backend import ModelSpec
@@ -93,6 +94,9 @@ from rigging.timing import Timestamp
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from starlette.routing import Route
+from tokenizers import Tokenizer
+from tokenizers.models import WordPiece
+from transformers import PreTrainedTokenizerFast
 
 
 @pytest.mark.parametrize(
@@ -298,6 +302,66 @@ def test_vllm_backend_direct_start_uses_tokenizer_chat_template(monkeypatch):
         pass
 
     assert observed_templates == ["{{ messages }}"]
+
+
+def _write_tool_tokenizer(path: Path) -> Path:
+    """Write a tokenizer directory whose tool-use template is distinguishable from its default."""
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordPiece(vocab={"[UNK]": 0, "a": 1})))
+    tokenizer.chat_template = {
+        "default": "DEFAULT TEMPLATE",
+        "tool_use": "TOOLS: {% for message in messages %}{{ message.content }}{% endfor %}",
+    }
+    tokenizer.save_pretrained(path)
+    return path
+
+
+def test_tokenizer_free_export_serves_with_the_tokenizer_named_on_the_command_line(monkeypatch, tmp_path):
+    weights = tmp_path / "export"
+    weights.mkdir()
+    (weights / "config.json").write_text('{"model_type": "marin-fixture"}')
+    tokenizer_dir = _write_tool_tokenizer(tmp_path / "tokenizer")
+
+    result, _client, services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        "--no-wait",
+        "--tokenizer",
+        f"{tokenizer_dir}@tokenizer-pin",
+        model=str(weights),
+    )
+
+    assert result.exit_code == 0, result.output
+    model = services[0].model
+    assert model.tokenizer == str(tokenizer_dir)
+    assert model.tokenizer_revision == "tokenizer-pin"
+
+    launched: dict[str, object] = {}
+
+    @contextmanager
+    def environment(**kwargs):
+        extra_args = kwargs["extra_args"]
+        template_path = extra_args[extra_args.index("--chat-template") + 1]
+        launched["chat_template"] = Path(template_path).read_text()
+        launched["extra_args"] = extra_args
+        yield SimpleNamespace(
+            model_id=str(weights),
+            server_url="http://127.0.0.1:8000/v1",
+            metrics_url="http://127.0.0.1:8000/metrics",
+            wait_until_ready=lambda: None,
+        )
+
+    monkeypatch.setattr("marin.inference.vllm_backend.VllmEnvironment", environment)
+    monkeypatch.setattr("marin.inference.vllm_backend.vllm_launcher", lambda _config: object())
+
+    with local_inference(model, VllmEngineConfig(), num_chips=1) as session:
+        assert session.chat_template_content == launched["chat_template"]
+
+    extra_args = launched["extra_args"]
+    assert isinstance(extra_args, list)
+    assert extra_args[extra_args.index("--tokenizer") + 1] == str(tokenizer_dir)
+    assert extra_args[extra_args.index("--tokenizer-revision") + 1] == "tokenizer-pin"
+    chat_template = launched["chat_template"]
+    assert isinstance(chat_template, str)
+    assert Template(chat_template).render(messages=[{"role": "user", "content": "hello"}]) == "TOOLS: hello"
 
 
 _NON_DISTRIBUTED_LOADER_CONFIG = '{"distributed":false}'
@@ -740,6 +804,49 @@ def test_local_cli_rejects_backend_specific_flags() -> None:
     assert "--max-seqs" in vllm.output
 
 
+def test_local_cli_serves_with_the_tokenizer_pin_named_on_the_command_line(monkeypatch, tmp_path):
+    weights = tmp_path / "export"
+    weights.mkdir()
+    (weights / "config.json").write_text('{"model_type": "marin-fixture"}')
+    tokenizer_dir = _write_tool_tokenizer(tmp_path / "tokenizer")
+
+    launched: dict[str, object] = {}
+
+    @contextmanager
+    def environment(**kwargs):
+        extra_args = kwargs["extra_args"]
+        template_path = extra_args[extra_args.index("--chat-template") + 1]
+        launched["chat_template"] = Path(template_path).read_text()
+        launched["extra_args"] = extra_args
+        yield SimpleNamespace(
+            model_id=str(weights),
+            server_url="http://127.0.0.1:8000/v1",
+            metrics_url="http://127.0.0.1:8000/metrics",
+            wait_until_ready=lambda: None,
+            check_alive=lambda: None,
+        )
+
+    monkeypatch.setattr("marin.inference.vllm_backend.VllmEnvironment", environment)
+    monkeypatch.setattr("marin.inference.vllm_backend.vllm_launcher", lambda _config: object())
+    monkeypatch.setattr(
+        "marin.inference.serve_cli.time", SimpleNamespace(sleep=MagicMock(side_effect=KeyboardInterrupt))
+    )
+
+    result = CliRunner().invoke(
+        serve_main,
+        ["local", str(weights), "--tokenizer", f"{tokenizer_dir}@tokenizer-pin"],
+    )
+
+    assert result.exit_code == 0, result.output
+    extra_args = launched["extra_args"]
+    assert isinstance(extra_args, list)
+    assert extra_args[extra_args.index("--tokenizer") + 1] == str(tokenizer_dir)
+    assert extra_args[extra_args.index("--tokenizer-revision") + 1] == "tokenizer-pin"
+    chat_template = launched["chat_template"]
+    assert isinstance(chat_template, str)
+    assert Template(chat_template).render(messages=[{"role": "user", "content": "hello"}]) == "TOOLS: hello"
+
+
 def _plan(**overrides):
     args = {
         "backend": "vllm",
@@ -1037,7 +1144,7 @@ def test_mint_and_print_capability_url_prints_off_cluster_url(capsys):
     assert "https://iris.oa.dev/proxy/t/ep-token-xyz/serve.foo/v1" in out
 
 
-def _invoke_iris_serve(monkeypatch, *args: str):
+def _invoke_iris_serve(monkeypatch, *args: str, model: str = "Qwen/Qwen3-0.6B"):
     client = MagicMock()
     client.submit.return_value = "/power/serve-test"
     client.resolve_endpoint.return_value = "https://controller/proxy/serve.test"
@@ -1068,7 +1175,7 @@ def _invoke_iris_serve(monkeypatch, *args: str):
     monkeypatch.setattr("marin.inference.iris_cli._mint_and_print_capability_url", mint)
     monkeypatch.setattr("marin.inference.iris_cli.time.sleep", MagicMock(side_effect=KeyboardInterrupt))
 
-    result = CliRunner().invoke(main, ["Qwen/Qwen3-0.6B", "--name", "serve-test", *args])
+    result = CliRunner().invoke(main, [model, "--name", "serve-test", *args])
     return result, client, services, mint
 
 
@@ -1253,12 +1360,20 @@ def test_iris_serve_served_model_name_names_the_api_model(monkeypatch):
     assert services[0].model.weights == "Qwen/Qwen3-0.6B"
 
 
-@pytest.mark.parametrize("vllm_arg", ["--vllm-arg=--served-model-name=other", "--vllm-arg=--served_model_name=other"])
-def test_iris_serve_rejects_served_model_name_in_vllm_args(monkeypatch, vllm_arg):
+@pytest.mark.parametrize(
+    ("vllm_arg", "message"),
+    [
+        ("--vllm-arg=--served-model-name=other", "Use --served-model-name, not --vllm-arg=--served-model-name."),
+        ("--vllm-arg=--served_model_name=other", "Use --served-model-name, not --vllm-arg=--served-model-name."),
+        ("--vllm-arg=--tokenizer=org/tokenizer", "Use --tokenizer, not --vllm-arg=--tokenizer."),
+        ("--vllm-arg=--tokenizer-revision=main", "Use --tokenizer, not --vllm-arg=--tokenizer-revision."),
+    ],
+)
+def test_iris_serve_rejects_vllm_args_owned_by_top_level_options(monkeypatch, vllm_arg, message):
     result, client, _services, _mint = _invoke_iris_serve(monkeypatch, vllm_arg)
 
     assert result.exit_code != 0
-    assert "Use --served-model-name, not --vllm-arg=--served-model-name." in result.output
+    assert message in result.output
     client.submit.assert_not_called()
 
 

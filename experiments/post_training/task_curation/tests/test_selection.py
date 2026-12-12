@@ -696,7 +696,12 @@ def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):
     training = root / updated.version / TRAIN_FILENAME
     assert {task.id for task in read_tasks(training)} == {"updated", "other-updated", "second-a"}
     definition.write_text(json.dumps({**json.loads(definition.read_text()), "skip": {"second-a": "fixture failure"}}))
-    assert lock_task_set("fixture", (), **options).content_sha256 != updated.content_sha256
+    skipped = lock_task_set("fixture", (), **options)
+    assert skipped.content_sha256 != updated.content_sha256
+    manifest = root / skipped.version / TASK_MANIFEST_FILENAME
+    rows = pq.read_table(manifest).to_pylist()
+    pq.write_table(pa.Table.from_pylist([{**rows[0], "state": "retired"}, *rows[1:]]), manifest)
+    assert content_sha256(StoragePath(str(manifest.parent))) != skipped.content_sha256
 
 
 def publish_failed_fixture_task(tmp_path, artifacts, baseline):
