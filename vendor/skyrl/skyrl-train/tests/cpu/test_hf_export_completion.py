@@ -10,13 +10,60 @@ from safetensors.torch import load_file
 
 from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 from marinskyrl.model_manifest import HF_WEIGHT_INDEX_FILENAME, write_local_model_manifest
+from rigging.filesystem.conditional_object import ConditionalWriteError
 from skyrl_train.hf_model_io import (
+    HfExportTiming,
+    claim_export_output,
     has_completed_hf_model_export,
     local_hf_model_dir,
     save_megatron_hf_model,
     verify_completed_hf_model_export,
     write_hf_weight_shards,
 )
+
+
+def test_export_claims_for_the_same_checkpoint_use_distinct_owners(monkeypatch):
+    owner = None
+
+    def write(data, *, expected_version):
+        nonlocal owner
+        assert expected_version is None
+        if owner is not None and owner != data:
+            raise ConditionalWriteError("Export prefix already claimed")
+        # S3 reconciliation permits equal bytes after a lost PUT response.
+        owner = data
+
+    monkeypatch.setattr("skyrl_train.hf_model_io.conditional_object", lambda _path: SimpleNamespace(write=write))
+    claim_export_output("s3://bucket/export/claim", "s3://bucket/checkpoints/global_step_7")
+
+    with pytest.raises(ConditionalWriteError, match="Export prefix already claimed"):
+        claim_export_output("s3://bucket/export/claim", "s3://bucket/checkpoints/global_step_7")
+
+
+def test_multipart_override_applies_to_weights_before_completion_markers(monkeypatch):
+    calls = []
+
+    def put(path, destination, *, recursive, **options):
+        assert destination == f"bucket/export/{Path(path).name}"
+        assert not recursive
+        calls.append((Path(path).name, options))
+
+    filesystem = SimpleNamespace(
+        exists=lambda _path: False,
+        _strip_protocol=lambda path: path.removeprefix("s3://"),
+        put=put,
+    )
+    monkeypatch.setattr("skyrl_train.hf_model_io.io._get_filesystem", lambda _path: filesystem)
+    with local_hf_model_dir("s3://bucket/export", timings=HfExportTiming(upload_max_concurrency=16)) as local:
+        directory = Path(local)
+        (directory / "config.json").write_text("{}")
+        (directory / "tokenizer.json").write_text("{}")
+        save_file({"weight": np.arange(4, dtype=np.float32)}, directory / "model.safetensors")
+
+    assert calls[0] == ("model.safetensors", {"max_concurrency": 16})
+    assert {name for name, _ in calls[1:-2]} == {"config.json", "tokenizer.json"}
+    assert calls[-2:] == [(HF_WEIGHT_INDEX_FILENAME, {}), (MODEL_MANIFEST_FILENAME, {})]
+    assert all(not options for _, options in calls[1:])
 
 
 def test_completed_export_can_be_reused_and_partial_export_cannot(tmp_path):

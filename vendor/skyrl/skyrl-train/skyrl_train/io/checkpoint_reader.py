@@ -1,15 +1,42 @@
 """One complete DCP record at a time in each worker."""
 
+from collections.abc import Generator
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 import io
+import os
 from pathlib import PurePosixPath
 import time
 
 from loguru import logger
 from torch.distributed.checkpoint import FileSystemReader, LoadPlan, LoadPlanner
-from torch.distributed.checkpoint.filesystem import _StorageInfo
+from torch.distributed.checkpoint._fsspec_filesystem import FileSystem as FsspecFileSystem
+from torch.distributed.checkpoint.filesystem import DEFAULT_SUFFIX, _StorageInfo
 from torch.distributed.checkpoint.metadata import Metadata
 from torch.futures import Future
+
+
+class ReusableCheckpointShardStreams(FsspecFileSystem):
+    """Keep one read-only stream per immutable shard for a model-only load."""
+
+    def __init__(self, streams: ExitStack) -> None:
+        super().__init__()
+        self._streams = streams
+        self._shards: dict[str, io.IOBase] = {}
+
+    @contextmanager
+    def create_stream(self, path: str | os.PathLike, mode: str) -> Generator[io.IOBase, None, None]:
+        key = os.fspath(path)
+        if mode != "rb" or not key.endswith(DEFAULT_SUFFIX):
+            with super().create_stream(path, mode) as stream:
+                yield stream
+            return
+        shard = self._shards.get(key)
+        if shard is None:
+            shard = self._streams.enter_context(super().create_stream(path, mode))
+            self._shards[key] = shard
+        shard.seek(0)
+        yield shard
 
 
 class RecordCheckpointReader(FileSystemReader):
@@ -26,7 +53,7 @@ class RecordCheckpointReader(FileSystemReader):
             if not isinstance(storage, _StorageInfo) or storage.transform_descriptors:
                 raise ValueError("Megatron restore requires untransformed torch_dist DCP records")
             path = PurePosixPath(storage.relative_path)
-            if path.is_absolute() or ".." in path.parts or path.suffix != ".distcp":
+            if path.is_absolute() or ".." in path.parts or path.suffix != DEFAULT_SUFFIX:
                 raise ValueError(f"Unsupported DCP record path: {storage.relative_path}")
 
     def _slice_file(self, file, storage: _StorageInfo):

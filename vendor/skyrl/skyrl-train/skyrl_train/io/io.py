@@ -124,22 +124,25 @@ def remove(path: str) -> None:
         fs.rm(path)
 
 
-def _upload(local_path: str, cloud_path: str, *, recursive: bool) -> None:
+def _upload(local_path: str, cloud_path: str, *, recursive: bool, max_concurrency: int | None = None) -> None:
     if not is_cloud_path(cloud_path):
         raise ValueError(f"Destination must be a cloud path, got: {cloud_path}")
     fs = _get_filesystem(cloud_path)
     is_s3_path = cloud_path.startswith("s3://")
+    if max_concurrency is not None and not is_s3_path:
+        raise ValueError("Multipart concurrency requires an S3 destination")
     destination = fs._strip_protocol(cloud_path) if is_s3_path else cloud_path
+    options = {"max_concurrency": max_concurrency} if max_concurrency is not None else {}
     try:
-        fs.put(local_path, destination, recursive=recursive)
+        fs.put(local_path, destination, recursive=recursive, **options)
     except Exception as error:
         error.add_note(f"Cloud upload failed from {local_path} to {cloud_path}")
         raise
 
 
-def upload_file(local_path: str, cloud_path: str) -> None:
+def upload_file(local_path: str, cloud_path: str, *, max_concurrency: int | None = None) -> None:
     """Upload one local file to cloud storage."""
-    _upload(local_path, cloud_path, recursive=False)
+    _upload(local_path, cloud_path, recursive=False, max_concurrency=max_concurrency)
 
 
 def upload_directory(local_path: str, cloud_path: str) -> None:
