@@ -509,7 +509,7 @@ For live submission, monitoring, or recovery, follow the `launch-rl` and `use-ir
 
 For the current curation, training and evaluation recipe, see the
 [Snowball RL experiments](../recipes/rl-experiments.md) and the
-[selection handoff](task-curation.md#train-on-a-snowball-selection).
+[selection handoff](task-curation.md#define-and-lock-a-task-set).
 
 ### NCCL SIMPLE buffers
 

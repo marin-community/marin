@@ -5,12 +5,11 @@ Data Atlas through [all_sources()](sources.py). See the
 [reference](../../../docs/references/task-curation.md) for source fields, grading,
 reviewed SAMPLE/FULL campaigns and artifact outputs.
 
-## Final task selection
+## Task sets
 
-Build a versioned [task selection](../../../docs/references/task-curation.md#final-task-selection)
-from a FULL campaign or a saved admitted corpus. See the
-[Snowball handoff](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
-to use it in training.
+[Define and lock a task set](../../../docs/references/task-curation.md#define-and-lock-a-task-set)
+from a FULL campaign's admitted corpus. The definition records selection policy,
+and the lock pins source manifests and the version used by the RL launcher.
 
 ## EvalLite
 
@@ -20,13 +19,11 @@ membership and reference-model measurements.
 
 ## Snowball training selections
 
-The [training recipes](recipes/) declare quotas and heldout inputs. Use the
-published manifest for the exact composition of any version. The mixed
-selection's [release record](https://github.com/marin-community/marin/pull/11728)
-includes its run evidence. The historical `snowball-100k-agentic@2026.11.19.2`
-release excludes `eval-lite@2026.11.17.1`.
-[Rebuild the mixed selection for the target preset](../../../docs/references/task-curation.md#rebuild-a-snowball-training-selection)
-to match its current EvalLite pin.
+Snowball and Mochi read the Snowball 100K training lock and the EvalLite
+evaluation lock. The historical `snowball-100k-agentic@2026.11.19.2` release
+excludes `eval-lite@2026.11.17.1`. [Build and lock a mixed selection for the target preset](../../../docs/references/task-curation.md#build-for-an-rl-preset)
+to match its current EvalLite pin. See the
+[historical release record](https://github.com/marin-community/marin/pull/11728) for run evidence.
 
 ## Local conversion loop
 

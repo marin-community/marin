@@ -10,7 +10,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, Literal
 
 import httpx
@@ -223,9 +222,9 @@ async def forward_http_posts(
     routes: Mapping[str, str],
     headers: Mapping[str, str],
     timeout: float,
-    extra_body: Mapping[str, Any] = MappingProxyType({}),
+    rewrite_body: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
 ) -> AsyncIterator[None]:
-    """Forward only the declared POST routes using host-supplied headers, adding ``extra_body`` to each JSON body."""
+    """Forward only the declared POST routes using host-supplied headers, optionally rewriting each JSON body."""
     async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=headers) as client:
 
         async def forward(request: HttpRequest) -> HttpResponse:
@@ -233,8 +232,8 @@ async def forward_http_posts(
             if request.method != "POST" or target is None:
                 return HttpResponse(404, b"{}")
             content = request.body
-            if extra_body:
-                content = json.dumps({**json.loads(content), **extra_body}).encode()
+            if rewrite_body is not None:
+                content = json.dumps(rewrite_body(request.path, json.loads(content))).encode()
             async with client.stream("POST", upstream.rstrip("/") + target, content=content) as response:
                 if not response.is_success:
                     return HttpResponse(response.status_code, b'{"error":"upstream request failed"}')

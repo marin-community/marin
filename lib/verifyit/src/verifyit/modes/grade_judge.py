@@ -66,6 +66,7 @@ from verifyit.spec import (
     JudgeRuntimeSource,
     JudgeSpec,
     Spec,
+    split_judge_reasoning_effort,
     validate_judge_extra_body,
 )
 
@@ -144,7 +145,7 @@ class JudgeConnection:
     api_key: str = field(repr=False)
     default_model: str | None = field(default=None, kw_only=True)
     extra_body: dict[str, Any] = field(default_factory=dict, kw_only=True)
-    """Fields added to every judge request body, such as OpenRouter's provider routing."""
+    """Allowlisted judge request overrides (OpenRouter ``provider`` routing and ``reasoning_effort``)."""
     transport: Any = field(default=None, kw_only=True, repr=False, compare=False)
     """Optional in-process HTTP transport; runtime-only, like the endpoint credentials."""
 
@@ -661,7 +662,8 @@ def _label_completion(
             usage=response.usage.model_dump(mode="json") if response.usage else None,
             response_message=choice.message.model_dump(mode="json"),
         )
-    options: dict[str, Any] = {"reasoning": {"effort": spec.reasoning_effort}} if spec.reasoning_effort else {}
+    reasoning_effort, extra_body = split_judge_reasoning_effort(client.extra_body, spec.reasoning_effort)
+    options: dict[str, Any] = {"reasoning": {"effort": reasoning_effort}} if reasoning_effort else {}
     if temperature is not None:
         options["temperature"] = temperature
     request = {
@@ -669,7 +671,7 @@ def _label_completion(
         "input": messages if spec.system_prompt else messages[0]["content"],
         "max_output_tokens": budget,
         **options,
-        **({"extra_body": client.extra_body} if client.extra_body else {}),
+        **({"extra_body": extra_body} if extra_body else {}),
     }
     response, attempts = _judge_transport(
         spec,
@@ -974,10 +976,10 @@ def _complete(spec: JudgeSpec, client: _JudgeClient, model: str, prompt: str, bu
 def _chat_result(
     spec: JudgeSpec, client: _JudgeClient, model: str, messages: list, budget: int, temperature: float | None
 ) -> _ChatResult:
-    options: dict[str, Any] = {"reasoning_effort": spec.reasoning_effort} if spec.reasoning_effort else {}
+    reasoning_effort, extra_body = split_judge_reasoning_effort(client.extra_body, spec.reasoning_effort)
+    options: dict[str, Any] = {"reasoning_effort": reasoning_effort} if reasoning_effort else {}
     if spec.response_format:
         options["response_format"] = spec.response_format
-    extra_body = {**client.extra_body}
     if spec.chat_template_kwargs:
         extra_body["chat_template_kwargs"] = spec.chat_template_kwargs
     if extra_body:

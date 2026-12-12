@@ -13,7 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, overload
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -93,16 +93,21 @@ HELDOUT_FAMILIES = MappingProxyType(
         "ultra_sft_step3200_stem_mcqa": "stem",
     }
 )
-AAII_CATEGORIES = MappingProxyType(
+FAMILY_CATEGORIES = MappingProxyType(
     {
         "agentic": "coding",
         "calibforge": "coding",
         "calendar": "format",
         "competitive_coding": "coding",
         "curriculum_easy": "coding",
+        "goedel": "scientific_reasoning",
+        "if_calendar": "format",
+        "ifeval": "format",
         "math_tir": "scientific_reasoning",
+        "polaris": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
+        "stem_mcqa_rima": "scientific_reasoning",
         "terminal_pivot": "agents",
         STRUCTURAL_FAMILY: "format",
     }
@@ -579,7 +584,7 @@ def _manifest_records(tasks: tuple[TaskSpec, ...], active: set[str]) -> Iterator
             task,
             TaskStrata(
                 family=family,
-                aai_category=AAII_CATEGORIES[family],
+                aai_category=FAMILY_CATEGORIES[family],
                 source=structural_catalog_id if structural else catalog_ids[contract["dataset"]],
             ),
             state=MembershipState.ACTIVE if task.id in active else MembershipState.CANDIDATE,
@@ -683,7 +688,7 @@ def write_training(
                     TASK_SPEC_COLUMN: row.task_json,
                     **TaskStrata(
                         family=family,
-                        aai_category=AAII_CATEGORIES.get(family, "untagged"),
+                        aai_category=FAMILY_CATEGORIES.get(family, "untagged"),
                         source=row.source_id,
                         topic=task.labels.get("topic", "untagged"),
                         difficulty=task.labels.get("difficulty", "unrated" if row.source_id in releases else "untagged"),
@@ -906,9 +911,9 @@ def _resolved(
     )
 
 
-def _canonical_ids(sources: dict[str, str]) -> dict[str, str]:
+def _canonical_ids[T](sources: dict[str, T]) -> dict[str, T]:
     """Resolve historical recipe source keys to generated identities, refusing a silent collapse."""
-    canonical: dict[str, str] = {}
+    canonical: dict[str, T] = {}
     for key, family in sources.items():
         resolved = canonical_source_id(key)
         if resolved in canonical:
@@ -928,19 +933,30 @@ def _canonical_eval_lite_sources(parts: tuple[EvalLiteSource, ...]) -> tuple[Eva
     return tuple(canonical.values())
 
 
+@overload
+def canonical_recipe(recipe: SelectionRecipe) -> SelectionRecipe: ...
+
+
+@overload
+def canonical_recipe(recipe: EvalLiteRecipe) -> EvalLiteRecipe: ...
+
+
+def canonical_recipe(recipe: SelectionRecipe | EvalLiteRecipe) -> SelectionRecipe | EvalLiteRecipe:
+    """Resolve historical source IDs consistently for builds and stored recipe comparisons."""
+    if isinstance(recipe, EvalLiteRecipe):
+        return recipe.model_copy(update={"sources": _canonical_eval_lite_sources(recipe.sources)})
+    limits = _canonical_ids(recipe.source_limits) if recipe.source_limits is not None else None
+    return recipe.model_copy(update={"sources": _canonical_ids(recipe.sources), "source_limits": limits})
+
+
 def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) -> ArtifactStep[Artifact]:
     """Bind admitted sources and fixed evaluation exclusions to a versioned training selection."""
-    limits = (
-        {canonical_source_id(source_id): limit for source_id, limit in recipe.source_limits.items()}
-        if recipe.source_limits is not None
-        else None
-    )
-    recipe = recipe.model_copy(update={"sources": _canonical_ids(recipe.sources), "source_limits": limits})
+    recipe = canonical_recipe(recipe)
     missing = recipe.sources.keys() - curated.keys()
     if missing:
         raise ValueError(f"Selection requires curation sources: {', '.join(sorted(missing))}")
-    if uncategorized := sorted({source.family for source in recipe.released} - AAII_CATEGORIES.keys()):
-        raise ValueError(f"Released families require AAII categories: {', '.join(uncategorized)}")
+    if uncategorized := sorted({source.family for source in recipe.released} - FAMILY_CATEGORIES.keys()):
+        raise ValueError(f"Released families require categories: {', '.join(uncategorized)}")
     source_families = {**recipe.sources, **{source.uri: source.family for source in recipe.released}}
     if len(source_families) != len(recipe.sources) + len(recipe.released):
         raise ValueError("Selection sources must have distinct IDs")
@@ -1214,7 +1230,7 @@ def prepare_eval_lite(config: EvalLiteConfig) -> None:
 
 def eval_lite_step(curated: dict[str, ArtifactStep], recipe: EvalLiteRecipe) -> ArtifactStep[Artifact]:
     """Bind panel sources and training/development exclusions to their versioned artifacts."""
-    recipe = recipe.model_copy(update={"sources": _canonical_eval_lite_sources(recipe.sources)})
+    recipe = canonical_recipe(recipe)
     missing = {part.source_id for part in recipe.sources} - curated.keys()
     if missing:
         raise ValueError(f"Panel requires corpus sources: {', '.join(sorted(missing))}")
