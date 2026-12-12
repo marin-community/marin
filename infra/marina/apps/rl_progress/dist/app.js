@@ -289,7 +289,8 @@ function renderPlots(history) {
   $('version-detail').hidden = !detailed;
   const family = detailed ? params.get('family') ?? '' : '', showBranches = $('show-branches').checked;
   const root = $('progress-charts');
-  const key = [branch.value, axis, family, showBranches, detailed ? trend : null, root.clientWidth];
+  plotted.width = root.clientWidth;
+  const key = [branch.value, axis, family, showBranches, detailed ? trend : null, plotted.width];
   let chart = charts.get(activeView);
   if (detailed && !trend) chart = charts.get('overview') ?? chart;
   if ((!detailed || trend || !chart) && !sameValues(chart?.key, key)) {
@@ -423,7 +424,12 @@ async function loadView(refreshHealth = false) {
       $('plot-options').inert = !plotted.trend;
       const data = await fetchView('trend?' + new URLSearchParams({ model, preset: name }));
       if (stillCurrent() && plotted?.preset === preset && !plotted.trend) {
-        plotted.trend = new Map(data.map(([run_id, attempt_id, points, marker]) => [attemptKey({ run_id, attempt_id }), { points, marker }]));
+        const attempts = new Map(plotted.history.map((run) => [attemptKey(run), run]));
+        plotted.trend = new Map();
+        for (const [run_id, attempt_id, points, marker] of data) {
+          const run = attempts.get(attemptKey({ run_id, attempt_id }));
+          if (run) plotted.trend.set(run, { points, marker });
+        }
         render();
       }
     }
@@ -594,7 +600,10 @@ $('run-detail').addEventListener('click', (event) => {
   if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeDetails();
 });
 window.addEventListener('hashchange', followHash);
-new ResizeObserver(() => { if (plotted && activeView !== 'runs' && activeView !== 'compute') render(); }).observe($('progress-charts'));
+new ResizeObserver(([entry]) => {
+  const width = Math.round(entry.contentRect.width);
+  if (width && plotted && plotted.width !== width && ['overview', 'presets'].includes(activeView)) render();
+}).observe($('progress-charts'));
 themePreference();
 chartTooltips($('chart-tip'));
 refresh();

@@ -502,15 +502,13 @@ def create_api(services):
         return dict(row)
 
     @api.get("/trend")
-    def trend(model: str, preset: str):
+    def trend(model: str, preset: str) -> Response:
         with engine.connect() as connection:
-            return (
-                connection.execute(
-                    text("SELECT projection -> 'trend' FROM rl_tracker_views WHERE model = :model AND preset = :preset"),
-                    {"model": model, "preset": preset},
-                ).scalar_one_or_none()
-                or []
-            )
+            stored = connection.execute(
+                text("SELECT projection ->> 'trend' FROM rl_tracker_views WHERE model = :model AND preset = :preset"),
+                {"model": model, "preset": preset},
+            ).scalar_one_or_none()
+        return Response(stored or "[]", media_type="application/json")
 
     @api.get("/compute")
     def compute():

@@ -216,7 +216,7 @@ function pointTooltip(node, [{ run, time, facts = {} }, lowerIsBetter]) {
   ].filter(Boolean).join('\n');
 }
 
-function plot(metric, controls, branches, route, options, width) {
+function plot(metric, controls, branches, options, width) {
   const { computeAxis, openVersion } = options;
   const { label: metricLabel, format, lowerIsBetter } = metricDescriptor(metric);
   const points = [...controls, ...branches].sort((a, b) => a.time - b.time);
@@ -225,14 +225,18 @@ function plot(metric, controls, branches, route, options, width) {
     ...(facts?.band ? [facts.band[0] - facts.band[1], facts.band[0] + facts.band[1]] : []),
     ...(facts?.initial != null ? [facts.initial] : []),
   ]);
-  const positions = new Map(points.map((point, index) => [point, index]));
-  const coordinate = (point) => computeAxis ? point.hours : positions.get(point);
+  const coordinates = points.map((point, index) => {
+    point.position = computeAxis ? point.hours : index;
+    return point.position;
+  });
   const dates = width < 460 || points.length > 5 ? [points[0], points.at(-1)] : points;
-  const ticks = [...new Map(dates.map((point) => [dayStamp.format(point.time), [coordinate(point), dayStamp.format(point.time)]])).values()];
+  const byDay = new Map();
+  if (!computeAxis) for (const point of dates) byDay.set(dayStamp.format(point.time), point.position);
+  const ticks = [...byDay].map(([label, position]) => [position, label]);
   const { chart, x: xPosition, y, left, right, top, bottom } = plotFrame(width,
-    lowerIsBetter ? metricLabel : metric, points.map(coordinate), values, format,
+    lowerIsBetter ? metricLabel : metric, coordinates, values, format,
     computeAxis ? 'Training H100-hours' : 'Attempts by recorded time (UTC)', ticks, computeAxis);
-  const x = (point) => xPosition(coordinate(point));
+  const x = (point) => xPosition(point.position);
   const line = (a, b, className) => chart.append(svg('line', {
     x1: x(a), y1: y(a.value), x2: x(b), y2: y(b.value), class: className,
     'data-from-attempt': a.run.attempt_id, 'data-to-attempt': b.run.attempt_id,
@@ -306,7 +310,7 @@ function plot(metric, controls, branches, route, options, width) {
   for (const [rows, className] of [[controls, 'history-chain'], [branches, 'history-branch']]) {
     for (const point of rows) {
       const label = `${point.run.label} · ${format(point.value)}`;
-      const link = svg('a', { href: route(point.run), 'aria-label': label });
+      const link = svg('a', { href: point.href, 'aria-label': label });
       tooltipPoints.set(link, [point, lowerIsBetter]);
       link.append(svg('circle', { cx: x(point), cy: y(point.value), r: 3.5, class: className }));
       chart.append(link);
@@ -317,18 +321,19 @@ function plot(metric, controls, branches, route, options, width) {
 
 export function showProgress(container, runs, controls, showBranches, route, axis, options) {
   const computeAxis = axis === 'compute';
-  const branches = showBranches
-    ? runs.filter((run) => run.branch && run.branch !== 'main' && run.is_control !== true && Number.isFinite(time(run))) : [];
-  const rows = [...controls, ...branches];
-  const hours = new Map(rows.map((run) => [run, h100Hours(run.compute, run.compute?.training_gpu_hours)]));
-  const recorded = (run) => options.trend?.get(attemptKey(run));
+  const project = (run) => ({ run, time: time(run), detail: options.trend?.get(run), href: route(run),
+    hours: computeAxis ? h100Hours(run.compute, run.compute?.training_gpu_hours) : null });
+  const controlRows = controls.map(project);
+  const branchRows = showBranches ? runs.filter((run) => run.branch && run.branch !== 'main' && run.is_control !== true)
+    .map(project).filter((row) => Number.isFinite(row.time)) : [];
+  const rows = [...controlRows, ...branchRows];
   const markers = options.trend ? runs.flatMap((run) => {
-    const change = recorded(run)?.marker;
+    const change = options.trend.get(run)?.marker;
     const selected = run.is_control ? run.branch === options.controlBranch : showBranches && run.branch !== 'main';
     return change && selected && Number.isFinite(time(run)) ? [[run, change]] : [];
   }) : [];
   const familyOf = (metric) => metric.match(/\/family\/([^/]+)\/mean$/)?.[1] ?? '';
-  const allMetrics = [...new Set(rows.flatMap((run) => Object.keys(recorded(run)?.points ?? run.points ?? {})))];
+  const allMetrics = [...new Set(rows.flatMap(({ run, detail }) => Object.keys(detail?.points ?? run.points ?? {})))];
   const families = [...new Set(allMetrics.map(familyOf).filter(Boolean))].sort();
   const family = families.includes(options.family) ? options.family : '';
   const order = (metric) => metric === IDLE_SHARE ? 3 : metric.startsWith('step_seconds/') ? 2
@@ -336,21 +341,18 @@ export function showProgress(container, runs, controls, showBranches, route, axi
   const selected = allMetrics.filter((metric) => !familyOf(metric) || familyOf(metric) === family)
     .filter((metric) => !family || familyOf(metric) || metricDescriptor(metric).group === 'efficiency')
     .sort((a, b) => order(a) - order(b) || a.localeCompare(b));
-  const points = (rows, metric) => rows.flatMap((run) => {
-    const record = recorded(run);
-    const facts = record?.points?.[metric];
-    const [value, comparability] = run.points?.[metric] ?? [];
-    const measurement = facts ?? { value, comparability };
-    const trainingHours = hours.get(run);
-    return Number.isFinite(measurement.value) && (!computeAxis || trainingHours != null)
-      ? [{ run, time: time(run), hours: trainingHours, facts,
-        versionChange: record?.marker, ...measurement }] : [];
+  const points = (rows, metric) => rows.flatMap(({ run, time, hours, detail, href }) => {
+    const facts = detail?.points?.[metric];
+    const value = facts ? facts.value : run.points?.[metric]?.[0];
+    return Number.isFinite(value) && (!computeAxis || hours != null)
+      ? [{ run, time, hours, href, facts, value, versionChange: detail?.marker,
+        comparability: facts ? facts.comparability : run.points?.[metric]?.[1] }] : [];
   });
   const initialOnly = runs.some((run) => run.planned_updates === 0)
     && runs.every((run) => run.planned_updates == null || run.planned_updates === 0);
   const figures = [];
   for (const metric of selected) {
-    const controlPoints = points(controls, metric), branchPoints = points(branches, metric);
+    const controlPoints = points(controlRows, metric), branchPoints = points(branchRows, metric);
     if (!controlPoints.length && !branchPoints.length) continue;
     const figure = element('figure');
     figure.append(element('figcaption', metricDescriptor(metric).label + (initialOnly ? ' · initializer inference' : '')));
@@ -359,11 +361,12 @@ export function showProgress(container, runs, controls, showBranches, route, axi
   }
   container.replaceChildren(...figures.map(({ figure }) => figure));
   const widths = figures.map(({ figure }) => Math.max(220, figure.clientWidth));
-  for (const [{ figure, metric, controlPoints, branchPoints }, width] of figures.map((row, index) => [row, widths[index]]))
-    figure.append(plot(metric, controlPoints, branchPoints, route, { ...options, computeAxis, markers }, width));
+  const frame = { ...options, computeAxis, markers };
+  for (const [index, { figure, metric, controlPoints, branchPoints }] of figures.entries())
+    figure.append(plot(metric, controlPoints, branchPoints, frame, widths[index]));
   return {
     hasMeasurements: container.childElementCount > 0,
     families,
-    missing: computeAxis ? rows.filter((run) => hours.get(run) == null && hasProgress(run)).length : 0,
+    missing: computeAxis ? rows.filter(({ run, hours }) => hours == null && hasProgress(run)).length : 0,
   };
 }
