@@ -15,7 +15,7 @@ from taskcompendium.pipeline.sources import conversion_shards, staged_file_rows
 from verifyit.grade import grade
 from verifyit.spec import McqSpec
 
-from experiments.post_training.task_curation.datasets.finedna import genomeqa
+from experiments.post_training.task_curation.datasets.finedna import genomeqa, genomeqa_overlap
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.tests.conversion import fixture_context
 
@@ -90,10 +90,30 @@ def test_motif_question_with_a_transcription_factor_and_distractors():
     assert genomeqa.subtask_id(prompt) == "genomeqa/tf_motif"
 
 
-def test_new_finedna_pin_requires_a_new_holdout_audit(monkeypatch):
-    monkeypatch.setattr(genomeqa, "RELEASE", "new-source-revision")
+def test_genomeqa_overlap_requires_the_whole_input_in_either_orientation():
+    evaluation = {
+        "binary": [
+            {"question": "A" * 50 + "C", "options": []},
+            {"question": "A" * 50 + "G", "options": []},
+            {"question": "Choose", "options": ["T" * 50 + "C"]},
+        ]
+    }
+    prompt = [
+        {"role": "system", "content": "C" + "a" * 50 + "CT"},
+        {"role": "user", "content": "G" + "A" * 50},
+    ]
+    training = [{"task_group": "genomeqa", "prompt": prompt}]
+    assert list(genomeqa_overlap.holdouts(training, evaluation).values()) == [[0, 2]]
+
+
+@pytest.mark.parametrize("pin", ["RELEASE", "EVAL_REVISION"])
+def test_new_pin_requires_a_new_genomeqa_holdout_audit(monkeypatch, pin):
+    data = {"prompt": [{"role": "user", "content": "K562 chromatin?\nA) Open\nB) Closed"}], "answer_text": "A"}
     recipe, context = genomeqa_recipe()
-    data = {"prompt": [{"role": "user", "content": "Choose A or B."}], "answer_text": "A"}
-    row = RawRow("fixture", row_source(recipe, f"{genomeqa.SHARD}:0"), data)
-    with pytest.raises(ValueError, match="Review GenomeQA holdouts"):
-        recipe.convert(row, context)
+    locator = f"{genomeqa.SHARD}:0"
+    assert isinstance(recipe.convert(RawRow("fixture", row_source(recipe, locator), data), context), TaskSpec)
+
+    monkeypatch.setattr(genomeqa, pin, "new-revision")
+    recipe, context = genomeqa_recipe()
+    with pytest.raises(ValueError):
+        recipe.convert(RawRow("fixture", row_source(recipe, locator), data), context)

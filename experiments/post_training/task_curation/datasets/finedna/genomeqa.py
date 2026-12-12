@@ -7,7 +7,7 @@ import json
 import re
 import string
 from collections.abc import Mapping
-from pathlib import Path
+from functools import cache
 from types import MappingProxyType
 
 from finestore.rl.curation import SourceOrigin
@@ -23,22 +23,19 @@ from taskcompendium.pipeline.sources import raw_input_sha256
 from verifyit.spec import McqSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
+from experiments.post_training.task_curation.datasets.finedna.genomeqa_overlap import (
+    EVAL_REPO,
+    EVAL_REVISION,
+    FINEDNA_REPO,
+    HOLDOUT_FILE,
+    RELEASE,
+    SHARD,
+    TASK_GROUP,
+)
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
 
-TASK_GROUP = "genomeqa"
 OPTION_LABEL = re.compile(r"^[ \t]*([A-Z])[).:][ \t]*", re.MULTILINE)
-RELEASE = "e918c3649ffc614684d10e46e1eb5ba41170e7f9"
-SHARD = "rl/mix/train-00000-of-00001.parquet"
-EVAL_REVISION = "e655e415fa30681dddbaf4acc182bcbd8ac41943"
-# Bind the audit to its own revision so updating the source pin requires a new overlap check.
-HOLDOUT_REVISION = "e918c3649ffc614684d10e46e1eb5ba41170e7f9"
-# The audit matched complete evaluation spans of at least 50 bases anywhere in a prompt,
-# in either orientation. Only binary/train matched. One prompt can contain several evaluation inputs.
-HOLDOUT_FILE = Path(__file__).with_name("genomeqa_holdouts.json")
-BINARY_EVAL_ROWS_BY_PROMPT: Mapping[str, tuple[int, ...]] = MappingProxyType(
-    {digest: tuple(rows) for digest, rows in json.loads(HOLDOUT_FILE.read_text()).items()}
-)
 
 # FineDNA leaves task_type empty for GenomeQA. Classify the question stem so choices cannot change its label.
 QUESTION_WRAPPER = re.compile(
@@ -78,12 +75,20 @@ def is_genomeqa(data: Mapping[str, object], _context: ConversionContext) -> bool
     return data["task_group"] == TASK_GROUP
 
 
+@cache
+def binary_eval_rows_by_prompt(source_revision: str, eval_revision: str) -> Mapping[str, tuple[int, ...]]:
+    """Require an audit of both pinned releases before converting training prompts."""
+    audit = json.loads(HOLDOUT_FILE.read_text())
+    if audit["finedna_revision"] != source_revision or audit["genomeqa_revision"] != eval_revision:
+        raise ValueError("Rebuild the GenomeQA holdouts for the new revisions")
+    return MappingProxyType({digest: tuple(rows) for digest, rows in audit["binary_rows_by_prompt"].items()})
+
+
 def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
-    if row.source.revision != HOLDOUT_REVISION:
-        raise ValueError("Review GenomeQA holdouts for the new FineDNA revision")
+    holdouts = binary_eval_rows_by_prompt(row.source.revision, EVAL_REVISION)
     prompt_digest = raw_input_sha256({"prompt": row.data["prompt"]})
-    if (eval_rows := BINARY_EVAL_ROWS_BY_PROMPT.get(prompt_digest)) is not None:
-        references = ", ".join(f"HuggingFaceBio/genomeqa@{EVAL_REVISION}/binary/train:{index}" for index in eval_rows)
+    if (eval_rows := holdouts.get(prompt_digest)) is not None:
+        references = ", ".join(f"{EVAL_REPO}@{EVAL_REVISION}/binary/train:{index}" for index in eval_rows)
         return unsupported("held_out_sequence", f"Contains a full input or its reverse complement from {references}")
     events = tuple(TextMessage.model_validate(turn) for turn in row.data["prompt"])
     labels = OPTION_LABEL.findall(events[-1].content)
@@ -115,7 +120,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             ),
             config=CurationRecipe(
                 name="finedna-genomeqa",
-                source=HfSource("HuggingFaceBio/FineDNA", RELEASE, (SHARD,), SourceFormat.PARQUET, select=is_genomeqa),
+                source=HfSource(FINEDNA_REPO, RELEASE, (SHARD,), SourceFormat.PARQUET, select=is_genomeqa),
                 convert=convert,
                 version="5",
                 intended_use=IntendedUse.TRAIN,
