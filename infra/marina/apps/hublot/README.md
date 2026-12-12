@@ -29,21 +29,25 @@ White chart backgrounds mark gaps between recorded phases.
 Open **Rollouts** and select **By task** to find repeated failures. Each row
 shows how many attempts failed and how many were retries. Hublot groups
 attempts by task ID and lists training and each evaluation separately.
-An attempt counts as a failure if it has a recorded error or an outcome
-other than `graded`. The reward has no effect on this count.
+Failures include recorded errors, infrastructure failures, invalid tasks and
+invalid submissions. The table shows how many failures were invalid submissions.
+A zero reward or a missing grade alone doesn't count as a failure.
 
 Select a task to compare its samples. Retries share a sample number with
 the first attempt. Open an attempt to read the messages, tool calls or
 recorded error. **Copy link** includes the archive snapshot and the selected
 message. The back links restore the page, sort and search.
 
-**Generated tokens** counts all responses in an attempt. **Longest response
-(tokens)** counts the largest single reply. When the archive includes
+**Generated tokens** adds up the tokens in all replies for one attempt.
+**Longest response (tokens)** counts the tokens in its longest reply.
+When the archive includes
 `timing/conversation`, Hublot shows the time from the first model call
 through the last, including gaps between turns and excluding final grading.
-A dash in that column means the attempt has no measurement.
+A dash means the attempt has no measurement. Some runs record time only
+for the final attempt of each sample.
 
-Search checks prompts, replies, tool calls and results in the selected list.
+Search checks prompts, replies, tool calls and results across all pages.
+When you select a task, search results include only its attempts.
 Select a match to open the exact field in the stored JSON.
 
 ## Finelog reads

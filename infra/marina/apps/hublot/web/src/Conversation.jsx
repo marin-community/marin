@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { toolArguments } from './display.js';
 
 function Failure({ attempt }) {
   const { failure, outcome, stop_reason: reason } = attempt;
@@ -41,7 +42,7 @@ function Message({ entry, index, turn, selected, location, followLink }) {
       : <pre>{text}</pre>)}
     {message?.tool_calls?.map((call, i) => <details className="rollout-tool" key={i} open={selected}>
       <summary>{call.name} <code>{call.id}</code></summary>
-      <pre>{call.arguments_json}</pre>
+      <pre>{toolArguments(call.arguments_json)}</pre>
     </details>)}
   </article>;
 }

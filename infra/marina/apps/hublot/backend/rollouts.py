@@ -59,7 +59,7 @@ CREATE TABLE attempts (
 );
 CREATE VIEW task_attempts AS
     SELECT *, dense_rank() OVER (
-        PARTITION BY task_id, phase, evaluation ORDER BY attempt_id, group_id, repetition_index
+        PARTITION BY task_id, phase, evaluation ORDER BY step, attempt_id, group_id, repetition_index
     ) AS sample FROM attempts;
 """
 
@@ -150,6 +150,7 @@ class TaskRow(TypedDict):
     retries: int
     attempts: int
     failures: int
+    submission_failures: int
     longest_response_tokens: int
     conversation_seconds: float | None
     measured: int
@@ -426,7 +427,11 @@ def task_page(
         [total] = db.execute(f"SELECT count(*) FROM (SELECT 1 FROM attempts {groups})", terms).fetchone()
         selected = db.execute(
             f"""SELECT task_id, phase, evaluation, max(sample) AS samples, count(*) AS attempts,
-                       sum(retry_index > 0) AS retries, sum(outcome != 'graded' OR error_type IS NOT NULL) AS failures,
+                       sum(retry_index > 0) AS retries,
+                       sum(error_type IS NOT NULL OR outcome IN (
+                           'submission_failure', 'invalid_task', 'infra_error'
+                       )) AS failures,
+                       sum(outcome = 'submission_failure') AS submission_failures,
                        max(longest_response_tokens) AS longest_response_tokens,
                        max(conversation_seconds) AS conversation_seconds, count(conversation_seconds) AS measured
                 FROM task_attempts {groups}

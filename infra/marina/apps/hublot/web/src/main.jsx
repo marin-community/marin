@@ -213,14 +213,16 @@ function runLocation() {
   return {
     id: params.get('run') ?? '',
     date: params.get('date') ?? '',
+    commitId: params.get('commit_id'),
     view: params.get('view') === 'rollouts' ? 'rollouts' : 'overview',
     search,
   };
 }
 
-function runViewLink(run, date, view) {
+function runViewLink(run, date, view, commitId) {
   const params = lookupParams(run, date);
   if (view === 'rollouts') params.set('view', view);
+  if (commitId) params.set('commit_id', commitId);
   return '?' + params;
 }
 
@@ -337,7 +339,8 @@ function App() {
   const [runRequest, setRunRequest] = useState(0);
   const [overview, setOverview] = useState(null);
   const [resolution, setResolution] = useState(null);
-  const resolved = resolution?.id === id && resolution.date === date ? resolution.result : null;
+  const resolved = resolution?.id === id && resolution.date === date && resolution.runView === runView
+    ? resolution.result : null;
   const [load, setLoad] = useState(() => ({ state: navigation.id ? 'finding' : 'idle' }));
   const [metricCache, setMetricCache] = useState({});
   const [metricErrors, setMetricErrors] = useState({});
@@ -508,13 +511,13 @@ function App() {
         if (pending.signal.aborted) return;
         locating = false;
         const execution = result.run;
-        setResolution({ id, date, result });
+        setResolution({ id, date, runView, result });
         if (runView === 'rollouts') {
           setLoad({ state: 'ready' });
           return;
         }
         const linkId = !date && id === execution.execution_uid ? id : execution.id;
-        history.replaceState(null, '', '?' + lookupParams(linkId, date));
+        history.replaceState(null, '', runViewLink(linkId, date, runView, navigation.commitId));
         setLoad({ state: 'overview' });
         const windowQuery = runParams(execution.id, result.window);
         if (execution.start_ms != null) windowQuery.set('run_start', execution.start_ms);
@@ -780,7 +783,7 @@ function App() {
         <RunHeading model={model ?? resolved} />
         <nav className="run-navigation" aria-label="Run views">
           {[['overview', 'Overview'], ['rollouts', 'Rollouts']].map(([key, label]) =>
-            <a key={key} href={runViewLink(resolved.run.id, date, key)} onClick={followLink}
+            <a key={key} href={runViewLink(resolved.run.id, date, key, navigation.commitId)} onClick={followLink}
               aria-current={runView === key ? 'page' : undefined}>{label}</a>)}
         </nav>
       </div>}

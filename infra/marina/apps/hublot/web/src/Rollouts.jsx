@@ -45,7 +45,10 @@ function FailureCount({ row }) {
   return <span className="rollout-failures">
     <span>{number.format(row.failures)} / {number.format(row.attempts)}</span>
     <span className="rollout-fraction"><span style={{ width: 100 * portion + '%' }} /></span>
-    <span>{Math.round(100 * portion)}%</span>
+    <small>{Math.round(100 * portion)}%</small>
+    {row.submission_failures > 0 && <small className="rollout-invalid">
+      {row.submission_failures} invalid submission{row.submission_failures === 1 ? '' : 's'}
+    </small>}
   </span>;
 }
 
@@ -128,7 +131,7 @@ function RolloutTable({ data, request, navigate, followLink, columnVisibility, s
   return <>
     <div className="rollout-table-controls">
       <p aria-live="polite">{number.format(total)} {term ? 'matching ' : ''}{noun}{total === 1 ? '' : 's'}</p>
-      {ranking && <p>Failures include recorded errors and ungraded attempts. A zero reward alone is valid.</p>}
+      {ranking && <p>Failures include errors, invalid tasks and invalid submissions. A zero reward alone is valid.</p>}
       {task !== null && <p>Retries share the original sample number.</p>}
       {!ranking && <details className="rollout-column-picker">
         <summary>Columns</summary>
@@ -293,7 +296,7 @@ export default function Rollouts({ run, date, urlSearch: search, read, navigate,
         : task !== null ? <div className="rollout-selection">
           <a href={tasksLink(location)} onClick={followLink}>← Back to tasks</a>
           <h2>{task}</h2>
-          {location.get('phase') === 'eval' && <p>Evaluation · {location.get('evaluation')}</p>}
+          {location.get('phase') === 'eval' && <p>Evaluation · {location.get('evaluation') ?? 'unnamed'}</p>}
         </div> : <div className="rollout-group">
           <a href={'?' + attempts} aria-current={!ranking ? 'page' : undefined} onClick={followLink}>Attempts</a>
           <a href={tasksLink(location)} aria-current={ranking ? 'page' : undefined} onClick={followLink}>By task</a>
