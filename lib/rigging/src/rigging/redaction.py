@@ -13,7 +13,7 @@ _MIN_KEY_ENTROPY = 3.5
 _KEY_CHARS_RE = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
 KEY_LIKE_RE = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_=-])")
 PREFIXED_SECRET_RE = re.compile(
-    r"-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]+?-----END [A-Z ]+PRIVATE KEY-----"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----"
     r"|(?<![A-Za-z0-9_-])(?:"
     r"sk-[A-Za-z0-9_-]{20,}"
     r"|AKIA[0-9A-Z]{16}"

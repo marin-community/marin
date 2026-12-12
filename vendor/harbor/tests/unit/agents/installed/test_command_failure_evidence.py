@@ -57,12 +57,51 @@ async def test_failed_install_preserves_error_tail_without_credentials(
     assert "terminal dependency failure" in str(caught.value)
     assert "Q" * 16 not in str(caught.value)
     assert secret not in json.dumps(evidence)
+    # The "pem" case is a plain PKCS#8 block (``BEGIN PRIVATE KEY`` with no
+    # algorithm name, as GCP service-account keys use). Its payload must be
+    # gone from the evidence, not just shifted by JSON newline escaping.
+    assert "Q" * 16 not in json.dumps(evidence)
     logged = repr([vars(record) for record in caplog.records])
     assert "RUN_MODE" in logged
     assert "synthetic-runtime-value" not in logged
     assert "Q" * 16 not in logged
     output_record = next(record for record in caplog.records if hasattr(record, "stderr"))
     assert output_record.stderr.endswith("terminal dependency failure")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "begin_header",
+    ["-----BEGIN CERTIFICATE-----", "-----BEGIN PGP SIGNED MESSAGE-----"],
+)
+async def test_failure_tail_survives_non_private_key_begin_header(
+    tmp_path, begin_header
+):
+    """A quoted non-key BEGIN header must not blank the whole error tail.
+
+    Only a still-open private-key block may suppress the window; certificates
+    and PGP headers are ordinary log text, and a later error line after them
+    has to survive in both the evidence file and the raised error.
+    """
+    agent = MiniSweAgent(logs_dir=tmp_path)
+    stderr = (
+        f'pip expected "{begin_header}"\n'
+        + "x" * 20000
+        + "\nterminal dependency failure"
+    )
+    environment = SimpleNamespace(
+        exec=AsyncMock(
+            return_value=SimpleNamespace(return_code=2, stdout="", stderr=stderr)
+        )
+    )
+    with pytest.raises(NonZeroAgentExitCodeError) as caught:
+        await agent.exec_as_agent(environment, command="false")
+    evidence = json.loads(
+        next((tmp_path / "command-failures").glob("*.json")).read_text()
+    )
+    assert evidence["stderr"].endswith("terminal dependency failure")
+    assert "terminal dependency failure" in str(caught.value)
+    assert 'expected "' in evidence["stderr"]
 
 
 @pytest.mark.asyncio

@@ -27,7 +27,8 @@ REQUIRED_MODEL_PRICE_FIELDS = frozenset(
 COMMAND_ERROR_TAIL = 2000
 COMMAND_REDACTION_CONTEXT = 8192
 _LEADING_TOKEN_FRAGMENT_RE = re.compile(r"\A[A-Za-z0-9_.-]+")
-_PEM_END_RE = re.compile(r"-----END [A-Z ]+-----")
+_PRIVATE_KEY_BEGIN_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+_PEM_END_RE = re.compile(r"-----END [A-Z ]*-----")
 
 
 @dataclass(frozen=True)
@@ -62,8 +63,16 @@ def _command_output_tail(
     window = value[start:]
     if start:
         # Tokens and PEM blocks have no fixed maximum length. Suppress a
-        # fragment whose opening prefix lies before the bounded regex window.
-        if value.rfind("-----BEGIN ", 0, start) > value.rfind("-----END ", 0, start):
+        # fragment whose opening prefix lies before the bounded regex window,
+        # but only for a still-open private-key block, the only kind the
+        # redactor removes. Other BEGIN headers (certificates, PGP signed
+        # messages) are ordinary log text and must not blank the tail.
+        begin = value.rfind("-----BEGIN ", 0, start)
+        if (
+            begin != -1
+            and _PRIVATE_KEY_BEGIN_RE.match(value, begin) is not None
+            and begin > value.rfind("-----END ", 0, start)
+        ):
             end = _PEM_END_RE.search(window)
             window = REDACTED_VALUE + (window[end.end():] if end else "")
         else:
