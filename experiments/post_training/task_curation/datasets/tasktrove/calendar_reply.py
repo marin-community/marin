@@ -10,6 +10,7 @@ from pathlib import Path
 
 
 def surrounding_prose(text: str) -> bool:
+    """Accept whitespace or prose without a separate JSON value or fence."""
     if not text.strip():
         return True
     if any(mark in text for mark in "[]{}`"):
