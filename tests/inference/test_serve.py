@@ -618,6 +618,10 @@ def test_isolated_cuda_vllm_marin_fork_uses_verified_wheel(monkeypatch, machine)
         CUDA_TOOLCHAIN_VERSION_BY_BACKEND[VLLM_GPU_RELEASE.torch_backend]
     }
     bootstrap_index = cmd.index("-c")
+    # The fork runs the same bootstrap as upstream, which the next test executes: CUDA toolchain
+    # setup plus the FlashInfer kernel wheel that keeps DP workers off FlashInfer's download lock.
+    upstream_cmd = IsolatedCudaVllm(source=VllmType.UPSTREAM, version=DEFAULT_CUDA_VLLM_VERSION).command()
+    assert cmd[bootstrap_index + 1] == upstream_cmd[upstream_cmd.index("-c") + 1]
     wrapped_command = cmd[bootstrap_index + 2 :]
     assert wrapped_command[0] == "python"
     assert wrapped_command[1] == "-c"

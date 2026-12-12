@@ -111,10 +111,11 @@ os.environ["PATH"] = os.pathsep.join((str(nvcc.parent), os.environ["PATH"]))
 """
 _CUDA_EXEC = """os.execvp(sys.argv[1], sys.argv[1:])
 """
-# A pip-installed vLLM leaves FlashInfer's precompiled kernels to be downloaded file by file on first use, and
-# every tensor parallel worker contends for each file's lock. Upstream installs instead add the flashinfer-cubin
-# wheel matching the installed FlashInfer, which FlashInfer reads its kernels from. The wheel is installed once
-# per FlashInfer version into a node-cache directory and put on PYTHONPATH before vLLM starts.
+# A pip-installed vLLM (upstream or the Marin fork wheel) leaves FlashInfer's precompiled kernels to be
+# downloaded file by file on first use, and every worker contends for each file's lock (30 s, then startup
+# fails). Upstream installs instead add the flashinfer-cubin wheel matching the installed FlashInfer, which
+# FlashInfer reads its kernels from. The wheel is installed once per FlashInfer version into a node-cache
+# directory and put on PYTHONPATH before vLLM starts.
 _FLASHINFER_CUBIN_INDEX = "https://flashinfer.ai/whl/flashinfer-cubin/"
 _FLASHINFER_CUBIN_CACHE_SUBDIR = "flashinfer-cubin"
 
@@ -378,10 +379,8 @@ class IsolatedCudaVllm:
             command.extend(("--with", requirement))
         command.extend(("--python", self.python_version))
         command.extend(install.torch_install_args)
-        flashinfer_bootstrap = ""
-        if self.source is VllmType.UPSTREAM:
-            cache_root = SCRATCH_CACHE_PATH if os.path.isdir(SCRATCH_CACHE_PATH) else tempfile.gettempdir()
-            flashinfer_bootstrap = _flashinfer_cubin_bootstrap(f"{cache_root}/{_FLASHINFER_CUBIN_CACHE_SUBDIR}")
+        cache_root = SCRATCH_CACHE_PATH if os.path.isdir(SCRATCH_CACHE_PATH) else tempfile.gettempdir()
+        flashinfer_bootstrap = _flashinfer_cubin_bootstrap(f"{cache_root}/{_FLASHINFER_CUBIN_CACHE_SUBDIR}")
         command.extend(
             (
                 "python",
