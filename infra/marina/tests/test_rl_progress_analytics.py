@@ -39,32 +39,44 @@ def test_control_spread_uses_eligible_comparable_replicates():
             "status": "succeeded",
         }
 
-    population = [attempt("first", 0.2, 1), attempt("second", 0.4, 2), attempt("dirty", 0.9, 3, dirty=True)]
+    population = [attempt(f"control-{i}", i / 10, i) for i in range(1, 6)]
+    population.append(attempt("dirty", 0.9, 6, dirty=True))
     candidate = attempt("candidate", 0.5, 3, is_control=False)
     population.append(candidate)
-    view = preset_view(population)
+
+    def no_configs(keys):
+        return {}
+
+    view = preset_view(population, no_configs)
     chart = {row[1]: row[2] for row in view["trend"]}
-    assert chart["candidate"]["eval/mean"]["band"] == pytest.approx((0.3, sqrt(0.02), 2))
-    assert chart["candidate"]["eval/mean"]["noise"] == pytest.approx(0.2 / sqrt(0.02))
+    assert chart["candidate"]["eval/mean"]["band"] == pytest.approx((0.3, sqrt(0.025), 5))
+    assert chart["candidate"]["eval/mean"]["noise"] == pytest.approx(0.2 / sqrt(0.025))
     candidate["evaluations"][0]["evaluation_score"]["comparability"] = "tasks-b"
-    candidate_points = next(row[2] for row in preset_view(population)["trend"] if row[1] == "candidate")
+    candidate_points = next(row[2] for row in preset_view(population, no_configs)["trend"] if row[1] == "candidate")
     assert "eval/mean" not in candidate_points
-    population.extend([attempt("new-version", 0.6, 4) | {"preset_version": "changed"}, attempt("rollback", 0.3, 5)])
-    assert {row[1] for row in preset_view(population)["trend"] if row[3]} == {"candidate", "new-version", "rollback"}
+    population.extend([attempt("new-version", 0.6, 7) | {"preset_version": "changed"}, attempt("rollback", 0.3, 8)])
+    assert {row[1] for row in preset_view(population, no_configs)["trend"] if row[3]} == {
+        "candidate",
+        "new-version",
+        "rollback",
+    }
 
 
 def test_version_diff_preserves_missing_and_null_settings():
-    before = {"unchanged": 1, "trainer": {"added": None, "batch_size": 32}}
-    after = {"unchanged": 1, "trainer": {"batch_size": 64, "removed": None}}
+    before = {"launch_config": {"run": {"id": "first"}, "trainer": {"added": None, "batch_size": 32}}}
+    after = {"launch_config": {"run": {"id": "second"}, "trainer": {"batch_size": 64, "removed": None}}}
     assert configuration_changes(before, after) == [
         ("trainer.added", None, None, True, False),
         ("trainer.batch_size", 32, 64, True, True),
         ("trainer.removed", None, None, False, True),
     ]
-    assert configuration_changes(None, after) is None
+    assert configuration_changes({}, after) is None
+    before["comparison_config"] = {"trainer.batch_size": 32}
+    after["comparison_config"] = {"trainer.batch_size": 48}
+    assert configuration_changes(before, after) == [("trainer.batch_size", 32, 48, True, True)]
 
 
-def test_weekly_resources_count_kept_output_once_and_weight_idle_time():
+def test_weekly_resources_count_attempts_and_kept_output_once():
     rows = [
         {
             "run_id": key,
@@ -73,20 +85,16 @@ def test_weekly_resources_count_kept_output_once_and_weight_idle_time():
             "artifact_uri": "s3://fixture/same-output",
             "completed_at": day,
             "compute": {"accelerator": "GB200", "reserved_gpu_hours": 2},
-            "diagnostics": {
-                "failure": "preempted" if outcome == "failed" else None,
-                "storage_bytes": size,
-                "inference_idle_seconds": idle,
-                "inference_observed_seconds": observed,
-            },
+            "failure_reason": "preempted" if outcome == "failed" else None,
+            "storage_bytes": size,
         }
-        for key, outcome, day, size, idle, observed in (
-            ("lost", "failed", "2026-12-01T00:00:00Z", 70, 1, 6),
-            ("finished", "succeeded", "2026-12-02T00:00:00Z", 110, 9, 18),
+        for key, outcome, day, size in (
+            ("lost", "failed", "2026-12-01T00:00:00Z", 70),
+            ("finished", "succeeded", "2026-12-02T00:00:00Z", 110),
         )
     ]
     rows[0].update(started_at="2026-11-29T23:00:00Z", completed_at="2026-11-30T01:00:00Z")
-    resources = preset_view(rows)["resources"]
+    resources = preset_view(rows, dict.fromkeys)["resources"]
     assert (resources["kept_bytes"], resources["listed_roots"]) == (110, 1)
     assert resources["weeks"]["2026-11-30"] == {
         "preempted runs": 1,
@@ -94,7 +102,5 @@ def test_weekly_resources_count_kept_output_once_and_weight_idle_time():
         "preempted hours": 2.5,
         "succeeded hours": 5,
         "measured runs": 2,
-        "idle seconds": 10,
-        "observed seconds": 24,
     }
-    assert resources["weeks"]["2026-11-23"] == {"preempted hours": 2.5, "measured runs": 1}
+    assert resources["weeks"]["2026-11-23"] == {"preempted hours": 2.5}

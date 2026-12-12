@@ -4,38 +4,44 @@
 """Materialize per-preset tracker views from published attempt evidence."""
 
 import json
+import re
 import statistics
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 
-from finestore.rl.rl_progress import AttemptSummary, completed_controls
-
-_H100_EQUIVALENT = {"H100": 1.0, "GB200": 2.5}
-_CONTROL_COUNT = 5
-_RECORDED_IDENTITY = (
-    "skyrl.runtime.",
-    "skyrl.trainer.run_name",
-    "skyrl.trainer.ckpt_path",
-    "skyrl.trainer.export_path",
-    "skyrl.trainer.grader_report_dir",
-    "skyrl.generator.trajectory_retention.run_id",
-    "skyrl.generator.trajectory_retention.output_path",
+from finestore.rl.rl_progress import (
+    CONTROL_COUNT,
+    GB200_H100_EQUIVALENT,
+    AttemptSummary,
+    completed_controls,
+    config_values,
 )
 
+_H100_EQUIVALENT = {"H100": 1.0, "GB200": GB200_H100_EQUIVALENT}
+# Earlier records carry the raw launch configuration. Current attempts carry the gate's comparison values.
+_ARCHIVED_IDENTITY = re.compile(
+    r"^(?:run|artifacts|iris\.(?:job_name|wandb_entity|priority)|ray\.(?:rendezvous_dir|log_dir)|"
+    r"skyrl\.runtime\.(?:run_id|attempt_id|model|iris_job_id|coordinator_iris_job_id|"
+    r"run_index|input_artifacts|tokenizer_source)|"
+    r"skyrl\.trainer\.(?:run_name|ckpt_path|export_path|grader_report_dir|dump_grader_report)|"
+    r"skyrl\.generator\.trajectory_retention\.(?:run_id|output_path))(?:\.|$)"
+)
+_TRAINER_TIME = "Trainer seconds per optimizer update"
+_AttemptKey = tuple[str, str]
 
-def configuration_changes(before: dict | None, after: dict | None) -> list[tuple] | None:
+
+def configuration_changes(before: dict, after: dict) -> list[tuple] | None:
     """Return leaf paths and values where two recorded configurations disagree."""
-    if before is None or after is None:
-        return None
-
-    def leaves(value, prefix=""):
-        if isinstance(value, dict) and value:
-            for key, child in value.items():
-                yield from leaves(child, f"{prefix}.{key}".lstrip("."))
-        else:
-            yield prefix, value
-
-    left, right = dict(leaves(before)), dict(leaves(after))
+    left, right = before.get("comparison_config"), after.get("comparison_config")
+    if left is None or right is None:
+        raw_left, raw_right = before.get("launch_config"), after.get("launch_config")
+        if raw_left is None or raw_right is None:
+            return None
+        left, right = (
+            {key: value for key, value in config_values(config).items() if not _ARCHIVED_IDENTITY.match(key)}
+            for config in (raw_left, raw_right)
+        )
     return [
         (key, left.get(key), right.get(key), key in left, key in right)
         for key in sorted(left.keys() | right.keys())
@@ -45,16 +51,7 @@ def configuration_changes(before: dict | None, after: dict | None) -> list[tuple
     ]
 
 
-def _config_for_version(config: dict | None) -> dict | None:
-    if config is None:
-        return None
-    candidate = {key: config[key] for key in ("skyrl", "inputs", "evaluation") if key in config}
-    if iris := config.get("iris"):
-        candidate["iris"] = {name: iris[name] for name in ("allocation", "cluster", "role_topology") if name in iris}
-    return candidate
-
-
-def _key(row: dict) -> tuple[str, str]:
+def _key(row: dict) -> _AttemptKey:
     return row["run_id"], row["attempt_id"]
 
 
@@ -72,7 +69,7 @@ def _scores(row: dict, final: bool) -> dict[str, tuple[float, str | None, int]]:
     }
     elapsed, updates = row.get("elapsed_excluding_eval_seconds"), row.get("optimizer_steps")
     if final and not results and row["status"] == "succeeded" and elapsed and updates:
-        results["Trainer seconds per optimizer update"] = (elapsed / updates, f"{row['timing_scope']}/{updates}", 0)
+        results[_TRAINER_TIME] = (elapsed / updates, f"{row['timing_scope']}/{updates}", 0)
     return results
 
 
@@ -109,8 +106,7 @@ def _weekly_resources(rows: list[dict]) -> dict:
     for row in sorted(rows, key=lambda row: _day(row) or "", reverse=True):
         if row["status"] == "running":
             continue
-        facts = row.get("diagnostics") or {}
-        root, size = row.get("artifact_uri"), facts.get("storage_bytes")
+        root, size = row.get("artifact_uri"), row.get("storage_bytes")
         if root and size is not None and root not in storage:
             storage.add(root)
             kept_bytes += size
@@ -118,7 +114,7 @@ def _weekly_resources(rows: list[dict]) -> dict:
             continue
         terminal = _week(datetime.fromisoformat(date))
         week = weeks[terminal]
-        reason = facts.get("failure") or "unknown"
+        reason = row.get("failure_reason")
         outcome = row["status"]
         if outcome == "failed" and reason in {"preempted", "cancelled"}:
             outcome = reason
@@ -127,16 +123,13 @@ def _weekly_resources(rows: list[dict]) -> dict:
         hours = compute.get("reserved_gpu_hours")
         factor = _H100_EQUIVALENT.get(compute.get("accelerator", ""))
         if hours is not None and factor is not None:
+            week["measured runs"] += 1
             for reservation_week, reserved in _reservation_weeks(row, hours * factor, terminal):
                 weeks[reservation_week][outcome + " hours"] += reserved
-                weeks[reservation_week]["measured runs"] += 1
-        if facts.get("inference_idle_seconds") is not None and facts.get("inference_observed_seconds"):
-            week["idle seconds"] += facts["inference_idle_seconds"]
-            week["observed seconds"] += facts["inference_observed_seconds"]
     return {"weeks": dict(weeks), "kept_bytes": kept_bytes if storage else None, "listed_roots": len(storage)}
 
 
-def preset_view(rows: list[dict]) -> dict:
+def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dict[_AttemptKey, dict]]) -> dict:
     """Project the current controls and per-attempt diagnostics for one preset."""
     controls = completed_controls(AttemptSummary.model_construct(**row) for row in rows if row.get("is_control"))
     cohorts = defaultdict(list)
@@ -148,12 +141,12 @@ def preset_view(rows: list[dict]) -> dict:
         if version is None:
             continue
         comparable = defaultdict(list)
-        for key in keys:
+        for key in keys[:CONTROL_COUNT]:
             for metric, (value, protocol, _) in measurements[key].items():
-                if protocol is not None and len(values := comparable[metric, protocol]) < _CONTROL_COUNT:
-                    values.append(value)
+                if protocol is not None:
+                    comparable[metric, protocol].append(value)
         for (metric, protocol), values in comparable.items():
-            if len(values) >= 2:
+            if len(values) == CONTROL_COUNT:
                 bands[version, metric, protocol] = (statistics.mean(values), statistics.stdev(values), len(values))
 
     history = sorted(
@@ -164,7 +157,7 @@ def preset_view(rows: list[dict]) -> dict:
         ),
         key=lambda row: row.get("started_at") or _day(row) or "",
     )
-    markers = {}
+    transitions = {}
     main_versions = {}
     previous = {}
     for after in history:
@@ -175,17 +168,15 @@ def preset_view(rows: list[dict]) -> dict:
             main_versions[after["preset_version"]] = after
         if before is None or before["preset_version"] == after["preset_version"]:
             continue
-        changes = configuration_changes(
-            _config_for_version(before.get("launch_config")), _config_for_version(after.get("launch_config"))
-        )
-        markers[_key(after)] = {
-            "previous": before.get("commit"),
-            "keys": (
-                [change[0] for change in changes if not change[0].startswith(_RECORDED_IDENTITY)]
-                if changes is not None
-                else None
-            ),
-        }
+        transitions[_key(after)] = before
+    markers = {}
+    if transitions:
+        configs = read_configs(transitions.keys() | {_key(row) for row in transitions.values()})
+        for key, before in transitions.items():
+            markers[key] = {
+                "previous": before.get("commit"),
+                "changes": configuration_changes(configs.get(_key(before), {}), configs.get(key, {})),
+            }
 
     trend = []
     for row in rows:
@@ -214,7 +205,15 @@ def preset_view(rows: list[dict]) -> dict:
         if points or key in markers or timing:
             trend.append((*key, points, markers.get(key), timing))
     main = [row for row in rows if row.get("is_control") and row.get("branch") == "main" and row.get("dirty") is False]
-    latest = max((row for row in main if row.get("preset_version")), key=lambda row: _day(row) or "", default=None)
+    latest = max(
+        (row for row in main if row.get("preset_version")),
+        key=lambda row: row.get("started_at") or _day(row) or "",
+        default=None,
+    )
+    failed: dict[str, int] = defaultdict(int)
+    for row in main:
+        if row["status"] == "failed" and row.get("preset_version"):
+            failed[row["preset_version"]] += 1
     finished = [
         seconds
         for row in main
@@ -248,6 +247,7 @@ def preset_view(rows: list[dict]) -> dict:
         "health": {
             "version": latest["preset_version"] if latest else None,
             "succeeded": {version: len(keys) for version, keys in cohorts.items() if version},
+            "failed": failed,
             "stale_after": overdue,
         },
     }

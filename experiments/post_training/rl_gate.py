@@ -20,7 +20,17 @@ from time import monotonic
 from typing import cast
 
 import click
-from finestore.rl.rl_progress import Change, Comparison, ComparisonRole, Effect, Invariant, Verdict, completed_controls
+from finestore.rl.rl_progress import (
+    CONTROL_COUNT,
+    Change,
+    Comparison,
+    ComparisonRole,
+    Effect,
+    Invariant,
+    Verdict,
+    completed_controls,
+    config_values,
+)
 from finestore.rl.run_records import AttemptRecord, RunIndexIdentity, attempt_evidence_digest
 from marin.execution.artifact import Artifact, read_artifact
 from marin.execution.fingerprint import canonical_json, fingerprint_hash
@@ -66,7 +76,6 @@ from experiments.post_training.rl_presets import ModelPresets
 from experiments.post_training.rl_scoring import AAII_WEIGHTS
 
 GATE_REVISION = "2026.11.25"
-CONTROL_COUNT = 5
 GATE_REPORT_FILENAME = "gate_report.json"
 GATE_MARKDOWN_FILENAME = "gate_report.md"
 _NATIVE_PREPARATION_TIMEOUT = 300
@@ -490,17 +499,6 @@ def _render_markdown(report: GateReport) -> str:
     return "\n".join([*lines, "", "## Gaps", "", *[f"- {gap}" for gap in report.gaps], ""])
 
 
-def _config_values(value, prefix: str = "") -> dict[str, object]:
-    if isinstance(value, (dict, list)) and value:
-        items = value.items() if isinstance(value, dict) else enumerate(value)
-        return {
-            path: leaf
-            for key, child in items
-            for path, leaf in _config_values(child, f"{prefix}.{key}".lstrip(".")).items()
-        }
-    return {prefix: value}
-
-
 def _normalize_model_bindings(config: dict, recorded: RecordedLaunch) -> None:
     aliases = [recorded.model_uri, recorded.model_local_path]
     model_metadata = model_metadata_relative_path(recorded.model_uri, recorded.model_identity)
@@ -541,8 +539,10 @@ def _normalize_model_bindings(config: dict, recorded: RecordedLaunch) -> None:
         set_path(config, path, model_staging)
 
 
-def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -> dict:
-    """Normalize native configuration and resolve its runtime aliases for comparison."""
+def comparison_document(
+    launch: dict, recorded: RecordedLaunch | None = None, *, expected_launch: dict | None = None
+) -> dict:
+    """Return the effective settings used for preset fingerprints and comparisons."""
     recorded = recorded or RecordedLaunch.from_document(launch, attempt=launch["run"]["attempt_id"])
     config = deepcopy(launch)
     config["run"].pop("index", None)
@@ -678,6 +678,9 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
         if "hf_hub_private" in export and not export.get("hf_hub_repo_id"):
             # Without an upload destination, compare visibility using the stored controls' False default.
             export["hf_hub_private"] = False
+    if expected_launch is not None:
+        _normalize_draft_mirror(config, expected_launch)
+    config["iris"].pop("priority", None)
     return config
 
 
@@ -708,19 +711,9 @@ def _normalize_draft_mirror(config: dict, expected_launch: dict | None = None) -
         del mirrors[index]
 
 
-def _gate_config(
-    launch: dict, recorded: RecordedLaunch | None = None, *, expected_launch: dict | None = None
-) -> dict[str, object]:
-    config = _comparison_document(launch, recorded)
-    if expected_launch is not None:
-        _normalize_draft_mirror(config, expected_launch)
-    config["iris"].pop("priority", None)
-    return _config_values(config)
-
-
 def config_version(launch: dict, recorded: RecordedLaunch | None = None) -> str:
     """Fingerprint the effective launch configuration used by the gate."""
-    return fingerprint_hash(canonical_json(_gate_config(launch, recorded)))
+    return fingerprint_hash(canonical_json(config_values(comparison_document(launch, recorded))))
 
 
 def preset_launch_yaml(
@@ -963,12 +956,14 @@ def _write_gate(
         current_config, expected_config = _compose_plans(
             preset, (RunInputs(preset_name=preset.name), inputs), model=resolved_model
         )
-        current, expected = _gate_config(current_config), _gate_config(expected_config)
+        current, expected = (config_values(comparison_document(config)) for config in (current_config, expected_config))
         changed = _changed_config_keys(current, expected)
         explicit = _setting_keys(inputs, set(current) | set(expected))
         metadata = metadata.model_copy(update={"config_changes": tuple(sorted(changed | explicit))})
         for candidate in runs:
-            observed = _gate_config(candidate.config, candidate.recorded, expected_launch=expected_config)
+            observed = config_values(
+                comparison_document(candidate.config, candidate.recorded, expected_launch=expected_config)
+            )
             differences = _changed_config_keys(observed, expected)
             if differences:
                 raise InvalidComparison(

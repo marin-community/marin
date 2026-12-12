@@ -645,13 +645,13 @@ def test_snowball_publication_updates_attempts_and_publishes_controls(rl_progres
     ("state", "error", "code", "reason"),
     [
         ("worker_failed", "Task preempted", None, "preempted"),
-        ("failed", "Torch OutOfMemoryError: allocator", 1, "out of memory"),
+        ("failed", "Exit code 137: OOM killed (container exceeded memory limit)", 137, "out of memory"),
         ("failed", "Task deadline exceeded", 137, "timeout"),
-        ("failed", "ValueError: shape mismatch", None, "crash"),
+        ("failed", "ValueError: preemption budget must be positive", 1, "crash"),
         ("failed", "", 2, "unknown"),
         ("failed", "", 139, "crash"),
-        ("worker_failed", "Worker unreachable", None, "infrastructure"),
-        ("killed", "", 137, "cancelled"),
+        ("worker_failed", "Worker unreachable: task timed out", None, "infrastructure"),
+        ("killed", "Exit code 137: OOM killed (container exceeded memory limit)", 137, "cancelled"),
         ("failed", "", 137, "unknown"),
     ],
 )

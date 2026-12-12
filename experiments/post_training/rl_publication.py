@@ -29,6 +29,7 @@ from finestore.rl.rl_progress import (
     FailureReason,
     GateResult,
     GraderReport,
+    config_values,
     iris_allocation,
     iris_window_seconds,
 )
@@ -112,21 +113,21 @@ class _TerminalMeasurements:
     elapsed_seconds: float | None = None
     elapsed_excluding_eval_seconds: float | None = None
     compute: AttemptCompute | None = None
-    diagnostics: AttemptDiagnostics | None = None
+    diagnostics: AttemptDiagnostics = field(default_factory=AttemptDiagnostics)
 
 
 def _failure_reason(state: str | None, error: str, code: int | None) -> FailureReason:
     evidence = error.lower()
-    if state == "preempted" or re.search(r"\bpreempt(?:ed|ion)\b", evidence):
-        return FailureReason.PREEMPTED
-    if re.search(r"\b(?:oomkilled|out of memory|outofmemoryerror)\b", evidence):
-        return FailureReason.OUT_OF_MEMORY
-    if re.search(r"\b(?:timed out|timeout(?:error)?|deadline exceeded)\b", evidence):
-        return FailureReason.TIMEOUT
     if state == "killed":
         return FailureReason.CANCELLED
+    if state == "preempted" or (state in {None, "worker_failed"} and evidence == "task preempted"):
+        return FailureReason.PREEMPTED
     if state in {"worker_failed", "unschedulable"}:
         return FailureReason.INFRASTRUCTURE
+    if re.search(r"\b(?:oom[ -]?killed|out of memory|outofmemoryerror)\b", evidence):
+        return FailureReason.OUT_OF_MEMORY
+    if re.search(r"\b(?:timed out|timeouterror|deadline exceeded)\b", evidence):
+        return FailureReason.TIMEOUT
     if code == 139 or re.search(r"\b(?:\w*(?:Error|Exception):|segmentation fault|panic:)", error, re.IGNORECASE):
         return FailureReason.CRASH
     return FailureReason.UNKNOWN
@@ -157,33 +158,22 @@ def _storage_bytes(root: str, attempt_id: str) -> int | None:
 
 
 def _attempt_diagnostics(
-    attempt: AttemptRecord, preset: presets.Preset, metrics: Mapping[int, Mapping[str, object]], failed: bool
+    attempt: AttemptRecord, preset: presets.Preset, metrics: Mapping[int, Mapping[str, object]]
 ) -> AttemptDiagnostics:
     result = attempt.native.result
-    lines = [
-        line.strip()
-        for message in (result.iris_error, result.failure)
-        if message
-        for line in message.splitlines()
-        if line.strip()
-    ]
-    error = "\n".join(lines)
-    reason = _failure_reason(result.iris_job_state, error, result.iris_exit_code) if failed else None
-    first_error = next(
-        (line for line in lines if _failure_reason(None, line, None) == reason),
-        lines[0] if lines else None,
-    )
-    if first_error is None and reason == FailureReason.CRASH and result.iris_exit_code is not None:
-        first_error = f"Task exit code {result.iris_exit_code}"
-    diagnostics = AttemptDiagnostics(
-        failure=reason,
-        error_line=redact_string(first_error)[:512] if first_error else None,
-    )
+    diagnostics = AttemptDiagnostics()
+    if result.state != "succeeded":
+        error = next(
+            (line.strip() for line in (result.iris_error or result.failure or "").splitlines() if line.strip()), ""
+        )
+        diagnostics.failure = _failure_reason(result.iris_job_state, error, result.iris_exit_code)
+        if not error and diagnostics.failure == FailureReason.CRASH:
+            error = f"Task exit code {result.iris_exit_code}"
+        diagnostics.error_line = redact_string(error)[:512] if error else None
     timings = {
-        "rollout": ("timing/generate", "generate/wall_seconds"),
-        "training": ("timing/run_training",),
-        "weight sync": ("timing/sync_weights", "timing/step_wall/weight_sync"),
-        "waiting": ("timing/wait_for_generation_buffer", "timing/step_wall/group_admission"),
+        "training": "timing/step_wall/policy_training",
+        "weight sync": "timing/step_wall/weight_sync",
+        "waiting": "timing/step_wall/group_admission",
     }
     observed: dict[str, list[float]] = {phase: [] for phase in timings}
     for step, row in metrics.items():
@@ -198,13 +188,13 @@ def _attempt_diagnostics(
             and math.isfinite(value)
             and value >= 0
         }
-        truncation = own.get("eval/all/length_stop_fraction", own.get("consumed/length_stop_fraction"))
+        truncation = own.get("eval/all/length_stop_fraction")
         if truncation is not None and truncation <= 1:
-            diagnostics.truncation[step] = truncation
-        if preset.name.startswith("speed-") and step in preset.measured:
-            for phase, keys in timings.items():
-                if (seconds := next((own[key] for key in keys if key in own), None)) is not None:
-                    observed[phase].append(seconds)
+            diagnostics.truncation[str(step)] = truncation
+        if isinstance(preset.recipe.layout.workload, presets.Training) and step in preset.measured:
+            for phase, key in timings.items():
+                if key in own:
+                    observed[phase].append(own[key])
     diagnostics.step_seconds.update({phase: statistics.median(values) for phase, values in observed.items() if values})
     return diagnostics
 
@@ -322,7 +312,7 @@ def _terminal_measurements(
         elapsed,
         elapsed_excluding_eval,
         _attempt_compute(attempt, metrics),
-        _attempt_diagnostics(attempt, preset, metrics, bool(failed)),
+        _attempt_diagnostics(attempt, preset, metrics),
     )
 
 
@@ -415,9 +405,12 @@ def build_record(
         failed.append("coordinator_interrupted")
     if gate_failure:
         failed.append("required_gate_report")
-    diagnostics = measured.diagnostics or _attempt_diagnostics(attempt, preset, {}, bool(failed))
-    if failed and diagnostics.failure is None:
-        diagnostics.failure = FailureReason.UNKNOWN
+    try:
+        comparison_config = config_values(redact_value(gate.comparison_document(attempt.native.config, launch)))
+    except (InvalidComparison, KeyError):
+        if index is None:
+            raise
+        comparison_config = None
     if not provenance and index is None and terminal:
         evidence.append("Recorded source provenance is unavailable.")
     if index is not None and index.base_preset_version is None:
@@ -441,6 +434,7 @@ def build_record(
         commit=index.source_revision if index is not None else provenance.get("base_commit"),
         settings=list(map(visible_setting, inputs.settings)),
         launch_config=cast(dict, redact_value(attempt.native.config)),
+        comparison_config=comparison_config,
         dirty=index.dirty if index is not None else provenance.get("dirty"),
         pr_number=index.pr_number if index is not None else None,
         cluster=launch.cluster,
@@ -470,7 +464,7 @@ def build_record(
         elapsed_seconds=measured.elapsed_seconds,
         elapsed_excluding_eval_seconds=measured.elapsed_excluding_eval_seconds,
         compute=measured.compute,
-        diagnostics=diagnostics,
+        diagnostics=measured.diagnostics,
         optimizer_steps=measured.optimizer_steps,
         evaluations=measured.evaluations,
         grader_report=grader_report,
@@ -681,7 +675,6 @@ def publish_runs(
                     gate_failure=missing_gate,
                 )
                 if selected_id == current_id and receipt.native.result.state.is_terminal:
-                    assert record.diagnostics is not None
                     export_root = recorded_launch(receipt).export_root
                     record.diagnostics.storage_bytes = _storage_bytes(path, selected_id)
                     record.diagnostics.rollout_archive = _has_agentic_rollouts(export_root, receipt)

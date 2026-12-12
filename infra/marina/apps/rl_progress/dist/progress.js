@@ -5,13 +5,13 @@ const time = (run) => Date.parse(run.completed_at ?? run.started_at ?? run.run_d
 const isControl = (run) => run.is_control === true && run.dirty === false
   && run.status === 'succeeded' && Number.isFinite(time(run));
 
-// NVIDIA peak dense BF16 per GPU: 2,500 TFLOP/s on GB200 and 989 TFLOP/s on H100.
-export const GB200_H100_EQUIVALENT = 2.5;
+export let gb200H100Equivalent;
+export function setGb200H100Equivalent(ratio) { gb200H100Equivalent = ratio; }
 
 export function h100Hours(compute, hours) {
   if (!Number.isFinite(hours)) return null;
   if (compute.accelerator === 'H100') return hours;
-  if (compute.accelerator === 'GB200') return hours * GB200_H100_EQUIVALENT;
+  if (compute.accelerator === 'GB200') return hours * gb200H100Equivalent;
   return null;
 }
 
@@ -34,6 +34,8 @@ export const number = (value, digits = 4) => Number.isFinite(value) ? value.toFi
 const percent = (value) => value == null ? 'unavailable' : `${number(value, 2)}%`;
 export const comparison = (row) => `${row.metric}: ${number(row.control)} → ${number(row.run)}, Δ ${percent(row.delta_percent)}, noise ±${percent(row.noise_percent)}${row.passes == null ? '' : row.passes ? ' · PASS' : ' · FAIL'}`;
 export const invariant = (row) => `r${row.replicate} ${row.name}: ${row.value} ${row.comparator ?? '(comparator unknown)'} ${row.limit} · ${row.holds ? 'PASS' : 'FAIL'}`;
+export const failureReason = (run) => run.failure_reason ?? run.diagnostics?.failure
+  ?? (run.failed_facts?.[0] === 'native_attempt' ? null : run.failed_facts?.[0]);
 
 export function computeLabel(compute) {
   if (!compute) return '—';
@@ -122,23 +124,11 @@ function plot(metric, controls, branches, route, options) {
     x1: x(a), y1: y(a.value), x2: x(b), y2: y(b.value), class: className,
     'data-from-attempt': a.run.attempt_id, 'data-to-attempt': b.run.attempt_id,
   }));
-  const mark = (run, at, reason, text, change) => {
-    const marker = svg('line', { x1: at, y1: 20, x2: at, y2: 165, class: 'history-marker',
-      'aria-label': reason, 'data-attempt': run.attempt_id });
-    marker.append(svg('title', {}, `${reason} · ${text}`));
-    if (change) {
-      marker.setAttribute('tabindex', '0');
-      marker.setAttribute('role', 'button');
-      marker.onclick = () => openVersion(run, change);
-      marker.onkeydown = (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          openVersion(run, change);
-        }
-      };
-    }
-    const commit = run.commit?.slice(0, 8) ?? 'unknown';
-    chart.append(svg('text', { x: at, y: 13, 'text-anchor': 'middle' }, `${commit} · ${run.preset_version ?? 'unknown'}`), marker);
+  const mark = (at, label, title = label, attrs = {}) => {
+    const marker = svg('line', { x1: at, y1: 20, x2: at, y2: 165, class: 'history-marker', 'aria-label': label, ...attrs });
+    marker.append(svg('title', {}, title));
+    chart.append(marker);
+    return marker;
   };
 
   for (const value of new Set([low, (low + high) / 2, high])) {
@@ -173,18 +163,35 @@ function plot(metric, controls, branches, route, options) {
     if (comparable(previous, point)) {
       line(previous, point, 'history-chain');
     } else if (!point.versionChange) {
-      mark(point.run, x(point), isTiming ? 'Timing comparability changed' : 'Evaluation comparability changed',
-        `${provenance(previous.run)} → ${provenance(point.run)}`);
+      mark(x(point), isTiming ? 'Timing comparability changed' : 'Evaluation comparability changed',
+        `${provenance(previous.run)} → ${provenance(point.run)}`, { 'data-attempt': point.run.attempt_id });
     }
   }
   if (options.markers.length) {
     const plotted = new Map(points.map((point) => [point.run, point]));
+    const grouped = new Map();
     for (const [run, change] of options.markers) {
       const point = plotted.get(run);
       const later = point || computeAxis ? -1 : points.findIndex((item) => item.time >= time(run));
       const location = point ? x(point) : computeAxis ? null : xPosition(later < 0 ? points.length - .6 : later - .35);
-      if (location != null) mark(run, location, 'Preset version changed',
-        `${run.label} · ${provenance(run)}${change.keys?.length ? ' · ' + change.keys.join(', ') : ''}`, change);
+      if (location == null) continue;
+      const key = location.toFixed(2);
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push([run, change]);
+    }
+    for (const [location, changes] of grouped) {
+      changes.sort(([a], [b]) => time(a) - time(b));
+      const label = `Preset version changed · ${changes.map(([run]) => run.preset_version).join(', ')}`;
+      const marker = mark(location, label, changes.map(([run]) => provenance(run)).join('\n'), {
+        tabindex: '0', role: 'button', 'data-attempt': changes[0][0].attempt_id,
+      });
+      marker.onclick = () => openVersion(changes);
+      marker.onkeydown = (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          openVersion(changes);
+        }
+      };
     }
   }
   for (const [rows, className] of [[controls, 'history-chain'], [branches, 'history-branch']]) {
@@ -194,9 +201,10 @@ function plot(metric, controls, branches, route, options) {
       const facts = point.facts ?? {};
       const title = svg('title', {}, `${label} · ${provenance(point.run)} · ${new Date(point.time).toISOString()} · ${point.run.attempt_id}`
           + (point.run.compute ? ` · ${computeLabel(point.run.compute)}` : '')
-          + (facts.noise != null ? ` · ${((isTiming ? -1 : 1) * facts.noise).toFixed(2)} control SD` : '')
-          + (facts.gain != null ? ` · ${(100 * facts.gain).toFixed(1)} pp from step 0` : ''));
-      if (facts.truncation != null) title.dataset.truncation = ` · ${score(facts.truncation)} truncated replies`;
+          + (facts.band ? ` · ${facts.band[2]} controls, ${isTiming ? 'lower' : 'higher'} is better` : '')
+          + (facts.noise != null ? ` · ${Math.abs(facts.noise).toFixed(2)} SD ${facts.noise >= 0 ? 'above' : 'below'} the control mean` : '')
+          + (facts.gain != null ? ` · ${(100 * facts.gain).toFixed(1)} points over step 0` : '')
+          + (facts.truncation != null ? ` · ${score(facts.truncation)} truncated replies at evaluation` : ''));
       link.append(svg('circle', { cx: x(point), cy: y(point.value), r: 4.5, class: className }), title);
       chart.append(link);
     }
@@ -251,13 +259,13 @@ export function showProgress(container, runs, controls, showBranches, route, axi
   const selected = allMetrics.filter((metric) => familyOf(metric) === family)
     .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
   if (rows.some((run) => !evaluations.get(run).size && timing(run) != null)) selected.push(trainerTime);
-  const speedPhases = options.trend && options.speed ? ['rollout', 'training', 'weight sync', 'waiting'] : [];
+  const speedPhases = [...new Set(rows.flatMap((run) => Object.keys(recorded(run)?.timing ?? {})))];
   selected.push(...speedPhases.map((phase) => `Step time · ${phase}`));
   const points = (rows, metric) => rows.flatMap((run) => {
     const record = recorded(run);
     const phase = metric.startsWith('Step time · ') ? metric.slice(12) : null;
     const phaseSeconds = phase && record?.timing?.[phase];
-    const measurement = phase ? Number.isFinite(phaseSeconds) && { value: phaseSeconds }
+    const measurement = phase ? Number.isFinite(phaseSeconds) && { value: phaseSeconds, comparability: timing(run)?.comparability }
       : metric === trainerTime ? timing(run) : evaluations.get(run).get(metric);
     const trainingHours = hours.get(run);
     return measurement && (!computeAxis || trainingHours != null)
@@ -267,7 +275,7 @@ export function showProgress(container, runs, controls, showBranches, route, axi
   const initialOnly = runs.some((run) => run.planned_updates === 0)
     && runs.every((run) => run.planned_updates == null || run.planned_updates === 0);
   container.replaceChildren();
-  for (const metric of selected) {
+  for (const metric of options.summary ? selected.slice(0, 1) : selected) {
     const controlPoints = points(controls, metric), branchPoints = points(branches, metric);
     if (!controlPoints.length && !branchPoints.length) continue;
     const figure = document.createElement('figure');

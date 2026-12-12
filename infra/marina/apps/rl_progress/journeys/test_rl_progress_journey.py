@@ -106,7 +106,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
         )
 
     journey.page.route(MINI_RUNS_ROUTE, mini_eval)
-    route = urlencode({"run": record["run_id"], "attempt": record["attempt_id"]})
+    route = urlencode({"run": record["run_id"], "attempt": record["attempt_id"], "view": "runs"})
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/#{route}", wait_until="domcontentloaded")
     dialog = journey.page.get_by_role("dialog")
     expect(dialog).to_be_visible()
@@ -165,10 +165,12 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     model_filter = journey.page.get_by_role("combobox", name="Model", exact=True)
     expect(model_filter).to_have_value("control-models")
     expect(journey.page.get_by_text("Qwen fixture", exact=True)).to_have_count(0)
+    journey.page.get_by_role("button", name="Presets", exact=True).click()
     preset_filter = journey.page.get_by_role("combobox", name="Preset", exact=True)
     expect(preset_filter.locator("option")).to_have_text(
         ["snowball · ad-hoc-training", "snowball · legacy-native-training"]
     )
+    journey.page.get_by_role("button", name="Runs", exact=True).click()
     model_filter.select_option(label="All models")
     expect(journey.page.get_by_text("Qwen fixture", exact=True)).to_be_visible()
     model_filter.select_option(label="Main control models")
@@ -184,7 +186,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     picker = journey.page.get_by_role("combobox", name="Attempt for Learning fixture")
     journey.page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
-    assert not urlsplit(journey.page.url).fragment
+    assert parse_qs(urlsplit(journey.page.url).fragment) == {"view": ["runs"]}
     picker.select_option("native-second")
     expect(dialog).to_contain_text("eval_lite_100@25/task_coverage")
     expect(dialog.get_by_role("link", name="Hublot", exact=True)).to_have_attribute(
@@ -243,6 +245,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     window.select_option("30")
     expect(page.locator("#attempts > tr")).to_have_count(1)
     filtered = {
+        "view": ["runs"],
         "model": ["snowball"],
         "kind": ["gated"],
         "status": ["succeeded"],
@@ -357,6 +360,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
             "elapsed_excluding_eval_seconds": elapsed,
             "timing_scope": "checkpoint_lineage_native_jobs",
             "completed_at": "2026-11-05T01:00:00Z",
+            "diagnostics": {"step_seconds": {"waiting": 8 + i}},
         }
         for i, elapsed in enumerate((930, 960, None))
     ]
@@ -383,6 +387,14 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         "evaluations": [],
         "diagnostics": {"failure": "out of memory", "error_line": "CUDA out of memory", "storage_bytes": 1024},
     }
+    failed_control = failed | {
+        "run_id": "failed-control",
+        "label": "failed-control",
+        "attempt_id": "failed-control",
+        "branch": "main",
+        "is_control": True,
+        "preset_version": controls[0]["preset_version"],
+    }
     for record in (
         *controls,
         branch,
@@ -395,6 +407,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         other_control,
         speed_main,
         failed,
+        failed_control,
     ):
         response = journey.page.request.post(api, data=record)
         assert response.ok, response.text()
@@ -417,6 +430,8 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     )
     assert pending.ok, pending.text()
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
+    expect(journey.page.locator("#runs-panel")).to_be_hidden()
+    expect(journey.page.locator("#run-filters")).to_be_hidden()
     journey.page.get_by_role("combobox", name="Preset", exact=True).select_option(label="snowball · learning-medium")
     chart = journey.page.get_by_role("group", name=metric, exact=True)
     expect(chart.locator("line.history-global")).to_have_count(3)
@@ -471,6 +486,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     journey.page.keyboard.press("Escape")
 
     toggle.uncheck()
+    journey.page.get_by_role("button", name="Presets", exact=True).click()
     journey.page.get_by_role("combobox", name="Preset", exact=True).select_option(label="snowball · speed-medium")
     control_branch = journey.page.get_by_role("combobox", name="Control branch")
     expect(control_branch).to_have_value("main")
@@ -483,6 +499,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(second).to_have_attribute("href", re.compile("^#run=speed-control-1&attempt=speed-control-1(?:&|$)"))
     assert first.locator("circle").get_attribute("cx") != second.locator("circle").get_attribute("cx")
     expect(timing.locator("line.history-chain")).to_have_count(1)
+    expect(journey.page.get_by_role("group", name="Step time · waiting").locator("line.history-chain")).to_have_count(1)
     expect(timing.get_by_role("link")).to_have_count(2)
     toggle.check()
     expect(timing.get_by_role("link", name="speed-candidate · 90.5 s", exact=True)).to_be_visible()
@@ -521,20 +538,20 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     route = api.replace("/runs", "/trend?model=snowball&preset=learning-medium")
     timeline = page.request.get(route).json()
     markers = {row[1]: row[3] for row in timeline if row[3]}
-    assert markers["control-2"]["keys"] == ["skyrl.trainer.max_steps"], markers
-    measured = {row[1]: row[2] for row in timeline}
-    assert measured[branch["attempt_id"]]["eval_lite/family_mean"]["band"] == pytest.approx((0.45, 0.070710678, 2))
+    assert markers["control-2"]["changes"] == [["skyrl.trainer.max_steps", 25, 35, True, True]], markers
     page.get_by_role("button", name="Presets", exact=True).click()
     marker = chart.locator('line[data-attempt="control-2"][role="button"]')
     marker.press("Enter")
     expect(page.locator("#version-detail")).to_contain_text("skyrl.trainer.max_steps")
-    page.get_by_role("checkbox", name="Control spread").check()
-    expect(chart.locator(".control-band").first).to_be_visible()
+    expect(page.locator("#version-detail tr").filter(has_text="max_steps").get_by_role("cell")).to_have_text(
+        ["skyrl.trainer.max_steps", "25", "35"]
+    )
+    page.get_by_role("checkbox", name="Control mean ± 1 SD").check()
+    expect(chart.locator(".control-band")).to_have_count(0)
     page.get_by_role("checkbox", name="Starting score").check()
     expect(chart.locator(".start-line")).to_have_count(1)
-    page.get_by_role("checkbox", name="Truncated replies").check()
     tooltip = chart.locator("circle.history-branch + title")
-    expect(tooltip).to_contain_text("1.41 control SD · 20.0 pp from step 0 · 17.0% truncated replies")
+    expect(tooltip).to_contain_text("20.0 points over step 0 · 17.0% truncated replies at evaluation")
     page.get_by_role("combobox", name="Scores").select_option("code")
     expect(page.get_by_role("group", name="eval_lite/family/code/mean", exact=True)).to_be_visible()
     page.get_by_role("combobox", name="Scores").select_option("")
@@ -549,20 +566,30 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(page.get_by_role("row").filter(has_text=failed["label"])).to_contain_text("out of memory")
     candidate_row.get_by_role("button", name=f"Compare {branch['label']}").click()
     compare = page.get_by_role("dialog", name="Compare attempts")
-    expect(compare.get_by_role("columnheader", name="control-0 · control-0").first).to_be_visible()
-    expect(
-        compare.get_by_role("columnheader", name="branch-at-first-preset · branch-at-first-preset").first
-    ).to_be_visible()
+    expect(compare.get_by_role("columnheader", name="A · control-0").first).to_be_visible()
+    expect(compare.get_by_role("columnheader", name="B · branch-at-first-preset").first).to_be_visible()
     expect(compare.get_by_role("link", name="Compare commits on GitHub")).to_be_visible()
     expect(compare.locator("tr").filter(has_text="skyrl.trainer.seed")).to_be_visible()
     expect(compare.locator("tr").filter(has_text="skyrl.trainer.max_steps")).to_have_count(0)
     page.keyboard.press("Escape")
+    page.set_viewport_size({"width": 400, "height": 900})
     page.get_by_role("button", name="Compute", exact=True).click()
     expect(page.get_by_role("region", name="Compute and storage")).to_contain_text("Failure rate")
-    page.get_by_role("link", name="snowball · speed-medium").click()
-    expect(page.get_by_role("group", name="Step time · waiting")).to_be_visible()
+    expect(page.get_by_role("button", name="Compare", exact=True)).to_be_hidden()
+    search = page.get_by_role("searchbox", name="Filter compute by model or preset")
+    search.fill("snowball speed-medium")
+    expect(page.get_by_text("Week total").first).to_be_visible()
+    expect(page.get_by_role("cell", name="snowball · learning-medium", exact=True)).to_have_count(0)
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
     page.get_by_role("button", name="Overview", exact=True).click()
     health_row = page.locator("#control-health tr").filter(has_text="snowball · learning-medium")
     expect(health_row.get_by_role("cell")).to_have_text(
-        ["snowball · learning-medium", controls[0]["preset_version"], "2/5", "submitted · 2026-11-08 UTC", "0", "0"]
+        [
+            "snowball · learning-medium",
+            controls[0]["preset_version"],
+            "2/5 · 1 failed",
+            "submitted · 2026-11-08 UTC",
+            "0",
+            "0",
+        ]
     )

@@ -14,6 +14,20 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt, field
 
 GRADER_REPORTS_DIR = "grader_reports"
 GRADER_REPORT_FILENAME = "grader_report.json"
+CONTROL_COUNT = 5
+GB200_H100_EQUIVALENT = 2.5
+
+
+def config_values(value, prefix: str = "") -> dict[str, object]:
+    """Flatten a configuration to its dotted value paths."""
+    if isinstance(value, (dict, list)) and value:
+        items = value.items() if isinstance(value, dict) else enumerate(value)
+        return {
+            path: leaf
+            for key, child in items
+            for path, leaf in config_values(child, f"{prefix}.{key}".lstrip(".")).items()
+        }
+    return {prefix: value}
 
 
 class Verdict(StrEnum):
@@ -103,20 +117,13 @@ class FailureReason(StrEnum):
 class AttemptDiagnostics(BaseModel):
     failure: FailureReason | None = None
     error_line: str | None = None
-    truncation: dict[Count, Fraction] = Field(default_factory=dict)
+    truncation: dict[Annotated[str, Field(pattern=r"^(0|[1-9][0-9]*)$")], Fraction] = Field(default_factory=dict)
     step_seconds: dict[Literal["rollout", "training", "weight sync", "waiting"], Seconds] = Field(default_factory=dict)
     rollout_archive: bool = False
     storage_bytes: Count | None = None
-    inference_idle_seconds: Seconds | None = None
-    inference_observed_seconds: Seconds | None = None
 
-    @model_validator(mode="after")
-    def valid_idle_window(self):
-        if self.inference_idle_seconds is not None and (
-            self.inference_observed_seconds is None or self.inference_idle_seconds > self.inference_observed_seconds
-        ):
-            raise ValueError("Idle inference time needs a measured window that covers it")
-        return self
+
+_EMPTY_DIAGNOSTICS = AttemptDiagnostics()
 
 
 class ControlHealth(BaseModel):
@@ -254,6 +261,7 @@ class AttemptSummary(BaseModel):
     commit: Identity | None = None
     settings: list[str] = Field(default_factory=list)
     launch_config: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
+    comparison_config: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     dirty: bool | None = None
     pr_number: Annotated[StrictInt, Field(gt=0)] | None = None
     cluster: Identity | None = None
@@ -273,7 +281,9 @@ class AttemptSummary(BaseModel):
     elapsed_seconds: Annotated[FiniteFloat, Field(ge=0)] | None
     elapsed_excluding_eval_seconds: Annotated[FiniteFloat, Field(ge=0)] | None = None
     compute: AttemptCompute | None = Field(default=None, exclude_if=lambda value: value is None)
-    diagnostics: AttemptDiagnostics | None = Field(default=None, exclude_if=lambda value: value is None)
+    diagnostics: AttemptDiagnostics = Field(
+        default_factory=AttemptDiagnostics, exclude_if=lambda value: value == _EMPTY_DIAGNOSTICS
+    )
     timing_scope: Identity
     status: Literal["running", "succeeded", "failed"]
     optimizer_steps: Count | None
@@ -284,6 +294,11 @@ class AttemptSummary(BaseModel):
     initializer_identity: Identity
     artifact_uri: str | None
     evidence: list[str]
+
+    @field_validator("diagnostics", mode="before")
+    @classmethod
+    def _legacy_diagnostics(cls, value):
+        return {} if value is None else value
 
     @field_validator("run_date", "started_at", "completed_at")
     @classmethod

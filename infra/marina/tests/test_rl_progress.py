@@ -278,6 +278,20 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "reserved_gpu_hours": 40,
         "training_gpu_hours": None,
     }
+    comparison = client.get(
+        api_path.replace("/runs", "/compare"),
+        params={
+            "left_run": rich["run_id"],
+            "left_attempt": rich["attempt_id"],
+            "right_run": failed["run_id"],
+            "right_attempt": failed["attempt_id"],
+        },
+    )
+    assert comparison.status_code == 200, comparison.text
+    assert [row["compute"] for row in comparison.json()["attempts"]] == [
+        initial_rows[rich["attempt_id"]]["compute"],
+        initial_rows[failed["attempt_id"]]["compute"],
+    ]
     etag = initial.headers["etag"]
     hit = client.get(api_path, params=params, headers={"If-None-Match": f'"older", {etag}'})
     assert hit.status_code == 304 and hit.headers["etag"] == etag and hit.content == b""

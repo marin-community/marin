@@ -37,7 +37,7 @@
 .progress-chart line.history-global { stroke-dasharray: 5 3; }
 .dialog-scroll pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .history-branch { --series-color: #7c3d69; stroke-width: 1.5; }
-.history-marker { --series-color: var(--warn); stroke-dasharray: 3 4; }
+.history-marker { --series-color: var(--muted); stroke-dasharray: 3 4; }
 .progress-chart a:hover circle, .progress-chart a:focus-visible circle { stroke: var(--ink); stroke-width: 2; }
 
 .attempt-compute { min-width: 11rem; }
@@ -45,22 +45,25 @@
 .tracker-nav, .tracker-nav nav, .plot-options { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; }
 .tracker-nav { margin-bottom: 1.25rem; }
 .tracker-nav nav { gap: .25rem; }
-.tracker-nav [aria-current="page"], #compare[aria-pressed="true"] { background: #edf4ef; color: var(--mark); border-color: var(--mark); }
+.tracker-nav [aria-current="page"] { background: #edf4ef; color: var(--mark); border-color: var(--mark); }
+[data-compare-action], .compare-pick[aria-pressed="true"] { color: var(--mark); font-weight: 600; }
+#compare-status:empty { display: none; }
 #compare-status, .plot-options { font-size: 13px; color: var(--muted); }
 .plot-options { margin: .75rem 0; }
 .compare-pick { display: none; }
 .comparing .compare-pick { display: block; }
-[hidden], body:not([data-view="overview"]) #control-health, body:not([data-view="compute"]) #compute-panel { display: none !important; }
-#control-health summary { color: var(--ink); font-weight: 600; cursor: pointer; }
+[hidden] { display: none !important; }
+select, input[type="search"] { max-width: 100%; }
+#compute-panel input { font: inherit; padding: 7px 10px; border: 1px solid var(--edge); border-radius: 4px; }
 #control-health td:first-child, #compute-panel td:first-child, #compare-body td:first-child { min-width: 8rem; }
-#compare-body td { overflow-wrap: anywhere; }
+#compare-body td, #version-detail td { overflow-wrap: anywhere; }
+#compare-body th { text-transform: none; }
+#control-health a, #version-detail a, #compare-body a { color: var(--mark); }
 .control-band { fill: #1f5c4a29; pointer-events: none; }
 .start-line { fill: none; stroke: #8a632d; stroke-dasharray: 6 3; stroke-width: 1.8; pointer-events: none; }
 .progress-group:not(.show-band) .control-band, .progress-group:not(.show-initial) .start-line { display: none; }
-.history-marker[role="button"] { cursor: pointer; pointer-events: stroke; stroke-width: 3; }
-body:not([data-view="runs"]) .storage-cell { display: none; }
-body[data-view="presets"] #run-filters label:not(:first-child) { display: none; }
-#runs-panel table, #compute-panel table { table-layout: fixed; min-width: 720px; overflow-wrap: anywhere; }
+.history-marker[role="button"] { cursor: pointer; pointer-events: stroke; stroke-width: 3; stroke-dasharray: none; }
+#runs-panel table, #compute-panel table { table-layout: fixed; min-width: 800px; }
 #runs-panel th:first-child { width: 28%; }
 #runs-panel th:nth-child(2) { width: 11%; }
 #runs-panel th:nth-child(3) { width: 15%; }

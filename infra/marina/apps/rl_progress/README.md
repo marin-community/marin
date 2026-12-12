@@ -3,25 +3,23 @@
 Maintained source for the private [RL progress dashboard](https://applets.marina.oa.dev/a/6c971887-1e22-45b1-9dcb-dd775829df57/).
 The stable UUID is declared in `applet.toml`. Preserve it when releasing updates.
 
-The tracker defaults to models with completed main controls. Choose **All models**
+The tracker defaults to models with recorded main controls. In **Runs**, choose **All models**
 to see other experiments. Filter by kind, status, user, preset or name, issue number,
 or whether the attempt started in the past 7 or 30 days. The URL hash keeps the
 table filters when you share the page.
 
-**Overview** shows completed main controls on the current version, the last observed
-nightly result, pending handoffs, and runs beyond twice the median completed control
-duration. **Presets** adds version markers, a task-family selector, and optional
-control spread, step-0 references and truncation. A control band uses the sample
-standard deviation of up to five recent eligible controls when their scores share
-an evaluation identity. Points show the candidate's difference in control SD units.
-Speed presets show the recorded phase medians. Asynchronous phases can overlap.
+**Overview** shows successful and failed main controls on the current version, the last observed
+nightly result, unpublished control jobs and overdue attempts. **Presets** shows version changes
+with before and after settings, task-family scores, step-0 references and evaluation truncation in
+point tooltips. The band uses the sample standard deviation of the latest five eligible controls
+when all five carry comparable measurements. The tooltip shows count and direction. Trainer
+phase charts show recorded medians for group admission, training and weight synchronization.
 
 Use **Compare** to select two attempts from the plot or table. The comparison shows
-both attempts and the configuration keys that differ. **Runs** sorts by the last
-recorded kept storage size. Hublot opens by native run ID and includes the Rollouts
-tab link for attempts with an archived agentic rollout. **Compute** groups reserved
-compute and failures by terminal week and preset. Storage totals count each listed
-output root once. Missing storage, timing and inference telemetry appears as unavailable.
+both attempts and the configuration values that differ. **Runs** sorts by kept storage
+at completion. Hublot opens by native run ID and links to saved agentic rollouts.
+**Compute** ranks preset reservations within UTC weeks and totals each week. Failures
+count in the week the attempt ended. Storage totals count each measured output root once.
 
 The table starts with the newest 25 matching runs. **Show more** adds the next 25.
 Each row has an attempt picker and links to recorded W&B, Grafana, issue, commit,
@@ -38,8 +36,8 @@ The attempt details link to a grader report when one was published. It shows
 training and evaluation success rates and verifier coverage by task and subset,
 with failure counts and grading latency by subset.
 
-The Preset menu lists presets with completed main controls. Preset progress plots
-those controls in time order. Evaluation score segments compare stored task digests
+The Preset menu lists recorded controls and gated runs. Preset progress plots
+controls in time order. Evaluation score segments compare stored task digests
 and evaluation protocols. Timing segments compare preset version, timing scope and
 update count. The global line connects every control point in **Time** mode.
 The **Training H100-hours** axis places points by their recorded training compute

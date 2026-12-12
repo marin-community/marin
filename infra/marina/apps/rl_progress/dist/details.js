@@ -1,4 +1,4 @@
-import { comparison, element, formatBytes, invariant, number } from './progress.js';
+import { comparison, element, failureReason, formatBytes, invariant, number } from './progress.js';
 
 const series = (run) => run.series ?? run.label;
 const hours = (run) => run.elapsed_seconds == null ? null : run.elapsed_seconds / 3600;
@@ -19,7 +19,7 @@ export function renderDetails(run, body) {
     ['Run ID', run.run_id], ['Attempt ID', run.attempt_id], ['Iris job', run.iris_job_id],
     ['Verdict', run.gate_result?.verdict], ['Effect', run.gate_result?.effect], ['Gate', run.gate], ['Failed invariants', (run.failed_facts ?? []).join(', ') || null],
     ['Status', `${run.status} · ${run.optimizer_steps ?? 'Unknown'} optimizer updates`],
-    ...(run.status === 'failed' ? [['Failure reason', run.diagnostics?.failure ?? 'unknown'],
+    ...(run.status === 'failed' ? [['Failure reason', failureReason(run)],
       ['First error', run.diagnostics?.error_line]] : []),
     ['Planned updates', run.planned_updates], ['Measured updates', run.measured_updates?.join(', ')],
     ['Elapsed', `${number(hours(run), 2)} hours (${number(run.elapsed_seconds, 1)} seconds)`],
@@ -27,7 +27,7 @@ export function renderDetails(run, body) {
     ['Timing scope', run.timing_scope], ['Run date', run.run_date], ['Started', run.started_at], ['Completed', run.completed_at],
     ['Source', run.source_revision], ['Training data', run.data_identity], ['Initializer', run.initializer_identity],
     ['Artifact location', run.artifact_uri],
-    ['Artifacts kept', formatBytes(run.diagnostics?.storage_bytes)],
+    ['Artifacts kept at completion', run.diagnostics?.storage_bytes == null ? null : formatBytes(run.diagnostics.storage_bytes)],
     ['Explicit settings', run.settings?.join(', ') || 'None recorded'],
     ['Engine facts', run.engine == null ? null : JSON.stringify(run.engine)],
   ];
@@ -42,9 +42,6 @@ export function renderDetails(run, body) {
   if (run.evaluations?.length) {
     body.append(element('h3', 'Evaluations'));
     for (const row of run.evaluations) body.append(element('p', `${row.metric}: ${number(row.run)}${row.tasks == null ? '' : ` · ${row.tasks} tasks`}`));
-  }
-  for (const [metric, units] of Object.entries(run.score_noise ?? {})) {
-    body.append(element('p', `${metric} · ${number(units, 2)} control SD`));
   }
   body.append(element('h3', 'Evidence and caveats'));
   const evidence = element('ul', null, { class: 'evidence' });
