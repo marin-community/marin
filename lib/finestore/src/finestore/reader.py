@@ -958,19 +958,21 @@ class ReadView(_ReadOperations):
     def projected_fragments(
         self, table: str, *, columns: Sequence[str], batch_size: int, max_shard_buffer_bytes: int = 0
     ) -> tuple[Generator[tuple[pa.RecordBatch, pa.RecordBatch], None, None], ...]:
-        """Read projected Parquet fields and row identities from independent shards.
+        """Read selected fields from a pinned table.
 
-        Each iterator yields two aligned Arrow batches. The first contains the
-        requested Parquet paths present in the shard. The second contains
-        primary keys and row versions. Schemas can vary by shard. Rows above
-        the pinned snapshot's history floor can include superseded versions.
+        Return one lazy iterator per shard. Each yields pairs of Arrow batches
+        with up to ``batch_size`` rows in the same order. The first batch contains
+        the requested fields present in the shard. The second contains primary
+        keys and row versions. Schemas can vary by shard. Use Parquet paths in
+        ``columns`` to select nested fields.
 
-        Keep one result per input row in order. Attach results to their identity
-        batch and use ``finestore.merge.newest_rows`` across all fragments from
-        this call to select the latest row per key.
+        The iterator applies the snapshot's history cutoff. It can yield
+        superseded rows. Attach one result per input row to its keys and versions
+        in the original row order. To select the current rows, combine the results
+        from all the iterators in this call and use ``finestore.merge.newest_rows``.
 
-        Use ``max_shard_buffer_bytes`` to buffer whole files up to that size.
-        Close each iterator if stopping before it is exhausted.
+        FineStore reads file ranges by default. Use ``max_shard_buffer_bytes`` to
+        read whole shards up to that size. Close any iterator you stop early.
         """
         shards = self.list_shards(table)
         if not shards:

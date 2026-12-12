@@ -143,10 +143,9 @@ deleted commit raises `FileNotFoundError`.
 Each view caches the immutable byte ranges requested by Parquet, including footers
 and selected row-group columns, across all shard handles. The cache shares a
 64 MiB budget across tables and evicts the least recently used ranges when full.
-It reads only the requested ranges, regardless of table or shard size. Reads larger
-than the budget bypass the cache. `ReadView(root, cache_bytes=...)` sets the budget;
-zero disables it. Cached bytes remain compressed, and blob readers retain their
-row-batch limits.
+Reads larger than the budget bypass the cache. `ReadView(root, cache_bytes=...)`
+sets the budget. Zero disables the cache. Cached bytes remain compressed, and blob
+readers retain their row-batch limits.
 
 `scan` supports column projection and `==`, `!=`, and `in` filters. FineStore unifies
 compatible Parquet schemas across active shards and keeps the row from the latest
@@ -154,12 +153,10 @@ user commit for each primary key before applying filters on non-key columns. Com
 preserves each row's original commit sequence, so reorganizing files never makes an
 older value outrank a concurrent write.
 
-`ReadView.projected_fragments` reads nested Parquet fields shard by shard. Each
-projected batch comes with an Arrow batch of primary keys and row versions. A
-caller can attach one result per row to the corresponding keys and versions,
-then use `finestore.merge.newest_rows` across all fragments to select the latest
-result for each key. Callers can opt into whole-file reads for small shards with
-`max_shard_buffer_bytes` to reduce object-store request latency.
+Use `ReadView.projected_fragments` to summarize wide rows in batches. For example,
+count tokens in each conversation and keep the count with its key and version.
+Call `finestore.merge.newest_rows` across all fragments to keep the latest result
+per key. [Projected read API](src/finestore/reader.py)
 
 Each shard records the range of primary keys it holds when the key columns are
 strings and integers. A lookup with `==` on a prefix of the primary key, or `in` on its
