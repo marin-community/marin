@@ -108,6 +108,58 @@ print(json.dumps(final_answer_text(sys.stdin.read())))
 """
 
 
+MCQA_CHECK = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from grade import score_answer
+contract, replies = json.load(sys.stdin)
+print(json.dumps([score_answer(reply, contract)[0] for reply in replies]))
+"""
+
+
+@pytest.mark.parametrize(
+    ("regex", "expected", "replies", "rewards"),
+    [
+        (
+            r"Answer Choice:\s*{([A-Za-z])}",
+            "B",
+            [
+                "Calculation.\n\nAnswer Choice: B",
+                "Answer Choice: A",
+                "Answer Choice: B or A",
+                "Answer Choice: {A}\nAnswer Choice: B",
+                "Answer Choice: A\nAnswer Choice: B",
+            ],
+            [1, 0, 0, 0, 0],
+        ),
+        (
+            r"Answer:\s*\*([A-Za-z])\*",
+            "A",
+            ["Answer: A: 2√3 A", "Answer: B: 2√3 A", "Answer: A: 6 A", "Answer: A: 2√3 mA", "Answer: A or B"],
+            [1, 0, 0, 0, 0],
+        ),
+    ],
+)
+def test_rima_grades_an_unadorned_terminal_choice(tmp_path, regex, expected, replies, rewards):
+    contract = {
+        "dataset": "ultra_sft_step3200_stem_mcqa_cot_rima_new",
+        "template_metadata": {"output_regex": regex},
+        "options": [{"A": r"$2\sqrt{3}\ \text{A}$"}, {"B": r"$6\ \text{A}$"}],
+        "expected_answer": expected,
+    }
+    tests = ScorerClosure(
+        {**ULTRA_BASE, **shipped(ULTRA, f"{ULTRA_ENVS}/mcqa.py"), "grade.py": ULTRA.parent / "mcqa_grade.py"}
+    ).stage(tmp_path)
+    result = subprocess.run(
+        (sys.executable, "-I", "-c", MCQA_CHECK, str(tests)),
+        input=json.dumps([contract, replies]),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(result.stdout) == rewards
+
+
 def test_ultra_final_answer_excludes_hidden_reasoning(tmp_path: Path):
     tests = ScorerClosure(ULTRA_BASE).stage(tmp_path)
     result = subprocess.run(
