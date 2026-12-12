@@ -666,12 +666,21 @@ class CfAccessAuthConfig(_Config):
     unprovisioned_role: UserRole | None = None
 
 
+# The controller pod mounts its OpenBao login token here when
+# ``storage_credentials_broker.k8s_auth_audience`` is set.
+OPENBAO_SA_TOKEN_PATH = Path("/var/run/secrets/openbao/token")
+
+
 class StorageCredentialsBrokerConfig(_Config):
     """OpenBao OIDC -> CoreWeave WIF storage credential broker settings."""
 
     openbao_addr: str = ""
     k8s_auth_mount: str = "kubernetes"
     k8s_auth_role: str = ""
+    # Audience of a projected service account token for OpenBao ``jwt`` auth,
+    # which remote CoreWeave spokes use. Empty logs in with the default pod
+    # token through OpenBao Kubernetes auth.
+    k8s_auth_audience: str = ""
     cw_object_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT
     cw_org_id: str = DEFAULT_CW_ORG_ID
     default_oidc_role: str = "cw-task-user"

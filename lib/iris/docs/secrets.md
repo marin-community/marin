@@ -130,9 +130,11 @@ secret and optional token. Custom consumers must read rigging or receive a
 credential explicitly.
 The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
-On CoreWeave, `iris-hub` strips any caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
-and automatically mints short-lived temporary WIF credentials via OpenBao OIDC
-for non-sandbox jobs. Rigging prepares a native AWS `credential_process` profile
+On CoreWeave, a controller with `auth.storage_credentials_broker` strips any
+caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET` and automatically mints short-lived
+temporary WIF credentials via OpenBao OIDC for the non-sandbox jobs it accepts,
+including child jobs. `iris-hub` mints them at submission; a spoke with a broker
+replaces them when it accepts the federated job. Rigging prepares a native AWS `credential_process` profile
 (`.aws-credentials` reading `.aws-credential-process.json`) alongside the named
 files; Iris sets both `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` to it
 so boto3, `s3fs`, TensorStore, and the AWS C++ SDK under pyarrow all

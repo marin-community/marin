@@ -19,7 +19,7 @@ from google.protobuf import json_format
 from iris.cli import auth as auth_cli
 from iris.cli.main import iris as iris_cli
 from iris.cluster.bundle import BundleStore
-from iris.cluster.config import AuthConfig, StorageCredentialsBrokerConfig, load_config
+from iris.cluster.config import OPENBAO_SA_TOKEN_PATH, AuthConfig, StorageCredentialsBrokerConfig, load_config
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import (
     ADMIN_ROLE,
@@ -40,7 +40,7 @@ from iris.cluster.types import JobName
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.auth import DASHBOARD_ROLE, FEDERATION_PEER_ROLE
 from rigging.credentials import ClientCredentials
-from rigging.cw_oidc import TemporaryS3Credentials
+from rigging.cw_oidc import DEFAULT_K8S_SA_TOKEN_PATH, TemporaryS3Credentials
 from rigging.server_auth import VerifiedIdentity, identity_scope
 from rigging.token_authority import generate_ed25519_keypair
 
@@ -54,6 +54,7 @@ class _MintCall:
     cw_endpoint: str
     cw_org_id: str
     duration_seconds: int
+    sa_token_path: Path
 
 
 class _RecordingMinter:
@@ -74,6 +75,7 @@ class _RecordingMinter:
         cw_endpoint: str = "https://api.coreweave.com",
         cw_org_id: str = "208261",
         duration_seconds: int = 3600,
+        sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH,
     ) -> TemporaryS3Credentials:
         del bao_token
         self.calls.append(
@@ -85,6 +87,7 @@ class _RecordingMinter:
                 cw_endpoint=cw_endpoint,
                 cw_org_id=cw_org_id,
                 duration_seconds=duration_seconds,
+                sa_token_path=sa_token_path,
             )
         )
         return TemporaryS3Credentials(
@@ -137,6 +140,21 @@ def _make_service(
         storage_credential_minter=minter,
     )
     return service, auth
+
+
+def _submit_job(service: ControllerServiceImpl, job_name: str) -> JobName:
+    job_id = JobName.from_wire(job_name)
+    req = controller_pb2.Controller.LaunchJobRequest(
+        name=job_name,
+        entrypoint=job_pb2.RuntimeEntrypoint(
+            run_command=job_pb2.CommandEntrypoint(argv=["python", "-c", "print('ok')"]),
+        ),
+        resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
+        replicas=1,
+    )
+    with identity_scope(VerifiedIdentity(user_id=job_id.user, role=DEFAULT_USER_ROLE)):
+        service.launch_job(req, None)
+    return job_id
 
 
 def _post_connect_json(
@@ -198,7 +216,7 @@ def test_storage_credentials_broker_config_loads_from_yaml(tmp_path: Path) -> No
     assert controller_auth.storage_credentials_broker == broker
 
 
-@pytest.mark.parametrize("role", [ADMIN_ROLE, DEFAULT_USER_ROLE, TASK_ROLE])
+@pytest.mark.parametrize("role", [ADMIN_ROLE, DEFAULT_USER_ROLE])
 def test_mint_storage_credentials_uses_default_role_for_permitted_callers(
     state,
     mock_controller,
@@ -225,6 +243,7 @@ def test_mint_storage_credentials_uses_default_role_for_permitted_callers(
             cw_endpoint="https://api.coreweave.com",
             cw_org_id="208261",
             duration_seconds=3600,
+            sa_token_path=DEFAULT_K8S_SA_TOKEN_PATH,
         )
     ]
 
@@ -240,12 +259,66 @@ def test_mint_storage_credentials_selects_user_oidc_role_override(
     minter = _RecordingMinter()
     service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
 
-    with identity_scope(VerifiedIdentity(user_id=user_id, role=TASK_ROLE)):
+    with identity_scope(VerifiedIdentity(user_id=user_id, role=DEFAULT_USER_ROLE)):
         resp = service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
 
     assert resp.access_key_id == "AKIA-cw-task-belay"
     assert len(minter.calls) == 1
     assert minter.calls[0].oidc_role == "cw-task-belay"
+
+
+def test_mint_storage_credentials_serves_task_tokens_only_while_their_job_is_active(
+    state,
+    mock_controller,
+    log_client,
+    tmp_path: Path,
+) -> None:
+    minter = _RecordingMinter()
+    service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
+    job_id = _submit_job(service, "/alice/train-run")
+    minter.calls.clear()
+    task_identity = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_id.to_wire())
+
+    with identity_scope(task_identity):
+        active = service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
+    assert active.access_key_id == "AKIA-cw-task-user"
+
+    with identity_scope(VerifiedIdentity(user_id="alice", role=DEFAULT_USER_ROLE)):
+        service.terminate_job(controller_pb2.Controller.TerminateJobRequest(job_id=job_id.to_wire()), None)
+    unknown_job = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id="/alice/never-submitted")
+    for identity in (task_identity, unknown_job, VerifiedIdentity(user_id="alice", role=TASK_ROLE)):
+        with identity_scope(identity), pytest.raises(ConnectError) as exc:
+            service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
+        assert exc.value.code == Code.PERMISSION_DENIED
+    assert len(minter.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("audience", "expected_token_path"),
+    [("", DEFAULT_K8S_SA_TOKEN_PATH), ("vault", OPENBAO_SA_TOKEN_PATH)],
+)
+def test_mint_storage_credentials_logs_in_with_the_token_for_the_broker_audience(
+    state,
+    mock_controller,
+    log_client,
+    tmp_path: Path,
+    audience: str,
+    expected_token_path: Path,
+) -> None:
+    minter = _RecordingMinter()
+    service, _ = _make_service(
+        state,
+        mock_controller,
+        log_client,
+        tmp_path,
+        broker=_broker_config(k8s_auth_audience=audience),
+        minter=minter,
+    )
+
+    with identity_scope(VerifiedIdentity(user_id="alice", role=DEFAULT_USER_ROLE)):
+        service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
+
+    assert [call.sa_token_path for call in minter.calls] == [expected_token_path]
 
 
 def test_mint_storage_credentials_clamps_duration_to_broker_ttl(
@@ -361,7 +434,7 @@ def test_mint_storage_credentials_connect_endpoint_enforces_token_roles(
     assert worker_resp.status_code == 403
 
     # Task token for `belay` succeeds and mints the mapped `cw-task-belay` OIDC role.
-    task_token = auth.jwt_manager.create_task_token(JobName.from_wire("/belay/train-run"))
+    task_token = auth.jwt_manager.create_task_token(_submit_job(service, "/belay/train-run"))
     ok_resp = _post_connect_json(
         dashboard,
         rpc_path,
@@ -395,7 +468,7 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
     )
     assert auth.jwt_manager is not None
     dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
-    task_token = auth.jwt_manager.create_task_token(JobName.from_wire("/belay/train-run"))
+    task_token = auth.jwt_manager.create_task_token(_submit_job(service, "/belay/train-run"))
     captured_urls: list[str] = []
 
     class _AsgiRpcClient:

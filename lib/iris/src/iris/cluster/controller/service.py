@@ -80,11 +80,12 @@ class ControllerServiceImpl:
         )
         self._storage_creds = (
             storage_creds.StorageCredsDependencies(
+                db=db,
                 broker=resolved_auth.storage_credentials_broker,
                 minter=storage_credential_minter,
             )
             if storage_credential_minter is not None
-            else storage_creds.StorageCredsDependencies(broker=resolved_auth.storage_credentials_broker)
+            else storage_creds.StorageCredsDependencies(db=db, broker=resolved_auth.storage_credentials_broker)
         )
         self._jobs = jobs.JobDependencies(
             db=db,
