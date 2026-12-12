@@ -154,16 +154,16 @@ class FinelogInferenceMetricsSink:
             current = engine.current
             if engine.activity is not None:
                 activity = engine.activity
-                attributes = {**cumulative_base, "activity_sample_ns": str(activity.sample_ns)}
                 for name, seconds in (("ready_seconds", activity.ready_seconds), ("idle_seconds", activity.idle_seconds)):
                     records.append(
                         MetricSnapshot(
                             name=name,
                             value=seconds,
                             unit="s",
-                            attributes=attributes,
+                            attributes=cumulative_base,
                             source_kind="counter",
                             source_temporality=telemetry.CUMULATIVE_SNAPSHOT,
+                            timestamp_ms=activity.timestamp_ms,
                         )
                     )
             for name, value, unit, attributes in (

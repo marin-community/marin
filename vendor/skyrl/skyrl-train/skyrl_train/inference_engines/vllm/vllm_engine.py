@@ -1462,8 +1462,11 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
     async def wake_up(self, *args: Any, **kwargs: Any):
         tags = kwargs.get("tags")
         await self.llm.wake_up(tags=tags)
-        # vLLM resumes scheduling only when the last sleeping allocation is restored.
-        self._activity.set_ready(tags is None or not await self.llm.is_sleeping())
+        if tags is None:
+            self._activity.set_ready(True)
+        else:
+            # A tagged wake can restore some allocations while scheduling remains paused.
+            await self._activity.refresh_readiness(self.llm.is_sleeping)
 
     async def sleep(self, *args: Any, **kwargs: Any):
         engine = self.llm
@@ -1484,8 +1487,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         # otherwise waking it up will output gibberish: https://github.com/vllm-project/vllm/issues/17103
         await self.reset_prefix_cache()
         level = 1 if self._is_lora else kwargs.get("level", 2)
-        self._activity.set_ready(False)
-        await self.llm.sleep(level=level)
+        await self._activity.suspend(engine.sleep(level=level), engine.is_sleeping)
 
     async def init_weight_update_communicator(
         self, master_addr, master_port, rank_offset, world_size, group_name, backend, override_existing: bool = False
@@ -1813,8 +1815,9 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         engine = self.llm
         outstanding_requests = len(engine.output_processor.request_states)
         policy = self._weight_sync_pause_policy
-        self._activity.set_ready(False)
-        await engine.pause_generation(mode=policy.mode.value, clear_cache=policy.clear_cache)
+        await self._activity.suspend(
+            engine.pause_generation(mode=policy.mode.value, clear_cache=policy.clear_cache), engine.is_sleeping
+        )
         logger.info(
             "pause_generation() finished, mode={}, clear_cache={}, outstanding_requests={}, EngineCore paused",
             policy.mode.value,

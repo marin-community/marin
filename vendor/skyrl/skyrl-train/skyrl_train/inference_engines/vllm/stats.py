@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import wraps
 from typing import Any
 
+from loguru import logger
+
 
 HTTP_BRIDGE_OUTCOME_METRIC = "request_outcome"
+_ACTIVITY_READINESS_TIMEOUT_SECONDS = 1.0
 HTTP_BRIDGE_SUMMARY_BOUNDS = {
     "event_loop_lag_seconds": (0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0),
     "response_bytes": (1_024, 4_096, 16_384, 65_536, 262_144, 1_048_576),
@@ -114,7 +118,7 @@ class VLLMIntervalStats:
 class VLLMEngineActivitySnapshot:
     ready_seconds: float
     idle_seconds: float
-    sample_ns: int
+    timestamp_ms: int
 
 
 class VLLMEngineActivity:
@@ -139,6 +143,26 @@ class VLLMEngineActivity:
         self._advance(time.monotonic_ns())
         self._ready = ready
 
+    async def refresh_readiness(self, is_sleeping: Callable[[], Awaitable[bool]]) -> None:
+        """Observe the native state after an operation with uncertain readiness."""
+        try:
+            async with asyncio.timeout(_ACTIVITY_READINESS_TIMEOUT_SECONDS):
+                sleeping = await is_sleeping()
+        except Exception as error:
+            self.set_ready(False)
+            logger.warning("Inference activity clock paused after vLLM readiness check failed: {!r}", error)
+        else:
+            self.set_ready(not sleeping)
+
+    async def suspend(self, operation: Awaitable[None], is_sleeping: Callable[[], Awaitable[bool]]) -> None:
+        """Exclude a pause or sleep operation from the serving window."""
+        self.set_ready(False)
+        try:
+            await operation
+        except Exception:
+            await self.refresh_readiness(is_sleeping)
+            raise
+
     def observe_requests[**P, T](
         self, operation: Callable[P, T], has_pending: Callable[[], bool]
     ) -> Callable[P, T]:
@@ -146,19 +170,19 @@ class VLLMEngineActivity:
 
         @wraps(operation)
         def observed(*args: P.args, **kwargs: P.kwargs) -> T:
-            result = operation(*args, **kwargs)
-            pending = has_pending()
-            if pending != self._pending:
-                self._advance(time.monotonic_ns())
-                self._pending = pending
-            return result
+            try:
+                return operation(*args, **kwargs)
+            finally:
+                pending = has_pending()
+                if pending != self._pending:
+                    self._advance(time.monotonic_ns())
+                    self._pending = pending
 
         return observed
 
     def snapshot(self) -> VLLMEngineActivitySnapshot:
-        now = time.monotonic_ns()
-        self._advance(now)
-        return VLLMEngineActivitySnapshot(self._ready_ns / 1e9, self._idle_ns / 1e9, now)
+        self._advance(time.monotonic_ns())
+        return VLLMEngineActivitySnapshot(self._ready_ns / 1e9, self._idle_ns / 1e9, time.time_ns() // 1_000_000)
 
 
 @dataclass(frozen=True)
