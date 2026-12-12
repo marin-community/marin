@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 import re
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -9,7 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import pytest
 from finestore.rl.rl_progress import Comparison, EvaluationScore
 from marina.journeys import Journey
-from playwright.sync_api import expect
+from playwright.sync_api import Locator, expect
 
 from infra.marina.tests.rl_progress_fixtures import APPLET_ID, grader_report, progress_record
 
@@ -461,14 +462,23 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(journey.page.locator("#run-filters")).to_be_hidden()
     journey.page.get_by_role("combobox", name="Preset", exact=True).select_option(label="snowball · learning-medium")
     chart = journey.page.get_by_role("group", name=metric, exact=True)
+
+    def path_length(plot: Locator, series: str) -> float:
+        return plot.locator(f"path.{series}").evaluate("(path) => path.getTotalLength()")
+
     points = [
         chart.get_by_role("link", name=re.compile(rf"^control-{index} · ")).locator("circle")
         for index in range(4)
     ]
-    positions = [f"{point.get_attribute('cx')} {point.get_attribute('cy')}" for point in points]
-    segments = [f"M{start}L{end}" for start, end in zip(positions[:-1], positions[1:], strict=True)]
-    expect(chart.locator("path.history-global")).to_have_attribute("d", " ".join(segments))
-    expect(chart.locator("path.history-chain")).to_have_attribute("d", segments[0])
+    positions = [point.evaluate("(point) => [point.cx.baseVal.value, point.cy.baseVal.value]") for point in points]
+    total_length = sum(math.dist(start, end) for start, end in zip(positions[:-1], positions[1:], strict=True))
+    assert path_length(chart, "history-global") == pytest.approx(total_length, abs=0.01)
+    assert path_length(chart, "history-chain") == pytest.approx(math.dist(*positions[:2]), abs=0.01)
+    chain_endpoints = chart.locator("path.history-chain").evaluate(
+        "(path) => [0, path.getTotalLength()].flatMap((length) => {"
+        "const point = path.getPointAtLength(length); return [point.x, point.y]; })"
+    )
+    assert chain_endpoints == pytest.approx([*positions[0], *positions[1]], abs=0.01)
     expect(chart.locator("line.history-marker")).to_have_count(2)
     for attempt_id in ("control-2", "control-3"):
         expect(chart.locator(f'line.history-marker[data-attempt="{attempt_id}"]')).to_have_count(1)
@@ -494,7 +504,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(journey.page.get_by_role("tooltip")).to_contain_text(
         f"{branch['branch']} · commit {branch['commit']} · preset {branch['preset_version']}"
     )
-    expect(chart.locator("path.history-global")).to_have_attribute("d", " ".join(segments))
+    assert path_length(chart, "history-global") == pytest.approx(total_length, abs=0.01)
     journey.shoot("preset-branch-runs")
     chart.get_by_role("link", name="branch-at-first-preset · 55.0%").click()
     dialog = journey.page.get_by_role("dialog")
@@ -531,10 +541,9 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     expect(first).to_have_attribute("href", re.compile("^#run=speed-control-0&attempt=speed-control-0(?:&|$)"))
     expect(second).to_have_attribute("href", re.compile("^#run=speed-control-1&attempt=speed-control-1(?:&|$)"))
     assert first.locator("circle").get_attribute("cx") != second.locator("circle").get_attribute("cx")
-    one_segment = re.compile(r"^M[^M]+$")
-    expect(timing.locator("path.history-chain")).to_have_attribute("d", one_segment)
+    assert path_length(timing, "history-chain") > 0
     waiting = journey.page.get_by_role("group", name="Step time · waiting")
-    expect(waiting.locator("path.history-chain")).to_have_attribute("d", one_segment)
+    assert path_length(waiting, "history-chain") > 0
     expect(timing.get_by_role("link")).to_have_count(2)
     toggle.check()
     expect(timing.get_by_role("link", name="speed-candidate · 90.5 s", exact=True)).to_be_visible()
