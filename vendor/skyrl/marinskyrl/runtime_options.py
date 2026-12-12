@@ -65,6 +65,7 @@ class AdvantageEstimator(StrEnum):
     REWARD = "reward"
 
 
+SINGLE_PASS_PPO_CORRECTION = "tis"
 OUTCOME_ADVANTAGE_ESTIMATORS = frozenset((AdvantageEstimator.RLOO, AdvantageEstimator.RLOO_N, AdvantageEstimator.GRPO))
 
 

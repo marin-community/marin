@@ -1874,7 +1874,7 @@ class RayPPOTrainer:
         policy_actor_env_vars = None
         if cfg.trainer.strategy == "megatron" and cfg.trainer.policy.nccl_buffer_size_bytes is not None:
             policy_actor_env_vars = {NCCL_BUFFER_SIZE_ENV_VAR: str(cfg.trainer.policy.nccl_buffer_size_bytes)}
-        if cfg.trainer.strategy == "megatron" and cfg.trainer.policy.megatron_config.get("request_deterministic_kernels", False):
+        if cfg.trainer.strategy == "megatron" and cfg.trainer.policy.get("request_deterministic_kernels", False):
             # Set these before the actor imports Transformer Engine and creates its CUDA context.
             policy_actor_env_vars = {
                 **(policy_actor_env_vars or {}),

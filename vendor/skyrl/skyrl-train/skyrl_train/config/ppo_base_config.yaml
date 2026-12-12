@@ -96,6 +96,9 @@ trainer:
     enable_numa_affinity: false
   strategy: megatron
   policy:
+    # Request deterministic kernels on policy actors for matched replays.
+    # Unsupported PyTorch operations warn. This does not guarantee reproducibility.
+    request_deterministic_kernels: false
     max_consecutive_nonfinite_steps: 3
     host_memory_monitor:
       enabled: true

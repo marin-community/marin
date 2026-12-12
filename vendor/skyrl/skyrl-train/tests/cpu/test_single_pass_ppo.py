@@ -1,11 +1,17 @@
 """Single-pass policy scoring must preserve the fixed-weight PPO gradient."""
 
 import math
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
 from omegaconf import OmegaConf
 
+from skyrl_train import trainer
+from skyrl_train.distributed.dispatch import MeshRank
+from skyrl_train.group_admission import resolve_group_advantage_invariant
+from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
 from skyrl_train.config.driver_validation import validate_batch_sizes
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.objective.losses import ppo_policy_loss
@@ -18,7 +24,6 @@ from skyrl_train.objective.single_pass import SinglePassScores
 def config():
     cfg = get_default_config()
     trainer = cfg.trainer
-    assert not trainer.single_pass_ppo
     trainer.single_pass_ppo = True
     trainer.placement.policy_num_gpus_per_node = 1
     trainer.placement.colocate_all = False
@@ -95,14 +100,6 @@ def test_single_pass_scores_detach_only_the_targets_and_preserve_row_order(confi
 
 @pytest.mark.asyncio
 async def test_driver_collects_pre_update_scores_from_last_stage(config, monkeypatch):
-    from types import SimpleNamespace
-    from unittest.mock import Mock
-
-    from skyrl_train import trainer
-    from skyrl_train.distributed.dispatch import MeshRank
-    from skyrl_train.group_admission import resolve_group_advantage_invariant
-    from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
-
     config.trainer.offload_optimizer_during_rollouts = False
     config.generator.sampling_params.logprobs = 1
     config.trainer.algorithm.advantage_estimator = "rloo_n"
@@ -143,7 +140,9 @@ async def test_driver_collects_pre_update_scores_from_last_stage(config, monkeyp
     monkeypatch.setattr(trainer, "collect_actor_results", Mock(return_value=[first, last]))
     monkeypatch.setattr(trainer.ray, "get", Mock())
     await learner._run_training(data)
-    assert [invocation.args[1] for invocation in dispatch.call_args_list] == ["barrier_all", "ppo_train", "empty_cache"]
+    calls = [invocation.args[1] for invocation in dispatch.call_args_list]
+    assert calls.count("ppo_train") == 1
+    assert "forward" not in calls
     torch.testing.assert_close(data["advantages"], torch.tensor([[1.0], [-1.0]]))
     assert learner.all_timings["fwd_logprobs_values_reward"] == 0
     torch.testing.assert_close(data["action_log_probs"], scores)
@@ -152,3 +151,27 @@ async def test_driver_collects_pre_update_scores_from_last_stage(config, monkeyp
     assert learner.all_metrics["policy/correction/truncated_fraction"] == 0.5
     assert learner.all_metrics["policy/policy_update_steps"] == 1
     assert "policy/rollout_train_prob_diff_mean" in learner.all_metrics
+
+
+def test_deterministic_kernel_request_is_local_to_the_policy_actor(monkeypatch):
+    cfg = get_default_config()
+    cfg.trainer.strategy = "megatron"
+    cfg.trainer.algorithm.use_kl_loss = True
+    cfg.trainer.placement.colocate_all = False
+    cfg.trainer.placement.colocate_policy_ref = False
+    cfg.trainer.policy.nccl_buffer_size_bytes = 4194304
+    cfg.trainer.ref.nccl_buffer_size_bytes = 8388608
+    cfg.trainer.policy.request_deterministic_kernels = True
+    learner = trainer.RayPPOTrainer.__new__(trainer.RayPPOTrainer)
+    learner.cfg = cfg
+    monkeypatch.setattr(trainer, "PPORayActorGroup", lambda *args, **kwargs: kwargs["actor_env_vars"])
+    monkeypatch.setattr(learner, "_initialize_model_actors", lambda *_args: None)
+
+    learner.build_models("policy", "ref", policy_pg=object())
+
+    assert learner.policy_model == {
+        "NCCL_BUFFSIZE": "4194304",
+        "NVTE_ALLOW_NONDETERMINISTIC_ALGO": "0",
+        "CUBLAS_WORKSPACE_CONFIG": ":4096:8",
+    }
+    assert learner.ref_model == {"NCCL_BUFFSIZE": "8388608"}

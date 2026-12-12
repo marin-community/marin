@@ -17,6 +17,7 @@ from marinskyrl.runtime_options import (
     AdvantageEstimator,
     BatchBuilder,
     OUTCOME_ADVANTAGE_ESTIMATORS,
+    SINGLE_PASS_PPO_CORRECTION,
     PolicyLossType,
     reference_model_required,
 )
@@ -76,7 +77,7 @@ def _validate_single_pass_ppo(cfg: DictConfig, policy_dp_size: int) -> None:
         raise ValueError("single_pass_ppo requires Megatron router replay, frozen query bias and no LoRA or parity probes")
     if (
         reference_model_required(trainer.algorithm)
-        or trainer.algorithm.off_policy_correction != "tis"
+        or trainer.algorithm.off_policy_correction != SINGLE_PASS_PPO_CORRECTION
         or trainer.dump_data_batch
         or trainer.placement.colocate_all
     ):

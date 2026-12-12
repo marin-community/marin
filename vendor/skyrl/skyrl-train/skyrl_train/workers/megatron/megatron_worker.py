@@ -555,7 +555,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
 
     def init_model(self, model_path, num_training_steps: int = 1e9):
         """Initialize the model, optimizer, and scheduler for the policy worker."""
-        if self.cfg.trainer.policy.megatron_config.get("request_deterministic_kernels", False):
+        if self.cfg.trainer.policy.get("request_deterministic_kernels", False):
             torch.backends.cudnn.deterministic = True
             torch.backends.cudnn.benchmark = False
             torch.use_deterministic_algorithms(True, warn_only=True)
@@ -781,6 +781,15 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
         finally:
             self.model.pipeline_route_layers = None
 
+    def _validate_single_pass_batch(self, train_data: TrainingInputBatch) -> None:
+        if self.cfg.trainer.update_epochs_per_batch != 1 or train_data.batch_size != self.policy_mini_batch_size_per_gpu:
+            raise ValueError("single_pass_ppo needs exactly one optimizer window on each worker")
+        if self.strategy.hf_config.model_type != GRUG_MOE_MODEL_TYPE or self.model.router_replay is None:
+            raise ValueError("single_pass_ppo requires Grug and expert route replay")
+        for chunk in self.actor_module:
+            if chunk.config.hidden_dropout or chunk.config.attention_dropout:
+                raise ValueError("single_pass_ppo requires dropout disabled")
+
     def _ppo_train_impl(self, train_data, timing: PhaseBreakdown) -> "TrainingOutputBatch":
         """Train through Megatron Core's pipeline scheduler."""
         self._drain_r3_decentral_stagger(train_data)
@@ -795,13 +804,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
 
         single_pass = None
         if self.cfg.trainer.get("single_pass_ppo", False):
-            if self.cfg.trainer.update_epochs_per_batch != 1 or train_data.batch_size != self.policy_mini_batch_size_per_gpu:
-                raise ValueError("single_pass_ppo needs exactly one optimizer window on each worker")
-            if self.strategy.hf_config.model_type != GRUG_MOE_MODEL_TYPE or self.model.router_replay is None:
-                raise ValueError("single_pass_ppo requires Grug and expert route replay")
-            for chunk in self.actor_module:
-                if chunk.config.hidden_dropout or chunk.config.attention_dropout:
-                    raise ValueError("single_pass_ppo requires dropout disabled")
+            self._validate_single_pass_batch(train_data)
             single_pass = SinglePassScores(self.cfg.trainer.algorithm)
 
         status_list = []

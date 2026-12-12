@@ -187,9 +187,6 @@ class PolicyMegatronConfig(Section):
     check_train_eval_parity: bool = field(False)
     """Re-run the eval-mode and train-mode forwards inside ppo_train and log how far each is from the old log-probs,
     separating eval repeatability from train/eval drift."""
-    request_deterministic_kernels: bool = field(False)
-    """Request deterministic kernels on policy actors for matched replays. Unsupported PyTorch operations warn. This
-    does not guarantee reproducibility."""
     moe_router_replay: bool = field(False)
     "Replay expert choices captured during rollout."
     check_dp_weight_consistency: bool = field(False)
@@ -198,6 +195,9 @@ class PolicyMegatronConfig(Section):
 
 
 class Policy(Section):
+    request_deterministic_kernels: bool = field(False)
+    """Request deterministic kernels on policy actors for matched replays. Unsupported PyTorch operations warn. This
+    does not guarantee reproducibility."""
     max_consecutive_nonfinite_steps: int | None = field(3)
     host_memory_monitor: HostMemoryMonitor = Field(default_factory=HostMemoryMonitor)
     grug_query_bias_update_mode: Literal["frozen", "interpolate", "loss_free", "replace"] = field("frozen")
@@ -267,9 +267,6 @@ class RefMegatronConfig(Section):
     check_train_eval_parity: bool = unset_field()
     """Re-run the eval-mode and train-mode forwards inside ppo_train and log how far each is from the old log-probs,
     separating eval repeatability from train/eval drift."""
-    request_deterministic_kernels: bool = unset_field()
-    """Request deterministic kernels on policy actors for matched replays. Unsupported PyTorch operations warn. This
-    does not guarantee reproducibility."""
     check_dp_weight_consistency: bool = unset_field()
 
 

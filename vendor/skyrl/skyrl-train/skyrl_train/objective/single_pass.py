@@ -3,6 +3,7 @@
 import torch
 from omegaconf import DictConfig
 
+from marinskyrl.runtime_options import SINGLE_PASS_PPO_CORRECTION
 from skyrl_train.config.objective_spec import off_policy_correction
 from skyrl_train.objective.correction import compute_correction
 
@@ -12,7 +13,7 @@ class SinglePassScores:
 
     def __init__(self, algorithm: DictConfig):
         self.correction = off_policy_correction(algorithm)
-        if self.correction.name != "tis":
+        if self.correction.name != SINGLE_PASS_PPO_CORRECTION:
             raise ValueError("single_pass_ppo supports token TIS only")
         self.scores: list[torch.Tensor] = []
         self.weights: list[torch.Tensor] = []
@@ -20,6 +21,7 @@ class SinglePassScores:
     def add(
         self, log_probs: torch.Tensor, rollout: torch.Tensor, loss_mask: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return detached old-policy log probabilities and token TIS weights on the input device."""
         # The optimizer runs only after the last backward. All these policy scores
         # use the same weights. Only the current-policy side carries gradient.
         old = log_probs.detach()

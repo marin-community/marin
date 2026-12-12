@@ -30,7 +30,7 @@ def test_pipeline_transport_preserves_global_replay_mask(megatron_wrapper, monke
     sequences = batch["sequences"]
     calls = []
 
-    def put(obj, timeout, what):
+    def put(obj, _timeout, _what):
         calls.append(obj)
         return pickle.loads(pickle.dumps(obj, protocol=5))
 
@@ -79,7 +79,7 @@ def test_pipeline_transport_rejects_incomplete_partitions_and_corrupt_targets():
         routes.split_by_pipeline_stage(2)
 
 
-def test_pipeline_transport_cannot_skip_the_separate_score_dispatch():
+def test_pipeline_transport_requires_single_pass_ppo():
     cfg = get_default_config()
     cfg.generator.r3_transport = "pipeline"
     with pytest.raises(ValueError, match="single_pass_ppo"):
