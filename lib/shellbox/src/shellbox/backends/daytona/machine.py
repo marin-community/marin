@@ -123,6 +123,11 @@ CUTOFF_ALLOW_LIST = "192.0.2.0/24"
 OFFLINE_NETWORK: Mapping[str, str | bool] = {"network_allow_list": CUTOFF_ALLOW_LIST}
 CUTOFF_TIMEOUT = 60.0
 CUTOFF_POLL = 5.0
+# One probe tries each target for at most 5 s; a probe that has not answered by then has stalled.
+CUTOFF_PROBE_TIMEOUT = 30.0
+PROBE_OPEN = "OPEN"
+PROBE_CLOSED = "CLOSED"
+PROBE_UNAVAILABLE = "NO_PROBE"
 # Only an explicit CLOSED counts as offline; a missing tool or any other output fails closed.
 EGRESS_PROBE_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443))
 
@@ -133,16 +138,16 @@ def egress_probe(targets: tuple[tuple[str, int], ...]) -> str:
     Before probing it proves the probe works: a connection to a closed loopback port must be refused. A bash
     without ``/dev/tcp`` support or a missing ``timeout`` prints NO_PROBE instead of a false CLOSED.
     """
-    tools = "command -v timeout >/dev/null && command -v bash >/dev/null || { echo NO_PROBE; exit 0; }"
+    tools = f"command -v timeout >/dev/null && command -v bash >/dev/null || {{ echo {PROBE_UNAVAILABLE}; exit 0; }}"
     control = (
         "case $(timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/1' 2>&1) in "
-        "*'onnection refused'*) ;; *) echo NO_PROBE; exit 0;; esac"
+        f"*'onnection refused'*) ;; *) echo {PROBE_UNAVAILABLE}; exit 0;; esac"
     )
     attempts = "; ".join(
-        f"timeout 5 bash -c 'exec 3<>/dev/tcp/{address}/{port}' 2>/dev/null && {{ echo OPEN; exit 0; }}"
+        f"timeout 5 bash -c 'exec 3<>/dev/tcp/{address}/{port}' 2>/dev/null && {{ echo {PROBE_OPEN}; exit 0; }}"
         for address, port in targets
     )
-    return f"{tools}; {control}; {attempts}; echo CLOSED"
+    return f"{tools}; {control}; {attempts}; echo {PROBE_CLOSED}"
 
 
 def _control_command(script: str) -> str:
@@ -317,10 +322,6 @@ class DaytonaNetworkPolicy:
     mode: DaytonaNetworkMode
     value: str | None = None
 
-    @property
-    def blocks_all(self) -> bool:
-        return DaytonaNetworkMode(self.mode) == DaytonaNetworkMode.BLOCK_ALL
-
     @classmethod
     def from_config(cls, policy: Mapping[str, str]) -> "DaytonaNetworkPolicy":
         """Parse a declarative policy, rejecting unknown fields."""
@@ -428,13 +429,17 @@ class DaytonaMachine(ProcessMachine):
         loop = asyncio.get_running_loop()
         deadline = loop.time() + CUTOFF_TIMEOUT
         while True:
-            probe = await self._control(egress_probe(EGRESS_PROBE_TARGETS))
+            try:
+                async with asyncio.timeout(CUTOFF_PROBE_TIMEOUT):
+                    probe = await self._control(egress_probe(EGRESS_PROBE_TARGETS))
+            except TimeoutError as error:
+                raise MachineOperationFailed("The Daytona sandbox's egress probe did not answer") from error
             # The provider may print shell diagnostics, such as a failed getcwd, before the script's answer.
             answer = (probe.result.strip().splitlines() or [""])[-1]
-            if (probe.exit_code == 0 and answer != "OPEN") or loop.time() >= deadline:
+            if (probe.exit_code == 0 and answer != PROBE_OPEN) or loop.time() >= deadline:
                 break
             await asyncio.sleep(CUTOFF_POLL)
-        if probe.exit_code or answer != "CLOSED":
+        if probe.exit_code or answer != PROBE_CLOSED:
             raise MachineOperationFailed(
                 f"The Daytona sandbox has egress although its network is blocked: {probe.result.strip()!r}"
             )
@@ -951,7 +956,8 @@ class DaytonaMachineFactory(MachineFactory):
         self.create_timeout = create_timeout
         self.output_collection_timeout = output_collection_timeout
         self._online_network = {"network_block_all": False} if network_policy is None else network_policy.parameters()
-        self._online_blocks_all = network_policy is not None and network_policy.blocks_all
+        # A ``block_all`` policy makes every spec offline, including specs that allow the network.
+        self._online_blocks_all = self._online_network == OFFLINE_NETWORK
         self.image_build = image_build
 
     def _clients(self) -> Callable[[], AsyncDaytona]:
