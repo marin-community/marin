@@ -19,7 +19,7 @@ from typing import Literal, NamedTuple, NotRequired, TypedDict, cast
 import pyarrow as pa
 import pyarrow.compute as pc
 from finestore.merge import newest_rows
-from finestore.reader import ReadView
+from finestore.reader import ReadView, ShardBatch
 from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, ROLLOUT_CONVERSATIONS_TABLE, RolloutAttempt
 
 from .query_contract import RolloutSort, RolloutTaskSort
@@ -29,7 +29,6 @@ INDEX_MAX_PAGES = 393_216  # 1.5 GiB at SQLite's 4 KiB page size.
 SEARCH_COUNT = 3
 _CONVERSATION_BATCH_SIZE = 64
 _CONVERSATION_READERS = 4
-_CONVERSATION_SHARD_BUFFER_BYTES = 32 * 1024 * 1024
 SNIPPET_CONTEXT = 55
 _MESSAGE_PREFIX = "messages.list.element."
 _COUNT_COLUMNS = (
@@ -282,18 +281,14 @@ def _conversation_counts(rows: pa.RecordBatch) -> pa.RecordBatch:
 def _summarize_conversations(
     view: ReadView, columns: Sequence[str], summarize: Callable[[pa.RecordBatch], pa.RecordBatch]
 ) -> pa.Table | None:
-    fragments = view.projected_fragments(
-        ROLLOUT_CONVERSATIONS_TABLE,
-        columns=columns,
-        batch_size=_CONVERSATION_BATCH_SIZE,
-        max_shard_buffer_bytes=_CONVERSATION_SHARD_BUFFER_BYTES,
-    )
+    shards = view.shard_batches(ROLLOUT_CONVERSATIONS_TABLE, columns=columns, batch_size=_CONVERSATION_BATCH_SIZE)
 
-    def summarize_fragment(fragment: Generator[tuple[pa.RecordBatch, pa.RecordBatch], None, None]) -> pa.Table | None:
+    def summarize_shard(shard: Generator[ShardBatch]) -> pa.Table | None:
         compact = []
-        with closing(fragment):
-            for rows, identity in fragment:
-                values = summarize(rows)
+        with closing(shard):
+            for batch in shard:
+                values = summarize(batch.rows)
+                identity = batch.identity
                 compact.append(
                     pa.record_batch(
                         [*identity.columns, *values.columns], names=[*identity.column_names, *values.column_names]
@@ -302,7 +297,7 @@ def _summarize_conversations(
         return pa.Table.from_batches(compact) if compact else None
 
     with ThreadPoolExecutor(max_workers=_CONVERSATION_READERS) as executor:
-        parts = [part for part in executor.map(summarize_fragment, fragments) if part is not None]
+        parts = [part for part in executor.map(summarize_shard, shards) if part is not None]
     if not parts:
         return None
     return newest_rows(
