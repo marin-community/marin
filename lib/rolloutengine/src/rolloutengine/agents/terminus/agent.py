@@ -782,6 +782,13 @@ so ask everything you need to know."""
         return None
 
     async def _query_llm(self, chat: Chat, prompt: str, original_instruction: str) -> LLMResponse:
+        # Check the pending prompt on every main request, including retries after truncated replies.
+        handoff_prompt = await self._check_proactive_summarization(
+            chat, original_instruction, self._session, pending_prompt=prompt
+        )
+        if handoff_prompt:
+            prompt = handoff_prompt
+
         try:
             return await chat.chat(prompt, **self._llm_call_kwargs)
 
@@ -958,19 +965,6 @@ so ask everything you need to know."""
             if not session_alive:
                 logger.debug("Session has ended, breaking out of agent loop")
                 return
-
-            # Always check context length: summarize if enabled, or proactively
-            # raise ContextLengthExceededError if disabled — before dispatching an
-            # oversized request.
-            if original_instruction:
-                handoff_prompt = await self._check_proactive_summarization(
-                    chat,
-                    original_instruction,
-                    self._session,
-                    pending_prompt=prompt,
-                )
-                if handoff_prompt:
-                    prompt = handoff_prompt
 
             interaction = await self._handle_llm_interaction(chat, prompt, original_instruction)
             is_task_complete = interaction.is_task_complete

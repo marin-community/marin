@@ -64,6 +64,54 @@ async def test_terminus_out_of_context_ends_its_attempt_with_the_turns_it_comple
     assert [len(conversation.steps) for conversation in rollout.conversations] == [1]
 
 
+@pytest.mark.parametrize("enable_summarize", [False, True])
+async def test_terminus_applies_input_limit_to_output_length_retries(enable_summarize):
+    recorded = REPLAY["output_overflow"]
+    exchanges = json.loads(json.dumps(recorded["model"]))
+    exchanges.insert(0, json.loads(json.dumps(exchanges[0])))
+    partial_reply = "a partial reply " * 1500
+    for exchange, prompt_tokens in zip(exchanges[:2], (984, 9300), strict=True):
+        response = exchange["response"]
+        response["choices"][0]["message"]["content"] = partial_reply
+        response["usage"] = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": 8192,
+            "total_tokens": prompt_tokens + 8192,
+        }
+    startup = recorded["machine"][:5]
+    if enable_summarize:
+        # Recovery captures the terminal before trimming the history and again for the handoff.
+        machine = replay_machine([*startup, startup[3], startup[3], *recorded["machine"][5:]])
+        exchanges[2:2] = REPLAY["proactive_summary"]["model"][2:5]
+    else:
+        machine = replay_machine([*startup, *recorded["machine"][-3:]])
+    model = ReplayEndpoint(exchanges)
+
+    rollout = await terminus_rollout(
+        recorded,
+        model,
+        machine,
+        max_input_tokens=16_000,
+        enable_summarize=enable_summarize,
+        proactive_summarization_threshold=4000,
+    )
+
+    retry_prompt = model.requests[1]["request"]["messages"][-1]["content"]
+    assert "NONE of the actions you just requested were performed" in retry_prompt
+    if enable_summarize:
+        summary_prompt = model.requests[2]["request"]["messages"][-1]["content"]
+        assert retry_prompt in summary_prompt
+        handoff_messages = model.requests[5]["request"]["messages"]
+        assert handoff_messages[-1]["content"].startswith("Here are the answers")
+        assert all(partial_reply not in message["content"] for message in handoff_messages)
+        assert any("send-keys" in command.get("command", "") for command in machine.commands)
+    else:
+        assert len(model.requests) == 2
+        assert sum(len(conversation.steps) for conversation in rollout.conversations) == 2
+        assert all("send-keys" not in command.get("command", "") for command in machine.commands)
+    assert rollout.failure is None
+
+
 async def test_terminus_main_turn_limit_keeps_the_last_command():
     recorded = REPLAY["context_rejection"]
     model = ReplayEndpoint(recorded["model"])
