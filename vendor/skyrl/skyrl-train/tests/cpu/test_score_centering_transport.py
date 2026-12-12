@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import numpy as np
 import pytest
 from skyrl_train.config.utils import get_default_config
+from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
 from skyrl_train.inference_engines.base import CHOICE_POLICY_STEPS_KEY, InferenceEngineInput, InferenceEngineOutput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.response_topk import CHAT_TOPK_WIDTH_KEY, CHOICE_TOPK_KEY, ResponseTopK
@@ -105,7 +106,7 @@ async def test_chat_retries_preserve_exact_prefix_candidates_and_policy_stamps(c
             "model": "dummy-model",
             "messages": [{"role": "user", "content": "Hi"}],
             "max_tokens": 8,
-            "_skyrl_exact_prompt_token_ids": [1, 2, 3, 4, 5],
+            EXACT_PROMPT_TOKEN_IDS_KEY: [1, 2, 3, 4, 5],
         },
         "headers": {"Content-Type": "application/json"},
     }
@@ -115,11 +116,11 @@ async def test_chat_retries_preserve_exact_prefix_candidates_and_policy_stamps(c
         request["json"].update(logprobs=True, top_logprobs=1)
     output = await client.chat_completion(request)
     assert len(engine.calls) == 3
-    assert engine.calls[0]["json"]["_skyrl_exact_prompt_token_ids"] == [1, 2, 3, 4, 5]
+    assert engine.calls[0]["json"][EXACT_PROMPT_TOKEN_IDS_KEY] == [1, 2, 3, 4, 5]
     assert [call["json"]["max_tokens"] for call in engine.calls] == [8, 7, 7]
     for call in engine.calls[1:]:
         body = call["json"]
-        assert body["_skyrl_exact_prompt_token_ids"] == [1, 2, 3, 4, 5, 11]
+        assert body[EXACT_PROMPT_TOKEN_IDS_KEY] == [1, 2, 3, 4, 5, 11]
         assert body["messages"][-1] == {"role": "assistant", "content": "A"}
         assert body["continue_final_message"] and not body["add_generation_prompt"]
         assert call["headers"] == request["headers"]
