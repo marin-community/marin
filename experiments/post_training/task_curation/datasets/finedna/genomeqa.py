@@ -6,26 +6,25 @@
 import re
 import string
 from collections.abc import Mapping
-from pathlib import Path
 
 from finestore.rl.curation import SourceOrigin
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import source_defect, unsupported
-from taskcompendium.convert.script_grader import grade_script, script_package
 from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.grader import grader_config
-from taskcompendium.models import SUBSET_LABEL, TaskSpec, TextMessage
-from taskcompendium.pipeline.controls import answer_reply
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import SUBSET_LABEL, GraderMachine, TaskSpec, TextMessage
+from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
-from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow, Reply
+from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from taskcompendium.pipeline.sources import raw_input_sha256
-from verifyit.spec import DEFAULT_OUTPUT
+from verifyit.spec import McqSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
 
-SCORER = grade_script(Path(__file__).with_name("mcq_grade.py"))
+TASK_GROUP = "genomeqa"
+OPTION_LABEL = re.compile(r"^[ \t]*([A-Z])[).:][ \t]*", re.MULTILINE)
 RELEASE = "e918c3649ffc614684d10e46e1eb5ba41170e7f9"
 SHARD = "rl/mix/train-00000-of-00001.parquet"
 EVAL_REVISION = "e655e415fa30681dddbaf4acc182bcbd8ac41943"
@@ -67,13 +66,13 @@ def subtask_id(prompt: str) -> str:
             continue
         for family, pattern in SUBTASK_PATTERNS.items():
             if re.search(pattern, question, re.I):
-                return f"genomeqa/{family}"
+                return f"{TASK_GROUP}/{family}"
         break
     raise ValueError("Unrecognized FineDNA GenomeQA question family")
 
 
 def is_genomeqa(data: Mapping[str, object], _context: ConversionContext) -> bool:
-    return data["task_group"] == "genomeqa"
+    return data["task_group"] == TASK_GROUP
 
 
 def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
@@ -83,23 +82,19 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     if (eval_index := BINARY_EVAL_ROWS_BY_PROMPT.get(prompt_digest)) is not None:
         evaluation = f"HuggingFaceBio/genomeqa@{EVAL_REVISION}/binary/train:{eval_index}"
         return unsupported("held_out_sequence", f"Contains the full input sequence of {evaluation}")
-    expected = row.data["answer_text"]
-    if not isinstance(expected, str) or len(expected.strip()) != 1 or expected.strip() not in string.ascii_letters:
-        return source_defect("invalid_reference", "FineDNA MCQ answer_text must name a single letter")
     events = tuple(TextMessage.model_validate(turn) for turn in row.data["prompt"])
-    package = script_package(
-        SCORER,
-        {"answer_text": expected},
-        environment=required_grader_environment(context),
-        timeout=10.0,
-        answer_path=DEFAULT_OUTPUT,
+    labels = OPTION_LABEL.findall(events[-1].content)
+    if not labels or "".join(labels) != string.ascii_uppercase[: len(labels)]:
+        return source_defect("invalid_options", "FineDNA MCQ choices must be lettered consecutively from A")
+    expected = row.data["answer_text"]
+    if not isinstance(expected, str) or expected.strip().upper() not in labels:
+        return source_defect("invalid_reference", "FineDNA MCQ answer_text must name a listed option")
+    package = verifyit_package(
+        McqSpec(expected=expected.strip().upper(), options=len(labels)),
+        placement=GraderMachine(environment=required_grader_environment(context)),
     )
     task = conversation_task(row, events=events, package=package)
     return task.model_copy(update={"labels": {**task.labels, SUBSET_LABEL: subtask_id(events[-1].content)}})
-
-
-def golden(task: TaskSpec) -> Reply:
-    return answer_reply(task, grader_config(task)["answer_text"].strip())
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -109,7 +104,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.HUGGINGFACEBIO,
                 upstream_dataset="FineDNA",
                 upstream_name="FineDNA",
-                subset="genomeqa",
+                subset=TASK_GROUP,
                 build_path="FineDNA RL mix",
                 family="qa-multiple-choice",
                 tags=("rlvr", "single-turn", "genomics"),
@@ -119,9 +114,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="finedna-genomeqa",
                 source=HfSource("HuggingFaceBio/FineDNA", RELEASE, (SHARD,), SourceFormat.PARQUET, select=is_genomeqa),
                 convert=convert,
-                version="3",
+                version="4",
                 intended_use=IntendedUse.TRAIN,
-                controls=Controls(golden=golden),
+                controls=Controls(golden=reference_reply),
                 grader=GRADER_PACKAGES,
             ),
             pipeline=process_rows,
