@@ -112,6 +112,7 @@ AAII_CATEGORIES = MappingProxyType(
         "goedel": "scientific_reasoning",
         "math_tir": "scientific_reasoning",
         "polaris": "scientific_reasoning",
+        "precise_if": "format",
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
         "swe_rebench": "coding",

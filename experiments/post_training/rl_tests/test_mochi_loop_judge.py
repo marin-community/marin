@@ -17,24 +17,24 @@ SHAPING_PREFIX = "generate/reward_shaping"
 MARKER_PROBE_MODULE = "cloud.iris.tests.native_marker_charge_probe"
 
 
-def test_combined_composition_preserves_ep8_proposals_and_training_protocol():
+def test_combined_composition_preserves_serving_and_training_protocol():
     baseline = MOCHI_LOOP_JUDGE.presets[0]
     previous = _training_config(baseline, (), baseline.model).to_skyrl()
     assert previous["generator"]["speculative_decoding"]["num_speculative_tokens"] == 4
     for preset in MOCHI_COMBINED_105_115.presets:
         composed = _training_config(preset, (), preset.model).to_skyrl()
         generator = composed["generator"]
-        assert generator["speculative_decoding"]["num_speculative_tokens"] == 2
-        assert generator["speculative_decoding"]["model"] == previous["generator"]["speculative_decoding"]["model"]
-        assert preset.recipe.config.context_budget.max_new_tokens_per_turn == 24_576
+        assert generator["speculative_decoding"] == previous["generator"]["speculative_decoding"]
         assert (
             generator["engine_init_kwargs"]["compilation_config"]
             == previous["generator"]["engine_init_kwargs"]["compilation_config"]
         )
-        assert composed["trainer"] == previous["trainer"]
-        plan = preset.recipe.layout.workload.plan
-        assert plan.num_inference_engines * plan.inference_engine_data_parallel_size == 96
-        assert plan.inference_engine_data_parallel_size == plan.inference_engine_expert_parallel_size == 8
+        trainer = composed["trainer"]
+        assert trainer["rollout_buffer"].pop("max_in_flight") == 512
+        baseline_trainer = json.loads(json.dumps(previous["trainer"]))
+        baseline_trainer["rollout_buffer"].pop("max_in_flight")
+        assert trainer == baseline_trainer
+        assert preset.recipe.layout.workload.plan == baseline.recipe.layout.workload.plan
 
 
 def _generator_config(preset_name: str) -> dict:

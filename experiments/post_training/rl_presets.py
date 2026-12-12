@@ -423,8 +423,7 @@ class Preset:
     speculative_decoding_model: sections.SpeculatorModel | None = None
     evaluations: tuple[Evaluation, ...]
     # Training selections may include AI-judge-graded tasks only where a preset declares it;
-    # evaluation panels always refuse them. No preset currently sets it: the mix that
-    # motivated the field (#105) removed its only judge-graded family by user directive.
+    # evaluation panels always refuse them.
     admits_judged_training: bool = False
     seed: int
     sample_namespace: str

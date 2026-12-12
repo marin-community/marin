@@ -3,10 +3,9 @@
 
 """Matched two-arm Mochi RL run combining the #105 loop judge and the #115 closure penalty.
 
-Both arms train on one new six-source mix and share every launch setting the
-805ebafc4e arms used: the .131/step-400407 initializer, the .715/.131
-optimizer, 50 updates, staleness 3, a 64-group update, and the hard per-family
-group quota. The treatment adds the loop judge (including judge-eligible masked
+Both arms use an eight-source mix, the .131/step-400407 initializer, the .715/.131
+optimizer, 50 updates, staleness 3, a 64-group update, and hard per-family group
+quotas. The treatment adds the loop judge (including judge-eligible masked
 wall-clock timeouts) and the structure-closure penalty; the control runs the
 same mix without either mechanism.
 
@@ -27,23 +26,21 @@ from experiments.post_training.mochi_closure_compiler import CLOSURE_COMPILER_PA
 from experiments.post_training.mochi_loop_judge import MOCHI_LOOP_JUDGE_CONTROL, MOCHI_LOOP_JUDGE_TREATMENT
 from experiments.post_training.rl_presets import BatchMix, ModelPresets, Preset
 
-SELECTION_NAME = "mochi-combined-105-115@2026.12.11.1"
+SELECTION_NAME = "mochi-combined-105-115@2026.12.12.1"
 
 DIRECT_TOGETHER_JUDGE = {
     "base_url": "https://api.together.xyz/v1",
     "api_key_env": "TOGETHER_API_KEY",
 }
 
-# The 12/06 mix decision. A 64-group update cannot express 12.5/15/20 exactly, so
-# the integer allocation is 16/13/10/9/8/8: swe_rebench and polaris/reasoning_gym
-# keep their exact shares, calibforge gains 0.31 pt, Goedel gains 0.63 pt and
-# math_tir loses 0.94 pt. The documented weights are in SPEC.md beside the run.
 COMBINED_BATCH_MIX = BatchMix(
     {
         "calibforge": Fraction(13, 64),
-        "goedel": Fraction(10, 64),
-        "math_tir": Fraction(9, 64),
+        "curriculum_easy": Fraction(8, 64),
+        "goedel": Fraction(2, 64),
+        "math_tir": Fraction(2, 64),
         "polaris": Fraction(8, 64),
+        "precise_if": Fraction(7, 64),
         "reasoning_gym": Fraction(8, 64),
         "swe_rebench": Fraction(16, 64),
     }
@@ -60,7 +57,7 @@ _MASKED_TIMEOUT_JUDGE = RecipePatch(
             max_concurrent=4,
             judge_masked_timeouts=True,
         ),
-    )
+    ),
 )
 
 _COMBINED_TREATMENT_RECIPE = replace(
@@ -68,7 +65,10 @@ _COMBINED_TREATMENT_RECIPE = replace(
     config=MOCHI_LOOP_JUDGE_TREATMENT.recipe.config.merge(CLOSURE_COMPILER_PATCH, _MASKED_TIMEOUT_JUDGE),
 )
 
-_COMBINED_MACHINES = RecipePatch(
+_COMBINED_RUNTIME = RecipePatch(
+    context_budget=MOCHI_LOOP_JUDGE_CONTROL.recipe.config.context_budget.replace(max_new_tokens_per_turn=8192),
+    trainer=sections.Trainer(rollout_buffer=sections.RolloutBuffer(max_in_flight=512)),
+    trajectory_runner=sections.TrajectoryRunner(max_concurrent_tasks=512),
     environment=sections.Environment(
         task_sessions={
             "remote_judge": DIRECT_TOGETHER_JUDGE,
@@ -81,7 +81,7 @@ _COMBINED_MACHINES = RecipePatch(
                 ]["task_machine_by_backend"]["daytona"],
             },
         },
-    )
+    ),
 )
 
 
@@ -92,10 +92,11 @@ def _combined(preset: Preset, name: str, recipe) -> Preset:
         recipe=replace(
             recipe,
             layout=replace(recipe.layout, coordinator_timeout_hours=0, job_timeout_seconds=0),
-            config=recipe.config.merge(_COMBINED_MACHINES),
+            config=recipe.config.merge(_COMBINED_RUNTIME),
         ),
         tasks=SELECTION_NAME,
         batch_mix=COMBINED_BATCH_MIX,
+        admits_judged_training=True,
         excluded_training_families=(),
     )
 
