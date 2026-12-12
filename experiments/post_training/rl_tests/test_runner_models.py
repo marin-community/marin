@@ -38,7 +38,7 @@ from experiments.post_training.rl_tests.fixtures import (
     write_fixture_selection_manifest,
     write_published_artifact,
 )
-from experiments.post_training.skyrl_test_support import selection_summary, write_training_families
+from experiments.post_training.skyrl_test_support import run_native_test, selection_summary, write_training_families
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE
 from experiments.post_training.task_sets import read_lock
@@ -508,6 +508,12 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     execution = next(value for value in pilot.runtime_args.values() if isinstance(value, IrisSkyRLExecution))
     assert "DAYTONA_RL_API_KEY" in execution.required_env_vars
     assert scaled_launch["skyrl"]["generator"]["num_inference_engines"] == 36
+
+    launches = (tmp_path / "three-rack-launch.yaml", tmp_path / "ten-rack-launch.yaml")
+    for path, launch in zip(launches, (source_launch, scaled_launch), strict=True):
+        path.write_text(yaml.safe_dump(launch))
+    limits = run_native_test("cloud.iris.tests.native_task_session_limits", [str(path) for path in launches])
+    assert limits == [{"calibforge": 128, "calendar": 1}] * 2
 
 
 @pytest.mark.parametrize("source", (None, "same-root", "temporary"), ids=("fresh", "resume", "resume-temp-source"))

@@ -330,8 +330,14 @@ _BIG_MOCHI_BATCH_MIX = BatchMix(
 
 def _big_mochi_preset() -> Preset:
     base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
+    turn_limit = base.recipe.config.context_budget.max_turns
+    environment = sections.Environment(
+        task_sessions={"task_spec": {"max_turns_by_dataset": {"smartie-calibforge-rebuilt": turn_limit}}}
+    )
     # Expert-block synchronization needs GPU memory outside the vLLM allocation.
-    config = base.recipe.config.merge(RecipePatch(generator=sections.Generator(gpu_memory_utilization=0.80)))
+    config = base.recipe.config.merge(
+        RecipePatch(environment=environment, generator=sections.Generator(gpu_memory_utilization=0.80))
+    )
     recipes = {
         racks: replace(
             base.recipe,
