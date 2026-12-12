@@ -294,7 +294,7 @@ async def _await_actor_task(actor_task: Any) -> Any:
         return await actor_task
     except asyncio.CancelledError:
         # Cancelling an ObjectRef await does not cancel the underlying Ray task.
-        ray.cancel(actor_task)
+        await asyncio.to_thread(ray.cancel, actor_task)
         raise
 
 
@@ -317,6 +317,11 @@ async def _submit_actor_task(
 
         asyncio.create_task(cancel_late_submission())
         raise
+
+
+async def _start_actor_stream(actor: ActorHandle, request_payload: Dict[str, Any]) -> str:
+    task = await _submit_actor_task(actor.chat_completion_stream, request_payload)
+    return await _await_actor_task(task)
 
 
 class RayWrappedInferenceEngine(InferenceEngineInterface):
@@ -408,20 +413,28 @@ class RayWrappedInferenceEngine(InferenceEngineInterface):
         return await _await_actor_task(actor_task)
 
     async def chat_completion_stream(self, request_payload: Dict[str, Any]):
-        """Stream SSE chunks from the Ray actor via ``num_returns="streaming"``.
-
-        ``ObjectRefGenerator.__anext__`` returns a raw ``ObjectRef`` (NOT the
-        resolved value), so each ref must be ``await``-ed to materialise the
-        SSE string the actor yielded.  Without this ``await`` the raw
-        ``ObjectRef`` objects reach ``StreamingResponse`` and the connection
-        dies with ``RemoteProtocolError: incomplete chunked read``.
-        """
-        gen = await _submit_actor_task(self.inference_engine_actor.chat_completion_stream, request_payload)
+        """Read SSE batches without Ray's blocking streaming-report finalizer."""
+        actor = self.inference_engine_actor
+        started = asyncio.create_task(_start_actor_stream(actor, request_payload))
+        # Shield start so cancellation can still recover and close its stream ID.
         try:
-            async for ref in gen:
-                yield await ref
+            stream_id = await asyncio.shield(started)
+        except asyncio.CancelledError:
+            stream_id = await started
+            closed = await _submit_actor_task(actor.close_chat_completion_stream, stream_id)
+            await _await_actor_task(closed)
+            raise
+        try:
+            while True:
+                task = await _submit_actor_task(actor.read_chat_completion_stream, stream_id)
+                batch = await _await_actor_task(task)
+                for chunk in batch.chunks:
+                    yield chunk
+                if batch.finished:
+                    return
         finally:
-            ray.cancel(gen)
+            closed = await _submit_actor_task(actor.close_chat_completion_stream, stream_id)
+            await _await_actor_task(closed)
 
     async def completion(self, request_payload: Dict[str, Any]) -> Dict[str, Any]:
         actor_task = await _submit_actor_task(self.inference_engine_actor.completion, request_payload)

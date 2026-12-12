@@ -1,16 +1,156 @@
 import base64
 import io
 import json
+import asyncio
 from copy import deepcopy
+from pathlib import Path
 
 import numpy as np
 import pytest
+import ray
 from omegaconf import OmegaConf
+from ray._private.test_utils import wait_for_condition
 
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.policy_steps import PolicyStepStamps
+from skyrl_train.inference_engines.ray_wrapped_inference_engine import RayWrappedInferenceEngine
+from skyrl_train.inference_engines.streaming import InferenceStreams
 from skyrl_train.inference_engines.vllm.streamed_routes import StreamedExpertRoutes
 from skyrl_train.trajectory_runners.routed_experts import decode_response_routed_experts, normalize_routed_experts
+
+
+STREAM_CHUNKS = (
+    'data: {"choices":[{"token_ids":[17],"logprobs":{"content":[{"logprob":-0.25}]},'
+    '"routed_experts":"AQID","policy_steps":[8]}]}\n\n',
+    'data: {"choices":[{"token_ids":[18],"finish_reason":"stop"}]}\n\n',
+    "data: [DONE]\n\n",
+)
+
+
+@ray.remote
+class StreamingEngine:
+    def __init__(self):
+        self.streams = InferenceStreams()
+        self.active = 0
+        self.read_pending = asyncio.Event()
+
+    async def chunks(self, blocked):
+        self.active += 1
+        try:
+            yield STREAM_CHUNKS[0]
+            if blocked:
+                await asyncio.Event().wait()
+            for chunk in STREAM_CHUNKS[1:]:
+                yield chunk
+        finally:
+            self.active -= 1
+
+    async def chat_completion_stream(self, request):
+        return self.streams.start(self.chunks(request["blocked"]))
+
+    async def read_chat_completion_stream(self, stream_id):
+        self.read_pending.set()
+        try:
+            return await self.streams.read(stream_id)
+        finally:
+            self.read_pending.clear()
+
+    async def wait_for_read(self):
+        await self.read_pending.wait()
+
+    async def close_chat_completion_stream(self, stream_id):
+        await self.streams.close(stream_id)
+
+    async def get_stats(self):
+        return self.active
+
+    @ray.method(num_returns="streaming")
+    async def legacy_stream(self, marker):
+        yield STREAM_CHUNKS[0]
+        Path(marker).write_text("producer finished")
+
+
+@pytest.fixture
+def delayed_report_ray():
+    ray.init(
+        num_cpus=2,
+        include_dashboard=False,
+        log_to_driver=False,
+        _system_config={
+            "testing_asio_delay_us": "CoreWorkerService.grpc_client.ReportGeneratorItemReturns=3000000:3000000"
+        },
+    )
+    try:
+        yield
+    finally:
+        ray.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_delayed_stream_report_ack_keeps_batched_engine_responsive(delayed_report_ray, tmp_path):
+    actor = StreamingEngine.remote()
+    assert await actor.get_stats.remote() == 0
+    marker = tmp_path / "legacy-finished"
+    legacy = actor.legacy_stream.remote(str(marker))
+    await asyncio.to_thread(wait_for_condition, marker.exists)
+    # Reproduce the real SDK finalizer blocking unrelated actor calls.
+    with pytest.raises(ray.exceptions.GetTimeoutError):
+        await asyncio.to_thread(ray.get, actor.get_stats.remote(), timeout=0.2)
+    assert [await ref async for ref in legacy] == [STREAM_CHUNKS[0]]
+
+    engine = RayWrappedInferenceEngine(actor)
+    stream = engine.chat_completion_stream({"blocked": False})
+    assert [chunk async for chunk in stream] == list(STREAM_CHUNKS)
+    assert await asyncio.wait_for(actor.get_stats.remote(), timeout=1) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_pending_read", [False, True])
+async def test_stream_cancellation_closes_engine_producer(delayed_report_ray, cancel_pending_read):
+    actor = StreamingEngine.remote()
+    engine = RayWrappedInferenceEngine(actor)
+    stream = engine.chat_completion_stream({"blocked": True})
+    assert await anext(stream) == STREAM_CHUNKS[0]
+    assert await actor.get_stats.remote() == 1
+    if cancel_pending_read:
+        pending = asyncio.create_task(anext(stream))
+        await asyncio.wait_for(actor.wait_for_read.remote(), timeout=1)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert await asyncio.wait_for(actor.get_stats.remote(), timeout=1) == 0
+    await stream.aclose()
+    assert await asyncio.wait_for(actor.get_stats.remote(), timeout=1) == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_error_preserves_prior_chunks_and_shutdown_closes_other_producers():
+    streams = InferenceStreams()
+    closed = asyncio.Event()
+
+    async def broken():
+        yield STREAM_CHUNKS[0]
+        raise ValueError("stream failed")
+
+    async def blocked():
+        try:
+            yield STREAM_CHUNKS[1]
+            await asyncio.Event().wait()
+        finally:
+            closed.set()
+
+    broken_id = streams.start(broken())
+    blocked_id = streams.start(blocked())
+    batch = await streams.read(broken_id)
+    assert batch.chunks == (STREAM_CHUNKS[0],)
+    assert batch.finished is False
+    with pytest.raises(ValueError, match="stream failed"):
+        await streams.read(broken_id)
+    assert (await streams.read(blocked_id)).chunks == (STREAM_CHUNKS[1],)
+    with pytest.raises(ExceptionGroup) as failure:
+        await streams.close_all()
+    assert isinstance(failure.value.exceptions[0], ValueError)
+    assert closed.is_set()
 
 
 def _make_min_cfg():

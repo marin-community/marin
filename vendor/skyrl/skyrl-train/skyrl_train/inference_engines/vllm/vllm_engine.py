@@ -11,6 +11,7 @@ import ray
 import torch
 import numpy as np
 import asyncio
+from contextlib import aclosing
 import vllm
 from zmq.error import ZMQError
 from types import SimpleNamespace
@@ -71,6 +72,7 @@ from marinskyrl.inference_placement import InferenceWorkerPlacement
 from skyrl_train.inference_engines.placement import inference_worker_placement
 from skyrl_train.inference_engines.vllm.numa import set_async_worker_numa_affinity
 from skyrl_train.inference_engines.policy_steps import PolicyStepStamps
+from skyrl_train.inference_engines.streaming import InferenceStreams, StreamBatch
 from skyrl_train.weight_sync.expert_block.receiver import ExpertBlockReceiver
 from skyrl_train.weight_sync.weight_loader import WeightLoader
 from skyrl_train.weight_sync.vllm_weight_conversion import load_weights_into_vllm
@@ -1071,6 +1073,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         self._capture_routed_experts = bool(kwargs.get("enable_return_routed_experts", False))
         self.llm = self._create_engine(*args, **kwargs)
         self._stream_routes = StreamedExpertRoutes()
+        self._chat_streams = InferenceStreams()
         self._weight_loader = VLLMWeightLoader(self.llm)
         self._policy_steps = PolicyStepStamps()
         self._stamp_engine_steps()
@@ -1571,6 +1574,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         return await engine.collective_rpc("skyrl_finish_weight_reload")
 
     async def teardown(self):
+        await self._chat_streams.close_all()
         await self._destroy_weights_update_group()
 
     async def reset_prefix_cache(self):
@@ -1712,14 +1716,20 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         """
         return await self._handle_openai_request(request_payload, endpoint="/completions")
 
-    @ray.method(num_returns="streaming")
-    async def chat_completion_stream(self, request_payload: Dict[str, Any]) -> AsyncGenerator[str, None]:
+    async def chat_completion_stream(self, request_payload: Dict[str, Any]) -> str:
+        return self._chat_streams.start(self._chat_completion_chunks(request_payload))
+
+    async def read_chat_completion_stream(self, stream_id: str) -> StreamBatch:
+        return await self._chat_streams.read(stream_id)
+
+    async def close_chat_completion_stream(self, stream_id: str) -> None:
+        await self._chat_streams.close(stream_id)
+
+    async def _chat_completion_chunks(self, request_payload: Dict[str, Any]) -> AsyncGenerator[str, None]:
         """Streaming chat completion yielding SSE-formatted ``data: …`` strings.
 
         Delegates to vLLM's ``openai_serving_chat.create_chat_completion`` with
-        ``stream=True`` and surfaces each SSE chunk through Ray's streaming-
-        generator transport (``num_returns="streaming"``).  Each ``yield``
-        produces one ``ObjectRef`` that the caller resolves to the SSE string.
+        ``stream=True`` and preserves each SSE chunk for the batched transport.
 
         Each chunk also carries its token IDs in the delta metadata, including
         chunks with control tokens and empty text.
@@ -1756,22 +1766,22 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
                     yield "data: [DONE]\n\n"
                     return
 
-                async for chunk in result:
-                    if isinstance(chunk, bytes):
-                        chunk = chunk.decode("utf-8")
-                    chunk = ensure_token_ids_in_sse_chunk(chunk)
-                    if self._capture_routed_experts:
-                        chunk = self._stream_routes.attach(chunk)
-                    if body.get("n", 1) == 1 and chunk.startswith("data: ") and chunk[6:].strip() != "[DONE]":
-                        data = json.loads(chunk[6:])
-                        for choice in data.get("choices", []):
-                            ids = choice.get("token_ids") or []
-                            choice[CHOICE_POLICY_STEPS_KEY] = self._policy_steps.take(data["id"], len(ids))
-                            if choice.get("finish_reason") is not None:
-                                self._policy_steps.finish(data["id"], 0)
-                        chunk = f"data: {json.dumps(data)}\n\n"
-                    yield chunk
-
+                async with aclosing(result):
+                    async for chunk in result:
+                        if isinstance(chunk, bytes):
+                            chunk = chunk.decode("utf-8")
+                        chunk = ensure_token_ids_in_sse_chunk(chunk)
+                        if self._capture_routed_experts:
+                            chunk = self._stream_routes.attach(chunk)
+                        if body.get("n", 1) == 1 and chunk.startswith("data: ") and chunk[6:].strip() != "[DONE]":
+                            data = json.loads(chunk[6:])
+                            for choice in data.get("choices", []):
+                                ids = choice.get("token_ids") or []
+                                choice[CHOICE_POLICY_STEPS_KEY] = self._policy_steps.take(data["id"], len(ids))
+                                if choice.get("finish_reason") is not None:
+                                    self._policy_steps.finish(data["id"], 0)
+                            chunk = f"data: {json.dumps(data)}\n\n"
+                        yield chunk
         except Exception as e:
             is_input_overflow = False
             try:
