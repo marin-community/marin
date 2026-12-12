@@ -60,8 +60,8 @@ button:hover, select:hover { border-color: var(--accent); }
 .outcome-preempted { --fill: var(--series-reference); }
 .outcome-cancelled { --fill: var(--muted); }
 .reserved-bar { --fill: var(--band); }
-.phase-0 { --fill: var(--phase-rollout); } .phase-1 { --fill: var(--phase-training); }
-.phase-2 { --fill: var(--phase-sync); } .phase-3 { --fill: var(--phase-wait); }
+.phase-rollout { --fill: var(--phase-rollout); } .phase-training { --fill: var(--phase-training); }
+.phase-weight-sync { --fill: var(--phase-sync); } .phase-waiting { --fill: var(--phase-wait); }
 .week-key::before { content: ''; display: inline-block; width: .8em; height: .8em; margin-inline-end: .35em; }
 #weekly summary { padding-block: var(--s2); }
 #weekly summary .stacked-bar { display: inline-flex; width: min(35vw, 26rem); margin-inline: var(--s2); }

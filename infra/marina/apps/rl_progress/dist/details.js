@@ -1,5 +1,5 @@
 import { comparison, deviation, element, failureReason, fmt, formatBytes, h100Hours, idleShare, invariant,
-  meter, metricDescriptor, PHASES, resultMetric, series, stackedBar, statusLabel, table, tile } from './progress.js';
+  meter, metricDescriptor, phaseClass, PHASES, resultMetric, series, stackedBar, statusLabel, table, tile } from './progress.js';
 
 const noiseUnits = (row) => Number.isFinite(row.delta) && row.sd > 0
   ? ` · ${fmt.number((row.higher_is_better === false ? -1 : 1) * row.delta / row.sd)} control SD` : '';
@@ -25,14 +25,14 @@ export function renderDetails(run, body, trend, summary, scores) {
   const metric = resultMetric(run), info = metricDescriptor(metric ?? '');
   const score = trend?.points?.[metric], result = score?.value ?? run.points?.[metric]?.[0];
   const comparisonRow = run.gate_result?.comparisons?.find((row) => row.metric === metric);
-  const sd = score?.noise ?? (comparisonRow?.sd > 0 && Number.isFinite(comparisonRow.run) && Number.isFinite(comparisonRow.control)
+  const controlDeviation = score?.noise ?? (comparisonRow?.sd > 0 && Number.isFinite(comparisonRow.run) && Number.isFinite(comparisonRow.control)
     ? (comparisonRow.run - comparisonRow.control) / comparisonRow.sd : null);
   const train = h100Hours(run.compute, run.compute?.training_gpu_hours), reserved = h100Hours(run.compute, run.compute?.reserved_gpu_hours);
   const seconds = run.points?.trainer_seconds?.[0] ?? (run.optimizer_steps && run.elapsed_excluding_eval_seconds != null
     ? run.elapsed_excluding_eval_seconds / run.optimizer_steps : null);
   const kept = run.diagnostics?.storage_bytes;
   const tiles = element('div', null, { class: 'tiles' });
-  tiles.append(tile('Result', info.format(result), deviation(sd, info.lowerIsBetter)),
+  tiles.append(tile('Result', info.format(result), deviation(controlDeviation, info.lowerIsBetter)),
     tile('Seconds per update', fmt.number(seconds), deviation(trend?.points?.trainer_seconds?.noise, true)),
     tile('Reserved H100-h', fmt.number(reserved), meter(train, reserved, `${fmt.number(train)} training`)));
   if (idle != null) tiles.append(tile('Inference idle', fmt.pct(idle), meter(idle, 1, '')));
@@ -44,7 +44,7 @@ export function renderDetails(run, body, trend, summary, scores) {
     const maximum = Math.max(...phases.map(([values]) => PHASES.reduce((sum, phase) => sum + (values?.[phase] ?? 0), 0)));
     body.append(element('h3', 'Speed by phase'));
     for (const [values, label] of phases) body.append(element('small', label, { class: 'note' }),
-      stackedBar(PHASES.map((phase, index) => [`phase-${index}`, values?.[phase], phase]), maximum, fmt.seconds));
+      stackedBar(PHASES.map((phase) => [phaseClass(phase), values?.[phase], phase]), maximum, fmt.seconds));
   }
   const factsBody = element('details');
   factsBody.append(element('summary', 'Attempt facts'));

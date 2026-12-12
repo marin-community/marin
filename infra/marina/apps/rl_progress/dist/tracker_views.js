@@ -59,11 +59,13 @@ export function showPreset(container, model, preset, health, resources) {
 }
 
 const totalHours = (row) => outcomes.reduce((sum, outcome) => sum + (row.outcomes[outcome]?.[1] ?? 0), 0);
+const sum = (values) => values.reduce((total, value) => total + value, 0);
+const failureRate = ([succeeded, ...unsuccessful]) => fmt.pct(sum(unsuccessful) / (succeeded + sum(unsuccessful)));
 
 function weekValues(row) {
   const hours = outcomes.map((outcome) => row.outcomes[outcome]?.[1] ?? 0);
   const counts = outcomes.map((outcome) => row.outcomes[outcome]?.[0] ?? 0);
-  return [hours, fmt.pct((counts[1] + counts[2] + counts[3]) / counts.reduce((total, count) => total + count, 0))];
+  return [hours, failureRate(counts)];
 }
 
 export function showWeekly(container, records, link) {
@@ -90,8 +92,9 @@ export function showWeekly(container, records, link) {
       counts[index] += count ?? 0;
     });
     const details = el('details'), summary = el('summary');
-    const failed = counts[1] + counts[2] + counts[3], attempts = counts.reduce((sum, count) => sum + count, 0);
-    summary.append(el('time', week), rowBar(total), el('span', `${fmt.number(total.reduce((sum, hours) => sum + hours, 0))} h · ${fmt.pct(failed / attempts)} failure rate`));
+    const hasHours = rows.some(({ row }) => Object.values(row.outcomes).some(([, hours]) => hours != null));
+    const spent = hasHours ? `${fmt.number(sum(total))} h` : 'No measured hours';
+    summary.append(el('time', week), rowBar(total), el('span', `${spent} · ${failureRate(counts)} failure rate`));
     details.append(summary);
     details.ontoggle = () => {
       if (!details.open || details.childElementCount > 1) return;

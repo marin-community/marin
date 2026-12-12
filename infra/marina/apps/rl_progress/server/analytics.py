@@ -31,6 +31,7 @@ _ARCHIVED_IDENTITY = re.compile(
     r"skyrl\.generator\.trajectory_retention\.(?:run_id|output_path))(?:\.|$)"
 )
 _TRAINER_TIME = "trainer_seconds"
+_PHASE_TIME_PREFIX = "step_seconds/"
 _AttemptKey = tuple[str, str]
 
 
@@ -95,7 +96,7 @@ def _scores(row: dict, final: bool) -> dict[str, tuple[float, str | None, int]]:
             results[_TRAINER_TIME] = (elapsed / updates, protocol, 0)
         diagnostics = row.get("diagnostics") or {}
         for phase, seconds in diagnostics.get("step_seconds", {}).items():
-            results[f"step_seconds/{phase}"] = (seconds, protocol, 0)
+            results[_PHASE_TIME_PREFIX + phase] = (seconds, protocol, 0)
         if activity := diagnostics.get("inference_activity"):
             results["inference_idle_share"] = (
                 activity["idle_seconds"] / activity["ready_seconds"],
@@ -110,7 +111,7 @@ def tracker_points(row: dict) -> dict[str, tuple[float, str | None]]:
     return {
         metric: (value, protocol)
         for metric, (value, protocol, _) in _scores(row, final=True).items()
-        if "/family/" not in metric and not metric.startswith("step_seconds/")
+        if "/family/" not in metric and not metric.startswith(_PHASE_TIME_PREFIX)
     }
 
 
@@ -181,17 +182,17 @@ def _weekly_resources(rows: list[dict], controls: list[dict], measurements: dict
                 if (hours := compute.get(key)) is not None:
                     medians[key].append(hours * factor)
         for key, (value, _, _) in measurements[_key(row)].items():
-            if key == _TRAINER_TIME or key.startswith("step_seconds/"):
+            if key == _TRAINER_TIME or key.startswith(_PHASE_TIME_PREFIX):
                 medians[key].append(value)
         if (size := (row.get("diagnostics") or {}).get("storage_bytes")) is not None:
             medians["kept_bytes"].append(size)
     summary: dict[str, object] = {
-        key: statistics.median(values) for key, values in medians.items() if not key.startswith("step_seconds/")
+        key: statistics.median(values) for key, values in medians.items() if not key.startswith(_PHASE_TIME_PREFIX)
     }
     summary["step_seconds"] = {
-        key.partition("/")[2]: statistics.median(values)
+        key.removeprefix(_PHASE_TIME_PREFIX): statistics.median(values)
         for key, values in medians.items()
-        if key.startswith("step_seconds/")
+        if key.startswith(_PHASE_TIME_PREFIX)
     }
     reserved = [
         (status, hours)

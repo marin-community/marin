@@ -145,11 +145,23 @@ def test_preset_resource_summary_uses_current_control_medians_and_all_failures()
             start=1,
         )
     ]
-    assert preset_view(rows, dict.fromkeys)["resources"]["summary"] == {
+    rows[2].update(branch="experiment", is_control=False)
+    rows.append(
+        rows[0]
+        | {
+            "run_id": "older",
+            "attempt_id": "older",
+            "preset_version": "previous",
+            "artifact_uri": "s3://example/older",
+            "completed_at": "2026-11-30T00:00:00Z",
+            "compute": {"accelerator": "H100", "reserved_gpu_hours": 100, "training_gpu_hours": 50},
+        }
+    )
+    assert preset_view(rows, lambda _: {})["resources"]["summary"] == {
         "trainer_seconds": 15,
         "reserved_gpu_hours": 40,
         "training_gpu_hours": 22.5,
         "kept_bytes": 15,
-        "failed_reserved_share": 0.2,
+        "failed_reserved_share": 0.1,
         "step_seconds": {"training": 15},
     }

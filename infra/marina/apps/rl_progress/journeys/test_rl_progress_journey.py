@@ -124,7 +124,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(dialog.locator("svg[aria-label^='Pooled mean'] tspan")).to_have_text("150 H100-h")
     mini.select_option("code")
     expect(dialog.locator("svg[aria-label='code by training step'] circle.history-chain")).to_have_attribute(
-        "data-tooltip", "Step 25\n75.0%"
+        "data-tooltip", "Step 25\n75.0% · attempt older-attempt"
     )
     mini.select_option("")
     dialog.get_by_role("button", name="H100-h", exact=True).click()
@@ -160,8 +160,8 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(row.get_by_role("link", name="snowball · ad-hoc-training", exact=True)).to_be_visible()
     expect(row.get_by_text("60\N{MULTIPLICATION SIGN}GB200", exact=True)).to_be_visible()
     expect(journey.page.get_by_role("columnheader", name="Reserved H100-h")).to_be_visible()
-    expect(row.get_by_role("cell", name="245", exact=True)).to_be_visible()
-    expect(row.get_by_role("cell", name="445", exact=True)).to_be_visible()
+    expect(row.get_by_role("cell").nth(4)).to_have_text("245")
+    expect(row.get_by_role("cell").nth(5)).to_have_text("445")
     for metric, value in (("family/small", "0.25"), ("aai_category/coding", "0.375"), ("difficulty/hard", "0.5")):
         evaluation = dialog.get_by_role("row").filter(has_text=f"eval_lite_100@25/{metric}/mean")
         expect(evaluation.get_by_role("cell", name=value, exact=True)).to_be_visible()
@@ -561,14 +561,16 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     assert first.locator("circle").get_attribute("cx") != second.locator("circle").get_attribute("cx")
     assert path_length(timing, "history-chain") > 0
     speed = journey.page.get_by_role("group", name="Speed", exact=True)
-    assert path_length(speed, "phase-3") > 0
+    assert path_length(speed, "phase-waiting") > 0
     expect(timing.get_by_role("link")).to_have_count(2)
+    expect(speed.locator(".phase-rollout")).to_have_count(0)
     toggle.check()
     expect(timing.get_by_role("link", name="speed-candidate · 90.5 s", exact=True)).to_be_visible()
+    assert path_length(speed, "phase-rollout") > 0
     expect(timing.get_by_role("link")).to_have_count(3)
     control_branch.select_option("scored-proof")
     expect(chart.get_by_role("link", name="scored-control · 40.0%", exact=True)).to_be_visible()
-    assert path_length(speed, "phase-3") > 0
+    assert path_length(speed, "phase-waiting") > 0
 
     journey.page.get_by_role("combobox", name="Preset", exact=True).select_option(label="snowball · learning-medium")
     journey.page.get_by_text("Result against compute", exact=True).click()
@@ -594,6 +596,8 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     page.get_by_role("button", name="Presets", exact=True).click()
     idle = page.get_by_role("group", name="Inference idle share", exact=True)
     expect(idle.locator("circle")).to_be_visible()
+    branch_point = chart.get_by_role("link", name="branch-at-first-preset · 55.0%").locator("circle")
+    expect(idle.locator("circle")).to_have_attribute("cx", branch_point.get_attribute("cx") or "")
     marker = chart.locator('path[data-attempt="control-2"][role="button"]')
     marker.press("Enter")
     expect(page.locator("#version-detail")).to_contain_text("skyrl.trainer.max_steps")
@@ -787,10 +791,14 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
     speed = chart.get_by_role("group", name="Speed", exact=True)
     compute = chart.get_by_role("group", name="Compute", exact=True)
     point = chart.get_by_role("link", name="axis-first · 50.0%").locator("circle")
-    x = float(point.get_attribute("cx") or "nan")
-    for bar in (speed.locator(".training-bar"), compute.locator(".training-bar")):
-        center = bar.evaluate("(bar) => { const box = bar.getBBox(); return box.x + box.width / 2; }")
-        assert center == pytest.approx(x, abs=0.01)
+
+    def check_shared_horizontal_position():
+        x = float(point.get_attribute("cx") or "nan")
+        for bar in (speed.locator(".training-bar"), compute.locator(".training-bar")):
+            center = bar.evaluate("(bar) => { const box = bar.getBBox(); return box.x + box.width / 2; }")
+            assert center == pytest.approx(x, abs=0.01)
+
+    check_shared_horizontal_position()
     marker = chart.get_by_role("button", name=re.compile("Preset version changed")).first
     bottom, length, height = marker.evaluate(
         "(mark) => { const box = mark.getBBox(); " "return [box.y + box.height, mark.getTotalLength(), box.height]; }"
@@ -801,8 +809,10 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
     assert bottom == pytest.approx(end)
     assert length < height
     page.get_by_role("button", name="Date", exact=True).click()
-    expect(page.get_by_role("button", name="Date", exact=True)).to_have_attribute("aria-pressed", "true")
     assert parse_qs(urlsplit(page.url).fragment)["axis"] == ["date"]
+    page.reload(wait_until="domcontentloaded")
+    expect(page.get_by_role("button", name="Date", exact=True)).to_have_attribute("aria-pressed", "true")
+    check_shared_horizontal_position()
     positions = [
         float(chart.get_by_role("link", name=re.compile(rf"^{label} ·")).locator("circle").get_attribute("cx") or "nan")
         for label in labels

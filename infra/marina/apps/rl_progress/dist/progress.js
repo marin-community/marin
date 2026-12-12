@@ -1,6 +1,7 @@
 const SVG = 'http://www.w3.org/2000/svg';
 const IDLE_SHARE = 'inference_idle_share';
 export const PHASES = ['rollout', 'training', 'weight sync', 'waiting'];
+export const phaseClass = (phase) => 'phase-' + phase.replaceAll(' ', '-');
 const time = (run) => Date.parse(run.completed_at ?? run.started_at ?? run.run_date);
 const tooltipPoints = new WeakMap();
 const isControl = (run) => run.is_control === true && run.dirty === false && run.status === 'succeeded';
@@ -293,6 +294,7 @@ function drawProgress(rows, metric, width, axis, options, initialOnly) {
       svg('text', { x: left, y: at - 10 }, meaning));
   };
   if (detailed) caption(chart, top, 'Result', `${label || 'Gate measure'} · ${lowerIsBetter ? 'lower' : 'higher'} is better`);
+  else chart.append(svg('text', { x: left, y: 12 }, label || 'Result'));
   const at = (row) => x(row.position);
   const line = (a, b, av = a.value, bv = b.value) => `M${at(a)} ${y(av)}L${at(b)} ${y(bv)}`;
   const band = (leftEdge, rightEdge, [mean, spread, count]) => chart.append(svg('rect', {
@@ -302,7 +304,8 @@ function drawProgress(rows, metric, width, axis, options, initialOnly) {
   }));
   if (scatter && currentBand) {
     band(left, right, currentBand);
-    chart.append(svg('text', { x: left + 4, y: y(currentBand[0] + currentBand[1]) - 4, class: 'control-band' }, 'Control mean ± 1 SD'));
+    chart.append(svg('text', { x: left + 4, y: y(currentBand[0] + currentBand[1]) - 4, class: 'control-band' },
+      `Control mean ± 1 SD · ${latest.run.preset_version}`));
   }
   if (!scatter) points.forEach((row, index) => {
     if (row.facts?.band) band(index ? (at(points[index - 1]) + at(row)) / 2 : at(row) - 6,
@@ -322,7 +325,9 @@ function drawProgress(rows, metric, width, axis, options, initialOnly) {
         (row) => initialOnly ? row.wall : row.seconds, (row) => {
           if (initialOnly || !row.phases.some(Number.isFinite)) return [['training-bar', 0, initialOnly ? row.wall : row.seconds]];
           let total = 0;
-          return row.phases.flatMap((seconds, index) => Number.isFinite(seconds) ? [[`phase-${index}`, total, total += seconds]] : []);
+          const measured = row.phases.flatMap((seconds, index) => Number.isFinite(seconds) ? [[phaseClass(PHASES[index]), total, total += seconds]] : []);
+          if (row.seconds > total) measured.push(['training-bar', total, row.seconds]);
+          return measured;
         }],
       ['Compute', 'H100-equivalent hours · training within reserved', (row) => Math.max(row.reserved ?? 0, row.training ?? 0),
         (row) => [[row.run.status === 'failed' ? 'failed-bar' : 'reserved-bar', 0, row.reserved],
@@ -446,8 +451,8 @@ export function showProgress(container, runs, controls, showBranches, route, axi
     if (metric) primary = metric;
     if (primary && primary !== 'trainer_seconds') break;
   }
-  const metric = (options.family && metrics.find((key) => familyOf(key) === options.family && key.startsWith(primary?.split('/')[0] + '/')))
-    || primary || '';
+  const familyMetrics = options.family ? metrics.filter((key) => familyOf(key) === options.family) : [];
+  const metric = familyMetrics.find((key) => key.startsWith(primary?.split('/')[0] + '/')) ?? familyMetrics[0] ?? primary ?? '';
   const rows = ordered.slice(omitted).map(({ run, time }, index) => {
     const detail = options.trend?.get(attemptKey(run)), facts = detail?.points?.[metric];
     const training = h100Hours(run.compute, run.compute?.training_gpu_hours), reserved = h100Hours(run.compute, run.compute?.reserved_gpu_hours);
@@ -461,5 +466,5 @@ export function showProgress(container, runs, controls, showBranches, route, axi
   if (scatter) rows.sort((a, b) => a.position - b.position);
   const initialOnly = runs.some((run) => run.planned_updates === 0) && runs.every((run) => !run.planned_updates);
   container.replaceChildren(...(rows.length ? [drawProgress(rows, metric, width, axis, { ...options, route }, initialOnly)] : []));
-  return { hasMeasurements: rows.length > 0, families, missing: scatter ? ordered.length - rows.length : 0, omitted };
+  return { hasPlot: rows.length > 0, families, missing: scatter ? ordered.length - rows.length : 0, omitted };
 }

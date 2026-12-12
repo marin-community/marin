@@ -43,14 +43,15 @@ def table(request):
     return {"snowball": SNOWBALL, "mochi": MOCHI}[request.param]
 
 
-def test_gated_presets_require_checkpoint_free_runs():
+def test_gated_presets_require_checkpoint_free_runs_and_descriptions():
     with pytest.raises(ValueError, match="gated presets require"):
         replace(SNOWBALL.by_name["learning-medium"], checkpoints="latest")
-
-
-@pytest.mark.parametrize("table", ["snowball", "mochi"], indirect=True)
-def test_main_controls_have_preset_descriptions(table):
-    assert not [preset.name for preset in table.by_name.values() if preset.gated and not preset.purpose.strip()]
+    assert not [
+        preset.name
+        for table in (SNOWBALL, MOCHI)
+        for preset in table.by_name.values()
+        if preset.gated and not preset.purpose.strip()
+    ]
 
 
 def plan(table, name, *options, **kwargs):

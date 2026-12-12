@@ -3,6 +3,10 @@ import { attemptKey, element, fmt, h100Hours, plotFrame, resultMetric, svg } fro
 const EVALDASH = '/a/04ce4ca4-6904-4de8-8a78-e7e86f8de615/api/runs';
 const MINI_VERSION = 'marin-2026-11-30-mini';
 const AXES = [['step', 'Step'], ['time', 'Time'], ['h100', 'H100-h']];
+const savedAxis = () => {
+  const axis = new URLSearchParams(location.hash.slice(1)).get('rx');
+  return AXES.some(([key]) => key === axis) ? axis : 'step';
+};
 
 function draw(mini, gate, label, attempt, width, axis, band) {
   const nativeHours = (row) => row.rl_attempt_id !== attempt.attempt_id ? null : row.rl_step === 0
@@ -25,10 +29,16 @@ function draw(mini, gate, label, attempt, width, axis, band) {
   for (const [index, rows] of series.entries()) {
     if (!rows.length) continue;
     const className = index ? 'score-gate' : 'history-chain';
-    chart.append(svg('polyline', { points: rows.map((row) => `${x(coordinate(row))},${y(row.score)}`).join(' '), class: className }));
+    const segments = rows.map((row, index) => {
+      const command = index && rows[index - 1].rl_attempt_id === row.rl_attempt_id ? 'L' : 'M';
+      return `${command}${x(coordinate(row))} ${y(row.score)}`;
+    });
+    chart.append(svg('path', { d: segments.join(' '), class: className }));
     for (const row of rows) {
       const compute = hours(row) > 0 ? ` · ${fmt.oneDecimal(hours(row))} H100-h` : '';
-      const tip = `Step ${row.rl_step}${compute}\n${fmt.pct(row.score)}${row.count ? ` · ${row.count} evaluation${row.count === 1 ? '' : 's'}` : ''}`;
+      const other = row.rl_attempt_id && row.rl_attempt_id !== attempt.attempt_id;
+      const tip = `Step ${row.rl_step}${compute}\n${fmt.pct(row.score)}${row.count ? ` · ${row.count} evaluation${row.count === 1 ? '' : 's'}` : ''}`
+        + (other ? ` · attempt ${row.rl_attempt_id}` : '');
       chart.append(svg('circle', { cx: x(coordinate(row)), cy: y(row.score), r: 3.5, class: className,
         tabindex: 0, 'aria-label': tip, 'data-tooltip': tip }));
     }
@@ -62,8 +72,8 @@ export async function loadMiniEval(run, container, signal, storedAttempt, compar
   const gate = (attempt.evaluations ?? []).flatMap(({ evaluation_score: score, run }) =>
     score && `${score.profile}/${score.statistic}` === metric && Number.isFinite(run)
       ? [{ rl_step: score.step, score: run, rl_attempt_id: attempt.attempt_id }] : []);
-  const report = attempt.gate_result?.comparisons?.find((row) => row.sd > 0 && Number.isFinite(row.control) && row.metric.endsWith('/family_mean'));
-  const trendBand = facts?.trend.get(attemptKey(run))?.points?.[metric]?.band;
+  const report = attempt.gate_result?.comparisons?.find((row) => row.metric === metric && row.sd > 0 && Number.isFinite(row.control));
+  const trendBand = facts?.trend?.get(attemptKey(run))?.points?.[metric]?.band;
   const band = gate.length ? trendBand ?? (report && [report.control, report.sd]) : null;
   const byEvaluation = new Map(), steps = new Set(), unknown = element('ul');
   for (const row of mini) {
@@ -88,8 +98,7 @@ export async function loadMiniEval(run, container, signal, storedAttempt, compar
     else if (steps.size) status.textContent = 'No evaluation covers every recorded step.';
     for (const evaluation of [...byEvaluation.keys()].sort()) picker.add(new Option(evaluation, evaluation));
     const controls = element('div', null, { class: 'segments', role: 'group', 'aria-label': 'Score x axis' });
-    let axis = new URLSearchParams(location.hash.slice(1)).get('rx');
-    if (!AXES.some(([key]) => key === axis)) axis = 'step';
+    let axis = savedAxis();
     const render = () => {
       for (const button of controls.children) button.setAttribute('aria-pressed', String(button.dataset.scoreAxis === axis));
       if (figure.clientWidth) figure.replaceChildren(draw(picker.value ? [...byEvaluation.get(picker.value).values()] : pooled,
@@ -114,8 +123,7 @@ export async function loadMiniEval(run, container, signal, storedAttempt, compar
     observer.observe(figure);
     signal.addEventListener('abort', () => observer.disconnect(), { once: true });
     window.addEventListener('hashchange', () => {
-      axis = new URLSearchParams(location.hash.slice(1)).get('rx') ?? 'step';
-      if (!AXES.some(([key]) => key === axis)) axis = 'step';
+      axis = savedAxis();
       render();
     }, { signal });
     render();
