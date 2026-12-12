@@ -367,6 +367,9 @@ class PayloadReference:
 class ReadyRollout:
     """A committed group that no batch has taken yet.
 
+    ``batch_id`` starts as the lease's prediction. With family quotas, admission updates it to the assigned batch.
+    Without quotas, it keeps the prediction even if rolling admission moves the group to another batch.
+
     ``payload`` holds one reference to the ``RolloutGroup``; it is None when the verdict
     excludes the group.
     ``committed_at`` is the buffer process's monotonic time at commit, and None for a group restored from a
