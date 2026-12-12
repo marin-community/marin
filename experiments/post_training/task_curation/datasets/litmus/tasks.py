@@ -144,7 +144,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="nemotron-rl-litmus-bench-v0-2-train",
                 source=HfSource(UPSTREAM_REPO, UPSTREAM_REVISION, ("train.jsonl",), SourceFormat.JSONL),
                 convert=convert,
-                version="1",
+                version="2",
                 intended_use=IntendedUse.TRAIN,
                 controls=Controls(golden=golden),
                 grader=GRADER_PACKAGES,
