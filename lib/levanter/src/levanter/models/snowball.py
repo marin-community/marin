@@ -1211,20 +1211,18 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         hidden = self.transformer.token_embed.at[tokens].get(out_sharding=_activation_spec())
         hidden = self.transformer.embed_gated_norm(self.transformer.embed_norm(hidden))
         token_valid = jnp.arange(tokens.shape[0]) < batch_info.num_new_tokens
+
+        def decode_layer(block, hidden, cache, use_long):
+            return block.decode(
+                hidden, cache, batch_info, pos_ids.array, use_long, token_valid, implementation=self._paged_attention
+            )
+
         unroll = self._unroll_decode and batch_info.is_decode
         if isinstance(kv_cache, ListCache) and unroll:
             layers = []
             for layer_index, (block, cache) in enumerate(zip(self.transformer.blocks, kv_cache, strict=True)):
                 use_long = _is_long_attention_layer(layer_index, num_layers)
-                hidden, cache = self._inference_block(block).decode(
-                    hidden,
-                    cache,
-                    batch_info,
-                    pos_ids.array,
-                    use_long,
-                    token_valid,
-                    implementation=self._paged_attention,
-                )
+                hidden, cache = decode_layer(self._inference_block(block), hidden, cache, use_long)
                 layers.append(cache)
             return hidden, ListCache(tuple(layers))
 
@@ -1236,9 +1234,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             layer, block, use_long = layer_data
             layer_pages = jax.lax.dynamic_index_in_dim(pages, layer, keepdims=False)
             cache = KvPageCache(hax.named(layer_pages, cache_axes))
-            x, cache = block.decode(
-                x, cache, batch_info, pos_ids.array, use_long, token_valid, implementation=self._paged_attention
-            )
+            x, cache = decode_layer(block, x, cache, use_long)
             pages = jax.lax.dynamic_update_index_in_dim(pages, cache.kv_pages.array, layer, axis=0)
             return (x, pages), None
 
