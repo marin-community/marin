@@ -50,6 +50,7 @@ from taskcompendium.models import (
     ReasoningMarkupPolicy,
     ResourceGroups,
     TaskSpec,
+    TextMessage,
 )
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
@@ -395,7 +396,35 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
 
 
 def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    return _text_scored(row, context, ("mcqa_simple_agent",), MCQA_GRADE)
+    request = text_request(row.data, ("mcqa_simple_agent",))
+    if isinstance(request, ImportRejection):
+        return request
+    return _scored(row, _unescape_template_braces(request), MCQA_GRADE, context)
+
+
+def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
+    """Unescape the answer regex's doubled braces when the prompt shows single ones.
+
+    Source prompts are filled from ``str.format`` templates, which show ``{{X}}`` as ``{X}``. Some rows wrote
+    ``output_regex`` against the template text, so the regex rejects an answer written as the prompt shows it.
+    """
+    template = request.contract.get("template_metadata")
+    if not isinstance(template, dict):
+        return request
+    pattern = template.get("output_regex")
+    if not isinstance(pattern, str) or r"\{\{" not in pattern:
+        return request
+    if any("{{" in event.content for event in request.context.events if isinstance(event, TextMessage)):
+        return request
+    repaired = pattern.replace(r"\{\{", r"\{").replace(r"\}\}", r"\}")
+    change = NormalizationChange(
+        field="template_metadata.output_regex",
+        reason="Match the single braces the prompt shows; the regex kept its str.format template's doubled braces",
+        original=pattern,
+        replacement=repaired,
+    )
+    contract = {**request.contract, "template_metadata": {**template, "output_regex": repaired}}
+    return replace(request, contract=contract, changes=(*request.changes, change))
 
 
 def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
