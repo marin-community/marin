@@ -89,7 +89,7 @@ class EvaluationResult(Artifact):
     results_paths: tuple[str, ...]
 
 
-def run_eval_pipeline_step(config: EvalStepConfig, *, timeout: float | None = None) -> EvaluationResult:
+def run_eval_pipeline_step(config: EvalStepConfig, *, timeout: float = float("inf")) -> EvaluationResult:
     spec = LaunchSpec(
         model=config.model,
         evals=config.evals,
@@ -115,10 +115,9 @@ def run_eval_pipeline_step(config: EvalStepConfig, *, timeout: float | None = No
         run_ids=run_ids,
         results_paths=(),
     )
-    if timeout is not None:
-        (StoragePath(config.artifact_path) / EVALUATION_SUBMISSION_FILE).write_text(result.model_dump_json())
+    (StoragePath(config.artifact_path) / EVALUATION_SUBMISSION_FILE).write_text(result.model_dump_json())
     try:
-        submitted.job.wait(timeout=timeout if timeout is not None else float("inf"))
+        submitted.job.wait(timeout=timeout)
     except TimeoutError:
         submitted.job.cancel()
         raise

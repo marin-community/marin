@@ -1203,6 +1203,14 @@ def command(
                 hours = layout.coordinator_timeout_hours + math.ceil(sft_model.task_timeout_seconds / 3600)
                 layout = replace(layout, coordinator_timeout_hours=hours)
                 preset = replace(preset, recipe=replace(preset.recipe, layout=layout))
+        mini_size = "full" if mini_during_run else mini
+        if mini_size is not None:
+            from experiments.post_training import rl_mini  # noqa: PLC0415 - optional evaluation dependencies
+
+            layout = preset.recipe.layout
+            hours = math.ceil(rl_mini.MINI_TIMEOUT_SECONDS * (2 if mini_during_run else 1) / 3600)
+            layout = replace(layout, coordinator_timeout_hours=layout.coordinator_timeout_hours + hours)
+            preset = replace(preset, recipe=replace(preset.recipe, layout=layout))
         context.meta["rl_preset"] = preset
         if resume_name is not None:
             _check_resume(preset, has_init=init is not None or init_name is not None)
@@ -1238,10 +1246,7 @@ def command(
         )
         assert run.inputs is not None
         scored: tuple[ArtifactStep, ...] = ()
-        mini_size = "full" if mini_during_run else mini
         if mini_size is not None:
-            from experiments.post_training import rl_mini  # noqa: PLC0415 - optional evaluation dependencies
-
             serving_key = rl_mini.MINI_SERVING.get(table.model)
             if serving_key is None:
                 raise click.BadParameter(f"No mini serving profile for {table.model}", param_hint="--mini")

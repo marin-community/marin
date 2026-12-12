@@ -677,6 +677,8 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
     assert launched.exit_code == 0, launched.output
     submission = client.submit.call_args.kwargs
     assert submission["entrypoint"].command == ["python", "-m", module, *argv]
+    training_hours = MOCHI.by_name[preset].recipe.layout.coordinator_timeout_hours
+    assert submission["timeout"].to_seconds() == (training_hours + (11 if during_run else 6)) * 3600
     environment = submission["environment"]
     assert {name: environment.secrets[name] for name in mini_secrets} == {name: name.lower() for name in mini_secrets}
     assert not mini_secrets & environment.env_vars.keys()

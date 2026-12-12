@@ -24,6 +24,7 @@ from experiments.evaluation.pipeline import EvaluationResult, run_eval_pipeline_
 from experiments.post_training.skyrl_evaluation import evaluate_model
 
 MINI_VERSION = "2026.11.30"
+# Two serial groups of either mini fit within the 12-hour storage key lifetime.
 MINI_TIMEOUT_SECONDS = 5 * 3600 + 1800
 MINI_CONFIG_DIR = Path(__file__).resolve().parents[1] / "evaluation/configs/mini_2026_11_30"
 MINI_LITE_EVALUATIONS = (
