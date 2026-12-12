@@ -167,8 +167,8 @@ def build_from_datasets(
     def _write_shard(records, shard_info):
         """Write one shard and emit ``(path, exemplar)``.
 
-        ``exemplar`` is ``None`` for empty shards and for skipped (already-written)
-        shards; the coordinator picks the first non-``None`` one for consolidation.
+        ``exemplar`` is ``None`` for skipped (already-written) shards; the coordinator
+        picks the first non-``None`` one for consolidation. An empty shard emits nothing.
         """
         shard_path = format_shard_path(output_pattern, shard_info.shard_idx, shard_info.total_shards)
         if skip_existing:
@@ -177,8 +177,9 @@ def build_from_datasets(
                 yield (shard_path, None)
                 return
         result = write_levanter_cache(records, shard_path, **write_kwargs)
-        exemplar = result["exemplar"]
-        yield (shard_path, _structural_exemplar(exemplar) if exemplar is not None else None)
+        # A shard with no records writes no cache, so there is nothing to consolidate.
+        if result["count"]:
+            yield (shard_path, _structural_exemplar(result["exemplar"]))
 
     temp_shards = dataset.map(_strip_join_columns).map_shard(_write_shard)
 
