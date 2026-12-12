@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import threading
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import wraps
 from typing import Any
+
+from loguru import logger
 
 
 HTTP_BRIDGE_OUTCOME_METRIC = "request_outcome"
+_ACTIVITY_READINESS_TIMEOUT_SECONDS = 1.0
 HTTP_BRIDGE_SUMMARY_BOUNDS = {
     "event_loop_lag_seconds": (0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0),
     "response_bytes": (1_024, 4_096, 16_384, 65_536, 262_144, 1_048_576),
@@ -109,6 +115,80 @@ class VLLMIntervalStats:
 
 
 @dataclass(frozen=True)
+class VLLMEngineActivitySnapshot:
+    ready_seconds: float
+    idle_seconds: float
+    timestamp_ms: int
+
+
+class VLLMEngineActivity:
+    """Accumulate time in the local vLLM frontend's serving and idle states."""
+
+    def __init__(self) -> None:
+        self._since = time.monotonic_ns()
+        self._ready_ns = 0
+        self._idle_ns = 0
+        self._timestamp_ms = 0
+        self._ready = True
+        self._pending = False
+
+    def _advance(self, now: int) -> None:
+        elapsed = now - self._since
+        if self._ready:
+            self._ready_ns += elapsed
+            if not self._pending:
+                self._idle_ns += elapsed
+        self._since = now
+
+    def set_ready(self, ready: bool) -> None:
+        self._advance(time.monotonic_ns())
+        self._ready = ready
+
+    async def refresh_readiness(self, is_sleeping: Callable[[], Awaitable[bool]]) -> None:
+        """Observe the native state after an operation with uncertain readiness."""
+        try:
+            async with asyncio.timeout(_ACTIVITY_READINESS_TIMEOUT_SECONDS):
+                sleeping = await is_sleeping()
+        except Exception as error:
+            self.set_ready(False)
+            logger.warning("Inference activity clock paused after vLLM readiness check failed: {!r}", error)
+        else:
+            self.set_ready(not sleeping)
+
+    async def suspend(self, operation: Awaitable[None], is_sleeping: Callable[[], Awaitable[bool]]) -> None:
+        """Exclude a pause or sleep operation from the serving window."""
+        self.set_ready(False)
+        try:
+            await operation
+        except (Exception, asyncio.CancelledError):
+            await self.refresh_readiness(is_sleeping)
+            raise
+
+    def observe_requests[**P, T](
+        self, operation: Callable[P, T], has_pending: Callable[[], bool]
+    ) -> Callable[P, T]:
+        """Observe the request registry after a synchronous vLLM mutation."""
+
+        @wraps(operation)
+        def observed(*args: P.args, **kwargs: P.kwargs) -> T:
+            try:
+                return operation(*args, **kwargs)
+            finally:
+                pending = has_pending()
+                if pending != self._pending:
+                    self._advance(time.monotonic_ns())
+                    self._pending = pending
+
+        return observed
+
+    def snapshot(self) -> VLLMEngineActivitySnapshot:
+        self._advance(time.monotonic_ns())
+        # Keep observations distinct during clock adjustments or same-millisecond reads.
+        self._timestamp_ms = max(self._timestamp_ms + 1, time.time_ns() // 1_000_000)
+        return VLLMEngineActivitySnapshot(self._ready_ns / 1e9, self._idle_ns / 1e9, self._timestamp_ms)
+
+
+@dataclass(frozen=True)
 class VLLMEngineStatsSnapshot:
     engine_id: str
     timestamp: float
@@ -117,6 +197,7 @@ class VLLMEngineStatsSnapshot:
     interval: VLLMIntervalStats
     attributes: Mapping[str, str] = field(default_factory=dict)
     histograms: tuple[VLLMHistogramSnapshot, ...] = ()
+    activity: VLLMEngineActivitySnapshot | None = None
 
 
 @dataclass(frozen=True)
