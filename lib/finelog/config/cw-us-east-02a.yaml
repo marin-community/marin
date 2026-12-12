@@ -28,4 +28,3 @@ forwarding:
   cluster: cw-us-east-02a
   signing_key:
     - file:/run/rigging/secrets/FINELOG_SIGNING_KEY
-    - gcp-secret://projects/748532799086/secrets/finelog-cw-us-east-02a-signing-key/versions/1

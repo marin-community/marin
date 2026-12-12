@@ -1,7 +1,7 @@
 # Internal onboarding
 
-This page is for Marin team members who need access to the shared GCP and
-CoreWeave infrastructure. External contributors should start with
+This page is for Marin team members who need access to the shared CoreWeave
+infrastructure. External contributors should start with
 [Installation](../tutorials/installation.md) and
 [Contributing to Marin](contributing.md).
 
@@ -28,11 +28,10 @@ the Marin checkout so it can read current project instructions.
 Ask a Marin infrastructure maintainer for the access your work requires:
 
 - Write access to `marin-community/marin` on GitHub.
-- The `Marin Dev` role in the `hai-gcp-models` GCP project.
-- Access to the Marin Iris hub through Cloudflare Access.
+- Access to the Marin Iris hub (`https://iris.oa.dev`) through Cloudflare Access (`openathena.ai` SSO).
 - Access to the `marin-community` Weights & Biases entity.
-- Access to temporary CoreWeave S3 credentials if you inspect GPU job outputs.
-  Iris authorizes and schedules the GPU job separately.
+- Access to temporary CoreWeave S3 credentials via `iris --cluster=marin auth cw-s3-creds`
+  if you inspect GPU job outputs. Iris authorizes and schedules the GPU job separately.
 
 Create a Hugging Face account and accept the licenses for any gated models or
 datasets you need. Follow [Credentials for Iris jobs](../tutorials/installation.md#credentials-for-iris-jobs)
@@ -50,24 +49,20 @@ peer's controller after changing the allowlist; a successful hub login or
 
 ### Pulumi operators
 
-Running `pulumi up` for the `marin` GCP stack requires elevated access outside
-ordinary developer onboarding. An operator needs both project custom roles:
+Running `pulumi up` for active CoreWeave infrastructure stacks (`infra/control-plane`,
+`infra/openbao-config`, `infra/pulumi`, `infra/finelog`, `infra/loom-cw`,
+`infra/buckets`, `infra/pulumi/github`) requires elevated access outside
+ordinary developer onboarding:
 
-- `projects/hai-gcp-models/roles/marindev`
-- `projects/hai-gcp-models/roles/marinPulumiAdmin`
+- CoreWeave kubeconfig (`~/.kube/coreweave-iris`) with contexts for the target CKS clusters.
+- CoreWeave S3 access to the `s3://marin-iac-state` Pulumi state bucket.
+- OpenBao `operator-admin` access (listed in `operatorEmails` in
+  `infra/openbao-config/Pulumi.cw-us-east-02a.yaml`) to read `secret/marin/pulumi`.
+- Cloudflare API token for stacks that manage DNS or Zero Trust Access.
 
-`marinPulumiAdmin` can change resource-scoped IAM policy. Grant it only to
-trusted operators of the `marin` stack. A maintainer adds an operator through
-the [Pulumi user-grant workflow](https://github.com/marin-community/marin/blob/main/infra/pulumi/README.md#user-grants):
-`add-grant` creates a PR with the encrypted principal and role bindings. A
-separate reviewer runs `review-grant`, confirms the decrypted grant, merges the
-PR, and applies the `marin` stack. Do not store a plaintext email in the public
-repository or change the managed IAM bindings with `gcloud`.
-
-The onboarding agent should verify both live role bindings, local Pulumi
-tooling, and read access to the Pulumi state. It must not run `pulumi up` as an
-access check. CoreWeave stacks also require the kubeconfig credentials described
-in the Pulumi infrastructure guide.
+See [CoreWeave operations](../ops/coreweave-operations.md#2-running-pulumi-against-coreweave-s3)
+for exact operator setup. The onboarding agent should verify local Pulumi
+tooling and read access only; it must not run `pulumi up` as an access check.
 
 ## What humans should read
 
