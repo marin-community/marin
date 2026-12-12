@@ -8,6 +8,7 @@ from experiments.post_training.task_curation.datasets import (
     campaign_releases,
     facet_terminal,
     fweindel,
+    leetcode_dataset,
     nemo_tool_calls,
     structure_closure,
     taskforge,
@@ -57,6 +58,7 @@ def all_sources() -> dict[str, RlDataSource]:
             evaluation_sources.setdefault(source.info.id, source)
     sources = [
         *evaluation_sources.values(),
+        leetcode_dataset.source(("LeetCodeDataset-train.jsonl",)),
         *skyrl_math.sources(),
         *skyrl_code.sources(),
         *skyrl_ifeval.sources(),
