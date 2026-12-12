@@ -97,6 +97,8 @@ CLAIMED_MARKER = "SHELLBOX_CLAIMED"
 CLIPPED_OUTPUT_SUFFIX = ".limited"
 PROVIDER_DIAGNOSTIC_CHAR_LIMIT = 4096
 DISK_FULL_MESSAGE = os.strerror(errno.ENOSPC)
+# Go context errors in a sandbox's error reason: the provider stopped the build, not the task's Dockerfile.
+PROVIDER_BUILD_INTERRUPTIONS = ("context canceled", "context deadline exceeded")
 MISSING_CONTAINER_IP_MESSAGE = "no IP address found"
 # Daytona's runner answers 400 with these when its Docker daemon cannot inspect a started sandbox's container.
 CONTAINER_INSPECT_FAILURE_MESSAGE = "failed to inspect sandbox container"
@@ -136,6 +138,8 @@ async def _create_sandbox(
 
     Raises:
         MachineUnavailable: Daytona removed the sandbox before it started.
+        MachineTerminated: The sandbox entered an error state, or a build failure the task's own image cannot
+            explain.
         ConnectionError: A request still failed in transit after its retries, or Daytona answered other than by
             refusing it in its JSON error format, such as with a gateway's error page.
     """
@@ -180,13 +184,43 @@ async def _create_sandbox(
                 raise
             await retry_or_raise(error, "Lost the connection to Daytona creating")
         except DaytonaError as error:
-            # An error without a response, such as a sandbox that entered its error state, or the API's own refusal,
-            # such as of an invalid sandbox spec, is the provider's verdict.
-            if error.status_code is None or (
-                error.status_code < HTTPStatus.INTERNAL_SERVER_ERROR and _json_error_response(error)
-            ):
+            # The SDK reports a sandbox that failed to start without a status code; its state names the failure.
+            if error.status_code is None:
+                failure = await _provider_start_failure(client, params, error)
+                if failure is not None:
+                    raise MachineTerminated(f"Daytona sandbox {params.name} {failure}: {error}") from error
+                raise
+            # The API's own refusal, such as of an invalid sandbox spec, is the provider's verdict.
+            if error.status_code < HTTPStatus.INTERNAL_SERVER_ERROR and _json_error_response(error):
                 raise
             await retry_or_raise(error, "Daytona failed to create")
+
+
+async def _provider_start_failure(
+    client: AsyncDaytona, params: CreateSandboxFromSnapshotParams | CreateSandboxFromImageParams, error: DaytonaError
+) -> str | None:
+    """Describe how the sandbox ``params`` names failed to start on the provider's side, or return None.
+
+    ``ERROR`` is a provider failure. ``BUILD_FAILED`` is one for a snapshot, whose image was already built, or when
+    the provider interrupted the build; otherwise a sandbox built from an image failed on the task's own Dockerfile,
+    which a retry cannot repair. A failed state lookup is recorded as a note on ``error``.
+    """
+    assert params.name is not None
+    try:
+        sandbox = await client.get(params.name)
+    except DaytonaError as lookup_error:
+        error.add_note(f"Reading the state of Daytona sandbox {params.name} also failed: {lookup_error}")
+        return None
+    if sandbox.state == SandboxState.ERROR:
+        return f"entered its error state ({sandbox.error_reason})"
+    if sandbox.state != SandboxState.BUILD_FAILED:
+        return None
+    reason = sandbox.error_reason or ""
+    if isinstance(params, CreateSandboxFromSnapshotParams) or any(
+        interruption in reason.lower() for interruption in PROVIDER_BUILD_INTERRUPTIONS
+    ):
+        return f"failed its build ({reason})"
+    return None
 
 
 async def _keep_active(sandbox: AsyncSandbox, interval: float) -> None:
@@ -842,10 +876,20 @@ class DaytonaMachine(ProcessMachine):
 
 async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None = CONTROL_CWD) -> ExecuteResponse:
     """Run a root command in a started sandbox, repeating a request that failed in transit until the caller's
-    deadline: a sandbox's first commands can take longer than one request to answer."""
-    return await retry_transient(
-        lambda: sandbox.process.exec(_control_command(script), cwd=cwd, timeout=INTERRUPT_TIMEOUT), retries=math.inf
-    )
+    deadline: a sandbox's first commands can take longer than one request to answer.
+
+    Raises:
+        ConnectionError: Daytona's runner cannot reach the new sandbox's container, which a new sandbox can repair.
+    """
+    try:
+        return await retry_transient(
+            lambda: sandbox.process.exec(_control_command(script), cwd=cwd, timeout=INTERRUPT_TIMEOUT),
+            retries=math.inf,
+        )
+    except DaytonaError as error:
+        if not _runner_fault(error):
+            raise
+        raise ConnectionError(f"Daytona cannot reach new sandbox {sandbox.id}: {error}") from error
 
 
 async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
