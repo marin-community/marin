@@ -191,10 +191,8 @@ function followHash() {
   }
   const view = params.get('view') ?? (Object.entries(URL_CONTROLS).some(([key, [id]]) => params.has(key) && $(id).closest('#run-filters')) ? 'runs' : 'overview');
   activeView = ['presets', 'runs', 'compute'].includes(view) ? view : 'overview';
-  document.body.dataset.view = activeView;
   if (comparisons && !['presets', 'runs'].includes(activeView)) setComparison(false);
-  for (const button of document.querySelectorAll('[data-view]')) {
-    if (button.tagName !== 'BUTTON') continue;
+  for (const button of document.querySelectorAll('.tracker-nav button[data-view]')) {
     if (button.dataset.view === activeView) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
@@ -230,6 +228,8 @@ function render() {
   $('runs-panel').hidden = !showTable;
   $('run-filters').hidden = !showTable;
   $('plot-options').hidden = activeView !== 'presets';
+  $('control-health').hidden = activeView !== 'overview';
+  $('compute-panel').hidden = activeView !== 'compute';
   if (showPlots && preset.length) {
     const requested = hashParams().get('preset');
     if ([...preset.options].some(({ value }) => value === requested)) preset.value = requested;
@@ -292,8 +292,8 @@ function renderPlots(history) {
   plotted.width = root.clientWidth;
   const key = [branch.value, axis, family, showBranches, detailed ? trend : null, plotted.width];
   let chart = charts.get(activeView);
-  if (detailed && !trend) chart = charts.get('overview') ?? chart;
-  if ((!detailed || trend || !chart) && !sameValues(chart?.key, key)) {
+  if (detailed && !trend && charts.get('overview')?.key.at(-1) === plotted.width) chart = charts.get('overview');
+  if ((!detailed || trend || chart?.key.at(-1) !== plotted.width) && !sameValues(chart?.key, key)) {
     const container = element('div', null, { class: 'progress-group' });
     for (const entry of charts.values()) entry.container.hidden = true;
     if (charts.has(activeView)) charts.get(activeView).container.replaceWith(container);
@@ -404,14 +404,12 @@ async function loadView(refreshHealth = false) {
   const busy = (id, value) => { $(id).setAttribute('aria-busy', value); };
   try {
     if (view === 'overview' && (!$('control-health').childElementCount || refreshHealth)) {
-      $('control-health').hidden = false;
       busy('control-health', true);
       const data = await fetchView('control-health');
       if (stillCurrent()) {
         showHealth($('control-health'), data, route, (model, preset) => viewRoute('presets', JSON.stringify([model, preset])));
       }
     } else if (view === 'compute' && !$('compute-panel').childElementCount) {
-      $('compute-panel').hidden = false;
       busy('compute-panel', true);
       const data = await fetchView('compute');
       if (stillCurrent()) {
@@ -425,11 +423,12 @@ async function loadView(refreshHealth = false) {
       const data = await fetchView('trend?' + new URLSearchParams({ model, preset: name }));
       if (stillCurrent() && plotted?.preset === preset && !plotted.trend) {
         const attempts = new Map(plotted.history.map((run) => [attemptKey(run), run]));
-        plotted.trend = new Map();
+        const trend = new Map();
         for (const [run_id, attempt_id, points, marker] of data) {
           const run = attempts.get(attemptKey({ run_id, attempt_id }));
-          if (run) plotted.trend.set(run, { points, marker });
+          if (run) trend.set(run, { points, marker });
         }
+        plotted.trend = trend;
         render();
       }
     }
@@ -512,8 +511,6 @@ async function refresh() {
     plotted = null;
     tableRendered = null;
     for (const id of ['attempts', 'progress-charts', 'control-health', 'compute-panel']) $(id).replaceChildren();
-    $('control-health').hidden = true;
-    $('compute-panel').hidden = true;
     controlModels = new Set(runs.filter((run) => run.model && run.is_control && run.branch === 'main').map((run) => run.model));
     histories = new Map();
     const choices = new Map();
@@ -601,7 +598,7 @@ $('run-detail').addEventListener('click', (event) => {
 });
 window.addEventListener('hashchange', followHash);
 new ResizeObserver(([entry]) => {
-  const width = Math.round(entry.contentRect.width);
+  const width = entry.target.clientWidth;
   if (width && plotted && plotted.width !== width && ['overview', 'presets'].includes(activeView)) render();
 }).observe($('progress-charts'));
 themePreference();

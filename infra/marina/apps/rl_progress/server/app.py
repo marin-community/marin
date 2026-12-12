@@ -505,10 +505,13 @@ def create_api(services):
     def trend(model: str, preset: str) -> Response:
         with engine.connect() as connection:
             stored = connection.execute(
-                text("SELECT projection ->> 'trend' FROM rl_tracker_views WHERE model = :model AND preset = :preset"),
+                text(
+                    "SELECT CAST(projection -> 'trend' AS text) FROM rl_tracker_views "
+                    "WHERE model = :model AND preset = :preset"
+                ),
                 {"model": model, "preset": preset},
             ).scalar_one_or_none()
-        return Response(stored or "[]", media_type="application/json")
+        return Response("[]" if stored in (None, "null") else stored, media_type="application/json")
 
     @api.get("/compute")
     def compute():

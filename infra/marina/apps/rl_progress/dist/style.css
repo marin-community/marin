@@ -135,7 +135,7 @@ figcaption { font-weight: 600; }
 .progress-group:not(.show-band) .control-band, .progress-group:not(.show-initial) .start-line { display: none; }
 #chart-tip { position: fixed; z-index: 10; max-width: min(28rem, calc(100vw - var(--s4))); padding: var(--s2) var(--s3); border-radius: var(--radius); font-size: var(--xs); background: var(--tip-bg); color: var(--tip-text); overflow-wrap: anywhere; pointer-events: none; }
 #progress-charts { position: relative; }
-#progress-charts > [hidden], main > .panel[hidden], body:not([data-view="overview"]) #control-health, body:not([data-view="compute"]) #compute-panel {
+#progress-charts > [hidden], main > .panel[hidden] {
   display: block !important; position: absolute; inset: 0 var(--s6) auto; visibility: hidden; content-visibility: hidden; pointer-events: none;
 }
 #progress-charts > [hidden] { inset-inline: 0; }
@@ -146,6 +146,6 @@ figcaption { font-weight: 600; }
 }
 @media (max-width: 700px) {
   main, .panel { padding: var(--s4); }
-  main > .panel[hidden], body:not([data-view="overview"]) #control-health, body:not([data-view="compute"]) #compute-panel { inset-inline: var(--s4); }
+  main > .panel[hidden] { inset-inline: var(--s4); }
   .dialog-heading, .dialog-scroll { padding: var(--s3) var(--s4); }
 }
