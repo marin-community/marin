@@ -66,7 +66,11 @@ from skyrl_train.inference_engines.base import (
     request_id_for_session,
 )
 from skyrl_train.inference_engines.response_topk import select_flat_response_topk, select_response_topk
-from skyrl_train.inference_engines.vllm.compact_chat import CompactChatEngineClient, chat_capture_width
+from skyrl_train.inference_engines.vllm.compact_chat import (
+    CHAT_COMPLETIONS_ENDPOINT,
+    CompactChatEngineClient,
+    chat_capture_width,
+)
 from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
 from marinskyrl.inference_placement import InferenceWorkerPlacement
 from skyrl_train.inference_engines.placement import inference_worker_placement
@@ -1617,7 +1621,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
 
     async def _handle_openai_request(self, request_payload: Dict[str, Any], endpoint: str) -> Dict[str, Any]:
         """Handle OpenAI API request."""
-        assert endpoint in ["/chat/completions", "/completions"]
+        assert endpoint in [CHAT_COMPLETIONS_ENDPOINT, "/completions"]
 
         body = request_payload.get("json", {})
         headers = request_payload.get("headers", {})
@@ -1633,7 +1637,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
                 body, self._openai_sampling_params, self._validate_rollout_logprob_sampling, capture_width=capture_width
             )
             exact_prompt_token_ids = body.pop(EXACT_PROMPT_TOKEN_IDS_KEY, None)
-            if endpoint == "/chat/completions":
+            if endpoint == CHAT_COMPLETIONS_ENDPOINT:
                 request = ChatCompletionRequest(**body)
             else:
                 request = CompletionRequest(**body)
@@ -1645,7 +1649,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         try:
             # Create a minimal request-like object with attributes used by vLLM
             minimal_request = _MinimalRequest(headers)
-            if endpoint == "/chat/completions":
+            if endpoint == CHAT_COMPLETIONS_ENDPOINT:
                 response = await self.openai_serving_chat.complete(
                     request, minimal_request, exact_prompt_token_ids, capture_width
                 )
@@ -1660,7 +1664,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
             choice = response["choices"][0]
             # vLLM generates a chat completion under its response id, which parallel samples share.
             if (
-                endpoint == "/chat/completions"
+                endpoint == CHAT_COMPLETIONS_ENDPOINT
                 and len(response["choices"]) == 1
                 and choice.get("token_ids") is not None
             ):
@@ -1717,7 +1721,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         Constructs a minimal request-like object for vLLM's openai_serving_chat.
         Returns a plain dict containing either a chat response or a serving error.
         """
-        return await self._handle_openai_request(request_payload, endpoint="/chat/completions")
+        return await self._handle_openai_request(request_payload, endpoint=CHAT_COMPLETIONS_ENDPOINT)
 
     async def tokenize(self, request_payload: Dict[str, Any]) -> Dict[str, Any]:
         """Return vLLM's native chat-tokenization response."""

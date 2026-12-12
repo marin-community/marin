@@ -10,6 +10,7 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 from omegaconf import OmegaConf
 
+from skyrl_train.dataset.replay_buffer import CandidateEvidence
 from skyrl_train.objective.losses import ppo_policy_loss
 from skyrl_train.objective.score_centering import ppo_tis_score_centering_correction
 from skyrl_train.distributed.dispatch import ActorInfo, MeshRank, concatenate_outputs_after_mesh_dispatch
@@ -21,19 +22,22 @@ stub_megatron_modules()
 from skyrl_train.workers.megatron import megatron_model_wrapper as mmw  # noqa: E402
 
 
+CP_SIZE = 5
+
+
 def _packed_cp_reference(rank, rendezvous):
     """Compare packed scoring and shard-summed SC gradients with a dense policy."""
     dist.init_process_group(
-        "gloo", init_method=f"file://{rendezvous}", rank=rank, world_size=5, timeout=timedelta(seconds=45)
+        "gloo", init_method=f"file://{rendezvous}", rank=rank, world_size=CP_SIZE, timeout=timedelta(seconds=45)
     )
     singleton = None
-    for owner in range(5):
+    for owner in range(CP_SIZE):
         group = dist.new_group([owner])
         if owner == rank:
             singleton = group
     try:
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(mmw.mpu, "get_context_parallel_world_size", lambda: 5, raising=False)
+            patch.setattr(mmw.mpu, "get_context_parallel_world_size", lambda: CP_SIZE, raising=False)
             patch.setattr(mmw.mpu, "get_context_parallel_rank", lambda: rank, raising=False)
             patch.setattr(mmw.mpu, "get_context_parallel_group", lambda: dist.group.WORLD, raising=False)
             patch.setattr(mmw.mpu, "get_tensor_model_parallel_world_size", lambda: 1, raising=False)
@@ -141,7 +145,7 @@ def _packed_cp_reference(rank, rendezvous):
 
 
 def test_packed_cp5_selected_scores_and_centering_gradients_match_dense(tmp_path):
-    mp.spawn(_packed_cp_reference, args=(str(tmp_path / "cp-store"),), nprocs=5, join=True)
+    mp.spawn(_packed_cp_reference, args=(str(tmp_path / "cp-store"),), nprocs=CP_SIZE, join=True)
 
 
 @pytest.fixture
@@ -344,9 +348,7 @@ def test_training_centering_matches_dense_value_and_gradient(megatron_wrapper, c
         rollout_action_logprobs=behavior_chosen,
         response_span_tags=torch.tensor([[0, 1, 0]]).expand(6, 3),
         correction_weights=(old_chosen - behavior_chosen).exp().clamp(max=1.3),
-        score_topk_indices=candidates,
-        score_old_logprobs=old_head,
-        score_behavior_logprobs=behavior_head,
+        score_evidence=CandidateEvidence(candidates, old_head, behavior_head),
     )
     # Unequal response weights must use the whole step's denominator even when
     # the scheduler divides accumulated gradients by the microbatch count.
@@ -355,6 +357,7 @@ def test_training_centering_matches_dense_value_and_gradient(megatron_wrapper, c
         micros = [
             replace(
                 micro,
+                score_evidence=CandidateEvidence(*(tensor[part] for tensor in micro.score_evidence)),
                 **{
                     field.name: value[part]
                     for field in fields(micro)

@@ -10,7 +10,7 @@ import torch
 from jaxtyping import Float, Integer
 
 from skyrl_train.dataset.routed_expert_batch import RoutedExpertRows
-from skyrl_train.dataset.replay_buffer import Experience
+from skyrl_train.dataset.replay_buffer import CandidateEvidence, Experience
 from skyrl_train.ftpo import FTPOTargets
 from skyrl_train.distillation import distillation_input_from_tensors
 
@@ -351,6 +351,7 @@ class TrainingInput(TypedDict, total=False):
     rewards: Optional[Float[torch.Tensor, "batch_size seq_len"]]
     rollout_logprobs: Optional[Float[torch.Tensor, "batch_size seq_len"]]
     correction_weights: Optional[Float[torch.Tensor, "batch_size seq_len"]]
+    # Score centering is independent of the teacher/FTPO fields below.
     score_topk_indices: Optional[Integer[torch.Tensor, "batch_size seq_len top_k"]]
     score_old_logprobs: Optional[Float[torch.Tensor, "batch_size seq_len top_k"]]
     score_behavior_logprobs: Optional[Float[torch.Tensor, "batch_size seq_len top_k"]]
@@ -524,9 +525,11 @@ class TrainingBatchIterator(Iterator[Experience]):
             num_actions=batch.metadata["response_length"],
             rollout_logprobs=batch.get("rollout_logprobs"),
             correction_weights=batch.get("correction_weights"),
-            score_topk_indices=batch.get("score_topk_indices"),
-            score_old_logprobs=batch.get("score_old_logprobs"),
-            score_behavior_logprobs=batch.get("score_behavior_logprobs"),
+            score_evidence=CandidateEvidence(
+                batch["score_topk_indices"], batch["score_old_logprobs"], batch["score_behavior_logprobs"]
+            )
+            if "score_topk_indices" in batch
+            else None,
             distillation=None
             if "ftpo_chosen_mask" in batch
             else distillation_input_from_tensors(

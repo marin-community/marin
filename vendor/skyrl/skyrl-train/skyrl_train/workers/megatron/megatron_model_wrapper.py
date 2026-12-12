@@ -27,6 +27,7 @@ from skyrl_train.distillation import (
     INVALID_TOPK_INDEX,
 )
 from skyrl_train.models.megatron_router_replay import MegatronRouterReplay
+from skyrl_train.dataset.replay_buffer import CandidateEvidence
 from skyrl_train.config.objective_spec import topk_loss_params, score_centering_config
 from skyrl_train.config.ftpo import ftpo_config
 from skyrl_train.objective.objective import (
@@ -116,9 +117,7 @@ class MegatronPolicyMicroBatch:
     correction_weights: Optional[torch.Tensor] = None
     rollout_routed_experts: Optional[torch.Tensor] = None
     pair_roles: Optional[torch.Tensor] = None
-    score_topk_indices: Optional[torch.Tensor] = None
-    score_old_logprobs: Optional[torch.Tensor] = None
-    score_behavior_logprobs: Optional[torch.Tensor] = None
+    score_evidence: CandidateEvidence | None = None
 
 
 class MegatronModelWrapper:
@@ -754,25 +753,20 @@ class MegatronModelWrapper:
                     token_entropies = token_entropies.detach()
                 action_log_probs = token_logprobs[:, -num_actions:]
             else:
+                evidence = data.score_evidence if centering is not None else None
                 response = self._response_logprobs(
                     logits,
                     sequences,
                     data.attention_mask,
                     num_actions,
                     packed_seq_params,
-                    data.score_topk_indices if centering is not None else None,
+                    evidence.ids if evidence is not None else None,
                 )
                 action_log_probs = response.scores
                 if centering is not None:
-                    if (
-                        response.selected_logprobs is None
-                        or data.score_old_logprobs is None
-                        or data.score_behavior_logprobs is None
-                    ):
+                    if response.selected_logprobs is None or evidence is None:
                         raise ValueError("score centering requires aligned current, pre-update and behavior scores")
-                    candidates = CandidateScores(
-                        response.selected_logprobs, data.score_old_logprobs, data.score_behavior_logprobs
-                    )
+                    candidates = CandidateScores(response.selected_logprobs, evidence.pre_update, evidence.behavior)
 
             structural = None
             if data.ftpo is not None and data.ftpo.weights is not None:

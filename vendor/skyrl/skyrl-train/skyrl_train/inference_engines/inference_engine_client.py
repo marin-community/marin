@@ -1420,13 +1420,10 @@ def _parse_partial_response_and_inplace_update_accum(
                 raise ValueError("Chat retry prompt does not match accumulated token IDs")
         if response_top_k is not None:
             selected = choice.get(CHOICE_TOPK_KEY)
-            shape = (new_completion_tokens, response_top_k)
             if (
                 selected is None
                 or len(choice.get("token_ids", [])) != new_completion_tokens
-                or len(selected.sampled_logprobs) != new_completion_tokens
-                or selected.topk_indices.shape != shape
-                or selected.topk_logprobs.shape != shape
+                or not selected.aligned(new_completion_tokens, response_top_k)
             ):
                 raise ValueError("Compact response top-K capture is incomplete across chat retries")
             accum.response_topk.append(selected)
