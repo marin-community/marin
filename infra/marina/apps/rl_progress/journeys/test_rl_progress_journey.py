@@ -594,3 +594,11 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
             "0",
         ]
     )
+    for day, score in ((6, 0.45), (7, 0.5), (9, 0.46)):
+        record = attempt(f"band-control-{day}", day, score) | {"preset_version": controls[0]["preset_version"]}
+        response = page.request.post(api, data=record)
+        assert response.ok, response.text()
+    page.reload(wait_until="domcontentloaded")
+    page.get_by_role("button", name="Presets", exact=True).click()
+    page.get_by_role("checkbox", name="Control mean ± 1 SD").check()
+    expect(chart.locator(".control-band").first).to_be_visible()

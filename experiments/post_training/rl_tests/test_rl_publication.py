@@ -4,6 +4,7 @@
 import json
 import shutil
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -16,10 +17,12 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from finestore.rl.rl_progress import Verdict
+from finestore.rl.rollouts import RolloutAttempt, RolloutLog, RolloutOutcome, RolloutRecord
 from finestore.rl.run_records import (
     AttemptRecord,
     CheckpointReference,
     LaunchState,
+    RolloutMetadata,
     read_evaluations,
     run_records_root,
     write_attempt,
@@ -31,6 +34,7 @@ from iris.cluster.types import JobCategory
 from iris.resources.state import JobState, TaskState
 from marin.execution.artifact import RECORD_FILENAME
 from marin.rl.skyrl_records import read_stored_skyrl_attempts, recorded_launch
+from rolloutengine.agents.pi.agent import PI_HARNESS
 
 from experiments.post_training import rl as runner
 from experiments.post_training import rl_compose as recipe
@@ -155,6 +159,32 @@ def test_publish_cli_rebuilds_stored_measurements(
         replace_evaluations(path, [])
     if case == "composed":
         write_json(path / "exports/grader_reports/native-attempt/grader_report.json", grader_report())
+        metrics = read_skyrl_metrics(str(path))
+        metrics[1].update(
+            {"timing/step_wall/policy_training": 9, "timing/step_wall/weight_sync": 3, "timing/step_wall/group_admission": 7}
+        )
+        metrics[2].update({"timing/step_wall/policy_training": 11, "timing/step_wall/group_admission": 5})
+        metrics[2]["eval/all/length_stop_fraction"] = 0.25
+        write_metrics(path, metrics)
+        metadata = RolloutMetadata(tokenizer_uri="hf://fixture", tokenizer_fingerprint="fixture", inference_backend="vllm")
+        write_attempt(export, record.model_copy(update={"rollout_metadata": metadata}))
+        rollout = RolloutAttempt(
+            attempt_id=record.attempt_id,
+            rollout_id="pi-rollout",
+            phase="train",
+            group_id="training-group",
+            repetition_index=0,
+            retry_index=0,
+            finished_at_ms=1,
+            task_id="fixture-task",
+            native_uid="fixture-uid",
+            harness=PI_HARNESS,
+            sampling_json="{}",
+            stop_reason="stop",
+            outcome=RolloutOutcome(status="graded", reward=1),
+        )
+        with closing(RolloutLog(run_records_root(export))) as rollouts:
+            rollouts.write([RolloutRecord(rollout, ())], {})
     marina = FakeMarina(monkeypatch)
     result = _publish_cli(table, preset.name, path, "native-attempt")
     assert result.exit_code == 0, result.output
@@ -182,6 +212,11 @@ def test_publish_cli_rebuilds_stored_measurements(
         assert (
             row.engine["vllm_version"] == "fixture-vllm" and row.grader_report.model_dump(mode="json") == grader_report()
         )
+        assert row.diagnostics.truncation == {"2": 0.25}
+        assert row.diagnostics.step_seconds == {"training": 10, "weight sync": 3, "waiting": 6}
+        assert row.diagnostics.rollout_archive
+        assert row.comparison_config["skyrl.trainer.max_steps"] == 2
+        assert row.comparison_config["run.attempt_id"] == "<identity:run.attempt_id>"
 
 
 def _publish_cli(table, preset, output, attempt, *options):
