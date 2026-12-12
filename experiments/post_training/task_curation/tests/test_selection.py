@@ -18,6 +18,7 @@ from click.testing import CliRunner
 from finestore.rl.source_identity import canonical_source_id
 from finestore.rl.strata import DifficultyBands, MembershipState, SelectionParent, TaskStrata, read_selection_manifest
 from fray.local_backend import LocalClient
+from marin.datakit.decon import ITEM_SCHEMA
 from marin.execution.artifact import RECORD_FILENAME, FingerprintMismatchError
 from marin.execution.lazy import ArtifactStep, run
 from rigging.filesystem.storage_path import StoragePath
@@ -50,18 +51,22 @@ from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import JudgeSpec
 from zephyr.context import ZephyrContext
 
+from experiments.datakit.decontam.items import ITEMS_VERSION
 from experiments.evaluation.benchmarks.code import sources as code_sources
 from experiments.evaluation.benchmarks.reasoning import sources as reasoning_sources
 from experiments.post_training.rl_compose import sampled_tasks_step
+from experiments.post_training.task_curation import decontamination as decontamination_module
 from experiments.post_training.task_curation import selection as selection_module
 from experiments.post_training.task_curation.campaign import error_chain
 from experiments.post_training.task_curation.datasets.nemo_tool_calls import sources as tool_call_sources
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
+from experiments.post_training.task_curation.decontamination import DECONTAMINATION_PREFIX, selection_step
 from experiments.post_training.task_curation.driver import _write_corpus, main
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.selection import (
     FAMILY_CATEGORIES,
+    FLAGGED_FILENAME,
     FULL_VALIDATION_FILENAME,
     HELDOUT_BLEND,
     HELDOUT_FAMILIES,
@@ -72,6 +77,7 @@ from experiments.post_training.task_curation.selection import (
     TASK_SPEC_COLUMN,
     TRAIN_FILENAME,
     VALIDATION_FILENAME,
+    Decontamination,
     EvalLiteRecipe,
     GraderKind,
     HeldoutSource,
@@ -316,6 +322,7 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
             "input": 24,
             "heldout_overlap": 22,
             "excluded": 0,
+            "decontaminated": 0,
             "duplicate": 0,
             "eligible": 2,
             "selected": sum(task.id != "training-c" for task in tasks),
@@ -325,6 +332,7 @@ def test_selection_filters_full_heldout_and_duplicates_before_sampling(tmp_path,
             "input": 2,
             "heldout_overlap": 0,
             "excluded": 0,
+            "decontaminated": 0,
             "duplicate": 1,
             "eligible": 1,
             "selected": sum(task.id == "training-c" for task in tasks),
@@ -574,6 +582,7 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
         "heldout_overlap": 0,
         "excluded": 1,
         "skipped": 1,
+        "decontaminated": 0,
         "duplicate": 1,
     }
     rows = pq.read_table(root / TRAIN_FILENAME).to_pylist()
@@ -590,6 +599,108 @@ def test_selection_mixes_released_and_curated_tasks(tmp_path, monkeypatch):
     assert labels == {
         "agent-task": ("agentic", "coding", True, "unrated", ("harbor", "agentic")),
         "one-turn": ("nonagentic", "untagged", False, "untagged", ()),
+    }
+
+
+EVAL_PROBLEM = (
+    r"Let $x$ satisfy $\dfrac{x}{3} + 17 = 42$. Find the value of $2x - 5$ and explain each step of your "
+    "reasoning so that a careful reader can check the arithmetic."
+)
+PANEL_PROBLEM = (
+    "Three friends share forty two marbles so that the second friend has twice as many as the first "
+    "and the third friend has three more than the second, how many marbles does the first friend have?"
+)
+GENERATOR_INSTRUCTIONS = (
+    "Read the puzzle carefully, reason about each constraint in turn, and write only the final answer "
+    "inside a box at the very end of your response without any extra commentary."
+)
+
+
+def worded_task(identifier: str, *paragraphs: str) -> TaskSpec:
+    return source_task(identifier).model_copy(update={"context": chat(("user", "\n\n".join(paragraphs)))})
+
+
+def eval_item_table(root: Path) -> ArtifactStep:
+    """A Data Kit item table with one math item and one item that quotes the generator instructions."""
+    (root / "items").mkdir(parents=True)
+    empty = {"suite": "fixture", "answer": "", "prompt": "", "passage": "", "choices_mode": "none", "reason": ""}
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {"id": "bench:1", "eval": "bench", "question": EVAL_PROBLEM, "choices": [], **empty},
+                {
+                    "id": "bench:2",
+                    "eval": "bench",
+                    "question": f"Puzzle: {GENERATOR_INSTRUCTIONS}",
+                    "choices": [],
+                    **empty,
+                },
+            ],
+            schema=ITEM_SCHEMA,
+        ),
+        root / "items/part-0.parquet",
+    )
+    return ArtifactStep.adopt("fixture/eval-items", "2026.11.24", str(root))
+
+
+def test_selection_drops_tasks_that_pose_evaluation_questions(tmp_path, monkeypatch):
+    monkeypatch.setattr(decontamination_module, "eval_items_step", lambda: eval_item_table(tmp_path / "eval-items"))
+    generated = [
+        worded_task(f"generated-{index}", f"Puzzle {index}: arrange {index + 3} colored tiles.", GENERATOR_INSTRUCTIONS)
+        for index in range(8)
+    ]
+    tasks = [
+        # Other LaTeX delimiters, a format instruction and an operator spacing the exact keys would miss.
+        worded_task(
+            "restated",
+            r"Problem: Let x satisfy \[\frac{x}{3}+17=42\]. " + EVAL_PROBLEM.split(". ", 1)[1],
+            "Put the final answer in \\boxed{}.",
+        ),
+        worded_task("renumbered", EVAL_PROBLEM.replace("17", "19").replace("42", "50")),
+        # A reworded panel statement escapes the exact panel keys.
+        worded_task("panel-copy", f"Answer this: {PANEL_PROBLEM}"),
+        worded_task(
+            "clean", "Name a prime number between twenty and thirty and explain how you checked that it has no divisors."
+        ),
+        *generated,
+    ]
+    heldout = worded_task("panel-task", PANEL_PROBLEM).model_copy(
+        update={"source": Source(dataset="structure-closure", revision="release", row="1", importer_revision="1")}
+    )
+    plain = SelectionRecipe(
+        name="decontaminated",
+        version="2026.12.10.1",
+        sources={"fixture:first": "math"},
+        family_limits={"math": 9},
+        heldout=(task_file(tmp_path / "heldout.parquet", [heldout]),),
+        validation_per_family=1,
+        seed=20261210,
+    )
+    settings = plain.model_copy(update={"decontamination": Decontamination(eval_items=ITEMS_VERSION)})
+    curated = {"fixture:first": admitted_source(tmp_path / "curated", tasks)}
+    step = selection_step(curated, settings)
+    assert "decontamination" not in selection_step(curated, plain).fingerprint_payload()
+    assert step.fingerprint() != selection_step(curated, plain).fingerprint()
+
+    root = Path(run(step)[0].path)
+    summary = json.loads((root / "summary.json").read_text())
+    assert summary["source_counts"]["fixture:first"] == {
+        "input": 12,
+        "heldout_overlap": 0,
+        "excluded": 0,
+        "decontaminated": 3,
+        "duplicate": 0,
+        "eligible": 9,
+        "selected": 9,
+        "skipped": 0,
+    }
+    assert {task.id for task in read_tasks(root / TRAIN_FILENAME)} == {"clean", *(task.id for task in generated)}
+    decontaminated = tmp_path / "artifacts" / DECONTAMINATION_PREFIX / "decontaminated" / settings.version
+    flagged = pq.read_table(decontaminated / FLAGGED_FILENAME).to_pylist()
+    assert {(row["task_id"], tuple(row["evals"]), tuple(row["item_ids"])) for row in flagged} == {
+        ("restated", ("bench",), ("bench:1",)),
+        ("renumbered", ("bench",), ("bench:1",)),
+        ("panel-copy", ("heldout-0",), ("heldout-0:panel-task",)),
     }
 
 
