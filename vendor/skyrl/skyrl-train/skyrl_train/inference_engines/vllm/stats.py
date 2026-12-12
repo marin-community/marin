@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import math
 import threading
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import wraps
 from typing import Any
 
 
@@ -109,6 +111,57 @@ class VLLMIntervalStats:
 
 
 @dataclass(frozen=True)
+class VLLMEngineActivitySnapshot:
+    ready_seconds: float
+    idle_seconds: float
+    sample_ns: int
+
+
+class VLLMEngineActivity:
+    """Accumulate time in the local vLLM frontend's serving and idle states."""
+
+    def __init__(self) -> None:
+        self._since = time.monotonic_ns()
+        self._ready_ns = 0
+        self._idle_ns = 0
+        self._ready = True
+        self._pending = False
+
+    def _advance(self, now: int) -> None:
+        elapsed = now - self._since
+        if self._ready:
+            self._ready_ns += elapsed
+            if not self._pending:
+                self._idle_ns += elapsed
+        self._since = now
+
+    def set_ready(self, ready: bool) -> None:
+        self._advance(time.monotonic_ns())
+        self._ready = ready
+
+    def observe_requests[**P, T](
+        self, operation: Callable[P, T], has_pending: Callable[[], bool]
+    ) -> Callable[P, T]:
+        """Observe the request registry after a synchronous vLLM mutation."""
+
+        @wraps(operation)
+        def observed(*args: P.args, **kwargs: P.kwargs) -> T:
+            result = operation(*args, **kwargs)
+            pending = has_pending()
+            if pending != self._pending:
+                self._advance(time.monotonic_ns())
+                self._pending = pending
+            return result
+
+        return observed
+
+    def snapshot(self) -> VLLMEngineActivitySnapshot:
+        now = time.monotonic_ns()
+        self._advance(now)
+        return VLLMEngineActivitySnapshot(self._ready_ns / 1e9, self._idle_ns / 1e9, now)
+
+
+@dataclass(frozen=True)
 class VLLMEngineStatsSnapshot:
     engine_id: str
     timestamp: float
@@ -117,6 +170,7 @@ class VLLMEngineStatsSnapshot:
     interval: VLLMIntervalStats
     attributes: Mapping[str, str] = field(default_factory=dict)
     histograms: tuple[VLLMHistogramSnapshot, ...] = ()
+    activity: VLLMEngineActivitySnapshot | None = None
 
 
 @dataclass(frozen=True)

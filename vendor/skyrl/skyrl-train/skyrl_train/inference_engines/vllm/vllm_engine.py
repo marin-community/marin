@@ -86,6 +86,7 @@ from skyrl_train.inference_engines.vllm.stats import (
     IntervalReadMode,
     VLLMCumulativeStats,
     VLLMCurrentStats,
+    VLLMEngineActivity,
     VLLMEngineStatsSnapshot,
     VLLMIntervalStats,
     snapshot_vllm_prometheus_metrics,
@@ -1070,10 +1071,11 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         self.llm = self._create_engine(*args, **kwargs)
         self._weight_loader = VLLMWeightLoader(self.llm)
         self._policy_steps = PolicyStepStamps()
-        self._stamp_engine_steps()
+        self._activity = VLLMEngineActivity()
+        self._observe_engine_requests()
 
-    def _stamp_engine_steps(self) -> None:
-        """Stamp every request's new tokens with the policy step installed before the EngineCore's step timestamp."""
+    def _observe_engine_requests(self) -> None:
+        """Observe the vLLM request registry and stamp tokens with their generation policy step."""
         output_processor = self.llm.output_processor
         process_outputs = output_processor.process_outputs
 
@@ -1085,7 +1087,11 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
                     self._policy_steps.observe(state.external_req_id, len(output.new_token_ids), engine_core_timestamp)
             return process_outputs(engine_core_outputs, engine_core_timestamp, iteration_stats)
 
-        output_processor.process_outputs = stamped_process_outputs
+        observe = self._activity.observe_requests
+        has_pending = output_processor.has_unfinished_requests
+        output_processor.add_request = observe(output_processor.add_request, has_pending)
+        output_processor.abort_requests = observe(output_processor.abort_requests, has_pending)
+        output_processor.process_outputs = observe(stamped_process_outputs, has_pending)
 
     def _forget_unclaimed_policy_steps(self) -> None:
         live = {state.external_req_id for state in self.llm.output_processor.request_states.values()}
@@ -1454,7 +1460,10 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         return result
 
     async def wake_up(self, *args: Any, **kwargs: Any):
-        await self.llm.wake_up(tags=kwargs.get("tags", None))
+        tags = kwargs.get("tags")
+        await self.llm.wake_up(tags=tags)
+        # vLLM resumes scheduling only when the last sleeping allocation is restored.
+        self._activity.set_ready(tags is None or not await self.llm.is_sleeping())
 
     async def sleep(self, *args: Any, **kwargs: Any):
         engine = self.llm
@@ -1475,6 +1484,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         # otherwise waking it up will output gibberish: https://github.com/vllm-project/vllm/issues/17103
         await self.reset_prefix_cache()
         level = 1 if self._is_lora else kwargs.get("level", 2)
+        self._activity.set_ready(False)
         await self.llm.sleep(level=level)
 
     async def init_weight_update_communicator(
@@ -1795,6 +1805,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
             current=native.current,
             cumulative=native.cumulative,
             histograms=native.histograms,
+            activity=None if self.llm.errored else self._activity.snapshot(),
         )
 
     async def pause_generation(self) -> None:
@@ -1802,6 +1813,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         engine = self.llm
         outstanding_requests = len(engine.output_processor.request_states)
         policy = self._weight_sync_pause_policy
+        self._activity.set_ready(False)
         await engine.pause_generation(mode=policy.mode.value, clear_cache=policy.clear_cache)
         logger.info(
             "pause_generation() finished, mode={}, clear_cache={}, outstanding_requests={}, EngineCore paused",
@@ -1815,6 +1827,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         self._policy_steps.install(policy_step, time.monotonic())
         self._forget_unclaimed_policy_steps()
         await self.llm.resume_generation()
+        self._activity.set_ready(True)
         logger.info("resume_generation() finished, EngineCore scheduler released, policy_step={}", policy_step)
 
 
