@@ -19,9 +19,9 @@
     },
     {
       "format": "task_spec",
-      "rows": 3981,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops/2026.12.11.1/drops.parquet",
-      "version": "2026.12.11.1"
+      "rows": 4030,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops/2026.12.11.2/drops.parquet",
+      "version": "2026.12.11.2"
     },
     {
       "format": "task_spec",
@@ -37,7 +37,9 @@
     "ifeval": 11143,
     "polaris": 48145,
     "reasoning_gym": 1838,
-    "stem_mcqa_rima": 2061
+    "stem_mcqa_rima": 2061,
+    "taco": 5047,
+    "taskforge": 3706
   },
   "heldout": [],
   "name": "big-mochi",
@@ -81,14 +83,27 @@
       "sha256": "3fdf6c3b050cf74a92913e54b2f39e9c1b35521627341f5e1701152479077e56",
       "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1@e30b2811d1e6f0a3a1a83bce45476d485f802612/tasks.parquet",
       "version": "2026.12.09.1"
+    },
+    {
+      "agentic": true,
+      "family": "taco",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 5092,
+      "sha256": "68bc3d3625825e654b44502cdb02305890eadb6a71ef9dc5635fb65326c2eb2d",
+      "uri": "hf://datasets/open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1@eaaf91e9180bc6fbead91e8ee3cd63b117d205f4/tasks.parquet",
+      "version": "2026.12.07.1"
     }
   ],
   "seed": 20261207,
   "sources": {
     "AllenAI:rlvr_ifeval": "ifeval",
+    "Marin:forge-main-20261117": "taskforge",
+    "Marin:forge-main-remainder-20261207": "taskforge",
+    "Marin:taskforge-kimi-rich-20261207": "taskforge",
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new": "stem_mcqa_rima",
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
   "validation_per_family": 1,
-  "version": "2026.12.11.4"
+  "version": "2026.12.11.5"
 }
