@@ -201,16 +201,14 @@ def _redact_key_like_match(match: re.Match[str]) -> str:
 
 
 def redact_string(value: str) -> str:
-    redacted = PREFIXED_SECRET_RE.sub(REDACTED_VALUE, value)
+    redacted = redact_prefixed_secrets(value)
     return KEY_LIKE_RE.sub(_redact_key_like_match, redacted)
 
 
-def _redact_string_prefix_only(value: str) -> str:
-    """Strip prefixed secrets only; skip the entropy heuristic.
+def redact_prefixed_secrets(value: str) -> str:
+    """Apply prefix-based redaction to diagnostics and safe identifier values.
 
-    Used for string values under safe identifier keys, where the entropy
-    heuristic produces false positives on legitimate identifiers (job paths,
-    hostnames, etc.).
+    The entropy heuristic can mistake long paths, hostnames, or URLs for secrets.
     """
     return PREFIXED_SECRET_RE.sub(REDACTED_VALUE, value)
 
@@ -225,7 +223,7 @@ def _redact_under_safe_key(value: object) -> object:
     payload, not to arbitrary nested structures.
     """
     if isinstance(value, str):
-        return _redact_string_prefix_only(value)
+        return redact_prefixed_secrets(value)
     if isinstance(value, list):
         return [_redact_under_safe_key(child) for child in value]
     if isinstance(value, tuple):
