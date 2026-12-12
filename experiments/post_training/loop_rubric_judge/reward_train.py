@@ -135,6 +135,8 @@ def load_regressor(directory: Path):
     model.model.visual.requires_grad_(False)
     model.config.get_text_config().use_cache = False
     model.config.get_text_config().pad_token_id = tokenizer.pad_token_id
+    # The model's MSE is already a mean; Trainer owns accumulation and device averaging.
+    model.accepts_loss_kwargs = False
     return model, tokenizer
 
 
