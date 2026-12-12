@@ -35,6 +35,7 @@
     "goedel": 940,
     "if_calendar": 5582,
     "ifeval": 11143,
+    "litmus": 2000,
     "polaris": 48145,
     "reasoning_gym": 1838,
     "stem_mcqa_rima": 2061
@@ -87,8 +88,9 @@
   "sources": {
     "AllenAI:rlvr_ifeval": "ifeval",
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new": "stem_mcqa_rima",
+    "Nvidia:Nemotron-RL-litmus-bench-v0.2/train": "litmus",
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
   "validation_per_family": 1,
-  "version": "2026.12.11.4"
+  "version": "2026.12.11.5"
 }

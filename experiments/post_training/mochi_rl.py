@@ -285,7 +285,8 @@ _BIG_MOCHI_GROUPS = {
     "goedel": 5,
     "if_calendar": 4,
     "ifeval": 4,
-    "polaris": 6,
+    "litmus": 1,
+    "polaris": 5,
     "reasoning_gym": 4,
     "stem_mcqa_rima": 3,
 }

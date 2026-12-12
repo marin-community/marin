@@ -103,6 +103,7 @@ FAMILY_CATEGORIES = MappingProxyType(
         "goedel": "scientific_reasoning",
         "if_calendar": "format",
         "ifeval": "format",
+        "litmus": "scientific_reasoning",
         "math_tir": "scientific_reasoning",
         "polaris": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
