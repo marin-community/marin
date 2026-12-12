@@ -163,6 +163,8 @@ def validate_training_settings(cfg: DictConfig) -> None:
         raise ValueError(
             f"generator.r3_transport must be one of {', '.join(R3Transport)}; got {cfg.generator.r3_transport!r}"
         )
+    # Only ppo_train accepts stage-local shards. A separate scoring dispatch
+    # would still have to materialize all layers on the driver.
     if cfg.generator.r3_transport == R3Transport.PIPELINE and not cfg.trainer.get("single_pass_ppo", False):
         raise ValueError("generator.r3_transport=pipeline requires trainer.single_pass_ppo")
     use_ref_model = reference_model_required(cfg.trainer.algorithm)

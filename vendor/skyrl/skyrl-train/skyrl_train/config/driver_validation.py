@@ -53,6 +53,8 @@ def moe_router_replay_requested(cfg: DictConfig, role: str = "policy") -> bool:
 def _validate_single_pass_ppo(cfg: DictConfig, policy_dp_size: int) -> None:
     """All PPO ratios must compare a policy with itself before the one optimizer step."""
     trainer = cfg.trainer
+    # The combined path is qualified on a single policy replica. Stage dispatch
+    # sends the same common rows to every participant in that replica.
     if not trainer.use_sample_packing or trainer.batch_builder != BatchBuilder.DRIVER or policy_dp_size != 1:
         raise ValueError("single_pass_ppo requires driver-side packing and one policy DP replica")
     if trainer.train_batch_size != trainer.policy_mini_batch_size or trainer.update_epochs_per_batch != 1:
@@ -64,6 +66,8 @@ def _validate_single_pass_ppo(cfg: DictConfig, policy_dp_size: int) -> None:
         or trainer.algorithm.get("distillation") is not None
     ):
         raise ValueError("single_pass_ppo requires single-row trajectories and outcome-based PPO")
+    # Keep the packed row shapes of the separate scoring pass when toggling the
+    # optimization. Regrouping rows can change BF16 scores before the first step.
     if trainer.micro_train_batch_size_per_gpu != trainer.micro_forward_batch_size_per_gpu:
         raise ValueError("single_pass_ppo requires matching scoring and training microbatch sizes")
     if (

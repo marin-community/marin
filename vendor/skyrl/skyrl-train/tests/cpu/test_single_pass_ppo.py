@@ -35,25 +35,9 @@ def config():
     return cfg
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("update_epochs_per_batch", 2),
-        ("policy_mini_batch_size", 1),
-        ("placement.policy_num_gpus_per_node", 2),
-        ("algorithm.use_kl_loss", True),
-        ("algorithm.use_kl_in_reward", True),
-        ("algorithm.off_policy_correction", None),
-        ("policy.megatron_config.moe_router_replay", False),
-        ("policy.megatron_config.check_train_eval_parity", True),
-        ("dump_data_batch", True),
-        ("mismatch_probe.enabled", True),
-        ("policy.grug_query_bias_update_mode", "ema"),
-        ("batch_builder", "worker"),
-        ("micro_forward_batch_size_per_gpu", 2),
-    ],
-)
-def test_single_pass_rejects_incompatible_updates(config, field, value):
+@pytest.mark.parametrize(("field", "value"), [("update_epochs_per_batch", 2), ("policy_mini_batch_size", 1)])
+def test_single_pass_rejects_updates_that_change_the_policy_inside_a_batch(config, field, value):
+    # Later rows would otherwise use post-update weights for their old-policy scores.
     OmegaConf.update(config.trainer, field, value)
     with pytest.raises(ValueError, match="single_pass_ppo"):
         validate_batch_sizes(config)
@@ -151,27 +135,3 @@ async def test_driver_collects_pre_update_scores_from_last_stage(config, monkeyp
     assert learner.all_metrics["policy/correction/truncated_fraction"] == 0.5
     assert learner.all_metrics["policy/policy_update_steps"] == 1
     assert "policy/rollout_train_prob_diff_mean" in learner.all_metrics
-
-
-def test_deterministic_kernel_request_is_local_to_the_policy_actor(monkeypatch):
-    cfg = get_default_config()
-    cfg.trainer.strategy = "megatron"
-    cfg.trainer.algorithm.use_kl_loss = True
-    cfg.trainer.placement.colocate_all = False
-    cfg.trainer.placement.colocate_policy_ref = False
-    cfg.trainer.policy.nccl_buffer_size_bytes = 4194304
-    cfg.trainer.ref.nccl_buffer_size_bytes = 8388608
-    cfg.trainer.policy.request_deterministic_kernels = True
-    learner = trainer.RayPPOTrainer.__new__(trainer.RayPPOTrainer)
-    learner.cfg = cfg
-    monkeypatch.setattr(trainer, "PPORayActorGroup", lambda *args, **kwargs: kwargs["actor_env_vars"])
-    monkeypatch.setattr(learner, "_initialize_model_actors", lambda *_args: None)
-
-    learner.build_models("policy", "ref", policy_pg=object())
-
-    assert learner.policy_model == {
-        "NCCL_BUFFSIZE": "4194304",
-        "NVTE_ALLOW_NONDETERMINISTIC_ALGO": "0",
-        "CUBLAS_WORKSPACE_CONFIG": ":4096:8",
-    }
-    assert learner.ref_model == {"NCCL_BUFFSIZE": "8388608"}

@@ -372,6 +372,7 @@ generator:
     verify: false  # If set, replay synchronization and verify it against the trainer values.
   fuse_weights: false
   # With single_pass_ppo, pipeline sends each stage just its local expert targets.
+  # The driver object store must hold all the route shards alongside the rollout backlog.
   r3_transport: "decentral"
   r3_dispatch_put_timeout_seconds: 600
   weight_transfer_threshold_cuda_ipc_GB: 1.0
