@@ -57,6 +57,7 @@ from levanter.grug._moe.ep_ragged_all_to_all import ShadowExperts, _moe_mlp_ep_r
 from levanter.grug._moe.ep_ring import (
     _gather_dispatch_combine,
     _moe_mlp_ep_ring_local,
+    _moe_mlp_ep_small_local,
     _scatter_add_dispatch_combine,
 )
 from levanter.grug._moe.ep_ring_filtered import _moe_mlp_ep_ring_filtered_local
@@ -74,6 +75,7 @@ from levanter.grug.sharding import (
     replicate_keeping_reduced,
 )
 from levanter.kernels.pallas.radix_select import radix_select
+from levanter.sharding import partitioned_dims
 from levanter.utils.activation import ActivationFunctionEnum
 
 MOE_DROPPED_ASSIGNMENTS_METRIC = "moe/dropped_assignments"
@@ -433,12 +435,11 @@ class MoEExpertMlp(eqx.Module):
         mesh: jax.sharding.AbstractMesh | None = None,
         report_capacity_overflow: bool = False,
     ) -> Float[Array, "T D"] | tuple[Float[Array, "T D"], MoeDispatchCounts]:
-        w_gate_up = jnp.concatenate([self.w_gate, self.w_up], axis=-1)
         return moe_mlp(
             x,
             selected_experts,
             combine_weights,
-            w_gate_up,
+            (self.w_gate, self.w_up),
             self.w_down,
             token_valid=token_valid,
             activation=self.activation,
@@ -459,7 +460,7 @@ def moe_mlp(
     x: Float[Array, "T D"],
     selected_experts: Int[Array, "T K"],
     combine_weights: Float[Array, "T K"],
-    w_up_gate: Float[Array, "E D I2"],
+    w_up_gate: Float[Array, "E D I2"] | tuple[Float[Array, "E D I"], Float[Array, "E D I"]],
     w_down: Float[Array, "E I D"],
     *,
     token_valid: Bool[Array, "T"] | None = None,
@@ -478,7 +479,16 @@ def moe_mlp(
 
     This helper handles dispatch/permute/unpermute (+EP collectives) from
     precomputed token-to-expert assignments. Routing logits/top-k selection
-    stays in the caller (e.g. model MLP block).
+    stays in the caller (e.g. model MLP block). Pass packed gate/up weights or
+    the separate `(gate, up)` matrices to defer packing until dispatch.
+
+    Opt in with `implementation="selected_ep_decode"`. It slices resident expert
+    matrices on an expert-only mesh with one token row per shard. The leading
+    dimension of the activations and expert weights must be sharded over
+    `expert`. It requires `expert_chunks=1`, `capacity_factor` at least
+    the expert axis size, and combine weights with the same dtype as `x`, with
+    `combine_in_fp32=False`. Other supported inputs use ring dispatch with
+    expert parallelism or scatter with local experts.
 
     `token_valid` excludes invalid positions from dispatch, capacity accounting,
     and expert gradients. Omitted validity treats every token as valid.
@@ -563,7 +573,8 @@ def moe_mlp(
             padding_skipped=padding_skipped,
         )
 
-    num_experts = int(w_up_gate.shape[0])
+    gate_up = w_up_gate if isinstance(w_up_gate, tuple) else (w_up_gate,)
+    num_experts = int(gate_up[0].shape[0])
     if w_down.shape[0] != num_experts:
         raise ValueError(
             f"w_down expert dimension ({w_down.shape[0]}) must match w_up_gate expert dimension ({num_experts})"
@@ -572,11 +583,6 @@ def moe_mlp(
     has_expert_axis = _mesh_has_axis(mesh, "expert")
     expert_axis_size = _mesh_axis_size(mesh, "expert")
     expert_parallel = mesh is not None and not mesh.empty and has_expert_axis and expert_axis_size > 1
-    if combine_in_fp32 and expert_parallel and resolved_implementation not in ("ring", "ring_gather_combine"):
-        raise ValueError(
-            "combine_in_fp32 with expert parallelism is implemented only for ring and ring_gather_combine; "
-            f"got implementation={resolved_implementation!r}"
-        )
     if shadow_experts is not None:
         if resolved_implementation != "ragged_all_to_all" or not expert_parallel:
             raise ValueError(
@@ -585,6 +591,50 @@ def moe_mlp(
             )
         if shadow_experts.count > num_experts:
             raise ValueError(f"shadow_experts.count={shadow_experts.count} exceeds num_experts={num_experts}")
+
+    if resolved_implementation == "selected_ep_decode":
+        if (
+            mesh is not None
+            and expert_parallel
+            and mesh.size == expert_axis_size
+            and x.shape[0] == expert_axis_size
+            and num_experts % expert_axis_size == 0
+            and expert_chunks == 1
+            and capacity_factor >= expert_axis_size
+            and not combine_in_fp32
+            and combine_weights.dtype == x.dtype
+            and partitioned_dims(x, mesh) == (("expert",), ())
+            and all(partitioned_dims(weight, mesh) == (("expert",), (), ()) for weight in (*gate_up, w_down))
+        ):
+            token_spec = P("expert")
+            expert_spec = P("expert", None, None)
+            run = shard_map(
+                partial(_moe_mlp_ep_small_local, activation=activation_fn),
+                mesh=mesh,
+                in_specs=(token_spec, token_spec, token_spec, token_spec, (expert_spec,) * len(gate_up), expert_spec),
+                out_specs=token_spec,
+                check_vma=False,
+            )
+            out = run(
+                _reshard_for_shard_map(x, mesh, token_spec),
+                _reshard_for_shard_map(selected_experts, mesh, token_spec),
+                _reshard_for_shard_map(combine_weights, mesh, token_spec),
+                _reshard_for_shard_map(token_valid, mesh, token_spec),
+                tuple(_reshard_for_shard_map(weight, mesh, expert_spec) for weight in gate_up),
+                _reshard_for_shard_map(w_down, mesh, expert_spec),
+            )
+            if report_capacity_overflow:
+                zero = jnp.zeros((), dtype=jnp.int32)
+                return out, dispatch_counts(CapacityDrops(sender_dropped=zero, receiver_dropped=zero))
+            return out
+        resolved_implementation = "ring"
+
+    w_up_gate = jnp.concatenate(w_up_gate, axis=-1) if isinstance(w_up_gate, tuple) else w_up_gate
+    if combine_in_fp32 and expert_parallel and resolved_implementation not in ("ring", "ring_gather_combine"):
+        raise ValueError(
+            "combine_in_fp32 with expert parallelism is implemented only for ring and ring_gather_combine; "
+            f"got implementation={resolved_implementation!r}"
+        )
 
     if mesh is None or mesh.empty:
         out, dropped = _moe_mlp_local(
