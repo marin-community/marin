@@ -872,7 +872,7 @@ def _submit_from_launcher(
     if revision := context.meta.get("sft_source_revision"):
         environment["GIT_COMMIT"] = revision
     if preset.output_ttl_days is not None:
-        environment["MARIN_PREFIX"] = prefix
+        environment["MARIN_PREFIX"] = recipe.run_prefix(preset)
     job = submit_or_run(
         module,
         handles,

@@ -443,7 +443,7 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     monkeypatch.setattr("rigging.filesystem.buckets._s3_filesystem", lambda *_: objects)
     marker = StoragePath(preset.model.step.path()) / MODEL_MANIFEST_FILENAME
     objects.pipe_file(str(marker).removeprefix("s3://"), b"{}")
-    write_big_mochi_selections(preset, preset.tasks, "big-mochi-pilot@2026.12.11.2854145")
+    write_big_mochi_selections(preset, preset.tasks, task_sets.task_set_ref("big-mochi-pilot"))
 
     steps = []
     table = replace(MOCHI, presets=(replace(preset, then=lambda step: steps.append(step) or step),))
@@ -567,6 +567,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
     monkeypatch.delenv("MARIN_TEMP_PREFIX", raising=False)
     monkeypatch.delenv("GIT_COMMIT", raising=False)
     if model == "mochi" and override:
+        monkeypatch.setenv("MARIN_TEMP_PREFIX", "s3://marin-us-east-02a")
         git_output = rl.git_output
 
         def checkout_output(args, *other, **kwargs):
@@ -635,6 +636,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             assert document["artifacts"]["checkpoint_root"] == f"{run.path(prefix)}/checkpoints"
             assert document["artifacts"]["export_root"] == f"{run.path(prefix)}/exports"
             if override:
+                assert "MARIN_TEMP_PREFIX" in execution.required_env_vars
                 assert training.output_path_prefix == producer.output_path_prefix == prefix
                 standalone = sft.recipe.trained(sft.resources, prefix=prefix)
                 standalone_revision = materialized_config(standalone.step, prefix)["source_revision"]

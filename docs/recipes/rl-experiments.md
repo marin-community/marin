@@ -152,7 +152,7 @@ size and starts a fresh rollout cursor. The trainer runs with evaluation disable
 The cluster writes durable output under
 `s3://marin-us-east-02a/marin/users/<login>/checkpoints/mochi-rl/<run>/<version>/`. It contains the
 native `checkpoints/`, HF `exports/`, resolved launch, and terminal receipt. Attempt scratch uses
-the configured scratch bucket. Set `MARIN_TEMP_PREFIX=s3://marin-us-east-02a` for both pilot segments
+the configured scratch bucket. If east-08a is full, set `MARIN_TEMP_PREFIX=s3://marin-us-east-02a`
 to store attempt scratch under `s3://marin-us-east-02a/tmp/ttl=7d/skyrl/`.
 
 To export a retained step for evaluation,
