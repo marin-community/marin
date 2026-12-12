@@ -74,6 +74,8 @@ class MochiSFT:
     """A published LM data manifest that replaces the Harrier store plan; requires ``updates``."""
     updates: int | None = None
     """The schedule length on ``prepared_data``, which defines no epoch."""
+    expert_bank_lr_multiplier: float = 1.0
+    """Scales ``muon_lr`` for the scanned routed expert banks only."""
 
     def trained(
         self,
@@ -140,6 +142,7 @@ class MochiSFT:
             checkpoints=self.checkpoints,
             prepared_data=self.prepared_data,
             updates=self.updates,
+            expert_bank_lr_multiplier=self.expert_bank_lr_multiplier,
         )
         if prefix is None:
             return step

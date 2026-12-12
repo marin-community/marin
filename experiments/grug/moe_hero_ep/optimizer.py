@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -70,10 +71,17 @@ def _pin_sharding(x, ref):
 
 
 def _scale_invariant_hyperball_updates(
-    params, direction_updates, learning_rate: float, expert_normalization: ExpertNormalization
+    params,
+    direction_updates,
+    learning_rate: float,
+    expert_normalization: ExpertNormalization,
+    expert_bank_learning_rate: float | None = None,
 ):
     """MuonH hyperball step: move along the orthogonalized direction, then project back to the
-    parameter's Frobenius sphere (scale-invariant update)."""
+    parameter's Frobenius sphere (scale-invariant update).
+
+    ``expert_bank_learning_rate`` replaces ``learning_rate`` for the scanned 4-D routed expert banks only.
+    """
     direction_updates = _match_named_sharding_to_params(direction_updates, params)
 
     paths = leaf_key_paths(params)
@@ -88,9 +96,12 @@ def _scale_invariant_hyperball_updates(
         # sharded reductions do not over-count (issue #8073).
         param_f32 = param.astype(jnp.float32)
         update_f32 = update.astype(jnp.float32)
+        step_size = learning_rate
         if param.ndim == 2:
             axes = (0, 1)
         elif path.endswith(_EXPERT_BANK_SUFFIXES):
+            if param.ndim == 4 and expert_bank_learning_rate is not None:
+                step_size = expert_bank_learning_rate
             # Pipeline blocks have [experts, in, out]; the scanned EP model adds
             # a leading layer axis. Normalize the same expert bank in both layouts.
             bank_dims = 3 if expert_normalization == ExpertNormalization.ALL_EXPERTS else 2
@@ -100,7 +111,7 @@ def _scale_invariant_hyperball_updates(
         param_norm_sq = jnp.sum(jnp.square(param_f32), axis=axes, keepdims=True)
         param_norm = jnp.sqrt(param_norm_sq)
         update_norm = jnp.sqrt(jnp.sum(jnp.square(update_f32), axis=axes, keepdims=True))
-        raw_step = learning_rate * update_f32 * param_norm / jnp.maximum(update_norm, _NORM_FLOOR)
+        raw_step = step_size * update_f32 * param_norm / jnp.maximum(update_norm, _NORM_FLOOR)
         raw_step = _pin_sharding(raw_step, param)  # correct the sharded reduction below (issue #8073)
         new_param = _pin_sharding(param_f32 - raw_step, param)
         norm_sq_change = -jnp.sum(raw_step * (new_param + param_f32), axis=axes, keepdims=True)
@@ -180,6 +191,7 @@ def scale_with_grug_muonh(
     coefficient_type: CoefficientType = "quintic",
     use_syrk: bool = True,
     expert_normalization: ExpertNormalization = ExpertNormalization.ALL_EXPERTS,
+    expert_bank_learning_rate: float | None = None,
 ) -> optax.GradientTransformation:
     """MuonH transform for the stacked hero model: Newton-Schulz direction + Frobenius hyperball step."""
     expert_normalization = ExpertNormalization(expert_normalization)
@@ -199,7 +211,9 @@ def scale_with_grug_muonh(
         if params is None:
             raise ValueError("scale_with_grug_muonh requires params for norm-preserving updates")
         muon_updates, next_state = muon_transform.update(updates, state, params)
-        muonh_updates = _scale_invariant_hyperball_updates(params, muon_updates, learning_rate, expert_normalization)
+        muonh_updates = _scale_invariant_hyperball_updates(
+            params, muon_updates, learning_rate, expert_normalization, expert_bank_learning_rate
+        )
         return muonh_updates, next_state
 
     return optax.GradientTransformation(init_fn, update_fn)
@@ -239,6 +253,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``expert_normalization`` selects a shared Frobenius sphere for each layer's
     routed expert bank or a separate sphere for each routed expert.
     ``bank_optimizer`` can route the scanned 4-D expert banks to Adam.
+    ``expert_bank_lr_multiplier`` scales the scheduled MuonH rate for the scanned 4-D routed
+    expert banks only, so it requires those banks on MuonH.
     """
 
     adam_lr: float = 6e-4
@@ -258,8 +274,18 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     bank_optimizer: BankOptimizer = field(
         default=BankOptimizer.MUONH, metadata={"fingerprint_omit_value": BankOptimizer.MUONH}
     )
+    expert_bank_lr_multiplier: float = field(default=1.0, metadata={"fingerprint_omit_value": 1.0})
 
     def __post_init__(self):
+        if not math.isfinite(self.expert_bank_lr_multiplier) or self.expert_bank_lr_multiplier <= 0:
+            raise ValueError(
+                f"expert_bank_lr_multiplier must be positive and finite, got {self.expert_bank_lr_multiplier}"
+            )
+        if self.expert_bank_lr_multiplier != 1.0 and self.bank_optimizer != BankOptimizer.MUONH:
+            raise ValueError(
+                "expert_bank_lr_multiplier scales the MuonH step of the 4-D expert banks, but "
+                f"bank_optimizer={self.bank_optimizer.value} routes them to Adam"
+            )
         extension = self.schedule_extension
         if extension is not None and extension.final_lr_ratio > self.min_lr_ratio:
             raise ValueError(
@@ -295,6 +321,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                         coefficient_type=self.coefficient_type,
                         use_syrk=self.use_syrk,
                         expert_normalization=self.expert_normalization,
+                        # 1x passes None so the compiled step matches a run without the multiplier.
+                        expert_bank_learning_rate=(
+                            learning_rate * self.expert_bank_lr_multiplier
+                            if self.expert_bank_lr_multiplier != 1.0
+                            else None
+                        ),
                     )
                 )
                 components.append(_match_named_update_sharding())
