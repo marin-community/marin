@@ -16,6 +16,7 @@ from shellbox.machine import Machine, MachineCapability
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.models import ContextRecovery, EventSink, ModelTurn, Prompt, RolloutLimits
+from rolloutengine.tool_stall import ToolAction
 
 OUTPUT_LIMIT_OPTION_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 
@@ -98,12 +99,15 @@ class ModelSession(Protocol):
         *,
         token_ids: tuple[int, ...] | None = None,
         options: dict[str, Any] | None = None,
+        tool_actions: tuple[ToolAction, ...] = (),
     ) -> ModelTurn:
         """Send ``observations`` after the model's last message, and return the next turn.
 
         ``token_ids`` pins the exact tokens of the next prompt. They must start with the tokens served so far:
         under ``TraceMode.EXACT_TOKENS``, other tokens break the token contract before the request is sent.
         ``options`` supplies the full options for the request. Only the output limits may change.
+        Supply one ``tool_actions`` entry per tool result in ``observations``, in the same order,
+        to apply the optional stall limit to the calls and result contents.
         """
         ...
 

@@ -52,6 +52,7 @@ task_spec:
     cleanup_timeout: 60
     command_timeout: 30
     shell_tool: {}
+    repeat_stall_copies: null
   task_machine:
     cpus: null
     memory_mb: null

@@ -26,6 +26,7 @@ TASK_TIMING_KEYS = (GRADING_SECONDS_METRIC, SETUP_SECONDS_METRIC)
 TASK_ROLLOUT_COLUMN = "task_rollout_spec"
 
 LENGTH_STOP_REASON = "length"
+REPEAT_STALL_STOP_REASON = "repeat_stall"
 MAX_TURNS_STOP_REASON = "max_turns"
 TOTAL_TURN_TIMEOUT_STOP_REASON = "total_turn_timeout"
 BUDGET_STOP_REASON = "budget_reached"
@@ -541,6 +542,8 @@ class RolloutLimits(BaseModel):
     attempt_timeout: float | None = Field(gt=0)
     verifier_timeout: float | None = Field(gt=0)
     cleanup_timeout: float = Field(gt=0)
+    repeat_stall_copies: int | None = Field(default=None, ge=2)
+    """End a Shell rollout after this many identical copies of a tool cycle with an action beyond waiting."""
 
 
 class TaskRolloutSpec(BaseModel):
