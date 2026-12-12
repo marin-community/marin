@@ -285,6 +285,10 @@ def build_h100_ladder_sft_run(
         )
         replay_stage = replay.train_weights[0][1] if isinstance(replay.train_weights, list) else replay.train_weights
         assert replay_stage is not None
+        # The mixture truncates each component's share of a block to whole sequences and gives the leftover to
+        # the largest component, the pooled SFT stores. Fractional weights over about 200 replay components
+        # therefore lose replay: 7.71% instead of 11.06% at the default 2,048-sequence block. Whole-run integer
+        # counts in a single block are drawn as given.
         replay_counts = replay_sequence_counts(plan, {name_: w for name_, w in replay_stage.items() if w > 0})
         components: dict[str, DatasetComponentBase] = {
             SFT_POOLED_COMPONENT: ConcatDatasetComponent(
@@ -303,7 +307,6 @@ def build_h100_ladder_sft_run(
             auto_build_caches=False,
             shuffle=True,
             block_cross_document_attention=True,
-            # One block spans the run, so the mixture draws exactly ``counts``.
             mixture_block_size=plan.run_sequences,
             stop_strategy=StopStrategy.RESTART_STRATEGY,
             mixture_start_step=plan.start_step,
