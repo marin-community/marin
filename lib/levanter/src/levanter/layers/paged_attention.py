@@ -331,13 +331,29 @@ def _reference_attention(
 def _tpu_attention(
     q, kv_pages, kv_lens, page_indices, cu_q_lens, num_seqs, *, sm_scale, sliding_window, soft_cap, compute_dtype=None
 ):
+    kernel_uses_fp32 = (compute_dtype if compute_dtype is not None else kv_pages.dtype) == jnp.float32
+    kv_pages_per_block = min(_TPU_KV_PAGES_PER_BLOCK, page_indices.shape[1]) if kernel_uses_fp32 else None
+    if sliding_window is not None and kv_pages_per_block is not None:
+        # Drop whole tiles only so the surviving softmax accumulation order stays fixed.
+        page_size = kv_pages.shape[1]
+        block_tokens = page_size * kv_pages_per_block
+        window_pages = (sliding_window + q.shape[0] + block_tokens + page_size - 3) // page_size
+        if window_pages < page_indices.shape[1] and window_pages * kv_lens.shape[0] < kv_pages.shape[0]:
+            query_lengths = jnp.maximum(jnp.diff(cu_q_lens), 0)
+            first_keys = jnp.maximum(kv_lens - query_lengths - sliding_window + 1, 0)
+            first_pages = first_keys // block_tokens * kv_pages_per_block
+            page_offsets = first_pages[:, None] + jnp.arange(window_pages)
+            physical_pages = jnp.take_along_axis(page_indices, page_offsets, axis=1, mode="clip")
+            kv_pages = kv_pages[jnp.maximum(physical_pages, 0).reshape(-1)]
+            page_indices = jnp.arange(physical_pages.size, dtype=jnp.int32).reshape(physical_pages.shape)
+            kv_lens = kv_lens - first_pages * page_size
+
     kernel_q = q
     if compute_dtype is not None:
         kernel_q = q.astype(compute_dtype)
         kv_pages = kv_pages.astype(compute_dtype)
     # Bound FP32 VMEM use and leave the upstream BF16 dot precision in place.
-    fp32_cache = kv_pages.dtype == jnp.float32
-    precision = jax.default_matmul_precision("highest") if fp32_cache else nullcontext()
+    precision = jax.default_matmul_precision("highest") if kernel_uses_fp32 else nullcontext()
     with precision:
         output = tpu_paged_attention(
             kernel_q,
@@ -349,8 +365,8 @@ def _tpu_attention(
             sm_scale=sm_scale,
             sliding_window=sliding_window,
             soft_cap=soft_cap,
-            num_queries_per_block=min(_TPU_QUERIES_PER_BLOCK, q.shape[0]) if fp32_cache else None,
-            num_kv_pages_per_block=min(_TPU_KV_PAGES_PER_BLOCK, page_indices.shape[1]) if fp32_cache else None,
+            num_queries_per_block=min(_TPU_QUERIES_PER_BLOCK, q.shape[0]) if kernel_uses_fp32 else None,
+            num_kv_pages_per_block=kv_pages_per_block,
         )
     valid = _query_metadata(q, kv_lens, cu_q_lens, num_seqs).valid
     return jnp.where(valid[:, None, None, None], output.astype(q.dtype), 0)
