@@ -30,6 +30,7 @@ UNPINNED_HELD_OUT = {"snowball-100k@2026.11.25.1": "eval-lite@2026.11.25.1"}
 BUILDER_MODULES = {
     POST_TRAINING / "rl_compose.py",
     POST_TRAINING / "rl_measurements.py",
+    POST_TRAINING / "task_curation/decontamination.py",
     POST_TRAINING / "task_curation/selection.py",
     POST_TRAINING / "task_curation/task_health.py",
 }
