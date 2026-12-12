@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
+import { LiveStatus, usePoll } from './Live.jsx';
 import { flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table';
 import { ROLLOUT_COLUMNS, ROLLOUT_PAGE_SIZE, ROLLOUT_SEARCH_MAX_LENGTH, ROLLOUT_TASK_COLUMNS } from './contracts.js';
-import { attemptLink, listParams, rolloutRequest, taskLink, tasksLink } from './rolloutLinks.js';
+import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLink } from './rolloutLinks.js';
 import Conversation from './Conversation.jsx';
 import './rollouts.css';
 
@@ -165,7 +166,8 @@ function RolloutTable({ data, request, navigate, followLink, columnVisibility, s
         <tbody>{table.getRowModel().rows.map((row) => <tr key={row.id}>
           {row.getVisibleCells().map((cell) =>
             <td key={cell.id} className={'rollout-cell-' + cell.column.id}>
-              {flexRender(cell.column.columnDef.cell, cell.getContext())}
+              {/* Keep the link mounted when focus pauses live updates before the click. */}
+              {cell.column.columnDef.cell(cell.getContext())}
             </td>)}
         </tr>)}</tbody>
       </table>
@@ -203,6 +205,7 @@ function RolloutDetail({ data: { record, counts, conversation_seconds: seconds }
       <span role="status">{copyStatus}</span>
     </div>
     <div className="rollout-detail-heading">
+      <small>Saved snapshot · Updates paused</small>
       <h2>{attempt.task_id}</h2>
       <code>{attempt.rollout_id}</code>{attempt.retry_index > 0 && <strong> · Retry {attempt.retry_index}</strong>}
       <dl className="rollout-facts">
@@ -226,44 +229,74 @@ function RolloutDetail({ data: { record, counts, conversation_seconds: seconds }
   </>;
 }
 
-function useRolloutRequest(path, query, read) {
-  const [request, setRequest] = useState(null);
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    const pending = new AbortController();
-    let timer;
-    async function load() {
-      try {
-        const data = await read(path, query, { signal: pending.signal });
-        if (pending.signal.aborted) return;
-        setRequest({ path, query, data });
-        if (data.state === 'loading') timer = setTimeout(load, buildPollMs);
-      } catch (error) {
-        if (!pending.signal.aborted) setRequest({ path, query, error: error.message });
-      }
-    }
-    load();
-    return () => {
-      pending.abort();
-      clearTimeout(timer);
-    };
-  }, [path, query, read, retry]);
-
-  function reload() {
-    setRequest(null);
-    setRetry((count) => count + 1);
+const columnKey = 'hublot.rollouts.columns';
+function savedColumns() {
+  const defaults = Object.fromEntries(optionalColumns.map(({ id }) => [id, false]));
+  try {
+    const saved = JSON.parse(localStorage.getItem(columnKey));
+    for (const key of Object.keys(defaults)) if (saved?.[key] === true) defaults[key] = true;
+  } catch (error) {
+    if (!(error instanceof DOMException || error instanceof SyntaxError)) throw error;
+    console.warn('Hublot could not read the saved columns.', error.name);
   }
-
-  return { current: request?.path === path && request.query === query ? request : null, reload };
+  return defaults;
 }
 
-export default function Rollouts({ run, date, urlSearch: search, read, navigate, followLink }) {
+function useColumns() {
+  const [columnVisibility, setColumnVisibility] = useState(savedColumns);
+  const [saveError, setSaveError] = useState(false);
+  function changeColumns(update) {
+    const next = typeof update === 'function' ? update(columnVisibility) : update;
+    setColumnVisibility(next);
+    try {
+      localStorage.setItem(columnKey, JSON.stringify(next));
+      setSaveError(false);
+    } catch (error) {
+      if (!(error instanceof DOMException)) throw error;
+      setSaveError(true);
+    }
+  }
+  return { columnVisibility, changeColumns, saveError };
+}
+
+function useRolloutRequest(path, query, read, mode) {
+  const following = mode === 'follow';
+  const [request, setRequest] = useState(null);
+  const [retry, setRetry] = useState(0);
+  const current = request?.path === path && request.query === query ? request : null;
+
+  async function load(signal) {
+    try {
+      const data = await read(path, query, { signal });
+      if (signal.aborted) return;
+      if (data.state === 'loading') {
+        setRequest({ ...current, path, query, retry, data: current?.data ?? data, loading: true, manual: !following });
+      } else {
+        setRequest({ path, query, retry, data, checked: Date.now() });
+      }
+    } catch (error) {
+      if (!signal.aborted) setRequest({ ...current, path, query, retry, loading: false, error: error.message });
+    }
+  }
+
+  const loading = current?.loading && (!current.checked || following || current.manual);
+  const immediate = !current || (retry !== current.retry && (mode !== 'paused' || !current.checked));
+  const key = immediate || following || loading ? path + query + ':' + retry : null;
+  const reading = usePoll(key, loading ? buildPollMs : 10000, load, immediate);
+  return { current, refreshing: reading || loading, reload: () => setRetry((count) => count + 1) };
+}
+
+export default function Rollouts({ run, date, ended, runError, setRolloutLocation, urlSearch: search, read, navigate, followLink }) {
   const request = rolloutRequest(run, date, search);
   const { detail, query, path, term, keys, task, ranking, location } = request;
   const [input, setInput] = useState(term);
-  const [columnVisibility, setColumnVisibility] = useState(() =>
-    Object.fromEntries(optionalColumns.map(({ id }) => [id, false])));
-  const { current, reload } = useRolloutRequest(path, query, read);
+  const { columnVisibility, changeColumns, saveError } = useColumns();
+  const [paused, setPaused] = useState(false);
+  const pinned = location.has('commit_id');
+  const inspect = Boolean(term) || request.page > 0 || task !== null;
+  const hold = paused || pinned || detail || inspect;
+  const mode = paused ? 'paused' : hold || ended ? 'once' : 'follow';
+  const { current, refreshing, reload } = useRolloutRequest(path, query, read, mode);
   useEffect(() => { setInput(term); }, [term, path, task]);
   const data = current?.data;
   if (data?.commit_id) location.set('commit_id', data.commit_id);
@@ -273,7 +306,8 @@ export default function Rollouts({ run, date, urlSearch: search, read, navigate,
       pinned.set('commit_id', data.commit_id);
       history.replaceState(null, '', '?' + pinned);
     }
-  }, [data?.commit_id, search]);
+    setRolloutLocation({ run, search: hold || ended ? window.location.search : search });
+  }, [data?.commit_id, search, run, hold, ended, setRolloutLocation]);
 
   function submitSearch(text) {
     const params = listParams(location);
@@ -287,10 +321,28 @@ export default function Rollouts({ run, date, urlSearch: search, read, navigate,
   firstPage.delete(keys.page);
   const attempts = listParams(location);
   attempts.delete('group');
-  if (detail && data) {
+  if (detail && data && data.state !== 'loading') {
     return <RolloutDetail key={query} data={data} request={request} followLink={followLink} />;
   }
-  return <section className="rollout-list" aria-label="Saved rollouts">
+  function latest() {
+    setPaused(false);
+    if (pinned) {
+      navigate(latestLink(search));
+    } else {
+      reload();
+    }
+  }
+  return <>
+    <LiveStatus ended={ended} paused={hold} checked={current?.checked} once={inspect}
+      error={runError || current?.error} finished={data?.latest_finish_ms}
+      loading={!data || data.state === 'loading'} waiting={!data?.total} refreshing={refreshing}
+      onPause={() => setPaused(true)} onResume={latest}>
+      <span>A finished attempt may wait for its group and grading before it appears.</span>
+    </LiveStatus>
+    {saveError && <p role="status">This browser could not save your column choices. They apply to this tab only.</p>}
+    <section className="rollout-list" onPointerMove={(event) => {
+      if (!hold && event.target.closest('tbody')) setPaused(true);
+    }} onFocus={() => setPaused(true)} aria-label="Saved rollouts">
     <div className="rollout-list-heading">
       {detail ? <a href={'?' + listParams(location)} onClick={followLink}>← Back to attempts</a>
         : task !== null ? <div className="rollout-selection">
@@ -312,18 +364,18 @@ export default function Rollouts({ run, date, urlSearch: search, read, navigate,
         {term && <button type="button" onClick={() => submitSearch('')}>Clear</button>}
       </form>}
     </div>
-    {current?.error ? <div className="rollout-state" role="alert">
-      <p>{current.error}</p>
+    {current?.error && !current.checked ? <div className="rollout-state" role="alert">
       <button type="button" onClick={reload}>Retry</button>
     </div> : !data || data.state === 'loading' ? <p className="rollout-state" role="status">
       {detail ? 'Loading rollout…' : data?.stage === 'search' ? 'Searching saved rollout text…'
         : data?.state === 'loading' ? 'Preparing saved rollouts…' : 'Loading rollouts…'}
-    </p> : data.state === 'absent' ? <p className="rollout-state">No FineStore rollout archive was found for this run.</p>
+    </p> : data.state === 'absent' ? <p className="rollout-state">{ended ? 'No FineStore rollout archive was found for this run.' : 'Waiting for the first archive.'}</p>
       : data.total === 0 ? <p className="rollout-state">{term ? (ranking ? 'No task IDs match this filter.' : 'No rollouts match this search.')
-        : task !== null ? 'This snapshot has no attempts for this task.' : 'This archive has no saved rollouts.'}</p>
+        : task !== null ? 'This snapshot has no attempts for this task.' : ended ? 'This archive has no saved rollouts.' : 'Waiting for the first saved attempt.'}</p>
       : data.rows.length === 0 ? <p className="rollout-state">
         This page is empty. <a href={'?' + firstPage} onClick={followLink}>First page</a>
       </p> : <RolloutTable data={data} request={request} navigate={navigate} followLink={followLink}
-        columnVisibility={columnVisibility} setColumnVisibility={setColumnVisibility} />}
-  </section>;
+        columnVisibility={columnVisibility} setColumnVisibility={changeColumns} />}
+    </section>
+  </>;
 }

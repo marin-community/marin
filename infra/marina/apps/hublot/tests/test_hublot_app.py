@@ -20,8 +20,10 @@ from finelog.client.log_client import Table
 from finelog.embedded import require_embedded_server
 from finelog.rpc import logging_pb2
 from finelog.rpc.logging_connect import LogServiceClientSync
+from finestore.compaction import compact_table
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
+    ROLLOUT_CONVERSATIONS_TABLE,
     ChatMessage,
     GradeStatus,
     ModelGeneration,
@@ -313,6 +315,61 @@ def rollout_page(api: TestClient, path: str = "/rollouts", **params) -> dict:
     )
     assert page is not None
     return page
+
+
+def test_live_window_tracks_inference_until_training_ends(api: TestClient, telemetry: Table) -> None:
+    run = "iris:live"
+
+    def window_end_after(offset: int, name: str, attributes: str) -> int:
+        row = Telemetry(START + offset, name, attributes, execution_uid=run)
+        telemetry.write([row])
+        telemetry.flush(timeout=10)
+        return api.get("/run", params={"run": run}).json()["window"]["to"]
+
+    first = window_end_after(0, "work_completed", "{}")
+    assert window_end_after(30_000, "generation_tokens_total", "{}") > first
+    assert window_end_after(45_000, "training_metric_value", "{}") == START + 45_001
+    end = window_end_after(60_000, "terminal", '{"role":"controller"}')
+    assert window_end_after(70_000, "generation_tokens_total", "{}") == end
+
+
+def test_live_rollouts_reconcile_corrections_after_compaction(
+    api: TestClient, saved_archive: SimulatedS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = rollout_page(api, sort="generated_tokens", limit=50)
+    before = saved_archive.log.snapshot()
+    assert rollout_page(api, sort="generated_tokens", limit=50) == first
+    assert saved_archive.log.delta(before).bytes_read < 1024
+
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([rollout_fixture("train", "late", size=0, task="Failed late")], {})
+    assert rollout_page(api)["total"] == first["total"] + 1
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([rollout_fixture("eval", "shared", size=400, task="Regraded", eval_step=50)], {})
+    monkeypatch.setattr(app.archive, "_LARGE_SHARD_BYTES", 0)
+    compact_table(ARCHIVE, ROLLOUT_CONVERSATIONS_TABLE)
+    latest = rollout_page(api, sort="generated_tokens", limit=50)
+    assert latest["rows"][0]["generated_tokens"] == 402
+    assert latest["rows"][0]["task_id"] == "Regraded"
+    [late] = [row for row in latest["rows"] if row["task_id"] == "Failed late"]
+    assert (late["outcome"], late["generated_tokens"]) == ("infra_error", 0)
+    monkeypatch.setattr(rollouts, "INDEX_IDLE_TIMEOUT", 0)
+    assert rollout_page(api, commit_id=latest["commit_id"], sort="generated_tokens", limit=50) == latest
+    assert rollout_page(api, commit_id=first["commit_id"], sort="generated_tokens", limit=50) == first
+
+
+def test_pinned_table_and_live_refresh_share_the_reader(api: TestClient, saved_archive: SimulatedS3) -> None:
+    first = rollout_page(api)
+    with closing(RolloutLog(ARCHIVE)) as archive:
+        archive.write([rollout_fixture("train", "late", size=3, task="Late")], {})
+    current = rollout_page(api)
+    assert current["total"] == first["total"] + 1
+    assert current["latest_finish_ms"] == max(row["finished_at_ms"] for row in current["rows"])
+    assert rollout_page(api, commit_id=first["commit_id"]) == first
+    before = saved_archive.log.snapshot()
+    assert rollout_page(api) == current
+    assert rollout_page(api, commit_id=first["commit_id"], offset=25)["total"] == first["total"]
+    assert saved_archive.log.delta(before).bytes_read < 1024
 
 
 def test_rollouts_page_loads_lazily_and_sorts_all_saved_attempts(api: TestClient, saved_archive: SimulatedS3) -> None:

@@ -8,7 +8,7 @@ import {
   canceledAttemptCount, cardsWithSamples, promptOccupancyAtLongestWait, recordedNodeSettings, timingDistribution, toolArguments,
 } from '../src/display.js';
 import { driverPhases, driverSetup } from '../src/phases.js';
-import { attemptLink, listParams, rolloutRequest, taskLink, tasksLink } from '../src/rolloutLinks.js';
+import { attemptLink, latestLink, listParams, rolloutRequest, taskLink, tasksLink } from '../src/rolloutLinks.js';
 
 test('tool arguments show multiline commands and preserve incomplete payloads', () => {
   const command = 'cd /tmp\nprintf "done"';
@@ -38,6 +38,10 @@ test('a match on another page links back to the pinned sample list and task rank
   const list = new URLSearchParams(request(back).query);
   assert.deepEqual([list.get('task'), list.get('evaluation'), list.get('phase')], ['math/A & B', 'x+y', 'eval']);
   assert.deepEqual([list.get('q'), list.get('sort'), list.get('offset')], ['result', 'generated_tokens', '25']);
+  const latest = new URLSearchParams(request(latestLink(back)).query);
+  assert.equal(latest.has('commit_id'), false);
+  list.delete('commit_id');
+  assert.deepEqual([...latest], [...list]);
   const ranking = request(tasksLink(back));
   assert.equal(ranking.path, 'rollout-tasks');
   assert.deepEqual([ranking.page, ranking.sort, ranking.term], [2, 'retries', 'math']);
