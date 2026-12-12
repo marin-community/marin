@@ -811,7 +811,8 @@ class Generator(Section):
     expert_block_sync: ExpertBlockSync = Field(default_factory=ExpertBlockSync)
     fuse_weights: bool = field(False)
     r3_transport: Literal["by_value", "resident", "decentral", "pipeline"] = field("decentral")
-    "With single_pass_ppo, pipeline sends each stage just its local expert targets."
+    """With single_pass_ppo, pipeline sends each stage just its local expert targets. The driver object store must
+    hold all the route shards alongside the rollout backlog."""
     r3_dispatch_put_timeout_seconds: int = field(600)
     weight_transfer_threshold_cuda_ipc_GB: int | float = field(1.0)
     inference_engine_tensor_parallel_size: PositiveInt = field(4)
