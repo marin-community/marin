@@ -102,10 +102,11 @@ def timeout_callback(tmp_path, **overrides):
 
 
 @pytest.mark.asyncio
-async def test_model_change_reaches_together_and_changes_persisted_judge_identity(tmp_path, monkeypatch):
+async def test_restored_105_model_reaches_together_and_changes_persisted_judge_identity(tmp_path, monkeypatch):
     requests = []
 
     def respond(request):
+        assert str(request.url) == "https://api.together.xyz/v1/chat/completions"
         payload = json.loads(request.content)
         requests.append(payload)
         return httpx.Response(
@@ -127,7 +128,7 @@ async def test_model_change_reaches_together_and_changes_persisted_judge_identit
 
     current_model = loop_judge.MODEL
     receipts = []
-    for index, model in enumerate(("zai-org/GLM-5.3-Flash", current_model)):
+    for index, model in enumerate(("deepseek-ai/DeepSeek-V4.1-Flash-1017", current_model)):
         monkeypatch.setattr(loop_judge, "MODEL", model)
         connection = JudgeConnection(
             "https://api.together.xyz/v1", "fixture-key", transport=httpx.MockTransport(respond)
@@ -141,14 +142,17 @@ async def test_model_change_reaches_together_and_changes_persisted_judge_identit
         (receipt,) = traces(tmp_path / str(index))
         receipts.append(receipt)
 
-    expected_models = ["zai-org/GLM-5.3-Flash", "deepseek-ai/DeepSeek-V4.1-Flash-1017"]
+    expected_models = ["deepseek-ai/DeepSeek-V4.1-Flash-1017", "zai-org/GLM-5.3-Flash"]
     assert [request["model"] for request in requests] == expected_models
     assert [receipt["model"] for receipt in receipts] == expected_models
     assert receipts[0]["rubric_sha256"] == receipts[1]["rubric_sha256"]
     assert receipts[0]["judge_sha256"] != receipts[1]["judge_sha256"]
+    # Pin the #105 rubric and complete JudgeSpec, including its transport limits.
+    assert receipts[1]["judge_sha256"] == "24d4b05119306dde910db55c718489fe9c9dc46c24e03b798003efe21ff1b169"
     for request in requests:
         assert "provider" not in request
         assert "temperature" not in request
+        assert "top_p" not in request
         assert request["max_completion_tokens"] == 8192
         assert request["reasoning_effort"] == "low"
 

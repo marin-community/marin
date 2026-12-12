@@ -39,7 +39,7 @@ from skyrl_train.trajectory_runners.types import (
 # Frozen validation artifact: https://github.com/marin-community/marin-logbooks/issues/103
 # Preserve the rubric bytes, including its historical preamble, to retain its identity.
 RUBRIC_SHA256 = "23bdcf6ee4f715b9063bbfdcef1a9398147f79e68d8c0b3787be67100ceab59c"
-MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+MODEL = "zai-org/GLM-5.3-Flash"
 CONTEXT_LIMIT = 480_000
 CONTEXT_HEAD = 120_000
 CONTEXT_TAIL = 120_000
