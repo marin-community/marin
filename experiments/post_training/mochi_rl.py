@@ -3,6 +3,7 @@
 
 """Run reinforcement learning from the production Mochi SFT export."""
 
+import os
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -234,7 +235,6 @@ _AGENTIC_LIMITS = agentic_limits(
 
 _BIG_MOCHI_UPDATES = 1_000
 _BIG_MOCHI_CHECKPOINT_EVERY = 5
-_BIG_MOCHI_PREFIX = "s3://marin-us-east-08a/marin"
 _BIG_MOCHI_CORE = Preset(
     name="big-mochi",
     recipe=Recipe(layout=THREE_RACK, fixed_reply_tokens=None, config=_ONE_TURN.merge(_THREE_RACK_PATCH)),
@@ -348,7 +348,6 @@ def _big_mochi_preset() -> Preset:
         base,
         tasks_input="optional",
         batch_mix=_BIG_MOCHI_BATCH_MIX,
-        output_prefix=_BIG_MOCHI_PREFIX,
         recipe=recipes[_BIG_MOCHI_DEFAULT_RACKS],
         rack_recipes=recipes,
     )
@@ -392,7 +391,8 @@ def main() -> int:
 
         return MOCHI_SFT_PRESETS
 
-    return rl.main(MOCHI, sft_presets=sft_presets)
+    forward_env = ("MARIN_TEMP_PREFIX",) if os.environ.get("MARIN_TEMP_PREFIX") else ()
+    return rl.main(MOCHI, sft_presets=sft_presets, forward_env=forward_env)
 
 
 if __name__ == "__main__":

@@ -438,7 +438,6 @@ class Preset:
     budget: str = "hours to days"
     best_window: int = 1
     training_holdout: TrainingHoldout | None = None
-    output_prefix: str | None = None
     rack_recipes: Mapping[int, Recipe] = field(default_factory=dict)
 
     def __post_init__(self) -> None:

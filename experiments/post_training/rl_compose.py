@@ -46,7 +46,7 @@ from marin.rl.skyrl import (
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME, read_skyrl_launch_config
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.buckets import filesystem_for
-from rigging.filesystem.cluster_config import marin_temp_bucket, s3_data_buckets
+from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.agents.pi.agent import PI_HARNESS
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
@@ -276,17 +276,6 @@ def artifact_prefix(cluster: str) -> str:
 
 def run_prefix(preset: Preset) -> str:
     cluster = preset.recipe.layout.cluster
-    if (explicit := preset.output_prefix) is not None:
-        config = yaml.safe_load((REPO_ROOT / cluster_config_path(cluster)).read_text())
-        configured = StoragePath(config["defaults"]["task_env"]["MARIN_PREFIX"])
-        output = StoragePath(explicit)
-        if configured.scheme != output.scheme:
-            raise click.BadParameter(f"run output for {cluster} must use {configured.scheme} storage")
-        region = config["platform"]["coreweave"]["region"]
-        bucket = s3_data_buckets().get(output.bucket)
-        if bucket is None or bucket.signing_region != region:
-            raise click.BadParameter(f"run output for {cluster} must use a bucket in {region}")
-        return explicit
     prefix = artifact_prefix(cluster)
     if preset.output_ttl_days is None:
         return prefix
@@ -756,7 +745,7 @@ def run_step(
     for name in (*Backend, "evaluation_backend_options"):
         task_sessions.pop(name, None)
     required_env += tuple(_recipe_env(config))
-    step = skyrl_step(
+    return skyrl_step(
         spec,
         IrisSkyRLExecution(
             cluster=layout.cluster,
@@ -777,9 +766,6 @@ def run_step(
         ),
         export_hf=preset.export != "none",
     )
-    if preset.output_prefix is not None:
-        step = replace(step, output_path_prefix=run_prefix(preset))
-    return step
 
 
 def evaluation_source(

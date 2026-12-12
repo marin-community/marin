@@ -410,9 +410,7 @@ def _status(
     prefix = recipe.run_prefix(preset)
     ttl = preset.output_ttl_days
     source = "cluster default"
-    if preset.output_prefix is not None:
-        source = "preset"
-    elif ttl is not None:
+    if ttl is not None:
         if os.environ.get("MARIN_PREFIX"):
             source = "MARIN_PREFIX"
         elif os.environ.get("MARIN_TEMP_PREFIX"):
@@ -873,7 +871,7 @@ def _submit_from_launcher(
         environment[CONTROL_COHORT_ENV] = cohort.model_dump_json()
     if revision := context.meta.get("sft_source_revision"):
         environment["GIT_COMMIT"] = revision
-    if preset.output_ttl_days is not None or preset.output_prefix is not None:
+    if preset.output_ttl_days is not None:
         environment["MARIN_PREFIX"] = prefix
     job = submit_or_run(
         module,
@@ -1181,11 +1179,10 @@ def command(
             from experiments.sft.launcher import HFModel, SFTSpec  # noqa: PLC0415 - load only for --sft
 
             sft = by_name[sft_name]
-            explicit_prefix = preset.temporary_output or preset.output_prefix is not None
             try:
                 initializer = sft.model(
                     coordinator_cluster=preset.recipe.layout.cluster,
-                    coordinator_prefix=recipe.run_prefix(preset) if explicit_prefix else None,
+                    coordinator_prefix=recipe.run_prefix(preset) if preset.temporary_output else None,
                 )
             except ValueError as error:
                 raise click.BadParameter(str(error), param_hint="--sft") from error

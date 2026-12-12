@@ -107,7 +107,6 @@ def test_big_mochi_compatibility_pins():
     assert preset.held_out_tasks and preset.held_out_tasks.partition("@")[0] == "eval-lite"
     assert (preset.checkpoints, preset.checkpoint_every, preset.retention.resume_checkpoint_count) == ("latest", 5, 2)
     assert preset.retention.checkpoints_in_run_output
-    assert preset.output_prefix == "s3://marin-us-east-08a/marin"
     for name in ("big-mochi", "big-mochi-pilot"):
         assert "eval-lite" in read_lock(name).held_out
 
@@ -423,6 +422,7 @@ def write_big_mochi_selections(preset, *bindings):
 @pytest.mark.usefixtures("source_provenance")
 def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, tmp_path, monkeypatch):
     preset = MOCHI.by_name["big-mochi"]
+    monkeypatch.setenv("MARIN_TEMP_PREFIX", "s3://marin-us-east-02a")
     # Exercise the real storage URIs against a local object store.
     objects = MemoryFileSystem()
 
@@ -453,18 +453,16 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     assert pilot.name == explicit_default.name
     assert pilot.name != full.name
 
-    fallback = "s3://marin-us-east-02a/marin"
-    run_output = f"s3://marin-us-east-08a/marin/{pilot.name}/{pilot.version}"
-    source_launch = yaml.safe_load(materialized_config(pilot, fallback).launch_config_yaml)
+    prefix = rl_compose.run_prefix(preset)
+    assert prefix == "s3://marin-us-east-02a/marin"
+    run_output = f"{prefix}/{pilot.name}/{pilot.version}"
+    source_launch = yaml.safe_load(materialized_config(pilot, prefix).launch_config_yaml)
     assert source_launch["artifacts"]["checkpoint_root"] == f"{run_output}/checkpoints"
+    assert source_launch["artifacts"]["export_root"] == f"{run_output}/exports"
+    scratch = f"s3://marin-us-east-02a/tmp/ttl=7d/skyrl/marin/{pilot.name}/{pilot.version}"
+    assert source_launch["artifacts"]["attempts_root"] == f"{scratch}/attempts"
     assert source_launch["skyrl"]["trainer"]["eval_interval"] == -1
     assert not source_launch["inputs"]["validation_data"]
-    for uri, message in (
-        ("gs://marin-us-east-08a/marin", "must use s3 storage"),
-        ("s3://marin-us-east-02a/marin", "bucket in US-EAST-08A"),
-    ):
-        invalid = plan(replace(table, presets=(replace(table.by_name[preset.name], output_prefix=uri),)), preset.name)
-        assert invalid.exit_code == 4 and message in invalid.output
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"
@@ -483,8 +481,8 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
         planned = plan(table, preset.name, *args)
         assert planned.exit_code == 0, (planned.output, planned.exception)
     scaled, relocked = steps[-2:]
-    scaled_launch = yaml.safe_load(materialized_config(scaled, fallback).launch_config_yaml)
-    relocked_launch = yaml.safe_load(materialized_config(relocked, fallback).launch_config_yaml)
+    scaled_launch = yaml.safe_load(materialized_config(scaled, prefix).launch_config_yaml)
+    relocked_launch = yaml.safe_load(materialized_config(relocked, prefix).launch_config_yaml)
     assert scaled_launch["inputs"]["starting_checkpoint"]["uri"] == str(earlier)
     assert relocked_launch["inputs"]["starting_checkpoint"]["uri"] == str(checkpoint)
     assert scaled_launch["inputs"]["train_data"] == source_launch["inputs"]["train_data"]
@@ -534,25 +532,19 @@ def test_mochi_plan_refuses_an_incomplete_default_export(
 
 @pytest.mark.usefixtures("source_provenance", "cache_native_compositions")
 @pytest.mark.parametrize(
-    ("model", "preset_name", "override"),
-    [
-        ("snowball", "train-long", True),
-        ("mochi", "train-long", False),
-        ("mochi", "train-long", True),
-        ("mochi", "big-mochi", True),
-    ],
-    ids=("snowball", "mochi-ttl", "mochi-durable", "big-mochi-prefix"),
+    ("model", "override"),
+    [("snowball", True), ("mochi", False), ("mochi", True)],
+    ids=("snowball", "mochi-ttl", "mochi-durable"),
 )
-def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, preset_name, override, request):
+def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, override, request):
     module = f"experiments.post_training.{model}_rl"
-    preset = (MOCHI if model == "mochi" else SNOWBALL).by_name[preset_name]
     if model == "snowball":
         sft = MIXTURE_262K_32NODE
     else:
         sft = request.getfixturevalue("mochi_sft_presets")["bounded" if override else "periodic"]
     argv = (
         "--preset",
-        preset_name,
+        "train-long",
         "--sft",
         sft.name,
         "--version",
@@ -579,10 +571,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             return "f" * 40 if args == ["rev-parse", "HEAD"] else git_output(args, *other, **kwargs)
 
         monkeypatch.setattr(rl, "git_output", checkout_output)
-    if preset.output_prefix:
-        monkeypatch.setenv("MARIN_PREFIX", f"{durable}/launcher-default")
-        write_big_mochi_selections(preset, preset.tasks)
-    elif override:
+    if override:
         monkeypatch.setenv("MARIN_PREFIX", durable)
     else:
         monkeypatch.delenv("MARIN_PREFIX", raising=False)
@@ -607,7 +596,8 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         assert entry_module == module
         assert tags == JobTags() and description is None
         assert env["MARIN_PREFIX"] == prefix
-        (run,) = (handle for handle in handles if skyrl_execution(handle) is not None)
+        (run,) = handles
+        preset = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"]
         execution = skyrl_execution(run)
         assert execution is not None
         layout = preset.recipe.layout
@@ -664,7 +654,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             runpy.run_module(module, run_name="__main__", alter_sys=True)
         assert exit_.value.code == 0
     assert submitted == [(submitted[0][0], argv)] * 2
-    declared = preset.recipe.layout
+    declared = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"].recipe.layout
     assert watch_deadlines == [(declared.coordinator_timeout_hours + (20 if model == "snowball" else 0)) * 3600] * 2
 
 

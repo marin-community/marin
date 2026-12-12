@@ -149,9 +149,13 @@ starts the new task set at its beginning. By default, a new segment restores a s
 the immutable training inputs and loader settings match. Switching from three racks to ten changes the batch
 size and starts a fresh rollout cursor. The trainer runs with evaluation disabled.
 
-The run output is under `s3://marin-us-east-08a/marin/users/<login>/checkpoints/mochi-rl/<run>/<version>/`.
-It contains the native `checkpoints/`, HF `exports/`, resolved launch, and terminal receipt. The attempt
-scratch is under `s3://marin-us-east-08a/tmp/ttl=7d/skyrl/`. To export a retained step for evaluation,
+The cluster writes durable output under
+`s3://marin-us-east-02a/marin/users/<login>/checkpoints/mochi-rl/<run>/<version>/`. It contains the
+native `checkpoints/`, HF `exports/`, resolved launch, and terminal receipt. Attempt scratch uses
+the configured scratch bucket. Set `MARIN_TEMP_PREFIX=s3://marin-us-east-02a` for both pilot segments
+to store attempt scratch under `s3://marin-us-east-02a/tmp/ttl=7d/skyrl/`.
+
+To export a retained step for evaluation,
 save the `config` mapping from the run’s `resolved-launch.yaml` as the local file `LAUNCH_CONFIG`.
 Use its `inputs.model.uri` for `MODEL_PATH` and the run’s output path for `RUN_OUTPUT`. Check the
 command with `--dry-run`.
