@@ -45,7 +45,6 @@ from rolloutengine.models import (
     LENGTH_STOP_REASON,
     ContextRecovery,
     EventSink,
-    ModelTurn,
     Prompt,
     RolloutLimits,
     ToolCallCompleted,
@@ -241,12 +240,24 @@ class ShellHarness(Harness):
         definitions = tuple(tool.definition for tool in provider_tools.values())
         turn = await session.start(task_prompt(task, shell_tool, definitions))
         while True:
-            transition, calls = await _call_tools(task, machine, tools, context.events, turn)
+            try:
+                message = assistant_message(turn.message)
+            except (TypeError, ValueError):
+                session.record(metrics={"invalid_assistant_message": 1.0})
+                return
+            if (
+                not isinstance(message, AssistantToolCalls)
+                or (machine is None and not tools)
+                or turn.stop_reason == LENGTH_STOP_REASON
+            ):
+                session.record()
+                return
+            transition = await _call_tools(task, tools, context.events, message.calls)
             if transition.done:
                 session.record(observations=transition.observations, metrics=transition.metrics)
                 return
             actions = (
-                tuple(_tool_action(call, shell_tool) for call in calls)
+                tuple(_tool_action(call, shell_tool) for call in message.calls)
                 if context.limits.repeat_stall_copies is not None
                 else ()
             )
@@ -275,28 +286,17 @@ class _ShellToolSession:
 
 async def _call_tools(
     task: TaskSpec,
-    machine: Machine | None,
     tools: Mapping[str, ToolProviderSession],
     events: EventSink,
-    turn: ModelTurn,
-) -> tuple[Transition, tuple[ConversationToolCall, ...]]:
-    """Dispatch the model's calls and return the transition and any complete batch of continuing calls."""
-    try:
-        message = assistant_message(turn.message)
-    except (TypeError, ValueError):
-        return Transition(done=True, metrics={"invalid_assistant_message": 1.0}), ()
-    if (
-        (machine is None and not tools)
-        or not isinstance(message, AssistantToolCalls)
-        or turn.stop_reason == LENGTH_STOP_REASON
-    ):
-        return Transition(done=True), ()
+    calls: tuple[ConversationToolCall, ...],
+) -> Transition:
+    """Dispatch one turn's calls in order, stopping at a final tool or answer."""
     observations = []
     final_tools = {function.name for function in task.final_tools}
-    for call in message.calls:
+    for call in calls:
         answer_call = isinstance(task.answer_format, AnswerCall) and call.name == ANSWER_CALL_NAME
         if call.name in final_tools or answer_call:
-            return Transition(done=True, observations=tuple(observations)), ()
+            return Transition(done=True, observations=tuple(observations))
         started = time.monotonic()
         if not isinstance(call.arguments, dict):
             result = ToolCallResult(json.dumps({"error": TOOL_ARGUMENTS_OBJECT_ERROR}))
@@ -317,8 +317,8 @@ async def _call_tools(
             }
         )
         if result.done:
-            return Transition(done=True, observations=tuple(observations)), ()
-    return Transition(done=False, observations=tuple(observations)), message.calls
+            return Transition(done=True, observations=tuple(observations))
+    return Transition(done=False, observations=tuple(observations))
 
 
 def _tool_action(call: ConversationToolCall, shell: BoundShellTool | None) -> ToolAction:
