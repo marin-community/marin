@@ -1,15 +1,21 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import math
 import re
 from copy import deepcopy
-from urllib.parse import urlencode
+from datetime import UTC, datetime
+from itertools import pairwise
+from urllib.parse import parse_qs, urlencode, urlsplit
 
+import pytest
 from finestore.rl.rl_progress import Comparison, EvaluationScore
 from marina.journeys import Journey
-from playwright.sync_api import expect
+from playwright.sync_api import Locator, expect
 
 from infra.marina.tests.rl_progress_fixtures import APPLET_ID, grader_report, progress_record
+
+MINI_RUNS_ROUTE = "**/a/04ce4ca4-6904-4de8-8a78-e7e86f8de615/api/runs?*"
 
 
 def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> None:
@@ -18,8 +24,22 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
         "run_id": "journey/run",
         "native_run_id": "native/journey/run",
         "label": "Learning fixture",
+        "series": "ad-hoc-training",
         "model": "snowball",
+        "user": "fixture-user",
+        "branch": "experiment",
+        "pr_number": 1234,
+        "commit": "d" * 40,
+        "iris_job_id": "/runner/learning-fixture",
+        "wandb_url": "https://wandb.ai/marin-community/marin-rl/runs/learning-fixture",
         "grader_report": grader_report(),
+        "compute": {
+            "accelerator": "GB200",
+            "devices": 60,
+            "reserved_gpu_hours": 178,
+            "training_gpu_hours": 98,
+            "step_gpu_hours": {"25": 60},
+        },
         "grafana_url": "https://grafana.oa.dev/d/marin-rl-runs/rl-post-training?from=1&to=now&var-run=journey%2Frun",
         "evaluations": [
             Comparison(metric=metric, role="slice", run=value, tasks=2, n_run=1, n_control=0).model_dump(mode="json")
@@ -39,92 +59,245 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     assert publish(record) == record
     second = record | {
         "attempt_id": "native-second",
+        "native_run_id": None,
         "status": "failed",
+        "gate": None,
         "gate_result": None,
         "started_at": "2026-11-03T00:00:00Z",
         "completed_at": "2026-11-03T01:00:00Z",
-        "failed_facts": ["eval_lite_100@25/task_coverage"],
+        "failed_facts": ["eval_lite_100@25/task_coverage", "required_gate_report"],
     }
     second.pop("issue")
     publish(second)
-    publish(
-        progress_record()
-        | {"run_id": record["native_run_id"], "attempt_id": "legacy-native", "label": "Earlier native attempt"}
-    )
-    route = urlencode({"run": record["run_id"], "attempt": record["attempt_id"]})
+    control = progress_record() | {
+        "run_id": record["native_run_id"],
+        "attempt_id": "legacy-native",
+        "label": "Earlier native attempt",
+        "series": "legacy-native-training",
+        "model": "snowball",
+        "branch": "main",
+        "dirty": False,
+        "is_control": True,
+        "commit": "a" * 40,
+        "base_commit": "a" * 40,
+        "preset_version": "bbbbbbb1",
+        "gate_result": None,
+    }
+    publish(control)
+    publish(progress_record() | {"run_id": "journey/qwen", "label": "Qwen fixture", "model": "qwen"})
+
+    def mini_eval(route):
+        assert parse_qs(urlsplit(route.request.url).query) == {
+            "rl_run": [record["native_run_id"]],
+            "version": ["marin-2026-11-30-mini"],
+            "status": ["succeeded"],
+            "limit": ["500"],
+        }
+        route.fulfill(
+            json=[
+                {"eval_name": "math", "rl_step": 0, "score": 0.25},
+                {
+                    "eval_name": "math",
+                    "rl_step": 25,
+                    "score": 0.5,
+                    "rl_attempt_id": record["attempt_id"],
+                },
+                {"eval_name": "code", "rl_step": 25, "score": 0.75, "rl_attempt_id": "older-attempt"},
+                {"eval_name": "legacy", "rl_step": None, "score": 0.4},
+            ]
+        )
+
+    journey.page.route(MINI_RUNS_ROUTE, mini_eval)
+    journey.page.emulate_media(color_scheme="dark")
+    route = urlencode({"run": record["run_id"], "attempt": record["attempt_id"], "view": "runs"})
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/#{route}", wait_until="domcontentloaded")
     dialog = journey.page.get_by_role("dialog")
     expect(dialog).to_be_visible()
+    assert journey.page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "light"
+    mini = dialog.get_by_role("combobox", name="Mini-eval series")
+    points = dialog.locator("svg[aria-label^='Pooled mean'] circle.history-chain")
+    points.first.hover()
+    expect(dialog.get_by_role("tooltip")).to_contain_text("25.0% · 1 evaluation")
+    points.last.focus()
+    expect(dialog.get_by_role("tooltip")).to_contain_text("Step 25 · 150 H100-h")
+    expect(dialog.get_by_role("tooltip")).to_contain_text("50.0% · 1 evaluation")
+    expect(dialog.locator("svg[aria-label^='Pooled mean'] tspan")).to_have_text("150 H100-h")
+    mini.select_option("code")
+    dialog.locator("svg[aria-label='code by training step'] circle.history-chain").hover()
+    prior_attempt = dialog.get_by_role("tooltip")
+    expect(prior_attempt).to_contain_text("Step 25")
+    expect(prior_attempt).to_contain_text("75.0%")
+    expect(prior_attempt).to_contain_text("attempt older-attempt")
+    expect(prior_attempt).not_to_contain_text("H100-h")
+    mini.select_option("")
+    dialog.get_by_role("button", name="H100-h", exact=True).click()
+    expect(dialog.get_by_role("button", name="H100-h", exact=True)).to_have_attribute("aria-pressed", "true")
+    assert parse_qs(urlsplit(journey.page.url).fragment)["rx"] == ["h100"]
+    expect(dialog.locator("svg[aria-label^='Pooled mean']").get_by_text("150", exact=True)).to_be_visible()
+    expect(dialog.get_by_text("legacy · Unknown step · 0.4000", exact=True)).to_be_visible()
     expect(dialog.get_by_role("link", name="Grafana")).to_have_attribute("href", record["grafana_url"])
     expect(dialog.get_by_role("link", name=f"Experiment #{record['issue']}")).to_have_attribute(
         "href", f"https://github.com/marin-community/marin/issues/{record['issue']}"
     )
+    expect(dialog.get_by_role("link", name="PR #1234")).to_have_attribute(
+        "href", "https://github.com/marin-community/marin/pull/1234"
+    )
+    expect(dialog.get_by_role("link", name="Config")).to_have_count(0)
     native_route = urlencode({"run": record["native_run_id"], "attempt": record["attempt_id"]})
     journey.page.goto("about:blank")
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/#{native_route}", wait_until="domcontentloaded")
     expect(dialog.get_by_text("Learning fixture", exact=True)).to_be_visible()
-    expect(journey.page.get_by_role("cell", name="snowball", exact=True)).to_be_visible()
-    for metric, value in (("family/small", "0.2500"), ("aai_category/coding", "0.3750"), ("difficulty/hard", "0.5000")):
-        expect(dialog.get_by_text(f"eval_lite_100@25/{metric}/mean: {value}", exact=False)).to_be_visible()
-    expect(journey.page.locator("#attempts").get_by_role("link", name="Grafana")).to_have_attribute(
-        "href", record["grafana_url"]
+    row = journey.page.locator("tr[data-run-id]").filter(
+        has=journey.page.get_by_role("link", name="Details for Learning fixture")
     )
-    dialog.get_by_text("eval_lite_100@25/difficulty/hard/mean: 0.5000", exact=False).scroll_into_view_if_needed()
+    hublot_href = "/hublot/?" + urlencode({"run": record["native_run_id"], "date": "2026-11-02"})
+    for context in (row, dialog):
+        hublot = context.get_by_role("link", name="Hublot", exact=True)
+        expect(hublot).to_have_attribute("href", hublot_href)
+        expect(hublot).to_have_attribute("target", "_blank")
+    legacy = journey.page.locator("tr[data-run-id]").filter(
+        has=journey.page.get_by_role("link", name="Details for Earlier native attempt")
+    )
+    expect(legacy).to_be_visible()
+    expect(legacy.get_by_role("link", name="Hublot", exact=True)).to_have_count(0)
+    expect(row.get_by_role("link", name="snowball · ad-hoc-training", exact=True)).to_be_visible()
+    expect(row.get_by_text("60\N{MULTIPLICATION SIGN}GB200", exact=True)).to_be_visible()
+    for column, hours in (("Training H100-h", "245"), ("Reserved H100-h", "445")):
+        header = journey.page.get_by_role("columnheader", name=column)
+        index = header.evaluate("(header) => header.cellIndex")
+        expect(row.get_by_role("cell").nth(index)).to_have_text(hours)
+    for metric, value in (("family/small", "0.25"), ("aai_category/coding", "0.375"), ("difficulty/hard", "0.5")):
+        evaluation = dialog.get_by_role("row").filter(has_text=f"eval_lite_100@25/{metric}/mean")
+        expect(evaluation.get_by_role("cell", name=value, exact=True)).to_be_visible()
+    for label, href in (
+        ("Grafana", record["grafana_url"]),
+        ("W&B", record["wandb_url"]),
+        ("Commit", f"https://github.com/marin-community/marin/commit/{record['commit']}"),
+        ("Issue #123", "https://github.com/marin-community/marin/issues/123"),
+        ("Iris", "https://iris.oa.dev/#/job/%2Frunner%2Flearning-fixture"),
+    ):
+        expect(row.get_by_role("link", name=label, exact=True)).to_have_attribute("href", href)
+    dialog.get_by_role("cell", name="eval_lite_100@25/difficulty/hard/mean", exact=True).scroll_into_view_if_needed()
     journey.shoot("stored-attempt-breakdowns")
     dialog.get_by_role("link", name="Grader stats").click()
-    expect(journey.page.get_by_role("cell", name="test/source", exact=True).first).to_be_visible()
+    expect(journey.page.locator("[title='test/source']").first).to_be_visible()
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/#{route}", wait_until="domcontentloaded")
     expect(dialog).to_be_visible()
     journey.page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
-    journey.click("Learning fixture")
+    model_filter = journey.page.get_by_role("combobox", name="Model", exact=True)
+    expect(model_filter).to_have_value("control-models")
+    expect(journey.page.get_by_role("link", name="Details for Qwen fixture", exact=True)).to_have_count(0)
+    journey.page.get_by_role("button", name="Presets", exact=True).click()
+    preset_filter = journey.page.get_by_role("combobox", name="Preset", exact=True)
+    expect(preset_filter.locator("option")).to_have_text(
+        ["snowball · ad-hoc-training", "snowball · legacy-native-training"]
+    )
+    journey.page.get_by_role("button", name="Runs", exact=True).click()
+    model_filter.select_option(label="All models")
+    expect(journey.page.get_by_role("link", name="Details for Qwen fixture", exact=True)).to_be_visible()
+    model_filter.select_option(label="Main control models")
+    row.get_by_text("60\N{MULTIPLICATION SIGN}GB200", exact=True).click()
+    expect(dialog).to_be_visible()
+    journey.page.keyboard.press("Escape")
+    row.press("Enter")
+    expect(dialog).to_be_visible()
+    journey.page.keyboard.press("Escape")
+    expect(row).to_be_focused()
+    row.press("Enter")
     expect(dialog).to_be_visible()
     picker = journey.page.get_by_role("combobox", name="Attempt for Learning fixture")
-    dismissed_hash = journey.page.evaluate(
-        """() => {
-        document.querySelector('dialog').requestClose();
-        const dismissedHash = location.hash;
-        const picker = document.querySelector('#attempts select');
-        picker.value = 'native-second';
-        picker.dispatchEvent(new Event('change'));
-        return dismissedHash;
-    }"""
-    )
-    assert dismissed_hash == ""
+    journey.page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    assert parse_qs(urlsplit(journey.page.url).fragment) == {"view": ["runs"]}
+    picker.select_option("native-second")
     expect(dialog).to_contain_text("eval_lite_100@25/task_coverage")
+    expect(row).to_contain_text("Failed")
+    expect(row).to_contain_text("eval lite 100@25/task coverage")
+    expect(dialog.get_by_role("link", name="Hublot", exact=True)).to_have_attribute(
+        "href", "/hublot/?" + urlencode({"run": record["iris_job_id"], "date": "2026-11-03"})
+    )
+    expect(row.get_by_text("No gate report", exact=True)).to_be_visible()
     expect(dialog.get_by_role("link", name="Experiment #")).to_have_count(0)
+    journey.page.set_viewport_size({"width": 1000, "height": 900})
     journey.page.mouse.click(5, 5)
     expect(dialog).not_to_be_visible()
     picker.select_option("native-first")
     expect(dialog).to_be_visible()
     journey.page.keyboard.press("Escape")
     expect(dialog).not_to_be_visible()
+    current_row = row.element_handle()
+    refresh = journey.page.get_by_role("button", name="Refresh")
+    with journey.page.expect_response("**/api/runs?tracker=true") as refresh_response:
+        refresh.click()
+    assert refresh_response.value.status == 304
+    expect(refresh).to_be_enabled()
+    assert current_row.get_property("isConnected").json_value()
     changed = deepcopy(record)
     changed["label"] = "Updated learning fixture"
     changed["evaluations"][0]["run"] = 0.625
     assert publish(changed) == changed
     journey.click("Refresh")
-    journey.click("Updated learning fixture")
-    expect(dialog).to_contain_text("family/small/mean: 0.6250")
+    journey.page.get_by_role("link", name="Details for Updated learning fixture").click()
+    expect(
+        dialog.get_by_role("row").filter(has_text="family/small/mean").get_by_role("cell", name="0.625")
+    ).to_be_visible()
     journey.page.reload(wait_until="domcontentloaded")
     expect(dialog).to_be_visible()
-    expect(dialog).to_contain_text("family/small/mean: 0.6250")
+    expect(
+        dialog.get_by_role("row").filter(has_text="family/small/mean").get_by_role("cell", name="0.625")
+    ).to_be_visible()
     expect(journey.page.locator("#attempts > tr")).to_have_count(2)
     response = journey.page.request.get(api)
-    assert response.ok and len(response.json()["runs"]) == 3
+    assert response.ok and len(response.json()["runs"]) == 4
     journey.page.keyboard.press("Escape")
-    publish(record | {"run_id": "journey/mochi", "label": "Mochi fixture", "model": "mochi"})
+    publish(control | {"run_id": "journey/mochi", "label": "Mochi fixture", "model": "mochi"})
     journey.click("Refresh")
     model_filter = journey.page.get_by_role("combobox", name="Model", exact=True)
     model_filter.select_option("mochi")
-    expect(journey.page.get_by_role("button", name="Mochi fixture")).to_be_visible()
-    expect(journey.page.get_by_role("button", name="Updated learning fixture")).to_have_count(0)
+    expect(journey.page.get_by_role("link", name="Details for Mochi fixture")).to_be_visible()
+    expect(journey.page.get_by_role("link", name="Details for Updated learning fixture")).to_have_count(0)
     model_filter.select_option("snowball")
-    expect(journey.page.get_by_role("button", name="Updated learning fixture")).to_be_visible()
-    expect(journey.page.get_by_role("button", name="Mochi fixture")).to_have_count(0)
+    expect(journey.page.get_by_role("link", name="Details for Updated learning fixture")).to_be_visible()
+    expect(journey.page.get_by_role("link", name="Details for Mochi fixture")).to_have_count(0)
+    expect(journey.page.locator("#attempts").get_by_text("Control", exact=True)).to_be_visible()
+    page = journey.page
+    page.clock.set_fixed_time(datetime(2026, 11, 30, 12, tzinfo=UTC))
+    page.get_by_label("Kind").select_option("gated")
+    expect(page.get_by_label("Attempt for Updated learning fixture").locator("option")).to_have_count(2)
+    page.get_by_label("Status").select_option("succeeded")
+    page.get_by_label("User").select_option("fixture-user")
+    page.get_by_label("Preset or name").fill("updated learning")
+    page.get_by_label("Issue number").fill("123")
+    window = page.get_by_label("Started within")
+    window.select_option("7")
+    expect(page.locator("#attempts > tr")).to_have_count(0)
+    window.select_option("30")
+    expect(page.locator("#attempts > tr")).to_have_count(1)
+    filtered = {
+        "view": ["runs"],
+        "model": ["snowball"],
+        "kind": ["gated"],
+        "status": ["succeeded"],
+        "user": ["fixture-user"],
+        "q": ["updated learning"],
+        "issue": ["123"],
+        "within": ["30"],
+    }
+    assert parse_qs(urlsplit(page.url).fragment) == filtered
+    page.reload(wait_until="domcontentloaded")
+    expect(page.get_by_label("Preset or name")).to_have_value("updated learning")
+    expect(page.locator("#attempts > tr")).to_have_count(1)
+    page.get_by_role("link", name="Details for Updated learning fixture").click()
+    expect(
+        dialog.get_by_role("row").filter(has_text="family/small/mean").get_by_role("cell", name="0.625")
+    ).to_be_visible()
+    page.keyboard.press("Escape")
+    assert parse_qs(urlsplit(page.url).fragment) == filtered
 
 
 def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Journey) -> None:
+    journey.page.route(MINI_RUNS_ROUTE, lambda route: route.fulfill(json=[]))
     api = f"{journey.origin}/a/{APPLET_ID}/api/runs"
     metric = "eval_lite/family_mean"
 
@@ -171,18 +344,43 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     ]
     controls[0]["run_id"] = controls[1]["run_id"] = "shared-index-run"
     controls[1]["artifact_uri"] = controls[0]["artifact_uri"]
+    controls[1]["preset_version"] = controls[0]["preset_version"]
     controls[0]["commit"] = controls[0]["base_commit"][:10]
+    for steps, row in zip((25, 25, 35, 45), controls, strict=True):
+        row["launch_config"] = {"skyrl": {"trainer": {"max_steps": steps, "seed": 1, "fixture_flag": "true"}}}
     branch = attempt("branch-at-first-preset", 5, 0.55) | {
         "branch": "experiment",
         "is_control": False,
         "commit": "d" * 40,
         "base_preset_version": controls[0]["preset_version"],
         "settings": ["trainer.max_steps=25"],
-        "launch_config": {"skyrl": {"trainer": {"max_steps": 25}}},
+        "launch_config": {"skyrl": {"trainer": {"max_steps": 25, "fixture_flag": True}}},
         "wandb_url": "https://wandb.ai/marin-community/marin-rl/runs/fixture",
         "grafana_url": "https://grafana.oa.dev/d/marin-rl-runs/rl-post-training?var-run=fixture",
         "gate_result": progress_record()["gate_result"],
+        "diagnostics": {
+            "truncation": {"25": 0.17},
+            "rollout_archive": True,
+            "storage_bytes": 2000000000,
+            "inference_activity": {"ready_seconds": 80, "idle_seconds": 20},
+        },
     }
+    final = branch["evaluations"][0]
+    branch["evaluations"].extend(
+        (
+            final | {"run": 0.35, "evaluation_score": final["evaluation_score"] | {"step": 0, "final": False}},
+            final | {"run": 0.65, "evaluation_score": final["evaluation_score"] | {"statistic": "family/code/mean"}},
+        )
+    )
+    controls[0]["launch_config"]["iris"] = {"allocation": {"gpu_variant": "H100", "gpus_per_node": 8, "num_nodes": 5}}
+    controls[0].update(timing_scope="native_job_start_to_finish", elapsed_excluding_eval_seconds=900)
+    for row, training in ((controls[1], 37), (branch, 30)):
+        row["compute"] = {
+            "accelerator": "H100",
+            "devices": 40,
+            "reserved_gpu_hours": 40,
+            "training_gpu_hours": training,
+        }
     superseded = attempt("superseded", 1, 0.15) | {
         "native_run_id": controls[0]["native_run_id"],
         "artifact_uri": controls[0]["artifact_uri"],
@@ -201,6 +399,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
             "elapsed_excluding_eval_seconds": elapsed,
             "timing_scope": "checkpoint_lineage_native_jobs",
             "completed_at": "2026-11-05T01:00:00Z",
+            "diagnostics": {"step_seconds": {"waiting": 8 + i}},
         }
         for i, elapsed in enumerate((930, 960, None))
     ]
@@ -213,10 +412,27 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         "is_control": False,
         "elapsed_excluding_eval_seconds": 905,
         "completed_at": "2026-11-05T01:04:00Z",
+        "diagnostics": {"step_seconds": {"rollout": 20, "training": 30, "waiting": 8, "weight sync": 12}},
     }
     other_control = attempt("scored-control", 4, 0.4) | {
         "series": "speed-medium",
         "branch": "scored-proof",
+    }
+    speed_main = attempt("speed-main", 6, 0) | {"series": "speed-medium", "evaluations": []}
+    failed = attempt("failed-attempt", 8, 0) | {
+        "branch": "experiment",
+        "is_control": False,
+        "status": "failed",
+        "evaluations": [],
+        "diagnostics": {"failure": "out of memory", "error_line": "CUDA out of memory", "storage_bytes": 1024},
+    }
+    failed_control = failed | {
+        "run_id": "failed-control",
+        "label": "failed-control",
+        "attempt_id": "failed-control",
+        "branch": "main",
+        "is_control": True,
+        "preset_version": controls[0]["preset_version"],
     }
     for record in (
         *controls,
@@ -228,21 +444,70 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         *speed_controls,
         speed_branch,
         other_control,
+        speed_main,
+        failed,
+        failed_control,
     ):
         response = journey.page.request.post(api, data=record)
         assert response.ok, response.text()
 
+    health_url = api.replace("/runs", "/control-health")
+    description = (
+        "Measures the final family score and gain per training hour. "
+        "Use this learning run to compare objectives, samplers, and starting checkpoints."
+    )
+    health = journey.page.request.post(
+        health_url,
+        data={
+            "model": "snowball",
+            "preset": "learning-medium",
+            "version": controls[0]["preset_version"],
+            "pending": 1,
+            "nightly_at": "2026-11-08T01:00:00Z",
+            "nightly_result": "submitted",
+            "description": description,
+        },
+    )
+    assert health.ok, health.text()
+    pending = journey.page.request.post(
+        health_url,
+        data={"model": "snowball", "preset": "learning-medium", "pending": 0},
+    )
+    assert pending.ok, pending.text()
+    stored_health = journey.page.request.get(health_url)
+    assert stored_health.ok, stored_health.text()
+    assert next(row for row in stored_health.json() if row["preset"] == "learning-medium")["description"] == description
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
+    expect(journey.page.locator("#runs-panel")).to_be_hidden()
+    expect(journey.page.locator("#run-filters")).to_be_hidden()
     journey.page.get_by_role("combobox", name="Preset", exact=True).select_option(label="snowball · learning-medium")
-    chart = journey.page.get_by_role("group", name=metric, exact=True)
-    expect(chart.locator("line.history-global")).to_have_count(3)
-    chain = chart.locator("line.history-chain")
-    expect(chain).to_have_count(1)
-    expect(chain).to_have_attribute("data-from-attempt", "control-0")
-    expect(chain).to_have_attribute("data-to-attempt", "control-1")
-    expect(chart.locator("line.history-marker")).to_have_count(2)
+    chart = journey.page.locator("#progress-charts .progress-group:not([hidden])").get_by_role(
+        "group", name=metric, exact=True
+    )
+
+    def path_length(plot: Locator, series: str) -> float:
+        return plot.locator(f"path.{series}").evaluate("(path) => path.getTotalLength()")
+
+    points = [
+        chart.get_by_role("link", name=re.compile(rf"^control-{index} · ")).locator("circle") for index in range(4)
+    ]
+    positions = [point.evaluate("(point) => [point.cx.baseVal.value, point.cy.baseVal.value]") for point in points]
+    total_length = sum(math.dist(start, end) for start, end in pairwise(positions))
+    geometry_tolerance = 0.01
+    assert path_length(chart, "history-global") == pytest.approx(total_length, abs=geometry_tolerance)
+    assert path_length(chart, "history-chain") == pytest.approx(math.dist(*positions[:2]), abs=geometry_tolerance)
+    chain_endpoints = chart.locator("path.history-chain").evaluate(
+        "(path) => [0, path.getTotalLength()].flatMap((length) => {"
+        "const point = path.getPointAtLength(length); return [point.x, point.y]; })"
+    )
+    assert chain_endpoints == pytest.approx([*positions[0], *positions[1]], abs=geometry_tolerance)
+    expect(chart.locator("path.history-marker")).to_have_count(2)
     for attempt_id in ("control-2", "control-3"):
-        expect(chart.locator(f'line.history-marker[data-attempt="{attempt_id}"]')).to_have_count(1)
+        expect(chart.locator(f'path.history-marker[data-attempt="{attempt_id}"]')).to_have_count(1)
+    toggle = journey.page.get_by_role("checkbox", name="Show branch runs")
+    expect(toggle).to_be_checked()
+    expect(chart.get_by_role("link")).to_have_count(5)
+    toggle.uncheck()
     expect(chart.get_by_role("link")).to_have_count(4)
     for name in ("superseded", "early-only", "unpushed-main", "main-without-control"):
         expect(chart.get_by_role("link", name=re.compile(f"^{name}"))).to_have_count(0)
@@ -254,47 +519,339 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     )
     journey.page.keyboard.press("Escape")
 
-    toggle = journey.page.get_by_role("checkbox", name="Show branch runs")
     toggle.check()
     expect(chart.get_by_role("link")).to_have_count(5)
-    expect(chart.locator("line.history-global")).to_have_count(3)
+    point = chart.get_by_role("link", name="branch-at-first-preset · 55.0%")
+    point.hover()
+    expect(journey.page.get_by_role("tooltip")).to_contain_text(
+        f"{branch['branch']} · commit {branch['commit']} · preset {branch['preset_version']}"
+    )
+    assert path_length(chart, "history-global") == pytest.approx(total_length, abs=geometry_tolerance)
     journey.shoot("preset-branch-runs")
     chart.get_by_role("link", name="branch-at-first-preset · 55.0%").click()
     dialog = journey.page.get_by_role("dialog")
     expect(dialog).to_contain_text(branch["base_preset_version"])
     expect(dialog).to_contain_text(branch["commit"])
-    expect(dialog.get_by_role("link", name="Source commit")).to_have_count(0)
+    expect(dialog.get_by_role("link", name="Source commit")).to_have_attribute(
+        "href", f"https://github.com/marin-community/marin/commit/{branch['commit']}"
+    )
     expect(dialog).to_contain_text("trainer.max_steps=25")
-    expect(dialog.get_by_role("link", name="W&B run")).to_have_attribute("href", branch["wandb_url"])
+    expect(dialog.get_by_role("link", name="W&B")).to_have_attribute("href", branch["wandb_url"])
     expect(dialog.get_by_role("link", name="Grafana")).to_have_attribute("href", branch["grafana_url"])
-    dialog.get_by_text("Composed launch configuration", exact=True).click()
+    dialog.get_by_role("link", name="Config").click()
     expect(dialog.locator("pre")).to_contain_text('"max_steps": 25')
     journey.shoot("branch-run-detail")
     dialog.get_by_text("Composed launch configuration", exact=True).hover()
     journey.page.mouse.wheel(0, 1200)
-    expect(dialog.get_by_role("heading", name=branch["label"], exact=True)).not_to_be_in_viewport()
+    expect(dialog.get_by_role("link", name="Config")).not_to_be_in_viewport()
     journey.page.keyboard.press("Escape")
     chart.get_by_role("link", name="control-0 · 50.0%").click()
     expect(dialog.get_by_role("heading", name="control-0", exact=True)).to_be_in_viewport(ratio=1)
+    expect(dialog.get_by_role("link", name="Source commit")).to_be_in_viewport(ratio=1)
     journey.page.keyboard.press("Escape")
 
     toggle.uncheck()
+    journey.page.get_by_role("button", name="Presets", exact=True).click()
     journey.page.get_by_role("combobox", name="Preset", exact=True).select_option(label="snowball · speed-medium")
     control_branch = journey.page.get_by_role("combobox", name="Control branch")
     expect(control_branch).to_have_value("main")
     timing = journey.page.get_by_role("group", name="Trainer seconds per optimizer update", exact=True)
     expect(timing).to_have_count(0)
     control_branch.select_option("control-proof")
-    first = timing.get_by_role("link", name="speed-control-0 · 93.0 s", exact=True)
-    second = timing.get_by_role("link", name="speed-control-1 · 96.0 s", exact=True)
-    expect(first).to_have_attribute("href", "#run=speed-control-0&attempt=speed-control-0")
-    expect(second).to_have_attribute("href", "#run=speed-control-1&attempt=speed-control-1")
+    first = timing.get_by_role("link", name="speed-control-0 · 93 s", exact=True)
+    second = timing.get_by_role("link", name="speed-control-1 · 96 s", exact=True)
+    expect(first).to_have_attribute("href", re.compile("^#run=speed-control-0&attempt=speed-control-0(?:&|$)"))
+    expect(second).to_have_attribute("href", re.compile("^#run=speed-control-1&attempt=speed-control-1(?:&|$)"))
     assert first.locator("circle").get_attribute("cx") != second.locator("circle").get_attribute("cx")
-    expect(timing.locator("line.history-chain")).to_have_count(1)
+    assert path_length(timing, "history-chain") > 0
+    speed = journey.page.get_by_role("group", name="Speed", exact=True)
+    assert path_length(speed, "phase-waiting") > 0
     expect(timing.get_by_role("link")).to_have_count(2)
+    expect(speed.locator(".phase-rollout")).to_have_count(0)
     toggle.check()
     expect(timing.get_by_role("link", name="speed-candidate · 90.5 s", exact=True)).to_be_visible()
+    assert path_length(speed, "phase-rollout") > 0
     expect(timing.get_by_role("link")).to_have_count(3)
     control_branch.select_option("scored-proof")
     expect(chart.get_by_role("link", name="scored-control · 40.0%", exact=True)).to_be_visible()
-    expect(timing.get_by_role("link", name="speed-candidate · 90.5 s", exact=True)).to_be_visible()
+    assert path_length(speed, "phase-waiting") > 0
+
+    journey.page.get_by_role("combobox", name="Preset", exact=True).select_option(label="snowball · learning-medium")
+    journey.page.get_by_text("Result against compute", exact=True).click()
+    journey.page.get_by_role("button", name="Training", exact=True).click()
+    scatter = journey.page.locator("#scatter-chart")
+    expect(scatter.get_by_text("Training H100-equivalent hours", exact=True)).to_be_visible()
+    expect(journey.page.locator("#scatter-missing")).to_contain_text("attempts without these measured hours")
+    first = scatter.get_by_role("link", name="control-0 · 50.0%")
+    second = scatter.get_by_role("link", name="control-1 · 40.0%")
+    candidate = scatter.get_by_role("link", name="branch-at-first-preset · 55.0%")
+    left, right, middle = [
+        float(link.locator("circle").get_attribute("cx") or "nan") for link in (first, second, candidate)
+    ]
+    assert (middle - left) / (right - left) == pytest.approx(20 / 27)
+    candidate.click()
+    expect(dialog).to_be_visible()
+    assert parse_qs(urlsplit(journey.page.url).fragment)["hours"] == ["training"]
+    journey.page.keyboard.press("Escape")
+    journey.page.get_by_text("Result against compute", exact=True).click()
+    expect(chart.get_by_text("Recorded time (UTC)", exact=True)).to_be_visible()
+
+    page = journey.page
+    page.get_by_role("button", name="Presets", exact=True).click()
+    idle = page.get_by_role("group", name="Inference idle share", exact=True)
+    expect(idle.locator("circle")).to_be_visible()
+    branch_point = chart.get_by_role("link", name="branch-at-first-preset · 55.0%").locator("circle")
+    expect(idle.locator("circle")).to_have_attribute("cx", branch_point.get_attribute("cx") or "")
+    marker = chart.locator('path[data-attempt="control-2"][role="button"]')
+    marker.press("Enter")
+    expect(page.locator("#version-detail")).to_contain_text("skyrl.trainer.max_steps")
+    expect(page.locator("#version-detail tr").filter(has_text="max_steps").get_by_role("cell")).to_have_text(
+        ["skyrl.trainer.max_steps", "25", "35"]
+    )
+    expect(page.get_by_label("Control mean ± 1 SD")).to_be_hidden()
+    expect(chart.locator(".control-band")).to_have_count(0)
+    page.get_by_role("checkbox", name="Starting score").check()
+    expect(chart.locator(".start-line")).to_have_count(1)
+    chart.get_by_role("link", name="branch-at-first-preset · 55.0%").focus()
+    expect(page.get_by_role("tooltip")).to_contain_text(
+        "20.0 points over step 0 · 17.0% truncated replies at evaluation"
+    )
+    page.get_by_role("combobox", name="Scores").select_option("code")
+    expect(page.get_by_role("group", name="eval_lite/family/code/mean", exact=True)).to_be_visible()
+    page.get_by_role("combobox", name="Scores").select_option("")
+    page.get_by_role("button", name="Compare chart runs", exact=True).click()
+    chart.get_by_role("link", name="control-0 · 50.0%").click()
+    page.get_by_role("button", name="Runs", exact=True).click()
+    page.get_by_role("button", name="Kept at completion", exact=True).click()
+    candidate_row = page.locator(f'tr[data-run-id="{branch["run_id"]}"]')
+    expect(candidate_row).to_contain_text("1.9 GiB")
+    expect(page.locator("#attempts tr").first).to_have_attribute("data-run-id", branch["run_id"])
+    expect(candidate_row.get_by_role("link", name="Rollouts")).to_have_attribute("href", re.compile(r"view=rollouts$"))
+    expect(page.locator(f'tr[data-run-id="{failed["run_id"]}"]')).to_contain_text("out of memory")
+    assert page.request.post(api, data=branch | {"compute": branch["compute"] | {"training_gpu_hours": 31}}).ok
+    candidate_row.get_by_role("button", name=f"Compare {branch['label']}").click()
+    compare = page.get_by_role("dialog", name="Compare attempts")
+    expect(compare.get_by_role("columnheader", name="A · control-0").first).to_be_visible()
+    expect(compare.get_by_role("columnheader", name="B · branch-at-first-preset").first).to_be_visible()
+    expect(compare.get_by_role("row").filter(has_text="Training H100-hours").get_by_role("cell")).to_have_text(
+        ["Training H100-hours", "10", "31", "+21"]
+    )
+    expect(compare.get_by_role("row").filter(has_text="Reserved H100-hours").get_by_role("cell")).to_have_text(
+        ["Reserved H100-hours", "40", "40", "0"]
+    )
+    expect(compare.get_by_role("row").filter(has_text="fixture_flag").get_by_role("cell")).to_have_text(
+        ["skyrl.trainer.fixture_flag", '"true"', "true", ""]
+    )
+    expect(compare.get_by_role("link", name="Compare commits on GitHub")).to_be_visible()
+    expect(compare.locator("tr").filter(has_text="skyrl.trainer.seed")).to_be_visible()
+    expect(compare.locator("tr").filter(has_text="skyrl.trainer.max_steps")).to_have_count(0)
+    page.keyboard.press("Escape")
+    page.set_viewport_size({"width": 400, "height": 900})
+    page.get_by_role("button", name="Overview", exact=True).click()
+    page.locator("#weekly").scroll_into_view_if_needed()
+    expect(page.get_by_role("region", name="Compute by week")).to_contain_text("failure rate")
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    health_row = page.locator("#control-health tr").filter(has_text="snowball · learning-medium")
+    name = health_row.get_by_role("link", name="snowball · learning-medium")
+    expect(health_row.get_by_role("cell").first).to_contain_text(description)
+    name.focus()
+    expect(page.get_by_role("tooltip")).to_have_text(description)
+    expect(health_row.locator("td:not(:first-child)")).to_have_text(
+        [
+            controls[0]["preset_version"],
+            "2/5 · 1 failed",
+            "submitted · 2026-11-08 UTC",
+            "0",
+            "0",
+        ]
+    )
+    for day, score in ((6, 0.45), (7, 0.5), (9, 0.46)):
+        record = attempt(f"band-control-{day}", day, score) | {"preset_version": controls[0]["preset_version"]}
+        response = page.request.post(api, data=record)
+        assert response.ok, response.text()
+    page.reload(wait_until="domcontentloaded")
+    narrow_width = chart.evaluate("(plot) => plot.viewBox.baseVal.width")
+    trend_requests = []
+    trend_url = "**/api/trend?*"
+    page.route(trend_url, lambda route: trend_requests.append(route))
+    with page.expect_request(trend_url):
+        page.get_by_role("button", name="Presets", exact=True).click()
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.wait_for_function(
+        """(narrowWidth) => {
+            const plot = document.querySelector('#progress-charts .progress-group:not([hidden]) svg');
+            return plot && plot.viewBox.baseVal.width !== narrowWidth
+                && plot.viewBox.baseVal.width === plot.closest('.progress-group').clientWidth;
+        }""",
+        arg=narrow_width,
+        timeout=3000,
+    )
+    trend_requests.pop().continue_()
+    page.unroute(trend_url)
+    expect(chart.locator(".control-band").first).to_be_attached()
+    expect(chart.locator(".control-band").first).to_be_hidden()
+    page.get_by_role("checkbox", name="Control mean ± 1 SD").check()
+    expect(chart.locator(".control-band").first).to_be_visible()
+    theme = page.get_by_role("combobox", name="Theme")
+    theme.select_option("dark")
+    page.reload(wait_until="domcontentloaded")
+    expect(theme).to_have_value("dark")
+    assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "dark"
+    theme.select_option("auto")
+    page.emulate_media(color_scheme="dark")
+    assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "dark"
+    page.emulate_media(color_scheme="light")
+    assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "light"
+
+
+def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: Journey) -> None:
+    page = journey.page
+    api = f"{journey.origin}/a/{APPLET_ID}/api"
+    labels = ["axis-first", "axis-second", "axis-unmeasured"]
+    hours = [
+        {"accelerator": "GB200", "devices": 8, "reserved_gpu_hours": 40, "training_gpu_hours": 20},
+        {"accelerator": "H100", "devices": 8, "reserved_gpu_hours": 90},
+        None,
+    ]
+    for index, (label, compute) in enumerate(zip(labels, hours, strict=True)):
+        started = ["2026-12-07T00:00:00Z", "2026-12-07T01:00:00Z", "2026-12-09T01:00:00Z"][index]
+        finished = ["2026-12-07T01:00:00Z", "2026-12-07T02:00:00Z", "2026-12-09T02:00:00Z"][index]
+        score = Comparison(
+            metric="eval_lite@25/family_mean",
+            role="slice",
+            run=0.5 + index * 0.1,
+            n_run=1,
+            n_control=0,
+            evaluation_score=EvaluationScore(
+                profile="eval_lite",
+                step=25,
+                statistic="family_mean",
+                final=True,
+                comparability="common",
+            ),
+        )
+        record = progress_record() | {
+            "run_id": label,
+            "attempt_id": label,
+            "label": label,
+            "branch": "main",
+            "dirty": False,
+            "is_control": True,
+            "model": "snowball",
+            "series": "axis-fixture",
+            "commit": "a" * 40,
+            "base_commit": "a" * 40,
+            "artifact_uri": "s3://example/" + label,
+            "compute": compute,
+            "started_at": started,
+            "completed_at": finished,
+            "native_run_id": None,
+            "optimizer_steps": 25,
+            "elapsed_excluding_eval_seconds": 200 if index == 0 else None,
+            "preset_version": "bbbbbbb1" if index == 0 else "bbbbbbb2",
+            "gate_result": None,
+            "evaluations": [score.model_dump(mode="json")],
+        }
+        response = page.request.post(api + "/runs", data=record)
+        assert response.ok, response.text()
+    failed = record | {
+        "run_id": "axis-failed",
+        "attempt_id": "axis-failed",
+        "status": "failed",
+        "is_control": False,
+        "branch": "feature",
+        "commit": "b" * 40,
+        "model": "mochi",
+        "series": "learning-medium",
+        "compute": {"accelerator": "H100", "devices": 8, "reserved_gpu_hours": 10},
+        "evaluations": [],
+    }
+    assert page.request.post(api + "/runs", data=failed).ok
+    health = page.request.post(
+        api + "/control-health",
+        data={
+            "model": "snowball",
+            "preset": "axis-fixture",
+            "version": "bbbbbbb2",
+            "pending": 0,
+            "description": "Compares the family mean before and after a fixed number of updates.",
+        },
+    )
+    assert health.ok, health.text()
+    page.set_viewport_size({"width": 1440, "height": 390})
+    compute_requests = []
+    page.on(
+        "request", lambda request: compute_requests.append(request) if request.url.endswith("/api/compute") else None
+    )
+    page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
+    expect(page.locator("main")).to_have_attribute("aria-busy", "false")
+    assert not page.locator("#error").is_visible(), page.locator("#error").text_content()
+    expect(page.locator("#progress-charts svg")).to_be_visible()
+    assert not compute_requests
+    page.get_by_role("link", name="snowball · axis-fixture", exact=True).first.click()
+    heading = page.locator("#preset-heading")
+    expect(heading).to_contain_text("Compares the family mean before and after a fixed number of updates.")
+    chart = page.locator("#progress-charts .progress-group:not([hidden]) svg")
+    speed = chart.get_by_role("group", name="Speed", exact=True)
+    compute = chart.get_by_role("group", name="Compute", exact=True)
+    point = chart.get_by_role("link", name="axis-first · 50.0%").locator("circle")
+
+    def check_shared_horizontal_position():
+        x = float(point.get_attribute("cx") or "nan")
+        for bar in (speed.locator(".training-bar"), compute.locator(".training-bar")):
+            center = bar.evaluate("(bar) => { const box = bar.getBBox(); return box.x + box.width / 2; }")
+            assert center == pytest.approx(x, abs=0.01)
+
+    check_shared_horizontal_position()
+    marker = chart.get_by_role("button", name=re.compile("Preset version changed")).first
+    bottom, length, height = marker.evaluate(
+        "(mark) => { const box = mark.getBBox(); " "return [box.y + box.height, mark.getTotalLength(), box.height]; }"
+    )
+    end = compute.locator(".history-grid").evaluate(
+        "(frame) => { const box = frame.getBBox(); return box.y + box.height; }"
+    )
+    assert bottom == pytest.approx(end)
+    assert length < height
+    page.get_by_role("button", name="Date", exact=True).click()
+    expect(page.get_by_role("button", name="Date", exact=True)).to_have_attribute("aria-pressed", "true")
+    assert parse_qs(urlsplit(page.url).fragment)["axis"] == ["date"]
+    page.reload(wait_until="domcontentloaded")
+    expect(page.get_by_role("button", name="Date", exact=True)).to_have_attribute("aria-pressed", "true")
+    check_shared_horizontal_position()
+    positions = [
+        float(chart.get_by_role("link", name=re.compile(rf"^{label} ·")).locator("circle").get_attribute("cx") or "nan")
+        for label in labels
+    ]
+    assert (positions[1] - positions[0]) / (positions[2] - positions[1]) == pytest.approx(1 / 48)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    chart.get_by_role("link", name="axis-first · 50.0%").click()
+    drawer = page.get_by_role("dialog", name="axis-first")
+    expect(drawer.get_by_text("100", exact=True)).to_be_visible()
+    assert not drawer.evaluate("(drawer) => drawer.matches(':modal')")
+    chart.get_by_role("link", name="axis-second · 60.0%").click()
+    expect(page.get_by_role("dialog", name="axis-second")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    page.get_by_role("button", name="Runs", exact=True).click()
+    page.get_by_role("searchbox", name="Preset or name").fill("axis-")
+    header = page.get_by_role("columnheader", name="Reserved H100-h")
+    button = header.get_by_role("button")
+    button.click()
+    expect(header).to_have_attribute("aria-sort", "descending")
+    rows = page.locator("#attempts tr")
+    assert [row.get_attribute("data-run-id") for row in rows.all()] == [*labels[:2], "axis-failed", labels[2]]
+    button.click()
+    expect(header).to_have_attribute("aria-sort", "ascending")
+    assert [row.get_attribute("data-run-id") for row in rows.all()] == ["axis-failed", labels[1], labels[0], labels[2]]
+    page.get_by_role("button", name="Overview", exact=True).click()
+    weekly = page.get_by_role("region", name="Compute by week")
+    weekly.scroll_into_view_if_needed()
+    expect(weekly.get_by_text("200 h · 25.0% failure rate", exact=True)).to_be_visible()
+    widths = (
+        weekly.locator("summary")
+        .filter(has_text="2026-12-07")
+        .locator(".stacked-bar > span")
+        .evaluate_all("(bars) => bars.map(bar => Number.parseFloat(bar.style.width))")
+    )
+    assert widths[0] / widths[1] == pytest.approx(19, rel=0.01)
+    assert compute_requests

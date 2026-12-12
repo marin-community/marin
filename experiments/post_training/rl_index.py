@@ -9,7 +9,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import urlencode
 
-from finestore.rl.rl_progress import AttemptSummary
+from finestore.rl.rl_progress import AttemptSummary, ControlHealth
 
 APPLET_ID = tomllib.loads(
     (Path(__file__).resolve().parents[2] / "infra/marina/apps/rl_progress/applet.toml").read_text()
@@ -51,3 +51,18 @@ def publish_result(summary: AttemptSummary, service_url: str | None = None) -> s
     ):
         raise RuntimeError(f"Published attempt {summary.run_id}/{summary.attempt_id} has a different returned identity")
     return url + "#" + urlencode({"run": summary.run_id, "attempt": summary.attempt_id})
+
+
+def publish_control_health(report: ControlHealth) -> None:
+    """Store observed schedule and handoff facts from the main control workflow."""
+    from marina import client  # noqa: PLC0415 - read Marina dependencies at the launcher boundary
+
+    try:
+        origin, _ = _app(None)
+        client.marina_request(
+            origin, "POST", f"/a/{APPLET_ID}/api/control-health", json_body=report.model_dump(mode="json")
+        )
+    except (OSError, client.MarinaRequestError) as error:
+        logger.warning(
+            "Control health publication failed for %s/%s: %s", report.model, report.preset, type(error).__name__
+        )

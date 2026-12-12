@@ -7,12 +7,27 @@ import re
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from enum import StrEnum
+from itertools import pairwise
 from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt, field_validator, model_validator
 
 GRADER_REPORTS_DIR = "grader_reports"
 GRADER_REPORT_FILENAME = "grader_report.json"
+CONTROL_COUNT = 5
+GB200_H100_EQUIVALENT = 2.5
+
+
+def config_values(value, prefix: str = "") -> dict[str, object]:
+    """Flatten a configuration to its dotted value paths."""
+    if isinstance(value, (dict, list)) and value:
+        items = value.items() if isinstance(value, dict) else enumerate(value)
+        return {
+            path: leaf
+            for key, child in items
+            for path, leaf in config_values(child, f"{prefix}.{key}".lstrip(".")).items()
+        }
+    return {prefix: value}
 
 
 class Verdict(StrEnum):
@@ -85,6 +100,52 @@ class Comparison(BaseModel):
 
 Count = Annotated[StrictInt, Field(ge=0)]
 Identity = Annotated[str, Field(min_length=1)]
+Seconds = Annotated[FiniteFloat, Field(ge=0)]
+Fraction = Annotated[FiniteFloat, Field(ge=0, le=1)]
+
+
+class FailureReason(StrEnum):
+    PREEMPTED = "preempted"
+    CANCELLED = "cancelled"
+    OUT_OF_MEMORY = "out of memory"
+    TIMEOUT = "timeout"
+    CRASH = "crash"
+    INFRASTRUCTURE = "infrastructure"
+    UNKNOWN = "unknown"
+
+
+class InferenceActivity(BaseModel):
+    ready_seconds: Annotated[FiniteFloat, Field(gt=0)]
+    idle_seconds: Seconds
+
+    @model_validator(mode="after")
+    def validate_elapsed(self):
+        if self.idle_seconds > self.ready_seconds:
+            raise ValueError("Idle time exceeds ready time")
+        return self
+
+
+class AttemptDiagnostics(BaseModel):
+    failure: FailureReason | None = None
+    error_line: str | None = None
+    truncation: dict[Annotated[str, Field(pattern=r"^(0|[1-9][0-9]*)$")], Fraction] = Field(default_factory=dict)
+    step_seconds: dict[Literal["rollout", "training", "weight sync", "waiting"], Seconds] = Field(default_factory=dict)
+    rollout_archive: bool = False
+    storage_bytes: Count | None = None
+    inference_activity: InferenceActivity | None = None
+
+
+_EMPTY_DIAGNOSTICS = AttemptDiagnostics()
+
+
+class ControlHealth(BaseModel):
+    model: Identity
+    preset: Identity
+    version: Identity | None = None
+    pending: Count
+    nightly_at: datetime | None = None
+    nightly_result: Literal["submitted", "pending", "failed"] | None = None
+    description: str | None = None
 
 
 class GateResult(BaseModel):
@@ -138,6 +199,63 @@ class GraderReport(BaseModel):
     evaluation_duration_seconds: dict[str, FiniteFloat] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
+def iris_window_seconds(started_at: str | None, completed_at: str | None) -> float | None:
+    """Return the elapsed time of one native Iris launch."""
+    if started_at is None or completed_at is None:
+        return None
+    try:
+        start, finish = datetime.fromisoformat(started_at), datetime.fromisoformat(completed_at)
+    except ValueError:
+        return None
+    if start.utcoffset() != timedelta(0) or finish.utcoffset() != timedelta(0):
+        return None
+    millis = int(finish.timestamp() * 1000) - int(start.timestamp() * 1000)
+    return millis / 1000 if millis >= 0 else None
+
+
+def iris_allocation(config: dict | None) -> object:
+    """Read the Iris allocation from a composed launch."""
+    iris = (config or {}).get("iris")
+    return iris.get("allocation") if isinstance(iris, dict) else None
+
+
+class AttemptCompute(BaseModel):
+    """Compute consumed by one native attempt in its accelerator's units."""
+
+    accelerator: Identity
+    devices: Annotated[StrictInt, Field(gt=0)]
+    reserved_gpu_hours: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    training_gpu_hours: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    step_gpu_hours: dict[Count, Annotated[FiniteFloat, Field(ge=0)]] = Field(default_factory=dict)
+
+    @field_validator("step_gpu_hours")
+    @classmethod
+    def cumulative_hours(cls, values: dict[int, float]) -> dict[int, float]:
+        if any(after < before for before, after in pairwise(values[step] for step in sorted(values))):
+            raise ValueError("Cumulative GPU-hours must be non-decreasing")
+        return values
+
+    @classmethod
+    def from_allocation(
+        cls, allocation: object, *, reserved_seconds: float | None, training_seconds: float | None
+    ) -> "AttemptCompute | None":
+        if not isinstance(allocation, dict):
+            return None
+        accelerator = allocation.get("gpu_variant")
+        nodes, per_node = allocation.get("num_nodes"), allocation.get("gpus_per_node")
+        if not isinstance(accelerator, str) or not accelerator:
+            return None
+        if type(nodes) is not int or nodes <= 0 or type(per_node) is not int or per_node <= 0:
+            return None
+        devices = nodes * per_node
+        return cls(
+            accelerator=accelerator,
+            devices=devices,
+            reserved_gpu_hours=devices * reserved_seconds / 3600 if reserved_seconds is not None else None,
+            training_gpu_hours=devices * training_seconds / 3600 if training_seconds is not None else None,
+        )
+
+
 class AttemptSummary(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
     run_id: Identity
@@ -156,6 +274,7 @@ class AttemptSummary(BaseModel):
     commit: Identity | None = None
     settings: list[str] = Field(default_factory=list)
     launch_config: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
+    comparison_config: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     dirty: bool | None = None
     pr_number: Annotated[StrictInt, Field(gt=0)] | None = None
     cluster: Identity | None = None
@@ -174,6 +293,10 @@ class AttemptSummary(BaseModel):
     completed_at: str | None
     elapsed_seconds: Annotated[FiniteFloat, Field(ge=0)] | None
     elapsed_excluding_eval_seconds: Annotated[FiniteFloat, Field(ge=0)] | None = None
+    compute: AttemptCompute | None = Field(default=None, exclude_if=lambda value: value is None)
+    diagnostics: AttemptDiagnostics = Field(
+        default_factory=AttemptDiagnostics, exclude_if=lambda value: value == _EMPTY_DIAGNOSTICS
+    )
     timing_scope: Identity
     status: Literal["running", "succeeded", "failed"]
     optimizer_steps: Count | None
@@ -184,6 +307,11 @@ class AttemptSummary(BaseModel):
     initializer_identity: Identity
     artifact_uri: str | None
     evidence: list[str]
+
+    @field_validator("diagnostics", mode="before")
+    @classmethod
+    def _legacy_diagnostics(cls, value):
+        return {} if value is None else value
 
     @field_validator("run_date", "started_at", "completed_at")
     @classmethod
@@ -214,6 +342,21 @@ class AttemptSummary(BaseModel):
         return self
 
 
+def is_main_control(record: AttemptSummary) -> bool:
+    """Check that a control was launched from its recorded main commit."""
+    return bool(
+        record.is_control
+        and record.branch == "main"
+        and record.dirty is False
+        and record.base_commit
+        and record.commit
+        and (
+            record.commit == record.base_commit
+            or (re.fullmatch(r"[0-9a-f]{7,40}", record.commit) and record.base_commit.startswith(record.commit))
+        )
+    )
+
+
 def completed_controls(
     records: Iterable[AttemptSummary],
     *,
@@ -227,15 +370,7 @@ def completed_controls(
         (
             record
             for record in records
-            if record.is_control
-            and record.branch == "main"
-            and record.dirty is False
-            and record.base_commit is not None
-            and record.commit is not None
-            and (
-                record.commit == record.base_commit
-                or (re.fullmatch(r"[0-9a-f]{7,40}", record.commit) and record.base_commit.startswith(record.commit))
-            )
+            if is_main_control(record)
             and record.status == "succeeded"
             and record.artifact_uri
             and record.completed_at

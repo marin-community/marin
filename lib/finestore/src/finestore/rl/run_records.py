@@ -69,6 +69,8 @@ class LaunchResult(BaseModel):
     runtime_profile: str | None = None
     model: ExportedPolicy | None = None
     failure: str | None = None
+    iris_error: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    iris_exit_code: int | None = Field(default=None, exclude_if=lambda value: value is None)
     started_at: str | None = None
     finished_at: str | None = None
 

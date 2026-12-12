@@ -7,7 +7,11 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping, Sequence
+import math
+import re
+import statistics
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -17,13 +21,21 @@ from finestore.reader import ReadView
 from finestore.rl.rl_progress import (
     GRADER_REPORT_FILENAME,
     GRADER_REPORTS_DIR,
+    AttemptCompute,
+    AttemptDiagnostics,
     AttemptSummary,
     Comparison,
     ComparisonRole,
+    FailureReason,
     GateResult,
     GraderReport,
+    config_values,
+    iris_allocation,
+    iris_window_seconds,
 )
+from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE
 from finestore.rl.run_records import (
+    METRIC_ATTEMPT_IDS,
     AttemptRecord,
     read_attempt,
     read_attempt_metrics,
@@ -33,6 +45,7 @@ from finestore.rl.run_records import (
     write_attempt,
 )
 from finestore.store import DataStore
+from iris.client.client import IrisClient
 from marin.execution.artifact import read_record
 from marin.rl.skyrl_records import (
     RecordedLaunch,
@@ -41,13 +54,16 @@ from marin.rl.skyrl_records import (
     recorded_launch,
 )
 from pydantic import BaseModel, Field, ValidationError
+from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from rigging.redaction import redact_value
+from rigging.redaction import redact_string, redact_value
+from rolloutengine.agents.pi.agent import PI_HARNESS
 
 from experiments.post_training import rl_gate as gate
+from experiments.post_training import rl_inference_activity
 from experiments.post_training import rl_presets as presets
-from experiments.post_training.rl_command import attempt_grafana_url, visible_setting
+from experiments.post_training.rl_command import ISSUE_REPOSITORY, attempt_grafana_url, issue_number, visible_setting
 from experiments.post_training.rl_index import publish_result
 from experiments.post_training.rl_measurements import (
     InvalidComparison,
@@ -63,12 +79,18 @@ from experiments.post_training.rl_measurements import (
 logger = logging.getLogger(__name__)
 
 
+class ControlSubmission(BaseModel, frozen=True):
+    job: str
+    outputs: tuple[str, ...] = Field(min_length=1)
+
+
 class PublicationOutcome(BaseModel):
     served_records: list[tuple[str, str]] = Field(default_factory=list)
     unserved_records: list[tuple[str, str] | str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     urls: dict[str, str] = Field(default_factory=dict)
     attempts: dict[str, AttemptRecord] = Field(default_factory=dict, exclude=True)
+    ineligible_controls: list[AttemptRecord] = Field(default_factory=list, exclude=True)
     gate_path: str | None = Field(default=None, exclude=True)
     retry: str | None = None
 
@@ -92,6 +114,125 @@ class _TerminalMeasurements:
     optimizer_steps: int | None = None
     elapsed_seconds: float | None = None
     elapsed_excluding_eval_seconds: float | None = None
+    compute: AttemptCompute | None = None
+    diagnostics: AttemptDiagnostics = field(default_factory=AttemptDiagnostics)
+
+
+def _failure_reason(state: str | None, error: str, code: int | None) -> FailureReason:
+    evidence = error.lower()
+    if state == "killed":
+        return FailureReason.CANCELLED
+    if state == "preempted" or (state in {None, "worker_failed"} and evidence == "task preempted"):
+        return FailureReason.PREEMPTED
+    if state in {"worker_failed", "unschedulable"}:
+        return FailureReason.INFRASTRUCTURE
+    if re.search(r"\b(?:oom[ -]?killed|out of memory|outofmemoryerror)\b", evidence):
+        return FailureReason.OUT_OF_MEMORY
+    if re.search(r"\b(?:timed out|timeouterror|deadline exceeded)\b", evidence):
+        return FailureReason.TIMEOUT
+    if code == 139 or re.search(r"\b(?:\w*(?:Error|Exception):|segmentation fault|panic:)", error, re.IGNORECASE):
+        return FailureReason.CRASH
+    return FailureReason.UNKNOWN
+
+
+def _storage_bytes(root: str, attempt_id: str) -> int | None:
+    path = StoragePath(root)
+    if not path.is_remote:
+        return None
+    cache = path / "tracker-storage" / f"{attempt_id}.json"
+    try:
+        try:
+            return int(cache.read_text())
+        except FileNotFoundError:
+            pass
+        fs, prefix = url_to_fs(str(path))
+        child = prefix.rstrip("/") + "/"
+        size = sum(
+            obj["size"]
+            for name, obj in fs.find(prefix, detail=True).items()
+            if name.startswith(child) and obj["type"] == "file" and not name.startswith(child + "tracker-storage/")
+        )
+        cache.write_text(str(size))
+        return size
+    except (OSError, KeyError, ValueError) as error:
+        logger.warning("Cannot measure kept storage for attempt %s: %s", attempt_id, type(error).__name__)
+        return None
+
+
+def _own_metrics(metrics: Mapping[int, Mapping[str, object]], attempt_id: str) -> Iterator[tuple[int, dict[str, float]]]:
+    for step, row in metrics.items():
+        if isinstance(sources := row.get(METRIC_ATTEMPT_IDS), dict):
+            yield step, {
+                key: float(value)
+                for key, value in row.items()
+                if sources.get(key) == attempt_id
+                and isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                and value >= 0
+            }
+
+
+def _attempt_diagnostics(
+    attempt: AttemptRecord, preset: presets.Preset, metrics: Mapping[int, Mapping[str, object]]
+) -> AttemptDiagnostics:
+    result = attempt.native.result
+    diagnostics = AttemptDiagnostics()
+    if result.state != "succeeded":
+        error = next(
+            (line.strip() for line in (result.iris_error or result.failure or "").splitlines() if line.strip()), ""
+        )
+        diagnostics.failure = _failure_reason(result.iris_job_state, error, result.iris_exit_code)
+        if not error and diagnostics.failure == FailureReason.CRASH:
+            error = f"Task exit code {result.iris_exit_code}"
+        diagnostics.error_line = redact_string(error)[:512] if error else None
+    timings = {
+        "training": "timing/step_wall/policy_training",
+        "weight sync": "timing/step_wall/weight_sync",
+        "waiting": "timing/step_wall/group_admission",
+    }
+    observed: dict[str, list[float]] = {phase: [] for phase in timings}
+    for step, own in _own_metrics(metrics, attempt.attempt_id):
+        truncation = own.get("eval/all/length_stop_fraction")
+        if truncation is not None and truncation <= 1:
+            diagnostics.truncation[str(step)] = truncation
+        if isinstance(preset.recipe.layout.workload, presets.Training) and step in preset.measured:
+            for phase, key in timings.items():
+                if key in own:
+                    observed[phase].append(own[key])
+    diagnostics.step_seconds.update({phase: statistics.median(values) for phase, values in observed.items() if values})
+    return diagnostics
+
+
+def _has_agentic_rollouts(root: str, attempt: AttemptRecord) -> bool:
+    if attempt.rollout_metadata is None:
+        return False
+    view = ReadView(run_records_root(root))
+    with closing(
+        view.iter_rows(
+            ROLLOUT_ATTEMPTS_TABLE,
+            columns=("attempt_id",),
+            where=[("attempt_id", "==", attempt.attempt_id), ("harness", "==", PI_HARNESS)],
+        )
+    ) as rows:
+        return next(rows, None) is not None
+
+
+def _attempt_compute(attempt: AttemptRecord, metrics: Mapping[int, Mapping[str, object]]) -> AttemptCompute | None:
+    native = attempt.native
+    compute = AttemptCompute.from_allocation(
+        iris_allocation(native.config),
+        reserved_seconds=iris_window_seconds(native.result.started_at, native.result.finished_at),
+        training_seconds=attempt.elapsed_excluding_eval_seconds,
+    )
+    if compute is None:
+        return None
+    seconds = 0.0
+    for step, own in sorted(_own_metrics(metrics, attempt.attempt_id)):
+        if step > (attempt.resumed_step or 0) and (cycle := own.get("async/performance/cycle_seconds")) is not None:
+            seconds += cycle
+            compute.step_gpu_hours[step] = seconds * compute.devices / 3600
+    return compute
 
 
 def _terminal_measurements(
@@ -155,7 +296,15 @@ def _terminal_measurements(
     )
     if elapsed_excluding_eval is None and isinstance(preset.recipe.layout.workload, presets.Training):
         evidence.append("Training time excluding evaluation is unknown for this checkpoint lineage.")
-    return _TerminalMeasurements(failed, evaluations, optimizer_steps, elapsed, elapsed_excluding_eval)
+    return _TerminalMeasurements(
+        failed,
+        evaluations,
+        optimizer_steps,
+        elapsed,
+        elapsed_excluding_eval,
+        _attempt_compute(attempt, metrics),
+        _attempt_diagnostics(attempt, preset, metrics),
+    )
 
 
 def _read_grader_report(launch: RecordedLaunch, attempt_id: str, evidence: list[str]) -> GraderReport | None:
@@ -247,6 +396,12 @@ def build_record(
         failed.append("coordinator_interrupted")
     if gate_failure:
         failed.append("required_gate_report")
+    try:
+        comparison_config = config_values(redact_value(gate.comparison_document(attempt.native.config, launch)))
+    except (InvalidComparison, AttributeError, KeyError, TypeError):
+        if index is None:
+            raise
+        comparison_config = None
     if not provenance and index is None and terminal:
         evidence.append("Recorded source provenance is unavailable.")
     if index is not None and index.base_preset_version is None:
@@ -270,6 +425,7 @@ def build_record(
         commit=index.source_revision if index is not None else provenance.get("base_commit"),
         settings=list(map(visible_setting, inputs.settings)),
         launch_config=cast(dict, redact_value(attempt.native.config)),
+        comparison_config=comparison_config,
         dirty=index.dirty if index is not None else provenance.get("dirty"),
         pr_number=index.pr_number if index is not None else None,
         cluster=launch.cluster,
@@ -298,6 +454,8 @@ def build_record(
         gate_result=_gate_result(report),
         elapsed_seconds=measured.elapsed_seconds,
         elapsed_excluding_eval_seconds=measured.elapsed_excluding_eval_seconds,
+        compute=measured.compute,
+        diagnostics=measured.diagnostics,
         optimizer_steps=measured.optimizer_steps,
         evaluations=measured.evaluations,
         grader_report=grader_report,
@@ -421,6 +579,8 @@ def publish_runs(
     cached_attempts: Mapping[str, str] | None = None,
     interrupted: bool = False,
     submitted_gate: gate.GateAddress | None = None,
+    allow_unprepared: bool = False,
+    iris_client: IrisClient | None = None,
 ) -> PublicationOutcome:
     """Rebuild and upsert terminal or interrupted attempts, isolating publication failures."""
     if coordinator is None and issue is not None and (len(outputs) != 1 or attempt_id is None):
@@ -463,6 +623,8 @@ def publish_runs(
         if current_id in attempts:
             result.attempts[path] = attempts[current_id]
         if attempt_id is None and current_id not in attempts:
+            if allow_unprepared and not attempts:
+                continue
             result.unserved_records.append(path)
             result.errors.append(f"No stored native receipt at {path} for current attempt {current_id}")
         selected = (
@@ -504,6 +666,12 @@ def publish_runs(
                     gate_name=read_record(gate_path).name if current_report is not None else None,
                     gate_failure=missing_gate,
                 )
+                if selected_id == current_id and receipt.native.result.state.is_terminal:
+                    export_root = recorded_launch(receipt).export_root
+                    record.diagnostics.storage_bytes = _storage_bytes(path, selected_id)
+                    record.diagnostics.rollout_archive = _has_agentic_rollouts(export_root, receipt)
+                    if iris_client is not None:
+                        record.diagnostics.inference_activity = rl_inference_activity.read_activity(iris_client, receipt)
                 if issue is not None:
                     assigned = assign_issue(recorded_launch(receipt).export_root, receipt.run_id, selected_id, issue)
                     record = record.model_copy(update={"issue": assigned})
@@ -514,6 +682,7 @@ def publish_runs(
                     and record.is_control
                     and record.status != "succeeded"
                 ):
+                    result.ineligible_controls.append(receipt)
                     result.errors.append(
                         f"Control {record.run_id}/{record.attempt_id} is ineligible: {', '.join(record.failed_facts)}"
                     )
@@ -535,7 +704,12 @@ def command(table: presets.ModelPresets) -> click.Command:
     @click.option("--marina-url", "url", help="Marina origin (defaults to the Marina service).")
     @click.option("--run-output", required=True, help="Stored native run output.")
     @click.option("--attempt", required=True, help="Attempt ID within the stored native run.")
-    @click.option("--issue", type=click.IntRange(min=1), help="Associate an existing native attempt with an issue.")
+    @click.option(
+        "--tracking-gh-issue",
+        "issue",
+        callback=issue_number,
+        help=f"Associate an existing native attempt with a GitHub issue by number, {ISSUE_REPOSITORY}#<n> or URL.",
+    )
     def command(
         preset_name: str,
         url: str | None,

@@ -36,7 +36,7 @@ from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from omegaconf import DictConfig, OmegaConf
 from rigging.config_discovery import find_project_root
-from rigging.redaction import is_credential_env_var
+from rigging.redaction import is_credential_env_var, redact_string
 from rigging.secrets import get_secret, list_secret_names
 
 from cloud.iris.launch_config import SubmissionMode, derive_launch_topology, load_launch_config
@@ -191,12 +191,19 @@ def supervise_iris_job(job: Job) -> LaunchOutcome:
     except BaseException as error:
         _cancel_iris_job_tree(job, job_id, error)
         raise
+    failed_task = next((task for task in status.tasks if task.state.value == "failed" and task.error_message), None)
+    error = failed_task.error_message if failed_task else status.error_message
+    if not error and status.state is JobState.WORKER_FAILED and any(task.state.value == "preempted" for task in status.tasks):
+        error = "Task preempted"
+    line = next((line.strip() for line in error.splitlines() if line.strip()), None)
     return LaunchOutcome(
         job_id=job_id,
         job_state=status.state.value,
         exit_code=0 if status.state is JobState.SUCCEEDED else 1,
         started_at=status.started_at.as_formatted_date() if status.started_at else None,
         finished_at=status.finished_at.as_formatted_date() if status.finished_at else None,
+        error=redact_string(line)[:512] if line else None,
+        task_exit_code=failed_task.exit_code if failed_task else status.exit_code,
     )
 
 

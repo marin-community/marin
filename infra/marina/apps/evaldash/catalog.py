@@ -7,13 +7,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from evalrecords.eval_stats import CohortMode
 from evalrecords.policy_release import NO_RELEASES, ReleaseAdmission
 from evalrecords.records import EvalRunRecord, RunStatus
 
-from .metrics import build_run_facets, cohort_selection, display_status, is_archived_model
+from .metrics import build_run_facets, cohort_selection, display_status, is_archived_model, record_headline
 
 MIXED_LAUNCH_STATUS = "mixed"
 
@@ -43,6 +43,9 @@ class RunRow(RunSummary):
     error: str | None
     tasks: list[str]
     jobs: dict[str, str]
+    rl_attempt_id: NotRequired[str | None]
+    rl_step: NotRequired[int | None]
+    score: NotRequired[float | None]
 
 
 class LaunchRow(TypedDict):
@@ -100,6 +103,7 @@ class CatalogFilters:
     version: str | None = None
     accelerator: str | None = None
     group: str | None = None
+    rl_run: str | None = None
 
     @classmethod
     def from_query(cls, params: Mapping[str, str]) -> CatalogFilters:
@@ -112,11 +116,14 @@ class CatalogFilters:
             version=params.get("version") or None,
             accelerator=params.get("accelerator") or None,
             group=params.get("group") or None,
+            rl_run=params.get("rl_run") or None,
         )
 
-    def matches_model_and_user(self, record: EvalRunRecord) -> bool:
-        return (self.model is None or self.model == record.model.name) and (
-            self.user is None or self.user == record.user
+    def matches_identity(self, record: EvalRunRecord) -> bool:
+        return (
+            (self.model is None or self.model == record.model.name)
+            and (self.user is None or self.user == record.user)
+            and (self.rl_run is None or (record.rl_attempt is not None and self.rl_run == record.rl_attempt.run_id))
         )
 
 
@@ -125,6 +132,11 @@ class _Run:
     record: EvalRunRecord
     status: str
     search_text: str
+
+    @property
+    def rl_step(self) -> int | None:
+        step = getattr(self.record.rl_attempt, "step", None)
+        return step if type(step) is int else None
 
     def summary(self) -> RunSummary:
         record = self.record
@@ -161,7 +173,7 @@ class _Run:
     def matches(self, filters: CatalogFilters) -> bool:
         record = self.record
         return (
-            filters.matches_model_and_user(record)
+            filters.matches_identity(record)
             and (filters.eval_name is None or filters.eval_name == record.evaluation.name)
             and (filters.status is None or filters.status == self.status)
             and (filters.version is None or filters.version == record.version)
@@ -206,12 +218,12 @@ class Launch:
         )
 
     def scope(self, filters: CatalogFilters) -> Launch | None:
-        """Restrict the launch to the selected model and user, or return None if no member matches."""
-        if filters.model is None and filters.user is None:
+        """Restrict the launch to matching member identities."""
+        if filters.model is None and filters.user is None and filters.rl_run is None:
             return self
-        if self._shared_model_and_user:
-            return self if filters.matches_model_and_user(self.newest) else None
-        members = [run for run in self.members if filters.matches_model_and_user(run.record)]
+        if self._shared_model_and_user and filters.rl_run is None:
+            return self if filters.matches_identity(self.newest) else None
+        members = [run for run in self.members if filters.matches_identity(run.record)]
         if len(members) == len(self.members):
             return self
         return Launch(members) if members else None
@@ -288,7 +300,19 @@ class RunCatalog:
             candidates = launch.members if launch is not None else []
         if filters != CatalogFilters():
             candidates = [run for run in candidates if run.matches(filters)]
-        return CatalogPage([run.row() for run in candidates[offset : offset + limit]], len(candidates), limit)
+        rows = []
+        for run in candidates[offset : offset + limit]:
+            row = run.row()
+            if filters.rl_run is not None:
+                headline = record_headline(run.record)
+                attempt = run.record.rl_attempt
+                row.update(
+                    rl_attempt_id=attempt.attempt_id if attempt else None,
+                    rl_step=run.rl_step,
+                    score=headline["value"] if headline else None,
+                )
+            rows.append(row)
+        return CatalogPage(rows, len(candidates), limit)
 
     def matching_launches(self, filters: CatalogFilters) -> list[Launch]:
         if filters == CatalogFilters():
@@ -303,7 +327,7 @@ class RunCatalog:
             for candidate in candidates
             if (launch := candidate.scope(filters)) is not None and launch.matches(filters)
         ]
-        if filters.model is not None or filters.user is not None:
+        if filters.model is not None or filters.user is not None or filters.rl_run is not None:
             # Older heterogeneous groups can move when their newest member is outside the scope.
             matches.sort(key=_launch_order, reverse=True)
         return matches

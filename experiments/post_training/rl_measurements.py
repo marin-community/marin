@@ -579,7 +579,7 @@ def read_measurements(
                 if statistic in ("mean", "family_mean") or family_slice:
                     final = metric_step == intended_step
                     comparison_digest = None
-                    if final and ids and ids == frozenset(recorded_tasks):
+                    if session.num_rows and frozenset(session["task_id"].to_pylist()) == frozenset(recorded_tasks):
                         comparison_digest = hashlib.sha256(
                             json.dumps(
                                 (

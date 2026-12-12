@@ -206,7 +206,7 @@ The run's artifact version identifies its storage format.
   Use `compare` to check its verdict against the indexed controls.
 - **Submit and wait.** Replace `--plan` with `--run` to submit an Iris coordinator. Add `--wait` to keep
   the terminal report in the current shell. A detached launch prints the path to its publication log.
-  Pass `--issue ISSUE_NUMBER` when the experimenter supplies an issue number.
+  Pass `--tracking-gh-issue ISSUE_NUMBER` when the experimenter supplies an issue number.
   If tracking is undecided, ask whether to open a new issue, use an existing one, or run without an issue.
   Open an approved issue after confirming the plan. Retries of the same native output
   inherit the issue stored for that output.
@@ -243,13 +243,16 @@ uv run python -m experiments.post_training.snowball_rl publish --preset train-lo
 
 Set `RUN_OUTPUT` to the path in the run's status, `ATTEMPT_ID` to the selected native attempt,
 and `MARINA_ORIGIN` to the target Marina origin. Both attempt selectors are required together.
-Use `--issue NUMBER` to associate that stored attempt with an issue. Each native output accepts
+Use `--tracking-gh-issue NUMBER` to associate that stored attempt with an issue. Each native output accepts
 one issue number across its attempts.
 EvalDash links a saved evaluation to its Marina record when the evaluation has a native
 attempt reference. Historical attempts retain their own native identity and window.
 Per-attempt evaluation summaries use the evaluation results saved by that attempt.
 The dashboard's detail view shows each evaluation step's counts and strata means, including
 family, AAII category and difficulty, and links to the run's Grafana window.
+
+Set a gated preset's `purpose` beside its definition. Nightly control health carries that text to
+the tracker's Overview, preset page and preset link tooltips.
 
 Presets configured for grader diagnostics save them in
 `exports/grader_reports/<attempt_id>/grader_report.json`. The report groups
@@ -397,10 +400,15 @@ the source revision recorded with that candidate.
    uv run pytest -q -n 0 experiments/post_training/rl_tests/test_rl.py::test_snowball_plans_generation_and_training_launches
    ```
 
-3. The scheduled SkyRL nightly workflow on main starts one Mochi control, alternating between speed
-   and learning on successive UTC dates. Each run uses one GB200 rack. Snowball's gated presets use
-   Reno H100s. The workflow fills missing Snowball controls up to five per preset version, then
-   starts one per preset. Manual dispatches apply this same refill policy to every selected preset.
+3. The SkyRL nightly workflow on main publishes pending results before refilling with default inputs.
+   Scheduled runs start at most one Mochi control, alternating between speed and learning by UTC date.
+   Each Mochi attempt uses one GB200 rack. Gated Snowball presets use Reno H100s. The workflow fills
+   missing Snowball controls up to five per preset version, then requests one per preset. Manual
+   dispatches apply this refill policy to every selected preset.
+
+   Handoffs are stored under `s3://marin-us-east-08a/marin/ci/rl-controls/pending/`.
+   Iris-confirmed preemption or pod deletion counts as interruption. Other ineligible attempts fail the workflow.
+   Inspect a handoff with `uv run fsutil cat s3://marin-us-east-08a/marin/ci/rl-controls/pending/snowball-learning-medium.json`.
 
    To refresh selected controls, dispatch the workflow on `main` with `controls=true` and a space-separated
    `presets` list. With repository write access, comment `/rl-controls snowball/learning-medium mochi`

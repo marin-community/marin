@@ -3,27 +3,35 @@
 Maintained source for the private [RL progress dashboard](https://applets.marina.oa.dev/a/6c971887-1e22-45b1-9dcb-dd775829df57/).
 The stable UUID is declared in `applet.toml`. Preserve it when releasing updates.
 
-Each run has one row with its attempts in a dropdown, latest first. Failed attempts
-are marked. The selected attempt supplies the run's details.
-The row shows the gate report's objectives (control → run, change and noise),
-guards and invariants, then verdict and effect. Replicate counts identify aggregate
-results. Attempts without report details remain descriptive; unknown measurements are explicit.
-A run-only link (`#run=<run_id>`) selects its latest attempt. Add
-`&attempt=<attempt_id>` to select a particular attempt. W&B links use the recorded
-run URL. The Grafana link uses the recorded native execution window. Filter by
-model or choose a preset to see its control history. Attempt details include the
-branch, commit, base version, explicit settings, composed configuration, and
-an issue link when recorded. The detail view includes per-step family, AAII
-category and difficulty means and scored and attempted answer counts.
-The attempt details link to a grader report when one was published. It shows
-training and evaluation success rates and verifier coverage by task and subset,
-with failure counts and grading latency by subset.
+The tracker defaults to models with recorded main controls. In **Runs**, choose **All models**
+to see other experiments. Filter by kind, status, user, preset or name, issue number,
+or whether the attempt started in the past 7 or 30 days. The URL hash keeps the
+table filters when you share the page.
 
-Preset progress plots completed main controls in time order. The comparable
-line joins consecutive points only when their stored task digests and
-evaluation protocols agree. The global line connects every control score.
-Enable **Show branch runs** to plot branch scores. Select a point to open its
-exact native attempt.
+**Overview** shows current main controls, preset descriptions, nightly results and overdue
+attempts. The weekly compute panel loads when it enters the viewport. Reservations are
+split across UTC weeks, and failures count in the week the attempt ended.
+
+**Presets** aligns result, speed, compute and measured inference idle on one timeline.
+Use **Run order** or **Date** and select a chart mark for details. Version marks open
+the settings difference. Score tooltips show step-0 gain, evaluation truncation and
+comparison with the latest five eligible controls when all five carry comparable
+measurements. The scatter uses recorded reserved or training H100-equivalent hours.
+The tracker counts 2.5 H100-hours for each GB200-hour based on peak dense BF16 throughput.
+
+**Runs** starts with 25 matching runs. Sort using a numeric column header or click
+**Show more**. Select a row or press Enter to open its attempt drawer. A run-only link
+(`#run=<run_id>`) opens the latest attempt. Add `&attempt=<attempt_id>` for an exact attempt.
+
+The drawer shows the gate report, evaluation scores, speed, compute, storage and timing
+facts together with Hublot, rollout, configuration and grader report links. The checkpoint
+chart pools evaluations present at every scored checkpoint. It also shows gate evaluations
+and supports recorded training minutes or H100-equivalent hours. Use **Compare** on the plot,
+table or drawer to read two attempts and their configuration differences.
+
+Nightly control health publishes each gated preset's `purpose`. The preset definition owns
+the description. The tracker shows the full description beside the control row and on focus
+or hover of the preset link.
 
 Malformed records are skipped individually and named in a visible note.
 
@@ -46,12 +54,19 @@ The gate result contains the report's objectives, guards, invariants, verdict an
 train-long have no gate verdict. Update counts use stored metrics and checkpoint parents.
 Lineage duration sums those native jobs' stored windows. Missing lineage records leave both
 measurements unknown; a missing window leaves elapsed time unknown with a timing note.
+Terminal publications also store their own reserved and training GPU-hours and
+cumulative measured step compute in `compute`. The tracker uses those native
+values or derives historical values from an archived Iris allocation and time
+window. The compute display uses each attempt's own window.
 
 `POST /api/runs` validates each submitted record with the shared
 `finestore.rl.rl_progress.AttemptSummary`, upserts its index and attempt key and returns the stored
-record. `GET /api/runs` returns stored summaries with `has_grader_report` and lists malformed historical rows
-in `skipped_records`. The detail view reads the redacted configuration from
-`GET /api/configuration` with the run and attempt IDs. See the
+record. `GET /api/runs` returns stored summaries. The tracker uses
+`GET /api/runs?tracker=true` for its table and history values. The list includes
+`has_launch_config` and `has_grader_report` and reports records that fail list
+validation in `skipped_records`. The detail view opens a single attempt through
+`GET /api/attempt`, which validates the detailed record. The configuration link
+uses `GET /api/configuration` with the same run and attempt IDs. See the
 [Snowball publication rules](../../../../docs/recipes/rl-experiments.md#dashboard-publication)
 for record semantics and publication retries.
 
@@ -67,12 +82,10 @@ uv run marina release infra/marina/apps/rl_progress --local --json
 ```
 
 Check cold-loaded run and attempt hash links, refresh after repeat publication,
-and the detail dialog's scrolling body, close control, Escape,
-and backdrop dismissal. Stop the local stack with Ctrl-C.
+and the drawer at wide and narrow widths. Check the close control, Escape and narrow backdrop dismissal. Stop the local stack with Ctrl-C.
 
-The `Marin - Release RL Progress` workflow runs when dispatched on main and defaults to
-inspection. The `rl-progress` CI job runs
-the packaged API and `marina journey rl_progress` browser owner.
+The `rl-progress` CI job runs the packaged API and `marina journey rl_progress`
+browser tests.
 
 Release the shared runtime and history app together. The applet identity
 is declared in `applet.toml`. EvalDash uses its deployed URL for attempt

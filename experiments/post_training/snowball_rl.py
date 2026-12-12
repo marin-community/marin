@@ -288,8 +288,7 @@ _snowball = partial(
 
 _LEARNING_MEDIUM = _snowball(
     held_out_tasks=_DEFAULT_EVAL_LITE,
-    checkpoints="best",
-    export="best",
+    checkpoints="none",
     name="learning-medium",
     recipe=replace(
         _REPORTING_P40,
@@ -307,7 +306,6 @@ _LEARNING_MEDIUM = _snowball(
     owned_keys=_OWNED_KEYS,
     updates=25,
     measured=range(21, 26),
-    checkpoint_every=26,
     accepts_init=True,
     data_settings=frozenset({"shuffle", "sampling"}),
     evaluations=(replace(EVALUATIONS["eval_lite"], at_start=True),),
@@ -322,6 +320,11 @@ _LEARNING_MEDIUM = _snowball(
         ),
     ),
     budget="asynchronous runtime unmeasured",
+    purpose=(
+        "Trains Snowball for 25 updates on snowball-100k with 40 H100s and scores the EvalLite pool before and after "
+        "training. Measures the family mean and gain per GPU-hour to compare objectives, optimizers, sampling, "
+        "batch shapes or initial weights."
+    ),
 )
 
 
@@ -471,6 +474,10 @@ _PRESETS = (
         guards=(Metric("generate/tokens_per_second_per_gpu", True), Metric("eval_lite/family_mean", True)),
         objectives=(Metric("generate/tokens_per_second_per_gpu", True),),
         budget="14-17 min; 2 H100-h",
+        purpose=(
+            "Generates four 4,096-token answers for each of 512 prompts with Snowball (Grug 67B-A2B) on 8 H100s. "
+            "Measures tokens per second per GPU to screen inference changes. A separate EvalLite pass guards quality."
+        ),
     ),
     _snowball(
         held_out_tasks=_DEFAULT_EVAL_LITE,
@@ -486,6 +493,10 @@ _PRESETS = (
         guards=(Metric("screen_256x4/mixed_fraction", True),),
         objectives=(Metric("screen_256x4/mixed_fraction", True),),
         budget="10-15 min; 2 H100-h",
+        purpose=(
+            "Samples 256 candidate prompts and generates four answers each with Snowball on 8 H100s. "
+            "Measures how often a prompt gets both passing and failing answers to screen task selections for training."
+        ),
     ),
     _snowball(
         evaluations=(),
@@ -507,6 +518,11 @@ _PRESETS = (
         objectives=_SPEED_OBJECTIVES,
         gaps=(*_GAPS, "mismatch-is-agreement"),
         budget="24 min; about 13 H100-h",
+        purpose=(
+            "Runs 10 asynchronous Snowball updates on 32 H100s with 128 prompts and four answers per prompt. "
+            "Measures median seconds over updates 2 through 10 to check trainer and rollout speed. "
+            "A guard measures policy agreement between the trainer and inference engines."
+        ),
     ),
     _snowball(
         evaluations=(),
@@ -519,11 +535,17 @@ _PRESETS = (
         guards=_SPEED_GUARDS,
         objectives=_SPEED_OBJECTIVES,
         budget="32 min; about 17 H100-h",
+        purpose=(
+            "Runs 20 asynchronous Snowball updates on 32 H100s with the speed-medium layout. "
+            "Measures median seconds over updates 3 through 20 with a policy agreement guard. "
+            "Use the longer window to measure grading, admission or throughput changes."
+        ),
     ),
     _LEARNING_MEDIUM,
     replace(
         _LEARNING_MEDIUM,
         name="data-medium",
+        purpose="",
         guards=(),
         tasks_input="required",
         accepts_settings=False,

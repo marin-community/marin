@@ -29,6 +29,7 @@ from typing import Protocol, TypeVar, cast
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from finelog.rpc import logging_pb2
+from pyarrow import Table
 from rigging.credentials import ClientCredentials
 from rigging.secrets import SecretBehavior, forwarded_secrets
 from rigging.timing import Deadline, Duration, ExponentialBackoff, Timestamp
@@ -1259,6 +1260,10 @@ class IrisClient:
     def resolve_endpoint(self, url: str) -> str:
         """Resolve a logical endpoint URL to a concrete HTTP address via the controller registry."""
         return self._cluster_client.resolve_endpoint(url)
+
+    def query_finelog(self, sql: str, *, max_rows: int) -> Table:
+        """Read bounded Finelog query results through the current Iris connection."""
+        return self._cluster_client.query_finelog(sql, max_rows=max_rows)
 
     def list_endpoints(self, prefix: str) -> list[controller_pb2.Controller.Endpoint]:
         """List registered endpoints matching a name prefix."""

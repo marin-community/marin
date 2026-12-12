@@ -210,10 +210,8 @@ dependencies, or CI tooling changes. It checks the nested lock and runs the
 packaging, launcher, and verifier tests in SkyRL's CPU environment. GPU smoke
 tests run separately; see `docs/dev-guide/skyrl.md`.
 
-`Marin - SkyRL Nightly` runs OPD, Grug/Megatron and asynchronous GPU CatCount
-at 09:00 UTC. The Grug CUTLASS case runs weekly or by manual selection.
 `Marin - SkyRL CPU Nightly` runs CatCount learning and checkpoint/resume gates
-at 06:00 UTC. Both use the checked-out nested runtime and its independent lock.
+at 06:00 UTC using the checked-out nested runtime and its independent lock.
 
 ## External dependency updates
 

@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 import click
 from finestore.rl.rl_progress import Verdict
 from finestore.rl.run_records import AttemptRecord
+from iris.cluster.types import gh_issue_url
 from marin.rl.skyrl import SkyRLReceiptLookupError
 from marin.rl.skyrl_records import RecordedLaunch
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -19,6 +20,26 @@ from experiments.post_training.rl_measurements import InvalidComparison
 EXIT_CODES = {Verdict.PASS: 0, Verdict.FAIL: 1, Verdict.INVALID: 2, None: 3}
 REFUSAL_EXIT_CODE = 4
 GRAFANA_URL = "https://grafana.oa.dev/d/marin-rl-runs/rl-post-training"
+
+ISSUE_REPOSITORY = "marin-community/marin"
+ISSUE_URL_PREFIX = f"https://github.com/{ISSUE_REPOSITORY}/issues/"
+
+
+def issue_number(_context: click.Context, _param: click.Parameter, value: str | None) -> int | None:
+    """Parse a Marin issue reference as the issue number stored by RL."""
+    if value is None:
+        return None
+    try:
+        url = gh_issue_url(f"{ISSUE_REPOSITORY}#{int(value)}" if value.isdecimal() else value)
+    except ValueError:
+        raise click.BadParameter(
+            f"{value!r} is not an issue: use its number, {ISSUE_REPOSITORY}#<n> or {ISSUE_URL_PREFIX}<n>"
+        ) from None
+    if not url.startswith(ISSUE_URL_PREFIX):
+        raise click.BadParameter(
+            f"{value!r} is not in {ISSUE_REPOSITORY}. Run records store issue numbers from that repository."
+        )
+    return int(url.removeprefix(ISSUE_URL_PREFIX))
 
 
 def visible_setting(text: str) -> str:

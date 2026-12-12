@@ -3,8 +3,10 @@
 
 import copy
 import json
+from pathlib import Path
 
 import pytest
+from marina.applets import package_applet
 
 from infra.marina.tests.rl_progress_fixtures import APPLET_ID, grader_report, progress_record
 
@@ -14,7 +16,7 @@ pytestmark = pytest.mark.integration
 def _projection(record: dict, *, main_control: bool = False) -> dict:
     projected = record.copy()
     projected["has_grader_report"] = projected.pop("grader_report", None) is not None
-    projected.pop("launch_config", None)
+    projected["has_launch_config"] = projected.pop("launch_config", None) is not None
     projected["is_main_control"] = main_control
     return projected
 
@@ -99,6 +101,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     for comparison in main_publication["gate_result"]["comparisons"]:
         comparison.pop("evaluation_score", None)
     assert publish(main_publication | {"evaldash_run_ids": None}) == main_publication
+    allocation = {"num_nodes": 5, "gpus_per_node": 8, "gpu_variant": "H100"}
     failed = record | {
         "attempt_id": "native-second",
         "started_at": "2026-11-03T00:00:00+00:00",
@@ -106,6 +109,10 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "status": "failed",
         "optimizer_steps": 0,
         "failed_facts": ["native_attempt"],
+        "launch_config": {"iris": {"allocation": allocation}},
+        "timing_scope": "checkpoint_lineage_native_jobs",
+        "elapsed_seconds": 7200,
+        "elapsed_excluding_eval_seconds": 1800,
     }
     assert publish(failed) == failed
     delayed = failed | {"status": "running", "completed_at": None, "elapsed_seconds": None, "failed_facts": []}
@@ -115,7 +122,11 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         issue=456,
         label="corrected label",
         model="snowball",
-        launch_config={"skyrl": {"trainer": {"max_steps": 25}}},
+        launch_config={
+            "skyrl": {"trainer": {"max_steps": 25}},
+            "iris": {"allocation": allocation},
+        },
+        elapsed_excluding_eval_seconds=1800,
         branch="main",
         dirty=False,
         is_control=True,
@@ -148,7 +159,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "optimizer_steps": None,
         "evidence": ["Checkpoint lineage timing is unknown: a native time window is missing."],
     }
-    legacy = {key: value for key, value in unknown.items() if key not in {"model", "issue"}}
+    legacy = {key: value for key, value in unknown.items() if key not in {"model", "issue", "evaluations"}}
     request(
         "http://localhost",
         "POST",
@@ -164,9 +175,16 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     )
     for run_id, invalid in (
         ("test/bad-status", record | {"run_id": "test/bad-status", "attempt_id": "bad", "status": "unknown"}),
+        ("test/bad-start", record | {"run_id": "test/bad-start", "attempt_id": "bad", "started_at": "bad-date"}),
         ("test/wrong-sql-key", record | {"attempt_id": "bad"}),
         ("test/bad-shape", ["unexpected"]),
         ("test/bad-scalar", "unexpected"),
+        ("test/bad-evaluations", record | {"run_id": "test/bad-evaluations", "attempt_id": "bad", "evaluations": {}}),
+        (
+            "test/bad-evaluation-items",
+            record
+            | {"run_id": "test/bad-evaluation-items", "attempt_id": "bad", "evaluations": [42, {"role": "slice"}]},
+        ),
         (
             "test/bad-result",
             record | {"run_id": "test/bad-result", "attempt_id": "bad", "gate_result": {"comparisons": "invalid"}},
@@ -219,6 +237,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "commit": "a" * 40,
         "settings": ["trainer.max_steps=25"],
         "is_control": True,
+        "diagnostics": {"inference_activity": {"idle_seconds": 30, "ready_seconds": 120}},
         "evaluations": [
             {
                 "metric": "eval_lite@25/family_mean",
@@ -236,7 +255,121 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
             }
         ],
     }
+    rich["evaluations"].append(
+        rich["evaluations"][0]
+        | {
+            "metric": "eval_lite@25/difficulty/hard/mean",
+            "evaluation_score": rich["evaluations"][0]["evaluation_score"] | {"statistic": "difficulty/hard/mean"},
+        }
+    )
     assert publish(rich)["evaluations"][0]["evaluation_score"] == rich["evaluations"][0]["evaluation_score"]
+    params = {"tracker": "true"}
+    initial = client.get(api_path, params=params)
+    initial_rows = {row["attempt_id"]: row for row in initial.json()["runs"]}
+    assert initial_rows[rich["attempt_id"]]["compute"] == {
+        "accelerator": "H100",
+        "devices": 40,
+        "reserved_gpu_hours": 40,
+        "training_gpu_hours": 20,
+    }
+    assert initial_rows["unknown"]["compute"] is None
+    assert initial_rows["native-second"]["compute"] == {
+        "accelerator": "H100",
+        "devices": 40,
+        "reserved_gpu_hours": 40,
+        "training_gpu_hours": None,
+    }
+    comparison = client.get(
+        api_path.replace("/runs", "/compare"),
+        params={
+            "left_run": rich["run_id"],
+            "left_attempt": rich["attempt_id"],
+            "right_run": failed["run_id"],
+            "right_attempt": failed["attempt_id"],
+        },
+    )
+    assert comparison.status_code == 200, comparison.text
+    assert set(comparison.json()) == {"configuration_changes"}
+    etag = initial.headers["etag"]
+    hit = client.get(api_path, params=params, headers={"If-None-Match": f'"older", {etag}'})
+    assert hit.status_code == 304 and hit.headers["etag"] == etag and hit.content == b""
+    measured_compute = {
+        "accelerator": "H100",
+        "devices": 40,
+        "reserved_gpu_hours": 40,
+        "training_gpu_hours": 10,
+        "step_gpu_hours": {"25": 10},
+    }
+    invalid_compute = measured_compute | {"step_gpu_hours": {"1": 10, "2": 9}}
+    assert client.post(api_path, json=rich | {"compute": invalid_compute}).status_code == 422
+    assert (
+        publish(rich | {"label": "Tracker update", "compute": measured_compute, "diagnostics": {}})["label"]
+        == "Tracker update"
+    )
+    updated = client.get(api_path, params=params, headers={"If-None-Match": etag})
+    assert updated.status_code == 200 and updated.headers["etag"] != etag
+    tracker = updated.json()
+    assert {row["run_id"] for row in tracker["skipped_records"]} == {row["run_id"] for row in payload["skipped_records"]}
+    projected = next(row for row in tracker["runs"] if row["attempt_id"] == rich["attempt_id"])
+    assert projected["points"] == {
+        "eval_lite/family_mean": [0.7, "example-comparison"],
+        "inference_idle_share": [0.25, "vllm-ready-seconds"],
+        "trainer_seconds": [72.0, '["current", "native_job_start_to_finish", 25]'],
+    }
+    assert projected["diagnostics"]["inference_activity"] == rich["diagnostics"]["inference_activity"]
+    assert projected["label"] == "Tracker update"
+    assert projected["compute"] == {key: value for key, value in measured_compute.items() if key != "step_gpu_hours"}
+    assert projected["settings"] == rich["settings"] and projected["has_launch_config"]
+
+    trend_url = api_path.replace("/runs", "/trend")
+    trend = client.get(trend_url, params={"model": rich["model"], "preset": rich["series"]}).json()
+    assert any(row[1] == rich["attempt_id"] for row in trend["trend"])
+    assert trend["resources"]["weeks"]
+    assert "failed_reserved_share" in trend["resources"]["summary"]
+    assert client.get(trend_url, params={"model": "missing", "preset": "unknown"}).json() == {"trend": []}
+
+    plain = client.get(api_path, params=params, headers={"Accept-Encoding": "identity"})
+    zipped = client.get(api_path, params=params, headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in plain.headers
+    assert zipped.headers["content-encoding"] == "gzip" and zipped.content == plain.content
+    assert zipped.headers["etag"] == plain.headers["etag"]
+
+    def projected_count():
+        result = request(
+            "http://localhost",
+            "POST",
+            query_path,
+            json_body={
+                "sql": (
+                    "SELECT count(*) AS projected FROM rl_runs "
+                    "WHERE tracker_imported_at = imported_at AND tracker IS NOT NULL"
+                )
+            },
+        )
+        return result["rows"][0]["projected"]
+
+    assert projected_count() == 2
+    request(
+        "http://localhost",
+        "POST",
+        query_path,
+        json_body={"sql": "ALTER TABLE rl_runs DROP COLUMN tracker, DROP COLUMN tracker_imported_at"},
+    )
+    source = Path(__file__).parents[1] / "apps/rl_progress"
+    release = client.post(f"/api/marina/applets/{APPLET_ID}", params={"base_version": 1}, content=package_applet(source))
+    assert release.status_code == 201, release.text
+    assert projected_count() == len(tracker["runs"]) + len(tracker["skipped_records"])
+    migrated = client.get(api_path, params=params, headers={"If-None-Match": updated.headers["etag"]})
+    assert migrated.status_code == 200 and migrated.headers["etag"] != updated.headers["etag"]
+    assert migrated.json() == tracker
+    attempt_path = f"/a/{APPLET_ID}/api/attempt"
+    detail = client.get(attempt_path, params=config_query).json()
+    assert detail["settings"] == rich["settings"] and len(detail["evaluations"]) == 2
+    assert detail["compute"] == measured_compute
+    assert client.get(attempt_path, params=config_query | {"attempt_id": "unknown"}).status_code == 404
+    assert (
+        client.get(attempt_path, params={"run_id": "test/bad-evaluation-items", "attempt_id": "bad"}).status_code == 422
+    )
     for evaldash_ids in (None, ["existing-evaluation"]):
         previous_format = main_publication | {
             "preset_version": "same-version",
@@ -259,11 +392,14 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     assert set(skipped) == {
         "test/bad-shape",
         "test/bad-scalar",
+        "test/bad-evaluations",
+        "test/bad-evaluation-items",
         "test/bad-result",
         "test/huge-extra",
         "test/huge-gate",
         "test/wrong-sql-key",
         "test/bad-status",
+        "test/bad-start",
     }
 
     for run_id in ("test/bad-result", "test/huge-gate"):

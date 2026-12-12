@@ -15,7 +15,7 @@ from evaldash import app as evaldash_app
 from evaldash import fixtures, metrics, samples
 from evaldash.catalog import CatalogFilters
 from evalrecords.eval_measurements import measurement_from_record
-from evalrecords.records import EvalRunRecord, RunStatus, list_records, write_record
+from evalrecords.records import EvalRunRecord, RLAttemptRef, RunStatus, list_records, write_record
 from marina.apps import RegisteredApi
 from starlette.testclient import TestClient
 
@@ -518,6 +518,31 @@ def test_catalog_filters_find_older_models_before_limiting(client, view):
     assert client.get("/catalog", params={**base, "accelerator": "not-present"}).json()["rows"] == []
     assert client.get("/catalog", params={**base, "version": "not-present"}).json()["rows"] == []
     assert client.get("/catalog", params={**base, "eval": "not-present"}).json()["rows"] == []
+
+
+def test_rl_checkpoint_scores_filter_by_native_run(client, store):
+    native_id = "checkpoints/mochi-rl/learning-medium"
+    reference = RLAttemptRef(run_id=native_id, attempt_id="attempt")
+    record = EvalRunRecord.model_validate(store.get_record("snowball-2026.07.20-mmlu"))
+    store.refresh(
+        [
+            # PR #13194 adds step to RLAttemptRef.
+            record.model_copy(update={"rl_attempt": reference.model_copy(update={"step": 0})}),
+            record.model_copy(update={"run_id": "legacy", "rl_attempt": reference}),
+            record.model_copy(
+                update={"run_id": "other", "rl_attempt": reference.model_copy(update={"run_id": "other", "step": 0})}
+            ),
+        ]
+    )
+    params = {"rl_run": native_id, "status": "succeeded"}
+    runs = {row["run_id"]: row for row in client.get("/runs", params=params).json()}
+    assert set(runs) == {record.run_id, "legacy"}
+    assert runs[record.run_id]["rl_step"] == 0 and runs["legacy"]["rl_step"] is None
+    assert runs[record.run_id]["rl_attempt_id"] == reference.attempt_id
+    headline = metrics.record_headline(record)
+    assert headline is not None and runs[record.run_id]["score"] == headline["value"]
+    [launch] = client.get("/groups", params=params).json()
+    assert {member["run_id"] for member in launch["evals"]} == runs.keys()
 
 
 def test_legacy_group_listing_preserves_siblings_and_rollup(client):

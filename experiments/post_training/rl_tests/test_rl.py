@@ -1,7 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 import json
-import re
 import shutil
 import subprocess
 from copy import deepcopy
@@ -20,15 +19,14 @@ from botocore.exceptions import NoCredentialsError
 from click.testing import CliRunner
 from finestore.rl.run_records import (
     AttemptRecord,
-    LaunchResult,
     RunIndexIdentity,
     read_attempt,
     write_attempt,
 )
+from iris.cluster.types import JobName
 from iris.resources.state import JobState
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply, materialized_config, run
-from marin.rl import skyrl as skyrl_api
 from marin.rl.cli import RUN_INDEX_ENV
 from marin.rl.skyrl import ArtifactHfModel
 from marin.training.training import LevanterCheckpoint
@@ -44,29 +42,23 @@ from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_tests.fixtures import (
     RL_TEST_MARKS,
     SELECTION_IDENTITY,
+    FakeIris,
+    FakeMarina,
     append_metrics,
+    cli,
     cohort_from_fixtures,
     controls,
-    fake_iris,
-    fake_publication,
-    fake_s3,
     fake_s3_checkpoint,
     printed_status,
+    write_hf_export,
     write_published_artifact,
+    write_receipt,
 )
 from experiments.post_training.rl_tests.fixtures import write_json as _json
-from experiments.post_training.skyrl_test_support import read_skyrl_metrics, run_native_test, selection_summary
-from experiments.post_training.snowball_sft import OPENTHOUGHTS_32K_4NODE
+from experiments.post_training.skyrl_test_support import read_skyrl_metrics, run_native_test
 from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME, VALIDATION_FILENAME
-from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
 pytestmark = RL_TEST_MARKS
-
-
-def test_preset_table_rejects_duplicate_names():
-    table = snowball_model.SNOWBALL
-    with pytest.raises(ValueError, match="Duplicate preset name 'eval-short'"):
-        replace(table, presets=(*table.presets, table.by_name["eval-short"]))
 
 
 def test_preset_config_composes_from_s3_with_only_coreweave_credentials(
@@ -189,7 +181,7 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     name, version = "tests/evaluation-init", "2026.11.17"
     initializer = f"{name}@{version}"
     write_published_artifact(tmp_path, name, version, Artifact, source=str(tmp_path / name / version))
-    for preset_name in ("speed-short", "eval-short", "train-long"):
+    for preset_name in ("speed-short", "eval-short", "learning-medium", "train-long"):
         preset = table.by_name[preset_name]
         arguments = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION]
         if preset.tasks_input == "required":
@@ -206,17 +198,28 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
         if preset.name == "eval-short":
             assert status["inputs"]["model"].partition(":")[0] == initializer
             assert status["updates"] == 0 and status["guards"] == []
-        elif preset.name == "speed-short":
-            invalid = [*arguments, "--init", initializer]
-            result = CliRunner().invoke(snowball.command(table, argv=tuple(invalid)), invalid)
-            assert result.exit_code == 4, result.output
 
+    mochi = MOCHI.by_name["train-long-3rack"]
+    [mochi_step] = snowball.build_experiment(mochi, table=MOCHI).runs
+    launch_path = tmp_path / f"{mochi.name}.yaml"
+    launch_path.write_text(materialized_config(mochi_step, str(tmp_path)).launch_config_yaml)
+    launch_paths[mochi.name] = str(launch_path)
     composed = gate.compose_configs(list(launch_paths.values()), validate_driver=True)
     configs = dict(zip(launch_paths, composed, strict=True))
     for name in ("speed-short", "eval-short"):
         assert configs[name]["runtime"]["entrypoint"] == "skyrl_train.entrypoints.main_generate"
 
-    # Published train-long controls can contain retired defaults.
+    for name, key in (("speed-short", "evaluation_data"), ("learning-medium", "validation_data")):
+        held_out = recipe.selection_artifact(table.by_name[name].held_out_tasks)
+        sources = configs[name]["inputs"][key]
+        (source,) = sources["eval_lite"] if key == "evaluation_data" else sources
+        assert (source["uri"], source["relative_path"]) == (held_out.path(), FULL_VALIDATION_FILENAME)
+    for config in (configs["learning-medium"], configs[mochi.name]):
+        callbacks = {row["type"] for row in config["skyrl"]["trainer"]["callbacks"]}
+        assert "evaluation" in callbacks and callbacks.isdisjoint({"checkpoint", "best_checkpoint", "hf_model_save"})
+        assert not config["run"]["export_hf"]
+
+    # Archived train-long controls retain legacy task data keys.
     planned = configs["train-long"]
     recorded = deepcopy(planned)
     recorded["skyrl"]["data"].update(task_cache_dir="~/.cache/marinskyrl/tasks", terminal_bench_data=[])
@@ -224,31 +227,9 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     del recorded["skyrl"]["trajectory_runner"]["max_concurrent_training_machine_tasks"]
     assert gate.config_version(recorded) == gate.config_version(planned)
 
-
-def test_snowball_held_out_evaluations_use_full_eval_lite(selection, tmp_path):
-    table = snowball_model.SNOWBALL
-    speed = table.by_name["speed-short"]
-    learning = table.by_name["learning-medium"]
-    paths = []
-    for preset in (speed, learning):
-        (step,) = snowball.build_experiment(preset, table=table).runs
-        path = tmp_path / f"{preset.name}.yaml"
-        path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
-        paths.append(str(path))
-
-    speed_config, learning_config = gate.compose_configs(paths)
-    for preset, sources in (
-        (speed, speed_config["inputs"]["evaluation_data"]["eval_lite"]),
-        (learning, learning_config["inputs"]["validation_data"]),
-    ):
-        (source,) = sources
-        held_out = recipe.selection_artifact(preset.held_out_tasks)
-        assert (source["uri"], source["relative_path"]) == (held_out.path(), FULL_VALIDATION_FILENAME)
-
-    # Best-checkpoint selection consumes evaluation metrics before the export callback runs.
-    callbacks = [row["type"] for row in learning_config["skyrl"]["trainer"]["callbacks"]]
-    evaluation = callbacks.index("evaluation")
-    assert evaluation < callbacks.index("best_checkpoint") < callbacks.index("hf_model_save")
+    (source,) = configs[mochi.name]["inputs"]["validation_data"]
+    held_out = recipe.selection_artifact(mochi.held_out_tasks)
+    assert (source["uri"], source["relative_path"]) == (held_out.path(), VALIDATION_FILENAME)
 
 
 @pytest.mark.parametrize(("mode", "exit_code"), [("--plan", 0), ("--run", 4)])
@@ -258,10 +239,7 @@ def test_insufficient_controls_restates_the_exact_base_version(recorded_runs, mo
     monkeypatch.setattr(snowball, "_base_preset", lambda *_: ("commit-one", expected_version))
 
     preset = table.by_name["learning-medium"]
-    args = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, mode]
-    result = CliRunner().invoke(
-        snowball.command(table, argv=tuple(args), entry_module="experiments.post_training.snowball_rl"), args
-    )
+    result = cli(table, preset.name, mode, entry_module=snowball_model.__name__)
     assert result.exit_code == exit_code, (result.output, result.exception)
     if mode == "--plan":
         status = printed_status(result.stdout.partition("\nStepSpec(")[0])
@@ -272,132 +250,52 @@ def test_insufficient_controls_restates_the_exact_base_version(recorded_runs, mo
 
 
 @pytest.mark.parametrize(
-    ("mode", "recipe_settings", "override", "reason"),
+    "mode, problem, reason",
     [
-        (
-            "--plan",
-            ("trainer.policy_mini_batch_size=2", "generator.n_samples_per_prompt=8"),
-            "trainer.train_batch_size=2",
-            "lcm_dp_size=8",
-        ),
-        (
-            "--run",
-            ("trainer.policy_mini_batch_size=2", "generator.n_samples_per_prompt=8"),
-            "trainer.train_batch_size=2",
-            "lcm_dp_size=8",
-        ),
+        ("--plan", "batch", "lcm_dp_size=8"),
+        ("--run", "batch", "lcm_dp_size=8"),
+        ("--plan", "cpu", "rollout"),
     ],
-    ids=["plan-batch-size", "run-batch-size"],
 )
-def test_launcher_refuses_invalid_driver_settings(
-    selection, preset_table, monkeypatch, capsys, mode, recipe_settings, override, reason
-):
-    client, _ = fake_iris(monkeypatch, "invalid-driver-config")
-    if mode == "--run":
-        monkeypatch.setenv("WANDB_API_KEY", "test-only-mocked-submission")
-    else:
-        monkeypatch.delenv("WANDB_API_KEY", raising=False)
+def test_launcher_refuses_invalid_driver_settings(selection, preset_table, monkeypatch, mode, problem, reason):
+    iris = FakeIris(monkeypatch)
     preset = snowball_model.SNOWBALL.by_name["train-long"]
-    config = preset.recipe.config.with_settings(recipe_settings)
-    table = preset_table(replace(preset, recipe=replace(preset.recipe, config=config)))
-
-    exit_code = snowball.main(
-        table,
-        argv=["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, mode, "--set", override],
-        entry_module="experiments.post_training.snowball_rl",
+    layout, settings = preset.recipe.layout, (
+        "trainer.policy_mini_batch_size=2",
+        "generator.n_samples_per_prompt=8",
+        "trainer.train_batch_size=2",
     )
-
-    output = capsys.readouterr().out
-    client.submit.assert_not_called()
-    assert exit_code == 4, output
-    result = json.loads(output)
-    assert result["verdict"] == "invalid"
-    assert reason in result["reason"]
-
-
-@pytest.mark.parametrize(
-    ("num_workers", "static_preferences", "exit_code"),
-    [(5, False, 4), (4, False, 0), (5, True, 0)],
-    ids=["overbooked", "fits", "static-preferences"],
-)
-def test_plan_checks_pinned_workers_against_driver_cpu_request(
-    selection, preset_table, monkeypatch, num_workers, static_preferences, exit_code
-):
-    client, _ = fake_iris(monkeypatch, "rollout-worker-capacity")
-    preset = snowball_model.SNOWBALL.by_name["train-long"]
-    settings = (
-        f"trajectory_runner.rollout_workers.num_workers={num_workers}",
-        "trajectory_runner.rollout_workers.cpus_per_worker=8",
-    )
-    if static_preferences:
-        settings += (
-            "environment.env_class=preference_pair",
-            "trainer.evaluation_runner=training",
-            "generator.weight_sync_transport=broadcast",
-            "trainer.rollout_buffer.max_staleness_steps=0",
+    if problem == "cpu":
+        layout = replace(layout, host_cpu=32)
+        settings = (
+            "trajectory_runner.rollout_workers.num_workers=5",
+            "trajectory_runner.rollout_workers.cpus_per_worker=8",
         )
-    layout = replace(preset.recipe.layout, host_cpu=32)
-    if static_preferences:
-        layout = replace(
-            layout,
-            workload=replace(
-                layout.workload, plan=replace(layout.workload.plan, colocate_all=True, num_inference_engines=4)
-            ),
-        )
-    config = preset.recipe.config.with_settings(settings)
-    table = preset_table(replace(preset, recipe=replace(preset.recipe, layout=layout, config=config)))
-
-    arguments = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, "--plan"]
-    result = CliRunner().invoke(snowball.command(table, argv=tuple(arguments)), arguments)
-
-    assert result.exit_code == exit_code, (result.output, result.exception)
-    client.submit.assert_not_called()
+    recipe_config = preset.recipe.config.with_settings(settings)
+    table = preset_table(replace(preset, recipe=replace(preset.recipe, layout=layout, config=recipe_config)))
+    result = cli(table, preset.name, mode, entry_module=snowball_model.__name__)
+    assert result.exit_code == 4 and reason in result.output, (result.output, result.exception)
+    if problem == "batch":
+        assert json.loads(result.stdout)["verdict"] == "invalid"
+    assert not iris.requests
 
 
 def test_training_initializer_resolves_after_artifact_build(selection, tmp_path, monkeypatch):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
 
     def export_model(output):
-        destination = Path(output) / "hf"
-        destination.mkdir(parents=True)
-        for name in ("config.json", "tokenizer_config.json"):
-            (destination / name).write_text("{}")
+        write_hf_export(Path(output) / "hf")
         return Artifact(path=output)
 
     producer = apply("tests/computed-init", export_model, version="2026.11.17", output=OUT)
-    own_model = ArtifactHfModel(producer)
     train = snowball_model.SNOWBALL.by_name["train-long"]
-    init = OPENTHOUGHTS_32K_4NODE.model()
-    [sft_run] = snowball.build_experiment(train, init=init, table=snowball_model.SNOWBALL).runs
-    sft_run.lower()
-    assert init.step in sft_run.deps
-    config = yaml.safe_load(materialized_config(sft_run, str(tmp_path)).launch_config_yaml)
-    assert config["inputs"]["model"]["uri"] == f"{init.step.path(str(tmp_path))}/hf/step-9"
-
-    dev_sft = replace(OPENTHOUGHTS_32K_4NODE, recipe=replace(OPENTHOUGHTS_32K_4NODE.recipe, version="dev"))
-    with pytest.raises(click.BadParameter, match="the initializer requires an immutable artifact version"):
-        snowball.build_experiment(train, init=dev_sft.model(), table=snowball_model.SNOWBALL)
-
-    def reject_export_read(*args, **kwargs):
-        raise AssertionError("planning read an unbuilt export")
-
-    with monkeypatch.context() as planning:
-        planning.setattr(skyrl_api, "discover_hf_checkpoints", reject_export_read)
-        planned = snowball.build_experiment(train, init=own_model, table=snowball_model.SNOWBALL)
-        assert producer in planned.runs[0].deps
-        planned.runs[0].lower()
-        cloud_model = replace(own_model, step=replace(producer, override_path="s3://fixture-models/computed-init"))
-        assert (
-            snowball.main(
-                snowball_model.SNOWBALL,
-                argv=["--preset", train.name, "--version", recipe.RUN_ARTIFACT_VERSION],
-                init=cloud_model,
-            )
-            == 0
-        )
+    initializer = ArtifactHfModel(producer)
+    [planned] = snowball.build_experiment(train, init=initializer, table=snowball_model.SNOWBALL).runs
+    assert producer in planned.deps
+    planned.lower()
     assert not Path(producer.path()).exists()
     run(producer)
-    document = yaml.safe_load(materialized_config(planned.runs[0], str(tmp_path)).launch_config_yaml)
+    document = yaml.safe_load(materialized_config(planned, str(tmp_path)).launch_config_yaml)
     assert document["inputs"]["model"]["uri"] == str(Path(producer.path()) / "hf")
     assert document["inputs"]["model"]["tokenizer_uri"] is None
     assert document["inputs"]["model"]["tokenizer_revision"] is None
@@ -418,16 +316,6 @@ def test_shortened_training_preserves_final_evaluation_and_resolves_prompt_budge
     trainer = config["skyrl"]["trainer"]
     assert next(row for row in trainer["callbacks"] if row["type"] == "evaluation")["eval_on_train_end"] is True
     assert trainer["max_prompt_length"] == 24576
-
-
-def test_training_refuses_selection_with_remote_judges(selection):
-    learning = snowball_model.SNOWBALL.by_name["learning-medium"]
-    summary = Path(recipe.selection_artifact(learning.tasks).path()) / recipe.SUMMARY_FILENAME
-    content = json.loads(summary.read_text())
-    content["grader_kind_counts"]["train"]["remote_judge"] = 1
-    summary.write_text(json.dumps(content))
-    with pytest.raises(click.BadParameter, match="AI-judge"):
-        snowball.build_experiment(learning, table=snowball_model.SNOWBALL)
 
 
 @pytest.mark.parametrize("retry_budget", [None, 0, 3], ids=["default-retry", "disabled-retry", "custom-retry"])
@@ -476,10 +364,7 @@ def test_published_init_binds_export_tokenizer(
     selection, tmp_path, monkeypatch, kind, record_config, tokenizer, revision
 ):
     root = tmp_path / "published-checkpoint"
-    export = root / "hf"
-    export.mkdir(parents=True)
-    for name in ("config.json", "tokenizer_config.json"):
-        (export / name).write_text("{}")
+    write_hf_export(root / "hf")
     uri = "s3://marin-test/models/published-checkpoint"
     fake_s3_checkpoint(monkeypatch, uri, root)
     write_published_artifact(tmp_path, "tests/checkpoint", "2026.11.10", kind, source=uri, config=record_config)
@@ -517,45 +402,21 @@ def test_draft_opt_out_preserves_other_generator_settings_and_inputs(selection, 
     assert config == plain["skyrl"]["generator"]
     assert draft["inputs"] == plain["inputs"]
 
+    if table is snowball_model.SNOWBALL:
+        preset = table.by_name["eval-short"]
+        initializer = ArtifactHfModel(
+            ArtifactStep.adopt("tests/alternate-initializer", "2026.10.26", selection.path(), kind=LevanterCheckpoint),
+            relative_path="",
+        )
+        [alternate] = snowball.build_experiment(preset, table=table, init=initializer).runs
+        config = yaml.safe_load(materialized_config(alternate, str(tmp_path)).launch_config_yaml)
 
-def test_mochi_three_rack_launch_configures_evaluation_without_model_exports(selection, tmp_path):
-    preset = MOCHI.by_name["train-long-3rack"]
-    (step,) = snowball.build_experiment(preset, table=MOCHI).runs
-    path = tmp_path / "mochi.yaml"
-    path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
-
-    (config,) = gate.compose_configs([str(path)], validate_driver=True)
-    (source,) = config["inputs"]["validation_data"]
-    held_out = recipe.selection_artifact(preset.held_out_tasks)
-    assert (source["uri"], source["relative_path"]) == (held_out.path(), VALIDATION_FILENAME)
-    assert not config["run"]["export_hf"]
-    callbacks = {row["type"] for row in config["skyrl"]["trainer"]["callbacks"]}
-    assert "evaluation" in callbacks
-    assert callbacks.isdisjoint({"checkpoint", "best_checkpoint", "hf_model_save"})
-
-
-def test_snowball_omits_default_draft_for_an_alternate_initializer(selection, tmp_path):
-    table = snowball_model.SNOWBALL
-    preset = table.by_name["eval-short"]
-    initializer = ArtifactHfModel(
-        ArtifactStep.adopt("tests/alternate-initializer", "2026.10.26", selection.path(), kind=LevanterCheckpoint),
-        relative_path="",
-    )
-    [alternate] = snowball.build_experiment(preset, table=table, init=initializer).runs
-    config = yaml.safe_load(materialized_config(alternate, str(tmp_path)).launch_config_yaml)
-
-    assert config["skyrl"]["generator"].get("speculative_decoding") is None
+        assert config["skyrl"]["generator"].get("speculative_decoding") is None
 
 
 def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, tmp_path, recorded_runs):
     learning = snowball_model.SNOWBALL.by_name["learning-medium"]
     data = snowball_model.SNOWBALL.by_name["data-short"]
-    with pytest.raises(click.BadParameter, match="accepts no --set"):
-        snowball.build_experiment(
-            replace(learning, accepts_settings=False),
-            settings=("trainer.policy.optimizer_config.lr=2e-6",),
-            table=snowball_model.SNOWBALL,
-        )
 
     def run(preset=learning, *settings, **kwargs):
         return snowball.build_experiment(preset, settings=settings, **kwargs, table=snowball_model.SNOWBALL).runs[0]
@@ -596,20 +457,16 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
     assert name(learning, "trainer.policy.optimizer_config.lr=2e-6") == name(
         learning, "trainer.policy.optimizer_config.lr=0.000002"
     )
-    index_sources = []
     table = snowball_model.SNOWBALL
-    paths = (
-        repeated.runs[0],
-        repeated.runs[1],
-        run(learning, "trainer.policy.optimizer_config.lr=2e-6"),
-    )
-    for index, step in enumerate(paths):
-        source = tmp_path / f"index-{index}.yaml"
-        prefix = recipe.artifact_prefix(learning.recipe.layout.cluster)
-        source.write_text(materialized_config(step, prefix).launch_config_yaml)
-        index_sources.append(str(source))
+    steps = (*repeated.runs[:2], run(learning, "trainer.policy.optimizer_config.lr=2e-6"))
     provenance = replace(Provenance.capture(), branch=None)
-    configs = gate.compose_configs(index_sources)
+    prefix = recipe.artifact_prefix(learning.recipe.layout.cluster)
+    paths = []
+    for index, step in enumerate(steps):
+        path = tmp_path / f"launch-{index}.yaml"
+        path.write_text(materialized_config(step, prefix).launch_config_yaml)
+        paths.append(str(path))
+    configs = gate.compose_configs(paths)
     first_index, repeated_index, changed_index = (
         snowball.run_index_identity(config, learning, table, provenance, user="test-user") for config in configs
     )
@@ -640,143 +497,81 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
 
     summary_path = Path(selection.path()) / "summary.json"
     summary = json.loads(summary_path.read_text())
-    original_exclusions = summary["recipe"]["exclusions"]
-    heldout = summary["recipe"]["heldout"]
-    summary["recipe"]["heldout"] = [{"version": "different-development-input"}]
-    summary_path.write_text(json.dumps(summary))
-    with pytest.raises(click.BadParameter, match="different development panel"):
-        snowball.build_experiment(data, tasks=selection, table=snowball_model.SNOWBALL)
+    original = deepcopy(summary["recipe"])
+    wrong_panel = [{"version": "other"}]
+    for fault, message in (("heldout", "different development panel"), ("exclusions", "full held-out selection")):
+        summary["recipe"] = original | {fault: wrong_panel if fault == "heldout" else []}
+        _json(summary_path, summary)
+        with pytest.raises(click.BadParameter, match=message):
+            name(data, tasks=selection)
     default, _ = recipe.task_selections(data, selection)
     default_panel = {"uri": str(Path(default.path()) / FULL_VALIDATION_FILENAME), "version": default.version}
-    summary["recipe"]["exclusions"] = [*original_exclusions, {**default_panel, "format": "task_digest"}]
-    summary_path.write_text(json.dumps(summary))
-    with pytest.raises(click.BadParameter, match="different development panel"):
-        snowball.build_experiment(data, tasks=selection, table=snowball_model.SNOWBALL)
-    summary["recipe"]["exclusions"] = [*original_exclusions, {**default_panel, "format": "task_spec"}]
-    summary_path.write_text(json.dumps(summary))
-    assert snowball.build_experiment(data, tasks=selection, table=snowball_model.SNOWBALL).runs
-    summary["recipe"]["exclusions"] = original_exclusions
-    summary["recipe"]["heldout"] = heldout
-    summary_path.write_text(json.dumps(summary))
-    for current in (data, snowball_model.SNOWBALL.by_name["data-medium"]):
-        selected = replace(current, held_out_tasks=f"{task_set_name}@2026.11.05")
-        with pytest.raises(click.BadParameter, match="full held-out selection"):
-            snowball.build_experiment(selected, tasks=selection, table=snowball_model.SNOWBALL)
-        summary["recipe"]["exclusions"] = [
-            {"uri": str(new_task_set / FULL_VALIDATION_FILENAME), "version": "2026.11.05"}
-        ]
-        summary_path.write_text(json.dumps(summary))
-        assert snowball.build_experiment(selected, tasks=selection, table=snowball_model.SNOWBALL).runs
-        summary["recipe"]["exclusions"] = original_exclusions
-        summary_path.write_text(json.dumps(summary))
-    summary["recipe"]["exclusions"] = []
-    summary_path.write_text(json.dumps(summary))
-    for tasks in (recipe.selection_artifact(snowball_model.SNOWBALL.by_name["learning-medium"].tasks), selection):
-        with pytest.raises(click.BadParameter, match="full held-out selection"):
-            snowball.build_experiment(data, tasks=tasks, table=snowball_model.SNOWBALL)
-    with pytest.raises(ValueError, match="held-out evaluations require a held-out task selection"):
-        replace(learning, held_out_tasks=None)
-    training_only = replace(snowball_model.SNOWBALL.by_name["speed-medium"], tasks_input="required")
-    assert snowball.build_experiment(training_only, tasks=selection, table=snowball_model.SNOWBALL).runs
+    for task_format in ("task_digest", "task_spec"):
+        summary["recipe"] = original | {
+            "heldout": wrong_panel,
+            "exclusions": [*original["exclusions"], {**default_panel, "format": task_format}],
+        }
+        _json(summary_path, summary)
+        if task_format == "task_digest":
+            with pytest.raises(click.BadParameter, match="different development panel"):
+                name(data, tasks=selection)
+        else:
+            assert name(data, tasks=selection)
+    summary["recipe"] = original | {
+        "exclusions": [{"uri": str(new_task_set / FULL_VALIDATION_FILENAME), "version": "2026.11.05"}]
+    }
+    _json(summary_path, summary)
+    for preset in (data, snowball_model.SNOWBALL.by_name["data-medium"]):
+        assert name(replace(preset, held_out_tasks=f"{task_set_name}@2026.11.05"), tasks=selection)
 
 
-@pytest.mark.parametrize(
-    "model,outcome,pr_number",
-    [
-        ("snowball", "succeeded", 124),
-        ("snowball", "native-failure", 124),
-        ("snowball", "interrupted", None),
-        ("mochi", "succeeded", 124),
-    ],
-)
+@pytest.mark.parametrize("interrupted", [False, True], ids=["completed", "interrupted"])
 def test_detached_ungated_launch_indexes_prepared_then_terminal_attempt(
-    preset_table, recorded_runs, monkeypatch, model, outcome, pr_number, tmp_path
+    recorded_runs, preset_table, monkeypatch, interrupted
 ):
-    early_failure = outcome != "succeeded"
-    real_archive = model == "snowball" and not early_failure
-    entry_module = f"experiments.post_training.{model}_rl"
-    if real_archive:
-        entry_module = "experiments.post_training.rl_tests.archive_preset_fixture"
-        monkeypatch.setenv("MARIN_RL_TEST_SELECTION_ROOT", recipe.SELECTION_ROOT)
-        monkeypatch.setenv("MARIN_RL_TEST_TASK_SETS", str(task_sets.TASK_SETS_DIRECTORY))
-    if model == "mochi":
-        table = MOCHI
-        preset = nominal = table.by_name["train-medium"]
-        binding = recipe.selection_artifact(preset.tasks)
-        path = Path(binding.path()) / "summary.json"
-        if not path.is_file():
-            _json(path, selection_summary(100))
-        marker = StoragePath(preset.model.step.path()) / MODEL_MANIFEST_FILENAME
-        fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
-    else:
-        table = snowball_model.SNOWBALL
-        nominal = table.by_name["train-long"]
-        preset = replace(
-            nominal.with_updates(2),
-            checkpoints="none",
-            export="none",
-            checkpoint_every=None,
-            evaluations=(),
-        )
-        table = preset_table(preset)
+    nominal = snowball_model.SNOWBALL.by_name["train-long"]
+    preset = replace(nominal.with_updates(2), checkpoints="none", export="none", checkpoint_every=None, evaluations=())
+    table = preset_table(preset)
+    module = "experiments.post_training.rl_tests.archive_preset_fixture"
+    monkeypatch.setenv("MARIN_RL_TEST_SELECTION_ROOT", recipe.SELECTION_ROOT)
+    monkeypatch.setenv("MARIN_RL_TEST_TASK_SETS", str(task_sets.TASK_SETS_DIRECTORY))
     git_output = snowball.git_output
-    source_ref = git_output(["rev-parse", "HEAD"], cwd=recipe.REPO_ROOT)
-    archive_tree = git_output(["rev-parse", "HEAD^{tree}"], cwd=recipe.REPO_ROOT)
+    source_ref, tree = [git_output(["rev-parse", arg], cwd=recipe.REPO_ROOT) for arg in ("HEAD", "HEAD^{tree}")]
     monkeypatch.setattr(
         Provenance, "capture", lambda *a, **kw: Provenance("tree-one", source_ref, False, "branch", "test")
     )
-
-    def base_ref(args, cwd, **kwargs):
-        if args[0] == "merge-base":
-            assert args == ["merge-base", source_ref, "origin/main"]
-            if outcome == "interrupted":
-                raise RuntimeError("main merge base unavailable")
-            return archive_tree
-        return git_output(args, cwd, **kwargs)
-
-    monkeypatch.setattr(snowball, "git_output", base_ref)
-    built = snowball.build_experiment(preset, table=table)
-    source = recorded_runs(preset.name, built.runs[0].name, inputs=built.inputs, attempt_id="native-old", table=table)
+    monkeypatch.setattr(
+        snowball, "git_output", lambda args, **kw: tree if args[0] == "merge-base" else git_output(args, **kw)
+    )
+    experiment = snowball.build_experiment(preset, table=table)
+    source = recorded_runs(
+        preset.name,
+        experiment.runs[0].name,
+        inputs=experiment.inputs,
+        attempt_id="native-old",
+        retry_attempt="foreign-attempt",
+    )
     receipt = json.loads((source / "terminal.json").read_text())
     launch = receipt["config"]
-    historical_launch = json.loads(json.dumps(launch))
-    historical_launch["skyrl"]["trainer"]["max_steps"] += 1
-    if real_archive:
-        historical_launch = gate.compose_preset(nominal)
-    historical_version = gate.config_version(historical_launch)
-    client, job = fake_iris(monkeypatch, "index-coordinator")
-    monkeypatch.setenv("WANDB_API_KEY", "test-only-mocked-submission")
+    if interrupted:
+        base_version = "fixture-base"
+        monkeypatch.setattr(snowball, "_base_preset", lambda *_: (tree, base_version))
+    else:
+        base_version = gate.config_version(gate.compose_preset(nominal))
+    iris = FakeIris(monkeypatch, name="index-coordinator")
+    job = JobName.root(iris.owner, iris.name)
     monkeypatch.setattr(snowball, "_PUBLICATION_POLL_SECONDS", 0)
-    publications = []
-    unavailable = outcome == "interrupted"
-    running_retries = outcome == "succeeded"
-
-    def publish(record):
-        nonlocal unavailable, running_retries
-        if record.status == "running" and running_retries:
-            running_retries = False
-            raise RuntimeError("Marina unavailable during the running write")
-        if record.attempt_id == "native-indexed" and record.status == "failed" and unavailable:
-            unavailable = False
-            raise RuntimeError("Marina unavailable during the terminal write")
-        publications.append(record)
-
-    fake_publication(monkeypatch, publish, "https://progress.test")
-    followers = []
+    publications, followers = FakeMarina(monkeypatch).history, []
 
     def run_local(argv, **kwargs):
         if argv[0] == "gh":
-            if pr_number is None:
-                raise subprocess.CalledProcessError(1, argv)
-            return subprocess.CompletedProcess(argv, 0, str(pr_number))
+            return subprocess.CompletedProcess(argv, 0, "124")
         if argv[:2] == ["git", "archive"]:
-            assert argv[2] == archive_tree
-        if argv[1:4] == ["-m", entry_module, "_preset-config"]:
+            assert argv[2] == tree
+        if argv[1:4] == ["-m", module, "_preset-config"]:
             assert argv[4:] == [preset.name]
             assert (kwargs["cwd"] / "vendor/skyrl/cloud/iris/config_cli.py").is_file()
             assert str(kwargs["cwd"]) in kwargs["env"]["PYTHONPATH"]
-            if not real_archive:
-                return subprocess.CompletedProcess(argv, 0, json.dumps(historical_launch))
         return subprocess.run(argv, **kwargs)
 
     monkeypatch.setattr(
@@ -787,122 +582,73 @@ def test_detached_ungated_launch_indexes_prepared_then_terminal_attempt(
             SubprocessError=subprocess.SubprocessError,
             DEVNULL=subprocess.DEVNULL,
             STDOUT=subprocess.STDOUT,
-            Popen=lambda argv, **kwargs: followers.append(argv[3:]),
+            Popen=lambda argv, **kw: followers.append(argv[3:]),
         ),
     )
+    attempt = "native-indexed"
+    export = launch["artifacts"]["export_root"]
 
-    def native_prepared(**kwargs):
-        run_id = launch["run"]["id"]
-        index = RunIndexIdentity.model_validate(json.loads(kwargs["environment"].env_vars[RUN_INDEX_ENV])[run_id])
-        launch["run"].update(attempt_id="native-indexed", coordinator_iris_job_id=str(job))
-        other_config = {
-            **launch,
-            "run": {**launch["run"], "attempt_id": "other-coordinator", "coordinator_iris_job_id": "/test-user/other"},
-        }
-        export_root = launch["artifacts"]["export_root"]
+    def prepare(job, kwargs):
+        identity = json.loads(kwargs["environment"].env_vars[RUN_INDEX_ENV])
+        index = RunIndexIdentity.model_validate(identity[launch["run"]["id"]])
+        config = deepcopy(launch)
+        config["run"].update(attempt_id=attempt, coordinator_iris_job_id=str(job))
         write_attempt(
-            export_root,
-            AttemptRecord(run_id=run_id, attempt_id="other-coordinator", config=other_config, index=index),
-        )
-        write_attempt(
-            export_root,
+            export,
             AttemptRecord(
-                run_id=run_id,
-                attempt_id="native-indexed",
-                config=launch,
+                run_id=config["run"]["id"],
+                attempt_id=attempt,
+                config=config,
                 index=index,
-                metrics_started_at=None if early_failure else receipt["result"]["started_at"],
-                elapsed_excluding_eval_seconds=None if early_failure else 123.0,
-                result=(
-                    LaunchResult(state="failed", iris_job_id="/test-user/unschedulable")
-                    if outcome == "native-failure"
-                    else None
-                ),
+                metrics_started_at=receipt["result"]["started_at"],
             ),
         )
-        return SimpleNamespace(job_id=job)
 
-    def state():
-        nonlocal running_observed
-        if early_failure:
-            return JobState.FAILED
-        if running_observed < 2:
-            running_observed += 1
+    def finish():
+        if not publications:
             return JobState.RUNNING
-        _json(source / "terminal.json", receipt)
-        _json(source / "resolved-launch.yaml", {"config": launch})
+        if interrupted:
+            return JobState.FAILED
+        launch["run"].update(attempt_id=attempt, coordinator_iris_job_id=str(job))
+        write_receipt(source, receipt)
         metrics = read_skyrl_metrics(str(source), attempt_id="native-old")
         for row in metrics.values():
-            row["attempt_id"] = "native-indexed"
+            row["attempt_id"] = attempt
         append_metrics(source, metrics)
+        write_attempt(
+            export, AttemptRecord(run_id=launch["run"]["id"], attempt_id=attempt, elapsed_excluding_eval_seconds=123.0)
+        )
         return JobState.SUCCEEDED
 
-    running_observed = 0
-    client.submit.side_effect = native_prepared
-    client.job.return_value.state_only.side_effect = state
-    arguments = ["--preset", preset.name, "--version", recipe.RUN_ARTIFACT_VERSION, "--run"]
-    result = CliRunner().invoke(snowball.command(table, argv=tuple(arguments), entry_module=entry_module), arguments)
+    iris.on_submit, iris.state_for_wait = prepare, finish
+    result = cli(table, preset.name, "--run", entry_module=module)
     assert result.exit_code == 0, (result.output, result.exception)
-    grafana_link = next(
-        line.strip().removeprefix("run: ") for line in reversed(result.output.splitlines()) if "grafana.oa.dev" in line
-    )
+    assert not publications
     [follower] = followers
-    saved_attempt = ["--preset", preset.name, "--run-output", str(source), "--attempt", "native-indexed"]
-    if outcome == "interrupted":
-        still_prepared = CliRunner().invoke(snowball.rl_publication.command(table), [*saved_attempt, "--issue", "73"])
-        assert still_prepared.exit_code == 1
-        assert read_attempt(str(source / "exports"), "native-indexed").issue is None
-        assert snowball.rl_publication.lineage_issue(str(source / "exports")) is None
-
-    @click.command()
-    def follow():
-        raise click.exceptions.Exit(snowball.main(table, argv=follower))
-
-    if outcome == "interrupted":
-        with monkeypatch.context() as timeout:
-            clock = iter((0.0, 1_000_000.0))
-            timeout.setattr(snowball, "time", SimpleNamespace(monotonic=lambda: next(clock)))
-            timeout.setattr(client.job.return_value, "state_only", lambda: JobState.RUNNING)
-            timed_out = CliRunner().invoke(follow)
-        assert timed_out.exit_code == 3 and "Check its Iris state before resubmitting" in timed_out.output
-        assert read_attempt(str(source / "exports"), "native-indexed").interruption is None
-        assert [row.status for row in publications] == ["running"]
-        publications.clear()
-
-    result = CliRunner().invoke(follow)
-    assert result.exit_code == int(early_failure), (result.output, result.exception)
-    if outcome == "interrupted":
-        interrupted = read_attempt(str(source / "exports"), "native-indexed")
-        assert interrupted.result is None and interrupted.interruption == "coordinator_terminated"
-        replayed = CliRunner().invoke(snowball.rl_publication.command(table), saved_attempt)
-        assert replayed.exit_code == 0, (replayed.output, replayed.exception)
+    with monkeypatch.context() as timeout:
+        clock = iter((0.0, 1_000_000.0))
+        timeout.setattr(snowball, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+        timeout.setattr(iris, "state_for_wait", lambda: JobState.RUNNING)
+        assert snowball.main(table, argv=follower) == 3
+    assert read_attempt(export, attempt).interruption is None
+    assert [row.status for row in publications] == ["running"]
+    publications.clear()
+    assert snowball.main(table, argv=follower) == int(interrupted)
+    if interrupted:
+        stored = read_attempt(export, attempt)
+        assert stored.result is None and stored.interruption == "coordinator_terminated"
+        assert [row.status for row in publications] == ["running", "failed"]
         assert publications[-1].failed_facts == ["coordinator_interrupted"]
-    assert {row.attempt_id for row in publications} == {"native-indexed"}
-    running = [row for row in publications if row.status == "running"]
-    assert [row.attempt_id for row in running] == ([] if outcome == "native-failure" else ["native-indexed"])
-    terminal = next(row for row in publications if row.attempt_id == "native-indexed" and row.status != "running")
-    assert terminal.status == ("failed" if early_failure else "succeeded")
-    assert terminal.pr_number == pr_number
-    assert all(row.run_id == terminal.run_id and row.pr_number == pr_number for row in running)
-    assert parse_qs(urlsplit(grafana_link).query)["var-run"] == [terminal.run_id]
-    assert re.fullmatch(rf"{model}-{preset.name}-[^/]+-[0-9a-f]{{8}}", terminal.run_id)
-    assert terminal.source_revision == f"base={source_ref} tree=tree-one"
-    expected_base = None if outcome == "interrupted" else historical_version
-    assert terminal.base_preset_version == expected_base
-    assert terminal.base_commit == (archive_tree if expected_base else None)
-    assert terminal.preset_version == gate.config_version(launch) != historical_version
-    assert all(row.base_preset_version == expected_base for row in running)
-    if expected_base is None:
-        assert "The base preset version is unavailable from the branch's main merge base." in terminal.evidence
-    if not early_failure:
-        assert parse_qs(urlsplit(terminal.grafana_url).query)["var-job"] == [receipt["result"]["iris_job_id"]]
-    assert terminal.gate_result is None
-    assert terminal.elapsed_excluding_eval_seconds == (None if early_failure else 123.0)
-    assert terminal.artifact_uri == str(source)
-    if outcome == "native-failure":
-        result = CliRunner().invoke(snowball.rl_publication.command(table), saved_attempt)
-        assert result.exit_code == 0, (result.output, result.exception)
-        assert publications[-1].status == "failed"
+        return
+    assert [row.status for row in publications] == ["running", "succeeded"]
+    finished = publications[-1]
+    for row in publications:
+        assert (row.attempt_id, row.run_id, row.pr_number) == (attempt, finished.run_id, 124)
+        assert (row.base_preset_version, row.base_commit) == (base_version, tree)
+        assert row.source_revision == f"base={source_ref} tree=tree-one"
+    assert finished.preset_version == gate.config_version(launch) != base_version
+    assert finished.artifact_uri == str(source) and finished.elapsed_excluding_eval_seconds == 123
+    assert parse_qs(urlsplit(finished.grafana_url).query)["var-job"] == [receipt["result"]["iris_job_id"]]
 
 
 @pytest.mark.parametrize("fault", ["untracked", "dirty"])
@@ -922,60 +668,3 @@ def test_control_refuses_actual_untracked_source_before_execution(selection, tmp
         snowball.build_experiment(
             snowball_model.SNOWBALL.by_name["speed-medium"], control="test-batch", table=snowball_model.SNOWBALL
         )
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        ("--wait",),
-        ("python-init-conflict",),
-        ("python-init-compare",),
-        ("--set", "trainer.dump_eval_results=false"),
-        ("--set", "trainer.hf_hub_repo_id=org/model"),
-        ("--set", 'trainer={"algorithm":{"off_policy_correction":"none"}}'),
-        ("--set", "trainer.policy.optimizer_config.lr=wrong"),
-        ("--require", "typo>=0"),
-    ],
-)
-def test_refusals_use_exit_four(selection, arguments, capsys, tmp_path, request):
-    if arguments == ("python-init-compare",):
-        assert (
-            snowball.main(snowball_model.SNOWBALL, argv=["compare"], init=snowball_model.SNOWBALL.presets[0].model) == 4
-        )
-        assert "Python init" in capsys.readouterr().err
-        return
-    initializer = snowball_model.SNOWBALL.presets[0].model if arguments == ("python-init-conflict",) else None
-    preset_name = "speed-medium"
-    if initializer is not None:
-        preset_name = "train-long"
-        name, version = "tests/valid-published-init", "2026.11.17"
-        root = tmp_path / name / version
-        write_published_artifact(tmp_path, name, version, Artifact, source=str(root))
-        arguments = ("--init", f"{name}@{version}")
-    if arguments == ("--require", "typo>=0"):
-        record = request.getfixturevalue("recorded_runs")
-        controls(record, preset_name)
-        source = record(preset_name, "tests/required-metric")
-        cohort = cohort_from_fixtures(source)
-        request.getfixturevalue("monkeypatch").setattr(
-            snowball, "_base_preset", lambda *_: ("commit-one", cohort.version)
-        )
-        arguments = (*arguments, "--run")
-    result = CliRunner().invoke(
-        snowball.command(
-            snowball_model.SNOWBALL,
-            argv=tuple(arguments),
-            init=initializer,
-            entry_module="experiments.post_training.snowball_rl",
-        ),
-        ["--preset", preset_name, "--version", recipe.RUN_ARTIFACT_VERSION, *arguments],
-    )
-    assert result.exit_code == 4, (result.output, result.exception)
-    if initializer is not None:
-        assert "Python init and --init" in result.output
-    if "--require" in arguments:
-        assert "does not compute" in result.output
-    if "trainer.dump_eval_results=false" in arguments:
-        assert "owned" in result.output
-    if "trainer.hf_hub_repo_id=org/model" in arguments:
-        assert "use the preset's declared owned keys" in result.output

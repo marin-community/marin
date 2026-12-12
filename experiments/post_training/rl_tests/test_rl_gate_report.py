@@ -12,6 +12,7 @@ from experiments.post_training.rl_measurements import (
 from experiments.post_training.rl_tests.fixtures import (
     RL_TEST_MARKS,
     compare,
+    edit_metrics,
 )
 
 pytestmark = RL_TEST_MARKS
@@ -31,16 +32,15 @@ def test_compare_writes_the_report_for_the_five_newest_base_version_controls(
             completed_at=f"2026-11-06T19:{minute:02d}:00+00:00",
             speed=100 + index,
         )
-    candidate_settings = RunInputs(preset_name=preset, settings=("trainer.policy.optimizer_config.lr=2e-6",))
-    candidate = recorded_runs(preset, "users/test/baseline", speed=102, inputs=candidate_settings)
-    (_, records) = read_stored_skyrl_attempts(str(candidate))
-    index = records["recorded-attempt"].index
-    assert index is not None and index.base_preset_version != index.preset_version
+    inputs = RunInputs(preset_name=preset, settings=("trainer.policy.optimizer_config.lr=2e-6",))
+    candidate = recorded_runs(preset, "users/test/baseline", speed=102, inputs=inputs)
+    index = read_stored_skyrl_attempts(str(candidate))[1]["recorded-attempt"].index
+    assert index.base_preset_version != index.preset_version
     indexed = rl_index.list_attempts()
     different = indexed[0].model_copy(
         update={
-            "native_run_id": "wrong-version",
-            "attempt_id": "wrong-version",
+            "native_run_id": "wrong",
+            "attempt_id": "wrong",
             "preset_version": index.preset_version,
             "completed_at": "2026-11-06T20:00:00+00:00",
         }
@@ -51,14 +51,12 @@ def test_compare_writes_the_report_for_the_five_newest_base_version_controls(
     assert (report["verdict"], report["effect"]) == ("pass", "no change"), report
     assert report["run"]["attempt_ids"] == ["recorded-attempt"]
     assert report["control"]["version"] == index.base_preset_version
-    assert [attempt["attempt_id"] for attempt in report["control"]["attempts"]] == [
-        "control-r4",
-        "control-r0",
-        "control-r2",
-        "control-r3",
-        "control-r1",
-    ]
-    assert {attempt["run_id"] for attempt in report["control"]["attempts"]} == {"nightly-batch"}
+    members = report["control"]["attempts"]
+    assert [row["attempt_id"] for row in members] == [f"control-r{i}" for i in (4, 0, 2, 3, 1)]
+    assert {row["run_id"] for row in members} == {"nightly-batch"}
     artifact = Path(report.pop("report"))
     assert json.loads(artifact.read_text()) == report and artifact.with_suffix(".md").exists()
     assert {row["role"] for row in report["comparisons"]} >= {"objective", "guard", "reported"}
+    edit_metrics(candidate, lambda row: row.update({"policy/mismatch/staleness0/selected_tokens": 0}))
+    invalid = compare(preset, "--candidate", "users/test/baseline")
+    assert invalid["verdict"] == "invalid" and "missing or non-finite guard metric" in invalid["reason"]
