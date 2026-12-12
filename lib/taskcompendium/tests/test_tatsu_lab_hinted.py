@@ -1,9 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Hinted GSM8K prompts match the Hinted Scaling Laws reference construction.
+"""GSM8K and OlympiadBench hint construction and scoring.
 
-Expected hinted prompts were rendered by tatsu-lab/hinted-scaling-laws at
+Expected GSM8K prompts were rendered by tatsu-lab/hinted-scaling-laws at
 c0490e53ba8eae58bf5375f6b56956f0d57dad30 (GSM8KDelphiProblem.hinted_prompt_at_level with its
 mask_word and truncate_word) on the synthetic rows below.
 """
@@ -12,6 +12,7 @@ import re
 
 import pytest
 
+from taskcompendium.importers.evalchemy.scorers.main import score
 from taskcompendium.importers.evaluation_harness import HarnessTemplate, compile_generation_documents
 from taskcompendium.importers.tatsu_lab.gsm8k_grader import grade_gsm8k_hinted
 from taskcompendium.importers.tatsu_lab.hinted import (
@@ -22,7 +23,12 @@ from taskcompendium.importers.tatsu_lab.hinted import (
     gsm8k_rows,
     hint_block_prompt,
     mask_words,
+    math_reference,
+    minerva_exemplars,
+    olympiad_document,
+    olympiad_rows,
     redact_answer,
+    redact_math_answer,
     truncate_words,
 )
 
@@ -51,7 +57,9 @@ EXEMPLAR_BLOCKS = (
 
 def gsm8k_prompt(method: HintMethod, level: float) -> str:
     exemplars = [gsm8k_example(document, f"train:{index}") for index, document in enumerate(EXEMPLARS)]
-    prompt, _ = hint_block_prompt(gsm8k_example(TARGET, "0"), exemplars, method, level, render=gsm8k_block)
+    prompt, _ = hint_block_prompt(
+        gsm8k_example(TARGET, "0"), exemplars, method, level, render=gsm8k_block, redact=redact_answer
+    )
     return prompt
 
 
@@ -97,6 +105,46 @@ def test_hinted_gsm8k_rows_cover_each_level_with_the_plain_exemplars():
         assert row["grading"] == {"expected": "18"}
 
 
+# Each reference ends before the first box, drops a dangling relation, and closes the math the cut leaves open.
+# The $$ case is a bug hit during development, where an unpaired $$ kept part of the answer. The single-block
+# derivation follows MATH-500 test/algebra/2253, which dropping open math reduced to "We have".
+SOLUTIONS = [
+    ("So the answer is $\\boxed{5}$.", "So the answer is"),
+    ("First, $x+1=6$. Therefore, the domain is $\\boxed{[2,5)}$.", "First, $x+1=6$. Therefore, the domain is"),
+    (
+        "We get\n\n$$-\\frac{3}{2}a=b$$Since $6y=b$, we have\n\n$$\\frac{a}{b}=\\boxed{-\\frac{2}{3}}.$$",
+        "We get\n\n$$-\\frac{3}{2}a=b$$Since $6y=b$, we have\n\n$$\\frac{a}{b}$$",
+    ),
+    ("\\begin{align*}\n2x &= 4 \\\\\nx &= \\boxed{2}\n\\end{align*}", "\\begin{align*}\n2x &= 4 \\\\\nx \\end{align*}"),
+    ("Hence $\\tan A = \\boxed{2}$.\n\nAlternatively, $\\tan A=\\boxed{2}$.", "Hence $\\tan A$"),
+    (
+        "We have $9\\&2 = \\frac{\\sqrt{20}}{\\sqrt{16}} = \\boxed{\\frac{\\sqrt{5}}{2}}.$",
+        "We have $9\\&2 = \\frac{\\sqrt{20}}{\\sqrt{16}}$",
+    ),
+]
+
+
+@pytest.mark.parametrize(("solution", "expected"), SOLUTIONS)
+def test_math_reference_stops_before_the_first_box(solution, expected):
+    assert math_reference(solution) == expected
+
+
+def test_math_redaction_masks_latex_verbatim_and_sentence_final_answers():
+    # MATH answers are LaTeX: mask the exact answer but not a longer expression.
+    assert (
+        redact_math_answer(r"so $x=\frac{2}{3}$, not \frac{2}{30}", r"\frac{2}{3}") == r"so $x=<mask>$, not \frac{2}{30}"
+    )
+    # Unlike the paper's GSM8K guard, MATH also masks an answer that ends a sentence, but not one inside a decimal.
+    assert redact_math_answer("so 16 = 16.\nNot 16.5 or 160.", "16") == "so <mask> = <mask>.\nNot 16.5 or 160."
+    assert redact_math_answer(r"the angle is $30^\circ.$", r"30^\circ") == r"the angle is $<mask>.$"
+
+
+def test_minerva_exemplar_references_hold_no_final_answer():
+    for exemplar in minerva_exemplars():
+        assert "boxed" not in exemplar.reference and "Final Answer" not in exemplar.reference
+        assert exemplar.answer not in exemplar.reference
+
+
 # Cases from the paper's tests/benchmarks/test_gsm8k.py (strict_extract and verify).
 @pytest.mark.parametrize(
     ("response", "expected", "reward", "extracted"),
@@ -115,3 +163,67 @@ def test_hinted_gsm8k_rows_cover_each_level_with_the_plain_exemplars():
 def test_first_hash_scorer_matches_the_paper_rule(response, expected, reward, extracted):
     result = grade_gsm8k_hinted(expected, response)
     assert (result.reward, result.detail["extracted"]) == (reward, extracted)
+
+
+def minerva_reply(answer: str) -> str:
+    return f"We compute it.\nFinal Answer: The final answer is ${answer}$. I hope it is correct."
+
+
+# Reference forms that lm-eval's Minerva normalization cannot match to themselves or misreads, from a check of
+# the pinned MATH-500 file: an interval, a vector, a decimal without a leading zero, a short-form fraction, a
+# mixed number and an unordered list.
+@pytest.mark.parametrize(
+    ("reference", "right", "wrong"),
+    [
+        ("(-2,1)", "(-2,1)", "(-2,2)"),
+        (
+            r"\begin{pmatrix} 1 \\ 2 \end{pmatrix}",
+            r"\begin{pmatrix} 1 \\ 2 \end{pmatrix}",
+            r"\begin{pmatrix} 2 \\ 1 \end{pmatrix}",
+        ),
+        (".35625", "0.35625", "0.3562"),
+        (r"\frac9{19}", r"\frac{9}{19}", r"\frac{19}{9}"),
+        (r"1\frac{4}{5}", r"\frac{9}{5}", r"\frac{4}{5}"),
+        ("3, 5, 7", "7, 5, 3", "357"),
+    ],
+)
+def test_hinted_math_scorer_grades_answers_minerva_exact_match_cannot(reference, right, wrong):
+    config = {"document": {"solution": rf"So the answer is $\boxed{{{reference}}}$."}}
+    assert score("minerva_math_verify", config, minerva_reply(right)).reward == 1.0
+    assert score("minerva_math_verify", config, minerva_reply(wrong)).reward == 0.0
+
+
+def test_math_redaction_masks_each_element_of_an_integer_list_answer():
+    # Answers like "1,3,5"; read as one comma-grouped number (135) nothing would be masked.
+    assert redact_math_answer("So n is 1, 3 or 5, never 13.", "1,3,5") == "So n is <mask>, <mask> or <mask>, never 13."
+    assert redact_math_answer("She paid 2,125 dollars.", "2,125") == "She paid <mask> dollars."
+
+
+def olympiad_row(solution: str, final_answer: str) -> dict:
+    return {
+        "id": 7,
+        "question": "Find all positive integers $n$ with the property.",
+        "solution": [solution, "An alternative solution."],
+        "final_answer": [final_answer],
+        "subfield": "Number Theory",
+    }
+
+
+def test_olympiad_rows_grade_a_dollar_wrapped_list_answer():
+    row = olympiad_row("The answers are $69$ and $84$. Indeed, each works.", "$69$,$84$.")
+    [unhinted] = olympiad_rows(
+        [olympiad_document(row)], HintMethod.NONE, max_reference_chars=10**6, source_row_prefix="o"
+    )
+    config = unhinted["grading"]
+    assert score("minerva_math_verify", config, minerva_reply("69, 84")).reward == 1.0
+    assert score("minerva_math_verify", config, minerva_reply("69, 85")).reward == 0.0
+
+
+def test_olympiad_truncation_hint_masks_an_answer_stated_first():
+    # OlympiadBench solutions often open with the answer, so even the shortest truncation hint would leak it.
+    row = olympiad_row("The answer is 2. We first show that two moves suffice, then that one does not.", "2")
+    rows = olympiad_rows(
+        [olympiad_document(row)], HintMethod.TRUNCATION, max_reference_chars=10**6, source_row_prefix="o"
+    )
+    shortest = next(row for row in rows if row["hint_level"] == 0.2)
+    assert shortest["hint_text"] == "The answer is <mask>."
