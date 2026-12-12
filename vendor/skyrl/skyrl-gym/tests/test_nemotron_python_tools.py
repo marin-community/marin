@@ -12,7 +12,6 @@ from rolloutengine.models import RolloutLimits
 from shellbox.machine import ExitReason, Result
 from skyrl_gym.nemotron_python_tools import (
     NEMOTRON_PYTHON_ACTION_INTERFACE,
-    PYTHON_CALL_TIMEOUT,
     PYTHON_TOOL_NAME,
     NemotronPythonSession,
 )
@@ -95,6 +94,8 @@ def test_the_shell_harness_rejects_a_different_tool_definition():
 
 
 class _Kernel:
+    """Stands in for the task-machine interpreter, which needs the IPython of the task image."""
+
     def __init__(self):
         self.calls = []
 
@@ -107,7 +108,8 @@ def test_the_session_runs_calls_with_the_upstream_limit():
     kernel = _Kernel()
     session = NemotronPythonSession(kernel)
     assert asyncio.run(session.call(PYTHON_TOOL_NAME, {"code": "print(1+1)"})).content == "2"
-    assert kernel.calls == [("print(1+1)", PYTHON_CALL_TIMEOUT)]
+    # The upstream agent stops each call after 10 seconds.
+    assert kernel.calls == [("print(1+1)", 10.0)]
     assert "string code" in asyncio.run(session.call(PYTHON_TOOL_NAME, {"code": 3})).content
     assert "Unknown tool" in asyncio.run(session.call("shell", {"code": "x"})).content
     assert len(kernel.calls) == 1
