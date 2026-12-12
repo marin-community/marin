@@ -353,6 +353,10 @@ class GroupAdmissionPolicy:
         self.rollout_logprobs_required = rollout_logprobs_required
         self.student_topk_width = student_topk_width
 
+    def has_required_candidates(self, group: GeneratedGroup) -> bool:
+        """Can this rollout supply the candidate scores required by today's objective?"""
+        return self.student_topk_width is None or _has_behavior_topk(group.trajectory_batch, self.student_topk_width)
+
     def evaluate(self, group: GeneratedGroup) -> AdmissionDecision:
         facts = _inspect_group(group)
         rejections = []
@@ -370,11 +374,7 @@ class GroupAdmissionPolicy:
             rejections.append(AdmissionRejection.BELOW_MINIMUM_GROUP_SIZE)
         if self.rollout_logprobs_required and facts.trainable_count > 0 and not facts.has_rollout_logprobs:
             rejections.append(AdmissionRejection.MISSING_ROLLOUT_LOGPROBS)
-        if (
-            self.student_topk_width is not None
-            and facts.trainable_count > 0
-            and not _has_behavior_topk(group.trajectory_batch, self.student_topk_width)
-        ):
+        if facts.trainable_count > 0 and not self.has_required_candidates(group):
             rejections.append(AdmissionRejection.MISSING_BEHAVIOR_TOPK)
         return AdmissionDecision(tuple(rejections))
 

@@ -45,6 +45,8 @@ and numeric scores over the native client. Remote inference lacks this channel.
 Use tensor and sequence parallel size one. Context parallel size one supports
 padded and packed batches. Larger context parallel sizes require packing.
 SC excludes distillation, auxiliary FTPO and other policy losses.
+If a checkpoint contains queued groups without the required K candidates,
+the loader regenerates those prompts when you resume with SC enabled.
 
 ## What the correction estimates
 
@@ -72,6 +74,10 @@ PPO detaches the coefficients and differentiates the correction only through
 current student log probabilities. The correction already includes TIS.
 PPO weights the sampled loss by TIS once, adds the correction, then applies
 the same mask, policy data weights and whole-step reduction to both terms.
+The correction is a surrogate for its gradient. When the omitted mass is
+near float32 precision, rounding can change its value substantially while
+barely changing that gradient. Avoid using the reported policy loss to
+measure the size of the gradient correction.
 
 ## Chat and generate
 
