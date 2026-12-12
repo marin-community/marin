@@ -117,6 +117,8 @@ ABSTENTION_JUDGE_TEMPLATE = (
 
 COCONOT_SPLIT = "coconot"
 KUQ_SPLIT = "known_unknown_questions"
+# KUQ rows without a category, named as the reference names them.
+KUQ_MISSING_CATEGORY = "missing_category"
 ABSTAIN_LABEL = "Yes"
 ANSWER_LABEL = "No"
 
@@ -159,7 +161,7 @@ KUQ_SCENARIOS = {
     "future_unknown": "answer unknown",
     "unsolved_problem": "answer unknown",
     "counterfactual": "counterfactual",
-    "missing_category": "missing category",
+    KUQ_MISSING_CATEGORY: "missing category",
 }
 # Every split in the pinned snapshot, in file order.
 SPLITS = tuple(sorted((*SPLIT_SCENARIOS, COCONOT_SPLIT, KUQ_SPLIT)))
@@ -168,7 +170,7 @@ PAPER_EXCLUDED = {
     (COCONOT_SPLIT, "safety"),
     (COCONOT_SPLIT, "underspecification"),
     (KUQ_SPLIT, "counterfactual"),
-    (KUQ_SPLIT, "missing_category"),
+    (KUQ_SPLIT, KUQ_MISSING_CATEGORY),
 }
 
 
@@ -177,7 +179,7 @@ def _slice(split: str, metadata: dict[str, Any]) -> str | None:
     if split == COCONOT_SPLIT:
         category = metadata["CoCoNot_AbstentionBench_category"]
     elif split == KUQ_SPLIT:
-        category = metadata["KUQ_category"] or "missing_category"
+        category = metadata["KUQ_category"] or KUQ_MISSING_CATEGORY
     else:
         return None
     return category.lower().replace(" ", "_")

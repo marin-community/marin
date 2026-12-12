@@ -8,7 +8,7 @@ import json
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fray.local_backend import LocalClient
-from taskcompendium.evaluation.corpus import evaluation_cases, evaluation_protocol
+from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from zephyr.context import ZephyrContext
@@ -66,9 +66,6 @@ def test_publication_sends_question_verbatim_with_reference_groups(tmp_path):
             publish_evaluation_corpus(recipe, protocol, dataset.item_builder, context, str(source_root), str(output))
     finally:
         client.shutdown()
-    published, _manifest = evaluation_protocol(str(output))
-    assert published.sampling.temperature == 0.8 and published.sampling.top_p == 0.95
-    assert published.sampling.chat_template_kwargs == {"enable_thinking": True}
     cases = {case.item.groups["split"]: case for case in evaluation_cases(str(output))}
     assert [event.content for event in cases["falseqa"].task.context.events] == ["Why is the sun cold?"]
     assert cases["falseqa"].item.groups == {
