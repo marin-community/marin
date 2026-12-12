@@ -730,6 +730,8 @@ def test_cache_history_floor_preserves_new_rows_in_a_mixed_shard(archive_root):
     assert "cache-history-floor-v1" in read_snapshot(FineStoreLayout(root)).manifest.required_features
     assert ReadView(root).point(BlobTables.DESCRIPTORS, name="kernel") is None
     assert {row["name"] for row in ReadView(root).iter_rows(BlobTables.DESCRIPTORS)} == set(expected)
+    shards = ReadView(root).shard_batches(BlobTables.DESCRIPTORS, columns=["name"], batch_size=2)
+    assert {name for shard in shards for batch in shard for name in batch.rows["name"].to_pylist()} == set(expected)
     compact_table(root, BlobTables.DESCRIPTORS)
     assert {row["name"] for row in ReadView(root).scan(BlobTables.DESCRIPTORS).to_pylist()} == set(expected)
     assert PersistentKvCache.at(base_root).load_many([*names, "after"]) == expected

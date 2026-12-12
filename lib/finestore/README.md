@@ -143,16 +143,22 @@ deleted commit raises `FileNotFoundError`.
 Each view caches the immutable byte ranges requested by Parquet, including footers
 and selected row-group columns, across all shard handles. The cache shares a
 64 MiB budget across tables and evicts the least recently used ranges when full.
-It reads only the requested ranges, regardless of table or shard size. Reads larger
-than the budget bypass the cache. `ReadView(root, cache_bytes=...)` sets the budget;
-zero disables it. Cached bytes remain compressed, and blob readers retain their
-row-batch limits.
+Reads larger than the budget bypass the cache. `ReadView(root, cache_bytes=...)`
+sets the budget. Zero disables the cache. Cached bytes remain compressed, and blob
+readers retain their row-batch limits.
 
 `scan` supports column projection and `==`, `!=`, and `in` filters. FineStore unifies
 compatible Parquet schemas across active shards and keeps the row from the latest
 user commit for each primary key before applying filters on non-key columns. Compaction
 preserves each row's original commit sequence, so reorganizing files never makes an
 older value outrank a concurrent write.
+
+Use [`ReadView.shard_batches`](src/finestore/reader.py) to summarize wide rows.
+For example, count tokens in each conversation in `batch.rows` and attach the
+counts to `batch.identity` in the same order. Combine the results from all shards
+and call `finestore.merge.newest_rows` to keep the latest result per key.
+This reader can fetch small shards in one request when they fit in the view’s
+cache. It reads selected ranges from larger shards.
 
 Each shard records the range of primary keys it holds when the key columns are
 strings and integers. A lookup with `==` on a prefix of the primary key, or `in` on its
