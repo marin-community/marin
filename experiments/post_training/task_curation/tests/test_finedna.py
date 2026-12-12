@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from pathlib import Path
 
 import pyarrow as pa
@@ -63,23 +64,24 @@ def test_select_and_grade_genomeqa(tmp_path: Path):
         assert grade(spec, tmp_path, tmp_path).reward == reward
 
 
-def test_genomeqa_holdout_follows_the_prompt_in_a_reordered_shard(monkeypatch):
+@pytest.mark.parametrize(("original_index", "eval_rows"), [(3901, (2170,)), (19384, (168, 2338))])
+def test_genomeqa_holdout_follows_the_prompt_in_a_reordered_shard(original_index, eval_rows):
     recipe, context = genomeqa_recipe()
-    held_out = {"prompt": [{"role": "user", "content": "Held-out example."}], "answer_text": "A"}
-    retained = {
-        "prompt": [{"role": "user", "content": "Is this an enhancer or promoter?\nA) Enhancer\nB) Promoter"}],
-        "answer_text": "A",
-    }
-    # A fixed audit key detects changes to prompt serialization.
-    held_out_digest = "92cf2aea13c496b0cd263ba4e1ccd9f3fc8b136de8ae8b8fe984bd54e71188af"
-    monkeypatch.setitem(genomeqa.BINARY_EVAL_ROWS_BY_PROMPT, held_out_digest, 487)
-    row = RawRow("fixture", row_source(recipe, f"{genomeqa.SHARD}:0"), held_out)
+    # Pinned FineDNA RL mix rows. One embeds a shorter input, the other also matches a reverse complement.
+    fixtures = json.loads((Path(__file__).parent / "fixtures/finedna_genomeqa.json").read_text())
+    row = RawRow("fixture", row_source(recipe, f"{genomeqa.SHARD}:0"), fixtures[str(original_index)])
     result = recipe.convert(row, context)
     assert isinstance(result, ImportRejection)
     assert result.kind is ImportFailureKind.UNSUPPORTED
     assert result.reason == "held_out_sequence"
-    assert result.detail.endswith("/binary/train:487")
-    other = RawRow("fixture", row_source(recipe, f"{genomeqa.SHARD}:3865"), retained)
+    for index in eval_rows:
+        assert f"/binary/train:{index}" in result.detail
+
+    retained = {
+        "prompt": [{"role": "user", "content": "Is this an enhancer or promoter?\nA) Enhancer\nB) Promoter"}],
+        "answer_text": "A",
+    }
+    other = RawRow("fixture", row_source(recipe, f"{genomeqa.SHARD}:{original_index}"), retained)
     assert isinstance(recipe.convert(other, context), TaskSpec)
 
 
