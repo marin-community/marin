@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from evalrecords.policy_runs import reply_token_budget
 from evalrecords.records import CuratedAgentRef, CuratedSettings, RunStatus, TaskMachineSettings
+from fray.iris_backend import IrisJobHandle
 from iris.client.client import JobFailedError, iris_ctx
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
@@ -247,7 +248,7 @@ class DatasetEvaluator:
             raise
         except JobFailedError as error:
             check_inference_backend(backend_state())
-            jobs, tails = job_diagnostics((job,), "eval")
+            jobs, tails = job_diagnostics((IrisJobHandle(job),), "eval")
             raise EvaluationError(
                 f"Curated evaluation failed: {error}", status=RunStatus.FAILED, jobs=jobs, log_tails=tails
             ) from error

@@ -13,17 +13,22 @@ from evalrecords.records import (
     CuratedSettings,
     TaskMachineSettings,
 )
+from iris.client.client import JobFailedError, TaskLogEntry
+from iris.cluster.types import JobName
+from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from marin.evaluation.dataset_evaluator import CURATED_IMAGE_BACKENDS, DatasetEvaluator, runtime_config
 from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.evaluation.hardware import Platform
 from marin.evaluation.model_config import AgentConfig, GenerationConfig, ModelConfig, ServeConfig, load_model_config
+from marin.evaluation.runner import EvaluationError
 from marin.evaluation.task_worker import (
     JUDGE_API_KEY,
     JUDGE_ENDPOINT,
 )
 from marin.inference.types import InferenceBackendState
 from openai import OpenAI
+from rigging.timing import Timestamp
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from shellbox.deployment import DAYTONA_EGRESS
 from shellbox.machine import Backend
@@ -207,3 +212,32 @@ def test_agent_worker_rejects_a_server_window_other_than_the_planned_one(created
     with pytest.raises(ValueError, match="planned agent window"):
         evaluator(SESSION, "s3://results/agent", {}, backend_state=lambda: InferenceBackendState.READY)
     assert submitted == {}
+
+
+def test_failed_worker_reports_its_log_tail_as_text(created, monkeypatch):
+    job_id = JobName.from_wire("/test/eval")
+
+    class FailedJob:
+        def __init__(self):
+            self.job_id = job_id
+
+        def wait(self, **_kwargs):
+            status = SimpleNamespace(state=JobState.FAILED, error_message="exit 1")
+            raise JobFailedError(job_id, status)
+
+        def logs(self, *, max_lines: int = 0, tail: bool = False) -> list[TaskLogEntry]:
+            lines = ["loading tasks\n", "ValueError: no such task\n"]
+            return [
+                TaskLogEntry(timestamp=Timestamp.now(), task_id=job_id.task(0), source="stderr", data=line)
+                for line in lines
+            ]
+
+    client = SimpleNamespace(submit=lambda **_kwargs: FailedJob())
+    monkeypatch.setattr("marin.evaluation.dataset_evaluator.iris_ctx", lambda: SimpleNamespace(client=client))
+    evaluator = DatasetEvaluator(("marin-community/example",), MODEL, CuratedSettings(), agent=None)
+
+    with pytest.raises(EvaluationError) as failure:
+        evaluator(SESSION, "s3://bucket/output", {}, backend_state=lambda: InferenceBackendState.READY)
+
+    assert failure.value.jobs == {"eval": "/test/eval"}
+    assert failure.value.log_tails == {"eval": ("loading tasks", "ValueError: no such task")}
