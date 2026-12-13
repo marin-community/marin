@@ -1273,10 +1273,7 @@ class ArkAttention(eqx.Module):
         decay_logit = jnp.einsum("bsd,dn->bsn", x, self.w_decay).astype(jnp.float32) + self.decay_bias
         log_decay = jax.nn.log_sigmoid(decay_logit) / ARK_GATE_LOGIT_NORMALIZER
         router_logit = jnp.einsum("bsd,dn->bsn", jax.lax.stop_gradient(x), self.w_router).astype(jnp.float32)
-        # Each KV group's keys, values, decay and routing serve its query heads: repeat them per query head.
         group = cfg.num_heads // cfg.num_kv_heads
-        k_exp, k_lin, v = (jnp.repeat(t, group, axis=2) for t in (k_exp, k_lin, v))
-        log_decay, router_logit = (jnp.repeat(t, group, axis=2) for t in (log_decay, router_logit))
         if segment_ids is None:
             segment_ids = jnp.zeros((b, s), jnp.int32)
 
@@ -1291,7 +1288,7 @@ class ArkAttention(eqx.Module):
             pool_budget=ark_pools_budget(cfg),
         )
         core = jax.shard_map(
-            functools.partial(_ark_core, options=options, query_block=cfg.ark_query_block),
+            functools.partial(_ark_core, options=options, query_block=cfg.ark_query_block, group=group),
             mesh=get_abstract_mesh(),
             in_specs=(*specs, P()),
             out_specs=(spec4, P(), P(_BATCH_AXES)),
@@ -1328,10 +1325,16 @@ def _ark_core(
     *,
     options: ArkAuxOptions,
     query_block: int,
+    group: int,
 ):
     """``ArkAttention``'s per-device body (inside ``shard_map`` over the batch): the mixing, and the router's
-    auxiliary loss injected into the output's backward. Takes ``[B, S, H, ...]``; returns ``[B, S, H, d]`` and
-    batch-mean stats, and the per-sequence linear fraction ``[B]``."""
+    auxiliary loss injected into the output's backward. Takes queries ``[B, S, H, ...]`` and keys, values, decay and
+    router logits over the ``H / group`` KV groups; returns ``[B, S, H, d]``, batch-mean stats, and the per-sequence
+    linear fraction ``[B]``."""
+    # Each KV group's keys, values, decay and routing serve its query heads: repeat them per query head (here,
+    # on the per-device arrays, which carry no sharding).
+    k_exp, k_lin, v = (jnp.repeat(t, group, axis=2) for t in (k_exp, k_lin, v))
+    log_decay, router_logit = (jnp.repeat(t, group, axis=2) for t in (log_decay, router_logit))
     to_heads = functools.partial(jnp.moveaxis, source=2, destination=1)
     q_exp, k_exp, q_lin, k_lin, v = (to_heads(t) for t in (q_exp, k_exp, q_lin, k_lin, v))
     log_decay, router_logit = to_heads(log_decay), to_heads(router_logit)
