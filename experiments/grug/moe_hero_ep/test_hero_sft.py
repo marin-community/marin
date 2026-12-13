@@ -497,13 +497,16 @@ def _block_draws(config: LmDataConfig, block_size: int) -> dict[str, list[int]]:
     return draws
 
 
-def test_final_turn_caches_are_read_their_passes_in_place_of_replay(tmp_path):
+def test_final_turn_caches_are_read_their_passes_beside_replay(tmp_path):
     caches = [
-        FinalTurnPasses("pillar2", _final_turn_cache(tmp_path, "pillar2", 260), passes=2),
-        FinalTurnPasses("pillar3", _final_turn_cache(tmp_path, "pillar3", 259), passes=2),
+        FinalTurnPasses("pillar2", _final_turn_cache(tmp_path, "pillar2", 260), passes=200, packed_sequences=260),
+        FinalTurnPasses("pillar3", _final_turn_cache(tmp_path, "pillar3", 259), passes=200, packed_sequences=259),
     ]
     stores = {"a": _store(600_000), "b": _store(200_000)}
-    plan = plan_sft_mixture(stores, batch_size=16, replay_fraction=0.2)
+    plan = plan_sft_mixture(stores, batch_size=16, replay_fraction=0.2, final_turn=caches)
+    assert plan.sft_sequences == 800_000 + 103_800
+    assert plan.num_blocks > plan_sft_mixture(stores, batch_size=16, replay_fraction=0.2).num_blocks
+    assert plan.replay_fraction == pytest.approx(0.2, abs=0.02)
     replay = LmDataConfig(
         tokenizer=SFT_TOKENIZER,
         components={"x": DatasetComponent(source=UrlDatasetSourceConfig(train_urls=[]))},
@@ -519,10 +522,33 @@ def test_final_turn_caches_are_read_their_passes_in_place_of_replay(tmp_path):
     assert component.cache_dir == str(tmp_path / "pillar2" / "train")
     assert component.pack is None and component.flat_cache
     draws = _block_draws(config, plan.block_size)
-    assert sum(draws[FINAL_TURN_COMPONENT_PREFIX + "pillar2"]) == 520
-    assert sum(draws[FINAL_TURN_COMPONENT_PREFIX + "pillar3"]) == 518
-    assert min(draws[FINAL_TURN_COMPONENT_PREFIX + "pillar3"]) >= 1
-    assert sum(draws["replay/x"]) == plan.run_sequences - 800_000 - 1_038
+    assert sum(draws[FINAL_TURN_COMPONENT_PREFIX + "pillar2"]) == 52_000
+    assert sum(draws[FINAL_TURN_COMPONENT_PREFIX + "pillar3"]) == 51_800
+    assert sum(draws["replay/x"]) == plan.run_sequences - plan.sft_sequences
+
+
+def test_final_turn_cache_must_hold_its_declared_sequences(tmp_path):
+    caches = [FinalTurnPasses("pillar2", _final_turn_cache(tmp_path, "pillar2", 260), passes=2, packed_sequences=261)]
+    stores = {"a": _store(600_000)}
+    plan = plan_sft_mixture(stores, batch_size=16, replay_fraction=0.2, final_turn=caches)
+    ctx = StepContext.for_run(str(tmp_path / "out"), str(tmp_path), deps=[item.cache for item in caches])
+    with pytest.raises(ValueError, match="holds 260 packed sequences, expected 261"):
+        final_turn_components(ctx, caches, plan)
+
+
+def test_sft_data_config_refuses_a_plan_without_the_final_turn_draws(tmp_path):
+    caches = [FinalTurnPasses("pillar2", _final_turn_cache(tmp_path, "pillar2", 260), passes=2, packed_sequences=260)]
+    stores = {"a": _store(600_000)}
+    plan = plan_sft_mixture(stores, batch_size=16, replay_fraction=0.2)
+    replay = LmDataConfig(
+        tokenizer=SFT_TOKENIZER,
+        components={"x": DatasetComponent(source=UrlDatasetSourceConfig(train_urls=[]))},
+        train_weights={"x": 1.0},
+    )
+    ctx = StepContext.for_run(str(tmp_path / "out"), str(tmp_path), deps=[item.cache for item in caches])
+    final_turn = final_turn_components(ctx, caches, plan)
+    with pytest.raises(ValueError, match="the plan counts 600000 SFT sequences"):
+        sft_data_config(stores, plan, start_step=0, replay=replay, validation={}, final_turn=final_turn)
 
 
 def test_mochi_run_depends_on_its_final_turn_caches(tmp_path, monkeypatch):
@@ -542,7 +568,7 @@ def test_mochi_run_depends_on_its_final_turn_caches(tmp_path, monkeypatch):
         capacity_factor=1.5,
         shadow_experts=None,
         version="2026.12.09",
-        final_turn_caches=[FinalTurnPasses("pillar2", cache, passes=2)],
+        final_turn_caches=[FinalTurnPasses("pillar2", cache, passes=2, packed_sequences=260)],
     )
 
     assert cache in step.deps

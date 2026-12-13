@@ -167,11 +167,20 @@ def load_sft_stores(manifest: Path = SFT_STORES_MANIFEST) -> dict[str, SftStore]
 
 @dataclass(frozen=True)
 class FinalTurnPasses:
-    """A pre-packed final-turn cache that the SFT epoch reads ``passes`` times."""
+    """A pre-packed final-turn cache that the SFT epoch reads ``passes`` times.
+
+    ``packed_sequences`` is the cache's packed sequence count, checked against its record when the run starts. The
+    block plan counts the draws with the SFT stores, so the cache leaves the replay share alone.
+    """
 
     name: str
     cache: ArtifactStep[FinalTurnCache]
     passes: int
+    packed_sequences: int
+
+    @property
+    def draws(self) -> int:
+        return self.passes * self.packed_sequences
 
 
 @dataclass(frozen=True)
@@ -243,15 +252,16 @@ def plan_sft_mixture(
     batch_size: int,
     replay_fraction: float,
     target_block_size: int = SFT_TARGET_BLOCK_SIZE,
+    final_turn: Sequence[FinalTurnPasses] = (),
 ) -> SftMixturePlan:
     """Choose the block count whose replay share is closest to ``replay_fraction``.
 
-    ``target_block_size`` is rounded up to whole training steps.
+    ``target_block_size`` is rounded up to whole training steps. The draws of ``final_turn`` count as SFT sequences.
     """
     if not 0.0 < replay_fraction < 1.0:
         raise ValueError(f"replay_fraction must be in (0, 1), got {replay_fraction}")
     block_size = batch_size * math.ceil(target_block_size / batch_size)
-    sft_sequences = sum(store.packed_sequences for store in stores.values())
+    sft_sequences = sum(store.packed_sequences for store in stores.values()) + sum(item.draws for item in final_turn)
     num_blocks = max(1, round(sft_sequences / ((1.0 - replay_fraction) * block_size)))
     if sft_sequences >= num_blocks * block_size:
         raise ValueError("The SFT epoch leaves no room for replay; lower the replay fraction")
@@ -304,16 +314,16 @@ def final_turn_components(
     for item in caches:
         name = FINAL_TURN_COMPONENT_PREFIX + item.name
         if ctx.is_fingerprint:
-            # No record yet. The cache's name@version fixes its sequence count, so a stand-in that scales with
-            # ``passes`` keeps the identity.
-            components[name] = (DatasetComponent(cache_dir=ctx.artifact_path(item.cache)), item.passes * plan.num_blocks)
+            components[name] = (DatasetComponent(cache_dir=ctx.artifact_path(item.cache)), item.draws)
             continue
         cache = ctx.resolved(item.cache)
         if cache.tokenizer != SFT_TOKENIZER:
             raise ValueError(f"{name} uses tokenizer {cache.tokenizer}, expected {SFT_TOKENIZER}")
         if cache.max_length != HERO_MODEL_CONFIG.max_seq_len:
             raise ValueError(f"{name} is packed at {cache.max_length}, expected {HERO_MODEL_CONFIG.max_seq_len}")
-        components[name] = (cache.as_component(), item.passes * cache.packed_sequences)
+        if cache.packed_sequences != item.packed_sequences:
+            raise ValueError(f"{name} holds {cache.packed_sequences} packed sequences, expected {item.packed_sequences}")
+        components[name] = (cache.as_component(), item.draws)
     return components
 
 
@@ -365,7 +375,7 @@ def sft_data_config(
     """The SFT epoch from ``start_step``, replay from the first stage of ``replay``, and zero-weight ``validation``.
 
     ``final_turn`` maps extra SFT components to their draws over the run (see :func:`final_turn_components`).
-    The block count comes from ``stores`` alone, so these draws take the place of replay.
+    ``plan`` must count these draws with the stores (see :func:`plan_sft_mixture`).
     """
     components, sft_counts = sft_components(stores, plan)
     for name, (component, draws) in final_turn.items():
@@ -375,6 +385,10 @@ def sft_data_config(
             raise ValueError(f"{name} has {draws} draws, fewer than the {plan.num_blocks} mixture blocks")
         components[name] = component
         sft_counts[name] = draws
+    if sum(sft_counts.values()) != plan.sft_sequences:
+        raise ValueError(
+            f"the plan counts {plan.sft_sequences} SFT sequences, but the components hold {sum(sft_counts.values())}"
+        )
     replay_stage = replay.train_weights[0][1] if isinstance(replay.train_weights, list) else replay.train_weights
     assert replay_stage is not None
     replay_weights = {}
@@ -483,7 +497,7 @@ def build_sft_run(
     ``prepared_data`` replaces the Harrier store plan with a published LM data manifest. A manifest
     defines no epoch, so ``updates`` is then required; the mixture clock starts at ``start_step``.
     ``final_turn_caches`` adds pre-packed final-turn caches to the store plan, each read its number of passes;
-    their sequences replace replay, and the block count stays the stores'.
+    the block plan counts their draws with the stores, so replay keeps its share.
     ``checkpoint_root`` puts every checkpoint, permanent ones included, below one lifecycle-managed prefix.
     ``checkpoints`` selects periodic saves, a single final save, or training without checkpoint writes.
     ``eval_every`` counts absolute steps, so the first eval lands on the first multiple after ``start_step``;
@@ -504,8 +518,8 @@ def build_sft_run(
         raise ValueError("prepared_data carries its own mixture, so replay_fraction must be 0")
     if prepared_data is not None and final_turn_caches:
         raise ValueError("final_turn_caches extend the store plan, not prepared_data")
-    if any(item.passes <= 0 for item in final_turn_caches):
-        raise ValueError("final_turn_caches need a positive number of passes")
+    if any(item.passes <= 0 or item.packed_sequences <= 0 for item in final_turn_caches):
+        raise ValueError("final_turn_caches need positive passes and packed sequence counts")
     if len({item.name for item in final_turn_caches}) != len(final_turn_caches):
         raise ValueError("final_turn_caches names must be unique")
     if prepared_data is not None and prepared_data.tokenizer != SFT_TOKENIZER:
@@ -532,7 +546,11 @@ def build_sft_run(
     if prepared_data is None:
         stores = load_sft_stores(stores_manifest)
         plan = plan_sft_mixture(
-            stores, batch_size=batch_size, replay_fraction=replay_fraction, target_block_size=target_block_size
+            stores,
+            batch_size=batch_size,
+            replay_fraction=replay_fraction,
+            target_block_size=target_block_size,
+            final_turn=final_turn_caches,
         )
         if updates is None:
             updates = plan.steps
