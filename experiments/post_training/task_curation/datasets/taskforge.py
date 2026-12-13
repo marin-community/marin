@@ -77,17 +77,21 @@ def _unbuildable_golden(task: TaskSpec) -> str | None:
     return None
 
 
-def _single_rooted(task: TaskSpec) -> tuple[TaskSpec, tuple[NormalizationChange, ...]] | ImportRejection:
-    """The task with each workspace path that repeats the working directory written once."""
+def _single_rooted(task: TaskSpec) -> NormalizedTask | ImportRejection:
+    """The task with each workspace path that repeats the working directory written once.
+
+    A task whose text or grading files name the doubled directory keeps its paths, and a task whose
+    two copies of a file differ is rejected.
+    """
     root = (task.environment_requirements.working_directory or "").strip("/")
     doubled = f"{root}/{root}/"
     workspace = (*task.resources.all, *task.resources.worker)
     if not root or not any(resource.path.startswith(doubled) for resource in workspace):
-        return task, ()
+        return NormalizedTask(task, ())
     grading = (*task.resources.verifier, *task.resources.oracle)
     named = (task.context.model_dump_json(), task.grader.model_dump_json(), *map(_text, grading))
     if any(f"/{doubled}" in text for text in named):
-        return task, ()
+        return NormalizedTask(task, ())
     groups = {}
     for group in ("all", "worker"):
         kept: dict[str, TaskResource] = {}
@@ -109,7 +113,7 @@ def _single_rooted(task: TaskSpec) -> tuple[TaskSpec, tuple[NormalizationChange,
         original=json.dumps(sorted(resource.path for resource in workspace)),
         replacement=json.dumps(sorted(resource.path for resource in (*single.resources.all, *single.resources.worker))),
     )
-    return single, (change,)
+    return NormalizedTask(single, (change,))
 
 
 def _text(resource: TaskResource) -> str:
@@ -138,8 +142,7 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
     rooted = _single_rooted(task)
     if isinstance(rooted, ImportRejection):
         return rooted
-    single, path_changes = rooted
-    bound = single.model_copy(update={"id": row.id, "source": row.source})
+    bound = rooted.task.model_copy(update={"id": row.id, "source": row.source})
     changes = (
         NormalizationChange(field="id", reason=IDENTITY_REASON, original=task.id, replacement=bound.id),
         NormalizationChange(
@@ -148,7 +151,7 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
             original=task.source.model_dump_json(),
             replacement=bound.source.model_dump_json(),
         ),
-        *path_changes,
+        *rooted.changes,
     )
     return NormalizedTask(bound, changes)
 
