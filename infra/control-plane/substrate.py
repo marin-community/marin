@@ -47,7 +47,6 @@ LOOM_PORT = 7878
 GRAFANA_PORT = 8080
 ACME_HTTP01_SOLVER_PORT = 8089
 DNS_PORT = 53
-HTTPS_PORT = 443
 
 # Blocked private / link-local CIDRs for Loom egress so compromised agent sessions
 # cannot reach the Kubernetes API server, node metadata endpoints, or Iris task pods.
@@ -396,6 +395,9 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                 ],
             },
         },
+        # HTTPS egress comes only from the CiliumNetworkPolicy grafana-egress-allowlist
+        # in infra/grafana/k8s/cw-us-east-02a.yaml. Cilium joins allow rules, so an
+        # ipBlock rule for port 443 here would cancel that FQDN allowlist.
         {
             "apiVersion": "networking.k8s.io/v1",
             "kind": "NetworkPolicy",
@@ -426,17 +428,6 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                     {
                         "to": [_namespace_peer(FINELOG_HUB_NAMESPACE)],
                         "ports": [{"protocol": "TCP", "port": FINELOG_HUB_PORT}],
-                    },
-                    {
-                        "to": [
-                            {
-                                "ipBlock": {
-                                    "cidr": "0.0.0.0/0",
-                                    "except": list(LOOM_BLOCKED_EGRESS_CIDRS),
-                                }
-                            }
-                        ],
-                        "ports": [{"protocol": "TCP", "port": HTTPS_PORT}],
                     },
                 ],
             },

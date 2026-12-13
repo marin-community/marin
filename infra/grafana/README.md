@@ -835,7 +835,8 @@ docker run --rm -p 3000:8080 -e PORT=8080 marin-grafana
 ```
 
 No alerting credentials are needed to start. Without `SLACK_ALERTS_BOT_TOKEN`,
-Slack rejects each notification and Grafana logs the error.
+`entrypoint.sh` gives Grafana a placeholder token, because Grafana does not start
+with an empty Slack token. Slack rejects each notification and Grafana logs the error.
 
 Panels only render against the real VPC: querying needs credentials that list the
 finelog VMs and a network path to them. Locally you get Grafana, the provisioned

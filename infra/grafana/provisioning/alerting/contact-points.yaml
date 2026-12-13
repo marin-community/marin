@@ -9,9 +9,10 @@
 # integration and a bot token (chat:write). Grafana reads the token from the
 # SLACK_ALERTS_BOT_TOKEN environment variable at provisioning time. The
 # manifest gets that variable from the optional grafana-slack-alerts Secret.
-# When the Secret does not exist, the variable stays unset, the token stays the
-# literal text below, and Slack rejects each post. Thus delivery is off until an
-# operator stores the token in OpenBao and restarts Grafana.
+# Grafana does not start with an empty token. When the Secret does not exist,
+# entrypoint.sh gives Grafana a placeholder token, and Slack rejects each post.
+# Thus delivery is off until an operator stores the token in OpenBao and
+# restarts Grafana.
 #
 # ops-critical gets critical and hero-run alerts. ops-slack gets the selected
 # warnings and the alerts that have no routing label. See policies.yaml.

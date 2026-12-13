@@ -70,7 +70,6 @@ from substrate import (  # pyrefly: ignore[missing-import]
     FINELOG_HUB_PORT,
     GRAFANA_NAMESPACE,
     GRAFANA_PORT,
-    HTTPS_PORT,
     IRIS_HUB_NAMESPACE,
     IRIS_HUB_PORT,
     K8S_NAMESPACE_NAME_LABEL,
@@ -229,13 +228,9 @@ def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
     assert ns_egress_ports[FINELOG_HUB_NAMESPACE] == {("TCP", FINELOG_HUB_PORT)}
     assert "iris" not in ns_egress_ports
 
-    https_rules = [rule for rule in egress_rules if any("ipBlock" in peer for peer in rule.get("to", []))]
-    assert len(https_rules) == 1
-    assert https_rules[0]["ports"] == [{"protocol": "TCP", "port": HTTPS_PORT}]
-    https_block = https_rules[0]["to"][0]["ipBlock"]
-    assert https_block["cidr"] == "0.0.0.0/0"
-    for rfc1918 in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
-        assert rfc1918 in https_block["except"]
+    # Cilium joins allow rules, so an ipBlock rule here would cancel the FQDN
+    # allowlist in infra/grafana/k8s/cw-us-east-02a.yaml.
+    assert not any("ipBlock" in peer for rule in egress_rules for peer in rule.get("to", []))
 
 
 def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egress() -> None:
