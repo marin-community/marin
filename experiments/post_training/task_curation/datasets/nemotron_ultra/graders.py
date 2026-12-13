@@ -11,6 +11,7 @@ an unavailable live environment or cohort grader retain a ``NoGrader`` contract.
 import copy
 import json
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -148,6 +149,13 @@ MATH_AGENTS = ("math_with_judge_simple_agent", "ns_tools_simple_agent")
 MATH_VERIFIER = "math_with_judge"
 JUDGE_REQUEST_TIMEOUT = 120.0
 LEAN_SCORER_TIMEOUT = 120.0
+DECORATED_CHOICE = re.compile(
+    r"(?P<label>.+\\s\*)(?P<opening>\\[*[(|]|\\?\{|<)(?P<letter>(?:\\s\*)?\(\[A-Za-z(?:0-9)?\]\))"
+    r"(?P<space>(?:\\s\*)?)(?P<closing>\\[*\])|]|\\?\}|>)"
+)
+"""Matches the 13 labeled answer regexes of the two Ultra MCQA sources, such as ``Answer:\\s*\\*([A-Za-z])\\*``."""
+STANDALONE_LETTER = r"(?![ \t]*[\w'\u2019])"
+"""No word or apostrophe follows the chosen letter on its line, so ``Answer: I think it is B`` does not read as I."""
 
 DAPO = "BytedTsinghua-SIA/DAPO-Math-17k"
 DAPO_PREFIX = (
@@ -399,7 +407,7 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     request = text_request(row.data, ("mcqa_simple_agent",))
     if isinstance(request, ImportRejection):
         return request
-    return _scored(row, _unescape_template_braces(request), MCQA_GRADE, context)
+    return _scored(row, _optional_choice_decoration(_unescape_template_braces(request)), MCQA_GRADE, context)
 
 
 def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
@@ -424,6 +432,32 @@ def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
         replacement=repaired,
     )
     contract = {**request.contract, "template_metadata": {**template, "output_regex": repaired}}
+    return replace(request, contract=contract, changes=(*request.changes, change))
+
+
+def _optional_choice_decoration(request: BlendRequest) -> BlendRequest:
+    """Make the decoration around a labeled choice letter optional in the answer regex.
+
+    A regex such as ``Answer:\\s*\\*([A-Za-z])\\*`` scores ``Answer: B`` as 0 although the label locates the
+    choice. Without the decoration, the letter must end its line or be followed by punctuation.
+    """
+    template = request.contract.get("template_metadata")
+    if not isinstance(template, dict):
+        return request
+    pattern = template.get("output_regex")
+    match = DECORATED_CHOICE.fullmatch(pattern) if isinstance(pattern, str) else None
+    if match is None:
+        return request
+    relaxed = (
+        f"{match['label']}{match['opening']}?{match['letter']}{STANDALONE_LETTER}{match['space']}{match['closing']}?"
+    )
+    change = NormalizationChange(
+        field="template_metadata.output_regex",
+        reason="Accept the labeled choice letter without its decoration when no word follows it on its line",
+        original=pattern,
+        replacement=relaxed,
+    )
+    contract = {**request.contract, "template_metadata": {**template, "output_regex": relaxed}}
     return replace(request, contract=contract, changes=(*request.changes, change))
 
 
