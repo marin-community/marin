@@ -8,6 +8,7 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
     FunctionCall,
+    MathSpec,
     NumericSpec,
     PredictedActionSpec,
     StructuredExactSpec,
@@ -181,6 +182,32 @@ def test_exact_grades_the_declared_answer_format(specification, answer_format, r
         answer_type=AnswerType.TEXT,
         answer_format=answer_format,
         grader=verifyit_package(ExactSpec(expected=(reference,))).grader,
+    )
+    result = grade_answer(task, _attempt(task, _reply(reply)))
+    assert (result.status, result.reward) == (Outcome.GRADED, reward)
+
+
+@pytest.mark.parametrize(
+    "reference,reply,reward",
+    [
+        ("80", r"The angle is \boxed{80°}.", 1.0),
+        (r"80^\circ", r"\boxed{80°}", 1.0),
+        ("80", r"\boxed{81°}", 0.0),
+        ("80", r"\boxed{90° + 80°}", 0.0),
+        ("80", "80°", 0.0),
+        (r"75 \text{ minutes}", r"\boxed{75 minutes}", 1.0),
+        (r"75 \text{ minutes}", r"\boxed{74 minutes}", 0.0),
+        (r"75 \text{ minutes}", r"\boxed{75 hours}", 0.0),
+        (r"75 \text{ minutes}", r"\boxed{74 or 75 minutes}", 0.0),
+        (r"164 \pi \mbox{ square feet}", r"\boxed{164 \pi square feet}", 1.0),
+    ],
+)
+def test_boxed_math_grades_the_complete_quantity(specification, reference, reply, reward):
+    task = _revised(
+        specification,
+        answer_type=AnswerType.TEXT,
+        answer_format=Boxed(),
+        grader=verifyit_package(MathSpec(expected=reference)).grader,
     )
     result = grade_answer(task, _attempt(task, _reply(reply)))
     assert (result.status, result.reward) == (Outcome.GRADED, reward)
