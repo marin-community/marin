@@ -655,14 +655,16 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
     if base.needs_uv:
         commands.append(UV_INSTALL_COMMAND)
         commands.extend(sorted(base.uvx_warms))
-    if base.interpreter_packages or base.agent_packages:
-        merged = dict(base.agent_packages)
-        merged.update(base.interpreter_packages)
-        packages = tuple(sorted(merged.values()))
+    if base.interpreter_packages:
+        packages = tuple(sorted(base.interpreter_packages.values()))
         if base_ref.startswith(TB2_BASE):
             commands.append(_tb2_install(packages, python=TB2_VERIFIER_PYTHON))
         else:
-            commands.append(_system_pip_install(base_ref, packages))
+            merged = dict(base.agent_packages)
+            merged.update(base.interpreter_packages)
+            commands.append(_system_pip_install(base_ref, tuple(sorted(merged.values()))))
+    elif base.agent_packages and not base_ref.startswith(TB2_BASE):
+        commands.append(_system_pip_install(base_ref, tuple(sorted(base.agent_packages.values()))))
     task_venvs: dict[str, VerifierVenv] = {}
     for packages, task_ids in sorted(base.venvs.items()):
         venv = VerifierVenv(name=_venv_name(packages), packages=packages)
