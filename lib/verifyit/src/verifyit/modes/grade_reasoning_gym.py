@@ -30,6 +30,7 @@ from verifyit.modes.extract import (
     extract_boxed,
     extract_markdown_answer,
     last_line,
+    strip_math_delimiters,
     unwrap_enclosing_fence,
 )
 from verifyit.modes.reasoning_gym_scorers import GAME_OF_LIFE, score_reasoning_gym_reply
@@ -46,8 +47,6 @@ AB_DATASET = "ab"
 ANSWER_TAG_OPEN = "<answer>"
 ANSWER_TAG_CLOSE = "</answer>"
 CODE_FENCE = "```"
-MATH_DELIMITERS = ((r"\(", r"\)"), (r"\[", r"\]"))
-"""LaTeX inline and display math delimiters that can enclose a whole answer."""
 SENTENCE_SUFFIX = string.whitespace + ".!?"
 ANSWER_LABEL = r"(?:final[ \t]+(?:answer|state|result)|answer)[ \t]*:"
 ANSWER_MARKER = re.compile(
@@ -190,18 +189,6 @@ def _explicit_answer(dataset: str, text: str, marker: re.Match[str]) -> str | No
     return value
 
 
-def _math_delimited(text: str) -> str | None:
-    """The answer inside one math delimiter pair that encloses the whole text, or ``None``."""
-    stripped = text.rstrip(SENTENCE_SUFFIX)
-    for opening, closing in MATH_DELIMITERS:
-        if stripped.startswith(opening) and stripped.endswith(closing):
-            inner = stripped[len(opening) : -len(closing)]
-            # Two math spans, as in ``\(a\) and \(b\)``, are not one enclosed answer.
-            if opening not in inner and closing not in inner:
-                return inner.strip()
-    return None
-
-
 def _unwrap_answer_wrappers(text: str) -> str | None:
     while True:
         if text.startswith(CODE_FENCE):
@@ -220,7 +207,7 @@ def _unwrap_answer_wrappers(text: str) -> str | None:
             if boxed is None or not text.endswith("}") or text[len(BOXED) : -1].strip() != boxed:
                 return None
             text = boxed
-        elif (inner := _math_delimited(text)) is not None:
+        elif (stripped := text.rstrip(SENTENCE_SUFFIX)) != (inner := strip_math_delimiters(stripped)):
             text = inner
         else:
             return None if CODE_FENCE in text or ANSWER_MARKER.search(text) else text

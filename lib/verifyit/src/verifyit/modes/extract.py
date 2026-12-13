@@ -182,8 +182,8 @@ def collapse_whitespace(text: str) -> str:
 def strip_math_delimiters(text: str) -> str:
     """Remove the LaTeX math delimiters that wrap the whole expression, however many layers deep.
 
-    ``$...$`` and ``$$...$$`` are only stripped when the text holds exactly that one pair, so an
-    expression such as ``$a$ + $b$`` is left alone.
+    A pair is only stripped when it is the one pair in the text, so expressions such as ``$a$ + $b$``
+    and ``\\(a\\) and \\(b\\)`` are left alone.
     """
     value = text.strip()
     changed = True
@@ -195,7 +195,10 @@ def strip_math_delimiters(text: str) -> str:
             if not (value.startswith(left) and value.endswith(right)):
                 continue
             content = value[len(left) : -len(right)]
-            if left.startswith("$") and _DOLLAR_CONTENT.fullmatch(content) is None:
+            if left.startswith("$"):
+                if _DOLLAR_CONTENT.fullmatch(content) is None:
+                    continue
+            elif left in content or right in content:
                 continue
             value = content.strip()
             changed = True

@@ -9,6 +9,7 @@ import pytest
 import reasoning_gym
 from verifyit.grade import InvalidTask, Status, main, run, write_reward
 from verifyit.modes import grade_reasoning_gym
+from verifyit.modes.extract import strip_math_delimiters
 from verifyit.spec import ReasoningGymSpec, render_spec
 
 NEEDLE_ENTRY = {
@@ -227,7 +228,9 @@ def test_extracted_candidate_preserves_dataset_partial_credit(dataset, entry, ca
     assert (result.reward, result.status) == (expected, Status.SCORED)
 
 
-@pytest.mark.parametrize("reply", [r"\(\dfrac{358}{371}\)", r"\[\dfrac{358}{371}\]", r"\(\dfrac{358}{371}\)."])
+@pytest.mark.parametrize(
+    "reply", [r"\(\dfrac{358}{371}\)", r"\[\dfrac{358}{371}\]", r"\(\dfrac{358}{371}\).", r"$\dfrac{358}{371}$"]
+)
 def test_math_delimiters_around_the_whole_answer_are_unwrapped(reply):
     metadata = {
         "source_dataset": "fraction_simplification",
@@ -241,6 +244,11 @@ def test_math_delimiters_around_the_whole_answer_are_unwrapped(reply):
     spec = ReasoningGymSpec(dataset="fraction_simplification")
     result = grade_reasoning_gym.grade_reasoning_gym_candidate(spec, entry, reply)
     assert (result.reward, result.status) == (1.0, Status.SCORED)
+
+
+@pytest.mark.parametrize("text", [r"\(a\) and \(b\)", r"\[a\] \cup \[b\]", "$a$ + $b$"])
+def test_two_math_spans_keep_their_delimiters(text):
+    assert strip_math_delimiters(text) == text
 
 
 @pytest.mark.parametrize("dataset", ["arc_agi", "rearc"])
