@@ -75,6 +75,51 @@ async def test_failed_pause_does_not_permit_group_destruction(transport):
     sync.client.engines[1].pause_generation = fail
     with pytest.raises(RuntimeError, match="scheduler failed"):
         await sync.client.pause_generation()
-    with pytest.raises(RuntimeError, match="did not acknowledge"):
+    with pytest.raises(RuntimeError, match="failed generation transition"):
         await sync.close()
     assert not closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["trainer", "receiver"])
+async def test_failed_shutdown_blocks_queued_and_later_resumes(transport, failure):
+    sync, closed = transport
+    client = sync.client
+    receiver, delayed = client.engines
+    started = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+    shutdown = delayed.expert_block_rpc
+
+    async def delayed_shutdown(method):
+        started.set()
+        await release.wait()
+        try:
+            return await shutdown(method)
+        finally:
+            finished.set()
+
+    async def fail(method):
+        await started.wait()
+        raise ConnectionError(f"{failure} {method} failed")
+
+    delayed.expert_block_rpc = delayed_shutdown
+    if failure == "trainer":
+        sync.policy_model.async_run_ray_method = lambda dispatch, rpc, method: [fail(method)]
+    else:
+        receiver.expert_block_rpc = fail
+
+    await client.pause_generation()
+    async with asyncio.timeout(5):
+        try:
+            error, resume = await asyncio.gather(
+                sync.close(), client.resume_generation(policy_step=1), return_exceptions=True
+            )
+            assert isinstance(error, ConnectionError)
+            assert isinstance(resume, RuntimeError)
+        finally:
+            release.set()
+            await finished.wait()
+    assert delayed in closed
+    with pytest.raises(RuntimeError, match="shutdown"):
+        await client.resume_generation(policy_step=2)

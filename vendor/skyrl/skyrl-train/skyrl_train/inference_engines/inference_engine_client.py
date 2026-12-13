@@ -111,7 +111,7 @@ class InferenceEngineClient(InferenceEngineInterface):
         # engine replies establish that scheduler collectives have stopped.
         self.generation_paused_event = threading.Event()
         self._generation_transition = asyncio.Lock()
-        self._schedulers_paused = False
+        self._pause_ready = False
         # One wake-up event per event loop that has passed the pause barrier since the last
         # release: the trainer's loop and, with the HTTP endpoint, the server thread's loop.
         self._resume_events: dict[asyncio.AbstractEventLoop, asyncio.Event] = {}
@@ -1163,21 +1163,28 @@ class InferenceEngineClient(InferenceEngineInterface):
     async def _pause_schedulers(self) -> None:
         self.generation_paused_event.set()
         await self._run_on_all_engines_before_deadline("pause_generation")
-        self._schedulers_paused = True
+        self._pause_ready = True
 
     @asynccontextmanager
     async def hold_generation_paused(self):
         """Wait for scheduler acknowledgments and defer any resume until the caller exits.
 
-        Generation stays paused on exit. The trainer owns the next policy step and resume.
+        The trainer can resume on the next policy step only if the caller succeeds.
+        A failed or cancelled shutdown may leave remote RPCs destroying process groups.
         """
         async with self._generation_transition:
             if not self.generation_paused_event.is_set():
                 await self._pause_schedulers()
-            elif not self._schedulers_paused:
-                # A failed or cancelled transition left the request gate closed.
-                raise RuntimeError("Engine schedulers did not acknowledge the generation transition")
+            self._require_ready_pause()
+            # A failed gather can leave sibling RPCs running. Restore permission
+            # to resume only when the entire operation returns successfully.
+            self._pause_ready = False
             yield
+            self._pause_ready = True
+
+    def _require_ready_pause(self) -> None:
+        if not self._pause_ready:
+            raise RuntimeError("Cannot continue after a failed generation transition or shutdown")
 
     async def resume_generation(self, policy_step: int) -> None:
         """
@@ -1189,7 +1196,8 @@ class InferenceEngineClient(InferenceEngineInterface):
         async with self._generation_transition:
             if not self.generation_paused_event.is_set():
                 raise RuntimeError("Generation is not paused, cannot resume.")
-            self._schedulers_paused = False
+            self._require_ready_pause()
+            self._pause_ready = False
             await self._run_on_all_engines_before_deadline("resume_generation", policy_step)
             self._release_generation_waiters()
 
