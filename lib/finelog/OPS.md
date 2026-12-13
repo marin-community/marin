@@ -829,6 +829,39 @@ roll `marin-cw`, write the new private key to
 VSO refreshes the sender's mounted secret, restart the sender pod (or roll its
 stack), then drop the old public key and roll `marin-cw` again.
 
+### Checking that a relay removes forwarded rows
+
+Settlement removes forwarded rows only from object-backed tables (table-spec
+version 1 or later). A version-0 table on a relay keeps every forwarded row in
+its local cache until the table reaches its `max_bytes` policy (15 GiB by
+default). Legacy eviction then moves the oldest uploaded segments to the flat
+remote archive. A version-0 table reports `publishedHighWater` 0 because its
+catalog exists only on local disk, so a pod replacement loses the rows that the
+relay has not forwarded.
+
+Compare each table's sequence range with its forwarding cursor:
+
+```bash
+uv run --frozen --package marin-finelog finelog namespaces "$CLUSTER"
+kubectl --kubeconfig <kubeconfig> --context <context> -n iris \
+  exec deployment/<finelog-name> -c finelog -- \
+  curl -s 'http://127.0.0.1:10001/api/forwarding?namespace=<namespace>'
+```
+
+A `min_seq` of 1, a `settledCursor` near `visibleHighWater`, and a
+`publishedHighWater` of 0 identify a version-0 table whose rows already reached
+the hub. `LogClient.get_table_status(namespace).active_version` reports the
+version directly.
+
+A node-local relay creates new tables at version 1. A relay holds version-0
+tables when it started on an empty remote root with an image older than
+[#13077](https://github.com/marin-community/marin/pull/13077). Convert them
+with the version-0 transition in
+[Forwarding relay lifecycle](../../infra/finelog/README.md#forwarding-relay-lifecycle).
+When you replace the pod by hand, set the image by digest. A Deployment that
+names `:latest` with `imagePullPolicy: IfNotPresent` can start the node's cached
+older image.
+
 ## Checking that a server is ingesting
 
 `/health` answers 200 whenever the process is listening, and it is also the
