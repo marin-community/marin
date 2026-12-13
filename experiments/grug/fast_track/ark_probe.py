@@ -109,8 +109,9 @@ def attn_parts(block, h, is_long):
     vv = v[:, :, 0][:, :, None, :].astype(jnp.float32)
     if cfg.attn_xsa:
         o = o - (jnp.sum(o * vv, -1, keepdims=True) / (jnp.sum(vv * vv, -1, keepdims=True) + 1e-6)) * vv
-    gate = 2 * jax.nn.sigmoid(jnp.einsum("bsd,dn->bsn", attn_in, attn.attn_gate).astype(jnp.float32))
-    o = gate[..., None] * o
+    if attn.attn_gate is not None:
+        gate = 2 * jax.nn.sigmoid(jnp.einsum("bsd,dn->bsn", attn_in, attn.attn_gate).astype(jnp.float32))
+        o = gate[..., None] * o
     out = jnp.einsum("bsh,hd->bsd", o.reshape(1, n, H * D).astype(h.dtype), attn.w_o)
     return p[0], out, q[0], k[0, :, 0], v[0, :, 0], attn_in
 

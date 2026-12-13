@@ -531,8 +531,9 @@ def hypothetical(
             if cfg.attn_xsa:
                 vv = vs[:, None, :]
                 o = o - (jnp.sum(o * vv, -1, keepdims=True) / (jnp.sum(vv * vv, -1, keepdims=True) + 1e-6)) * vv
-            gate = 2 * jax.nn.sigmoid(jnp.einsum("vsd,dn->vsn", attn_in, attn.attn_gate).astype(jnp.float32))[:, 0]
-            o = gate[..., None] * o
+            if attn.attn_gate is not None:
+                gate = 2 * jax.nn.sigmoid(jnp.einsum("vsd,dn->vsn", attn_in, attn.attn_gate).astype(jnp.float32))[:, 0]
+                o = gate[..., None] * o
             h = h + jnp.einsum("vh,hd->vd", o.reshape(o.shape[0], H * D).astype(h.dtype), attn.w_o)[:, None]
             mlp_out, _ = block.mlp_branch(h, None)
             h = h + mlp_out
