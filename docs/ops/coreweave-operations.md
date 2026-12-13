@@ -152,7 +152,7 @@ kubectl --context marin-gpu_US-EAST-02A -n finelog-hub get pods
 
 OpenBao runs as a 3-node Raft cluster (`openbao-0`, `openbao-1`, `openbao-2`) pinned to the `cw-use02a-control-plane` Genoa node pool, with Vault Secrets Operator syncing `secret/*` into K8s Secrets. Unseal is Shamir 3-of-5, so each pod start needs 3 share holders.
 
-Each pod keeps its Raft data in an `emptyDir` on the node-local NVMe (`/openbao/data`, limit 20Gi), not on `shared-vast`. One VAST NFS fault can stop two pods at the same time, and then Raft loses quorum ([#13269](https://github.com/marin-community/marin/issues/13269)). The data stays when the container restarts in the same pod. A pod that is deleted, or that moves to a different node, starts with empty data, and after unseal it copies the data from the leader. The `openbao-raft-snapshot` CronJob protects against the loss of all three pods.
+Each pod keeps its Raft data on a `local` PersistentVolume in `/mnt/local/openbao-raft`, the node's NVMe, not on `shared-vast`. One VAST NFS fault can stop two pods at the same time, and then Raft loses quorum ([#13269](https://github.com/marin-community/marin/issues/13269)). The PVC `data-openbao-<N>` (StorageClass `openbao-raft-local`) binds to the volume of one node, and the pod always runs on that node. The data stays when the pod is deleted. When the node is lost, the replica on it is lost too, and [Replacing a lost replica](#replacing-a-lost-replica) makes a new one. The `openbao-raft-snapshot` CronJob protects against the loss of all three replicas.
 
 Check cluster health and seal status:
 
@@ -174,27 +174,36 @@ bao operator raft autopilot state
 
 ### Unsealing after a pod restart
 
-A sealed pod shows `Initialized: true` in `bao status` also when its data is empty, because it reads the seal configuration from the leader. Use the pod age to find which procedure applies:
-
-```bash
-kubectl --context marin-gpu_US-EAST-02A -n openbao get pod openbao-<N>
-```
-
-- The `AGE` is old and `RESTARTS` increased: the container restarted in the same pod and kept its data. Three share holders unseal it with the command below.
-- The `AGE` is new: the pod was recreated and its data is empty. Do the steps in [Replacing a pod with empty data](#replacing-a-pod-with-empty-data) before you unseal it.
-
-Each of the three share holders runs:
+A restarted or recreated pod keeps its Raft data, and it starts sealed. Three share holders unseal it. Each of them runs:
 
 ```bash
 kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it openbao-<N> -- \
   env BAO_ADDR=http://127.0.0.1:8200 bao operator unseal
 ```
 
-### Replacing a pod with empty data
+The pod then catches up from the leader. To restart pods (for example, after a `helm upgrade`, because `updateStrategy: OnDelete` keeps the running pods), delete one pod at a time, unseal it, and wait for `Failure Tolerance: 1` in `bao operator raft autopilot state` before you delete the next pod. A PodDisruptionBudget does not stop `kubectl delete pod`.
 
-Use this procedure for a pod that was deleted or moved to a different node, and for a planned restart (for example, a new image). Replace one pod at a time. The other two pods must be unsealed and healthy.
+If a pod stays `Pending` with a `volume node affinity conflict` event, the node of its volume is gone. Use [Replacing a lost replica](#replacing-a-lost-replica).
 
-The `remove-peer` step makes the empty pod join as a non-voter, and autopilot promotes it after it is caught up (about 15 seconds). Without that step, the empty pod rejoins as a voter with an empty log. If a second pod fails during that time, a committed write can be lost.
+### Preparing a node-local Raft volume
+
+A `local` volume needs its directory before a pod can mount it. For each control-plane node that gets Raft data, apply the prepare Job and the PersistentVolume of that node:
+
+```bash
+kubectl --context marin-gpu_US-EAST-02A get nodes -l marin.oa.dev/control-plane=true
+uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py raft-volume --node <node> \
+  | kubectl --context marin-gpu_US-EAST-02A apply -f -
+kubectl --context marin-gpu_US-EAST-02A -n openbao wait --for=condition=complete --timeout=5m \
+  job/openbao-raft-prepare-<node>
+```
+
+The Job makes `/mnt/local/openbao-raft` on the node, owned by the `openbao` user (uid 100), and fails if the directory is not empty. Thus, a new volume never starts with the Raft data of an earlier peer. To reuse a node whose directory has data that you do not need, delete the PVC and the PersistentVolume that used it first, then add `--existing-data erase`. Delete a completed Job before you apply it again.
+
+### Replacing a lost replica
+
+Use this procedure when the node of a pod is lost, or when the Raft data of one pod is damaged. Replace one replica at a time. The other two pods must be unsealed and healthy.
+
+The `remove-peer` step makes the new replica join as a non-voter, and autopilot promotes it after it is caught up (about 15 seconds). Without that step, the empty replica rejoins as a voter with an empty log. If a second pod fails during that time, a committed write can be lost.
 
 1. If `openbao-<N>` is the active node (`bao status` shows `HA Mode: active`), make a different pod the leader:
 
@@ -202,20 +211,25 @@ The `remove-peer` step makes the empty pod join as a non-voter, and autopilot pr
    bao operator step-down
    ```
 
-2. Remove the old Raft peer. For an unplanned loss, do this while the new pod is still sealed:
+2. Remove the old Raft peer:
 
    ```bash
    bao operator raft remove-peer openbao-<N>
    ```
 
-3. For a planned restart, delete the pod:
+3. Delete the PVC and the PersistentVolume of the lost replica. The PVC stays `Terminating` until its pod is gone. If the node is unreachable, the pod can stay `Terminating` too. Then, because step 2 removed its Raft peer, delete it with `--grace-period=0 --force`:
 
    ```bash
+   pv="$(kubectl --context marin-gpu_US-EAST-02A -n openbao get pvc data-openbao-<N> -o jsonpath='{.spec.volumeName}')"
+   kubectl --context marin-gpu_US-EAST-02A -n openbao delete pvc data-openbao-<N> --wait=false
    kubectl --context marin-gpu_US-EAST-02A -n openbao delete pod openbao-<N>
+   kubectl --context marin-gpu_US-EAST-02A delete pv "${pv}"
    ```
 
-4. Three share holders unseal the new pod with the original shares (as in [Unsealing after a pod restart](#unsealing-after-a-pod-restart)). The unseal lets the pod answer the join challenge of the leader. After the third share, `Sealed: true` with `Unseal Progress: 0/3` is normal: the join continues, and `bao status` shows `Sealed: false` some seconds later.
-5. Wait until `bao operator raft autopilot state` shows `openbao-<N>` as a healthy voter and `Failure Tolerance: 1` (about 15 to 30 seconds). Only then replace the next pod.
+4. Prepare a volume on the node that gets the new replica, with [Preparing a node-local Raft volume](#preparing-a-node-local-raft-volume). This is the replacement node, or the same node with `--existing-data erase`.
+5. The StatefulSet makes a new PVC, which binds to the new volume. If `openbao-<N>` stays `Pending` for more than 1 minute with a PVC event, delete the pod once more.
+6. Three share holders unseal `openbao-<N>` (as in [Unsealing after a pod restart](#unsealing-after-a-pod-restart)). The unseal lets the pod answer the join challenge of the leader. After the third share, `Sealed: true` with `Unseal Progress: 0/3` is normal: the join continues, and `bao status` shows `Sealed: false` some seconds later.
+7. Wait until `bao operator raft autopilot state` shows `openbao-<N>` as a healthy voter and `Failure Tolerance: 1` (about 15 to 30 seconds). Only then replace the next replica.
 
 ### Raft snapshots
 
@@ -241,21 +255,21 @@ kubectl --context marin-gpu_US-EAST-02A -n openbao create job \
   --from=cronjob/openbao-raft-snapshot "openbao-snapshot-manual-$(date +%Y%m%d%H%M)"
 ```
 
-The live objects were applied with the Helm CLI and `kubectl`, not by `pulumi up`. To apply a change to the OpenBao Helm values or to the snapshot CronJob, render the objects that `infra/control-plane/openbao.py` declares:
+The live objects were applied with the Helm CLI and `kubectl`, not by `pulumi up`. To apply a change to the OpenBao Helm values, the Raft StorageClass, or the snapshot CronJob, render the objects that `infra/control-plane/openbao.py` declares:
 
 ```bash
 uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py helm-values > /tmp/openbao-values.json
 helm upgrade openbao openbao --repo https://openbao.github.io/openbao-helm --version 0.30.8 \
   --kube-context marin-gpu_US-EAST-02A -n openbao -f /tmp/openbao-values.json
-uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py snapshot-manifests \
+uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py manifests \
   | kubectl --context marin-gpu_US-EAST-02A apply -f -
 ```
 
-`updateStrategy: OnDelete` keeps the running pods after a `helm upgrade`. Roll each pod with [Replacing a pod with empty data](#replacing-a-pod-with-empty-data).
+`updateStrategy: OnDelete` keeps the running pods after a `helm upgrade`. Restart each pod as in [Unsealing after a pod restart](#unsealing-after-a-pod-restart).
 
 ### Restoring from a snapshot
 
-Use this procedure when all three pods lost their data. The restore must not depend on OpenBao: `iris auth cw-s3-creds` and the Pulumi passphrase both come from OpenBao.
+Use this procedure when Raft cannot get quorum again, for example after two or three replicas are lost. The restore must not depend on OpenBao: `iris auth cw-s3-creds` and the Pulumi passphrase both come from OpenBao.
 
 You need:
 
@@ -272,8 +286,9 @@ You need:
    aws s3 cp "s3://marin-us-east-02a/openbao-snapshots/${SNAP}" "/tmp/${SNAP}" --endpoint-url https://cwobject.com
    ```
 
-2. Let all three pods start with empty data. Do not unseal `openbao-1` or `openbao-2` yet: their `retry_join` waits for unseal keys, so they do not join the temporary cluster of the next step.
-3. Initialize `openbao-0` with one temporary key, and unseal it with that key:
+2. Make the three replicas empty. For each `<N>`, delete the PVC, the pod, and the PersistentVolume (as in step 3 of [Replacing a lost replica](#replacing-a-lost-replica)), then prepare an empty volume on each control-plane node with `--existing-data erase` ([Preparing a node-local Raft volume](#preparing-a-node-local-raft-volume)).
+3. Let all three pods start with empty data. Do not unseal `openbao-1` or `openbao-2` yet: their `retry_join` waits for unseal keys, so they do not join the temporary cluster of the next step.
+4. Initialize `openbao-0` with one temporary key, and unseal it with that key:
 
    ```bash
    kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it openbao-0 -- \
@@ -282,7 +297,7 @@ You need:
      bao operator unseal  # the temporary unseal key
    ```
 
-4. Copy the snapshot into the pod as a stream (`kubectl cp` makes a file that the `openbao` user cannot read), then restore it with the temporary root token:
+5. Copy the snapshot into the pod as a stream (`kubectl cp` makes a file that the `openbao` user cannot read), then restore it with the temporary root token:
 
    ```bash
    kubectl --context marin-gpu_US-EAST-02A -n openbao exec -i openbao-0 -- \
@@ -293,29 +308,48 @@ You need:
 
    The restore keeps the current Raft membership (only `openbao-0`), and `openbao-0` seals itself about 5 seconds later.
 
-5. Restart the `bao` process of `openbao-0` without deleting the pod. Until it restarts, it rejects the original shares. Do not use `kubectl delete pod`, because that erases the `emptyDir` and the restored data:
+6. Restart `openbao-0`. Until its process restarts, it rejects the original shares. The local volume keeps the restored data:
 
    ```bash
-   kubectl --context marin-gpu_US-EAST-02A -n openbao exec openbao-0 -- sh -c 'kill -TERM "$(pidof bao)"'
+   kubectl --context marin-gpu_US-EAST-02A -n openbao delete pod openbao-0
    ```
 
-6. When the container is running again, three share holders unseal `openbao-0` with the original shares. Log in with `bao login -method=oidc -role=operator` (port-forward from [Section 1](#1-operator-prerequisites)). The temporary root token no longer works.
-7. Three share holders unseal `openbao-1` and `openbao-2` with the original shares. They join and receive the data from the leader. Wait until `bao operator raft autopilot state` shows `Failure Tolerance: 1`.
-8. Make sure that the secrets are present (for example, `bao kv get secret/shared/principal-directory`), take a new snapshot, and revoke the break-glass key in the CoreWeave Console.
+7. Three share holders unseal `openbao-0` with the original shares. Log in with `bao login -method=oidc -role=operator` (port-forward from [Section 1](#1-operator-prerequisites)). The temporary root token no longer works.
+8. Wait until `openbao-1` and `openbao-2` show the original seal configuration. A follower can keep the temporary configuration (`Total Shares 1`, `Threshold 1`) for some time after step 7, and then it rejects the original shares with `crypto/aes: invalid key size`:
+
+   ```bash
+   for pod in openbao-1 openbao-2; do
+     kubectl --context marin-gpu_US-EAST-02A -n openbao exec "$pod" -- \
+       env BAO_ADDR=http://127.0.0.1:8200 bao status | grep -E 'Total Shares|Threshold'
+   done
+   ```
+
+   Continue only when the two pods show `Total Shares 5` and `Threshold 3`. If a share was entered too early, clear it with `bao operator unseal -reset` in that pod.
+
+9. Three share holders unseal `openbao-1` and `openbao-2` with the original shares. They join and receive the data from the leader. Wait until `bao operator raft autopilot state` shows `Failure Tolerance: 1`.
+10. Make sure that the secrets are present (for example, `bao kv get secret/shared/principal-directory`), take a new snapshot, and revoke the break-glass key in the CoreWeave Console.
 
 Writes after the snapshot are lost. Tokens that OpenBao issued after the snapshot are not valid, so their clients must log in again.
 
 ### Migrating Raft data off `shared-vast` (one time, #13269)
 
-Before this migration, the pods kept Raft data on the PVCs `data-openbao-{0,1,2}` (`shared-vast`). The StatefulSet field `volumeClaimTemplates` cannot change, so the StatefulSet must be recreated. The running pods stay, and each pod moves to node-local data when it is replaced.
+Before this migration, the pods kept Raft data on the PVCs `data-openbao-{0,1,2}` (`shared-vast`). The new PVCs have the same names. The StatefulSet field `volumeClaimTemplates` cannot change, so the StatefulSet must be recreated. The running pods stay, and each pod moves to a node-local volume when its old PVC is deleted.
 
-1. Deploy the snapshot CronJob, run it once, and make sure that a new `.snap` object is in `s3://marin-us-east-02a/openbao-snapshots/` (see [Raft snapshots](#raft-snapshots)). This also proves the WIF upload path. Keep a local copy too:
+1. Deploy the Raft StorageClass and the snapshot CronJob (`render_openbao.py manifests`, see [Raft snapshots](#raft-snapshots)). Run the CronJob once, and make sure that a new `.snap` object is in `s3://marin-us-east-02a/openbao-snapshots/`. This also proves the WIF upload path. Keep a local copy too:
 
    ```bash
    bao operator raft snapshot save "/tmp/openbao-pre-migration-$(date -u +%Y%m%dT%H%M%SZ).snap"
    ```
 
-2. Delete the StatefulSet object but keep its pods, then let Helm recreate it with the node-local volume:
+2. Prepare a volume on each of the three control-plane nodes with [Preparing a node-local Raft volume](#preparing-a-node-local-raft-volume).
+3. Record the old PersistentVolumes. Their reclaim policy is `Retain`, so step 7 deletes them:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n openbao get pvc \
+     -o custom-columns=NAME:.metadata.name,VOLUME:.spec.volumeName,CLASS:.spec.storageClassName
+   ```
+
+4. Delete the StatefulSet object but keep its pods, then let Helm recreate it with the node-local PVC template:
 
    ```bash
    kubectl --context marin-gpu_US-EAST-02A -n openbao delete statefulset openbao --cascade=orphan
@@ -324,22 +358,28 @@ Before this migration, the pods kept Raft data on the PVCs `data-openbao-{0,1,2}
      --kube-context marin-gpu_US-EAST-02A -n openbao -f /tmp/openbao-values.json
    ```
 
-3. Replace the two followers, then the leader, one at a time, with [Replacing a pod with empty data](#replacing-a-pod-with-empty-data).
-4. Make sure that no pod mounts a PVC:
+5. Move the two followers, then the leader, one at a time. For each `<N>`:
+   1. If `openbao-<N>` is the active node, run `bao operator step-down`. Then run `bao operator raft remove-peer openbao-<N>`.
+   2. Delete the old PVC and the pod:
+
+      ```bash
+      kubectl --context marin-gpu_US-EAST-02A -n openbao delete pvc data-openbao-<N> --wait=false
+      kubectl --context marin-gpu_US-EAST-02A -n openbao delete pod openbao-<N>
+      ```
+
+   3. Make sure that the new PVC uses `openbao-raft-local`. If `openbao-<N>` stays `Pending` for more than 1 minute with a PVC event, delete the pod once more.
+   4. Do steps 6 and 7 of [Replacing a lost replica](#replacing-a-lost-replica).
+6. Make sure that no PVC in the namespace uses `shared-vast`:
 
    ```bash
-   kubectl --context marin-gpu_US-EAST-02A -n openbao get pods \
-     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.volumes[*].persistentVolumeClaim.claimName}{"\n"}{end}'
+   kubectl --context marin-gpu_US-EAST-02A -n openbao get pvc \
+     -o custom-columns=NAME:.metadata.name,CLASS:.spec.storageClassName,NODE:.metadata.annotations.volume\\.kubernetes\\.io/selected-node
    ```
 
-5. Delete the old PVCs and, because their reclaim policy is `Retain`, their PVs:
+7. Delete the old PersistentVolumes that you recorded in step 3:
 
    ```bash
-   for n in 0 1 2; do
-     pv="$(kubectl --context marin-gpu_US-EAST-02A -n openbao get pvc "data-openbao-${n}" -o jsonpath='{.spec.volumeName}')"
-     kubectl --context marin-gpu_US-EAST-02A -n openbao delete pvc "data-openbao-${n}"
-     kubectl --context marin-gpu_US-EAST-02A delete pv "${pv}"
-   done
+   kubectl --context marin-gpu_US-EAST-02A delete pv <old-pv-0> <old-pv-1> <old-pv-2>
    ```
 
 ## 6. Managing Operators and Service Tokens

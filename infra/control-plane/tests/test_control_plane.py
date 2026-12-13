@@ -6,6 +6,7 @@
 import json
 import re
 import subprocess
+from pathlib import PurePosixPath
 from typing import Any
 
 import pulumi
@@ -51,12 +52,18 @@ from openbao import (  # pyrefly: ignore[missing-import]
     OPENBAO_API_TLS_SECRET_NAME,
     OPENBAO_BACKUP_SERVICE_ACCOUNT,
     OPENBAO_CW_SPOKES_MIDDLEWARE_NAME,
+    OPENBAO_GID,
+    OPENBAO_UID,
+    ExistingRaftData,
     OpenBaoPublicRoutes,
     build_default_vault_connection_manifest,
     build_openbao_api_ingress_route_manifest,
     build_openbao_helm_values,
     build_openbao_spokes_ipallowlist_middleware_manifest,
     build_raft_backup_cronjob_manifest,
+    build_raft_local_volume_manifest,
+    build_raft_prepare_job_manifest,
+    build_raft_storage_class_manifest,
     build_vso_helm_values,
 )
 from pulumi.runtime import MockCallArgs, MockResourceArgs, Mocks
@@ -306,13 +313,37 @@ def test_openbao_helm_values_configure_ha_raft_on_control_plane_nodes() -> None:
     for idx in range(3):
         assert f"http://openbao-{idx}.openbao-internal:8200" in hcl
 
-    # Raft data is node-local: no PVC on the default `shared-vast` NFS class, and an
-    # `emptyDir` mounted at the Raft `path` of the HCL.
-    assert server["dataStorage"]["enabled"] is False
+    # Raft data is a PVC of the node-local StorageClass (not the default `shared-vast`
+    # NFS class), mounted at the Raft `path` of the HCL.
     raft_path = re.search(r'storage "raft" \{\s*path = "([^"]+)"', hcl).group(1)
-    mounts = {mount["mountPath"]: mount["name"] for mount in server["volumeMounts"]}
-    (raft_volume,) = [volume for volume in server["volumes"] if volume["name"] == mounts[raft_path]]
-    assert "emptyDir" in raft_volume
+    assert server["dataStorage"]["enabled"] is True
+    assert server["dataStorage"]["mountPath"] == raft_path
+    storage_class = build_raft_storage_class_manifest()
+    assert server["dataStorage"]["storageClass"] == storage_class["metadata"]["name"]
+    assert storage_class["volumeBindingMode"] == "WaitForFirstConsumer"
+
+
+@pytest.mark.parametrize("existing_data", list(ExistingRaftData))
+def test_raft_volume_and_prepare_job_target_the_same_node_and_directory(existing_data: ExistingRaftData) -> None:
+    node = "g53d73e"
+    volume = build_raft_local_volume_manifest(node=node)
+    job = build_raft_prepare_job_manifest(node=node, existing_data=existing_data)
+
+    assert volume["spec"]["storageClassName"] == build_raft_storage_class_manifest()["metadata"]["name"]
+    (term,) = volume["spec"]["nodeAffinity"]["required"]["nodeSelectorTerms"]
+    assert term["matchExpressions"] == [{"key": "kubernetes.io/hostname", "operator": "In", "values": [node]}]
+
+    # The Job runs on the volume's node and prepares the volume's directory through its host mount.
+    pod_spec = job["spec"]["template"]["spec"]
+    assert pod_spec["nodeSelector"]["kubernetes.io/hostname"] == node
+    (host_volume,) = pod_spec["volumes"]
+    (container,) = pod_spec["containers"]
+    (mount,) = container["volumeMounts"]
+    relative_dir = PurePosixPath(volume["spec"]["local"]["path"]).relative_to(host_volume["hostPath"]["path"])
+    prepared_dir = str(PurePosixPath(mount["mountPath"]) / relative_dir)
+    script = container["command"][2]
+    assert f'chown {OPENBAO_UID}:{OPENBAO_GID} "{prepared_dir}"' in script
+    assert (f'find "{prepared_dir}" -mindepth 1 -delete' in script) == (existing_data is ExistingRaftData.ERASE)
 
 
 _TRAEFIK_TOKEN_RE = re.compile(r"\s*(?:(\|\||&&|[()!])|([A-Za-z]+)\(`([^`]*)`\))")

@@ -9,14 +9,15 @@ configures a default VSO `VaultConnection`, and schedules Raft snapshot backups
 to CoreWeave AI Object Storage (`s3://marin-us-east-02a/openbao-snapshots/`, owned by
 `iac.buckets.coreweave`).
 
-Raft data lives on node-local NVMe (`emptyDir`), so one storage fault stops at
-most one of the three instances. A deleted pod starts empty, and after unseal it
-joins Raft again and copies the data from the leader. The snapshots protect
-against the loss of all three instances.
+Each instance keeps its Raft data on a `local` PersistentVolume on its node's
+NVMe, so one storage fault stops at most one of the three instances. The volume
+binds the instance to its node, and the data stays when the pod is deleted. The
+snapshots protect against the loss of all three instances.
 """
 
 import shlex
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
 
 import pulumi
@@ -60,8 +61,16 @@ OPENBAO_IMAGE = f"{OPENBAO_IMAGE_REGISTRY}/{OPENBAO_IMAGE_REPOSITORY}:{OPENBAO_V
 AWS_CLI_IMAGE = "amazon/aws-cli:2.27.3"
 
 OPENBAO_RAFT_DATA_PATH = "/openbao/data"
-OPENBAO_RAFT_VOLUME_NAME = "raft-data"
-OPENBAO_RAFT_DATA_SIZE_LIMIT = "20Gi"
+# Static `local` PersistentVolumes, one for each control-plane node. The
+# `data-openbao-<N>` PVC binds to the volume on the node where its pod is first
+# scheduled, and after that the pod always runs on that node.
+OPENBAO_RAFT_STORAGE_CLASS = "openbao-raft-local"
+OPENBAO_RAFT_VOLUME_SIZE = "20Gi"
+# The NVMe RAID of a CoreWeave node (`lib/iris/docs/coreweave.md`).
+NODE_LOCAL_ROOT = "/mnt/local"
+OPENBAO_RAFT_HOST_DIR_NAME = "openbao-raft"
+OPENBAO_RAFT_HOST_DIR = f"{NODE_LOCAL_ROOT}/{OPENBAO_RAFT_HOST_DIR_NAME}"
+OPENBAO_RAFT_PREPARE_DEADLINE = 300
 
 OPENBAO_ACTIVE_SERVICE_URL = f"http://openbao-active.{OPENBAO_NAMESPACE}.svc.cluster.local:{OPENBAO_API_PORT}"
 # Distinct cert/secret name so rollout issues cleanly alongside legacy `Ingress/openbao`
@@ -175,7 +184,7 @@ class OpenBaoStackArgs:
 
     public_host: str = OPENBAO_PUBLIC_HOST
     replicas: int = OPENBAO_REPLICAS
-    raft_data_size_limit: str = OPENBAO_RAFT_DATA_SIZE_LIMIT
+    raft_volume_size: str = OPENBAO_RAFT_VOLUME_SIZE
     backup_schedule: str = OPENBAO_BACKUP_SCHEDULE
     namespace_dependency: pulumi.Resource | None = None
     nodepool_dependency: pulumi.Resource | None = None
@@ -242,7 +251,7 @@ audit "file" "stdout" {{
 def build_openbao_helm_values(
     *,
     replicas: int = OPENBAO_REPLICAS,
-    raft_data_size_limit: str = OPENBAO_RAFT_DATA_SIZE_LIMIT,
+    raft_volume_size: str = OPENBAO_RAFT_VOLUME_SIZE,
 ) -> dict[str, Any]:
     """Build Helm values for the 3-node HA Raft OpenBao deployment."""
     return {
@@ -282,24 +291,16 @@ def build_openbao_helm_values(
                     ]
                 }
             },
-            # Raft data is an `emptyDir` on node-local NVMe. On the shared `shared-vast`
-            # NFS storage class, one NFS fault blocked `fsync` on two instances at once
-            # and Raft lost quorum (#13269).
+            # Raft data is on node-local NVMe. On the shared `shared-vast` NFS storage
+            # class, one NFS fault blocked `fsync` on two instances at once and Raft
+            # lost quorum (#13269).
             "dataStorage": {
-                "enabled": False,
+                "enabled": True,
+                "size": raft_volume_size,
+                "storageClass": OPENBAO_RAFT_STORAGE_CLASS,
+                "accessMode": "ReadWriteOnce",
+                "mountPath": OPENBAO_RAFT_DATA_PATH,
             },
-            "volumes": [
-                {
-                    "name": OPENBAO_RAFT_VOLUME_NAME,
-                    "emptyDir": {"sizeLimit": raft_data_size_limit},
-                }
-            ],
-            "volumeMounts": [
-                {
-                    "name": OPENBAO_RAFT_VOLUME_NAME,
-                    "mountPath": OPENBAO_RAFT_DATA_PATH,
-                }
-            ],
             # Audit events are emitted as JSON on stdout (enabled in openbao/bootstrap.sh
             # via `bao audit enable file file_path=stdout`), so no local audit PVC is needed.
             "auditStorage": {
@@ -479,6 +480,125 @@ def build_default_vault_connection_manifest(
     }
 
 
+class ExistingRaftData(StrEnum):
+    """What the prepare Job does when the node's Raft directory already has files."""
+
+    REJECT = "reject"
+    """Fail, so that a volume never starts with Raft data of an earlier peer."""
+
+    ERASE = "erase"
+    """Delete the files. Use only after the PVC that used the volume is deleted."""
+
+
+def build_raft_storage_class_manifest() -> dict[str, Any]:
+    """Build the StorageClass of the static node-local Raft volumes."""
+    return {
+        "apiVersion": "storage.k8s.io/v1",
+        "kind": "StorageClass",
+        "metadata": {
+            "name": OPENBAO_RAFT_STORAGE_CLASS,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        "provisioner": "kubernetes.io/no-provisioner",
+        # The scheduler selects the node first, and then binds the PVC to the volume on that node.
+        "volumeBindingMode": "WaitForFirstConsumer",
+        "reclaimPolicy": "Retain",
+    }
+
+
+def build_raft_local_volume_manifest(*, node: str, size: str = OPENBAO_RAFT_VOLUME_SIZE) -> dict[str, Any]:
+    """Build the `local` PersistentVolume for the Raft data on one control-plane node."""
+    return {
+        "apiVersion": "v1",
+        "kind": "PersistentVolume",
+        "metadata": {
+            "name": f"{OPENBAO_RAFT_HOST_DIR_NAME}-{node}",
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        "spec": {
+            "capacity": {"storage": size},
+            "accessModes": ["ReadWriteOnce"],
+            "volumeMode": "Filesystem",
+            "persistentVolumeReclaimPolicy": "Retain",
+            "storageClassName": OPENBAO_RAFT_STORAGE_CLASS,
+            "local": {"path": OPENBAO_RAFT_HOST_DIR},
+            "nodeAffinity": {
+                "required": {
+                    "nodeSelectorTerms": [
+                        {"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": [node]}]}
+                    ]
+                }
+            },
+        },
+    }
+
+
+def build_raft_prepare_job_manifest(*, node: str, existing_data: ExistingRaftData) -> dict[str, Any]:
+    """Build the Job that makes the Raft directory of one node's `local` PersistentVolume.
+
+    A `local` volume needs its directory to exist before a pod can mount it. The
+    Job makes the directory, owned by the OpenBao user and empty, so a pod that
+    mounts it starts as a new Raft peer.
+    """
+    host_root_mount = "/host-local"
+    raft_dir = f"{host_root_mount}/{OPENBAO_RAFT_HOST_DIR_NAME}"
+    script = f'set -eu\nmkdir -p "{raft_dir}"\n'
+    if existing_data is ExistingRaftData.ERASE:
+        script += f'find "{raft_dir}" -mindepth 1 -delete\n'
+    script += (
+        f'if [ -n "$(ls -A "{raft_dir}")" ]; then\n'
+        f'  echo "{OPENBAO_RAFT_HOST_DIR} on {node} is not empty" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        f'chmod 0700 "{raft_dir}"\n'
+        f'chown {OPENBAO_UID}:{OPENBAO_GID} "{raft_dir}"\n'
+    )
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": f"{OPENBAO_RAFT_HOST_DIR_NAME}-prepare-{node}",
+            "namespace": OPENBAO_NAMESPACE,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        "spec": {
+            "backoffLimit": 0,
+            "activeDeadlineSeconds": OPENBAO_RAFT_PREPARE_DEADLINE,
+            "ttlSecondsAfterFinished": 3600,
+            "template": {
+                "metadata": {"labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE}},
+                "spec": {
+                    "restartPolicy": "Never",
+                    "automountServiceAccountToken": False,
+                    "nodeSelector": {**CONTROL_PLANE_NODE_SELECTOR, "kubernetes.io/hostname": node},
+                    "tolerations": [dict(t) for t in CONTROL_PLANE_TOLERATIONS],
+                    # `type: Directory` fails the pod when the node has no NVMe mount, so the
+                    # Job never writes the Raft directory to the root file system.
+                    "volumes": [{"name": "node-local", "hostPath": {"path": NODE_LOCAL_ROOT, "type": "Directory"}}],
+                    "containers": [
+                        {
+                            "name": "prepare",
+                            "image": OPENBAO_IMAGE,
+                            "command": ["sh", "-c", script],
+                            "volumeMounts": [{"name": "node-local", "mountPath": host_root_mount}],
+                            # Root with only the capabilities to make, erase, and give the directory.
+                            "securityContext": {
+                                "runAsUser": 0,
+                                "runAsGroup": 0,
+                                "runAsNonRoot": False,
+                                "allowPrivilegeEscalation": False,
+                                "readOnlyRootFilesystem": True,
+                                "capabilities": {"drop": ["ALL"], "add": ["CHOWN", "DAC_OVERRIDE", "FOWNER"]},
+                                "seccompProfile": {"type": "RuntimeDefault"},
+                            },
+                        }
+                    ],
+                },
+            },
+        },
+    }
+
+
 def build_backup_service_account_manifest() -> dict[str, Any]:
     """Build the ServiceAccount the snapshot CronJob uses to log in to OpenBao (role `snapshot-backup`)."""
     return {
@@ -645,7 +765,13 @@ def build_raft_backup_cronjob_manifest(
 
 
 class OpenBaoStack(pulumi.ComponentResource):
-    """OpenBao 3-node HA Raft cluster, VSO, and the Raft snapshot CronJob."""
+    """OpenBao 3-node HA Raft cluster, VSO, and the Raft snapshot CronJob.
+
+    The stack declares the Raft StorageClass but not its `local` PersistentVolumes.
+    Each volume names a node, so operators make one when a control-plane node
+    gets Raft data (`render_openbao.py raft-volume`, `docs/ops/coreweave-operations.md`
+    section 5).
+    """
 
     def __init__(
         self,
@@ -670,6 +796,16 @@ class OpenBaoStack(pulumi.ComponentResource):
                 depends_on=depends_on,
             )
 
+        storage_class_manifest = build_raft_storage_class_manifest()
+        self.raft_storage_class = k8s.storage.v1.StorageClass(
+            OPENBAO_RAFT_STORAGE_CLASS,
+            metadata=storage_class_manifest["metadata"],
+            provisioner=storage_class_manifest["provisioner"],
+            volume_binding_mode=storage_class_manifest["volumeBindingMode"],
+            reclaim_policy=storage_class_manifest["reclaimPolicy"],
+            opts=child_opts(),
+        )
+
         self.openbao_release = k8s.helm.v3.Release(
             "openbao",
             name=OPENBAO_RELEASE_NAME,
@@ -678,8 +814,8 @@ class OpenBaoStack(pulumi.ComponentResource):
             namespace=OPENBAO_NAMESPACE,
             create_namespace=False,
             repository_opts=k8s.helm.v3.RepositoryOptsArgs(repo=OPENBAO_CHART_REPO),
-            values=build_openbao_helm_values(replicas=args.replicas, raft_data_size_limit=args.raft_data_size_limit),
-            opts=child_opts(depends_on=base_deps or None),
+            values=build_openbao_helm_values(replicas=args.replicas, raft_volume_size=args.raft_volume_size),
+            opts=child_opts(depends_on=[*base_deps, self.raft_storage_class]),
         )
 
         self.vso_release = k8s.helm.v3.Release(

@@ -27,8 +27,9 @@ backups to CoreWeave S3, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
        blocking Loom sessions from reaching the K8s API server or `iris` task pods.
 2. **OpenBao HA + VSO + S3 Raft Backups (`openbao.py`)**
    - `openbao` Helm release (`0.30.8`, server `2.7.3`, 3-node HA integrated Raft) pinned to control-plane
-     nodes with hostname anti-affinity, Raft data in a node-local NVMe `emptyDir` (not `shared-vast` NFS,
-     #13269), JSON logging, UI enabled (cluster-internal only, accessed over
+     nodes with hostname anti-affinity, Raft data on `local` PersistentVolumes on the node NVMe
+     (StorageClass `openbao-raft-local`, not `shared-vast` NFS, #13269), JSON logging, UI enabled
+     (cluster-internal only, accessed over
      `kubectl -n openbao port-forward svc/openbao-active 8200:8200`), `disable_mlock = true`,
      and an HTTPS-only Traefik `IngressRoute` (`openbao-api`) backed by a DNS-01 certificate
      (`letsencrypt-dns01-prod`) on `openbao.oa.dev` exposing only the allowlisted machine/CLI API.
@@ -38,8 +39,11 @@ backups to CoreWeave S3, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      ServiceAccount (`snapshot-backup` policy) to take Raft snapshots and upload them to
      `s3://marin-us-east-02a/openbao-snapshots/` (`iac.buckets.coreweave` owns this location and
      its 30-day expiry) with temporary S3 credentials exchanged from a
-     `cw-openbao-backup` OIDC JWT. `render_openbao.py` prints the Helm values and the snapshot
-     manifests for the Helm CLI and `kubectl` path that the live cluster uses
+     `cw-openbao-backup` OIDC JWT.
+   - The stack declares the Raft StorageClass but not its PersistentVolumes. Each volume names
+     one node, so operators make it, with a Job that prepares `/mnt/local/openbao-raft` on that
+     node. `render_openbao.py` prints the Helm values, the StorageClass and snapshot objects, and
+     the volume of one node for the Helm CLI and `kubectl` path that the live cluster uses
      (`docs/ops/coreweave-operations.md` section 5).
    - Remote CKS spoke clusters (`cw-rno2a`, `cw-us-east-08a`) authenticate to
      OpenBao via stateless `jwt` auth against each cluster's public CKS OIDC issuer
@@ -132,7 +136,17 @@ pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff
 pulumi -C infra/control-plane up --stack cw-us-east-02a
 ```
 
-3. Verify the 3 OpenBao pods are running on `cw-use02a-control-plane` nodes:
+3. Prepare a node-local Raft volume on each of the three control-plane nodes. The OpenBao pods
+   stay `Pending` until their volumes exist:
+
+```bash
+for node in $(kubectl --context marin-gpu_US-EAST-02A get nodes -l marin.oa.dev/control-plane=true -o name); do
+  uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py \
+    raft-volume --node "${node#node/}" | kubectl --context marin-gpu_US-EAST-02A apply -f -
+done
+```
+
+4. Verify the 3 OpenBao pods are running on `cw-use02a-control-plane` nodes:
 
 ```bash
 kubectl --context marin-gpu_US-EAST-02A -n openbao get pods -o wide
