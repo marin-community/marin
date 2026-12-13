@@ -227,6 +227,22 @@ def test_extracted_candidate_preserves_dataset_partial_credit(dataset, entry, ca
     assert (result.reward, result.status) == (expected, Status.SCORED)
 
 
+@pytest.mark.parametrize("reply", [r"\(\dfrac{358}{371}\)", r"\[\dfrac{358}{371}\]", r"\(\dfrac{358}{371}\)."])
+def test_math_delimiters_around_the_whole_answer_are_unwrapped(reply):
+    metadata = {
+        "source_dataset": "fraction_simplification",
+        "numerator": 23628,
+        "denominator": 24486,
+        "simplified_numerator": 358,
+        "simplified_denominator": 371,
+        "style": "latex_dfrac",
+    }
+    entry = {"answer": r"$\dfrac{358}{371}$", "metadata": metadata}
+    spec = ReasoningGymSpec(dataset="fraction_simplification")
+    result = grade_reasoning_gym.grade_reasoning_gym_candidate(spec, entry, reply)
+    assert (result.reward, result.status) == (1.0, Status.SCORED)
+
+
 @pytest.mark.parametrize("dataset", ["arc_agi", "rearc"])
 def test_arc_grid_scores_after_json_transport(dataset, tests_dir, workspace):
     entry = {
