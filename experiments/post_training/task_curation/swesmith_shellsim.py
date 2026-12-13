@@ -12,16 +12,19 @@ import subprocess
 import tarfile
 import time
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from rigging.filesystem.path_validation import validate_relative_file_path
 from rolloutengine.machines import prepare_machine
+from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.image import TaskResource
-from shellbox.machine import Backend, CommandSemantics, NetworkPolicy, PackageSpec
+from shellbox.machine import Backend, CommandSemantics, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
 from shellbox.requirements import MachineRuntimeSpec
+from taskcompendium.grading_result import GradeResult
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
@@ -86,6 +89,22 @@ class SmithRow(BaseModel):
     pass_to_pass: tuple[str, ...] = Field(alias="PASS_TO_PASS")
 
 
+class SnapshotInputs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    row: SmithRow
+    repository: Path
+    commit: str
+    dataset_revision: str
+    packages: tuple[str, ...] = ()
+    wheels: tuple[Path, ...] = ()
+
+
+class Control(StrEnum):
+    EMPTY = "empty"
+    ORACLE = "oracle"
+    INCORRECT = "incorrect"
+
+
 @dataclass(frozen=True)
 class SnapshotFile:
     data: bytes
@@ -129,25 +148,30 @@ def _apply(files: dict[str, bytes], patch: str) -> dict[str, bytes]:
         return updated
 
 
-def shellsim_task(
-    row: SmithRow,
-    *,
-    repository: Path,
-    commit: str,
-    dataset_revision: str,
-    packages: tuple[str, ...],
-    wheels: tuple[Path, ...] = (),
-    test_file: str | None = None,
-) -> TaskSpec:
-    """Apply the source mutation before staging. Only the oracle receives clean changed files."""
-    if not REVISION.fullmatch(dataset_revision):
-        raise ValueError("Pin the dataset to a full revision")
-    snapshot = _snapshot(repository, commit)
-    clean = {name: file.data for name, file in snapshot.items()}
-    broken = _apply(clean, row.patch)
+def _test_nodes(
+    row: SmithRow, test_file: str | None, clean: dict[str, bytes], broken: dict[str, bytes]
+) -> tuple[str, ...]:
     nodes = (test_file,) if test_file else (*row.fail_to_pass, *row.pass_to_pass)
     if not test_file and any("::" not in node for node in nodes):
         raise ValueError("Full controls require pytest node IDs")
+    tests = sorted({node.partition("::")[0] for node in nodes})
+    if not set(tests).issubset(clean):
+        raise ValueError("Graded test files are missing from the pinned snapshot")
+    if any(clean[path] != broken[path] for path in tests):
+        raise ValueError("Mutation changes a graded test")
+    return nodes
+
+
+def shellsim_task(inputs: SnapshotInputs, *, test_file: str | None = None) -> TaskSpec:
+    """Apply the source mutation before staging. Only the oracle receives clean changed files."""
+    row = inputs.row
+    if not REVISION.fullmatch(inputs.dataset_revision):
+        raise ValueError("Pin the dataset to a full revision")
+    snapshot = _snapshot(inputs.repository, inputs.commit)
+    clean = {name: file.data for name, file in snapshot.items()}
+    broken = _apply(clean, row.patch)
+    nodes = _test_nodes(row, test_file, clean, broken)
+    wheels = inputs.wheels
     variables = {"PYTHONDONTWRITEBYTECODE": "1"}
     worker = [SnapshotFile(data, snapshot[name].mode).resource(name) for name, data in sorted(broken.items())]
     if wheels:
@@ -158,27 +182,22 @@ def shellsim_task(
             paths.append(f"/opt/{wheel.name}")
             worker.append(inline_resource(f"opt/{wheel.name}", wheel.read_bytes()))
         variables["PYTHONPATH"] = ":".join(paths)
-    tests = sorted({node.partition("::")[0] for node in nodes})
-    if not set(tests).issubset(clean):
-        raise ValueError("Graded test files are missing from the pinned snapshot")
-    if any(clean[path] != broken[path] for path in tests):
-        raise ValueError("Mutation changes a graded test")
     return TaskSpec(
         id=f"swesmith-shellsim:{row.instance_id}" + (f":diagnostic:{test_file}" if test_file else ""),
         tags=("control-only",),
         source=Source(
             dataset="SWE-bench/SWE-smith-py",
-            revision=dataset_revision,
+            revision=inputs.dataset_revision,
             row=row.instance_id,
             importer_revision="shellsim-v1",
         ),
-        labels={"repository": row.repo, "commit": commit},
+        labels={"repository": row.repo, "commit": inputs.commit},
         context=ConversationInput(events=(TextMessage(role="user", content=row.problem_statement),)),
         answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),
         environment_requirements=EnvironmentRequirements(
             command_semantics=CommandSemantics.SHELL_SIMULATOR,
-            package_spec=PackageSpec(pypi_packages=("pytest", *packages)),
+            package_spec=PackageSpec(pypi_packages=("pytest", *inputs.packages)),
             working_directory=WORKSPACE,
             network=NetworkPolicy.DENY,
             environment_variables=variables,
@@ -194,9 +213,9 @@ def shellsim_task(
     )
 
 
-def control_edits(task: TaskSpec, incorrect: Path | None) -> dict[str, tuple[TaskResource, ...]]:
+def control_edits(task: TaskSpec, incorrect: Path | None) -> dict[Control, tuple[TaskResource, ...]]:
     """Build the same workspace edits for every backend."""
-    controls: dict[str, tuple[TaskResource, ...]] = {"empty": (), "oracle": task.resources.oracle}
+    controls: dict[Control, tuple[TaskResource, ...]] = {Control.EMPTY: (), Control.ORACLE: task.resources.oracle}
     if incorrect:
         broken = {
             file.path.removeprefix(ROOT_PREFIX): resource_bytes(file)
@@ -208,8 +227,32 @@ def control_edits(task: TaskSpec, incorrect: Path | None) -> dict[str, tuple[Tas
         edits = tuple(inline_resource(ROOT_PREFIX + name, data) for name, data in wrong.items() if data != broken[name])
         if any(edit.path not in targets for edit in edits):
             raise ValueError("Negative controls must edit only the mutated files")
-        controls["incorrect"] = edits
+        controls[Control.INCORRECT] = edits
     return controls
+
+
+async def replay_control(
+    task: TaskSpec, machines: ShellboxContext, edits: tuple[TaskResource, ...], originals: dict[str, bytes]
+) -> tuple[GradeResult, float]:
+    """Check any required starting files, apply one control and run the task's own grader."""
+    start = time.monotonic()
+    environment = task.environment_requirements
+    runtime = RUNTIME.model_copy(update={"network": environment.network or RUNTIME.network})
+    async with prepare_machine(
+        environment, task.resources.worker, machines, runtime, cleanup_timeout=CLEANUP_TIMEOUT
+    ) as machine:
+        if originals:
+            with TemporaryDirectory() as directory:
+                for path, expected in originals.items():
+                    local = Path(directory) / "original"
+                    await machine.download_file("/" + path, local)
+                    if local.read_bytes() != expected:
+                        raise UnsupportedMachineSpec(f"Different starting contents for {path}")
+                    local.unlink()
+        for edit in edits:
+            await machine.upload_resource(edit)
+        grade = await grade_empty_in_agent_machine(task, machine)
+    return grade, time.monotonic() - start
 
 
 async def replay(task: TaskSpec, *, image: str | None, incorrect: Path | None) -> None:
@@ -228,15 +271,11 @@ async def replay(task: TaskSpec, *, image: str | None, incorrect: Path | None) -
         worker = tuple(
             file for file in task.resources.worker if backend == Backend.SHELLSIM or file.path.startswith(ROOT_PREFIX)
         )
+        resources = task.resources.model_copy(update={"worker": worker})
+        target = task.model_copy(update={"environment_requirements": environment, "resources": resources})
         async with ShellboxConfig(order=(backend,)).context() as machines:
             for control, edits in controls.items():
-                start = time.monotonic()
-                async with prepare_machine(
-                    environment, worker, machines, RUNTIME, cleanup_timeout=CLEANUP_TIMEOUT
-                ) as machine:
-                    for resource in edits:
-                        await machine.upload_resource(resource)
-                    result = await grade_empty_in_agent_machine(task, machine)
+                result, elapsed = await replay_control(target, machines, edits, {})
                 print(
                     json.dumps(
                         dict(
@@ -245,7 +284,7 @@ async def replay(task: TaskSpec, *, image: str | None, incorrect: Path | None) -
                             control=control,
                             status=result.status,
                             reward=result.reward,
-                            elapsed=time.monotonic() - start,
+                            elapsed=elapsed,
                             diagnostics=result.diagnostics if result.reward is None else None,
                         )
                     ),
@@ -266,15 +305,15 @@ def main() -> None:
     parser.add_argument("--incorrect", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    task = shellsim_task(
-        SmithRow.model_validate_json(args.row.read_bytes()),
+    inputs = SnapshotInputs(
+        row=SmithRow.model_validate_json(args.row.read_bytes()),
         repository=args.repository,
         commit=args.commit,
         dataset_revision=args.dataset_revision,
         packages=tuple(args.package),
         wheels=tuple(args.wheel),
-        test_file=args.test_file,
     )
+    task = shellsim_task(inputs, test_file=args.test_file)
     if args.output:
         args.output.write_text(task.model_dump_json())
     asyncio.run(replay(task, image=args.image, incorrect=args.incorrect))

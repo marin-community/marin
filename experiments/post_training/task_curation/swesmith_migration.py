@@ -20,16 +20,13 @@ import asyncio
 import hashlib
 import json
 import subprocess
-import time
 from collections import Counter, defaultdict
 from enum import StrEnum
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from pydantic import BaseModel, ConfigDict, TypeAdapter
-from rolloutengine.machines import prepare_machine
+from pydantic import BaseModel, TypeAdapter
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.image import TaskResource
@@ -37,7 +34,6 @@ from shellbox.machine import Backend, GuestPathError, MachineStartupRefused, Uns
 from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import AgentMachine, ScriptGrader, TaskSpec
-from taskcompendium.runtime.grading import grade_empty_in_agent_machine
 from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
@@ -48,28 +44,21 @@ from experiments.post_training.task_curation.prebuilt import (
     canonical_cohort,
 )
 from experiments.post_training.task_curation.swesmith_shellsim import (
-    CLEANUP_TIMEOUT,
-    RUNTIME,
     WORKSPACE,
-    SmithRow,
+    Control,
+    SnapshotInputs,
     control_edits,
+    replay_control,
     shellsim_task,
 )
 
 BATCH_ROWS = 16
-EXPECTED = {"empty": 0.0, "oracle": 1.0, "incorrect": 0.0}
+EXPECTED = {Control.EMPTY: 0.0, Control.ORACLE: 1.0, Control.INCORRECT: 0.0}
 SCHEMA = pa.schema([(TASK_SPEC_COLUMN, pa.string()), (TASK_SPEC_SHA256_COLUMN, pa.string())])
 
 
-class Inputs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    row: SmithRow
-    repository: Path
-    commit: str
-    dataset_revision: str
+class Inputs(SnapshotInputs):
     incorrect: Path
-    packages: tuple[str, ...] = ()
-    wheels: tuple[Path, ...] = ()
 
 
 class Verdict(StrEnum):
@@ -82,12 +71,18 @@ class Verdict(StrEnum):
 
 class Replay(BaseModel):
     backend: Backend
-    control: str
+    control: Control
     status: Outcome
     reward: float | None
     elapsed: float
     error: str | None
     edit_sha256: str
+
+
+class Assessment(BaseModel):
+    verdict: Verdict
+    results: list[Replay]
+    error: str | None
 
 
 def verdict(results: list[Replay]) -> Verdict:
@@ -109,33 +104,17 @@ async def _replay(
     task: TaskSpec,
     machines: ShellboxContext,
     backend: Backend,
-    control: str,
+    control: Control,
     edits: tuple[TaskResource, ...],
     originals: dict[str, bytes],
 ) -> Replay:
-    start = time.monotonic()
-    environment = task.environment_requirements
-    runtime = RUNTIME.model_copy(update={"network": environment.network or RUNTIME.network})
-    async with prepare_machine(
-        environment, task.resources.worker, machines, runtime, cleanup_timeout=CLEANUP_TIMEOUT
-    ) as machine:
-        if backend == Backend.DOCKER:
-            with TemporaryDirectory() as directory:
-                for path, expected in originals.items():
-                    local = Path(directory) / "original"
-                    await machine.download_file("/" + path, local)
-                    if local.read_bytes() != expected:
-                        raise UnsupportedMachineSpec(f"Different starting contents for {path}")
-                    local.unlink()
-        for edit in edits:
-            await machine.upload_resource(edit)
-        grade = await grade_empty_in_agent_machine(task, machine)
+    grade, elapsed = await replay_control(task, machines, edits, originals if backend == Backend.DOCKER else {})
     return Replay(
         backend=backend,
         control=control,
         status=grade.status,
         reward=grade.reward,
-        elapsed=time.monotonic() - start,
+        elapsed=elapsed,
         error=grade.error,
         edit_sha256=canonical_sha256([edit.model_dump(mode="json") for edit in edits]),
     )
@@ -154,18 +133,11 @@ async def qualify(
     if environment.working_directory != WORKSPACE or "@sha256:" not in (environment.docker_image or ""):
         raise UnsupportedMachineSpec("Expected a digest-pinned Docker image with a /testbed workspace")
     try:
-        candidate = shellsim_task(
-            inputs.row,
-            repository=inputs.repository,
-            commit=inputs.commit,
-            dataset_revision=inputs.dataset_revision,
-            packages=inputs.packages,
-            wheels=inputs.wheels,
-        )
+        candidate = shellsim_task(inputs)
         controls = control_edits(candidate, inputs.incorrect)
     except (ValueError, subprocess.CalledProcessError) as error:
         raise UnsupportedMachineSpec(str(error)) from error
-    targets = {file.path for file in controls["oracle"]}
+    targets = {file.path for file in controls[Control.ORACLE]}
     originals = {file.path: resource_bytes(file) for file in candidate.resources.worker if file.path in targets}
     for backend, task in ((Backend.DOCKER, source), (Backend.SHELLSIM, candidate)):
         for control, edits in controls.items():
@@ -187,7 +159,7 @@ async def _migrate_task(
     inputs: Inputs,
     machines: dict[Backend, ShellboxContext],
     writer: pq.ParquetWriter,
-) -> tuple[Verdict, list[Replay], str | None]:
+) -> Assessment:
     results: list[Replay] = []
     error = None
     selected = None
@@ -208,7 +180,19 @@ async def _migrate_task(
         writer.write_table(
             pa.Table.from_pydict({TASK_SPEC_COLUMN: [data], TASK_SPEC_SHA256_COLUMN: [digest]}, schema=SCHEMA)
         )
-    return decision, results, error
+    return Assessment(verdict=decision, results=results, error=error)
+
+
+def _summary(counts: dict[tuple[str, str], Counter[Verdict]], unmapped: int) -> dict:
+    return dict(
+        release=SWESMITH_REPAIRED.repo,
+        revision=SWESMITH_REPAIRED.revision,
+        unmapped=unmapped,
+        groups=[
+            dict(repository=repo, environment=env, counts=counter, fraction=counter[Verdict.MATCH] / counter.total())
+            for (repo, env), counter in sorted(counts.items())
+        ],
+    )
 
 
 async def migrate(cohort: Path, plan: dict[str, Inputs], output: Path) -> None:
@@ -236,8 +220,8 @@ async def migrate(cohort: Path, plan: dict[str, Inputs], output: Path) -> None:
                     remaining.remove(source.id)
                     inputs = plan[source.id]
                     group = (inputs.row.repo, canonical_sha256(source.environment_requirements.model_dump(mode="json")))
-                    decision, results, error = await _migrate_task(source, inputs, machines, writer)
-                    counts[group][decision] += 1
+                    assessment = await _migrate_task(source, inputs, machines, writer)
+                    counts[group][assessment.verdict] += 1
                     record = dict(
                         task_id=source.id,
                         source_sha256=row[TASK_SPEC_SHA256_COLUMN],
@@ -246,23 +230,13 @@ async def migrate(cohort: Path, plan: dict[str, Inputs], output: Path) -> None:
                         environment=group[1],
                         commit=inputs.commit,
                         dataset_revision=inputs.dataset_revision,
-                        verdict=decision,
-                        error=error,
-                        results=[r.model_dump(mode="json") for r in results],
+                        **assessment.model_dump(mode="json"),
                     )
                     print(json.dumps(record), file=report, flush=True)
     if remaining:
         raise ValueError(f"Unknown task IDs: {sorted(remaining)}")
     pending.rename(output / TASKS_FILENAME)
-    summary = dict(
-        release=SWESMITH_REPAIRED.repo,
-        revision=SWESMITH_REPAIRED.revision,
-        unmapped=total - len(plan),
-        groups=[
-            dict(repository=repo, environment=env, counts=counter, fraction=counter[Verdict.MATCH] / counter.total())
-            for (repo, env), counter in sorted(counts.items())
-        ],
-    )
+    summary = _summary(counts, total - len(plan))
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
 
