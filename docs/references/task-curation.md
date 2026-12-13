@@ -149,10 +149,10 @@ exact overlap checks.
 A recipe with a `decontamination` block also removes training tasks that pose an evaluation question, before sampling:
 
 ```json
-"decontamination": {"eval_items": "aa-index-v4.1.1-v6+atlas-benchmark-references-v1+r1", "targets": []}
+"decontamination": {"targets": []}
 ```
 
-`eval_items` must name the Data Kit eval item table that the code pins (`ITEMS_VERSION` in `experiments/datakit/decontam/items.py`), so a recipe records which table it was cleaned against. The evaluation side is that table, the recipe's heldout and exclusion panels, and any extra `targets` panels, such as the converted corpora of an eval policy that the item table lacks. A step at `rl-data/decontamination/<name>/<version>` writes `flagged.parquet` (source, task ID, task digest, overlap, and the matched evals and item IDs) and `summary.json`, and selection drops the flagged tasks and counts them as `decontaminated`.
+The evaluation side is the Data Kit eval item table that the code pins (`ITEMS_VERSION` in `experiments/datakit/decontam/items.py`), the recipe's heldout and exclusion panels, and any extra `targets` panels, such as the converted corpora of an eval policy that the item table lacks. A step at `rl-data/decontamination/<name>/<version>` writes Data Kit marks for each source, and selection drops the contaminated tasks and counts them as `decontaminated`.
 
 The match compares normalized 8-token shingles of every user message. Normalization folds Unicode, case, LaTeX layout commands, delimiters and synonyms, so a restatement with other LaTeX or spacing still matches. Template text does not count: shingles that more than five tasks and more than 0.5% of the tasks of one training source hold are dropped from that source and from the questions it is compared with, and shingles that more than five questions of one eval hold are dropped from that eval's questions. A task is flagged when it shares at least half of the smaller remaining shingle set with an evaluation question, so a restatement that changes a few numbers usually still matches. Paraphrases and translations are not caught. The stage runs the post-training path of Data Kit decontamination: each source is written as a normalized source, scored by shingle containment (`marin.datakit.decon_shingles`) and marked by the Data Kit mark step, and the step keeps those records, scores and marks under `sources/`.
 

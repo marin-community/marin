@@ -51,7 +51,6 @@ from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import JudgeSpec
 from zephyr.context import ZephyrContext
 
-from experiments.datakit.decontam.items import ITEMS_VERSION
 from experiments.evaluation.benchmarks.code import sources as code_sources
 from experiments.evaluation.benchmarks.reasoning import sources as reasoning_sources
 from experiments.post_training.rl_compose import sampled_tasks_step
@@ -66,7 +65,6 @@ from experiments.post_training.task_curation.driver import _write_corpus, main
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.selection import (
     FAMILY_CATEGORIES,
-    FLAGGED_FILENAME,
     FULL_VALIDATION_FILENAME,
     HELDOUT_BLEND,
     HELDOUT_FAMILIES,
@@ -676,7 +674,7 @@ def test_selection_drops_tasks_that_pose_evaluation_questions(tmp_path, monkeypa
         validation_per_family=1,
         seed=20261210,
     )
-    settings = plain.model_copy(update={"decontamination": Decontamination(eval_items=ITEMS_VERSION)})
+    settings = plain.model_copy(update={"decontamination": Decontamination()})
     curated = {"fixture:first": admitted_source(tmp_path / "curated", tasks)}
     step = selection_step(curated, settings)
     assert "decontamination" not in selection_step(curated, plain).fingerprint_payload()
@@ -696,12 +694,16 @@ def test_selection_drops_tasks_that_pose_evaluation_questions(tmp_path, monkeypa
     }
     assert {task.id for task in read_tasks(root / TRAIN_FILENAME)} == {"clean", *(task.id for task in generated)}
     decontaminated = tmp_path / "artifacts" / DECONTAMINATION_PREFIX / "decontaminated" / settings.version
-    flagged = pq.read_table(decontaminated / FLAGGED_FILENAME).to_pylist()
-    assert {(row["task_id"], tuple(row["evals"]), tuple(row["item_ids"])) for row in flagged} == {
-        ("restated", ("bench",), ("bench:1",)),
-        ("renumbered", ("bench",), ("bench:1",)),
-        ("panel-copy", ("heldout-0",), ("heldout-0:panel-task",)),
-    }
+    flagged = [
+        row
+        for path in sorted(decontaminated.glob("sources/*/marks/outputs/flagged_sample/*.parquet"))
+        for row in pq.read_table(path).to_pylist()
+    ]
+    assert sorted((tuple(row["matched_evals"]), tuple(row["matched_items"])) for row in flagged) == [
+        (("bench",), ("bench:1",)),
+        (("bench",), ("bench:1",)),
+        (("heldout-0",), ("heldout-0:panel-task",)),
+    ]
 
 
 @pytest.mark.parametrize("with_spare", [True, False])

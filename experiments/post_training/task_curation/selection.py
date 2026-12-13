@@ -79,8 +79,8 @@ VALIDATION_FILENAME = "validation.parquet"
 SUMMARY_FILENAME = "summary.json"
 FULL_VALIDATION_FILENAME = "full_validation.parquet"
 TASK_MANIFEST_FILENAME = "task_manifest.parquet"
-# Training tasks a decontamination artifact flags, keyed by the digest selection compares.
-FLAGGED_FILENAME = "flagged.parquet"
+# Data Kit marks of each source in a decontamination artifact; record IDs are task digests.
+DECONTAMINATION_MARKS = "sources/*/marks/outputs/main/*.parquet"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_JSON_COLUMN = "task_json"
 LOWERED_TASK_SPEC_COLUMN = "lowered_task_spec"
@@ -167,12 +167,11 @@ class Decontamination(BaseModel):
     """Removal of training tasks that pose an evaluation question, before sampling.
 
     The Data Kit eval item table, the recipe's heldout and exclusion panels, and ``targets`` are the evaluation
-    side. ``eval_items`` names the item table the recipe was cleaned against and must match the code.
+    side.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    eval_items: str
     targets: tuple[HeldoutSource, ...] = ()
 
 
@@ -230,7 +229,7 @@ class SelectionConfig:
     heldout: tuple[HeldoutSource, ...]
     output_path: str
     exclusions: tuple[HeldoutSource, ...]
-    # Flagged-task artifact of the decontamination step; omitted from fingerprints of recipes without one.
+    # Data Kit marks of the decontamination step; omitted from fingerprints of recipes without one.
     decontamination: str | None = field(default=None, metadata={"fingerprint_omit_value": None})
 
 
@@ -735,8 +734,12 @@ def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
 
 
 def _flagged_digests(decontamination: str) -> frozenset[str]:
-    rows = _parquet_rows(StoragePath(decontamination) / FLAGGED_FILENAME, "task_digest")
-    return frozenset(row["task_digest"] for row in rows)
+    return frozenset(
+        row["id"]
+        for path in (StoragePath(decontamination) / DECONTAMINATION_MARKS).glob()
+        for row in _parquet_rows(path, "id", "contaminated")
+        if row["contaminated"]
+    )
 
 
 def prepare(config: SelectionConfig) -> None:
@@ -998,7 +1001,7 @@ def task_selection_step(
 ) -> ArtifactStep[Artifact]:
     """Bind admitted sources and fixed evaluation exclusions to a versioned training selection.
 
-    ``decontamination`` is the flagged-task artifact that a recipe with a ``decontamination`` block requires.
+    ``decontamination`` is the Data Kit marks artifact that a recipe with a ``decontamination`` block requires.
     """
     if (recipe.decontamination is None) != (decontamination is None):
         raise ValueError("A decontamination artifact is required exactly when the recipe declares decontamination")
