@@ -360,6 +360,17 @@ SWEBENCH_WORKSPACE = "/testbed"
 SWEBENCH_ENVIRONMENT = "[environment]\nbuild_timeout_sec = 1800.0\ncpus = 4\nmemory = '8G'\nstorage = '10G'\n"
 SWEBENCH_COLLECT = patch_collect_command(SWEBENCH_WORKSPACE)
 SWEBENCH_APPLY = patch_apply_step(SWEBENCH_WORKSPACE)
+FMT_TEST_TARGETS = {
+    "format-test": (2310, 2317, 3248, 3750, 3901),
+    "printf-test": (1683,),
+    "ranges-test": (2457, 3158, 3863),
+    "std-test": (3729,),
+    "xchar-test": (3272,),
+}
+FMT_CONFIGURE = "cmake -B build -S ."
+FMT_BUILD = "cmake --build build --parallel $(nproc) --target"
+# The image ships its own test executables. CTest can run one even when CMake fails to rebuild the submission.
+FMT_BUILD_FAILURE = "{ mkdir -p /logs/verifier && printf '0\\n' > /logs/verifier/reward.txt; exit 1; }"
 # The agent works offline, so it cannot fetch the upstream fix. Its tests run in Harbor's separate verifier: a fresh
 # machine from the same image, with the network they need to install their log parser, which receives the agent's
 # changes as a patch in /logs/artifacts. The patch is taken against the image's whole workspace, so files the image
@@ -382,6 +393,15 @@ SWEBENCH_MULTILINGUAL_EDITS = (
     ),
     PackageEdit(
         "tests/test.sh", 'exec > >(tee "$LOG_FILE") 2>&1\n', f'exec > >(tee "$LOG_FILE") 2>&1\n\n{SWEBENCH_APPLY}'
+    ),
+    *(
+        PackageEdit(
+            "tests/test.sh",
+            f"{FMT_CONFIGURE}\n{FMT_BUILD} {target}\n",
+            f"{FMT_CONFIGURE} || {FMT_BUILD_FAILURE}\n{FMT_BUILD} {target} || {FMT_BUILD_FAILURE}\n",
+            packages=frozenset(f"fmtlib__fmt-{number}" for number in numbers),
+        )
+        for target, numbers in FMT_TEST_TARGETS.items()
     ),
 )
 SWEBENCH_MULTILINGUAL = HarborDataset(
