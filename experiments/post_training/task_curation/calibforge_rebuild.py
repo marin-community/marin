@@ -260,22 +260,6 @@ _BAKE_PINS = MappingProxyType(
 apt packages stay unpinned: the digest-pinned base fixes their repository state."""
 
 
-DEPENDENCY_BAKE_TASKS = frozenset(
-    {
-        "contrastive_solver/optimization_20260617_051646_001",
-        "contrastive_solver/model-training_20260605_015435_004",
-        "contrastive_solver/model-training_20260611_205750_001",
-        "contrastive_solver/machine-learning_20260601_053159_002",
-        "contrastive_solver/data-querying_20260604_194036_001",
-        "contrastive_solver/mathematics_20260514_134238_003",
-        "multi_solver/debugging_20260416_020953_001",
-        "contrastive_solver/security_20260507_093408_001",
-    }
-)
-"""Tasks whose archived verifier installs packages at grade time into the interpreter
-their tests run on. Their recipes' dependency RUNs fold into the base's shared offline
-bake instead of the start-time setup, with the tb2 ones served from dedicated
-dependency venvs in that image."""
 VERIFIER_DEP_DOCKERFILE = "Dockerfile"
 """The build-context path where a verifier-dependency bake declares its recipe."""
 
@@ -581,6 +565,8 @@ class VerifierBakeInput:
     needs: GradeTimeNeeds
     dependency_commands: tuple[str, ...] = ()
     drops_dependency_runs: bool = False
+    setup_uses_network: bool = False
+    """The recipe kept its start-time installs because the bake cannot pin them."""
 
 
 @dataclass
@@ -1282,6 +1268,8 @@ class TaskEvidence:
     payload_sha256: str | None = None
     setup_sha256: str | None = None
     archive_sha256: str | None = None
+    setup_uses_network: bool = False
+    """The recipe kept start-time installs the bake could not pin; setup needs network."""
 
     def to_dict(self) -> dict:
         """The manifest row: only the fields this task's status carries."""
@@ -1360,10 +1348,9 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
     for path, raw in iter_task_payloads(cohort):
         if _exclusion_status(path, excluded) is not None:
             continue
-        dependency_bake = path in DEPENDENCY_BAKE_TASKS
         try:
             base_ref, needs = _task_offline_needs(raw)
-            recipe = rebuild_task(raw, bake_dependencies=dependency_bake)
+            recipe = rebuild_task(raw, bake_dependencies=True)
             # A package the bake cannot pin defers this task, not the cohort.
             for command in needs.pip_commands:
                 pip_packages(command)
@@ -1376,7 +1363,7 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             base_ref=base_ref,
             needs=needs,
             dependency_commands=recipe.dependency_commands,
-            drops_dependency_runs=dependency_bake,
+            drops_dependency_runs=True,
         )
     bakes = cohort_offline_bakes(task for task in first_pass.values() if isinstance(task, VerifierBakeInput))
 
@@ -1390,13 +1377,12 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
         if isinstance(first, DeferredRebuild):
             evidence.append(TaskEvidence(task_id=path, status=DEFERRED, reason=str(first)))
             continue
-        dependency_bake = first.drops_dependency_runs
         base_ref = first.base_ref
         bake = bakes.get(base_ref)
         venv = bake.task_venvs.get(path) if bake is not None else None
         isolate = base_ref.startswith(TB2_BASE)
         try:
-            rebuilt = rebuild_task(raw, bake_dependencies=dependency_bake, isolate_verifier=isolate, venv=venv)
+            rebuilt = rebuild_task(raw, bake_dependencies=True, isolate_verifier=isolate, venv=venv)
             spec = lowered_task_spec(
                 path,
                 rebuilt.task_binary,
@@ -1418,6 +1404,7 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
                 payload_sha256=rebuilt.payload_sha256,
                 setup_sha256=rebuilt.setup_sha256,
                 archive_sha256=hashlib.sha256(rebuilt.task_binary).hexdigest(),
+                setup_uses_network=first.setup_uses_network,
             )
         )
         records.append({"path": path, "source": path, "task_binary": rebuilt.task_binary})
