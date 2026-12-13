@@ -2209,7 +2209,7 @@ def test_worker_publishes_partial_agent_scores_only_after_retries(
             machine.run = grade
             return machine
 
-    async def agent(context, complete):
+    async def agent(_context, complete):
         await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
 
     model, arguments = pi_run(agent)
