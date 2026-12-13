@@ -90,6 +90,7 @@ SCORER_TIMEOUT = 60.0
 CODE_SCORER_TIMEOUT = 330.0
 LEAN_GRADER_MEMORY_MB = 8192
 
+MCQA_OUTPUT_REGEX = "output_regex"
 MCQA_ANSWER_TEMPLATE = "Place your final answer as '{answer_letter}' at the end of your response."
 MCQA_REASONING_ANNOTATION = "\n\n{reasoning effort: efficient}"
 MCQA_TEMPLATE_PLACEHOLDER = re.compile(r"\{(?:answer[_ ]letter|reasoning[_ ]effort(?:\s*:[^{}\r\n]*)?)\}", re.IGNORECASE)
@@ -444,7 +445,7 @@ def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
     template = request.contract.get("template_metadata")
     if not isinstance(template, dict):
         return request
-    pattern = template.get("output_regex")
+    pattern = template.get(MCQA_OUTPUT_REGEX)
     if not isinstance(pattern, str) or r"\{\{" not in pattern:
         return request
     if any("{{" in event.content for event in request.context.events if isinstance(event, TextMessage)):
@@ -484,7 +485,7 @@ def _allow_bare_mcqa_letter(request: BlendRequest) -> BlendRequest:
     template = request.contract.get("template_metadata")
     if not isinstance(template, dict):
         return request
-    pattern = template.get("output_regex")
+    pattern = template.get(MCQA_OUTPUT_REGEX)
     if not isinstance(pattern, str) or (match := MCQA_LETTER_CAPTURE.fullmatch(pattern)) is None:
         return request
     prefix, suffix = match.groups()
@@ -524,9 +525,9 @@ def _record_mcqa_regex_change(
     request: BlendRequest, template: dict[str, Any], original: str, replacement: str, *, reason: str
 ) -> BlendRequest:
     change = NormalizationChange(
-        field="template_metadata.output_regex", reason=reason, original=original, replacement=replacement
+        field=f"template_metadata.{MCQA_OUTPUT_REGEX}", reason=reason, original=original, replacement=replacement
     )
-    contract = {**request.contract, "template_metadata": {**template, "output_regex": replacement}}
+    contract = {**request.contract, "template_metadata": {**template, MCQA_OUTPUT_REGEX: replacement}}
     return replace(request, contract=contract, changes=(*request.changes, change))
 
 
@@ -1111,7 +1112,7 @@ def convert_math(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
 
 def mcqa_reference(contract: Mapping[str, Any]) -> str | None:
     """The gold letter in the row's answer format, for the standard letter grading modes only."""
-    if "output_regex" in (contract.get("template_metadata") or {}):
+    if MCQA_OUTPUT_REGEX in (contract.get("template_metadata") or {}):
         return None
     gold = str(contract.get("expected_answer") or "").strip().upper()
     allowed = {
