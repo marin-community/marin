@@ -734,11 +734,11 @@ def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
 
 
 def _flagged_digests(decontamination: str) -> frozenset[str]:
+    paths = list((StoragePath(decontamination) / DECONTAMINATION_MARKS).glob())
+    if not paths:
+        raise ValueError(f"Decontamination artifact {decontamination} has no marks")
     return frozenset(
-        row["id"]
-        for path in (StoragePath(decontamination) / DECONTAMINATION_MARKS).glob()
-        for row in _parquet_rows(path, "id", "contaminated")
-        if row["contaminated"]
+        row["id"] for path in paths for row in _parquet_rows(path, "id", "contaminated") if row["contaminated"]
     )
 
 

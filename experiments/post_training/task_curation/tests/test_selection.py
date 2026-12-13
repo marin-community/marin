@@ -51,6 +51,7 @@ from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import JudgeSpec
 from zephyr.context import ZephyrContext
 
+from experiments.datakit.decontam.items import ITEMS_RELATIVE
 from experiments.evaluation.benchmarks.code import sources as code_sources
 from experiments.evaluation.benchmarks.reasoning import sources as reasoning_sources
 from experiments.post_training.rl_compose import sampled_tasks_step
@@ -60,7 +61,11 @@ from experiments.post_training.task_curation.campaign import error_chain
 from experiments.post_training.task_curation.datasets.nemo_tool_calls import sources as tool_call_sources
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
-from experiments.post_training.task_curation.decontamination import DECONTAMINATION_PREFIX, selection_step
+from experiments.post_training.task_curation.decontamination import (
+    DECONTAMINATION_PREFIX,
+    DECONTAMINATION_VERSION,
+    selection_step,
+)
 from experiments.post_training.task_curation.driver import _write_corpus, main
 from experiments.post_training.task_curation.pipeline import source_recipe
 from experiments.post_training.task_curation.selection import (
@@ -776,6 +781,25 @@ def lock_fixture(tmp_path):
     corpus = tmp_path / "corpus.json"
     _write_corpus({"first": str(first), "second": str(second)}, [], str(tmp_path / "report.json"), "admitted")
     return directory, definition, corpus, first_tasks
+
+
+def test_eval_items_resolve_under_the_prefix_the_build_runs_with(monkeypatch):
+    monkeypatch.delenv("MARIN_PREFIX", raising=False)
+    step = decontamination_module.eval_items_step()
+    assert step.path("s3://bucket/marin") == f"s3://bucket/marin/{ITEMS_RELATIVE}"
+
+
+def test_lock_records_decontamination_and_rebuilds_when_it_changes(tmp_path, lock_fixture, monkeypatch):
+    items = eval_item_table(tmp_path / "eval-items")
+    monkeypatch.setattr(decontamination_module, "eval_items_step", lambda: items)
+    directory, definition, corpus, _ = lock_fixture
+    definition.write_text(json.dumps({**json.loads(definition.read_text()), "decontamination": {}}))
+    options = {"directory": directory, "artifact_root": str(tmp_path / "artifacts"), "day": date(2026, 12, 12)}
+    lock = lock_task_set("fixture", (str(corpus),), **options)
+    assert lock.decontamination == DECONTAMINATION_VERSION
+    monkeypatch.setattr(lock_command, "DECONTAMINATION_VERSION", "other-items+shingles-v2")
+    rebuilt = lock_task_set("fixture", (), **options)
+    assert (rebuilt.decontamination, rebuilt.version != lock.version) == ("other-items+shingles-v2", True)
 
 
 def test_lock_reuses_build_and_preserves_old_version(tmp_path, lock_fixture):

@@ -18,7 +18,7 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, content_version
 from experiments.post_training.task_curation.campaign import error_chain
-from experiments.post_training.task_curation.decontamination import selection_step
+from experiments.post_training.task_curation.decontamination import DECONTAMINATION_VERSION, selection_step
 from experiments.post_training.task_curation.driver import corpus_sources, source_key
 from experiments.post_training.task_curation.local import artifact_prefix
 from experiments.post_training.task_curation.selection import (
@@ -211,7 +211,10 @@ def _selection(request: LockRequest) -> Resolved:
         rows = {"train": built["training_rows"], "skipped": len(skipped)}
         return {"rows": rows, "content_sha256": content_sha256(root / SELECTION_PREFIX / name / version)}
 
-    return {"sources": pins, "held_out": held_out, "skip_lists": [skip.version for skip in skips]}, build, {}
+    inputs = {"sources": pins, "held_out": held_out, "skip_lists": [skip.version for skip in skips]}
+    if recipe.decontamination is not None:
+        inputs["decontamination"] = DECONTAMINATION_VERSION
+    return inputs, build, {}
 
 
 def _eval_lite(request: LockRequest) -> Resolved:
