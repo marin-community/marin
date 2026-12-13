@@ -141,7 +141,7 @@ def collate_score_centering(
         if (np.exp(scores).sum(axis=-1) > 1 + PROBABILITY_MASS_TOLERANCE).any():
             raise ValueError("behavior top-k probabilities must be normalized over the full vocabulary")
         matched, columns = np.nonzero(ids == np.asarray(response)[active, None])
-        sampled = sampled_logprobs[row, :len(response)].float().numpy()[active]
+        sampled = sampled_logprobs[row, : len(response)].float().numpy()[active]
         if not np.allclose(scores[matched, columns], sampled[matched], rtol=0, atol=1e-4):
             raise ValueError("behavior top-k and sampled-token logprobs disagree for the same token IDs")
 
