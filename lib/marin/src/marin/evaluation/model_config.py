@@ -292,22 +292,22 @@ def load_model_config(path: Path) -> ModelConfig:
         return draccus.load(ModelConfig, handle)
 
 
-def scan_model_configs(root: Path) -> dict[str, ModelConfig]:
-    """Load every ``*.yaml`` under ``root`` into a ``{name: ModelConfig}`` registry.
+def scan_model_config_entries(root: Path) -> dict[str, tuple[Path, ModelConfig]]:
+    """Load every ``*.yaml`` under ``root`` into a ``{name: (path, ModelConfig)}`` registry.
 
     Files and directories whose names start with ``_`` or ``.`` are skipped (``_patterns.yaml``,
     ``README``-adjacent scratch). A ``name`` collision across two files is an error: the catalog keys
     by ``ModelConfig.name``, so a duplicate would silently shadow one entry.
     """
-    configs: dict[str, ModelConfig] = {}
+    entries: dict[str, tuple[Path, ModelConfig]] = {}
     for path in sorted(root.rglob("*.yaml")):
         if any(part.startswith(("_", ".")) for part in path.relative_to(root).parts):
             continue
         config = load_model_config(path)
-        if config.name in configs:
+        if config.name in entries:
             raise ValueError(f"duplicate model name {config.name!r} in catalog: {path} and an earlier file")
-        configs[config.name] = config
-    return configs
+        entries[config.name] = (path, config)
+    return entries
 
 
 def prompt_format(model: ModelConfig) -> PromptFormat:

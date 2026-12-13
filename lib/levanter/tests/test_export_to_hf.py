@@ -22,9 +22,8 @@ from transformers import GPT2Config as HfGpt2Config
 import haliax
 
 import levanter.main.export_lm_to_hf as export_lm_to_hf
-from levanter.testing import tiny_corpus
 from levanter.checkpoint import save_checkpoint
-from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, SAFE_TENSORS_INDEX_NAME
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, SAFE_TENSORS_INDEX_NAME, load_tokenizer
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
 from levanter.models.snowball import SnowballConfig
 from levanter.utils.jax_utils import is_inexact_arrayish, local_cpu_mesh
@@ -43,7 +42,7 @@ class TokenizerlessGpt2Config(Gpt2Config):
         )
 
 
-def test_export_lm_to_hf():
+def test_export_lm_to_hf(local_gpt2_reference):
     model_config = Gpt2Config(
         num_layers=2,
         num_heads=2,
@@ -53,8 +52,7 @@ def test_export_lm_to_hf():
     )
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        data_config = tiny_corpus.tiny_corpus_config(tmpdir)
-        tok = data_config.the_tokenizer
+        tok = load_tokenizer(local_gpt2_reference)
         Vocab = haliax.Axis("vocab", len(tok))
         model = Gpt2LMHeadModel.init(Vocab, model_config, key=jax.random.PRNGKey(0))
         # in our trainer, we only export the trainable params

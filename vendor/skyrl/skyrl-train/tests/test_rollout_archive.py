@@ -54,7 +54,7 @@ from skyrl_train.trajectory_runners.types import (
     TrajectoryID,
 )
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import GraderMachine, ReasoningMarkupPolicy, ScriptGrader
 from torchdata.stateful_dataloader import StatefulDataLoader
 from verifyit.reasoning_markup import ReasoningViolation
@@ -457,8 +457,18 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
     task_row = task_input(lowered_task(task, verifier=True))
     completed = CompletedRollout(rollout, task_row, TrajectoryID("group", 0), "group", 0, 123)
+    deadline_grade = GradeResult(Outcome.INFRA_ERROR, None, failure=GradingFailure.VERIFIER_DEADLINE)
     peer = replace(
-        completed, rollout=replace(rollout, rollout_id="peer", outputs={}), trajectory_id=TrajectoryID("group", 1)
+        completed,
+        rollout=replace(
+            rollout,
+            rollout_id="peer",
+            outputs={},
+            grade=deadline_grade,
+            task_grade=(TaskGradeSource.TASK_GRADING, deadline_grade),
+            grade_from_group=False,
+        ),
+        trajectory_id=TrajectoryID("group", 1),
     )
     try:
         archive.write_group((peer, completed), BatchMetadata(4, "train"), {})
@@ -467,10 +477,12 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     records_uri = run_records_root(str(tmp_path))
     stored = read_rollout(records_uri, attempt_id="attempt", rollout_id="rollout")
     assert stored is not None
-    assert [row.attempt.rollout_id for row in read_rollout_group(records_uri, attempt_id="attempt", group_id="group")] == [
-        "rollout",
-        "peer",
-    ]
+    group = read_rollout_group(records_uri, attempt_id="attempt", group_id="group")
+    assert [row.attempt.rollout_id for row in group] == ["rollout", "peer"]
+    [failed_grade] = group[1].attempt.grades
+    assert (failed_grade.status, failed_grade.score, failed_grade.failure) == (
+        GradeStatus.INFRA_ERROR, None, "verifier_deadline"
+    )
     verdict, group_grade = stored.attempt.grades
     assert (verdict.source, verdict.score, verdict.verdict) == (GraderSource.TASK_GRADING, 3.0, GradeVerdict.PASS)
     assert (verdict.score_min, verdict.score_max) == (1.0, 5.0)

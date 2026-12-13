@@ -89,6 +89,15 @@ its own explicit secrets, even with `INHERIT`, and no cluster credentials. See
 
 ## Source references
 
+OpenBao on the CoreWeave control plane (`openbao.oa.dev`) is Marin's canonical
+secret store; see
+[infra/control-plane/README.md](../../../infra/control-plane/README.md) for
+cluster setup, Vault Secrets Operator (VSO) sync, and authentication. Store and
+read infrastructure secrets with the OpenBao CLI (`bao kv put secret/<path>
+KEY=VALUE` / `bao kv get -field=KEY secret/<path>`); VSO syncs them into
+Kubernetes Secrets mounted as files (for example,
+`file:/run/rigging/secrets/IRIS_SIGNING_KEY`).
+
 In a configuration file, `secret:NAME` looks for the named file in the Rigging
 secrets directory, then the local environment. `file:/path` reads a specific
 file. `env:NAME` reads only the local environment.
@@ -125,8 +134,10 @@ On CoreWeave, `iris-hub` strips any caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
 and automatically mints short-lived temporary WIF credentials via OpenBao OIDC
 for non-sandbox jobs. Rigging prepares a native AWS `credential_process` profile
 (`.aws-credentials` reading `.aws-credential-process.json`) alongside the named
-files; Iris sets `AWS_SHARED_CREDENTIALS_FILE` so boto3, `s3fs`, TensorStore,
-and other native clients all authenticate through `credential_process`. The
+files; Iris sets both `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` to it
+so boto3, `s3fs`, TensorStore, and the AWS C++ SDK under pyarrow all
+authenticate through `credential_process`. The profile also sets
+`s3.addressing_style = virtual`, because CoreWeave rejects path-style requests. The
 output uploader receives only that storage profile and payload, through a
 separate projection of the attempt Secret. Tasks never mount the operator's
 storage Secret.
@@ -168,9 +179,8 @@ CI bootstraps these objects in `iris-ci`. Before the first IaC apply on
 [Pulumi import procedure](https://github.com/marin-community/marin/blob/main/infra/pulumi/README.md#adopting-live-resources).
 The other CoreWeave stacks create them normally. No GCP IAM changes are needed.
 
-Deploy updated controller, worker and task images. For GCP workers, use
-`iris --config <cluster.yaml> controller worker-restart`; see
-[Iris operations](../OPS.md) for deployment commands. Existing running containers
+Deploy updated controller, worker and task images; see
+[Iris operations](../OPS.md) for deployment and restart commands. Existing running containers
 keep their original environment. No HF/W&B cloud resources or grants are needed
 unless an application chooses a cloud reference.
 

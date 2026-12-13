@@ -12,17 +12,16 @@ PersistentVolumeClaim. The `<config.name>-env` Kubernetes Secret (for example,
 
 ## Update a server
 
-Authenticate to GHCR and select the target cluster explicitly:
+Export the CoreWeave S3 Pulumi backend environment and `PULUMI_CONFIG_PASSPHRASE`
+(see [CoreWeave operations](../../docs/ops/coreweave-operations.md#2-running-pulumi-against-coreweave-s3)),
+authenticate to GHCR, and select the target cluster explicitly (`marin-cw` for the
+hub, or `cw-us-east-02a` / `cw-rno2a` / `cw-us-east-08a` for regional senders):
 
 ```bash
 uv sync --all-packages --extra deploy
-pulumi login gs://marin-iac-state
 export KUBECONFIG=~/.kube/coreweave-iris
-export R2_KEY_ID=...
-export R2_KEY_SECRET=...
 docker login ghcr.io
 
-uv run finelog deploy sync-secret <cluster>
 uv run marin-deploy finelog rollout <cluster>
 ```
 
@@ -147,16 +146,16 @@ forward again.
 
 ## Adopt an existing server
 
-Bootstrap the empty stack with the shared KMS provider, then run one import pass:
+With the CoreWeave S3 state environment and `PULUMI_CONFIG_PASSPHRASE` exported,
+initialize the stack with the passphrase secrets provider and run one import pass:
 
 ```bash
-pulumi stack init <cluster> \
-  --secrets-provider="gcpkms://projects/hai-gcp-models/locations/us-central1/keyRings/marin-iac-keyring/cryptoKeys/marin-iac-key"
-pulumi config set finelog:cluster <cluster>
-pulumi config set finelog:import true
-pulumi preview
-pulumi up
-pulumi config rm finelog:import
+pulumi -C infra/finelog stack init <cluster> --secrets-provider=passphrase
+pulumi -C infra/finelog config set --stack <cluster> finelog:cluster <cluster>
+pulumi -C infra/finelog config set --stack <cluster> finelog:import true
+pulumi -C infra/finelog preview --stack <cluster>
+pulumi -C infra/finelog up --stack <cluster>
+pulumi -C infra/finelog config rm --stack <cluster> finelog:import
 ```
 
 The import pass always adopts the existing Deployment and Service. A

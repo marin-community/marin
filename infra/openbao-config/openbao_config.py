@@ -7,7 +7,6 @@ Manages OpenBao configuration that Pulumi can safely preview, reconcile, and pru
 - Static and per-cluster ACL policies (`policies/*.hcl`).
 - Primary-cluster Kubernetes auth roles (`auth/kubernetes/role/*`).
 - Spoke CKS stateless OIDC JWT auth backends and roles (`auth/k8s-<cluster>/*`).
-- GitHub Actions JWT auth backend and branch/environment roles (`auth/github/*`).
 - Human OIDC login roles (`auth/oidc/role/{operator,human-s3}`; `auth/oidc/config`
   remains out-of-band so `oidc_client_secret` never enters Pulumi state).
 - OpenBao Identity OIDC provider, signing key, and CoreWeave WIF roles.
@@ -29,12 +28,9 @@ POLICIES_DIR = Path(__file__).resolve().parent / "policies"
 
 PRIMARY_CLUSTER = "cw-us-east-02a"
 OPENBAO_PUBLIC_URL = "https://openbao.oa.dev"
-GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
-MARIN_GITHUB_REPO = "marin-community/marin"
 
 K8S_AUTH_BACKEND = "kubernetes"
 OIDC_AUTH_BACKEND = "oidc"
-GITHUB_AUTH_BACKEND = "github"
 PKI_PG_CLIENT_BACKEND = "pki_pg_client"
 
 OPERATOR_ADMIN_POLICY = "operator-admin"
@@ -45,8 +41,6 @@ DEFAULT_HUMAN_EMAIL_DOMAIN = "openathena.ai"
 
 WORKLOAD_TOKEN_TTL = 1800
 WORKLOAD_TOKEN_MAX_TTL = 3600
-CI_TOKEN_TTL = 900
-CI_TOKEN_MAX_TTL = 1800
 HUMAN_TOKEN_TTL = 14400
 HUMAN_TOKEN_MAX_TTL = 28800
 CW_OIDC_KEY_NAME = "coreweave"
@@ -56,6 +50,10 @@ PKI_LEAF_TTL = "259200"
 PKI_LEAF_MAX_TTL = "604800"
 
 OIDC_LOCAL_CALLBACK_URI = "http://localhost:8250/oidc/callback"
+OIDC_LOCAL_UI_CALLBACK_URIS: tuple[str, ...] = (
+    "http://127.0.0.1:8200/ui/vault/auth/oidc/oidc/callback",
+    "http://localhost:8200/ui/vault/auth/oidc/oidc/callback",
+)
 OIDC_SCOPES: tuple[str, ...] = ("openid", "email", "profile")
 
 
@@ -91,17 +89,6 @@ class SpokeClusterSpec:
     @property
     def auth_path(self) -> str:
         return f"k8s-{self.name}"
-
-
-@dataclass(frozen=True)
-class GitHubRoleSpec:
-    """One GitHub Actions JWT role strictly pinned to `marin-community/marin`."""
-
-    role_name: str
-    bound_claims: tuple[tuple[str, str], ...]
-    policy: str = "ci-main"
-    token_ttl: int = CI_TOKEN_TTL
-    token_max_ttl: int = CI_TOKEN_MAX_TTL
 
 
 @dataclass(frozen=True)
@@ -142,7 +129,6 @@ STATIC_POLICY_NAMES: tuple[str, ...] = (
     "grafana",
     "cert-manager-dns01",
     "cert-manager-pg-grafana",
-    "ci-main",
     "snapshot-backup",
     CW_HUMAN_S3_POLICY,
 )
@@ -154,17 +140,6 @@ STATIC_PRIMARY_K8S_ROLES: tuple[K8sAuthRoleSpec, ...] = (
     K8sAuthRoleSpec("grafana", "grafana", "grafana", "grafana"),
     K8sAuthRoleSpec("cert-manager-dns01", "cert-manager", "cert-manager-dns01", "cert-manager-dns01"),
     K8sAuthRoleSpec("cert-manager-pg-grafana", "grafana", "cert-manager-pg-client", "cert-manager-pg-grafana"),
-)
-
-GITHUB_ACTIONS_ROLES: tuple[GitHubRoleSpec, ...] = (
-    GitHubRoleSpec(
-        role_name="ci-main",
-        bound_claims=(("repository", MARIN_GITHUB_REPO), ("ref", "refs/heads/main")),
-    ),
-    GitHubRoleSpec(
-        role_name="ci-production",
-        bound_claims=(("repository", MARIN_GITHUB_REPO), ("environment", "production")),
-    ),
 )
 
 CW_OIDC_ROLES: tuple[CwOidcRoleSpec, ...] = (
@@ -247,6 +222,7 @@ def build_pg_client_pki_role_args(spec: PgClientPkiRoleSpec) -> vault.pkisecret.
         allow_bare_domains=True,
         allow_subdomains=False,
         allow_glob_domains=False,
+        allow_wildcard_certificates=False,
         allow_ip_sans=False,
         allow_localhost=False,
         enforce_hostnames=False,
@@ -278,7 +254,6 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
         self.policies = self._create_policies(args)
         self.primary_k8s_roles = self._create_primary_k8s_roles(args.primary_cluster)
         self.spoke_auth_backends, self.spoke_jwt_roles = self._create_spoke_jwt_auth(args)
-        self.github_auth_backend, self.github_roles = self._create_github_auth(args)
         self.human_oidc_roles = self._create_human_oidc_roles(args)
         cw_wif = self._create_cw_wif_oidc(args)
         self.identity_oidc = cw_wif.identity_oidc
@@ -389,48 +364,15 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
                 )
         return backends, roles
 
-    def _create_github_auth(
-        self,
-        args: OpenBaoConfigStackArgs,
-    ) -> tuple[vault.jwt.AuthBackend, dict[str, vault.jwt.AuthBackendRole]]:
-        backend = vault.jwt.AuthBackend(
-            "jwt-backend-github",
-            path=GITHUB_AUTH_BACKEND,
-            type="jwt",
-            oidc_discovery_url=GITHUB_OIDC_ISSUER,
-            bound_issuer=GITHUB_OIDC_ISSUER,
-            opts=self._child_opts(),
-        )
-        roles: dict[str, vault.jwt.AuthBackendRole] = {}
-        for spec in GITHUB_ACTIONS_ROLES:
-            roles[spec.role_name] = vault.jwt.AuthBackendRole(
-                f"github-role-{spec.role_name}",
-                backend=backend.path,
-                role_name=spec.role_name,
-                role_type="jwt",
-                user_claim="actor",
-                bound_audiences=[args.openbao_public_url],
-                bound_claims_type=BOUND_CLAIMS_TYPE_STRING,
-                bound_claims=dict(spec.bound_claims),
-                token_policies=[spec.policy],
-                token_ttl=spec.token_ttl,
-                token_max_ttl=spec.token_max_ttl,
-                opts=self._child_opts(depends_on=[backend, self.policies[spec.policy]]),
-            )
-        return backend, roles
-
     def _create_human_oidc_roles(self, args: OpenBaoConfigStackArgs) -> dict[str, vault.jwt.AuthBackendRole]:
-        redirect_uris = [
-            f"{args.openbao_public_url}/ui/vault/auth/oidc/oidc/callback",
-            OIDC_LOCAL_CALLBACK_URI,
-        ]
+        operator_redirect_uris = [OIDC_LOCAL_CALLBACK_URI, *OIDC_LOCAL_UI_CALLBACK_URIS]
         operator_role = vault.jwt.AuthBackendRole(
             "oidc-role-operator",
             backend=OIDC_AUTH_BACKEND,
             role_name="operator",
             role_type="oidc",
             user_claim="email",
-            allowed_redirect_uris=redirect_uris,
+            allowed_redirect_uris=operator_redirect_uris,
             oidc_scopes=list(OIDC_SCOPES),
             bound_claims_type=BOUND_CLAIMS_TYPE_STRING,
             # pulumi-vault encodes multi-value string claims as comma-separated entries.
@@ -446,7 +388,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             role_name="human-s3",
             role_type="oidc",
             user_claim="email",
-            allowed_redirect_uris=redirect_uris,
+            allowed_redirect_uris=[OIDC_LOCAL_CALLBACK_URI],
             oidc_scopes=list(OIDC_SCOPES),
             bound_claims_type=BOUND_CLAIMS_TYPE_GLOB,
             bound_claims={"email": f"*@{args.human_allowed_email_domain}"},
@@ -469,7 +411,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             algorithm="RS256",
             rotation_period=CW_OIDC_ROTATION_SECONDS,
             verification_ttl=CW_OIDC_ROTATION_SECONDS,
-            allowed_client_ids=["*"],
+            allowed_client_ids=[spec.client_id for spec in CW_OIDC_ROLES],
             opts=self._child_opts(depends_on=[identity_oidc]),
         )
         roles: dict[str, vault.identity.OidcRole] = {}

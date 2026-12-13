@@ -778,12 +778,6 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         name=f"eval-{batch.group_id}-{uuid.uuid4().hex[:8]}",
         resources=ResourceSpec(cpu=_ORCHESTRATOR_CPU, memory=_ORCHESTRATOR_MEMORY, disk=_ORCHESTRATOR_DISK),
         environment=EnvironmentSpec(env_vars=launch_env, secrets=secrets),
-        # Child grader workers can inherit this profile, but cannot elevate a default parent.
-        container_profile=(
-            job_pb2.CONTAINER_PROFILE_PRIVILEGED
-            if any(evaluation.identity.eval_ref.curated is not None for evaluation in batch.evaluations)
-            else job_pb2.CONTAINER_PROFILE_UNSPECIFIED
-        ),
         constraints=constraints,
         egress_allow=batch.egress_allow,
         max_retries_failure=0,

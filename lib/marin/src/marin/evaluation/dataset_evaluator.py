@@ -43,6 +43,7 @@ from marin.evaluation.task_worker import (
     WORKER_TIMEOUT,
     execution_config,
     run_worker,
+    worker_container_profile,
     worker_setup_script,
 )
 from marin.inference.iris import RemoteInferenceSession
@@ -226,7 +227,7 @@ class DatasetEvaluator:
                 env_vars={key: value for key, value in env_vars.items() if key not in secrets},
             ),
             egress_allow=config.deployment.egress(),
-            container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
+            container_profile=worker_container_profile(config.deployment),
             timeout=Duration.from_seconds(WORKER_TIMEOUT),
             max_retries_failure=0,
             tags=job_pb2.JobTags(category=JobCategory.EVALUATION),

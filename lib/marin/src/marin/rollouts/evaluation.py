@@ -102,6 +102,7 @@ from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
+    ScriptGrader,
     TaskSpec,
     VerifyitGrader,
     grader_environment,
@@ -110,7 +111,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.environment import host_variables
 from taskcompendium.submission import conversation_messages
-from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.modes.grade_judge import JudgeConnection, judge_grading_time
 
 logger = logging.getLogger(__name__)
 
@@ -119,19 +120,23 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.12.02"
+EVALUATION_EXECUTION_REVISION = "2026.12.05"
 
 
-# Time for a judge-graded attempt's grading beyond the judge's own transport budget.
+# Time for a judge-graded attempt's grading beyond the time its grader declares.
 JUDGE_GRADING_MARGIN = 30.0
 
 
 def grading_limits(limits: RolloutLimits, task: TaskSpec) -> RolloutLimits:
-    """Extend the run's grading deadline, and the attempt deadline with it, to cover the task judge's budget."""
+    """Extend the run's grading deadline, and the attempt deadline with it, to the time a judged grader declares.
+
+    A script grader declares its own timeout; a verifyit judge may make every call its rubric allows.
+    """
     judge = judge_spec(task.grader)
     if judge is None or limits.verifier_timeout is None:
         return limits
-    needed = max(judge.transport_budget, judge.request_timeout) + JUDGE_GRADING_MARGIN
+    grading_time = task.grader.timeout if isinstance(task.grader, ScriptGrader) else judge_grading_time(judge)
+    needed = grading_time + JUDGE_GRADING_MARGIN
     extension = needed - limits.verifier_timeout
     if extension <= 0:
         return limits

@@ -1040,8 +1040,10 @@ Examples:
     default=None,
     help=(
         "Container security profile (default: CONTAINER_PROFILE_DEFAULT). RESTRICTED hardens "
-        "the container; SANDBOX runs under the cluster's sandbox runtime with only the job's -e variables and no "
-        "workspace bundle; DOCKER_ACCESS and PRIVILEGED are elevated and require admin."
+        "the container; USERNS isolates the pod in an unprivileged Kubernetes user namespace for nested "
+        "bubblewrap sandboxes (CPU-only, Kubernetes-only); SANDBOX runs under the cluster's sandbox "
+        "runtime with only the job's -e variables and no workspace bundle; DOCKER_ACCESS and PRIVILEGED "
+        "are elevated and require admin."
     ),
 )
 @click.option(

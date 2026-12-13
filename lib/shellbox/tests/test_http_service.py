@@ -123,7 +123,7 @@ def test_http_capability_serves_concurrent_requests_and_hides_provider_errors(ca
     asyncio.run(check())
 
 
-def test_forwarded_posts_carry_host_extra_body_over_the_guest_value():
+def test_forwarded_posts_apply_host_body_rewriter_over_the_guest_value():
     received = []
 
     async def upstream(request: HttpRequest) -> HttpResponse:
@@ -142,7 +142,10 @@ def test_forwarded_posts_carry_host_extra_body_over_the_guest_value():
                 routes={"/v1/chat/completions": "/chat/completions"},
                 headers={"Content-Type": "application/json"},
                 timeout=10,
-                extra_body={"provider": {"only": ["together"], "allow_fallbacks": False}},
+                rewrite_body=lambda _path, body: {
+                    **body,
+                    "provider": {"only": ["together"], "allow_fallbacks": False},
+                },
             ),
             httpx.AsyncClient(trust_env=False) as client,
         ):
