@@ -36,8 +36,8 @@ backups to CoreWeave S3, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      default `VaultConnection` pointing to `http://openbao-active.openbao.svc.cluster.local:8200`.
    - `openbao-raft-snapshot` CronJob (`*/15 * * * *`) using a dedicated `openbao-backup`
      ServiceAccount (`snapshot-backup` policy) to take Raft snapshots and upload them to
-     `s3://marin-us-east-02a/openbao-snapshots/` (via `https://cwobject.com` in
-     `Pulumi.cw-us-east-02a.yaml`) with temporary S3 credentials exchanged from a
+     `s3://marin-us-east-02a/openbao-snapshots/` (`iac.buckets.coreweave` owns this location and
+     its 30-day expiry) with temporary S3 credentials exchanged from a
      `cw-openbao-backup` OIDC JWT. `render_openbao.py` prints the Helm values and the snapshot
      manifests for the Helm CLI and `kubectl` path that the live cluster uses
      (`docs/ops/coreweave-operations.md` section 5).

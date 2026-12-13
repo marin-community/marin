@@ -20,9 +20,10 @@ COREWEAVE_ORGANIZATION_ID = "208261"
 COREWEAVE_MULTIPART_ABORT_RULE_ID = "marin-abort-incomplete-mpu"
 COREWEAVE_MULTIPART_EXPIRATION = 7
 
-# OpenBao Raft snapshots (`infra/control-plane/openbao.py`, one every 15 minutes).
+# OpenBao Raft snapshots. `infra/control-plane/openbao.py` uploads one to this location every 15 minutes.
 OPENBAO_SNAPSHOT_BUCKET = "marin-us-east-02a"
-OPENBAO_SNAPSHOT_EXPIRATION = ExpirationRule(id="openbao-snapshots-30d", prefix="openbao-snapshots/", days=30)
+OPENBAO_SNAPSHOT_PREFIX = "openbao-snapshots"
+OPENBAO_SNAPSHOT_EXPIRATION = ExpirationRule(id="openbao-snapshots-30d", prefix=f"{OPENBAO_SNAPSHOT_PREFIX}/", days=30)
 
 # Dedicated CoreWeave S3 bucket holding Pulumi stack state. Workload OIDC roles minted by OpenBao
 # (`infra/control-plane/openbao/bootstrap.sh`) and Belay must be explicitly denied because CoreWeave's

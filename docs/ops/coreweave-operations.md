@@ -247,8 +247,7 @@ The live objects were applied with the Helm CLI and `kubectl`, not by `pulumi up
 uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py helm-values > /tmp/openbao-values.json
 helm upgrade openbao openbao --repo https://openbao.github.io/openbao-helm --version 0.30.8 \
   --kube-context marin-gpu_US-EAST-02A -n openbao -f /tmp/openbao-values.json
-uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py \
-  snapshot-manifests --stack cw-us-east-02a \
+uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py snapshot-manifests \
   | kubectl --context marin-gpu_US-EAST-02A apply -f -
 ```
 

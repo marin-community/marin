@@ -500,10 +500,7 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     assert vault_conn["kind"] == "VaultConnection"
     assert vault_conn["spec"]["address"] == OPENBAO_ACTIVE_SERVICE_URL
 
-    cronjob = build_raft_backup_cronjob_manifest(
-        s3_endpoint="https://cwobject.com",
-        snapshot_s3_uri="s3://marin-us-east-02a/openbao-snapshots/",
-    )
+    cronjob = build_raft_backup_cronjob_manifest()
     pod_spec = cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]
     assert pod_spec["serviceAccountName"] == OPENBAO_BACKUP_SERVICE_ACCOUNT
     assert pod_spec["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}

@@ -5,37 +5,22 @@
 
 The live `cw-us-east-02a` OpenBao objects were applied with the Helm CLI and
 `kubectl`, not by `pulumi up` (the stack is not adopted yet). This prints the
-objects that `OpenBaoStack` declares, for `helm upgrade -f` and `kubectl apply -f`:
+objects that `OpenBaoStack` declares for the `OpenBaoStackArgs` that
+`__main__.py` passes, for `helm upgrade -f` and `kubectl apply -f`:
 
     uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py helm-values
-    uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py \\
-        snapshot-manifests --stack cw-us-east-02a
+    uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py snapshot-manifests
 """
 
 import argparse
 import json
-from pathlib import Path
 
-import yaml
 from openbao import (  # pyrefly: ignore[missing-import]
     OpenBaoStackArgs,
     build_backup_service_account_manifest,
     build_openbao_helm_values,
     build_raft_backup_cronjob_manifest,
 )
-
-CONTROL_PLANE_DIR = Path(__file__).resolve().parent
-CONFIG_PREFIX = "marin-control-plane:"
-
-
-def stack_openbao_args(stack: str) -> OpenBaoStackArgs:
-    """Read the snapshot destination from `Pulumi.<stack>.yaml`."""
-    config = yaml.safe_load((CONTROL_PLANE_DIR / f"Pulumi.{stack}.yaml").read_text())["config"]
-    return OpenBaoStackArgs(
-        r2_endpoint=config[f"{CONFIG_PREFIX}r2Endpoint"],
-        r2_snapshot_bucket=config[f"{CONFIG_PREFIX}r2SnapshotBucket"],
-        r2_snapshot_prefix=config[f"{CONFIG_PREFIX}r2SnapshotPrefix"],
-    )
 
 
 def snapshot_manifests(args: OpenBaoStackArgs) -> dict:
@@ -45,11 +30,7 @@ def snapshot_manifests(args: OpenBaoStackArgs) -> dict:
         "kind": "List",
         "items": [
             build_backup_service_account_manifest(),
-            build_raft_backup_cronjob_manifest(
-                s3_endpoint=args.r2_endpoint,
-                snapshot_s3_uri=args.snapshot_s3_uri,
-                schedule=args.backup_schedule,
-            ),
+            build_raft_backup_cronjob_manifest(schedule=args.backup_schedule),
         ],
     }
 
@@ -58,14 +39,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     subparsers = parser.add_subparsers(dest="output", required=True)
     subparsers.add_parser("helm-values", help="values for `helm upgrade openbao -f`")
-    manifests = subparsers.add_parser("snapshot-manifests", help="ServiceAccount and CronJob for `kubectl apply -f`")
-    manifests.add_argument("--stack", required=True, help="Pulumi stack whose config names the snapshot bucket")
-    args = parser.parse_args()
+    subparsers.add_parser("snapshot-manifests", help="ServiceAccount and CronJob for `kubectl apply -f`")
+    output = parser.parse_args().output
 
-    if args.output == "helm-values":
-        print(json.dumps(build_openbao_helm_values(), indent=2))
+    stack_args = OpenBaoStackArgs()
+    if output == "helm-values":
+        values = build_openbao_helm_values(
+            replicas=stack_args.replicas, raft_data_size_limit=stack_args.raft_data_size_limit
+        )
+        print(json.dumps(values, indent=2))
         return
-    print(json.dumps(snapshot_manifests(stack_openbao_args(args.stack)), indent=2))
+    print(json.dumps(snapshot_manifests(stack_args), indent=2))
 
 
 if __name__ == "__main__":
