@@ -559,3 +559,35 @@ def test_denied_container_relay_limits_host_authority_and_reclaims_listener(tmp_
 
     with socket.create_server(("127.0.0.1", 0)) as listener:
         asyncio.run(check(listener.getsockname()[1]))
+
+
+def test_http_capability_applies_custom_request_timeout():
+    async def check():
+        machine = ProcessMachine()
+
+        async def slow_handler(_request):
+            await asyncio.sleep(0.25)
+            return HttpResponse(200, b'{"ok":true}')
+
+        async with (
+            asyncio.TaskGroup() as service_tasks,
+            serve_http(
+                machine, slow_handler, port=available_port(), task_group=service_tasks, request_timeout=0.05
+            ) as url,
+        ):
+            async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+                timed_out = await client.get(url)
+            assert timed_out.status_code in {502, 504}
+
+        async with (
+            asyncio.TaskGroup() as service_tasks,
+            serve_http(
+                machine, slow_handler, port=available_port(), task_group=service_tasks, request_timeout=2.0
+            ) as url,
+        ):
+            async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+                succeeded = await client.get(url)
+            assert succeeded.status_code == 200
+            assert succeeded.json() == {"ok": True}
+
+    asyncio.run(check())

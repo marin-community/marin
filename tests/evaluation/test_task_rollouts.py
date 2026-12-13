@@ -2686,3 +2686,43 @@ async def test_reuse_reads_a_source_saved_before_attempts_recorded_stop_reasons(
     assert {(attempt["outcome"], attempt["stop_reason"], raw["grade"]["reward"]) for attempt, raw in evidence} == {
         ("graded", "stop", 1)
     }
+
+
+def test_episode_limits_preserves_larger_run_model_turn_timeout():
+    base_run = RolloutLimits(
+        max_turns=1,
+        max_total_tokens=None,
+        model_turn_timeout=7200,
+        tool_turn_timeout=30,
+        total_turn_timeout=7200,
+        attempt_timeout=7500,
+        verifier_timeout=300,
+        cleanup_timeout=60,
+    )
+    operation = AgentEpisode(
+        harness=ShellAgent(),
+        limits=EpisodeLimits(
+            max_turns=None,
+            max_total_tokens=None,
+            model_turn_timeout=600,
+            total_turn_timeout=None,
+            verifier_timeout=None,
+            attempt_timeout=14400,
+        ),
+    )
+    inputs = EpisodeInputs(agent_timeout=3600, verifier_timeout=600)
+
+    resolved = evaluation.episode_limits(base_run, operation, inputs)
+    assert resolved.model_turn_timeout == 7200
+    assert resolved.total_turn_timeout == 3600
+    assert resolved.verifier_timeout == 600
+    assert resolved.tool_turn_timeout == 30
+
+    smaller_run = base_run.model_copy(update={"model_turn_timeout": 120})
+    assert evaluation.episode_limits(smaller_run, operation, inputs).model_turn_timeout == 600
+
+    unset_task = AgentEpisode(
+        harness=ShellAgent(),
+        limits=operation.limits.model_copy(update={"model_turn_timeout": None}),
+    )
+    assert evaluation.episode_limits(base_run, unset_task, inputs).model_turn_timeout == 7200

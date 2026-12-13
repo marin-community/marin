@@ -692,3 +692,34 @@ def test_pi_harness_accepts_only_the_tasks_http_mcp_servers(providers, error):
     else:
         with pytest.raises(error):
             harness.check(spec, rollout_limits())
+
+
+async def test_pi_relay_extends_http_timeout_to_cover_model_turn_timeout(monkeypatch):
+    monkeypatch.setattr("rolloutengine.agents.pi.agent.HTTP_SERVICE_REQUEST_TIMEOUT", 0.05)
+    monkeypatch.setattr("rolloutengine.agents.pi.agent.RELAY_TIMEOUT_MARGIN", 0.5)
+
+    async def slow_model(_request):
+        await asyncio.sleep(0.2)
+        return turn("done")
+
+    async def tokenize(_payload):
+        return {"count": 2, "tokens": [1, 2]}
+
+    machine = SimulatedPiMachine(available_port(), 1)
+    options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=8192,
+        relay_port=machine.port,
+    )
+    rollout = await harness_rollout(
+        pi_harness(options, tokenize),
+        task(),
+        slow_model,
+        limits=rollout_limits(max_turns=None, model_turn_timeout=2.0),
+        machine=machine,
+        trace=TraceMode.MESSAGES,
+    )
+    assert rollout.stop_reason == "stop"
+    assert [len(conversation.steps) for conversation in rollout.conversations] == [1]

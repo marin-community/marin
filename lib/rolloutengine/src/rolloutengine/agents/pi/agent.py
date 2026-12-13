@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
+from shellbox.http_service import REQUEST_TIMEOUT as HTTP_SERVICE_REQUEST_TIMEOUT
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
@@ -40,6 +41,8 @@ PI_HARNESS = "pi"
 PROVIDER = "hosted_vllm"
 """Pi's provider name for the policy model, Harbor's name for a hosted vLLM endpoint."""
 RELAY_PORT = 8788
+RELAY_TIMEOUT_MARGIN = 30.0
+"""Slack added above the model-turn deadline so RolloutEngine's turn timeout fires before the HTTP relay's 504."""
 """The task machine's loopback port of the model relay: Harbor's candidate-model relay port."""
 API_KEY = "EMPTY"
 """The credential that Pi sends. The relay ignores it; the policy model's credentials stay on the host."""
@@ -486,7 +489,11 @@ async def run_pi(
         return turn
 
     relay = ModelRelay(relayed_complete, tokenize)
-    async with serve_model_relay(context.machine, relay, port=options.relay_port):
+    turn_budget = context.limits.model_turn_timeout or context.limits.total_turn_timeout
+    relay_timeout = (
+        max(HTTP_SERVICE_REQUEST_TIMEOUT, turn_budget + RELAY_TIMEOUT_MARGIN) if turn_budget is not None else None
+    )
+    async with serve_model_relay(context.machine, relay, port=options.relay_port, request_timeout=relay_timeout):
         await agent.setup()
         if options.setup_timeout is not None:
             context.begin_turn_budget()
