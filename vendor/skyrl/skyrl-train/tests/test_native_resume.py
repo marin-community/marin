@@ -3,11 +3,11 @@
 import pickle
 from pathlib import Path
 
+import loguru
 import pytest
 import ray
 import torch
 import torch.distributed as dist
-from loguru import logger
 
 from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
 from skyrl_train.config.utils import get_default_config
@@ -186,11 +186,11 @@ def test_latest_reports_lost_progress_after_interrupted_first_save(tmp_path, tra
     policy.mkdir(parents=True)
     (policy / "shard.distcp").write_bytes(b"partial")
     errors = []
-    sink = logger.add(lambda message: errors.append(message.record["extra"]), level="ERROR")
+    sink = loguru.logger.add(lambda message: errors.append(message.record["extra"]), level="ERROR")
     try:
         assert trainer_factory(tmp_path).load_checkpoints() == (0, None)
     finally:
-        logger.remove(sink)
+        loguru.logger.remove(sink)
     assert any(
         error.get("checkpoint_dir") == "global_step_5" and error.get("marker") == str(tmp_path / LATEST_CHECKPOINT_FILE)
         for error in errors
