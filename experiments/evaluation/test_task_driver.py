@@ -260,14 +260,24 @@ def iris_submission(monkeypatch):
         yield client, requests
 
 
-def test_submission_serializes_iris_timeout_and_separates_connection_secrets(iris_submission, driver_config):
+@pytest.mark.parametrize(
+    ("order", "expected_profile"),
+    [
+        ((Backend.LOCAL,), job_pb2.CONTAINER_PROFILE_USERNS),
+        ((Backend.IRIS,), job_pb2.CONTAINER_PROFILE_UNSPECIFIED),
+    ],
+)
+def test_submission_serializes_iris_timeout_and_separates_connection_secrets(
+    iris_submission, driver_config, order, expected_profile
+):
     client, requests = iris_submission
     connections = {SOLVER_ENDPOINT: "https://solver.invalid/scoped/secret-token", SOLVER_API_KEY: "secret-solver-key"}
+    config = driver_config.model_copy(update={"deployment": ShellboxConfig(order=order)})
     job = submit_evaluation(
         client,
         ("s3://fixture/corpus",),
         "s3://fixture/results",
-        driver_config,
+        config,
         name="evaluation",
         resources=ResourceSpec(cpu=2, memory="4g", disk="8g"),
         timeout=73,
@@ -276,7 +286,7 @@ def test_submission_serializes_iris_timeout_and_separates_connection_secrets(iri
     (request,) = requests
     assert job.job_id.to_wire() == request.name
     assert request.timeout.milliseconds == 73_000
-    assert request.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
+    assert request.container_profile == expected_profile
     assert request.tags == job_pb2.JobTags(category="evaluation")
     assert not request.resources.HasField("device")
     for name, value in connections.items():

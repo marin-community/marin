@@ -29,7 +29,6 @@ from iris.cluster.controller.auth import (
     TASK_ROLE,
     WORKER_ROLE,
     create_controller_auth,
-    finelog_token_provider,
     mint_worker_token,
     request_auth_policy,
 )
@@ -461,7 +460,7 @@ def test_launch_job_auto_mints_storage_creds_and_strips_caller_cw_keys(
         resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
         environment=job_pb2.EnvironmentConfig(
             secrets={"CW_KEY_ID": "static-caller-key", "CW_KEY_SECRET": "static-caller-secret", "HF_TOKEN": "hf-1"},
-            env_vars={"CW_KEY_ID": "env-caller-key", "CW_KEY_SECRET": "env-caller-secret", "KEEP": "yes"},
+            env_vars={"KEEP": "yes"},
         ),
         replicas=1,
     )
@@ -481,9 +480,7 @@ def test_launch_job_auto_mints_storage_creds_and_strips_caller_cw_keys(
     assert stored.environment.secrets["CW_KEY_ID"] == "AKIA-cw-task-user"
     assert stored.environment.secrets["CW_KEY_SECRET"] == "secret-cw-task-user-43200"
     assert stored.environment.secrets["HF_TOKEN"] == "hf-1"
-    assert "CW_KEY_ID" not in stored.environment.env_vars
-    assert "CW_KEY_SECRET" not in stored.environment.env_vars
-    assert stored.environment.env_vars["KEEP"] == "yes"
+    assert dict(stored.environment.env_vars) == {"KEEP": "yes"}
 
 
 def test_launch_job_sandbox_strips_cw_keys_without_minting(
@@ -526,9 +523,8 @@ def test_finelog_token_provider_mints_finelog_audience_jwt() -> None:
         cluster_name="marin",
         signing_key_pem=keypair.private_pem,
     )
-    assert auth.jwt_manager is not None
-    provider = finelog_token_provider(auth.jwt_manager, cluster_name="marin")
-    token = provider.get_token()
+    assert auth.finelog_token_provider is not None
+    token = auth.finelog_token_provider.get_token()
     claims = pyjwt.decode(token, keypair.public_pem, algorithms=["EdDSA"], audience=FINELOG_AUDIENCE, issuer="marin")
     assert claims["sub"] == "marin"
     assert claims["aud"] == FINELOG_AUDIENCE

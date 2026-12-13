@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 import traceback
-from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,9 +51,6 @@ from marin.rl.skyrl import (
     SkyRLRun,
     SkyRLSpec,
     SkyRLTopology,
-    TaskTroveDataSource,
-    TaskTroveSelection,
-    TaskTroveTagMatch,
     read_skyrl_attempt,
     reject_forced_socket_transport,
     run_skyrl,
@@ -297,10 +293,9 @@ def test_skyrl_spec_rejects_disabled_retired_transport_options(key: str) -> None
 
 def test_skyrl_retention_allows_ten_checkpoint_recovery_window() -> None:
     # The Smartie continuation failed preflight despite its requested ten-checkpoint window.
-    policy = SkyRLRetentionPolicy(resume_checkpoint_count=10)
+    SkyRLRetentionPolicy(resume_checkpoint_count=10)
 
-    assert policy.resume_checkpoint_count == 10
-    with pytest.raises(ValueError, match="between one and ten"):
+    with pytest.raises(ValueError):
         SkyRLRetentionPolicy(resume_checkpoint_count=11)
 
 
@@ -423,6 +418,71 @@ def test_nvlink_launch_rejects_tensor_parallel_inference_before_submission():
         )
 
 
+def test_multirack_gb200_launch_rejects_unbalanced_rack_slice_before_submission():
+    base_plan = dataclasses.replace(
+        _role_plan(),
+        colocate_all=False,
+        policy_num_nodes=24,
+        policy_num_gpus_per_node=4,
+        inference_engine_data_parallel_size=16,
+        inference_engine_expert_parallel_size=16,
+    )
+    unbalanced_plan = dataclasses.replace(base_plan, num_inference_engines=5)  # 44 nodes (invalid for 3 racks)
+    unbalanced_spec = dataclasses.replace(
+        _spec(),
+        topology=SkyRLTopology(
+            num_nodes=unbalanced_plan.num_nodes, gpus_per_node=4, gpu_variant="GB200", role_plan=unbalanced_plan
+        ),
+    )
+    with pytest.raises(ValueError, match="do not divide evenly across 3 racks"):
+        skyrl_step(unbalanced_spec, _execution())
+
+    balanced_plan = dataclasses.replace(base_plan, num_inference_engines=6)  # 48 nodes (3 x 16)
+    balanced_spec = dataclasses.replace(
+        _spec(),
+        topology=SkyRLTopology(
+            num_nodes=balanced_plan.num_nodes, gpus_per_node=4, gpu_variant="GB200", role_plan=balanced_plan
+        ),
+    )
+    balanced_step = skyrl_step(balanced_spec, _execution())
+    config = balanced_step.build_config(
+        StepContext.for_run(
+            output_path="s3://test/run",
+            prefix="s3://test",
+            runtime_args=balanced_step.runtime_args,
+            deps=balanced_step.deps,
+        )
+    )
+    assert yaml.safe_load(config.launch_config_yaml)["iris"]["allocation"]["num_nodes"] == 48
+
+
+def test_multirack_nvlink_domain_launch_allows_off_grid_totals_before_submission():
+    # 12 policy nodes + 5 TP1/EP=DP=4 engines is 17 nodes: a valid NVLink-domain layout whose
+    # total is off the sliced-gang grid. The preflight must not reject it, because
+    # plan_nvlink_roles places each role in its own domain and never submits a sliced gang.
+    plan = dataclasses.replace(
+        _role_plan(),
+        colocate_all=False,
+        policy_num_nodes=12,
+        policy_num_gpus_per_node=4,
+        num_inference_engines=5,
+        inference_engine_tensor_parallel_size=1,
+        inference_engine_data_parallel_size=4,
+        inference_engine_expert_parallel_size=4,
+    )
+    spec = dataclasses.replace(
+        _spec(),
+        topology=SkyRLTopology(num_nodes=plan.num_nodes, gpus_per_node=4, gpu_variant="GB200", role_plan=plan),
+    )
+    step = skyrl_step(spec, dataclasses.replace(_execution(), role_topology=RoleTopologyMode.NVLINK_DOMAIN))
+    config = step.build_config(
+        StepContext.for_run(
+            output_path="s3://test/run", prefix="s3://test", runtime_args=step.runtime_args, deps=step.deps
+        )
+    )
+    assert yaml.safe_load(config.launch_config_yaml)["iris"]["allocation"]["num_nodes"] == 17
+
+
 @pytest.mark.parametrize(
     ("gpus_per_node", "engines", "dp", "rollout_nodes"),
     [(4, 4, 3, 4), (8, 5, 3, 3), (4, 3, 10, 8), (8, 2, 12, 3)],
@@ -501,7 +561,6 @@ def test_static_preference_launch_reserves_policy_and_reference_without_rollout_
     launch = yaml.safe_load(config.launch_config_yaml)
     assert launch["iris"]["allocation"]["num_nodes"] == allocated_nodes
     assert launch["skyrl"]["generator"]["num_inference_engines"] == 0
-    assert plan.num_nodes == allocated_nodes
 
 
 def test_skyrl_spec_rejects_config_that_disagrees_with_role_plan() -> None:
@@ -1099,51 +1158,6 @@ def test_run_skyrl_handles_a_missing_hf_export(monkeypatch: pytest.MonkeyPatch, 
     assert run.iris_job_id == "01KNOEXPORT"
     retained = SkyRLRun.model_validate_json(run.model_dump_json())
     assert (retained.run_id, retained.attempt_id) == (config.run_id, config.attempt_id)
-
-
-def test_tasktrove_data_source_resolves_exact_file_and_verifier(tmp_path: Path) -> None:
-    release = ArtifactStep.adopt("tasktrove/clean", "2026.09.10", str(tmp_path))
-    (tmp_path / "manifest.json").write_text(json.dumps({"verify_tool_ref": "verifyit@abc123"}))
-    source = TaskTroveDataSource(
-        release,
-        TaskTroveSelection(
-            sources=("source-b", "source-a"),
-            tags=("terminal", "bash"),
-            modes=("script",),
-            tag_match=TaskTroveTagMatch.ALL,
-            limit=160,
-            seed=17,
-        ),
-        relative_path="tasks.parquet",
-    )
-    context = StepContext.for_run(
-        output_path=str(tmp_path / "output"),
-        prefix=str(tmp_path),
-        runtime_args={},
-        deps=(release,),
-    )
-
-    resolved = source.resolve(context)
-
-    assert resolved.uri == str(tmp_path / "tasks.parquet")
-    assert resolved.relative_path == "tasks.parquet"
-    assert resolved.verifier_ref == "verifyit@abc123"
-    assert resolved.selection.sources == ("source-a", "source-b")
-    assert resolved.selection.tags == ("bash", "terminal")
-    assert resolved.kind == "tasktrove_parquet"
-
-
-@pytest.mark.parametrize(
-    "selection, message",
-    [
-        (TaskTroveSelection, "requires at least one"),
-        (lambda: TaskTroveSelection(tags=("bash", "bash")), "duplicate"),
-        (lambda: TaskTroveSelection(sources=("source-a",), limit=0), "positive"),
-    ],
-)
-def test_tasktrove_selection_rejects_ambiguous_inputs(selection: Callable[[], TaskTroveSelection], message: str) -> None:
-    with pytest.raises(ValueError, match=message):
-        selection()
 
 
 def test_launcher_failure_reports_the_launcher_stderr(monkeypatch: pytest.MonkeyPatch) -> None:

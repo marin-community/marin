@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 from iris.cluster.setup_scripts import default_setup_script
+from iris.rpc import job_pb2
 from levanter.compat.hf_checkpoints import load_tokenizer
 from openai import AsyncOpenAI
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -23,7 +24,8 @@ from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
-from shellbox.machine import NetworkPolicy
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.evaluation.spec import EpisodeAgent, PiAgent
 from transformers import PreTrainedTokenizerBase
@@ -60,7 +62,6 @@ backs off between retries, and the session's model-turn timeout bounds them all.
 # Records carry these as agent provenance, keyed by agent kind. Bump a harness's revision when its prompts,
 # parsing, tools or options change, and every revision when episode scoring changes, so runs get new identities
 # instead of resuming older episodes; chat runs do not carry them.
-# tests/evaluation/test_harness_revisions.py pins each revision to a digest of its harness's sources.
 EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
     {"shell": "2026.12.04.4", "terminus-2": "2026.12.04.2", PI_HARNESS: "2026.12.04.2", "mini-swe-agent": "2026.12.04.2"}
 )
@@ -144,6 +145,13 @@ def worker_setup_script(config: EvaluationRunConfig) -> str:
         packages=("marin-core", "marin-shellbox"),
         extras=config.deployment.extras(),
         python_version=WORKER_PYTHON,
+    )
+
+
+def worker_container_profile(deployment: ShellboxConfig) -> job_pb2.ContainerProfile:
+    """Request USERNS when the deployment uses in-pod bubblewrap."""
+    return (
+        job_pb2.CONTAINER_PROFILE_USERNS if Backend.LOCAL in deployment.order else job_pb2.CONTAINER_PROFILE_UNSPECIFIED
     )
 
 

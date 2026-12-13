@@ -92,7 +92,16 @@ BROAD_TRIGGERS = LOCAL_BROAD_TRIGGERS | CI_BROAD_TRIGGERS
 
 _NATIVE_CONFIG = ("vendor/skyrl/cloud/iris/", "vendor/skyrl/skyrl-train/skyrl_train/config/")
 _SKYRL_SOURCES = ("vendor/skyrl/", "lib/skyrlrecipe/")
-MARIN_NATIVE_CONFIG_TESTS = {
+TEST_WORKFLOWS = (
+    ".github/workflows/marin-integration.yaml",
+    ".github/workflows/marin-skyrl-cpu-nightly.yaml",
+    ".github/workflows/ops-pulumi-rollout.yaml",
+    ".github/workflows/rust-checks.yaml",
+    ".github/workflows/shared-grader-unit.yaml",
+    ".github/workflows/unified-unit.yaml",
+)
+MARIN_TEST_INPUTS = {
+    "tests/infra/ci/test_workflow_credentials.py": TEST_WORKFLOWS,
     "tests/rl/test_skyrl.py": (
         *_NATIVE_CONFIG,
         "vendor/skyrl/marinskyrl/checkpoint_paths.py",
@@ -563,7 +572,7 @@ def classify(
 
         forced.update(scope for scope, inputs in EXTERNAL_TEST_INPUTS.items() if filepath in inputs)
 
-        for owner, prefixes in MARIN_NATIVE_CONFIG_TESTS.items():
+        for owner, prefixes in MARIN_TEST_INPUTS.items():
             if filepath.startswith(prefixes) and (repo_root / owner).exists():
                 direct_tests["marin"].append(owner)
 

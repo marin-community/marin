@@ -12,6 +12,7 @@ import pulumi_vault as vault
 import pytest
 import yaml
 from openbao_config import (  # pyrefly: ignore[missing-import]
+    CW_OIDC_ROLES,
     OPENBAO_PUBLIC_URL,
     POLICIES_DIR,
     OpenBaoConfigStack,
@@ -89,8 +90,9 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
     mocks = _RecordingMocks()
     pulumi.runtime.set_mocks(mocks, preview=False)
 
+    args = _load_checked_in_args()
     provider = vault.Provider("openbao-test", address=OPENBAO_PUBLIC_URL, skip_child_token=True)
-    stack = OpenBaoConfigStack("openbao-config", _load_checked_in_args(), vault_provider=provider)
+    stack = OpenBaoConfigStack("openbao-config", args, vault_provider=provider)
 
     def _assert_auth_bindings(_ids: list[str]) -> None:
         # Never manage auth/oidc/config or KV secret values in Pulumi state.
@@ -107,24 +109,23 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
             assert len(names) == 1 and "*" not in names[0]
             assert len(namespaces) == 1 and "*" not in namespaces[0]
 
+        jwt_backends = {r.inputs["path"] for r in mocks.resources if r.typ == "vault:jwt/authBackend:AuthBackend"}
+        assert jwt_backends == {spoke.auth_path for spoke in args.spokes}
+
         jwt_roles = {
             (r.inputs["backend"], r.inputs["roleName"]): r.inputs
             for r in mocks.resources
             if r.typ == "vault:jwt/authBackendRole:AuthBackendRole"
         }
-        assert jwt_roles[("github", "ci-main")]["boundClaims"] == {
-            "repository": "marin-community/marin",
-            "ref": "refs/heads/main",
-        }
-        assert jwt_roles[("github", "ci-production")]["boundClaims"] == {
-            "repository": "marin-community/marin",
-            "environment": "production",
-        }
-        assert "email" in jwt_roles[("oidc", "operator")]["boundClaims"]
+        operator_oidc = jwt_roles[("oidc", "operator")]
+        assert "email" in operator_oidc["boundClaims"]
+        assert "http://localhost:8250/oidc/callback" in operator_oidc["allowedRedirectUris"]
+        assert all("openbao.oa.dev/ui/" not in uri for uri in operator_oidc["allowedRedirectUris"])
         human_s3 = jwt_roles[("oidc", "human-s3")]
         assert human_s3["tokenPolicies"] == ["cw-human-s3"]
         assert human_s3["boundClaimsType"] == "glob"
         assert human_s3["boundClaims"] == {"email": "*@openathena.ai"}
+        assert human_s3["allowedRedirectUris"] == ["http://localhost:8250/oidc/callback"]
 
         # Spoke JWT roles require audience "vault" and a concrete K8s serviceaccount subject.
         for (backend, _role_name), inputs in jwt_roles.items():
@@ -134,8 +135,8 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
                 assert "*" not in inputs["boundSubject"]
 
     return pulumi.Output.all(
-        stack.github_auth_backend.id,
         *(_r.id for _r in stack.primary_k8s_roles.values()),
+        *(_r.id for _r in stack.spoke_jwt_roles.values()),
         *(_r.id for _r in stack.human_oidc_roles.values()),
     ).apply(_assert_auth_bindings)
 
@@ -157,10 +158,18 @@ def test_openbao_config_stack_enforces_hardened_pki_client_roles() -> pulumi.Out
             assert pki_role.inputs["clientFlag"] is True
             assert pki_role.inputs["allowIpSans"] is False
             assert pki_role.inputs["allowLocalhost"] is False
+            assert pki_role.inputs["allowWildcardCertificates"] is False
             assert pki_role.inputs["noStore"] is True
             assert int(pki_role.inputs["maxTtl"]) <= 604800
 
-    return pulumi.Output.all(*(_r.id for _r in stack.pki_roles.values())).apply(_assert_pki_roles)
+        oidc_keys = {r.inputs["name"]: r.inputs for r in mocks.resources if r.typ == "vault:identity/oidcKey:OidcKey"}
+        assert set(oidc_keys["coreweave"]["allowedClientIds"]) == {spec.client_id for spec in CW_OIDC_ROLES}
+        assert "*" not in oidc_keys["coreweave"]["allowedClientIds"]
+
+    return pulumi.Output.all(
+        stack.cw_oidc_key.id,
+        *(_r.id for _r in stack.pki_roles.values()),
+    ).apply(_assert_pki_roles)
 
 
 def test_primary_cluster_threads_into_spoke_roles_and_spokes_parser_validates_booleans() -> None:

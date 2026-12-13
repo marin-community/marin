@@ -533,6 +533,8 @@ class ControllerAuth:
     verifier: TokenVerifier | None = None
     provider: str | None = None
     worker_token_provider: TokenProvider | None = None
+    # Mints this controller's Finelog JWTs (``aud="finelog"``, ``sub`` = cluster name).
+    finelog_token_provider: TokenProvider | None = None
     jwt_manager: JwtTokenManager | None = None
     optional: bool = False
     # Verifies IAP's signed-header assertion to authenticate tokenless callers
@@ -695,6 +697,7 @@ def create_controller_auth(
     worker_token_provider = RefreshingTokenProvider(
         mint_worker_token(jwt_mgr), lambda _token: mint_worker_token(jwt_mgr)
     )
+    finelog_token_provider = _finelog_token_provider(jwt_mgr, cluster_name=cluster_name)
 
     # Inbound federation trust: a dedicated verifier over the configured peer keys.
     # When present, the request verifier accepts both control-plane tokens and (via
@@ -714,6 +717,7 @@ def create_controller_auth(
         return ControllerAuth(
             verifier=request_verifier,
             worker_token_provider=worker_token_provider,
+            finelog_token_provider=finelog_token_provider,
             jwt_manager=jwt_mgr,
             role_policy=_build_role_policy(auth_config, None),
             allowed_submitters=allowed_submitters,
@@ -787,6 +791,7 @@ def create_controller_auth(
         verifier=request_verifier,
         provider=provider,
         worker_token_provider=worker_token_provider,
+        finelog_token_provider=finelog_token_provider,
         jwt_manager=jwt_mgr,
         optional=optional,
         iap_assertion_verifier=iap_assertion_verifier,
@@ -815,7 +820,7 @@ def mint_worker_token(jwt_mgr: JwtTokenManager) -> str:
     return jwt_token
 
 
-def finelog_token_provider(jwt_mgr: JwtTokenManager, *, cluster_name: str) -> RefreshingTokenProvider:
+def _finelog_token_provider(jwt_mgr: JwtTokenManager, *, cluster_name: str) -> RefreshingTokenProvider:
     """Mint and refresh short-lived EdDSA JWTs (``aud="finelog"``) for Finelog RPCs."""
 
     def _mint(_previous: str = "") -> str:
