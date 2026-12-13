@@ -450,14 +450,13 @@ def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
     if any("{{" in event.content for event in request.context.events if isinstance(event, TextMessage)):
         return request
     repaired = pattern.replace(r"\{\{", r"\{").replace(r"\}\}", r"\}")
-    change = NormalizationChange(
-        field="template_metadata.output_regex",
+    return _record_mcqa_regex_change(
+        request,
+        template,
+        pattern,
+        repaired,
         reason="Match the single braces the prompt shows; the regex kept its str.format template's doubled braces",
-        original=pattern,
-        replacement=repaired,
     )
-    contract = {**request.contract, "template_metadata": {**template, "output_regex": repaired}}
-    return replace(request, contract=contract, changes=(*request.changes, change))
 
 
 MCQA_DECORATIONS = (
@@ -511,15 +510,24 @@ def _allow_bare_mcqa_letter(request: BlendRequest) -> BlendRequest:
         repaired = f"{pattern}|{final_line}"
         if label:
             repaired += rf"|(?m:\b{label}[ \t]*{bare}$)"
-        change = NormalizationChange(
-            field="template_metadata.output_regex",
+        return _record_mcqa_regex_change(
+            request,
+            template,
+            pattern,
+            repaired,
             reason="Accept a bare option letter after an answer label or alone on the final line",
-            original=pattern,
-            replacement=repaired,
         )
-        contract = {**request.contract, "template_metadata": {**template, "output_regex": repaired}}
-        return replace(request, contract=contract, changes=(*request.changes, change))
     return request
+
+
+def _record_mcqa_regex_change(
+    request: BlendRequest, template: dict[str, Any], original: str, replacement: str, *, reason: str
+) -> BlendRequest:
+    change = NormalizationChange(
+        field="template_metadata.output_regex", reason=reason, original=original, replacement=replacement
+    )
+    contract = {**request.contract, "template_metadata": {**template, "output_regex": replacement}}
+    return replace(request, contract=contract, changes=(*request.changes, change))
 
 
 def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
