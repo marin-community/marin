@@ -95,6 +95,5 @@ The [packed CP5 qualification](https://wandb.ai/marin-community/score-centering-
 and [Grug cost study](https://github.com/marin-community/marin-logbooks/issues/13)
 describe earlier training revisions and workloads. Their timing results apply
 to those versions. The [Snowball experiments](https://github.com/yonromai/marin/blob/14dae4c5e21179fd1b664e97ae6104b21837d6cd/docs/reports/score-centering-tim.md)
-measured 8.61% more wall time for full SC on one allocation with fixed
-weights and synthetic advantages. This does not establish the cost or
-learning effect on a new training run.
+used fixed weights and synthetic advantages for their matched cost check.
+These experiments leave the cost and learning effect on a new run open.

@@ -354,7 +354,7 @@ class GroupAdmissionPolicy:
         self.student_topk_width = student_topk_width
 
     def has_required_candidates(self, group: GeneratedGroup) -> bool:
-        """Can this rollout supply the candidate scores required by today's objective?"""
+        """Only full centering requires queued groups to carry the current candidate width."""
         return self.student_topk_width is None or _has_behavior_topk(group.trajectory_batch, self.student_topk_width)
 
     def evaluate(self, group: GeneratedGroup) -> AdmissionDecision:
