@@ -44,9 +44,9 @@ from experiments.post_training.task_curation.calibforge_rebuild import (
     VERIFIER_LOG_DIR,
     VERIFIER_STDOUT_TAIL_BYTES,
     DeferredRebuild,
+    VerifierBakeInput,
     _evidence_manifest,
     _rebuild_cohort,
-    agent_machine_test_wrapper,
     cohort_offline_bakes,
     grade_time_needs,
     lowered_task_spec,
@@ -422,8 +422,10 @@ def test_a_dependency_task_folds_its_recipe_runs_into_the_base_bake():
     needs = {task_id: grade_time_needs(_UBUNTU_DEP_TEST_SH), "other": grade_time_needs(_UBUNTU_DEP_TEST_SH)}
     bakes = cohort_offline_bakes(
         [
-            (task_id, rebuilt.base_ref, needs[task_id], rebuilt.dependency_commands, True),
-            ("other", plain.base_ref, needs["other"], (), False),
+            VerifierBakeInput(
+                task_id, rebuilt.base_ref, needs[task_id], rebuilt.dependency_commands, drops_dependency_runs=True
+            ),
+            VerifierBakeInput("other", plain.base_ref, needs["other"]),
         ]
     )
     commands = bakes[rebuilt.base_ref].commands
@@ -458,11 +460,12 @@ def test_tb2_dependency_tasks_serve_from_a_venv_in_the_shared_image():
         task_c: grade_time_needs(_TB2_DUCKDB_TEST_SH),
     }
     recipe = ("DEBIAN_FRONTEND=noninteractive apt-get update", "pip3 install numpy")
+    tb2 = "aweaiteam/calibforge:tb2-verifier-base-v1@x"
     bakes = cohort_offline_bakes(
         [
-            (task_a, "aweaiteam/calibforge:tb2-verifier-base-v1@x", needs[task_a], recipe, True),
-            (task_b, "aweaiteam/calibforge:tb2-verifier-base-v1@x", needs[task_b], (), True),
-            (task_c, "aweaiteam/calibforge:tb2-verifier-base-v1@x", needs[task_c], (), True),
+            VerifierBakeInput(task_a, tb2, needs[task_a], recipe, drops_dependency_runs=True),
+            VerifierBakeInput(task_b, tb2, needs[task_b], drops_dependency_runs=True),
+            VerifierBakeInput(task_c, tb2, needs[task_c], drops_dependency_runs=True),
         ]
     )
     bake = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"]
@@ -500,9 +503,9 @@ def test_tb2_tasks_strip_the_verifier_from_the_agent_path_and_isolate_the_interp
 def test_the_dependency_venv_points_the_grader_and_the_agent_copy_at_it():
     """The grader's interpreter path is the venv; the isolation setup copies that venv."""
     task_id = "contrastive_solver/optimization_20260617_051646_001"
-    bake = cohort_offline_bakes([(task_id, TB2_BASE + "x", grade_time_needs(_TB2_NUMPY_TEST_SH), (), True)])[
-        TB2_BASE + "x"
-    ]
+    bake = cohort_offline_bakes(
+        [VerifierBakeInput(task_id, TB2_BASE + "x", grade_time_needs(_TB2_NUMPY_TEST_SH), drops_dependency_runs=True)]
+    )[TB2_BASE + "x"]
     venv_name = bake.task_venvs[task_id]
     members = {
         "environment/Dockerfile": (
@@ -534,10 +537,14 @@ def test_the_dependency_venv_points_the_grader_and_the_agent_copy_at_it():
     assert f"copy_source={VERIFIER_DEPS_ROOT}/{venv_name}" in initialize
 
 
-def test_the_wrapper_puts_the_verifier_python_back_on_the_verifier_path():
-    wrapper = agent_machine_test_wrapper("/app")
-    assert 'export PATH="/opt/verifier/bin:$PATH"' in wrapper
-    assert wrapper.index('export PATH="/opt/verifier/bin:$PATH"') < wrapper.index('bash "$(dirname')
+def test_the_wrapper_puts_the_verifier_python_back_on_the_verifier_path(tmp_path):
+    """The verifier runs with /opt/verifier/bin first on PATH even though the agent PATH drops it."""
+    staged = staged_fixture()
+    stub = "#!/bin/bash\nprintf '%s' \"$PATH\" > " + str(tmp_path / "verifier-path.txt") + "\nexit 0\n"
+    status, _, _ = run_wrapper(staged, stub, tmp_path)
+    assert status == 0
+    verifier_path = (tmp_path / "verifier-path.txt").read_text()
+    assert verifier_path.startswith("/opt/verifier/bin:")
 
 
 def test_rebuild_cohort_bakes_uvx_graders_and_shares_recipes(tmp_path):
@@ -631,7 +638,7 @@ def tb2_task() -> bytes:
 
 def test_grade_time_needs_parses_the_uvx_bootstrap():
     needs = grade_time_needs(_UVX_TEST_SH)
-    assert needs.apt_commands == ("DEBIAN_FRONTEND=noninteractive apt-get install -y curl",)
+    assert needs.apt_packages == frozenset({"curl"})
     assert needs.installs_uv is True
     assert needs.uvx_specs == ("-p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5",)
     assert needs.pip_commands == ()
@@ -657,14 +664,14 @@ def test_grade_time_needs_parses_pip_and_apt_only_graders():
     )
     needs = grade_time_needs(pip_only)
     assert needs.pip_commands == ("pip3 install --no-cache-dir --break-system-packages pytest pytest-json-ctrf",)
-    assert not needs.apt_commands and not needs.installs_uv and not needs.uvx_specs
+    assert not needs.apt_packages and not needs.installs_uv and not needs.uvx_specs
 
     apt_only = (
         "#!/bin/bash\napt-get update\napt-get install -y curl python3-pytest\n"
         "python3 -m pytest /tests/test_outputs.py -rA\n"
     )
     needs = grade_time_needs(apt_only)
-    assert needs.apt_commands == ("DEBIAN_FRONTEND=noninteractive apt-get install -y curl python3-pytest",)
+    assert needs.apt_packages == frozenset({"curl", "python3-pytest"})
     assert needs.needs_bake
 
 
@@ -703,13 +710,12 @@ def test_cohort_bakes_share_one_uvx_build_per_base():
     slim = "python:3.13-slim-bookworm@x"
     bakes = cohort_offline_bakes(
         [
-            ("a", ubuntu, grade_time_needs(_UVX_TEST_SH), (), False),
-            ("b", ubuntu, grade_time_needs(with_numpy), (), False),
-            ("c", slim, grade_time_needs(_UVX_TEST_SH), (), False),
+            (VerifierBakeInput("a", ubuntu, grade_time_needs(_UVX_TEST_SH))),
+            (VerifierBakeInput("b", ubuntu, grade_time_needs(with_numpy))),
+            (VerifierBakeInput("c", slim, grade_time_needs(_UVX_TEST_SH))),
         ]
     )
     # Tasks a and b share the ubuntu union build; task c builds from its own base.
-    assert bakes[ubuntu].commands == bakes[slim].commands or True  # distinct bases, distinct builds
     assert bakes[ubuntu].commands != bakes[slim].commands
     commands = bakes[ubuntu].commands
     assert any("apt-get install -y --no-install-recommends" in command for command in commands)
@@ -732,8 +738,8 @@ def test_cohort_bakes_merge_pip_packages_per_base_interpreter():
     ubuntu = "ubuntu:24.04@x"
     bakes = cohort_offline_bakes(
         [
-            ("apt", ubuntu, grade_time_needs(_UBUNTU_DEP_TEST_SH), (), False),
-            ("pip", ubuntu, grade_time_needs(pip_only), (), False),
+            VerifierBakeInput("apt", ubuntu, grade_time_needs(_UBUNTU_DEP_TEST_SH)),
+            VerifierBakeInput("pip", ubuntu, grade_time_needs(pip_only)),
         ]
     )
     commands = bakes[ubuntu].commands
@@ -745,14 +751,21 @@ def test_cohort_bakes_merge_pip_packages_per_base_interpreter():
 
 
 def test_cohort_bakes_pin_unpinned_grade_time_packages():
-    bakes = cohort_offline_bakes([("a", "ubuntu:24.04@x", grade_time_needs(_UBUNTU_DEP_TEST_SH), (), False)])
+    bakes = cohort_offline_bakes([VerifierBakeInput("a", "ubuntu:24.04@x", grade_time_needs(_UBUNTU_DEP_TEST_SH))])
     pip_command = next(command for command in bakes["ubuntu:24.04@x"].commands if "pip3 install" in command)
     assert "pytest==8.4.1" in pip_command and "numpy==2.2.6" in pip_command
 
 
 def test_tb2_pip_bakes_target_the_verifier_interpreter():
     bakes = cohort_offline_bakes(
-        [("tb2", "aweaiteam/calibforge:tb2-verifier-base-v1@x", grade_time_needs(_TB2_NUMPY_TEST_SH), (), True)]
+        [
+            VerifierBakeInput(
+                "tb2",
+                "aweaiteam/calibforge:tb2-verifier-base-v1@x",
+                grade_time_needs(_TB2_NUMPY_TEST_SH),
+                drops_dependency_runs=True,
+            )
+        ]
     )
     commands = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].commands
     venv_command = next(command for command in commands if command.startswith("uv venv"))
@@ -767,7 +780,14 @@ def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
         "/tests/test_outputs.py -rA\n"
     )
     bakes = cohort_offline_bakes(
-        [("torch", "aweaiteam/calibforge:tb2-verifier-base-v1@x", grade_time_needs(torch_test), (), True)]
+        [
+            VerifierBakeInput(
+                "torch",
+                "aweaiteam/calibforge:tb2-verifier-base-v1@x",
+                grade_time_needs(torch_test),
+                drops_dependency_runs=True,
+            )
+        ]
     )
     venv_command = next(
         command for command in bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].commands if "torch" in command

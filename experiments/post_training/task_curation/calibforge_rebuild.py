@@ -211,13 +211,6 @@ VERIFIER_STDOUT_TAIL_BYTES = 12288
 UV_INSTALL_COMMAND = "curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh"
 """The astral uv bootstrap the archived graders run; it must also run at build time."""
 
-VERIFIER_BOOTSTRAP_INSTALLS = (
-    "DEBIAN_FRONTEND=noninteractive apt-get update && "
-    "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates",
-    UV_INSTALL_COMMAND,
-)
-"""The offline uvx builds' bootstrap: curl for the archived install script, then uv itself."""
-
 
 def isolation_setup(venv_prefix: str | None) -> tuple[str, ...]:
     """Setup lines shielding the verifier tree from the agent on the tb2 base.
@@ -233,48 +226,21 @@ def isolation_setup(venv_prefix: str | None) -> tuple[str, ...]:
         select = (f"if [ -d {venv_prefix} ]; then", f"  copy_source={venv_prefix}", "fi")
     return (
         "# Shield the verifier tree and give the agent's python its own venv copy.",
-        "if [ -d /opt/verifier ] && [ -L /usr/local/bin/python3 ]; then",
-        "  copy_source=/opt/verifier",
+        f"if [ -d {VERIFIER_TREE} ] && [ -L /usr/local/bin/python3 ]; then",
+        f"  copy_source={VERIFIER_TREE}",
         *select,
-        '  cp -a "$copy_source" /opt/agent-python',
+        f'  cp -a "$copy_source" {AGENT_PYTHON_ROOT}',
         "  for link in /usr/local/bin/python /usr/local/bin/python3 /usr/local/bin/python3.13; do",
         '    if [ -L "$link" ]; then',
-        '      ln -sf /opt/agent-python/bin/python3 "$link"',
+        f'      ln -sf {AGENT_PYTHON_ROOT}/bin/python3 "$link"',
         "    fi",
         "  done",
-        "  chmod -R a-w /opt/verifier /opt/verifier-deps /opt/uv/python",
+        f"  chmod -R a-w {VERIFIER_TREE} {VERIFIER_DEPS_ROOT} {MANAGED_PYTHON_ROOT}",
         "fi",
     )
 
 
-_ISOLATION_SETUP = isolation_setup(None)
-
-
-def _tb2_verifier_install(*packages: str) -> str:
-    return f"uv pip install --python {TB2_VERIFIER_PYTHON} {' '.join(packages)}"
-
-
-def _ubuntu_verifier_install(*packages: str) -> str:
-    return (
-        "apt-get update && apt-get install -y python3-pip"
-        f" && pip3 install --no-cache-dir --break-system-packages {' '.join(packages)}"
-    )
-
-
 _BAKE_NUMPY = "numpy==2.2.6"
-_UBUNTU_PYTEST_NUMPY = _ubuntu_verifier_install("pytest==8.4.1", "pytest-json-ctrf==0.3.5")
-
-
-def _tb2_torch_install() -> str:
-    # The PyPI 2.5.1 wheel drags in the CUDA stack (9.1 GB with the base), past the
-    # provider's 5 GB snapshot cap; these are 2-CPU machines, so the bake pins the
-    # same version's CPU wheel from the project's own index instead.
-    return (
-        "uv pip install --python "
-        + TB2_VERIFIER_PYTHON
-        + " --extra-index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu"
-    )
-
 
 _BAKE_PINS = MappingProxyType(
     {
@@ -287,17 +253,6 @@ _BAKE_PINS = MappingProxyType(
 """Pins the bake applies to unpinned pip packages it installs at build time.
 
 apt packages stay unpinned: the digest-pinned base fixes their repository state."""
-
-
-def _pin_dependency_install(command: str) -> str:
-    """Version-pin the unpinned pip packages of one build-time install when the bake knows them."""
-    pinned = []
-    for token in command.split():
-        if token in _BAKE_PINS and "=" not in token and not token.startswith("-"):
-            pinned.append(_BAKE_PINS[token])
-        else:
-            pinned.append(token)
-    return " ".join(pinned)
 
 
 DEPENDENCY_BAKE_TASKS = frozenset(
@@ -313,9 +268,9 @@ DEPENDENCY_BAKE_TASKS = frozenset(
     }
 )
 """Tasks whose archived verifier installs packages at grade time into the interpreter
-their tests run on. The 2026.12.11 release baked each of these into its own image
-build; v5 folds them into their base's shared offline bake instead, with the tb2 ones
-served from dedicated dependency venvs in that image."""
+their tests run on. Their recipes' dependency RUNs fold into the base's shared offline
+bake instead of the start-time setup, with the tb2 ones served from dedicated
+dependency venvs in that image."""
 VERIFIER_DEP_DOCKERFILE = "Dockerfile"
 """The build-context path where a verifier-dependency bake declares its recipe."""
 
@@ -329,7 +284,7 @@ def bake_recipe_dockerfile(base_ref: str, installs: tuple[str, ...]) -> str:
 class GradeTimeNeeds:
     """What one archived verifier downloads at grade time, parsed from its ``test.sh``."""
 
-    apt_commands: tuple[str, ...] = ()
+    apt_packages: frozenset[str] = frozenset()
     installs_uv: bool = False
     pip_commands: tuple[str, ...] = ()
     uvx_specs: tuple[str, ...] = ()
@@ -337,7 +292,7 @@ class GradeTimeNeeds:
 
     @property
     def needs_bake(self) -> bool:
-        return bool(self.apt_commands or self.installs_uv or self.pip_commands or self.uvx_specs)
+        return bool(self.apt_packages or self.installs_uv or self.pip_commands or self.uvx_specs)
 
 
 _APT_INSTALL = re.compile(r"apt-get\s+install\s+(.*)$")
@@ -407,19 +362,6 @@ def _uvx_spec(statement: str, assignments: Mapping[str, str]) -> str:
     return " ".join(spec)
 
 
-def _apt_install_command(statement: str) -> str | None:
-    """The build-time form of one grade-time apt-get install segment, or None for updates."""
-    if "install" not in statement:
-        return None
-    match = _APT_INSTALL.search(statement)
-    assert match is not None
-    packages = re.split(r"\s*(?:&&|\|\||;|#|>|$)", match.group(1), maxsplit=1)[0].strip()
-    tokens = [token for token in packages.split() if token not in {"-qq", "-y"}]
-    if not tokens:
-        return None
-    return "DEBIAN_FRONTEND=noninteractive apt-get install -y " + " ".join(tokens)
-
-
 def grade_time_needs(test_sh: str) -> GradeTimeNeeds:
     """Parse one archived verifier's grade-time downloads out of its ``test.sh``.
 
@@ -428,7 +370,7 @@ def grade_time_needs(test_sh: str) -> GradeTimeNeeds:
     pytest runs. A download the lowering cannot express defers the task instead of
     approximating it.
     """
-    apt: list[str] = []
+    apt: set[str] = set()
     pip: list[str] = []
     uvx: list[str] = []
     installs_uv = False
@@ -444,9 +386,7 @@ def grade_time_needs(test_sh: str) -> GradeTimeNeeds:
         if _UNKNOWN_NETWORK.search(statement):
             raise DeferredRebuild("requires_offline_bake_support:" + statement[:60])
         if re.search(r"\bapt-get\b", statement):
-            command = _apt_install_command(statement)
-            if command is not None and command not in apt:
-                apt.append(command)
+            apt |= _apt_install_packages(statement)
         elif "astral.sh/uv" in statement and "| sh" in statement:
             installs_uv = True
         elif re.match(r"^(?:\"?\$\{?CF_UVX_BIN\}?\"?|(?:\$HOME/\.local/bin/)?uvx)\b", statement):
@@ -455,7 +395,7 @@ def grade_time_needs(test_sh: str) -> GradeTimeNeeds:
             pip.append(statement)
         elif re.search(r"\bcurl\b|\bwget\b", statement):
             raise DeferredRebuild("requires_offline_bake_support:" + statement[:60])
-    return GradeTimeNeeds(tuple(apt), installs_uv, tuple(pip), tuple(uvx))
+    return GradeTimeNeeds(frozenset(apt), installs_uv, tuple(pip), tuple(uvx))
 
 
 _VERIFIER_PACKAGE_FLAGS = MappingProxyType(
@@ -509,13 +449,23 @@ def pip_packages_of(dependency_commands: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(packages)
 
 
+_APT_TRANSIENT_FLAGS = frozenset({"-qq", "-y"})
+"""apt flags that carry no package and drop out of the bake's merged install."""
+
+
+def _apt_install_packages(statement: str) -> set[str]:
+    """The packages one apt-get install segment names."""
+    match = _APT_INSTALL.search(statement)
+    if match is None:
+        return set()
+    return {token for token in match.group(1).split() if token not in _APT_TRANSIENT_FLAGS}
+
+
 def _apt_packages_of(dependency_commands: tuple[str, ...]) -> set[str]:
     """The apt packages of one recipe's dependency RUN segments."""
     packages: set[str] = set()
     for command in dependency_commands:
-        match = _APT_INSTALL.search(command)
-        if match is not None:
-            packages.update(token for token in match.group(1).split() if token not in {"-qq", "-y"})
+        packages |= _apt_install_packages(command)
     return packages
 
 
@@ -582,9 +532,91 @@ class BaseBake:
     """Per-task dependency venv names (tb2 only); equal package sets share one venv."""
 
 
-def cohort_offline_bakes(
-    tasks: Iterable[tuple[str, str, GradeTimeNeeds, tuple[str, ...], bool]],
-) -> dict[str, BaseBake]:
+@dataclass(frozen=True)
+class VerifierBakeInput:
+    """One task's contribution to its base's shared offline bake."""
+
+    task_id: str
+    base_ref: str
+    needs: GradeTimeNeeds
+    dependency_commands: tuple[str, ...] = ()
+    drops_dependency_runs: bool = False
+
+
+@dataclass
+class _BaseNeeds:
+    """What one base's shared bake must provide, collected across its tasks."""
+
+    apt: set[str] = field(default_factory=set)
+    uvx_warms: set[str] = field(default_factory=set)
+    interpreter_packages: dict[str, str] = field(default_factory=dict)
+    venvs: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
+    needs_uv: bool = False
+
+
+def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNeeds]:
+    """Union every task's grade-time downloads and recipe dependency packages per base."""
+    needs: dict[str, _BaseNeeds] = {}
+    for task in tasks:
+        base = needs.setdefault(task.base_ref, _BaseNeeds())
+        base.apt |= task.needs.apt_packages
+        if task.drops_dependency_runs:
+            base.apt |= _apt_packages_of(task.dependency_commands)
+        if task.needs.installs_uv or task.needs.uvx_specs:
+            base.needs_uv = True
+        if task.needs.uvx_specs:
+            uvx_binary = "uvx" if task.base_ref.startswith(TB2_BASE) else '"$HOME/.local/bin/uvx"'
+            base.uvx_warms.update(f"{uvx_binary} {spec} pytest --version" for spec in task.needs.uvx_specs)
+        if task.base_ref.startswith(TB2_BASE) and task.drops_dependency_runs:
+            packages = (
+                *pip_packages_of(task.dependency_commands),
+                *(p for command in task.needs.pip_commands for p in pip_packages(command)),
+            )
+            if packages:
+                base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
+            continue
+        packages = list(p for command in task.needs.pip_commands for p in pip_packages(command))
+        if task.drops_dependency_runs:
+            packages.extend(pip_packages_of(task.dependency_commands))
+        for package in packages:
+            name = package.partition("==")[0]
+            known = base.interpreter_packages.get(name)
+            if known is not None and known != package:
+                raise DeferredRebuild("requires_conflict_free_verifier_packages:" + name)
+            base.interpreter_packages[name] = package
+    return needs
+
+
+def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
+    """The Dockerfile RUN commands of one base's shared offline bake."""
+    commands: list[str] = []
+    apt = set(base.apt)
+    if base.interpreter_packages and not re.search(r"python:", base_ref) and not base_ref.startswith(TB2_BASE):
+        apt.add("python3-pip")
+    if apt or base.needs_uv:
+        merged = sorted(apt | {"curl", "ca-certificates"})
+        commands.append(
+            "DEBIAN_FRONTEND=noninteractive apt-get update && "
+            "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends " + " ".join(merged)
+        )
+    if base.needs_uv:
+        commands.append(UV_INSTALL_COMMAND)
+        commands.extend(sorted(base.uvx_warms))
+    if base.interpreter_packages:
+        packages = tuple(sorted(base.interpreter_packages.values()))
+        if base_ref.startswith(TB2_BASE):
+            commands.append(_tb2_install(packages, python=TB2_VERIFIER_PYTHON))
+        else:
+            commands.append(_system_pip_install(base_ref, packages))
+    task_venvs: dict[str, str] = {}
+    for packages, task_ids in sorted(base.venvs.items()):
+        venv = VerifierVenv(name=_venv_name(packages), packages=packages)
+        commands.append(venv.install)
+        task_venvs.update({task_id: venv.name for task_id in task_ids})
+    return BaseBake(commands=tuple(commands), task_venvs=MappingProxyType(task_venvs))
+
+
+def cohort_offline_bakes(tasks: Iterable[VerifierBakeInput]) -> dict[str, BaseBake]:
     """One offline bake per base, shared by every task on that base.
 
     Each base's build unions the grade-time needs of all its tasks: the apt packages,
@@ -596,86 +628,7 @@ def cohort_offline_bakes(
     the grader points at that venv's python and the isolation setup copies it for the
     agent, so no task's environment conflicts with another's.
     """
-    parsed: dict[str, tuple[str, GradeTimeNeeds, tuple[str, ...], bool]] = {}
-    for task_id, base_ref, needs, dependency_commands, drops_dependency_runs in tasks:
-        assert task_id not in parsed, task_id
-        parsed[task_id] = (base_ref, needs, dependency_commands, drops_dependency_runs)
-
-    apt_packages: dict[str, set[str]] = {}
-    uvx_warms: dict[str, list[str]] = {}
-    uv_bases: set[str] = set()
-    interpreter_packages: dict[str, dict[str, str]] = {}
-    venv_sets: dict[str, dict[tuple[str, ...], list[str]]] = {}
-    for task_id, (base_ref, needs, dependency_commands, drops_dependency_runs) in parsed.items():
-        apt = apt_packages.setdefault(base_ref, set())
-        for command in needs.apt_commands:
-            match = _APT_INSTALL.search(command)
-            assert match is not None
-            apt.update(token for token in match.group(1).split() if token not in {"-qq", "-y"})
-        if drops_dependency_runs:
-            apt.update(_apt_packages_of(dependency_commands))
-        if needs.installs_uv or needs.uvx_specs:
-            uv_bases.add(base_ref)
-        if needs.uvx_specs:
-            uvx_binary = "uvx" if base_ref.startswith(TB2_BASE) else '"$HOME/.local/bin/uvx"'
-            warms = uvx_warms.setdefault(base_ref, [])
-            for spec in needs.uvx_specs:
-                warm = f"{uvx_binary} {spec} pytest --version"
-                if warm not in warms:
-                    warms.append(warm)
-        if base_ref.startswith(TB2_BASE) and drops_dependency_runs:
-            packages = (
-                *pip_packages_of(dependency_commands),
-                *(p for command in needs.pip_commands for p in pip_packages(command)),
-            )
-            if packages:
-                sets = venv_sets.setdefault(base_ref, {})
-                sets.setdefault(tuple(sorted(set(packages))), []).append(task_id)
-            continue
-        packages = list(p for command in needs.pip_commands for p in pip_packages(command))
-        if drops_dependency_runs:
-            packages.extend(pip_packages_of(dependency_commands))
-        pins = interpreter_packages.setdefault(base_ref, {})
-        for package in packages:
-            name = package.partition("==")[0]
-            known = pins.get(name)
-            if known is not None and known != package:
-                raise DeferredRebuild("requires_conflict_free_verifier_packages:" + name)
-            pins[name] = package
-
-    bakes: dict[str, BaseBake] = {}
-    for base_ref in sorted({base for base, _, _, _ in parsed.values()}):
-        commands: list[str] = []
-        apt = apt_packages.get(base_ref, set())
-        if (
-            base_ref in interpreter_packages
-            and not re.search(r"python:", base_ref)
-            and not base_ref.startswith(TB2_BASE)
-        ):
-            apt.add("python3-pip")
-        if apt or base_ref in uv_bases:
-            merged = sorted(apt | {"curl", "ca-certificates"})
-            commands.append(
-                "DEBIAN_FRONTEND=noninteractive apt-get update && "
-                "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends " + " ".join(merged)
-            )
-        if base_ref in uv_bases:
-            commands.append(UV_INSTALL_COMMAND)
-            commands.extend(sorted(uvx_warms.get(base_ref, ())))
-        pins = interpreter_packages.get(base_ref)
-        if pins:
-            packages = tuple(sorted(pins.values()))
-            if base_ref.startswith(TB2_BASE):
-                commands.append(_tb2_install(packages, python=TB2_VERIFIER_PYTHON))
-            else:
-                commands.append(_system_pip_install(base_ref, packages))
-        task_venvs: dict[str, str] = {}
-        for packages, task_ids in sorted(venv_sets.get(base_ref, {}).items()):
-            name = _venv_name(packages)
-            commands.append(VerifierVenv(name=name, packages=packages).install)
-            task_venvs.update({task_id: name for task_id in task_ids})
-        bakes[base_ref] = BaseBake(commands=tuple(commands), task_venvs=MappingProxyType(task_venvs))
-    return bakes
+    return {base_ref: _render_base_bake(base_ref, base) for base_ref, base in _collect_base_needs(tasks).items()}
 
 
 def agent_machine_test_wrapper(workdir: str) -> str:
@@ -1185,11 +1138,15 @@ def lowered_task_spec(
 
     venv_python = f"{VERIFIER_DEPS_ROOT}/{verifier_venv}/bin/python" if verifier_venv is not None else None
     environment_variables = {"PATH": AGENT_PATH} if isolate_verifier else {}
+    common = {
+        "capabilities": ("shell", "filesystem"),
+        "command_semantics": CommandSemantics.LINUX_PROCESS,
+        "environment_variables": environment_variables,
+        "working_directory": workdir,
+        "setup_commands": (f"sh {SETUP_ROOT}/{setup_script}",),
+    }
     if dep_installs:
         requirements = EnvironmentRequirements(
-            capabilities=("shell", "filesystem"),
-            command_semantics=CommandSemantics.LINUX_PROCESS,
-            environment_variables=environment_variables,
             docker_build=DockerBuildContext(
                 files=(
                     resource(
@@ -1198,18 +1155,10 @@ def lowered_task_spec(
                     ),
                 )
             ),
-            working_directory=workdir,
-            setup_commands=(f"sh {SETUP_ROOT}/{setup_script}",),
+            **common,
         )
     else:
-        requirements = EnvironmentRequirements(
-            capabilities=("shell", "filesystem"),
-            command_semantics=CommandSemantics.LINUX_PROCESS,
-            environment_variables=environment_variables,
-            docker_image=base_ref,
-            working_directory=workdir,
-            setup_commands=(f"sh {SETUP_ROOT}/{setup_script}",),
-        )
+        requirements = EnvironmentRequirements(docker_image=base_ref, **common)
 
     # Verifier resources stage under /tests, so strip the archive's tests/ prefix and
     # stage the original test.sh as test.source.sh behind the in-place receipt wrapper.
@@ -1327,20 +1276,27 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
     base_refs: list[str] = []
 
     # First pass: every candidate task's base, grade-time downloads and recipe
-    # dependency runs, so the whole cohort shares one offline bake per base.
-    parsed_needs: dict[str, tuple[str, GradeTimeNeeds, tuple[str, ...], bool] | None] = {}
+    # dependency runs, so the whole cohort shares one offline bake per base. A task
+    # that defers here records its reason; the second pass never rebuilds it.
+    first_pass: dict[str, VerifierBakeInput | str] = {}
     for path, raw in iter_task_payloads(cohort):
         if _exclusion_status(path, excluded) is not None:
             continue
         dependency_bake = path in DEPENDENCY_BAKE_TASKS
         try:
             base_ref, needs = _task_offline_needs(raw)
-            rebuilt_recipe = rebuild_task(raw, bake_dependencies=dependency_bake)
-        except DeferredRebuild:
-            parsed_needs[path] = None
+            recipe = rebuild_task(raw, bake_dependencies=dependency_bake)
+        except DeferredRebuild as error:
+            first_pass[path] = str(error)
             continue
-        parsed_needs[path] = (base_ref, needs, rebuilt_recipe.dependency_commands, dependency_bake)
-    bakes = cohort_offline_bakes((path, *parsed) for path, parsed in parsed_needs.items() if parsed is not None)
+        first_pass[path] = VerifierBakeInput(
+            task_id=path,
+            base_ref=base_ref,
+            needs=needs,
+            dependency_commands=recipe.dependency_commands,
+            drops_dependency_runs=dependency_bake,
+        )
+    bakes = cohort_offline_bakes(task for task in first_pass.values() if isinstance(task, VerifierBakeInput))
 
     for path, raw in iter_task_payloads(cohort):
         exclusion = _exclusion_status(path, excluded)
@@ -1348,13 +1304,16 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             evidence.append(exclusion)
             continue
         source_sha256 = hashlib.sha256(raw).hexdigest()
-        dependency_bake = path in DEPENDENCY_BAKE_TASKS
-        parsed = parsed_needs[path]
-        base_ref = parsed[0] if parsed is not None else None
-        bake = bakes.get(base_ref) if base_ref is not None else None
+        first = first_pass[path]
+        if isinstance(first, str):
+            evidence.append(TaskEvidence(task_id=path, status=DEFERRED, reason=first))
+            continue
+        dependency_bake = first.drops_dependency_runs
+        base_ref = first.base_ref
+        bake = bakes.get(base_ref)
         venv_name = bake.task_venvs.get(path) if bake is not None else None
         venv_prefix = f"{VERIFIER_DEPS_ROOT}/{venv_name}" if venv_name is not None else None
-        isolate = base_ref is not None and base_ref.startswith(TB2_BASE)
+        isolate = base_ref.startswith(TB2_BASE)
         try:
             rebuilt = rebuild_task(
                 raw,
