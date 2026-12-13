@@ -1,45 +1,46 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Decontaminate post-training text against eval questions by shingle containment, however each source words them.
+"""Score post-training text against eval questions by shingle containment, however each source words them.
+
+This is the post-training scoring stage of :mod:`marin.datakit.decon`. Pretraining sources take the rarest-key scan
+and a pair scorer; a post-training source takes :func:`score_shingles`, which writes the same scored pairs
+(:class:`~marin.datakit.decon.DeconScores`), so :func:`~marin.datakit.decon.mark_source` marks both with one
+attributes contract. Mark shingle scores at ``MIN_OVERLAP``.
 
 Each eval question and each training text is reduced to the shingles of its tokens after NFKC normalization,
 casefolding, dropping LaTeX layout commands and delimiters, and folding LaTeX synonyms, so a restatement with other
 LaTeX or spacing keeps its shingles.
 
-Template text does not count. A shingle that more than ``TEMPLATE_COUNT`` questions of one eval hold (that eval's
-prompt) is dropped from that eval's questions. A shingle that more than ``TEMPLATE_COUNT`` texts, and more than
-``TEMPLATE_SHARE`` of the texts, of one training source hold (a puzzle generator's instructions, a shared system
-prompt) is dropped from both sides. A training text poses a question when the two share at least ``MIN_OVERLAP`` of
-the smaller remaining shingle set, and both keep at least ``MIN_SHINGLES``. Dividing by the smaller set keeps the score
-high when either side adds text: answer options on the eval side, an answer-format sentence on the training side.
+Template text does not count. A shingle that more than ``TEMPLATE_COUNT`` texts, and more than ``TEMPLATE_SHARE`` of
+the texts, of the source hold (a puzzle generator's instructions, a shared system prompt) is dropped from both sides.
+A shingle that more than ``TEMPLATE_COUNT`` questions of one eval hold (that eval's prompt) is then dropped from that
+eval's questions. A training text poses a question when the two share at least ``MIN_OVERLAP`` of the smaller
+remaining shingle set, and both keep at least ``MIN_SHINGLES``. Dividing by the smaller set keeps the score high when
+either side adds text: answer options on the eval side, an answer-format sentence on the training side.
 
-Every training text is compared with every question in memory, so the matcher suits post-training sources (SFT
-conversations, RL tasks), not pretraining corpora; those use the rarest-key scan of :mod:`marin.datakit.decon`.
-
-:func:`mark_shingles` marks one normalized source with the attributes contract of :mod:`marin.datakit.decon`
-(``id``, ``partition_id``, ``contaminated``, ``max_score``, ``matched_items``), where ``max_score`` is the record's
-highest overlap and ``matched_items`` the eval items it poses.
+Every text of a source is compared with every question in memory, so the stage suits post-training sources (SFT
+conversations, RL tasks), not pretraining corpora.
 """
 
 import os
 import re
 import unicodedata
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Protocol
 
 import numpy as np
+import pandas as pd
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from zephyr.input_file import InputFileSpec
 from zephyr.readers import load_file
-from zephyr.writers import write_parquet_file
 
-from marin.datakit.decon import ATTRIBUTE_SCHEMA, FLAGGED_SCHEMA, DeconAttributes, _shards
+from marin.datakit.decon import _SCORE_COLUMNS, DeconScores, _shards
+from marin.datakit.decon_tables import write_frame
 from marin.datakit.normalize import NormalizedData
 
-# Bump when the shingles, the template rule or the overlap rule change; every shingle mark re-runs.
+# Bump when the shingles, the template rule or the overlap rule change; every shingle score re-runs.
 SHINGLE_RULE_VERSION = 1
 SHINGLE_TOKENS = 8
 MIN_SHINGLES = 8
@@ -78,31 +79,26 @@ class Question:
     text: str
 
 
-class Text(Protocol):
-    """A training record as the matcher sees it."""
+@dataclass(frozen=True)
+class QuestionShingles:
+    """The shingles of a set of questions, computed once and compared with many sources."""
 
-    @property
-    def text(self) -> str: ...
+    keys: list[tuple[str, str]]
+    """``(eval, item ID)`` of each question."""
+    shingles: list[np.ndarray]
+    by_eval: dict[str, list[int]]
+    """The indices of each eval's questions."""
 
 
 @dataclass(frozen=True)
-class TextRecord:
-    """A normalized record: its ID and its text."""
+class Pair:
+    """A training text that poses an eval question."""
 
-    id: str
-    text: str
-
-
-@dataclass(frozen=True)
-class Flag[T: Text]:
-    """A training record that poses at least one eval question."""
-
-    source: str
-    record: T
+    text: int
+    """The index of the text in the source."""
+    eval: str
+    item_id: str
     overlap: float
-    """The highest overlap of the record with a question it poses."""
-    questions: tuple[tuple[str, str], ...]
-    """``(eval, item ID)`` of every question the record poses, sorted."""
 
 
 def shingles(text: str) -> np.ndarray:
@@ -127,47 +123,37 @@ def _without(values: np.ndarray, removed: np.ndarray) -> np.ndarray:
     return values[removed[slot] != values]
 
 
-def flag_records[T: Text](questions: Iterable[Question], sources: Mapping[str, Sequence[T]]) -> list[Flag[T]]:
-    """Flag the training records that pose an eval question (see the module docstring).
-
-    Args:
-        questions: Every eval question.
-        sources: Training records per source; generator templates are found within each source.
-
-    Returns:
-        One flag per posing record, in the order of *sources* and their records.
-    """
-    question_keys, question_shingles = [], []
+def question_shingles(questions: Iterable[Question]) -> QuestionShingles:
+    """The shingles of every question in *questions*."""
+    keys, values = [], []
     by_eval: dict[str, list[int]] = {}
     for question in questions:
-        by_eval.setdefault(question.eval, []).append(len(question_keys))
-        question_keys.append((question.eval, question.item_id))
-        question_shingles.append(shingles(question.text))
-    records = [(source, record) for source, rows in sources.items() for record in rows]
-    record_shingles = [shingles(record.text) for _, record in records]
-    by_source: dict[str, list[np.ndarray]] = {}
-    for (source, _), value in zip(records, record_shingles, strict=True):
-        by_source.setdefault(source, []).append(value)
-    generated = [
-        _common(group, max(TEMPLATE_COUNT, TEMPLATE_SHARE * len(group))) for group in by_source.values() if group
-    ]
-    template = np.unique(np.concatenate([np.empty(0, dtype=np.int64), *generated]))
-    question_shingles = [_without(value, template) for value in question_shingles]
-    record_shingles = [_without(value, template) for value in record_shingles]
-    for members in by_eval.values():
-        prompt = _common([question_shingles[index] for index in members], TEMPLATE_COUNT)
-        for index in members:
-            question_shingles[index] = _without(question_shingles[index], prompt)
-    record_sizes = np.array([len(value) for value in record_shingles], dtype=np.int64)
-    if not records:
+        by_eval.setdefault(question.eval, []).append(len(keys))
+        keys.append((question.eval, question.item_id))
+        values.append(shingles(question.text))
+    return QuestionShingles(keys, values, by_eval)
+
+
+def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]:
+    """Every (text, question) pair of one source where the text poses the question (see the module docstring)."""
+    if not texts:
         return []
-    # Every record shingle with its record, sorted by hash, so that each question finds its holders by search.
-    hashes = np.concatenate(record_shingles)
-    owners = np.repeat(np.arange(len(records)), record_sizes)
+    text_shingles = [shingles(text) for text in texts]
+    template = _common(text_shingles, max(TEMPLATE_COUNT, TEMPLATE_SHARE * len(texts)))
+    text_shingles = [_without(value, template) for value in text_shingles]
+    question_values = [_without(value, template) for value in questions.shingles]
+    for members in questions.by_eval.values():
+        prompt = _common([question_values[index] for index in members], TEMPLATE_COUNT)
+        for index in members:
+            question_values[index] = _without(question_values[index], prompt)
+    text_sizes = np.array([len(value) for value in text_shingles], dtype=np.int64)
+    # Every text shingle with its text, sorted by hash, so that each question finds its holders by search.
+    hashes = np.concatenate(text_shingles)
+    owners = np.repeat(np.arange(len(texts)), text_sizes)
     order = np.argsort(hashes, kind="stable")
     hashes, owners = hashes[order], owners[order]
-    matches: dict[int, list[tuple[float, tuple[str, str]]]] = {}
-    for question, value in zip(question_keys, question_shingles, strict=True):
+    pairs = []
+    for (eval_name, item_id), value in zip(questions.keys, question_values, strict=True):
         if len(value) < MIN_SHINGLES:
             continue
         starts, ends = np.searchsorted(hashes, value, "left"), np.searchsorted(hashes, value, "right")
@@ -176,16 +162,13 @@ def flag_records[T: Text](questions: Iterable[Question], sources: Mapping[str, S
             continue
         holders = np.concatenate([owners[start:end] for start, end in zip(starts[held], ends[held], strict=True)])
         candidates, shared = np.unique(holders, return_counts=True)
-        overlap = shared / np.minimum(record_sizes[candidates], len(value))
-        posed = (record_sizes[candidates] >= MIN_SHINGLES) & (overlap >= MIN_OVERLAP)
-        for index, score in zip(candidates[posed], overlap[posed], strict=True):
-            matches.setdefault(int(index), []).append((float(score), question))
-    flags = []
-    for index in sorted(matches):
-        source, record = records[index]
-        found = sorted(matches[index], reverse=True)
-        flags.append(Flag(source, record, found[0][0], tuple(sorted({question for _, question in found}))))
-    return flags
+        overlap = shared / np.minimum(text_sizes[candidates], len(value))
+        posed = (text_sizes[candidates] >= MIN_SHINGLES) & (overlap >= MIN_OVERLAP)
+        pairs.extend(
+            Pair(int(index), eval_name, item_id, float(score))
+            for index, score in zip(candidates[posed], overlap[posed], strict=True)
+        )
+    return pairs
 
 
 def item_questions(items_dir: str) -> Iterator[Question]:
@@ -204,60 +187,39 @@ def item_questions(items_dir: str) -> Iterator[Question]:
             yield Question(eval_name, item_id, "\n".join([question or "", *(choices or ())])[:MAX_QUESTION_CHARS])
 
 
-def _attribute_rows(records: list[TextRecord], partition: int, flags: Mapping[str, Flag[TextRecord]]) -> Iterator[dict]:
-    for record in records:
-        flag = flags.get(record.id)
-        yield {
-            "id": record.id,
-            "partition_id": partition,
-            "contaminated": flag is not None,
-            "max_score": flag.overlap if flag else 0.0,
-            "matched_items": [item_id for _, item_id in flag.questions] if flag else [],
-        }
+def score_shingles(*, normalized: NormalizedData, questions: QuestionShingles, output_path: str) -> DeconScores:
+    """Score every record of *normalized* that poses one of *questions*.
 
-
-def mark_shingles(*, normalized: NormalizedData, items_dir: str, output_path: str) -> DeconAttributes:
-    """Mark every record of *normalized* that poses a question of the item table under *items_dir*.
-
-    Writes one attribute file per input shard with the shard's name, in input order, and the flagged records of
-    each shard that has one (see the module docstring).
+    Writes one file of scored pairs per input shard that has one, with the shard's name, as the pair scorer does.
     """
     files = _shards(normalized)
     shards = [
-        [TextRecord(str(row["id"]), row["text"]) for row in load_file(InputFileSpec(path=path, columns=["id", "text"]))]
+        [(str(row["id"]), row["text"]) for row in load_file(InputFileSpec(path=path, columns=["id", "text"]))]
         for path in files
     ]
-    # A record's ID derives from its text, so repeated rows are compared once and share their mark; counting each
+    # A record's ID derives from its text, so repeated rows are compared once and share their pairs; counting each
     # repeat would make its text look like a template of the source.
-    distinct = list({record.id: record for records in shards for record in records}.values())
-    flags = {flag.record.id: flag for flag in flag_records(item_questions(items_dir), {"source": distinct})}
-    for partition, (path, records) in enumerate(zip(files, shards, strict=True)):
-        name = os.path.basename(path)
-        write_parquet_file(
-            _attribute_rows(records, partition, flags),
-            output_path=prefix_join(output_path, f"outputs/main/{name}"),
-            schema=ATTRIBUTE_SCHEMA,
-        )
-        flagged = [flags[record.id] for record in records if record.id in flags]
-        if flagged:
-            write_parquet_file(
-                (
-                    {
-                        "id": flag.record.id,
-                        "text": flag.record.text,
-                        "max_score": flag.overlap,
-                        "matched_items": [item_id for _, item_id in flag.questions],
-                        "matched_evals": sorted({eval_name for eval_name, _ in flag.questions}),
-                    }
-                    for flag in flagged
-                ),
-                output_path=prefix_join(output_path, f"outputs/flagged_sample/{name}"),
-                schema=FLAGGED_SCHEMA,
-            )
-    contaminated = sum(record.id in flags for records in shards for record in records)
-    return DeconAttributes(
-        main_output_dir=prefix_join(output_path, "outputs/main"),
-        flagged_output_dir=prefix_join(output_path, "outputs/flagged_sample"),
-        num_partitions=len(files),
-        counters={"decon/contaminated": contaminated, "decon/clean": sum(map(len, shards)) - contaminated},
-    )
+    distinct = list({record_id: text for records in shards for record_id, text in records}.items())
+    by_record: dict[str, list[Pair]] = {}
+    for pair in posed_pairs(questions, [text for _, text in distinct]):
+        by_record.setdefault(distinct[pair.text][0], []).append(pair)
+    texts = dict(distinct)
+    scores_dir = prefix_join(output_path, "scores")
+    scored = 0
+    for path, records in zip(files, shards, strict=True):
+        held = sorted({record_id for record_id, _ in records if record_id in by_record})
+        rows = [
+            {
+                "record": record_id,
+                "item": pair.item_id,
+                "eval": pair.eval,
+                "right": texts[record_id],
+                "score": pair.overlap,
+            }
+            for record_id in held
+            for pair in by_record[record_id]
+        ]
+        if rows:
+            write_frame(pd.DataFrame(rows, columns=_SCORE_COLUMNS), prefix_join(scores_dir, os.path.basename(path)))
+            scored += len(rows)
+    return DeconScores(scores_dir=scores_dir, counters={"decon/scored_pairs": scored})
