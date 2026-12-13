@@ -286,6 +286,21 @@ learning and checkpoint/resume gates at 06:00 UTC using the nested lock.
 
 ## Grug training communication
 
+On GB200, a BF16 Hero policy with CP4 and TP1 can keep sliding-window queries
+local and exchange only the preceding keys and values between neighboring ranks.
+Enable the experiment with
+
+```text
++trainer.policy.megatron_config.transformer_config_kwargs.grug_bounded_sliding_attention=true
+```
+
+This requires FlashAttention 4, a 2,048-token window, plain softmax and
+zero attention dropout. The optimization applies to one document per packed
+microbatch when each of the eight mirrored chunks spans a whole number of
+windows. Global layers and other input layouts still use Transformer Engine.
+Leave the option off for the baseline. Changing where boundary gradients
+accumulate can change BF16 rounding.
+
 Batch-invariant workers inherit vLLM's one-channel NCCL limit. Megatron policies
 with TP1 and expert TP1 can set a separate training limit:
 
