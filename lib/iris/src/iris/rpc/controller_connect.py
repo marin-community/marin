@@ -55,6 +55,9 @@ class ControllerService(Protocol):
     async def mint_endpoint_token(self, request: controller__pb2.Controller.MintEndpointTokenRequest, ctx: RequestContext) -> controller__pb2.Controller.MintEndpointTokenResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
 
+    async def mint_storage_credentials(self, request: controller__pb2.Controller.MintStorageCredentialsRequest, ctx: RequestContext) -> controller__pb2.Controller.MintStorageCredentialsResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+
     async def get_autoscaler_status(self, request: controller__pb2.Controller.GetAutoscalerStatusRequest, ctx: RequestContext) -> controller__pb2.Controller.GetAutoscalerStatusResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
 
@@ -231,6 +234,16 @@ class ControllerServiceASGIApplication(ConnectASGIApplication[ControllerService]
                         idempotency_level=IdempotencyLevel.UNKNOWN,
                     ),
                     function=svc.mint_endpoint_token,
+                ),
+                "/iris.cluster.ControllerService/MintStorageCredentials": Endpoint.unary(
+                    method=MethodInfo(
+                        name="MintStorageCredentials",
+                        service_name="iris.cluster.ControllerService",
+                        input=controller__pb2.Controller.MintStorageCredentialsRequest,
+                        output=controller__pb2.Controller.MintStorageCredentialsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=svc.mint_storage_credentials,
                 ),
                 "/iris.cluster.ControllerService/GetAutoscalerStatus": Endpoint.unary(
                     method=MethodInfo(
@@ -649,6 +662,26 @@ class ControllerServiceClient(ConnectClient):
                 service_name="iris.cluster.ControllerService",
                 input=controller__pb2.Controller.MintEndpointTokenRequest,
                 output=controller__pb2.Controller.MintEndpointTokenResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
+    async def mint_storage_credentials(
+        self,
+        request: controller__pb2.Controller.MintStorageCredentialsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> controller__pb2.Controller.MintStorageCredentialsResponse:
+        return await self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="MintStorageCredentials",
+                service_name="iris.cluster.ControllerService",
+                input=controller__pb2.Controller.MintStorageCredentialsRequest,
+                output=controller__pb2.Controller.MintStorageCredentialsResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,
@@ -1142,6 +1175,8 @@ class ControllerServiceSync(Protocol):
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
     def mint_endpoint_token(self, request: controller__pb2.Controller.MintEndpointTokenRequest, ctx: RequestContext) -> controller__pb2.Controller.MintEndpointTokenResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
+    def mint_storage_credentials(self, request: controller__pb2.Controller.MintStorageCredentialsRequest, ctx: RequestContext) -> controller__pb2.Controller.MintStorageCredentialsResponse:
+        raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
     def get_autoscaler_status(self, request: controller__pb2.Controller.GetAutoscalerStatusRequest, ctx: RequestContext) -> controller__pb2.Controller.GetAutoscalerStatusResponse:
         raise ConnectError(Code.UNIMPLEMENTED, "Not implemented")
     def list_users(self, request: controller__pb2.Controller.ListUsersRequest, ctx: RequestContext) -> controller__pb2.Controller.ListUsersResponse:
@@ -1301,6 +1336,16 @@ class ControllerServiceWSGIApplication(ConnectWSGIApplication):
                         idempotency_level=IdempotencyLevel.UNKNOWN,
                     ),
                     function=service.mint_endpoint_token,
+                ),
+                "/iris.cluster.ControllerService/MintStorageCredentials": EndpointSync.unary(
+                    method=MethodInfo(
+                        name="MintStorageCredentials",
+                        service_name="iris.cluster.ControllerService",
+                        input=controller__pb2.Controller.MintStorageCredentialsRequest,
+                        output=controller__pb2.Controller.MintStorageCredentialsResponse,
+                        idempotency_level=IdempotencyLevel.UNKNOWN,
+                    ),
+                    function=service.mint_storage_credentials,
                 ),
                 "/iris.cluster.ControllerService/GetAutoscalerStatus": EndpointSync.unary(
                     method=MethodInfo(
@@ -1719,6 +1764,26 @@ class ControllerServiceClientSync(ConnectClientSync):
                 service_name="iris.cluster.ControllerService",
                 input=controller__pb2.Controller.MintEndpointTokenRequest,
                 output=controller__pb2.Controller.MintEndpointTokenResponse,
+                idempotency_level=IdempotencyLevel.UNKNOWN,
+            ),
+            headers=headers,
+            timeout_ms=timeout_ms,
+        )
+
+    def mint_storage_credentials(
+        self,
+        request: controller__pb2.Controller.MintStorageCredentialsRequest,
+        *,
+        headers: Headers | Mapping[str, str] | None = None,
+        timeout_ms: int | None = None,
+    ) -> controller__pb2.Controller.MintStorageCredentialsResponse:
+        return self.execute_unary(
+            request=request,
+            method=MethodInfo(
+                name="MintStorageCredentials",
+                service_name="iris.cluster.ControllerService",
+                input=controller__pb2.Controller.MintStorageCredentialsRequest,
+                output=controller__pb2.Controller.MintStorageCredentialsResponse,
                 idempotency_level=IdempotencyLevel.UNKNOWN,
             ),
             headers=headers,

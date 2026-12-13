@@ -16,6 +16,7 @@ from iris.cluster.controller import (
     diagnostics,
     federation_service,
     jobs,
+    storage_creds,
     tasks,
     workers,
 )
@@ -23,6 +24,7 @@ from iris.cluster.controller.auth import ControllerAuth
 from iris.cluster.controller.backend import TaskBackend
 from iris.cluster.controller.db import ControllerDB
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
+from iris.cluster.controller.federation_budget import FederationBudgets
 from iris.cluster.controller.runtime_interface import ControllerRuntime
 from iris.cluster.stats.tables import (
     PROFILE_NAMESPACE,
@@ -56,6 +58,8 @@ class ControllerServiceImpl:
         auth: ControllerAuth | None = None,
         user_budget_defaults: UserBudgetDefaults | None = None,
         capability_url_config: attempts.CapabilityUrlConfig | None = None,
+        budgets: FederationBudgets | None = None,
+        storage_credential_minter: storage_creds.StorageCredentialMinter | None = None,
     ):
         self._db = db
         self._controller = controller
@@ -63,7 +67,8 @@ class ControllerServiceImpl:
         self._bundle_store = bundle_store
         resolved_auth = auth or ControllerAuth()
         resolved_budget_defaults = user_budget_defaults or UserBudgetDefaults()
-        self._accounts = accounts.AccountDependencies(db=db, auth=resolved_auth)
+        resolved_budgets = budgets or FederationBudgets(db, resolved_budget_defaults)
+        self._accounts = accounts.AccountDependencies(db=db, auth=resolved_auth, budgets=resolved_budgets)
         self._diagnostics = diagnostics.DiagnosticDependencies(db=db)
         self._checkpoint = checkpoint.CheckpointDependencies(runtime=controller)
         self._workers = workers.WorkerDependencies(db=db, runtime=controller, auth=resolved_auth)
@@ -73,14 +78,23 @@ class ControllerServiceImpl:
             runtime=controller,
             user_budget_defaults=resolved_budget_defaults,
         )
+        self._storage_creds = (
+            storage_creds.StorageCredsDependencies(
+                broker=resolved_auth.storage_credentials_broker,
+                minter=storage_credential_minter,
+            )
+            if storage_credential_minter is not None
+            else storage_creds.StorageCredsDependencies(broker=resolved_auth.storage_credentials_broker)
+        )
         self._jobs = jobs.JobDependencies(
             db=db,
             runtime=controller,
             bundles=bundle_store,
             auth=resolved_auth,
-            user_budget_defaults=resolved_budget_defaults,
+            budgets=resolved_budgets,
+            storage_creds=self._storage_creds,
         )
-        self._federation = federation_service.FederationDependencies(db=db, runtime=controller)
+        self._federation = federation_service.FederationDependencies(db=db, runtime=controller, budgets=resolved_budgets)
         self._attempts = attempts.AttemptDependencies(
             db=db,
             runtime=controller,
@@ -170,6 +184,13 @@ class ControllerServiceImpl:
     ) -> controller_pb2.Controller.KickTasksResponse:
         return tasks.kick_tasks(self._tasks, request, ctx)
 
+    def renew_worker_token(
+        self,
+        request: controller_pb2.Controller.RenewWorkerTokenRequest,
+        ctx: RequestContext,
+    ) -> controller_pb2.Controller.RenewWorkerTokenResponse:
+        return workers.renew_worker_token(self._workers)
+
     def register(
         self,
         request: controller_pb2.Controller.RegisterRequest,
@@ -247,6 +268,14 @@ class ControllerServiceImpl:
         ctx: RequestContext,
     ) -> controller_pb2.Controller.MintEndpointTokenResponse:
         return attempts.mint_endpoint_token(self._attempts, request, ctx)
+
+    def mint_storage_credentials(
+        self,
+        request: controller_pb2.Controller.MintStorageCredentialsRequest,
+        ctx: RequestContext,
+    ) -> controller_pb2.Controller.MintStorageCredentialsResponse:
+        del ctx
+        return storage_creds.mint_storage_credentials(self._storage_creds, request)
 
     def get_current_user(
         self,

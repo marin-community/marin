@@ -14,6 +14,7 @@ from datetime import date, timedelta
 import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from fsspec.implementations.local import LocalFileSystem
 from iris.cluster.bundle import BundleStore
 from iris.cluster.constraints import (
     Constraint,
@@ -24,16 +25,19 @@ from iris.cluster.constraints import (
 from iris.cluster.controller import jobs as jobs_module
 from iris.cluster.controller import ops, writes
 from iris.cluster.controller.auth import ControllerAuth
+from iris.cluster.controller.backend import DirectReconcileRequest
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.jobs import FRESHNESS_WINDOW, MAX_LIST_JOBS_OFFSET
 from iris.cluster.controller.ops.task import Assignment, finalize
+from iris.cluster.controller.reconcile import dispatch
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
 from iris.cluster.controller.reconcile.task import TerminalDecision, TerminalKind
 from iris.cluster.controller.schema import jobs_table, task_attempts_table, tasks_table
 from iris.cluster.controller.service import ControllerServiceImpl
+from iris.cluster.platforms.k8s.types import K8sResource
 from iris.cluster.redaction import REDACTED_VALUE, redact_request_env_vars
-from iris.cluster.types import JobName, UserBudgetDefaults, WorkerId, tpu_device
-from iris.rpc import controller_pb2, job_pb2
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, JobName, UserBudgetDefaults, WorkerId, tpu_device
+from iris.rpc import controller_pb2, job_pb2, worker_pb2
 from iris.testing.controller import (
     make_job_request,
     make_test_entrypoint,
@@ -43,7 +47,7 @@ from iris.testing.controller import (
     query_tasks_with_attempts as _query_tasks_with_attempts,
 )
 from iris.testing.controller_state import ControllerTestState, submit_job_in_tx
-from iris.testing.transitions import WorkerTaskUpdates, apply_task_observations
+from iris.testing.transitions import WorkerTaskUpdates, apply_task_observations, commit_dispatch_updates
 from rigging.server_auth import VerifiedIdentity, _verified_identity
 from rigging.timing import Duration, Timestamp
 from sqlalchemy import func
@@ -141,6 +145,29 @@ def test_launch_job_returns_job_id(service):
     assert status_response.job.state == job_pb2.JOB_STATE_PENDING
 
 
+@pytest.mark.parametrize("completed", [False, True], ids=["pending", "succeeded"])
+def test_exec_without_running_task_reports_task_and_attempt_state(service, state, completed):
+    job_id = JobName.from_wire(service.launch_job(make_job_request("exec-unavailable"), None).job_id)
+    task_id = job_id.task(0)
+    if completed:
+        worker_id = WorkerId("exec-worker")
+        _register_worker(state, worker_id)
+        _assign_and_transition(state, task_id, worker_id, job_pb2.TASK_STATE_SUCCEEDED)
+
+    resp = service.exec_in_container(
+        controller_pb2.Controller.ExecInContainerRequest(task_id=task_id.to_wire(), command=["echo", "hello"]),
+        None,
+    )
+
+    assert task_id.to_wire() in resp.error
+    if completed:
+        assert "task state succeeded" in resp.error
+        assert "attempt 0, attempt state succeeded" in resp.error
+    else:
+        assert "task state pending" in resp.error
+        assert "no attempt started" in resp.error
+
+
 def test_get_job_status_reports_parent_job_id(service):
     """get_job_status surfaces parent_job_id for child jobs (empty for roots).
 
@@ -162,6 +189,30 @@ def test_get_job_status_reports_parent_job_id(service):
     )
     assert parent_status.job.parent_job_id == ""
     assert parent_status.job.has_children
+
+
+@pytest.mark.parametrize("payload", ["bundle", "workdir_file"])
+@pytest.mark.parametrize("upload_error", [TimeoutError("upload deadline exceeded"), OSError("storage unavailable")])
+def test_launch_job_failed_payload_upload_does_not_create_job(service, monkeypatch, payload, upload_error):
+    def fail_upload(*args, **kwargs):
+        raise upload_error
+
+    request = make_job_request(name="/test-user/failed-upload")
+    if payload == "bundle":
+        request.bundle_blob = b"bundle bytes"
+    else:
+        request.entrypoint.workdir_files["payload"] = b"x" * (jobs_module.WORKDIR_FILE_OFFLOAD_THRESHOLD + 1)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalFileSystem, "pipe_file", fail_upload)
+        with pytest.raises(ConnectError) as error:
+            service.launch_job(request, ctx=None)
+        assert error.value.code == Code.UNAVAILABLE
+
+    with pytest.raises(ConnectError) as missing:
+        service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=request.name), ctx=None)
+    assert missing.value.code == Code.NOT_FOUND
+    assert service.launch_job(request, ctx=None).job_id == request.name
 
 
 def test_launch_job_bundle_blob_rewrites_to_controller_bundle_id(service):
@@ -208,10 +259,94 @@ def test_launch_job_batch_capped_user_can_spawn_children(service, state):
     assert status.request.priority_band == job_pb2.PRIORITY_BAND_BATCH
 
 
+@pytest.mark.parametrize(
+    "cap, expected_band",
+    [
+        (job_pb2.PRIORITY_BAND_PRODUCTION, job_pb2.PRIORITY_BAND_INTERACTIVE),
+        (job_pb2.PRIORITY_BAND_BATCH, job_pb2.PRIORITY_BAND_BATCH),
+        (job_pb2.PRIORITY_BAND_SCAVENGER, job_pb2.PRIORITY_BAND_SCAVENGER),
+    ],
+)
+def test_launch_job_root_without_band_runs_at_lower_user_cap(service, state, cap, expected_band):
+    """A band-less root job runs at INTERACTIVE, or at the user's cap when the cap is lower."""
+    _cap_user_at(state, cap)
+    service.launch_job(make_job_request("no-band"), None)
+
+    status = service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id="/test-user/no-band"), None)
+    assert status.request.priority_band == expected_band
+
+
 def test_launch_job_rejects_an_unknown_priority_band(service, state):
     """proto3 enums are open, so an integer naming no band must not be stored as one."""
     request = make_job_request("bogus-band")
     request.priority_band = 99
+    with pytest.raises(ConnectError) as exc:
+        service.launch_job(request, None)
+    assert exc.value.code == Code.INVALID_ARGUMENT
+
+
+def test_launch_job_rejects_an_unknown_job_category(service, state):
+    request = make_job_request("bogus-category")
+    request.tags.category = "not-a-category"
+    with pytest.raises(ConnectError) as exc:
+        service.launch_job(request, None)
+    assert exc.value.code == Code.INVALID_ARGUMENT
+
+
+def test_job_status_returns_the_jobs_description_and_no_tags_when_only_that_is_set(service, state):
+    request = make_job_request("described")
+    request.description = "made-up description"
+    service.launch_job(request, None)
+
+    status = service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id="/test-user/described"), None)
+    assert status.request.description == "made-up description"
+    assert not status.request.HasField("tags")
+
+
+def test_launch_job_accepts_a_description_at_the_limit_and_rejects_one_past_it(service, state):
+    at_limit = make_job_request("at-limit")
+    at_limit.description = "x" * MAX_JOB_DESCRIPTION_CHARS
+    service.launch_job(at_limit, None)
+
+    too_long = make_job_request("too-long")
+    too_long.description = "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)
+    with pytest.raises(ConnectError) as exc:
+        service.launch_job(too_long, None)
+    assert exc.value.code == Code.INVALID_ARGUMENT
+
+
+@pytest.mark.parametrize(
+    "gh_issue",
+    [
+        "#1234",
+        "https://github.com/marin-community/marin/pull/1",
+        "marin-community/marin#1",
+        f"https://github.com/marin-community/{'r' * 101}/issues/1",
+        f"https://github.com/{'o' * 40}/marin/issues/1",
+        "https://github.com/Marin-Community/marin/issues/1",
+        "https://github.com/../../issues/1",
+        "https://github.com/marin-community/./issues/1",
+        "https://github.com/marin-community/marin/issues/1/",
+        "https://github.com/marin-community/marin/issues/1#issuecomment-2",
+        "https://github.com/marin-community/marin/issues/0",
+    ],
+    ids=[
+        "hash-only",
+        "pull-url",
+        "short-form",
+        "repo-over-100-characters",
+        "owner-over-39-characters",
+        "mixed-case",
+        "dot-segments",
+        "dot-repo",
+        "trailing-slash",
+        "fragment",
+        "issue-zero",
+    ],
+)
+def test_launch_job_rejects_a_github_issue_that_is_not_an_issue_url(service, state, gh_issue):
+    request = make_job_request("bad-issue")
+    request.tags.gh_issue = gh_issue
     with pytest.raises(ConnectError) as exc:
         service.launch_job(request, None)
     assert exc.value.code == Code.INVALID_ARGUMENT
@@ -587,17 +722,6 @@ def test_launch_job_rejects_empty_name(service, state):
 # =============================================================================
 
 
-def test_get_job_status_returns_status(service):
-    """Verify get_job_status returns correct status for launched job."""
-    service.launch_job(make_job_request("test-job"), None)
-
-    request = controller_pb2.Controller.GetJobStatusRequest(job_id=JobName.root("test-user", "test-job").to_wire())
-    response = service.get_job_status(request, None)
-
-    assert response.job.job_id == JobName.root("test-user", "test-job").to_wire()
-    assert response.job.state == job_pb2.JOB_STATE_PENDING
-
-
 def test_get_job_status_reports_has_children(service):
     """GetJobStatus sets has_children so the dashboard can render the expand toggle."""
     service.launch_job(make_job_request("parent-job"), None)
@@ -629,13 +753,17 @@ def test_redact_request_env_vars_does_not_mutate_original():
     original = controller_pb2.Controller.LaunchJobRequest(
         name="/test-user/job",
         entrypoint=make_test_entrypoint(),
-        environment=job_pb2.EnvironmentConfig(env_vars={"WANDB_API_KEY": "secret", "SAFE": "ok"}),
+        environment=job_pb2.EnvironmentConfig(
+            env_vars={"WANDB_API_KEY": "secret", "SAFE": "ok"}, secrets={"arbitrary": "private"}
+        ),
     )
     redacted = redact_request_env_vars(original)
 
     assert original.environment.env_vars["WANDB_API_KEY"] == "secret"
     assert redacted.environment.env_vars["WANDB_API_KEY"] == REDACTED_VALUE
     assert redacted.environment.env_vars["SAFE"] == "ok"
+    assert original.environment.secrets["arbitrary"] == "private"
+    assert redacted.environment.secrets["arbitrary"] == REDACTED_VALUE
 
 
 def test_submit_argv_roundtrips_through_get_job_status(service):
@@ -677,36 +805,41 @@ def test_submit_argv_empty_when_omitted(service):
     assert list(response.request.submit_argv) == []
 
 
-def test_get_job_status_redacts_sensitive_env_vars(service):
-    """Verify get_job_status redacts env var values whose keys match sensitive patterns."""
-    job_name = JobName.root("test-user", "redact-test")
-    launch_req = controller_pb2.Controller.LaunchJobRequest(
-        name=job_name.to_wire(),
-        entrypoint=make_test_entrypoint(),
-        resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
-        environment=job_pb2.EnvironmentConfig(
-            env_vars={
-                "WANDB_API_KEY": "wk-secret123",
-                "HF_TOKEN": "hf_tok456",
-                "MY_SECRET": "s3cret",
-                "DB_PASSWORD": "hunter2",
-                "SAFE_VAR": "visible",
-                "NUM_WORKERS": "4",
-            }
-        ),
-    )
-    service.launch_job(launch_req, None)
+@pytest.mark.parametrize(
+    ("field", "name", "value", "remedy"),
+    [
+        ("env_vars", "URL", "https://user:ghp_" + "a" * 36 + "@github.com", "fine-grained"),
+        ("secrets", "DEPLOY", "ghp_" + "b" * 36, "fine-grained"),
+        ("secrets", "GH_TOKEN", "a1" * 20, "fine-grained"),
+        ("env_vars", "SERVICE", "github_pat_" + "a" * 82, "--secret"),
+        ("env_vars", "SERVICE", "hf_" + "b" * 34, "--secret"),
+        ("env_vars", "EXTERNAL_API_KEY", "opaque-value", "--secret"),
+    ],
+)
+def test_launch_rejects_credentials_before_storing_job(service, field, name, value, remedy):
+    request = make_job_request("credential-test")
+    getattr(request.environment, field)[name] = value
+    with pytest.raises(ConnectError) as rejected:
+        service.launch_job(request, None)
+    assert rejected.value.code == Code.INVALID_ARGUMENT
+    assert remedy in rejected.value.message
+    assert value not in rejected.value.message
 
-    status_req = controller_pb2.Controller.GetJobStatusRequest(job_id=job_name.to_wire())
-    response = service.get_job_status(status_req, None)
+    with pytest.raises(ConnectError) as missing:
+        service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=request.name), None)
+    assert missing.value.code == Code.NOT_FOUND
 
-    env = dict(response.request.environment.env_vars)
-    assert env["WANDB_API_KEY"] == REDACTED_VALUE
-    assert env["HF_TOKEN"] == REDACTED_VALUE
-    assert env["MY_SECRET"] == REDACTED_VALUE
-    assert env["DB_PASSWORD"] == REDACTED_VALUE
-    assert env["SAFE_VAR"] == "visible"
-    assert env["NUM_WORKERS"] == "4"
+
+def test_get_job_status_redacts_admitted_secrets(service):
+    request = make_job_request("redact-test")
+    request.environment.env_vars.update({"HF_TOKEN_PATH": "/run/rigging/secrets/HF_TOKEN", "MAX_TOKENS": "100"})
+    request.environment.secrets["GH_TOKEN"] = "github_pat_" + "a" * 82
+    job = service.launch_job(request, None)
+    status = service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=job.job_id), None)
+
+    assert status.request.environment.secrets["GH_TOKEN"] == REDACTED_VALUE
+    assert status.request.environment.env_vars["HF_TOKEN_PATH"] == REDACTED_VALUE
+    assert status.request.environment.env_vars["MAX_TOKENS"] == "100"
 
 
 def test_get_job_status_omits_per_task_detail(service):
@@ -822,6 +955,46 @@ def test_launch_child_job_rejected_for_non_owner(state, mock_controller, tmp_pat
         with pytest.raises(ConnectError) as exc_info:
             auth_service.launch_job(make_job_request("/alice/parent-job/sneaky-child"), None)
         assert exc_info.value.code == Code.PERMISSION_DENIED
+    finally:
+        _verified_identity.reset(token)
+
+
+@pytest.mark.parametrize(
+    ("identity", "allowed"),
+    [
+        pytest.param(VerifiedIdentity(user_id="alice", role="user"), True, id="owner"),
+        pytest.param(VerifiedIdentity(user_id="bob", role="user"), False, id="other-user"),
+        pytest.param(VerifiedIdentity(user_id="anonymous", role="admin"), True, id="admin"),
+    ],
+)
+def test_exec_in_container_requires_job_owner(state, mock_controller, tmp_path, log_client, identity, allowed):
+    mock_controller.worker_health = state._health
+    auth_service = ControllerServiceImpl(
+        controller=mock_controller,
+        bundle_store=BundleStore(storage_dir=str(tmp_path / "bundles_exec")),
+        log_client=log_client,
+        db=state._db,
+        auth=ControllerAuth(provider="static"),
+        endpoint_service=EndpointServiceImpl(db=state._db),
+    )
+    auth_service.launch_job(make_job_request("/alice/my-job"), None)
+    task_id = JobName.from_wire("/alice/my-job").task(0)
+    _register_worker(state, WorkerId("w1"))
+    _assign_and_transition(state, task_id, WorkerId("w1"), job_pb2.TASK_STATE_RUNNING)
+    mock_controller.backend.exec_in_container.return_value = worker_pb2.Worker.ExecInContainerResponse(
+        exit_code=0, stdout="ran"
+    )
+    request = controller_pb2.Controller.ExecInContainerRequest(task_id=task_id.to_wire(), command=["true"])
+
+    token = _verified_identity.set(identity)
+    try:
+        if allowed:
+            assert auth_service.exec_in_container(request, None).stdout == "ran"
+        else:
+            with pytest.raises(ConnectError) as exc_info:
+                auth_service.exec_in_container(request, None)
+            assert exc_info.value.code == Code.PERMISSION_DENIED
+            mock_controller.backend.exec_in_container.assert_not_called()
     finally:
         _verified_identity.reset(token)
 
@@ -1374,13 +1547,13 @@ def test_get_scheduler_state_with_running_task(controller_service, state):
         assert len(resp.running_buckets) == 1
         bucket = resp.running_buckets[0]
         assert bucket.job_id == job_id.to_wire()
-        assert bucket.user_id == email
+        assert bucket.user_id == "alice"
         assert bucket.worker_id == "w1"
         assert bucket.count == 1
-        # The email has no explicit user_budgets row but has an active task. The
-        # scheduler state must apply UserBudgetDefaults to that principal.
-        alice_budget = next((b for b in resp.user_budgets if b.user_id == email), None)
+        # An active owner without a configured budget gets the default limit.
+        alice_budget = next((b for b in resp.user_budgets if b.user_id == "alice"), None)
         assert alice_budget is not None
+        assert all(b.user_id != email for b in resp.user_budgets)
         assert alice_budget.budget_spent > 0
         assert alice_budget.budget_limit == UserBudgetDefaults().budget_limit
     finally:
@@ -1525,3 +1698,80 @@ def test_launch_job_nested_with_stale_client_date_is_exempt(service):
 
     response = service.launch_job(child_req, None)
     assert response.job_id == child_id.to_wire()
+
+
+def test_coreweave_launch_without_static_keys_succeeds(coreweave_service):
+    request = make_job_request("no-static-cw-keys")
+    response = coreweave_service.launch_job(request, None)
+    assert response.job_id == request.name
+
+
+def test_recreate_running_kubernetes_job_preserves_existing_pod(coreweave_service, mock_controller, state):
+    request = make_job_request("running-k8s-recreate")
+    response = coreweave_service.launch_job(request, None)
+
+    with state._db.transaction() as cur:
+        [run_request] = dispatch.drain_for_dispatch(cur).tasks_to_run
+    backend = mock_controller.backend
+    backend.sync(DirectReconcileRequest(tasks_to_run=[run_request]))
+    pods = backend.kubectl.list_json(K8sResource.PODS)
+    assert len(pods) == 1
+    backend.kubectl.transition_pod(pods[0]["metadata"]["name"], "Running")
+    with state._db.transaction() as cur:
+        commit_dispatch_updates(
+            cur,
+            [
+                TaskUpdate(
+                    task_id=JobName.from_wire(run_request.task_id),
+                    attempt_id=run_request.attempt_id,
+                    new_state=job_pb2.TASK_STATE_RUNNING,
+                )
+            ],
+            now=Timestamp.now(),
+        )
+
+    request.existing_job_policy = job_pb2.EXISTING_JOB_POLICY_RECREATE
+    with pytest.raises(ConnectError) as exc:
+        coreweave_service.launch_job(request, None)
+
+    assert exc.value.code == Code.FAILED_PRECONDITION
+    status = coreweave_service.get_job_status(
+        controller_pb2.Controller.GetJobStatusRequest(job_id=response.job_id), None
+    )
+    assert status.job.state == job_pb2.JOB_STATE_RUNNING
+    assert len(backend.kubectl.list_json(K8sResource.PODS)) == 1
+
+
+@pytest.mark.parametrize("task_state", [job_pb2.TASK_STATE_BUILDING, job_pb2.TASK_STATE_RUNNING])
+def test_exec_kubernetes_task_without_live_pod_reports_state(coreweave_service, state, task_state):
+    request = make_job_request("exec-no-live-pod")
+    request.environment.secrets.update({"CW_KEY_ID": "user-key", "CW_KEY_SECRET": "user-secret"})
+    task_id = JobName.from_wire(coreweave_service.launch_job(request, None).job_id).task(0)
+    with state._db.transaction() as cur:
+        [run_request] = dispatch.drain_for_dispatch(cur).tasks_to_run
+    with state._db.transaction() as cur:
+        commit_dispatch_updates(
+            cur,
+            [TaskUpdate(task_id=task_id, attempt_id=run_request.attempt_id, new_state=task_state)],
+            now=Timestamp.now(),
+        )
+
+    resp = coreweave_service.exec_in_container(
+        controller_pb2.Controller.ExecInContainerRequest(task_id=task_id.to_wire(), command=["echo", "hello"]),
+        None,
+    )
+
+    assert task_id.to_wire() in resp.error
+    assert "has no live container" in resp.error
+    assert "attempt state " in resp.error
+    if task_state == job_pb2.TASK_STATE_BUILDING:
+        assert "task state building" in resp.error
+    else:
+        assert "pod " in resp.error and "missing" in resp.error
+        assert "task state running" in resp.error
+
+
+def test_coreweave_sandbox_does_not_require_storage_keys(coreweave_service):
+    request = make_job_request("sandbox-without-storage-keys")
+    request.container_profile = job_pb2.CONTAINER_PROFILE_SANDBOX
+    assert coreweave_service.launch_job(request, None).job_id == request.name

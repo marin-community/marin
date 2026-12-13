@@ -23,7 +23,7 @@ from rigging.log_setup import configure_logging
 from rigging.timing import Duration, Timestamp
 
 from iris.cluster.composer import make_backend
-from iris.cluster.config import IrisClusterConfig, load_config, resolve_config_secrets
+from iris.cluster.config import IrisClusterConfig, load_config, resolve_config_secrets, resolve_principal_references
 from iris.cluster.controller.auth import create_controller_auth, require_persistent_signing_key
 from iris.cluster.controller.budget import reconcile_user_budget_tiers
 from iris.cluster.controller.checkpoint import (
@@ -35,7 +35,7 @@ from iris.cluster.controller.checkpoint import (
 from iris.cluster.controller.controller import Controller, ControllerConfig
 from iris.cluster.controller.db import ControllerDB
 from iris.cluster.controller.log_stack import build_log_stack
-from iris.cluster.controller.rollout import RolloutPhase, read_rollout_record, write_rollout_record
+from iris.cluster.controller.rollout import RolloutPhase, RolloutRecordStore
 from iris.cluster.endpoints import LOG_SERVER_ENDPOINT_NAME, resolve_endpoint_uri
 from iris.cluster.provenance import provenance_from_env
 from iris.cluster.types import UserBudgetDefaults
@@ -56,7 +56,8 @@ def _apply_requested_rollback(db_dir: Path, remote_state_dir: str) -> bool:
     so a later restart reuses the restored DB instead of rewinding again. Returns
     whether a rollback was applied.
     """
-    record = read_rollout_record(remote_state_dir)
+    record_store = RolloutRecordStore(remote_state_dir)
+    record = record_store.read()
     if record is None or record.phase is not RolloutPhase.ROLLBACK_REQUESTED:
         return False
     checkpoint = record.rollback_checkpoint
@@ -71,8 +72,7 @@ def _apply_requested_rollback(db_dir: Path, remote_state_dir: str) -> bool:
     if not download_checkpoint_to_local(remote_state_dir, db_dir, checkpoint_dir=checkpoint):
         raise ValueError(f"Rollback checkpoint not found: {checkpoint}")
 
-    write_rollout_record(
-        remote_state_dir,
+    record_store.write(
         record.model_copy(
             update={
                 "phase": RolloutPhase.ROLLED_BACK,
@@ -186,6 +186,7 @@ def run_controller_serve(
     This is the shared implementation used by both the standalone daemon
     entrypoint and the ``iris cluster controller serve`` CLI command.
     """
+    cluster_config = resolve_principal_references(resolve_config_secrets(cluster_config))
     logger.info("Initializing Iris controller (%s)", provenance_from_env())
 
     remote_state_dir = cluster_config.storage.remote_state_dir
@@ -227,10 +228,6 @@ def run_controller_serve(
 
     db = ControllerDB(db_dir=db_dir)
 
-    # Resolve reference-based secrets (SecretRefSpec fields) at the controller
-    # runtime — the deploy/render path renders references verbatim and never
-    # resolves. A configured-but-erroring source fails fast here.
-    cluster_config = resolve_config_secrets(cluster_config)
     signing_key_pem = (
         cluster_config.auth.signing_key if (cluster_config.auth and cluster_config.auth.signing_key) else None
     )
@@ -249,7 +246,7 @@ def run_controller_serve(
         log_service_address=log_service_address,
         local_log_dir=local_state_dir / "log-server",
         host=host,
-        worker_token=auth.worker_token if auth.worker_token else None,
+        token_provider=auth.finelog_token_provider,
     )
     if checkpoint_interval is None:
         checkpoint_interval = HOURLY_CHECKPOINT_SECONDS
@@ -268,8 +265,11 @@ def run_controller_serve(
         endpoints=endpoints,
         autoscaler_evaluation_interval=cluster_config.defaults.autoscaler.evaluation_interval,
         cluster_id=cluster_config.name,
+        observability_rows=cluster_config.finelog.controller_rows,
         dashboard_url=cluster_config.dashboard_url,
         federation_public_parent=cluster_config.federation_public_parent,
+        budget_parent=cluster_config.budget_parent,
+        budget_peers=tuple(cluster_config.budget_peers),
         peers=cluster_config.peers,
         user_budget_defaults=UserBudgetDefaults(
             budget_limit=cluster_config.user_budget_defaults.budget_limit,

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import ipaddress
+import json
 import logging
 import os
 from collections.abc import Collection, Iterator, Mapping
@@ -27,10 +28,19 @@ from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, field_validator, model_validator
-from rigging.secrets import as_secret_spec, is_secret_reference, resolve_secret_spec
+from rigging.cw_oidc import DEFAULT_CW_OBJECT_ENDPOINT, DEFAULT_CW_ORG_ID, DEFAULT_CW_TTL_SECONDS
+from rigging.port_lease import DYNAMIC_TCP_PORTS
+from rigging.secrets import (
+    as_secret_spec,
+    is_secret_reference,
+    resolve_secret_spec,
+)
 from rigging.timing import Duration
 
+from iris.cluster.egress import parse_egress_rules
+from iris.cluster.platforms.k8s.constants import DEFAULT_SANDBOX_RUNTIME_CLASS
 from iris.cluster.platforms.k8s.coreweave_topology import TopologyMode
+from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.tpu_topology import TPU_FAMILY_VARIANT_PREFIX, get_tpu_topology, tpu_variant_name
 from iris.cluster.types import (
     AUTO_DEVICE_VARIANT,
@@ -44,7 +54,6 @@ from iris.cluster.types import (
     availability_key,
     parse_memory_string,
 )
-from iris.cluster.worker.port_allocator import DEFAULT_TASK_PORT_RANGE
 from iris.rpc import job_pb2
 
 logger = logging.getLogger(__name__)
@@ -124,8 +133,8 @@ class SecretRef:
     """
 
 
-# A secret-bearing config field: a bare reference (``env:`` / ``file:`` /
-# ``gcp-secret://``) or an ordered list of them (first-present-wins). Empty means
+# A secret-bearing config field: a Rigging source reference or an ordered list
+# of references (first-present-wins). Empty means
 # unset. Marked with :class:`SecretRef` so the resolver / render guard find it.
 SecretRefSpec = Annotated[str | tuple[str, ...], SecretRef()]
 
@@ -447,9 +456,8 @@ class WorkerConfig(_Config):
     docker_image: str = ""
     host: str = "0.0.0.0"
     port: int = 10001
-    # Task named-port allocation range (end exclusive); see
-    # DEFAULT_TASK_PORT_RANGE for why it sits below the ephemeral floor.
-    port_range: str = f"{DEFAULT_TASK_PORT_RANGE[0]}-{DEFAULT_TASK_PORT_RANGE[1]}"
+    # Task port range, end exclusive.
+    port_range: str = f"{DYNAMIC_TCP_PORTS.start}-{DYNAMIC_TCP_PORTS.stop}"
     worker_id: str = ""  # auto-generated if empty
     controller_address: str = ""
     cache_dir: str = "/dev/shm/iris"
@@ -469,6 +477,8 @@ class WorkerConfig(_Config):
     storage_prefix: str = ""  # task-artifact prefix; empty disables profile upload
     task_outputs: TaskOutputPolicy | None = None
     auth_token: str = ""  # worker→controller bearer token; empty when auth disabled
+    # The cluster's additions to the base egress allowlist (defaults.egress_allowlist.allow).
+    egress_allow: list[str] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -506,13 +516,36 @@ class LocalControllerConfig(_Config):
     port: int = 0  # 0 = auto-assign
 
 
+class CoreweaveSyncedSecrets(_Config):
+    """Secrets that an external sync, such as OpenBao through VSO, keeps in the controller namespace.
+
+    The deploy mounts these Secrets and never writes or deletes them. Each field names
+    a Secret: ``signing_key`` holds ``IRIS_SIGNING_KEY``, ``principal_directory``
+    holds ``IRIS_PRINCIPAL_DIRECTORY``, and ``storage_credentials`` holds the
+    ``CW_KEY_ID`` and ``CW_KEY_SECRET`` pair.
+    """
+
+    signing_key: str
+    principal_directory: str
+    storage_credentials: str
+
+
 class CoreweaveControllerConfig(_Config):
     port: int = 0  # default: 10000
     service_name: str = ""  # K8s Service name for discovery
     scale_group: str = ""  # scale group whose NodePool runs the controller
+    hostname: str = ""  # pins node-local controller state across restarts
+    storage_credentials_ref: SecretRefSpec = ""  # deploy-only reference(s) to the S3 key pair
+    # Deploy-only: mount these cluster Secrets instead of resolving secrets in the
+    # operator's shell. Replaces auth.signing_key, auth.principal_directory, and
+    # storage_credentials_ref.
+    synced_secrets: CoreweaveSyncedSecrets | None = None
     # IngressClass the operator-managed federation ingress binds to; see
     # scripts/install_cw_network.py and docs/coreweave.md.
     ingress_class: str = "traefik"
+    # Optional pod scheduling constraints (e.g. targeting a tainted control-plane NodePool).
+    node_selector: dict[str, str] = Field(default_factory=dict)
+    tolerations: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ControllerVmConfig(_OneofConfig):
@@ -540,12 +573,37 @@ class AutoscalerConfig(_Config):
     scale_down_delay: DurationField = Field(default_factory=lambda: Duration.from_seconds(600))
 
 
+class EgressAllowlistConfig(_Config):
+    """The cluster's ``EGRESS_POLICY_ALLOWLIST`` settings.
+
+    An ALLOWLIST task reaches Iris's base allowlist
+    (``iris.cluster.egress.BASE_EGRESS_ALLOWLIST``), ``allow``, its job's own
+    rules, and the cluster's internal services. Kubernetes enforces this with
+    Cilium policies (see ``KubernetesProviderConfig.cilium``). Docker workers
+    filter only DNS: names outside the allowlist do not resolve, but
+    connections to literal addresses are not blocked.
+    """
+
+    # Resolve an UNSPECIFIED egress policy to ALLOWLIST for every job except
+    # SANDBOX jobs. On Kubernetes, GPU jobs with more than one task keep host
+    # networking for InfiniBand, so the allowlist does not restrict them.
+    default: bool = False
+    # Cluster additions to the base allowlist, in egress rule syntax.
+    allow: list[str] = Field(default_factory=list)
+
+    @field_validator("allow")
+    @classmethod
+    def _valid_rules(cls, value: list[str]) -> list[str]:
+        parse_egress_rules(value)  # ValueError on a malformed rule — fail at load
+        return value
+
+
 class DefaultsConfig(_Config):
     ssh: SshConfig = Field(default_factory=SshConfig)
     autoscaler: AutoscalerConfig = Field(default_factory=AutoscalerConfig)
     worker: WorkerConfig = Field(default_factory=WorkerConfig)
     task_env: dict[str, str] = Field(default_factory=dict)  # injected into every task
-    inject_env: list[str] = Field(default_factory=list)  # operator-shell var names
+    egress_allowlist: EgressAllowlistConfig = Field(default_factory=EgressAllowlistConfig)
 
     @model_validator(mode="after")
     def _propagate_task_env(self) -> DefaultsConfig:
@@ -560,11 +618,15 @@ class DefaultsConfig(_Config):
 # ---------------------------------------------------------------------------
 
 
+PRINCIPAL_REFERENCE_PREFIX = "principal:"
+UserRole = Literal["admin", "user", "dashboard"]
+
+
 class IapAuthConfig(_Config):
     url: str = ""
     # Desktop OAuth client the CLI drives for the browser edge-login flow.
     oauth_client_id: str = ""
-    # A secret reference (env: / file: / gcp-secret://), never an inlined value.
+    # A secret reference (secret: / env: / file: / gcp-secret://), never an inlined value.
     oauth_client_secret: SecretRefSpec = ""
     # Audiences a service-account (CI / in-cluster) caller mints its IAP *edge*
     # token for. Empty falls back to the desktop client id, which IAP registers as
@@ -572,15 +634,62 @@ class IapAuthConfig(_Config):
     # this only to give machine callers an `aud` distinct from the desktop client.
     programmatic_audiences: list[str] = Field(default_factory=list)
     signed_header_audience: str = ""
-    # Role granted to an IAP-verified email the role policy does not match (not in
-    # admin_users); admin_users always resolve to admin. "admin" here makes IAP's
-    # own allowlist the sole gate.
-    unprovisioned_role: Literal["admin", "user", "dashboard"] = "dashboard"
+    # Role for an IAP identity absent from user_roles and admin_users.
+    # "admin" here makes IAP's own allowlist the sole gate.
+    unprovisioned_role: UserRole = "dashboard"
+
+
+class CfAccessServiceTokenConfig(_Config):
+    """Friendly principal name and role granted to a Cloudflare Access service token."""
+
+    user_id: str
+    role: UserRole = "user"
+
+    @field_validator("user_id")
+    @classmethod
+    def _non_empty_user_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("service_tokens[].user_id must not be empty")
+        return stripped
+
+
+class CfAccessAuthConfig(_Config):
+    url: str = ""
+    team_domain: str = ""
+    audience: str = ""
+    allowed_domains: list[str] = Field(default_factory=list)
+    domain_role: UserRole = "user"
+    service_tokens: dict[str, CfAccessServiceTokenConfig] = Field(default_factory=dict)
+    # Role for an authenticated email outside user_roles/admin_users/allowed_domains.
+    # None (default) fails closed and rejects unprovisioned callers.
+    unprovisioned_role: UserRole | None = None
+
+
+class StorageCredentialsBrokerConfig(_Config):
+    """OpenBao OIDC -> CoreWeave WIF storage credential broker settings."""
+
+    openbao_addr: str = ""
+    k8s_auth_mount: str = "kubernetes"
+    k8s_auth_role: str = ""
+    cw_object_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT
+    cw_org_id: str = DEFAULT_CW_ORG_ID
+    default_oidc_role: str = "cw-task-user"
+    user_oidc_roles: dict[str, str] = Field(default_factory=dict)
+    ttl_seconds: int = DEFAULT_CW_TTL_SECONDS
+
+    @field_validator("ttl_seconds")
+    @classmethod
+    def _positive_ttl(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("storage_credentials_broker.ttl_seconds must be positive")
+        return value
 
 
 class AuthConfig(_OneofConfig):
-    _ONEOF_ARMS = ("iap",)
+    _ONEOF_ARMS = ("iap", "cf_access")
     iap: IapAuthConfig | None = None
+    cf_access: CfAccessAuthConfig | None = None
     # Network-location trust, orthogonal to the login-provider arm: a tokenless
     # request whose *direct transport peer* is inside one of these CIDRs
     # authenticates as the anonymous admin identity (like loopback). Requests
@@ -589,11 +698,15 @@ class AuthConfig(_OneofConfig):
     # no arm selected, a non-empty list alone enables auth (provider "cidr").
     trusted_cidrs: list[str] = Field(default_factory=list)
     admin_users: list[str] = Field(default_factory=list)
+    # Exact IAP identities; overrides admin_users and the provider default.
+    user_roles: dict[str, UserRole] = Field(default_factory=dict)
+    # JSON {principal ID: email}, loaded only by controllers and deploy operators.
+    principal_directory: SecretRefSpec = ""
     # Authenticate-but-not-require: valid tokens get their identity; tokenless
     # requests fall through as anonymous admin; invalid tokens still rejected.
     optional: bool = False
     # The controller's per-cluster EdDSA private signing key, as a secret
-    # reference (env: / file: / gcp-secret://). Empty = unset → the controller
+    # reference (secret: / env: / file: / gcp-secret://). Empty = unset → the controller
     # mints an ephemeral in-process keypair (dev / null-auth; tokens do not
     # survive a restart). Never inlined; never stored in the DB.
     signing_key: SecretRefSpec = ""
@@ -614,6 +727,7 @@ class AuthConfig(_OneofConfig):
     # it explicitly, e.g. ["*@openathena.ai"]. A local_admin (CIDR/loopback) identity
     # is never a valid federation submitter regardless of this list.
     allowed_submitters: list[str] = Field(default_factory=list)
+    storage_credentials_broker: StorageCredentialsBrokerConfig | None = None
 
     @field_validator("trusted_cidrs")
     @classmethod
@@ -624,6 +738,11 @@ class AuthConfig(_OneofConfig):
 
     def provider_kind(self) -> str | None:
         return self._selected_arm()
+
+    def require_resolved_identities(self) -> None:
+        identities = (*self.user_roles, *self.admin_users, *self.allowed_submitters)
+        if any(user.startswith(PRINCIPAL_REFERENCE_PREFIX) for user in identities):
+            raise ValueError("Auth config contains unresolved principal references")
 
 
 # ---------------------------------------------------------------------------
@@ -646,17 +765,72 @@ class KueueConfig(_Config):
     topologies: dict[str, KueueTopology] = Field(default_factory=dict)  # group_by -> topo
 
 
+class NodeStorageHealthConfig(_Config):
+    """S3 viability probe settings for the task storage path."""
+
+    scratch: str
+    environment_revision: str = ""  # populated by deployment from Secret revision and task literals
+    interval: float = Field(default=60, gt=0)
+    timeout: float = Field(default=15, gt=0)
+    failure_threshold: int = Field(default=3, ge=2)
+    minimum_healthy_nodes: int = Field(default=2, ge=1)
+
+    @field_validator("scratch")
+    @classmethod
+    def _s3_prefix(cls, value: str) -> str:
+        if not value.startswith("s3://") or not value.removeprefix("s3://").partition("/")[2].strip("/"):
+            raise ValueError("scratch must be an s3://bucket/prefix dedicated to health probes")
+        return value
+
+
+class NodeHealthConfig(_Config):
+    """Node-local checks and the shared automatic cordon budget."""
+
+    storage: NodeStorageHealthConfig | None = None
+    max_cordoned_nodes: int = Field(default=1, ge=0)
+
+
+class EgressEndpointsConfig(_Config):
+    """Pods outside the Iris namespace that ALLOWLIST tasks may reach, such as a node-local cache."""
+
+    namespace: str
+    labels: dict[str, str] = Field(default_factory=dict)  # empty selects every pod in the namespace
+
+
+class CiliumConfig(_Config):
+    """The cluster runs Cilium; Iris enforces ``EGRESS_POLICY_ALLOWLIST`` with CiliumNetworkPolicies."""
+
+    # In-cluster pods outside the Iris namespace that ALLOWLIST tasks may reach.
+    # Domain rules cannot admit them, even when a task addresses them by name.
+    egress_endpoints: list[EgressEndpointsConfig] = Field(default_factory=list)
+
+
 class KubernetesProviderConfig(_Config):
     namespace: str = ""  # default: "iris"
     kubeconfig: str = ""  # empty = in-cluster auth
     kube_context: str = ""  # kubeconfig context to bind to; empty = the file's current-context
     service_account: str = ""
+    sandbox_runtime_class: str = Field(default=DEFAULT_SANDBOX_RUNTIME_CLASS, min_length=1)
     host_network: bool = False
     cache_dir: str = ""  # hostPath base for cache mounts (default: "/cache")
     cache_max_age: DurationField | None = None  # enables cache reclamation
+    node_health: NodeHealthConfig | None = None
     controller_address: str = ""  # injected into task pods
+    # Service ClusterIP range. Only needed when it lies outside the private,
+    # carrier-grade NAT and link-local ranges, which sandbox internet egress
+    # already excludes.
+    service_cidr: str = ""
     kueue: KueueConfig = Field(default_factory=KueueConfig)
     priority_classes: dict[str, str] = Field(default_factory=dict)  # band -> PriorityClass
+    # Absent on a cluster without Cilium, which then runs EGRESS_POLICY_ALLOWLIST jobs on the cluster network.
+    cilium: CiliumConfig | None = None
+
+    @field_validator("service_cidr")
+    @classmethod
+    def _valid_service_cidr(cls, value: str) -> str:
+        if value:
+            ipaddress.ip_network(value)  # ValueError on a malformed CIDR — fail at load
+        return value
 
     @field_validator("cache_max_age")
     @classmethod
@@ -746,6 +920,12 @@ class ClusterFinelogConfig(_Config):
     """
 
     config: str = ""  # finelog deploy-config name; iris derives /system/log-server from it
+    # Copy the controller DB's jobs, job_config, tasks and task_attempts rows to
+    # iris.controller_db__*. Set false to stop the copy if it slows the controller;
+    # it takes effect when the controller restarts, and the controller still emits
+    # iris_controller_write_lock_held_seconds to compare against. See
+    # docs/observability-rows.md.
+    controller_rows: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -787,6 +967,10 @@ class IrisClusterConfig(_OneofConfig):
     # through the parent, which relays it here. Empty keeps minted URLs on the local
     # origin. The parent recognizes the tag from its own ``peers`` map.
     federation_public_parent: str = ""
+    # Trusted parent whose policy governs direct and handed-off work.
+    budget_parent: str = ""
+    # Routing peers whose local usage counts against this cluster's budgets.
+    budget_peers: list[str] = Field(default_factory=list)
     # Infrastructure-as-code provisioning section (see infra/pulumi). Carried as an
     # opaque dict so `provisioning:` can live in the cluster config file without
     # Iris depending on the IaC schema; iac.config owns the typed validation.
@@ -807,7 +991,8 @@ class IrisClusterConfig(_OneofConfig):
 
 def _validate_provider_platform_compat(config: IrisClusterConfig) -> None:
     is_coreweave = config.platform.platform_kind() == "coreweave"
-    if is_coreweave and config.provider_kind() == "worker_provider":
+    is_pure_federation_hub = not config.scale_groups and bool(config.peers)
+    if is_coreweave and config.provider_kind() == "worker_provider" and not is_pure_federation_hub:
         raise ValueError(
             "CoreWeave platform does not support worker_provider (CoreweavePlatform no longer "
             "manages slices). Use kubernetes_provider instead."
@@ -817,6 +1002,28 @@ def _validate_provider_platform_compat(config: IrisClusterConfig) -> None:
             "kubernetes_provider.controller_address is required. Task pods need it to fetch "
             "bundles from the controller. Set it to the in-cluster service URL, e.g. "
             "http://iris-controller-svc.<namespace>.svc.cluster.local:<port>"
+        )
+
+
+def _validate_synced_secrets(config: IrisClusterConfig) -> None:
+    coreweave = config.controller.coreweave
+    if coreweave is None or coreweave.synced_secrets is None:
+        return
+    if coreweave.storage_credentials_ref:
+        raise ValueError("controller.coreweave.synced_secrets replaces storage_credentials_ref; remove it")
+    if config.auth and (config.auth.signing_key or config.auth.principal_directory):
+        raise ValueError(
+            "controller.coreweave.synced_secrets supplies the signing key and principal directory; "
+            "remove auth.signing_key and auth.principal_directory"
+        )
+
+
+def _validate_egress_allowlist(config: IrisClusterConfig) -> None:
+    kubernetes = config.kubernetes_provider
+    if config.defaults.egress_allowlist.default and kubernetes is not None and kubernetes.cilium is None:
+        raise ValueError(
+            "defaults.egress_allowlist.default requires kubernetes_provider.cilium: Kubernetes clusters "
+            "enforce the allowlist with CiliumNetworkPolicies"
         )
 
 
@@ -1031,6 +1238,16 @@ def _validate_peers(config: IrisClusterConfig) -> None:
     peer id must stay disjoint from it and the sentinel never collides with a real
     cluster id.
     """
+    if not set(config.budget_peers) <= config.peers.keys():
+        raise ValueError("budget_peers must name configured federation peers")
+    if config.budget_parent:
+        trusted_parents = config.auth.federation_peers if config.auth is not None else {}
+        if trusted_parents and config.budget_parent not in trusted_parents:
+            raise ValueError("budget_parent must name a trusted auth.federation_peers entry")
+        if config.user_budgets:
+            raise ValueError("Configure user_budgets on the budget parent")
+        if config.peers:
+            raise ValueError("A budget child cannot also delegate to federation peers")
     for peer_id, peer in config.peers.items():
         if not peer_id.strip():
             raise ValueError("peers: peer id must be a non-empty string.")
@@ -1048,11 +1265,15 @@ def validate_config(config: IrisClusterConfig) -> None:
     _validate_cluster_name(config)
     _validate_peers(config)
     _validate_provider_platform_compat(config)
+    _validate_synced_secrets(config)
+    _validate_egress_allowlist(config)
     _validate_accelerator_types(config)
     validate_scale_group_resources(config.scale_groups)
     _validate_slice_templates(config)
     _validate_worker_settings(config)
     _validate_worker_defaults(config)
+    validate_task_credentials(config.defaults.task_env, {})
+    validate_task_credentials(config.defaults.worker.task_env, {})
     _validate_gcp_service_accounts(config)
     validate_autoscaler_config(config.defaults.autoscaler, context="config.defaults.autoscaler")
 
@@ -1060,6 +1281,54 @@ def validate_config(config: IrisClusterConfig) -> None:
 # ===========================================================================
 # Secret references (SecretRefSpec fields)
 # ===========================================================================
+
+
+def resolve_principal_references(config: IrisClusterConfig) -> IrisClusterConfig:
+    """Resolve principal references in auth and budgets without mutating config.
+
+    Errors identify opaque references or fields without exposing directory contents.
+    """
+    directory = {}
+    if config.auth and config.auth.principal_directory:
+        payload = config.auth.principal_directory
+        if not isinstance(payload, str):
+            raise ValueError("auth.principal_directory must be resolved before resolving identities")
+        try:
+            directory = json.loads(payload)
+        except json.JSONDecodeError:
+            raise ValueError("auth.principal_directory must contain a JSON object of principal IDs to emails") from None
+        if not isinstance(directory, dict) or any(
+            not isinstance(email, str)
+            or email.count("@") != 1
+            or "*" in email
+            or any(char.isspace() for char in email)
+            or not all(email.split("@"))
+            for email in directory.values()
+        ):
+            raise ValueError("auth.principal_directory must contain a JSON object of principal IDs to emails")
+
+    def resolve_identity(user: str) -> str:
+        if not user.startswith(PRINCIPAL_REFERENCE_PREFIX):
+            return user
+        principal_id = user.removeprefix(PRINCIPAL_REFERENCE_PREFIX)
+        if principal_id not in directory:
+            raise ValueError(f"{user} is missing from auth.principal_directory")
+        return directory[principal_id]
+
+    resolved = config.model_copy(deep=True)
+    if resolved.auth is not None:
+        roles: dict[str, UserRole] = {}
+        for user, role in resolved.auth.user_roles.items():
+            email = resolve_identity(user)
+            if email in roles and roles[email] != role:
+                raise ValueError("auth.user_roles contains conflicting roles after principal resolution")
+            roles[email] = role
+        resolved.auth.user_roles = roles
+        resolved.auth.admin_users = [resolve_identity(user) for user in resolved.auth.admin_users]
+        resolved.auth.allowed_submitters = [resolve_identity(user) for user in resolved.auth.allowed_submitters]
+    for tier in resolved.user_budgets:
+        tier.user_ids = [resolve_identity(user) for user in tier.user_ids]
+    return resolved
 
 
 def iter_secret_ref_fields(config: BaseModel) -> Iterator[tuple[BaseModel, str]]:
@@ -1128,7 +1397,7 @@ def assert_no_inlined_secrets(config: IrisClusterConfig) -> None:
             if ref and not is_secret_reference(ref):
                 raise ValueError(
                     f"{type(model).__name__}.{field} holds an inlined secret literal; a SecretRefSpec "
-                    "field must be a reference (env: / file: / gcp-secret://) so plaintext is never "
+                    "field must be a reference (secret: / env: / file: / gcp-secret://) so plaintext is never "
                     "serialized into a ConfigMap or GCE metadata (#6873). Provision the secret and set "
                     "the field to its reference."
                 )

@@ -127,6 +127,14 @@ after
     assert redact_string(raw) == f"before\n{REDACTED_VALUE}\nafter\n"
 
 
+def test_redact_string_redacts_plain_pkcs8_private_keys():
+    """The bare ``BEGIN PRIVATE KEY`` form (PKCS#8, GCP service-account keys)."""
+    payload = "MIIEogIBAAKCAQEAxV2cX8jVh2cP3m8n5q4r3s2t1u0v9w8x7y6z5a4b3c2d1e0f"
+    raw = "before\n" "-----BEGIN PRIVATE KEY-----\n" + payload + "\n-----END PRIVATE KEY-----\n" "after\n"
+
+    assert redact_string(raw) == f"before\n{REDACTED_VALUE}\nafter\n"
+
+
 def test_redact_string_redacts_high_entropy_key_like_runs():
     secret = "AbCDef1234567890+/MnOpQrStUvWxYz0987654321"
     redacted = redact_string(f"token={secret}")
