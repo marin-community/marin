@@ -478,6 +478,7 @@ MCQA_DECORATIONS = (
 )
 MCQA_LETTER_CAPTURE = re.compile(r"(.*)\(\[A-Z(?:a-z(?:0-9)?)?\]\)(.*)")
 MCQA_ANSWER_LABEL = re.compile(r"(?:[A-Za-z :#=>_-]|\\s\*)*")
+MCQA_REGEX_PADDING = r"\s*"
 
 
 def _allow_bare_mcqa_letter(request: BlendRequest) -> BlendRequest:
@@ -488,8 +489,9 @@ def _allow_bare_mcqa_letter(request: BlendRequest) -> BlendRequest:
     if not isinstance(pattern, str) or (match := MCQA_LETTER_CAPTURE.fullmatch(pattern)) is None:
         return request
     prefix, suffix = match.groups()
-    prefix = prefix.removesuffix(r"\s*") if prefix.endswith(r"\s*") and suffix.startswith(r"\s*") else prefix
-    suffix = suffix.removeprefix(r"\s*")
+    if suffix.startswith(MCQA_REGEX_PADDING):
+        prefix = prefix.removesuffix(MCQA_REGEX_PADDING)
+        suffix = suffix.removeprefix(MCQA_REGEX_PADDING)
     for opening, closing in MCQA_DECORATIONS:
         if suffix != closing:
             continue

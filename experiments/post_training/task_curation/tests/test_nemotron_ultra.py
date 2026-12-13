@@ -463,21 +463,19 @@ def test_mcqa_decorated_answer_regex_accepts_bare_letters(label, output_regex, e
 
 
 @pytest.mark.parametrize(
-    ("reply", "reward"),
-    [("I choose B.\n\nB", 1.0), ("I choose C.\n\nAnswer: B", 1.0), ("I compared B and C.", 0.0), ("I choose B", 0.0)],
+    ("example", "output_regex", "reply", "reward"),
+    [
+        ("{X}", r"\{([A-Za-z])\}", "I choose B.\n\nB", 1.0),
+        ("{X}", r"\{([A-Za-z])\}", "I choose C.\n\nAnswer: B", 1.0),
+        ("{X}", r"\{([A-Za-z])\}", "I compared B and C.", 0.0),
+        ("{X}", r"\{([A-Za-z])\}", "I choose B", 0.0),
+        ("<Answer: X>", r"<Answer:\s*([A-Za-z])>", "<Answer: B>\nAnswer: C", 0.0),
+        ("<Answer: X>", r"<Answer:\s*([A-Za-z])>", "<Answer: C>\nAnswer: B", 1.0),
+    ],
 )
-def test_mcqa_unprefixed_decoration_requires_a_final_answer_position(reply, reward, tmp_path):
-    task = mcqa_letter_task("ultra_sft_step3200_stem_mcqa_cot_rima_new", "Write your answer as {X}.", r"\{([A-Za-z])\}")
-    assert grade_script_reward(task, reply, tmp_path) == reward
-
-
-@pytest.mark.parametrize(
-    ("reply", "reward"),
-    [("<Answer: B>\nAnswer: C", 0.0), ("<Answer: C>\nAnswer: B", 1.0)],
-)
-def test_mcqa_bare_final_answer_supersedes_an_earlier_decorated_answer(reply, reward, tmp_path):
+def test_mcqa_bare_letter_grades_only_in_an_answer_position(example, output_regex, reply, reward, tmp_path):
     task = mcqa_letter_task(
-        "ultra_sft_step3200_stem_mcqa_cot_rima_new", "Write your answer as <Answer: X>.", r"<Answer:\s*([A-Za-z])>"
+        "ultra_sft_step3200_stem_mcqa_cot_rima_new", f"Write your answer as {example}.", output_regex
     )
     assert grade_script_reward(task, reply, tmp_path) == reward
 
