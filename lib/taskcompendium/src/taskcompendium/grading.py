@@ -64,6 +64,8 @@ from taskcompendium.submission import (
     visible_format,
 )
 
+_DEGREE_SIGN = "°"
+
 
 def grade_result(verifier: Spec | None, verdict: Reward) -> GradeResult:
     """Normalize verifyit outcomes independently of where the verifier ran."""
@@ -194,13 +196,13 @@ def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec
 
 def _plain_quantity(reference: str, value: str) -> bool:
     """Recognize a change of unit notation without accepting a fragment of a longer claim."""
-    if "°" in value:
+    if _DEGREE_SIGN in value:
         if re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", reference):
-            return value == reference + "°"
-        return value == re.sub(r"\^(?:\\circ\b|\{\\circ\})|\\text\{\s*degrees?\s*\}", "°", reference)
+            return value == reference + _DEGREE_SIGN
+        return value == re.sub(r"\^(?:\\circ\b|\{\\circ\})|\\text\{\s*degrees?\s*\}", _DEGREE_SIGN, reference)
 
     unit = re.search(r"\\(?:text|mbox|mathrm)\{\s*([A-Za-z. ]+)\}$", reference)
-    if not unit or not unit.start():
+    if unit is None or unit.start() == 0:
         return False
     return value == reference[: unit.start()].rstrip() + " " + unit[1].strip()
 
@@ -230,7 +232,7 @@ def grade_answer(task: TaskSpec, attempt: GradingAttempt) -> GradeResult:
         and isinstance(candidate, str)
         and _plain_quantity(verifier.expected, candidate)
     ):
-        # VerifyIt selects its unit-aware parser only when it sees the original box.
+        # VerifyIt's boxed parser can accept a matching fragment, so only restore a box for a complete quantity.
         final = attempt.conversation.events[-1]
         if isinstance(final, TextMessage) and extract_boxed(final.content) == candidate:
             candidate = final.content
