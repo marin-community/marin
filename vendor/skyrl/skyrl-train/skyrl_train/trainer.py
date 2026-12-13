@@ -128,7 +128,7 @@ from skyrl_train.config.objective_spec import (
     score_probe_interval,
 )
 from skyrl_train.objective.score_centering import collate_score_centering
-from skyrl_train.objective.score_centering_probe import collate_score_probe, consume_score_probe
+from skyrl_train.objective.score_centering_probe import PROBE_OBSERVED, collate_score_probe, consume_score_probe
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
 from skyrl_train.metric_names import PROMPTS_DROPPED_TOO_LONG_METRIC
 from skyrl_train.evaluation_profiles import (
@@ -2177,7 +2177,7 @@ class RayPPOTrainer:
         # The checkpoint can contain groups generated with probes enabled.
         # Only today's configuration decides whether to score those positions.
         elif score_probe_interval(self.cfg.trainer.algorithm):
-            self.all_metrics["score_centering_probe/observed"] = 0.0
+            self.all_metrics[PROBE_OBSERVED] = 0.0
             self.all_metrics["score_centering_probe/sampled_tokens"] = 0.0
             training_input.update(
                 collate_score_probe(
@@ -2390,7 +2390,7 @@ class RayPPOTrainer:
     @torch.no_grad()
     def _finish_score_probe(self, training_input: TrainingInputBatch) -> None:
         metrics = consume_score_probe(training_input, self.cfg.trainer.algorithm, self.global_step)
-        if metrics["score_centering_probe/observed"]:
+        if metrics[PROBE_OBSERVED]:
             now = time.monotonic()
             if self._last_score_probe_time is not None and self._last_score_probe_step is not None:
                 metrics["score_centering_probe/seconds_since_previous"] = now - self._last_score_probe_time

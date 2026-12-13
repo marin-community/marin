@@ -354,7 +354,7 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
                 # The second response was queued with a different K.
                 "score_probe_positions": [positions, np.array([0])],
                 "score_probe_indices": [np.tile(np.arange(candidate_count, dtype=np.int32), (4, 1)), np.array([[0]])],
-                "score_probe_logprobs": [np.tile(behavior[:candidate_count].log().numpy(), (4, 1)), np.array([[-1.]])],
+                "score_probe_logprobs": [np.tile(behavior[:candidate_count].log().numpy(), (4, 1)), np.array([[-1.0]])],
             }
             if probe
             else {}
@@ -394,10 +394,7 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
                 data.get("score_topk_indices"),
                 data.get("score_probe_positions"),
             )
-            output = TrainingOutputBatch({"output": scored.scores})
-            if scored.selected_logprobs is not None:
-                output["score_old_logprobs"] = scored.selected_logprobs.double()
-            return [output]
+            return [TrainingOutputBatch.from_forward(scored.scores, scored.selected_logprobs)]
 
         trainer.policy_model.async_run_ray_method = run_policy
         monkeypatch.setattr(ray, "get", lambda results: results)

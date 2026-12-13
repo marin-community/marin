@@ -5,13 +5,11 @@ before its update, so its current and PPO snapshot probabilities coincide.
 """
 
 import math
-from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
-from torch.nn.utils.rnn import pad_sequence
-
 from omegaconf import DictConfig
+from torch.nn.utils.rnn import pad_sequence
 
 from skyrl_train.config.objective_spec import score_centering_tis_cap
 from skyrl_train.objective.score_centering import (
@@ -19,13 +17,12 @@ from skyrl_train.objective.score_centering import (
     ppo_tis_score_centering_correction,
 )
 from skyrl_train.trajectory_runners.types import TrajectoryBatch
+from skyrl_train.training_batch import TrainingInputBatch
 from skyrl_train.utils.importance_ratio_diagnostics import POSITION_WINDOW
-
-if TYPE_CHECKING:
-    from skyrl_train.training_batch import TrainingInputBatch
 
 
 LONG_RESPONSE_TOKENS = 2048
+PROBE_OBSERVED = "score_centering_probe/observed"
 
 
 def collate_score_probe(
@@ -92,7 +89,9 @@ def collate_score_probe(
     return tensors
 
 
-def consume_score_probe(training_input: "TrainingInputBatch", algorithm: DictConfig, training_step: int) -> dict[str, float]:
+def consume_score_probe(
+    training_input: TrainingInputBatch, algorithm: DictConfig, training_step: int
+) -> dict[str, float]:
     """Remove probe tensors before optimization and measure on the final PPO loss mask."""
     positions = training_input.pop("score_probe_positions")
     valid = (training_input.pop("score_topk_indices") >= 0).all(-1)
@@ -157,16 +156,16 @@ def hypothetical_score_probe(
     )
     residual = terms.candidate_coefficients[valid]
     count = int(valid.sum())
-    metrics = {
-        "future_source_tokens": float(future_tokens),
-        "observed": float(count > 0),
-        "sampled_tokens": float(count),
-        "sampled_responses": float(valid.any(-1).sum()),
-        "loss_tokens": float(loss_tokens),
-        "coverage": count / loss_tokens if loss_tokens else 0.0,
+    coverage = {
+        PROBE_OBSERVED: float(count > 0),
+        "score_centering_probe/future_source_tokens": float(future_tokens),
+        "score_centering_probe/sampled_tokens": float(count),
+        "score_centering_probe/sampled_responses": float(valid.any(-1).sum()),
+        "score_centering_probe/loss_tokens": float(loss_tokens),
+        "score_centering_probe/coverage": count / loss_tokens if loss_tokens else 0.0,
     }
     if not count:
-        return {f"score_centering_probe/{name}": value for name, value in metrics.items()}
+        return coverage
     p = student_candidates[valid].to(residual.dtype).exp()
     student_mass = p.sum(-1)
     behavior_mass = behavior_candidates[valid].float().exp().sum(-1)
@@ -177,20 +176,18 @@ def hypothetical_score_probe(
     unit_logit_l1 += (1 - student_mass).clamp_min(0) * total.abs()
     logit_l1 = advantages[valid].abs() * unit_logit_l1
     ordinary_logit_l1 = 2 * ordinary.abs() * (1 - student_sampled[valid].exp())
-    metrics.update(
-        {
-            "unit_advantage_logit_correction_l1_mean": float(unit_logit_l1.mean()),
-            "logit_correction_l1_mean": float(logit_l1.mean()),
-            "ordinary_logit_gradient_l1_mean": float(ordinary_logit_l1.mean()),
-            "student_omitted_mass_mean": float((1 - student_mass).clamp_min(0).mean()),
-            "behavior_omitted_mass_mean": float((1 - behavior_mass).clamp_min(0).mean()),
-            "student_behavior_log_ratio_mean": float(delta.mean()),
-            "student_behavior_log_ratio_abs_mean": float(delta.abs().mean()),
-            "sampled_tis_clipped_fraction": float((delta > math.log(tis_cap)).float().mean()),
-            "zero_advantage_fraction": float((advantages[valid] == 0).float().mean()),
-            "zero_tail_fraction": float(((1 - student_mass <= 0) | (1 - behavior_mass <= 0)).float().mean()),
-        }
-    )
+    metrics = {
+        "unit_advantage_logit_correction_l1_mean": float(unit_logit_l1.mean()),
+        "logit_correction_l1_mean": float(logit_l1.mean()),
+        "ordinary_logit_gradient_l1_mean": float(ordinary_logit_l1.mean()),
+        "student_omitted_mass_mean": float((1 - student_mass).clamp_min(0).mean()),
+        "behavior_omitted_mass_mean": float((1 - behavior_mass).clamp_min(0).mean()),
+        "student_behavior_log_ratio_mean": float(delta.mean()),
+        "student_behavior_log_ratio_abs_mean": float(delta.abs().mean()),
+        "sampled_tis_clipped_fraction": float((delta > math.log(tis_cap)).float().mean()),
+        "zero_advantage_fraction": float((advantages[valid] == 0).float().mean()),
+        "zero_tail_fraction": float(((1 - student_mass <= 0) | (1 - behavior_mass <= 0)).float().mean()),
+    }
     if ordinary_logit_l1.sum() > 0:
         metrics["logit_correction_l1_ratio"] = float(logit_l1.sum() / ordinary_logit_l1.sum())
     metrics.update(
@@ -198,7 +195,7 @@ def hypothetical_score_probe(
             valid, response_positions, response_lengths, training_step, source_steps, delta
         )
     )
-    return {f"score_centering_probe/{name}": value for name, value in metrics.items()}
+    return coverage | {f"score_centering_probe/{name}": value for name, value in metrics.items()}
 
 
 def _coverage_by_position_and_source(

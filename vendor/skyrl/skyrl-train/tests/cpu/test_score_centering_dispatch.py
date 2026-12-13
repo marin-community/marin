@@ -37,8 +37,9 @@ from tests.cpu.task_specs import lowered_task, task_input, text_task
 async def test_training_task_retains_candidates(topk, probe_tokens):
     length = 40 if probe_tokens else 4
     response = list(range(11, 11 + length))
-    ids = np.tile(np.arange(topk or 1, dtype=np.int32), (length, 1))
-    scores = np.full(ids.shape, -np.log(128), dtype=np.float32)
+    # Vary both columns by position so taking the first 32 rows would fail.
+    ids = np.asarray(response, dtype=np.int32)[:, None] + np.arange(topk or 1, dtype=np.int32)
+    scores = np.broadcast_to(-np.log(128 + np.arange(length, dtype=np.float32))[:, None], ids.shape).copy()
 
     class Tokenizer:
         eos_token_id = 99

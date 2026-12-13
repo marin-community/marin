@@ -12,7 +12,6 @@ from functools import partial
 from typing import Any
 from uuid import uuid4
 
-import numpy as np
 from jinja2 import TemplateError
 from finestore.rl.task_health import AttemptReceipt
 from loguru import logger
@@ -74,7 +73,12 @@ from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajec
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
 from skyrl_train.rollouts.workers import WorkerShard, detached_config
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig
-from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch, propagate_data_sources
+from skyrl_train.rollouts.finalization import (
+    finalize_trajectory_batch,
+    judge_trajectory_batch,
+    propagate_data_sources,
+    retain_score_probe,
+)
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts
 from skyrl_train.rollout_observability import rollout_phase, rollout_wait
 from skyrl_train.trajectory_runners.model_clients import (
@@ -723,21 +727,7 @@ class TaskRolloutWorker:
             with rollout_phase("judge"):
                 await judge_trajectory_batch(request, batch, self.loop_judge)
         if request.score_centering_probe_tokens:
-            indices = batch.pop("student_topk_indices", None)
-            scores = batch.pop("behavior_topk_logprobs", None)
-            positions, selected_ids, selected_scores = [], [], []
-            for row, mask in enumerate(batch["loss_masks"]):
-                valid = np.flatnonzero(mask)
-                count = min(len(valid), request.score_centering_probe_tokens)
-                chosen = valid[np.linspace(0, len(valid) - 1, count, dtype=np.int64)] if count else valid
-                if count and (indices is None or scores is None):
-                    raise ValueError("Score-centering probe omitted behavior evidence for trainable tokens")
-                positions.append(chosen.astype(np.int32))
-                selected_ids.append(None if indices is None else indices[row][chosen])
-                selected_scores.append(None if scores is None else scores[row][chosen])
-            batch["score_probe_positions"] = positions
-            batch["score_probe_indices"] = selected_ids
-            batch["score_probe_logprobs"] = selected_scores
+            retain_score_probe(batch, request.score_centering_probe_tokens)
         return batch
 
     async def startup(self) -> None:

@@ -3,6 +3,8 @@
 from collections.abc import Mapping
 from typing import Any
 
+import numpy as np
+
 from skyrl_train.metric_names import (
     TIS_ALIGNED_TOKENS_METRIC,
     TIS_ALIGNMENT_ALERT_METRIC,
@@ -99,6 +101,25 @@ async def judge_trajectory_batch(
     static shaping and before any consumer reads the rewards.
     """
     await loop_judge.apply(input_batch, output)
+
+
+def retain_score_probe(batch: TrajectoryBatch, limit: int) -> None:
+    """Replace dense candidates with evenly spaced, loss-eligible response positions after judging."""
+    indices = batch.pop("student_topk_indices", None)
+    scores = batch.pop("behavior_topk_logprobs", None)
+    positions, selected_ids, selected_scores = [], [], []
+    for row, mask in enumerate(batch["loss_masks"]):
+        valid = np.flatnonzero(mask)
+        count = min(len(valid), limit)
+        chosen = valid[np.linspace(0, len(valid) - 1, count, dtype=np.int64)] if count else valid
+        if count and (indices is None or scores is None):
+            raise ValueError("Score-centering probe omitted behavior evidence for trainable tokens")
+        positions.append(chosen.astype(np.int32))
+        selected_ids.append(None if indices is None else indices[row][chosen])
+        selected_scores.append(None if scores is None else scores[row][chosen])
+    batch["score_probe_positions"] = positions
+    batch["score_probe_indices"] = selected_ids
+    batch["score_probe_logprobs"] = selected_scores
 
 
 def add_alignment_metrics(output: TrajectoryBatch) -> None:
