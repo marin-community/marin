@@ -299,7 +299,10 @@ class MegatronModelWrapper:
         candidate_ids: torch.Tensor,
         candidate_positions: torch.Tensor | None,
     ) -> torch.Tensor:
-        """Recover full-vocabulary logprobs from logit differences to the chosen token."""
+        """Return full-vocabulary logprobs aligned with candidate_ids, with NaN at padded IDs.
+
+        Each candidate uses the sampled token's normalizer at the same causal query.
+        """
         num_actions = chosen.shape[1]
         query_start = attention_mask.shape[1] - num_actions - 1
         if query_start < 0:

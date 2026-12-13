@@ -561,6 +561,12 @@ class TrainingBatchIterator(Iterator[Experience]):
 
 
 class TrainingOutputBatch(TensorBatch[Dict[str, torch.Tensor]]):
-    """Training output data"""
+    """Training output data."""
 
-    pass
+    @classmethod
+    def from_forward(cls, scores: torch.Tensor, selected_logprobs: torch.Tensor | None) -> "TrainingOutputBatch":
+        """Return CPU scores for mesh collection, including candidate scores only where available."""
+        output = cls({"output": scores.cpu()})
+        if selected_logprobs is not None:
+            output["score_old_logprobs"] = selected_logprobs.cpu()
+        return output

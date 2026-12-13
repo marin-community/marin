@@ -200,9 +200,7 @@ def test_pipeline_two_row_outputs_construct_before_collection(monkeypatch, megat
     for pp in (0, 1):
         monkeypatch.setattr(mmw.mpu, "is_pipeline_last_stage", lambda pp_rank=pp, **kwargs: pp_rank == 1)
         result = megatron_wrapper.forward([micro], seq_len=4, micro_batch_size=2)
-        output = TrainingOutputBatch({"output": result.scores})
-        if result.selected_logprobs is not None:
-            output["score_old_logprobs"] = result.selected_logprobs
+        output = TrainingOutputBatch.from_forward(result.scores, result.selected_logprobs)
         actors.append(ActorInfo(handle=None, rank=MeshRank(0, 0, 0, pp, 2, 1, 2)))
         outputs.append(output)
     collected = concatenate_outputs_after_mesh_dispatch(actors, outputs)

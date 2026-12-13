@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
-from skyrl_train.inference_engines.response_topk import CHAT_TOPK_WIDTH_KEY, CHOICE_TOPK_KEY, select_flat_response_topk
+from skyrl_train.inference_engines.response_topk import CHAT_TOPK_WIDTH_KEY, CHOICE_TOPK_KEY
 from skyrl_train.inference_engines.vllm.compact_chat import CompactChatEngineClient, chat_capture_width
 from skyrl_train.inference_engines.vllm.utils import apply_openai_sampling, response_sampling_params
 
@@ -173,7 +173,7 @@ async def test_abort_before_first_token_keeps_empty_aligned_evidence():
 
 
 @pytest.mark.asyncio
-async def test_chat_matches_generate_at_tied_boundary_and_rejects_token_drift():
+async def test_chat_preserves_numeric_scores_at_tied_boundary_and_rejects_token_drift():
     # Both rows have a sampled column followed by two candidates. The first
     # token falls outside the top two, the second is tied at the boundary.
     flat = SimpleNamespace(
@@ -197,11 +197,9 @@ async def test_chat_matches_generate_at_tied_boundary_and_rejects_token_drift():
     response = {"choices": [{"token_ids": tokens}]}
     capture.attach(response)
     actual = response["choices"][0][CHOICE_TOPK_KEY]
-    generated = select_flat_response_topk(flat, tokens, 2)
-    assert actual.sampled_logprobs == generated.sampled_logprobs == [-12500, -2]
+    assert actual.sampled_logprobs == [-12500, -2]
     np.testing.assert_array_equal(actual.topk_indices, [[2, 5], [3, 4]])
-    np.testing.assert_array_equal(actual.topk_indices, generated.topk_indices)
-    np.testing.assert_array_equal(actual.topk_logprobs, generated.topk_logprobs)
+    np.testing.assert_array_equal(actual.topk_logprobs, [[-0.5, -1.5], [-1, -2]])
 
 
 def test_native_capture_enforces_training_sampling_and_keeps_public_echo_options():

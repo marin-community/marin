@@ -294,10 +294,7 @@ class MegatronWorker:
                     f"{diff.mean().item():.6f}, max abs {diff.max().item():.6f}"
                 )
 
-        log_probs = log_probs.to("cpu")
-        output = TrainingOutputBatch({"output": log_probs})
-        if forward_result.selected_logprobs is not None:
-            output["score_old_logprobs"] = forward_result.selected_logprobs.to("cpu")
+        output = TrainingOutputBatch.from_forward(log_probs, forward_result.selected_logprobs)
         output.metadata = data.metadata
         return output
 
