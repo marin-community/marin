@@ -1,0 +1,275 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Build and replay offline TaskCompendium controls for pure Python SWE-smith rows."""
+
+import argparse
+import asyncio
+import io
+import json
+import re
+import subprocess
+import tarfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from pydantic import BaseModel, Field
+from rigging.filesystem.path_validation import validate_relative_file_path
+from rolloutengine.machines import prepare_machine
+from shellbox.deployment import ShellboxConfig
+from shellbox.image import TaskResource
+from shellbox.machine import Backend, CommandSemantics, NetworkPolicy, PackageSpec
+from shellbox.requirements import MachineRuntimeSpec
+from taskcompendium.models import (
+    AgentMachine,
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    PlainText,
+    ResourceGroups,
+    ScriptGrader,
+    Source,
+    TaskSpec,
+    TextMessage,
+)
+from taskcompendium.runtime.grading import grade_empty_in_agent_machine
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
+
+REPOSITORY_ROOT = "testbed"
+WORKSPACE = f"/{REPOSITORY_ROOT}"
+ROOT_PREFIX = f"{REPOSITORY_ROOT}/"
+RUNTIME = MachineRuntimeSpec(
+    network=NetworkPolicy.DENY,
+    cpus=None,
+    memory_mb=None,
+    storage_mb=None,
+    gpus=0,
+    startup_timeout=180,
+    cleanup_timeout=30,
+)
+# A missing, skipped or uncollectable node makes the comparison inconclusive.
+PYTEST_CONTROL = """
+import json
+import sys
+import pytest
+
+nodes = json.loads(open("/tests/nodes.json").read())
+outcomes = {}
+
+class Results:
+    def pytest_runtest_logreport(self, report):
+        if report.when == "call":
+            outcomes[report.nodeid] = report.outcome
+        elif report.failed:
+            raise RuntimeError(report.longreprtext)
+
+status = pytest.main(["-q", "--tb=no", "--disable-warnings", "-o", "addopts=", "--", *nodes], plugins=[Results()])
+expected = {node for node in nodes if "::" in node}
+if status not in (0, 1) or not outcomes or not expected.issubset(outcomes) or "skipped" in outcomes.values():
+    sys.exit("Incomplete pytest control")
+print(int(status == 0 and all(value == "passed" for value in outcomes.values())))
+"""
+
+
+class SmithRow(BaseModel):
+    """Fields from the public SWE-bench/SWE-smith-py split."""
+
+    instance_id: str
+    repo: str
+    problem_statement: str
+    patch: str = Field(min_length=1)
+    fail_to_pass: tuple[str, ...] = Field(alias="FAIL_TO_PASS", min_length=1)
+    pass_to_pass: tuple[str, ...] = Field(alias="PASS_TO_PASS")
+
+
+@dataclass(frozen=True)
+class SnapshotFile:
+    data: bytes
+    mode: str
+
+    def resource(self, name: str) -> TaskResource:
+        return inline_resource(ROOT_PREFIX + name, self.data).model_copy(update={"mode": self.mode})
+
+
+def _snapshot(repository: Path, revision: str) -> dict[str, SnapshotFile]:
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Pin the clean repository to a full Git commit")
+    archive = subprocess.check_output(["git", "-C", str(repository), "archive", revision])
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
+        for entry in tree:
+            if entry.isdir():
+                continue
+            if not entry.isfile() or "__pycache__" in entry.name.split("/") or entry.name.endswith(".pyc"):
+                raise ValueError(f"Unsupported snapshot entry: {entry.name}")
+            source = tree.extractfile(entry)
+            assert source is not None
+            files[entry.name] = SnapshotFile(source.read(), "755" if entry.mode & 0o111 else "644")
+    return files
+
+
+def _apply(files: dict[str, bytes], patch: str) -> dict[str, bytes]:
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        for name, content in files.items():
+            path = root / validate_relative_file_path(name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        subprocess.run(["git", "apply", "--no-index", "-"], input=patch.encode(), cwd=root, check=True)
+        paths = list(root.rglob("*"))
+        if any(path.is_symlink() for path in paths):
+            raise ValueError("Patches that introduce links are unsupported")
+        return {path.relative_to(root).as_posix(): path.read_bytes() for path in paths if path.is_file()}
+
+
+def shellsim_task(
+    row: SmithRow,
+    *,
+    repository: Path,
+    commit: str,
+    dataset_revision: str,
+    packages: tuple[str, ...],
+    wheels: tuple[Path, ...] = (),
+    test_file: str | None = None,
+) -> TaskSpec:
+    """Apply the source mutation before staging. Only the oracle receives clean changed files."""
+    if not re.fullmatch("[0-9a-f]{40}", dataset_revision):
+        raise ValueError("Pin the dataset to a full revision")
+    snapshot = _snapshot(repository, commit)
+    clean = {name: file.data for name, file in snapshot.items()}
+    broken = _apply(clean, row.patch)
+    if clean.keys() != broken.keys() or clean == broken:
+        raise ValueError("Expected a mutation of existing files")
+    nodes = (test_file,) if test_file else (*row.fail_to_pass, *row.pass_to_pass)
+    if not test_file and any("::" not in node for node in nodes):
+        raise ValueError("Full controls require pytest node IDs")
+    variables = {"PYTHONDONTWRITEBYTECODE": "1"}
+    worker = [SnapshotFile(data, snapshot[name].mode).resource(name) for name, data in sorted(broken.items())]
+    if wheels:
+        paths = []
+        for wheel in wheels:
+            if not wheel.name.endswith("-none-any.whl"):
+                raise ValueError(f"Expected a pure Python wheel: {wheel.name}")
+            paths.append(f"/opt/{wheel.name}")
+            worker.append(inline_resource(f"opt/{wheel.name}", wheel.read_bytes()))
+        variables["PYTHONPATH"] = ":".join(paths)
+    tests = sorted({node.partition("::")[0] for node in nodes})
+    if not set(tests).issubset(clean):
+        raise ValueError("Graded test files are missing from the pinned snapshot")
+    if any(clean[path] != broken[path] for path in tests):
+        raise ValueError("Mutation changes a graded test")
+    return TaskSpec(
+        id=f"swesmith-shellsim:{row.instance_id}" + (f":diagnostic:{test_file}" if test_file else ""),
+        tags=("control-only",),
+        source=Source(
+            dataset="SWE-bench/SWE-smith-py",
+            revision=dataset_revision,
+            row=row.instance_id,
+            importer_revision="shellsim-v1",
+        ),
+        labels={"repository": row.repo, "commit": commit},
+        context=ConversationInput(events=(TextMessage(role="user", content=row.problem_statement),)),
+        answer_type=AnswerType.WORKSPACE_STATE,
+        answer_format=PlainText(),
+        environment_requirements=EnvironmentRequirements(
+            command_semantics=CommandSemantics.SHELL_SIMULATOR,
+            package_spec=PackageSpec(pypi_packages=("pytest", *packages)),
+            working_directory=WORKSPACE,
+            network=NetworkPolicy.DENY,
+            environment_variables=variables,
+        ),
+        resources=ResourceGroups(
+            worker=tuple(worker),
+            oracle=tuple(snapshot[name].resource(name) for name, data in clean.items() if broken[name] != data),
+            verifier=(inline_resource("nodes.json", json.dumps(nodes).encode()),),
+        ),
+        grader=ScriptGrader(
+            placement=AgentMachine(), cwd=WORKSPACE, answer_path=None, argv=("python", "-c", PYTEST_CONTROL)
+        ),
+    )
+
+
+async def replay(task: TaskSpec, *, image: str | None, incorrect: Path | None) -> None:
+    """Replay controls in independent workspaces and report the outcome for each backend."""
+    environments = {Backend.SHELLSIM: task.environment_requirements}
+    if image:
+        environments[Backend.DOCKER] = EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_image=image,
+            working_directory=WORKSPACE,
+            network=NetworkPolicy.DENY,
+            environment_variables={"PATH": "/opt/miniconda3/envs/testbed/bin:/usr/local/bin:/usr/bin:/bin"},
+        )
+    controls: dict[str, tuple[TaskResource, ...]] = {"empty": (), "oracle": task.resources.oracle}
+    if incorrect:
+        broken = {
+            file.path.removeprefix(ROOT_PREFIX): resource_bytes(file)
+            for file in task.resources.worker
+            if file.path.startswith(ROOT_PREFIX)
+        }
+        wrong = _apply(broken, incorrect.read_text())
+        if wrong.keys() != broken.keys() or wrong == broken:
+            raise ValueError("Expected an edit to existing files")
+        targets = {resource.path for resource in task.resources.oracle}
+        edits = tuple(inline_resource(ROOT_PREFIX + name, data) for name, data in wrong.items() if data != broken[name])
+        if any(edit.path not in targets for edit in edits):
+            raise ValueError("Negative controls must edit only the mutated files")
+        controls["incorrect"] = edits
+    for backend, environment in environments.items():
+        worker = tuple(
+            file for file in task.resources.worker if backend == Backend.SHELLSIM or file.path.startswith(ROOT_PREFIX)
+        )
+        async with ShellboxConfig(order=(backend,)).context() as machines:
+            for control, edits in controls.items():
+                start = time.monotonic()
+                async with prepare_machine(environment, worker, machines, RUNTIME, cleanup_timeout=30) as machine:
+                    for resource in edits:
+                        await machine.upload_resource(resource)
+                    result = await grade_empty_in_agent_machine(task, machine)
+                print(
+                    json.dumps(
+                        dict(
+                            task=task.id,
+                            backend=backend,
+                            control=control,
+                            status=result.status,
+                            reward=result.reward,
+                            elapsed=time.monotonic() - start,
+                            diagnostics=result.diagnostics if result.reward is None else None,
+                        )
+                    ),
+                    flush=True,
+                )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("row", type=Path)
+    parser.add_argument("repository", type=Path)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--dataset-revision", required=True)
+    parser.add_argument("--package", action="append", default=[])
+    parser.add_argument("--wheel", type=Path, action="append", default=[], help="A zip-importable pure Python wheel")
+    parser.add_argument("--test-file", help="Diagnostic only: run a single test file instead of the source selection")
+    parser.add_argument("--image")
+    parser.add_argument("--incorrect", type=Path)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    task = shellsim_task(
+        SmithRow.model_validate_json(args.row.read_bytes()),
+        repository=args.repository,
+        commit=args.commit,
+        dataset_revision=args.dataset_revision,
+        packages=tuple(args.package),
+        wheels=tuple(args.wheel),
+        test_file=args.test_file,
+    )
+    if args.output:
+        args.output.write_text(task.model_dump_json())
+    asyncio.run(replay(task, image=args.image, incorrect=args.incorrect))
+
+
+if __name__ == "__main__":
+    main()

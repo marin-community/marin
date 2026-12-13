@@ -1,0 +1,46 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import subprocess
+from pathlib import Path
+
+from taskcompendium.models import TaskSpec
+from taskcompendium.runtime.resources import write_resources
+
+from experiments.post_training.task_curation.swesmith_shellsim import SmithRow, shellsim_task
+
+
+def test_swesmith_mutation_is_visible_only_until_oracle_restore(tmp_path: Path) -> None:
+    repository = tmp_path / "source"
+    repository.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repository, check=True)
+    module = repository / "calc.py"
+    module.write_text("answer = 42\n")
+    (repository / "test_calc.py").write_text("from calc import answer\ndef test_answer(): assert answer == 42\n")
+    subprocess.run(["git", "add", "."], cwd=repository, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "clean"],
+        cwd=repository,
+        check=True,
+    )
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+    module.write_text("answer = 12\n")
+    mutation = subprocess.check_output(["git", "diff"], cwd=repository, text=True)
+    module.write_text("answer = 99\n")
+    row = SmithRow(
+        instance_id="calc",
+        repo="fixture/calc",
+        problem_statement="Fix the answer.",
+        patch=mutation,
+        FAIL_TO_PASS=("test_calc.py::test_answer",),
+        PASS_TO_PASS=(),
+    )
+    task = shellsim_task(row, repository=repository, commit=commit, dataset_revision="a" * 40, packages=())
+    restored = TaskSpec.model_validate_json(task.model_dump_json())
+    workspace = tmp_path / "machine"
+    write_resources(restored.resources.worker, workspace)
+    assert (workspace / "testbed/calc.py").read_text() == "answer = 12\n"
+    assert not (workspace / "testbed/.git").exists()
+    write_resources(restored.resources.oracle, workspace)
+    assert (workspace / "testbed/calc.py").read_text() == "answer = 42\n"
+    assert module.read_text() == "answer = 99\n"
