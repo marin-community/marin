@@ -9,6 +9,7 @@ them can be a root.
 A replay sends about as many bytes as a sync.
 """
 
+import time
 from dataclasses import dataclass
 
 import torch
@@ -24,6 +25,7 @@ class ReplayReport:
     compared_bytes: int
     parameter_bytes: int
     mismatched_bytes: int
+    seconds: float = 0.0
 
 
 REPLAY_COMPARE_CHUNK_BYTES = 16 << 20
@@ -38,6 +40,7 @@ def replay(stream: Stream, version: int, *, chunk_bytes: int = REPLAY_COMPARE_CH
 
 
 def _replay(stream: Stream, version: int, chunk_bytes: int) -> ReplayReport:
+    started = time.perf_counter()
     landings = [(item, landing) for item, landing in stream.transfers() if landing is not None]
     scratch = torch.empty(
         max([landing.nbytes for _, landing in landings] + [0]), dtype=torch.uint8, device=stream.device
@@ -70,19 +73,25 @@ def _replay(stream: Stream, version: int, chunk_bytes: int) -> ReplayReport:
             )
     if stream.device.type == "cuda":
         torch.cuda.synchronize(stream.device)
-    return ReplayReport(stream.participant, version, compared, parameter_bytes, int(mismatched.item()))
+    mismatch_count = int(mismatched.item())
+    return ReplayReport(
+        stream.participant, version, compared, parameter_bytes, mismatch_count, time.perf_counter() - started
+    )
 
 
 @dataclass(frozen=True)
 class ReplicaReport:
+    """Total source coverage and the subset of bytes with a data-parallel peer."""
+
     participant: int
     version: int
     compared_bytes: int
     mismatched_bytes: int
+    seconds: float = 0.0
+    source_bytes: int = 0
 
 
-# Bytes compared per all-reduce. Each chunk is copied to int32 twice, for the group minimum and
-# maximum, so it needs eight times this much memory on a GPU the trainer already fills.
+# Bound scratch for the two byte-wise collectives and the mismatch mask.
 REPLICA_COMPARE_CHUNK_BYTES = 16 << 20
 
 
@@ -99,16 +108,38 @@ def compare_replicas(
     ``groups`` maps each parameter name to the process group of the ranks that hold a copy. Bytes
     are reduced as integers, so the comparison is exact.
     """
-    mismatched = 0
-    compared = 0
+    if chunk_bytes <= 0:
+        raise ValueError("Replica comparison chunks must contain at least one byte")
+    started = time.perf_counter()
+    mismatch_count = None
+    source_bytes = 0
+    compared_bytes = 0
     with torch.no_grad():
         for name, source in sources.items():
+            group = groups[name]
+            nbytes = source.numel() * source.element_size()
+            source_bytes += nbytes
+            if dist.get_world_size(group) == 1:
+                # A singleton contributes to logical coverage and cannot disagree with a peer.
+                continue
+            compared_bytes += nbytes
+            if mismatch_count is None:
+                mismatch_count = torch.zeros((), device=source.device, dtype=torch.int64)
             words = source.detach().contiguous().view(-1).view(torch.uint8)
-            for start in range(0, words.numel(), chunk_bytes):
-                low = words.narrow(0, start, min(chunk_bytes, words.numel() - start)).to(torch.int32)
-                high = low.clone()
-                dist.all_reduce(low, op=dist.ReduceOp.MIN, group=groups[name])
-                dist.all_reduce(high, op=dist.ReduceOp.MAX, group=groups[name])
-                mismatched += int(low.ne(high).sum().item())
-            compared += words.numel()
-    return ReplicaReport(participant, version, compared, mismatched)
+            for chunk in words.split(chunk_bytes):
+                if chunk.numel() == 0:
+                    continue
+                low = chunk.clone()
+                high = chunk.clone()
+                dist.all_reduce(low, op=dist.ReduceOp.MIN, group=group)
+                dist.all_reduce(high, op=dist.ReduceOp.MAX, group=group)
+                mismatch_count.add_(torch.count_nonzero(low != high))
+    mismatched = 0 if mismatch_count is None else int(mismatch_count.item())
+    return ReplicaReport(
+        participant=participant,
+        version=version,
+        compared_bytes=compared_bytes,
+        mismatched_bytes=mismatched,
+        seconds=time.perf_counter() - started,
+        source_bytes=source_bytes,
+    )
