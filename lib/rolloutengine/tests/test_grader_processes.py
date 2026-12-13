@@ -16,9 +16,12 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer
 from taskcompendium.grading_result import GRADING_FAILURE, GradingFailure, Outcome
 from taskcompendium.models import ConversationTrace, GradingAttempt, TaskSpec, TextMessage
+from verifyit.execution.fork_server import DeadlineExceeded
+from verifyit.modes import grade_math
 from verifyit.modes.grade_math import MATH_DEADLINE_COMPARISON, MATH_VERIFIER_DEADLINE
 from verifyit.spec import MathSpec
 
+from rolloutengine import grader_processes
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.grader_processes import GraderPool, GraderProcessExited
 from rolloutengine.harness.shell import ShellHarness
@@ -94,6 +97,34 @@ async def test_verifier_deadline_kills_frozen_grade_while_other_rollouts_finish(
     assert caught.value.grade.failure is GradingFailure.VERIFIER_DEADLINE
     assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.VERIFIER_DEADLINE
     assert after.grade.reward == 1.0
+
+
+def kill_at_process_limit(*args, **kwargs):
+    raise DeadlineExceeded("forked grading exceeded its deadline")
+
+
+async def test_math_grade_past_verifyits_process_limit_scores_as_on_a_thread(monkeypatch):
+    task = huge_task()
+    reply = attempt(task, WRONG_REPLY)
+    # What a worker thread's grade returns when verifyit kills the grade's child at its process limit.
+    monkeypatch.setattr(grade_math, "call_forked", kill_at_process_limit)
+    on_thread = await asyncio.to_thread(grade_answer, task, reply)
+    monkeypatch.setattr(grader_processes, "GRADE_PROCESS_TIMEOUT", 1.0)
+    arithmetic = arithmetic_task()
+    with GraderPool(1) as graders:
+        (grader,) = (child for child in multiprocessing.active_children() if child.name == "grader")
+        # A stopped grader stands in for one inside a C call that no alarm interrupts.
+        os.kill(grader.pid, signal.SIGSTOP)
+        started = time.monotonic()
+        stuck = asyncio.create_task(graders.grade(task, reply))
+        # A right answer queued behind the stuck grade gets the replacement grader.
+        queued = asyncio.create_task(graders.grade(arithmetic, attempt(arithmetic, r"\boxed{12}")))
+        graded, after = await asyncio.gather(stuck, queued)
+        elapsed = time.monotonic() - started
+    assert graded == on_thread
+    assert graded.status is Outcome.INFRA_ERROR
+    assert after.reward == 1.0
+    assert 1.0 <= elapsed < 5.0
 
 
 async def test_grader_process_that_exits_while_grading_fails_its_grade_and_is_replaced():

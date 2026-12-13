@@ -793,11 +793,14 @@ verifyit's math deadline arms `signal.alarm`, which only a main thread can do, s
 thread runs in a child that verifyit forks for that grade. A grade that outlives the verifier deadline keeps its thread.
 `RolloutEngine(..., graders=GraderPool(size))` grades these answers in `size` grader processes. A grader grades on its
 main thread, where verifyit's deadline ends a slow parse as an infrastructure error and scores a reply whose comparison
-runs past it 0. A grade waits for an idle grader, and the wait counts against the verifier deadline. When that deadline
-expires or the attempt is cancelled, the pool kills the grader and starts another, and the grade ends as a verifier
-deadline. The graders start from a fork server. Use the pool as a context manager, or call `start` and `close`, in the
-process that owns the engines. The RL task rollout worker starts `trajectory_runner.rollout_workers.grader_processes`
-graders at startup and closes them at shutdown; evaluation and taskforge build their engines without a pool.
+runs past it 0. A math grade still running after verifyit's 30 s process limit (one C call that no alarm interrupts can
+take that long) ends as it does on a worker thread: the pool kills the grader, starts another, and the grade is the same
+`math_verifier_deadline` infrastructure error. A grade waits for an idle grader, and the wait counts against the
+verifier deadline. When that deadline expires or the attempt is cancelled, the pool kills the grader and starts another,
+and the grade ends as a verifier deadline. The graders start from a fork server. Use the pool as a context manager, or
+call `start` and `close`, in the process that owns the engines. The RL task rollout worker starts
+`trajectory_runner.rollout_workers.grader_processes` graders at startup and closes them at shutdown; evaluation and
+taskforge build their engines without a pool.
 
 Group grading belongs to the caller.
 

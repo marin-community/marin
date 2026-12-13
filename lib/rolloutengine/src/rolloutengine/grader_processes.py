@@ -4,9 +4,10 @@
 """Grade in-process verifyit answers in long-lived processes that the engine can kill.
 
 verifyit bounds each math-verify parse and comparison with ``signal.alarm``, which only a main thread can arm, so a
-math grade requested from an executor thread runs in a child that verifyit forks for that grade. A grader process
-grades on its main thread, so verifyit's deadline applies there without a fork per grade; a grade that outlives the
-engine's verifier deadline, or whose caller is cancelled, ends with the process, which the pool kills and replaces.
+math grade requested from an executor thread runs in a child that verifyit forks for that grade and kills at
+``GRADE_PROCESS_TIMEOUT``. A grader process grades on its main thread, so verifyit's deadline applies there without a
+fork per grade, and the pool applies the same limit to each math grade. A grade past that limit or the engine's
+verifier deadline, or whose caller is cancelled, ends with the process, which the pool kills and replaces.
 
 Grader processes start from a fork server: a fresh interpreter that imports the graders once and forks each grader
 from its own single thread, so no grader inherits the threads, locks, or sockets of the rollout process.
@@ -24,9 +25,12 @@ import struct
 from multiprocessing.context import ForkServerContext, ForkServerProcess
 from types import TracebackType
 
-from taskcompendium.grading import grade_answer
+from taskcompendium.grading import grade_answer, grade_result
 from taskcompendium.grading_result import GradeResult
-from taskcompendium.models import GradingAttempt, TaskSpec
+from taskcompendium.models import GradingAttempt, TaskSpec, VerifyitGrader, verifyit_spec
+from verifyit.grade import infra_error
+from verifyit.modes.grade_math import GRADE_PROCESS_DEADLINE_ERROR, GRADE_PROCESS_TIMEOUT, MATH_VERIFIER_DEADLINE
+from verifyit.spec import Mode
 
 START_METHOD = "forkserver"
 PRELOAD_MODULES = ("rolloutengine.grader_processes", "math_verify")
@@ -101,8 +105,10 @@ class _Grader:
 class GraderPool:
     """Grade in-process verifyit answers in ``size`` grader processes, one answer at a time each.
 
-    A grade waits for an idle grader. A grade that is cancelled, by the engine's verifier deadline or by its
-    caller, or whose grader exits, kills that grader and starts a replacement, so the pool keeps ``size`` graders.
+    A grade waits for an idle grader. A math grade still running ``GRADE_PROCESS_TIMEOUT`` after its grader took it
+    scores as the infrastructure error verifyit gives a math grade killed on a thread. That grade, one that is
+    cancelled, by the engine's verifier deadline or by its caller, or one whose grader exits, kills that grader and
+    starts a replacement, so the pool keeps ``size`` graders.
     Use the pool as a context manager, or call ``start`` and ``close``: starting starts the graders, and closing kills
     them. A closed pool cannot be started again.
     """
@@ -146,16 +152,23 @@ class GraderPool:
         """Grade ``attempt`` with ``task``'s in-process verifyit grader, as ``grade_answer`` does."""
         if not self._running:
             raise RuntimeError("Start the grader pool before grading")
+        math = isinstance(task.grader, VerifyitGrader) and task.grader.mode == Mode.MATH
         grader = await self._idle.get()
+        # The limit starts once a grader has the grade, as verifyit's starts once its child runs.
+        limit = asyncio.timeout(GRADE_PROCESS_TIMEOUT if math else None)
         try:
-            reply = await grader.grade(task, attempt)
-        except BaseException:
+            async with limit:
+                reply = await grader.grade(task, attempt)
+        except BaseException as error:
             # The grader may still be grading, or be gone; either way it cannot take the next grade. A grade that
             # ends after the pool was closed starts no replacement.
             self._graders.discard(grader)
             grader.kill()
             if self._running:
                 self._idle.put_nowait(self._start())
+            if isinstance(error, TimeoutError) and limit.expired():
+                verdict = infra_error(GRADE_PROCESS_DEADLINE_ERROR, code=MATH_VERIFIER_DEADLINE)
+                return grade_result(verifyit_spec(task.grader), verdict)
             raise
         self._idle.put_nowait(grader)
         if isinstance(reply, Exception):
