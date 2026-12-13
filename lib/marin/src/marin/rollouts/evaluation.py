@@ -22,6 +22,7 @@ from evalrecords.records import (
     scoring_settings,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
+from evalrecords.rollout_results import benchmark_scores
 from finestore.eval import (
     ARCHIVE_ROLLOUTS_TABLE,
     ARCHIVE_SAMPLES_TABLE,
@@ -176,6 +177,8 @@ RETRYABLE_ERRORS = (
 # A pass stops the run when its first this many attempts, or all of a smaller pass's attempts, fail with one unexpected
 # error: the same exception type in the same operation.
 REPEATED_ERROR_ATTEMPTS = 8
+# One exhausted trial out of eight can still yield a score. Apply the limit per benchmark.
+AGENT_INFRA_FAILURE_PERCENT = 15
 
 
 class EvaluationInfrastructureError(RuntimeError):
@@ -221,12 +224,12 @@ class _PassTally:
     transient_failures: int = 0
     first_errors: list[tuple[RolloutOperation, Exception] | None] = dataclasses.field(default_factory=list)
 
-    def add(self, scored: _Scored) -> None:
+    def add(self, scored: _Scored, *, check_repeated: bool = True) -> None:
         self.attempts += 1
         if scored.outcome is Outcome.INFRA_ERROR:
             self.failures += 1
             self.transient_failures += scored.transient
-        if len(self.first_errors) < REPEATED_ERROR_ATTEMPTS:
+        if check_repeated and len(self.first_errors) < REPEATED_ERROR_ATTEMPTS:
             self.first_errors.append(scored.unexpected)
 
     def check_repeated(self) -> None:
@@ -1092,6 +1095,38 @@ def _validate_task_secrets(task: TaskSpec, supplied: tuple[str, ...]) -> None:
         raise ValueError(f"Task machine reads host variables the run does not supply: {sorted(unsupplied)} ({task.id})")
 
 
+def _accept_partial_agent_scores(reader: ReadView) -> bool:
+    """Check the latest logical trials after the worker's final pass."""
+    accepted = True
+    for name, score in benchmark_scores(reader).items():
+        coverage = score.coverage
+        failures = coverage.errors.get(Outcome.INFRA_ERROR, 0)
+        if not failures:
+            continue
+        attempted = coverage.n_attempted
+        assert attempted is not None
+        can_score = (
+            score.protocol.operation == OperationKind.AGENT_EPISODE
+            and score.protocol.primary_metric in score.metrics
+            and 100 * failures <= AGENT_INFRA_FAILURE_PERCENT * attempted
+        )
+        logger.warning(
+            "%s: %d/%d trials infra-failed after retries, %d scored. %s",
+            name,
+            failures,
+            attempted,
+            coverage.n_scored,
+            (
+                "Within the partial-scoring limit."
+                if can_score
+                else f"Partial scores require an agent benchmark, a primary score and at most "
+                f"{AGENT_INFRA_FAILURE_PERCENT}% infrastructure failures."
+            ),
+        )
+        accepted &= can_score
+    return accepted
+
+
 async def run_evaluation(
     datasets: tuple[str, ...],
     output: str,
@@ -1105,12 +1140,15 @@ async def run_evaluation(
     completion_model: Model | None = None,
     likelihood: LikelihoodScorer | None = None,
     reuse_from: str | None = None,
+    final_pass: bool = False,
 ) -> None:
     """Stream selected source rows through RolloutEngine; resume without resampling completed trials.
 
     Every physical attempt has an append-only start and finish. Its sample, terminal state and raw
     evidence commit together. Infrastructure failures remain retryable on a later invocation with the
-    same run identity and seed. Summaries belong to the consumer of these raw results.
+    same run identity and seed. On the worker's final pass, agent benchmarks with a usable primary
+    score and a bounded share of infrastructure failures can finish successfully. Summaries belong
+    to the consumer of these raw results.
 
     ``harnesses`` builds agent harnesses, keyed by the kind of ``AgentEpisode.harness``; their task machines use
     ``config.task_machine`` and the deployment's Shellbox context.
@@ -1346,7 +1384,8 @@ async def run_evaluation(
                     retry_turn=retry_turn,
                     stored=stored,
                 )
-                tally.add(scored)
+                # Repeating a problem in a retry-only tail says nothing about the trials already graded.
+                tally.add(scored, check_repeated=retry == 0 or not isinstance(case.item.operation, AgentEpisode))
                 if len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
                     tally.check_repeated()
 
@@ -1354,8 +1393,14 @@ async def run_evaluation(
             group.create_task(produce())
             for _ in range(config.concurrency):
                 group.create_task(consume())
-        # A pass smaller than REPEATED_ERROR_ATTEMPTS stops on an error that all of its attempts repeat.
+        # Also check when fewer than REPEATED_ERROR_ATTEMPTS attempts were eligible for the early stop.
         tally.check_repeated()
         if tally.failures:
-            raise EvaluationInfrastructureError(tally.attempts, tally.failures, tally.transient_failures)
+            has_agent_benchmark = any(protocol.operation == OperationKind.AGENT_EPISODE for _, protocol, _ in corpora)
+            if not (
+                final_pass
+                and has_agent_benchmark
+                and await asyncio.to_thread(_accept_partial_agent_scores, store.read_view())
+            ):
+                raise EvaluationInfrastructureError(tally.attempts, tally.failures, tally.transient_failures)
         await writer.seal()

@@ -352,10 +352,12 @@ attempt backstop, a terminated machine, and a deadline reached before the first 
 response. An unexpected error after the harness starts, such as a harness bug, also fails
 only its attempt, which the next pass retries, but a pass whose first eight attempts (or
 all of its attempts, if it has two to seven) fail with the same exception type in the same
-operation stops the run. A task that the harness reports it cannot run (`UnsupportedTask`)
-is an `invalid_task` outcome and is not retried. A request the model server rejects with a
-client error stops the run, and so do harness options the harness rejects, before any attempt
-with those options starts. Every failure saves its evidence.
+operation stops the run. For agent episodes this check uses first attempts, so repeated
+failures in a retry-only tail can still finish the retry budget. A task that the harness
+reports it cannot run (`UnsupportedTask`) is an `invalid_task` outcome and is not retried.
+A request the model server rejects with a client error stops the run, and so do harness
+options the harness rejects, before any attempt with those options starts. Every failure
+saves its evidence.
 
 Repeat the same command and output root to resume. Request concurrency may change
 without invalidating completed observations; model, source, selection and scoring
@@ -368,8 +370,13 @@ and stop reason, and its evidence names the reused retry in
 makes up to five passes; each pass processes all supplied corpora before reporting
 retryable failures. It waits one minute before the next pass, or fifteen minutes when most
 of the pass's attempts failed with errors their provider classifies as transient, such as
-lost connections and server errors. Solver SDK retries are disabled. Verifyit handles
-judge HTTP retries separately under the source's transport policy.
+lost connections and server errors. After the final pass, an agent benchmark can publish
+its score if it has a primary score and infrastructure failures account for at most 15%
+of its selected item/trial slots. The limit is checked per benchmark. Scores use the
+graded trials according to the benchmark's aggregation policy, and coverage reports the
+number of exhausted trials under `infra_error`. The raw archive keeps each retry and
+its evidence. Solver SDK retries are disabled. Verifyit handles judge HTTP retries
+separately under the source's transport policy.
 
 Resume rejects changed model, execution revision, corpus, protocol, or run settings.
 The application-owned execution revision prevents terminal grades from different

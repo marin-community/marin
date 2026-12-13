@@ -183,6 +183,7 @@ async def execute(
     judge_connection: JudgeConnection | None,
     *,
     responses_from: str | None = None,
+    final_pass: bool = False,
 ) -> None:
     """Evaluate the supplied corpora and persist raw results, retaining completed attempts on resume.
 
@@ -211,6 +212,7 @@ async def execute(
             tokenizer=tokenizer,
             judge_connection=judge_connection,
             reuse_from=responses_from,
+            final_pass=final_pass,
         )
 
 
@@ -236,7 +238,16 @@ def execute_with_retries(
     for passes_left in reversed(range(max_attempts)):
         try:
             asyncio.run(
-                execute(datasets, output, config, endpoint, api_key, judge_connection, responses_from=responses_from)
+                execute(
+                    datasets,
+                    output,
+                    config,
+                    endpoint,
+                    api_key,
+                    judge_connection,
+                    responses_from=responses_from,
+                    final_pass=passes_left == 0,
+                )
             )
             return
         except EvaluationInfrastructureError as failure:

@@ -31,7 +31,7 @@ from evalrecords.records import (
     TaskEvidence,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
-from evalrecords.rollout_results import score_curated_record, terminal_attempts
+from evalrecords.rollout_results import benchmark_scores, score_curated_record, terminal_attempts
 from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
 from finestore.layout import RESERVED_COLUMNS
 from finestore.reader import ReadView
@@ -73,6 +73,7 @@ from shellbox.machine import (
     CommandSemantics,
     ExitReason,
     MachineDiskFull,
+    MachineOperationFailed,
     MachineSpec,
     MachineTerminated,
     NetworkPolicy,
@@ -2176,6 +2177,73 @@ class StuckGraderFactory(ShellSimMachineFactory):
 
         machine.run = grade
         return machine
+
+
+@pytest.mark.parametrize(
+    ("trials", "failures", "accepted"),
+    [(8, 1, True), (20, 3, True), (8, 2, False), (1, 1, False)],
+    ids=["reported-case", "at-limit", "over-limit", "no-score"],
+)
+def test_worker_publishes_partial_agent_scores_only_after_retries(
+    tmp_path, run_config, monkeypatch, trials, failures, accepted
+):
+    failed_argv = ("sh", "-c", "echo lost-machine")
+    wrong_argv = ("sh", "-c", "echo 0")
+
+    def convert(row, context):
+        task = convert_machine_graded_episode_row(row, context)
+        index = int(row.data["question"])
+        argv = failed_argv if index < failures else wrong_argv if index == failures else GRADER_ARGV
+        return task.model_copy(update={"grader": task.grader.model_copy(update={"argv": argv})})
+
+    class GraderFactory(ShellSimMachineFactory):
+        async def create(self, spec):
+            machine = await super().create(spec)
+            run = machine.run
+
+            async def grade(command):
+                if command.argv == failed_argv:
+                    raise MachineOperationFailed("The sandbox was deleted")
+                return await run(command)
+
+            machine.run = grade
+            return machine
+
+    async def agent(context, complete):
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    model, arguments = pi_run(agent)
+    arguments["factory"] = GraderFactory()
+    corpus = publish_episodes(tmp_path, tuple(map(str, range(trials))), PiAgent(), convert=convert)
+    config = run_config.model_copy(update={"concurrency": 2, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+
+    async def execute(datasets, root, config, _endpoint, _key, _judge, *, responses_from, final_pass):
+        await run_evaluation(datasets, root, config, model, final_pass=final_pass, **arguments)
+
+    monkeypatch.setattr(task_worker, "execute", execute)
+    monkeypatch.setattr(task_worker, "time", SimpleNamespace(sleep=lambda _: None))
+    run = partial(task_worker.execute_with_retries, (corpus,), output, config, "", "", None, max_attempts=3)
+    if accepted:
+        run()
+    else:
+        with pytest.raises(EvaluationInfrastructureError):
+            run()
+
+    reader = ReadView(output)
+    assert reader.is_sealed() == accepted
+    assert finished_outcomes(output).count("infra_error") == 3 * failures
+    score = benchmark_scores(reader)["episodes"]
+    assert score.coverage.n_attempted == trials
+    assert score.coverage.n_scored == trials - failures
+    assert score.coverage.errors == {"infra_error": failures}
+    if accepted:
+        assert score.metrics["accuracy"] == pytest.approx((trials - failures - 1) / (trials - failures))
+
+    for row, raw in terminal_evidence(output).values():
+        if row["outcome"] == "infra_error":
+            assert row["retry"] == 2
+            assert "The sandbox was deleted" in raw["failure"]["diagnostics"]["error"]
 
 
 @pytest.mark.asyncio
