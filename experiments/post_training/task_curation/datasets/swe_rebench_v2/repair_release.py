@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build a canonical base-only release from the December 7 tasks.parquet."""
+"""Build a canonical base-only release from the December 11 tasks.parquet."""
 
 import argparse
 import base64
@@ -18,8 +18,8 @@ from taskcompendium.models import TaskSpec
 
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import repaired_bash_setup
 
-# open-athena/swe-rebench-v2-1-repaired-release-20261207-v1 @ fef5764d3fc03bc96d46aca4d08f819748f0c5dd
-SOURCE_SHA256 = "90bdc624aa48bb3a3b1d7a729c2452993559defaf697f317803cdf1f9cd4f898"
+# open-athena/swe-rebench-v2-1-repaired-release-20261211-v1 @ 2e60e03b38381e916f7a57c05b25e4ce5d98de9c
+SOURCE_SHA256 = "cd7c5bfbf64cf3ad692c33dab0e1c70943c4a5c2d7c6ab80948583d70b3fa30c"
 
 
 def repaired_row(row: dict) -> dict:
@@ -48,7 +48,7 @@ def repair_release(source: Path, destination: Path) -> None:
     """Write the complete repaired Parquet file and refuse to overwrite an existing release."""
     with source.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != SOURCE_SHA256:
-            raise ValueError("Input differs from the pinned December 7 SWE-rebench release")
+            raise ValueError("Input differs from the pinned December 11 SWE-rebench release")
         stream.seek(0)
         parquet = pq.ParquetFile(stream)
         with TemporaryDirectory(dir=destination.parent) as folder:

@@ -34,6 +34,6 @@ def repaired_bash_setup(command: str) -> str:
     """Preserve the released Bash invocation and change only its checkout block."""
     args = shlex.split(command)
     if len(args) != 3 or args[:2] != ["bash", "-c"] or shlex.join(args) != command:
-        raise ValueError("Expected the December 7 release's explicit bash -c setup")
+        raise ValueError("Expected the released SWE-rebench setup to use an explicit bash -c command")
     args[2] = base_only_setup(args[2])
     return shlex.join(args)
