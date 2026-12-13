@@ -359,20 +359,20 @@ such as a custom config or local experiment. Both flags are global and must appe
 ### Cluster Commands
 
 ```bash
-# Start/stop/restart controller VM
-iris --cluster=marin cluster start
+# Start/stop/restart a CoreWeave spoke controller (never run against the `marin` hub)
+iris --cluster=cw-rno2a cluster start
 iris --cluster=marin cluster start --local   # Local cluster for testing
-iris --cluster=marin cluster stop
-iris --cluster=marin cluster restart
+iris --cluster=cw-rno2a cluster stop
+iris --cluster=cw-rno2a cluster restart
 iris --cluster=marin cluster status
 ```
 
 ### Controller Subcommands
 
 ```bash
-# Controller-specific operations
-iris --cluster=marin cluster controller start       # Boot controller GCE VM
-iris --cluster=marin cluster controller status      # Controller status
+# Controller-specific operations (spokes only; see docs/ops/coreweave-operations.md#hub for `marin`)
+iris --cluster=cw-rno2a cluster controller start    # Deploy spoke controller on CoreWeave
+iris --cluster=cw-rno2a cluster controller status   # Controller status
 ```
 
 ### VM Operations (via controller RPC)
@@ -386,17 +386,17 @@ iris --controller-url=http://localhost:10000 cluster vm logs VM_ID
 ### Image Builds
 
 ```bash
-# Build and push Docker images
-iris build worker-image -t iris-worker:v1 --push --region us-central1
-iris build controller-image -t iris-controller:v1 --push --region us-central1
+# Build and push multi-arch Docker images to GHCR
+iris build controller-image -t ghcr.io/marin-community/iris-controller:v1 --push
+iris build task-image -t ghcr.io/marin-community/iris-task:v1 --push
 ```
 
 ### Dashboard & Debugging
 
 ```bash
-# Remote clusters: opens SSH tunnel to controller dashboard
+# Remote clusters: opens the Cloudflare Access URL or a Kubernetes port-forward
 iris --cluster=marin cluster dashboard
-iris --cluster=marin cluster dashboard --port 8080
+iris --cluster=cw-rno2a cluster dashboard --port 8080
 
 # Local clusters: dashboard is at the URL printed by `cluster start --local`
 ```
@@ -406,7 +406,7 @@ iris --cluster=marin cluster dashboard --port 8080
 ```bash
 # Submit a command to the cluster
 iris --config cluster.yaml job run -- python train.py
-iris --config cluster.yaml job run --tpu v5litepod-16 -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+iris --config cluster.yaml job run --tpu v5litepod-16 -- python train.py
 iris --config cluster.yaml job run --no-wait -- python long_job.py
 # Pin a zone when you need to colocate with data or target a specific pool.
 iris --config cluster.yaml job run --zone us-central2-b -- python train.py

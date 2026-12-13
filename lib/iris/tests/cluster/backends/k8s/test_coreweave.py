@@ -22,6 +22,7 @@ from iris.cluster.config import (
     CoreweaveControllerConfig,
     CoreweavePlatformConfig,
     CoreweaveSliceConfig,
+    CoreweaveSyncedSecrets,
     EgressAllowlistConfig,
     EgressEndpointsConfig,
     EndpointSpec,
@@ -36,6 +37,7 @@ from iris.cluster.config import (
     StorageConfig,
     resolve_config_secrets,
     resolve_principal_references,
+    validate_config,
 )
 from iris.cluster.controller.auth import create_controller_auth
 from iris.cluster.egress import BASE_EGRESS_ALLOWLIST
@@ -59,13 +61,12 @@ from iris.cluster.platforms.k8s.nodepool_manifests import (
     nodepool_node_labels,
 )
 from iris.cluster.platforms.k8s.rbac_manifests import (
-    cluster_role_binding_manifest,
-    cluster_role_manifest,
-    cluster_role_name,
+    CONTROLLER_ROLE_NAME,
+    NODE_AGENT_ROLE_NAME,
+    NODE_AGENT_SERVICE_ACCOUNT,
+    controller_role_manifest,
+    iris_rbac_manifests,
     namespace_manifest,
-    service_account_manifest,
-    task_secret_binding_manifest,
-    task_secret_role_manifest,
 )
 from iris.cluster.platforms.k8s.types import (
     K8sResource,
@@ -233,12 +234,8 @@ def _seed_prerequisites(k8s: InMemoryK8sService, cluster_config: IrisClusterConf
     service_account = "iris-controller"
 
     k8s.apply_json(namespace_manifest(namespace))
-    k8s.apply_json(service_account_manifest(namespace, service_account))
-    role_name = cluster_role_name(namespace)
-    k8s.apply_json(cluster_role_manifest(role_name))
-    k8s.apply_json(cluster_role_binding_manifest(role_name, namespace, service_account))
-    k8s.apply_json(task_secret_role_manifest(namespace))
-    k8s.apply_json(task_secret_binding_manifest(namespace, service_account))
+    for manifest in iris_rbac_manifests(namespace, service_account):
+        k8s.apply_json(manifest)
     k8s.apply_json(
         {
             "apiVersion": "node.k8s.io/v1",
@@ -418,6 +415,7 @@ def test_start_controller_mounts_task_cache_in_node_agent_when_reclaim_enabled()
 
     node_agent = k8s.get_json(K8sResource.DAEMONSETS, "iris-node-agent")
     agent_spec = node_agent["spec"]["template"]["spec"]
+    assert agent_spec["serviceAccountName"] == NODE_AGENT_SERVICE_ACCOUNT
     assert node_agent["spec"]["template"]["metadata"]["annotations"] == {
         "iris.marin.community/cache-max-age-ms": "86400000"
     }
@@ -437,6 +435,7 @@ def test_start_controller_runs_cache_recovery_agent_without_external_finelog():
 
     node_agent = k8s.get_json(K8sResource.DAEMONSETS, "iris-node-agent")
     agent_spec = node_agent["spec"]["template"]["spec"]
+    assert agent_spec["serviceAccountName"] == NODE_AGENT_SERVICE_ACCOUNT
     assert node_agent["spec"]["template"]["metadata"]["annotations"] == {
         "iris.marin.community/cache-max-age-ms": "disabled"
     }
@@ -567,6 +566,165 @@ def test_directory_only_deploy_keeps_payload_in_controller_secret(tmp_path: Path
     spec = deployment["spec"]["template"]["spec"]
     assert {v["secret"]["secretName"] for v in spec["volumes"] if "secret" in v} == {"iris-controller-secrets"}
     assert k8s.get_json(K8sResource.SECRETS, "iris-storage-secrets") is None
+    provider.shutdown()
+
+
+_SYNCED = CoreweaveSyncedSecrets(
+    signing_key="iris-test-signing-key",
+    principal_directory="iris-test-principal-directory",
+    storage_credentials="iris-test-storage-credentials",
+)
+
+
+def _apply_secret(k8s: InMemoryK8sService, name: str, values: dict[str, str]) -> None:
+    k8s.apply_json(
+        {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"name": name, "namespace": "iris"},
+            "data": {key: base64.b64encode(value.encode()).decode() for key, value in values.items()},
+        }
+    )
+
+
+def _seed_synced_secrets(k8s: InMemoryK8sService, *, key_secret: str = "synced-secret") -> None:
+    """Write the Secrets VSO keeps in a spoke namespace, with its extra keys."""
+    _apply_secret(k8s, _SYNCED.signing_key, {"IRIS_SIGNING_KEY": "synced-signing-pem", "public_key": "pub"})
+    _apply_secret(
+        k8s,
+        _SYNCED.principal_directory,
+        {"IRIS_PRINCIPAL_DIRECTORY": json.dumps({"human-1": "one@example.com"}), "_raw": "{}"},
+    )
+    _apply_secret(
+        k8s,
+        _SYNCED.storage_credentials,
+        {"CW_KEY_ID": "synced-key", "CW_KEY_SECRET": key_secret, "IRIS_STORAGE_CREDENTIALS": "{}"},
+    )
+
+
+def _synced_config() -> IrisClusterConfig:
+    config = _make_cluster_config(remote_state_dir="s3://test-bucket/state")
+    config.name = "test-spoke"
+    config.kubernetes_provider.controller_address = "http://iris-controller-svc.iris.svc.cluster.local:10000"
+    config.defaults.worker.docker_image = "ghcr.io/marin-community/iris-task:latest"
+    config.scale_groups.clear()
+    config.controller.coreweave.scale_group = ""
+    config.controller.coreweave.node_selector = {"role": "control-plane"}
+    config.controller.coreweave.synced_secrets = _SYNCED
+    config.auth = AuthConfig(allowed_submitters=["principal:human-1"])
+    config.kubernetes_provider.node_health = NodeHealthConfig(
+        storage=NodeStorageHealthConfig(scratch="s3://test-bucket/health")
+    )
+    return config
+
+
+def _mounted_secret_files(k8s: InMemoryK8sService, pod_spec: dict) -> dict[str, str]:
+    """Resolve every Secret-backed file the pod's first container sees to its value."""
+    volumes = {volume["name"]: volume for volume in pod_spec["volumes"]}
+    files: dict[str, str] = {}
+    for mount in pod_spec["containers"][0]["volumeMounts"]:
+        volume = volumes[mount["name"]]
+        if "secret" in volume:
+            sources = [{"name": volume["secret"]["secretName"]}]
+        elif "projected" in volume:
+            sources = [source["secret"] for source in volume["projected"]["sources"]]
+        else:
+            continue
+        for source in sources:
+            data = k8s.get_json(K8sResource.SECRETS, source["name"])["data"]
+            for item in source.get("items") or [{"key": key, "path": key} for key in data]:
+                files[f"{mount['mountPath']}/{item['path']}"] = base64.b64decode(data[item["key"]]).decode()
+    return files
+
+
+def test_synced_secrets_deploy_mounts_cluster_secrets_without_writing_any():
+    provider, k8s = _make_provider()
+    config = _synced_config()
+    _seed_prerequisites(k8s, config)
+    _seed_synced_secrets(k8s)
+
+    assert provider.preflight_controller(config) == ("synced-key", "synced-secret")
+    provider.start_controller(config)
+
+    assert k8s.get_json(K8sResource.SECRETS, "iris-controller-secrets") is None
+    assert k8s.get_json(K8sResource.SECRETS, "iris-storage-secrets") is None
+    configmap = k8s.get_json(K8sResource.CONFIGMAPS, "iris-cluster-config")
+    assert "synced-signing-pem" not in json.dumps(configmap)
+    rendered = IrisClusterConfig.model_validate_json(configmap["data"]["config.json"])
+    validate_config(rendered)
+
+    pod_spec = k8s.get_json(K8sResource.DEPLOYMENTS, "iris-controller")["spec"]["template"]["spec"]
+    files = _mounted_secret_files(k8s, pod_spec)
+    assert files[str(rendered.auth.signing_key).removeprefix("file:")] == "synced-signing-pem"
+    directory = files[str(rendered.auth.principal_directory).removeprefix("file:")]
+    assert json.loads(directory) == {"human-1": "one@example.com"}
+    env = {item["name"]: item.get("value") for item in pod_spec["containers"][0]["env"]}
+    secrets_dir = env["RIGGING_SECRETS_DIR"]
+    assert files[f"{secrets_dir}/AWS_ACCESS_KEY_ID"] == files[f"{secrets_dir}/CW_KEY_ID"] == "synced-key"
+    assert files[f"{secrets_dir}/AWS_SECRET_ACCESS_KEY"] == files[f"{secrets_dir}/CW_KEY_SECRET"] == "synced-secret"
+    assert "AWS_SHARED_CREDENTIALS_FILE" not in env
+
+    agent_spec = k8s.get_json(K8sResource.DAEMONSETS, "iris-node-agent")["spec"]["template"]["spec"]
+    agent_files = _mounted_secret_files(k8s, agent_spec)
+    assert agent_files[f"{secrets_dir}/AWS_ACCESS_KEY_ID"] == "synced-key"
+    assert "synced-signing-pem" not in agent_files.values()
+
+    provider.stop_controller(config)
+    for name in (_SYNCED.signing_key, _SYNCED.principal_directory, _SYNCED.storage_credentials):
+        assert k8s.get_json(K8sResource.SECRETS, name) is not None
+    provider.shutdown()
+
+
+def test_synced_storage_rotation_rolls_node_agents_on_the_next_deploy():
+    provider, k8s = _make_provider()
+    config = _synced_config()
+    _seed_prerequisites(k8s, config)
+    _seed_synced_secrets(k8s)
+    provider.start_controller(config)
+    before = k8s.get_json(K8sResource.DAEMONSETS, "iris-node-agent")["spec"]["template"]["metadata"]
+
+    _seed_synced_secrets(k8s, key_secret="rotated-secret")
+    provider.start_controller(config)
+
+    after = k8s.get_json(K8sResource.DAEMONSETS, "iris-node-agent")["spec"]["template"]["metadata"]
+    assert after["annotations"] != before["annotations"]
+    provider.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("break_cluster", "error", "message"),
+    [
+        (lambda k8s: k8s.delete(K8sResource.SECRETS, _SYNCED.signing_key), InfraError, "does not exist"),
+        (
+            lambda k8s: _apply_secret(k8s, _SYNCED.storage_credentials, {"CW_KEY_ID": "synced-key"}),
+            InfraError,
+            "has no value for CW_KEY_SECRET",
+        ),
+        (
+            lambda k8s: _apply_secret(k8s, _SYNCED.signing_key, {"IRIS_SIGNING_KEY": "\n"}),
+            InfraError,
+            "has no value for IRIS_SIGNING_KEY",
+        ),
+        (
+            lambda k8s: _apply_secret(k8s, _SYNCED.principal_directory, {"IRIS_PRINCIPAL_DIRECTORY": "{}"}),
+            ValueError,
+            "principal:human-1 is missing",
+        ),
+    ],
+    ids=["missing-secret", "missing-key", "blank-value", "unknown-principal"],
+)
+def test_synced_secrets_preflight_stops_before_changing_the_cluster(break_cluster, error, message):
+    provider, k8s = _make_provider()
+    config = _synced_config()
+    _seed_prerequisites(k8s, config)
+    _seed_synced_secrets(k8s)
+    break_cluster(k8s)
+
+    with pytest.raises(error, match=message):
+        provider.start_controller(config)
+
+    assert k8s.get_json(K8sResource.CONFIGMAPS, "iris-cluster-config") is None
+    assert k8s.get_json(K8sResource.DEPLOYMENTS, "iris-controller") is None
     provider.shutdown()
 
 
@@ -797,8 +955,15 @@ def test_verify_prerequisites_raises_when_nothing_provisioned():
     message = str(exc_info.value)
     assert "Namespace/iris" in message
     assert "ServiceAccount/iris/iris-controller" in message
+    assert f"ServiceAccount/iris/{NODE_AGENT_SERVICE_ACCOUNT}" in message
     assert "ClusterRole/iris-controller-iris" in message
     assert "ClusterRoleBinding/iris-controller-iris" in message
+    assert f"Role/iris/{CONTROLLER_ROLE_NAME}" in message
+    assert f"RoleBinding/iris/{CONTROLLER_ROLE_NAME}" in message
+    assert "ClusterRole/iris-node-agent-iris" in message
+    assert "ClusterRoleBinding/iris-node-agent-iris" in message
+    assert f"Role/iris/{NODE_AGENT_ROLE_NAME}" in message
+    assert f"RoleBinding/iris/{NODE_AGENT_ROLE_NAME}" in message
     assert "NodePool/iris-cpu-erapids" in message
     assert "RuntimeClass/gvisor" in message
     assert "ClusterQueue/iris-cq" in message
@@ -929,7 +1094,7 @@ def test_verify_prerequisites_requires_cilium_policy_writes_on_cilium_clusters(c
     cluster_config = _make_cluster_config()
     cluster_config.kubernetes_provider.cilium = CiliumConfig()
     _seed_prerequisites(k8s, cluster_config)
-    role = cluster_role_manifest(provider.rbac_cluster_role_name())
+    role = controller_role_manifest("iris")
     role["rules"] = [rule for rule in role["rules"] if "cilium.io" not in rule["apiGroups"]] + cilium_rules
     k8s.apply_json(role)
 
@@ -1351,4 +1516,77 @@ def test_storage_health_agent_receives_service_credentials_and_rolls_on_changes(
     assert original_config != updated_config
     assert "first-test-token" not in original_config
     assert "rotated-test-token" not in updated_config
+    provider.shutdown()
+
+
+def test_nodepool_manifest_emits_node_taints_only_when_configured():
+    untainted = nodepool_manifest(
+        "iris-cpu",
+        "cd-gp-i64-erapids",
+        node_labels={"iris.scale-group": "cpu"},
+        min_nodes=1,
+        max_nodes=2,
+        target_nodes=1,
+    )
+    assert "nodeTaints" not in untainted["spec"]
+
+    taints = [{"key": "iris.marin.community/control-plane", "value": "true", "effect": "NoSchedule"}]
+    tainted = nodepool_manifest(
+        "iris-control-plane",
+        "cd-gp-i64-erapids",
+        node_labels={"iris.scale-group": "control-plane"},
+        node_taints=taints,
+        min_nodes=1,
+        max_nodes=1,
+        target_nodes=1,
+    )
+    assert tainted["spec"]["nodeTaints"] == taints
+
+
+def test_coreweave_controller_config_wires_scheduling_and_ordered_storage_refs(tmp_path):
+    fallback_file = tmp_path / "storage.json"
+    fallback_file.write_text(json.dumps({"CW_KEY_ID": "list-key", "CW_KEY_SECRET": "list-secret"}))
+    missing_file = tmp_path / "absent.json"
+
+    cw_cfg = CoreweaveControllerConfig.model_validate(
+        {
+            "port": 10000,
+            "service_name": "iris-controller-svc",
+            "storage_credentials_ref": [f"file:{missing_file}", f"file:{fallback_file}"],
+            "node_selector": {"role": "control-plane"},
+            "tolerations": [
+                {
+                    "key": "iris.marin.community/control-plane",
+                    "operator": "Equal",
+                    "value": "true",
+                    "effect": "NoSchedule",
+                }
+            ],
+        }
+    )
+    assert cw_cfg.storage_credentials_ref == (f"file:{missing_file}", f"file:{fallback_file}")
+
+    provider, k8s = _make_provider()
+    config = _make_cluster_config(remote_state_dir="s3://test-bucket/state")
+    config.scale_groups.clear()
+    config.controller.coreweave = cw_cfg
+    _seed_prerequisites(k8s, config)
+
+    assert provider.preflight_controller(config) == ("list-key", "list-secret")
+    provider.start_controller(config)
+
+    deploy = k8s.get_json(K8sResource.DEPLOYMENTS, "iris-controller")
+    assert deploy is not None
+    pod_spec = deploy["spec"]["template"]["spec"]
+    assert pod_spec["nodeSelector"] == {"kubernetes.io/arch": "amd64", "role": "control-plane"}
+    assert {
+        "key": "iris.marin.community/control-plane",
+        "operator": "Equal",
+        "value": "true",
+        "effect": "NoSchedule",
+    } in pod_spec["tolerations"]
+    secret = k8s.get_json(K8sResource.SECRETS, "iris-storage-secrets")
+    assert secret is not None
+    assert base64.b64decode(secret["data"]["AWS_ACCESS_KEY_ID"]) == b"list-key"
+    assert base64.b64decode(secret["data"]["AWS_SECRET_ACCESS_KEY"]) == b"list-secret"
     provider.shutdown()
