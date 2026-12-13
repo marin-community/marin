@@ -10,8 +10,7 @@
 #
 # Cloudflare in front of this API blocks the Python-urllib User-Agent
 # (error 1010). It lets the Grafana and Go User-Agents through to the API,
-# thus this file sets no User-Agent. Requests use GET, as the old collector
-# did on /api/v1/query.
+# thus this file sets no User-Agent. Requests use GET on /api/v1/query.
 apiVersion: 1
 
 datasources:

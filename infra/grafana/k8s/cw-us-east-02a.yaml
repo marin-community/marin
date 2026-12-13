@@ -87,8 +87,9 @@ items:
       destination:
         create: true
         name: grafana-coreweave-observe
-    # Slack bot token for the Slack contact point. OpenBao gets it in phase 3.
-    # Until then, VSO cannot sync it and the Deployment starts without it.
+    # Slack bot token for the Slack contact points. This secret is optional.
+    # When OpenBao has no token, VSO cannot sync it, and Grafana starts with
+    # Slack delivery off.
   - apiVersion: secrets.hashicorp.com/v1beta1
     kind: VaultStaticSecret
     metadata:

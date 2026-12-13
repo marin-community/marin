@@ -30,7 +30,7 @@ from segment_backlog import TableStorageStats, table_segment_rows
 from server import create_app
 from starlette.testclient import TestClient
 from training_observability import training_overview_dataset
-from wandb_source import WandbSource
+from wandb_source import WANDB_GRAPHQL_URL, WandbSource
 
 ROOT = Path(__file__).resolve().parent.parent
 ALERTING = ROOT / "provisioning" / "alerting"
@@ -91,6 +91,36 @@ def _datasources() -> dict[str, str]:
         for datasource in _load(path)["datasources"]:
             uids[datasource["uid"]] = urlsplit(datasource["url"]).path
     return uids
+
+
+def _manifest_item(kind: str) -> dict:
+    (item,) = [item for item in _load(ROOT / "k8s" / "cw-us-east-02a.yaml")["items"] if item["kind"] == kind]
+    return item
+
+
+def test_egress_allowlist_admits_each_upstream_host():
+    """Cilium blocks a host that is not on the list, so a new upstream must be added there too."""
+    egress = _manifest_item("CiliumNetworkPolicy")["spec"]["egress"]
+    https_names = {match["matchName"] for rule in egress for match in rule.get("toFQDNs", [])}
+    dns_names = {
+        match["matchName"]
+        for rule in egress
+        for port in rule.get("toPorts", [])
+        for match in port.get("rules", {}).get("dns", [])
+        if "matchName" in match
+    }
+    (container,) = _manifest_item("Deployment")["spec"]["template"]["spec"]["containers"]
+    env = {variable["name"]: variable.get("value") for variable in container["env"]}
+    (observe,) = _load(ROOT / "provisioning" / "datasources" / "coreweave-observe.yaml")["datasources"]
+    upstreams = {urlsplit(cluster.api_server).hostname for cluster in K8S_CLUSTERS} | {
+        urlsplit(env["MARIN_IRIS_URL"]).hostname,
+        urlsplit(observe["url"]).hostname,
+        urlsplit(WANDB_GRAPHQL_URL).hostname,
+        "slack.com",  # the native Slack contact points
+    }
+
+    assert upstreams <= https_names
+    assert dns_names == https_names
 
 
 def _rules() -> list[dict]:

@@ -393,7 +393,7 @@ of repeating the Kubernetes object name.
 | Workload | Training run | `training.json` | Is one training run on track? | run |
 | Workload | Inference overview | `inference_overview.json` | Is inference progressing, and are responses slow or queues growing? | identity kind, serve |
 | Workload | Inference diagnostics | `inference.json` | Which engines, request stages, or workload changes explain the slowdown? | identity kind, serve |
-| Services | Infra | `infra.json` | Are nightly runs, main CI, workers, and hero training healthy? | none |
+| Services | Infra | `infra.json` | Is hero training healthy? | none |
 
 The RL Post-training pickers and panels describe themselves on the board. MarinSkyRL documents
 telemetry export at `docs/grafana-rl-runs.md`.
