@@ -1,8 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Local attention probe (run: ``python -m experiments.grug.fast_track.ark_probe DATA_DIR ROWS OUT.json``, DATA_DIR from
-``ark_probe_extract``) of the d512 dense SWA checkpoint (agent-arkd-swa step 690).
+"""Local attention probe of a d512 dense checkpoint.
+
+Run ``python -m experiments.grug.fast_track.ark_probe DATA_DIR ROWS OUT.json K=V,K=V`` with DATA_DIR from
+``ark_probe_extract`` and the model settings the checkpoint was trained with.
 
 Instrumented forward built from the model's own modules (norms, projections, q/k transform, MLP), with the
 attention probabilities materialized explicitly and checked against the module outputs. Writes probe_out.json."""
@@ -36,7 +38,7 @@ CAND_CHUNK = 1024
 
 jax.config.update("jax_default_matmul_precision", "highest")
 cfg = dataclasses.replace(_h100_ladder_model(_h100_ladder_rung("d512"), dense=True), vocab_size=V16384_VOCAB)
-cfg = _apply_settings(cfg, {"sconv": "false", "rope_global_layers": "true"})
+cfg = _apply_settings(cfg, dict(item.split("=", 1) for item in sys.argv[4].split(",")))
 L, H, D = cfg.num_layers, cfg.num_heads, cfg.inferred_head_dim
 mesh = Mesh(
     np.array(jax.devices()[:1], dtype=object).reshape((1, 1, 1, 1)),
