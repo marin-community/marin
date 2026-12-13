@@ -341,6 +341,8 @@ def _big_mochi_preset() -> Preset:
                         "attempt_timeout": 60 * 60,
                     },
                 },
+                "task_machine": {"network": "deny"},
+                "online_setup_families": ["calibforge", "curriculum_easy"],
             }
         }
     )

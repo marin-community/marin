@@ -106,6 +106,11 @@ The Megatron learner projects logits in 1,024-token chunks. CalibForge uses `DAY
 limits turns to 45 minutes within a 60-minute attempt. Plan a fresh three-rack pilot for five updates
 and use an immutable `RUN_VERSION`.
 
+Big Mochi starts task machines offline by default. CalibForge and curriculum_easy can download
+dependencies during setup on Daytona. The runner verifies the network cutoff before the first
+solver turn. In-place graders share the offline workspace, so their dependencies must be ready
+by the end of setup. Separately allocated graders use their own network policy.
+
 ```bash
 uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot \
   --version "$RUN_VERSION" --set trainer.max_steps=5 --plan

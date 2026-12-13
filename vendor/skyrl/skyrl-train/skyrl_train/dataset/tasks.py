@@ -26,7 +26,7 @@ from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
 from skyrl_gym.source_task import session_parameters, source_task
 from taskcompendium.identity import canonical_sha256
-from shellbox.machine import CommandSemantics
+from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.models import (
     EnvironmentRequirements,
     NoGrader,
@@ -266,10 +266,26 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
         else config["harness_by_dataset"].get(task.source.dataset, config["default_harness"])
     )
     session = {**config["session"], "task_session": harness}
+    actor = _task_machine_settings(config, task)
+    environment = task.environment_requirements
+    if (
+        actor is not None
+        and row.get(FAMILY_COLUMN) in config.get("online_setup_families", ())
+        and environment.setup_commands
+        and environment.network is not NetworkPolicy.DENY
+        and environment.required_backend is None
+    ):
+        # Validate the cutoff before permitting online startup. A runtime without
+        # support for the handoff must reject the request during lowering.
+        setup = EnvironmentRequirements.model_validate(
+            {**dict(environment), "network": NetworkPolicy.ALLOW, "offline_after_setup": True}
+        )
+        task = task.model_copy(update={"environment_requirements": setup})
+        actor = actor.model_copy(update={"network": NetworkPolicy.ALLOW})
     lowered = rollout_spec(
         task,
         session,
-        task_machine=_task_machine_settings(config, task),
+        task_machine=actor,
         verifier_machine=_verifier_machine_settings(config, task),
     )
     return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}

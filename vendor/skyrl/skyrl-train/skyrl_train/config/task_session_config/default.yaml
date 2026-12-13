@@ -27,6 +27,8 @@ task_spec:
   default_harness: shellbox
   harness_by_dataset: {}
   by_dataset: {} # max_turns, max_tokens (training only), total_turn_timeout, attempt_timeout
+  # These families may download dependencies before the actor goes offline.
+  online_setup_families: []
   # Machine settings for tasks that declare environment_requirements.required_backend.
   # Each machine's own declaration selects its template: the actor's replaces
   # task_machine and linux_task_resources, a grader's replaces verifier_machine and

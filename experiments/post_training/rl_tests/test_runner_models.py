@@ -421,6 +421,9 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
         "reasoning_gym": 5,
         "stem_mcqa_rima": 3,
     }
+    sessions = source_launch["skyrl"]["environment"]["task_sessions"]["task_spec"]
+    assert sessions["task_machine"]["network"] == "deny"
+    assert set(sessions["online_setup_families"]) == {"calibforge", "curriculum_easy"}
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"
