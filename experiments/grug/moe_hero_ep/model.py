@@ -357,8 +357,6 @@ class GrugModelConfig:
     """Query-row layout for FA4 under context parallelism. "zigzag" balances causal work across
     context shards at the cost of a query swap and a second kernel launch per call; it pays off at 262K
     but costs 0.7% at 65K, where the hero should use "contiguous". See README "Context-length switches"."""
-    packed_document_length: int | None = None
-    """FA4 halo length for packed rows. Longer documents use the full context layout."""
     moe_implementation: MoeImplementation | None = None
     expert_chunks: int = 1
     pooled_transport_capacity_factor: float | None = None
@@ -381,8 +379,6 @@ class GrugModelConfig:
 
     def __post_init__(self) -> None:
         _ = self.inferred_head_dim
-        if self.packed_document_length is not None and self.packed_document_length <= 0:
-            raise ValueError("packed_document_length must be positive")
         if self.num_heads % self.stored_kv_heads != 0:
             raise ValueError("num_heads must be divisible by the stored KV-head count")
         if (self.local_kv_heads is None) != (self.global_kv_heads is None):
@@ -1413,6 +1409,8 @@ class Transformer(eqx.Module):
         self,
         token_ids: Int[Array, "B S"],
         mask: AttentionMask | jax.Array | None = None,
+        *,
+        packed_document_length: int | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         if mask is None:
             mask = AttentionMask.causal()
@@ -1464,14 +1462,15 @@ class Transformer(eqx.Module):
         short_lower_bounds, _ = fa4_cute_segment_bounds(
             short_mask, batch_size=batch_size, seq_len=seq_len, sliding_window=cfg.sliding_window
         )
+        # Bound the K/V exchange for this batch. Longer documents use the full layout.
         halo = None
         if (
-            cfg.packed_document_length is not None
+            packed_document_length is not None
             and segment_ids is not None
             and _seq_axis(get_abstract_mesh()) is not None
             and cfg.attention_implementation in ("gpu_fa4_cute", "gpu_fa4_cute_sm100")
         ):
-            halo = Fa4ContextHalo.from_segments(segment_ids[0], long_lower_bounds, length=cfg.packed_document_length)
+            halo = Fa4ContextHalo.from_segments(segment_ids[0], long_lower_bounds, length=packed_document_length)
         # The bounds hold global key positions, so a context-parallel run splits them along
         # the sequence exactly like Q.
         bounds_spec = P(_BATCH_AXES, _seq_axis(get_abstract_mesh()))
@@ -1543,12 +1542,13 @@ class Transformer(eqx.Module):
         loss_weight: Float[Array, "B S"] | None,
         *,
         mask: AttentionMask | jax.Array | None = None,
+        packed_document_length: int | None = None,
         reduction: str = "mean",
         logsumexp_weight: float | None = None,
         loss_dtype: jnp.dtype = jnp.float32,
         return_router_metrics: bool = False,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
-        hidden, router_metrics = self(token_ids, mask=mask)
+        hidden, router_metrics = self(token_ids, mask=mask, packed_document_length=packed_document_length)
         labels = jnp.pad(token_ids[:, 1:], ((0, 0), (0, 1))).astype(jnp.int32)
         if loss_weight is not None:
             loss_weight = loss_weight.astype(loss_dtype)
