@@ -579,10 +579,12 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
             if packages:
                 base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
             continue
-        packages = list(p for command in task.needs.pip_commands for p in pip_packages(command))
+        # The recipe's agent-env pins land first; a grade-time pin for the same package
+        # overrides it, because the verifier's version is what offline grading needs.
         if task.drops_dependency_runs:
-            packages.extend(pip_packages_of(task.dependency_commands))
-        for package in packages:
+            for package in pip_packages_of(task.dependency_commands):
+                base.interpreter_packages.setdefault(package.partition("==")[0], package)
+        for package in (p for command in task.needs.pip_commands for p in pip_packages(command)):
             name = package.partition("==")[0]
             known = base.interpreter_packages.get(name)
             if known is not None and known != package:
