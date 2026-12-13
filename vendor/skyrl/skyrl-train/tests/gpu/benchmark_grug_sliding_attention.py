@@ -22,7 +22,7 @@ HISTORY = 2047
 WORLD = 4
 
 
-def compare(result, reference, name):
+def compare(result, reference, name, deterministic):
     stats = []
     for got, expected in zip(result, reference, strict=True):
         delta = got.float() - expected.float()
@@ -33,6 +33,9 @@ def compare(result, reference, name):
         print(name, "worst rank max_abs, relative_L2, mean_abs", dict(zip(("out", "dq", "dk", "dv"), metrics.tolist())))
     assert torch.isfinite(metrics).all()
     assert metrics[0, 0] == 0, "Sliding attention changed the BF16 forward output"
+    assert (metrics[2:, 0] == 0).all(), "Sliding attention changed dK or dV"
+    if deterministic:
+        assert metrics[1, 0] == 0, "Sliding attention changed deterministic dQ"
 
 
 def check_boundary(q, k, v, grad, baseline, bounded):
@@ -137,11 +140,11 @@ def run(rank):
                 "TE FA",
                 _attention_backends["flash_attention_backend"],
             )
-        compare(step(fn), result, fn.__name__ + " repeat")
+        compare(step(fn), result, fn.__name__ + " repeat", te.deterministic)
         if fn is baseline:
             reference = result
         else:
-            compare(result, reference, "bounded vs TE")
+            compare(result, reference, "bounded vs TE", te.deterministic)
             check_boundary(q, k, v, grad, reference, result)
     del reference, result
 

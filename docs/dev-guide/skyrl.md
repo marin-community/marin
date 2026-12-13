@@ -298,8 +298,10 @@ This requires FlashAttention 4, a 2,048-token window, plain softmax and
 zero attention dropout. The optimization applies to one document per packed
 microbatch when each of the eight mirrored chunks spans a whole number of
 windows. Global layers and other input layouts still use Transformer Engine.
-Leave the option off for the baseline. Changing where boundary gradients
-accumulate can change BF16 rounding.
+Backward sends the next chunk's first 2,047 queries, outputs, output gradients
+and log normalizers to the key owner. This lets FA4 accumulate each key and
+value gradient in one pass before rounding to BF16. Leave the option off for
+the baseline.
 
 Batch-invariant workers inherit vLLM's one-channel NCCL limit. Megatron policies
 with TP1 and expert TP1 can set a separate training limit:

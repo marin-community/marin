@@ -7,7 +7,7 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 import torch.nn.functional as F
 
-from skyrl_train.models.grug_sliding_attention import sliding_kv_chunks
+from skyrl_train.models.grug_sliding_attention import _following_queries, sliding_kv_chunks
 
 
 def _check_rank(rank: int, rendezvous: str):
@@ -50,6 +50,19 @@ def _check_rank(rank: int, rendezvous: str):
             grads = torch.autograd.grad(actual, (lq, lk, lv), grad[local])
             for result, reference in zip((actual, *grads), (expected, *expected_grads), strict=True):
                 torch.testing.assert_close(result, reference[local], atol=1e-12, rtol=1e-12)
+
+            # FA4 computes dK/dV on the key owner. Check the query state that
+            # arrives at each owner against the next positions in the document.
+            state = (q, expected, grad, torch.randn(len(q), q.shape[1], dtype=torch.float32))
+            local_state = [tuple(x[index] for x in state) for index in local.chunk(2)]
+            following = _following_queries(*local_state, history, dist.group.WORLD)
+            for index, suffix in zip(local.chunk(2), following, strict=True):
+                start = int(index[-1]) + 1
+                if start == len(q):
+                    assert not suffix
+                    continue
+                for received, reference in zip(suffix, state, strict=True):
+                    torch.testing.assert_close(received, reference[start : start + history], atol=0, rtol=0)
     finally:
         dist.destroy_process_group()
 
