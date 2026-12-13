@@ -66,7 +66,7 @@ _COMBINED_TREATMENT_RECIPE = replace(
 )
 
 _COMBINED_RUNTIME = RecipePatch(
-    context_budget=MOCHI_LOOP_JUDGE_CONTROL.recipe.config.context_budget.replace(max_new_tokens_per_turn=8192),
+    context_budget=MOCHI_LOOP_JUDGE_CONTROL.recipe.config.context_budget.replace(max_new_tokens_per_turn=49152),
     trainer=sections.Trainer(rollout_buffer=sections.RolloutBuffer(max_in_flight=512)),
     trajectory_runner=sections.TrajectoryRunner(max_concurrent_tasks=512),
     environment=sections.Environment(
