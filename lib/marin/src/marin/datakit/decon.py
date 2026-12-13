@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Decontaminate normalized data against the eval items: a rarest-key scan, then a pair scorer.
+"""Decontaminate normalized data against the eval items: scored candidate pairs, then marks.
 
 Each stage is a step, resumable shard by shard:
 
@@ -20,6 +20,10 @@ Each stage is a step, resumable shard by shard:
      probability that the excerpt holds the item;
    - mark (:func:`decon_mark_step`): a record is contaminated when one of its pairs scores at or above the
      cutoff. A cutoff change re-runs only this step.
+
+   A post-training source (SFT conversations, RL tasks) takes the shingle-containment scorer of
+   :mod:`marin.datakit.decon_shingles` in place of the scan and score steps. It needs no keys, writes the same
+   scored pairs and is marked by the same step, at its own cutoff.
 
 The marks are a co-partitioned attributes dataset, one file per input shard in input order (the contract that
 the datakit store reads): ``id``, ``partition_id``, ``contaminated``, ``max_score`` (the record's best pair
