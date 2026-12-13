@@ -97,8 +97,13 @@ uv run python -m experiments.post_training.mochi_rl \
 
 ### Run Big Mochi
 
-The pilot has 2,000 training tasks and the full selection has 69,786. Both exclude the version-3 IFEval
+The pilot recipe selects 2,000 training tasks and the full recipe selects 69,062. Both exclude the version-3 IFEval
 paragraph-count and repeat-prompt tasks until an admitted version-4 conversion is available.
+
+Both recipes exclude 724 CalibForge tasks whose in-place graders can fetch dependencies after
+the network cutoff. The pilot replaces 212 of its original tasks from the remaining CalibForge pool.
+Before launch, check that each locked selection's `summary.json` lists
+`big-mochi-drops-calibforge` in `recipe.exclusions`.
 
 The pinned `big-mochi-drops-ifeval-v3` parquet was built by a one-time extractor in an Iris CPU job. The
 extractor joined source rows at revision `47c03c73621c4aab2b824b7818681117d662770e` to the normalized
@@ -109,7 +114,7 @@ and 604 with `validate_repeat_prompt` and wrote their TaskSpec JSON in source-ro
 
 | Family | Pilot tasks | Full tasks |
 | --- | ---: | ---: |
-| CalibForge | 375 | 1,283 |
+| CalibForge | 375 | 559 |
 | Goedel | 313 | 940 |
 | Calendar | 250 | 5,582 |
 | IFEval | 250 | 9,937 |

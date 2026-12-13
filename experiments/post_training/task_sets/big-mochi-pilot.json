@@ -28,6 +28,12 @@
       "rows": 1218,
       "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-ifeval-v3/2026.12.11.12139933/drops.parquet",
       "version": "2026.12.11.12139933"
+    },
+    {
+      "format": "task_spec",
+      "rows": 724,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/2026.12.13.9128715/drops.parquet",
+      "version": "2026.12.13.9128715"
     }
   ],
   "family_limits": {
