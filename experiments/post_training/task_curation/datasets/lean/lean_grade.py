@@ -7,10 +7,10 @@ The task's contract, ``/tests/config.json``, holds the statement file's ``prefix
 helper declarations and the ``namespace``s and ``section``s around the theorem), the theorem ``statement`` up
 to its final ``:=``, and the ``target`` theorem's fully qualified name, which every step below uses. The
 graded part of the reply is its last ``lean4`` or ``lean`` code block, else its last code block, else the
-whole reply. It is either a proof term or, if it declares the target itself, by its full name or by a name
-the target's namespaces complete, a whole file after the imports. Such a file's own header (a ``module``
-line and its imports) is replaced by the prefix's imports, so it compiles as a plain file, whose object file
-keeps the proofs that step 4 replays.
+whole reply. It is either a proof term or, if it declares the target itself, by its full name or a dotted
+suffix of it, a whole file. Such a file is compiled as written after the prefix's imports, with only its own
+header (a ``module`` line and its imports) left out, so it compiles as a plain file, whose object file keeps the
+proofs that step 4 replays.
 
 Each grade runs in a fresh sandbox, in four steps:
 
