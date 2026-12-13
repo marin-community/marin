@@ -121,7 +121,6 @@ from skyrl_train.utils.trainer_utils import (
     build_eval_dataloader,
 )
 from skyrl_train.utils.utils import configure_ray_worker_logging, policy_per_gpu_bundles_enabled, policy_force_cvd_mask_enabled
-from skyrl_train.config.callbacks import checkpoint_intervals
 from skyrl_train.config.driver_validation import moe_router_replay_requested
 
 from skyrl_train.config.objective_spec import rollout_logprobs_required
@@ -134,8 +133,8 @@ from skyrl_train.evaluation_profiles import (
 from skyrl_train.evaluate import evaluate, evaluate_step_wise, evaluation_session
 from skyrl_train.grader_reporting import write_grader_report
 from skyrl_train.evaluation_pool import EvaluationPool
-from skyrl_train.callbacks.base import TrainerCallback, TrainerState, TrainerControl, CallbackHandler
-from skyrl_train.callbacks.builtin import DefaultCallbackHandler, RefModelUpdateCallback
+from skyrl_train.callbacks.base import TrainerCallback, TrainerState, TrainerControl, CallbackHandler, checkpoint_start_step
+from skyrl_train.callbacks.builtin import CheckpointCallback, DefaultCallbackHandler, RefModelUpdateCallback
 from skyrl_train.telemetry import (
     TRAINER_ROLE,
     ConsumedWork,
@@ -2947,13 +2946,20 @@ class RayPPOTrainer:
                 with io.open_file(latest_checkpoint_file, "r") as f:
                     ckpt_iteration = int(f.read().strip())
                 checkpoint_path = os.path.join(self.cfg.trainer.ckpt_path, f"{GLOBAL_STEP_PREFIX}{ckpt_iteration}")
-                # A corrupt or incomplete current-run checkpoint must still fail validation.
+                # Only callbacks active at the marker bound the gap to the next save.
+                intervals = (
+                    callback.save_steps
+                    for callback in self.callback_handler.callbacks
+                    if isinstance(callback, CheckpointCallback)
+                    and callback.save_steps > 0
+                    and ckpt_iteration >= checkpoint_start_step(self.total_training_steps, callback.save_after_fraction)
+                )
                 validate_consistency_for_latest_checkpoint(
                     self.cfg.trainer.ckpt_path,
                     ckpt_iteration,
                     checkpoint_path,
                     latest_checkpoint_file,
-                    min(checkpoint_intervals(self.cfg), default=0),
+                    min(intervals, default=0),
                 )
             elif not self.cfg.trainer.get("resume_path"):
                 root = self.cfg.trainer.ckpt_path
