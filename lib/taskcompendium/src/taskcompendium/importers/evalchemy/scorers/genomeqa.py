@@ -3,17 +3,30 @@
 
 """GenomeQA final-answer parsing and equal-cell scoring."""
 
+import re
+
 from verifyit.grade import Reward, scored
-from verifyit.modes.grade_mcq import answer_letters
+from verifyit.modes.grade_mcq import WRAPPERS, answer_letters
 
 MACRO_METRIC = "genomeqa_macro"
+# A final line that leads with the chosen letter: "B", "B. No", "Option B — text", "**B**".
+LEADING_LETTER = re.compile(r"^(?i:option\s+)?([A-Z])(?:[.:]|\s+[-–—]|$)")
+
+
+def _final_line_letter(selected: str) -> str:
+    lines = [line for line in selected.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    final = WRAPPERS.sub("", lines[-1]).strip()
+    match = LEADING_LETTER.match(final)
+    return match.group(1) if match else final
 
 
 def grade_genomeqa(expected: str, options: str, cell_weight: float, response: str) -> Reward:
     # The upstream prompt puts a choice after the last heading, sometimes as a bare letter.
     selected = response.rsplit("### Answer", 1)[-1].strip()
     declarations = answer_letters(selected)
-    candidate = (declarations[-1] if declarations else selected).upper()
+    candidate = (declarations[-1] if declarations else _final_line_letter(selected)).upper()
     answer = candidate if candidate in tuple(options) else ""
     correct = float(answer == expected)
     return scored(
