@@ -117,6 +117,11 @@ and 604 with `validate_repeat_prompt` and wrote their TaskSpec JSON in source-ro
 | Reasoning Gym | 250 | 1,838 |
 | STEM MCQA | 187 | 2,061 |
 
+Big Mochi starts task machines offline by default. CalibForge and curriculum_easy can download
+dependencies during setup on Daytona. The runner verifies the network cutoff before the first
+solver turn. In-place graders share the offline workspace, so their dependencies must be ready
+by the end of setup. Separately allocated graders use their own network policy.
+
 CalibForge tasks use `DAYTONA_RL_API_KEY`. Plan a fresh three-rack pilot for five updates and use an
 immutable `RUN_VERSION`.
 

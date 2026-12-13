@@ -332,7 +332,13 @@ def _big_mochi_preset() -> Preset:
     base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
     turn_limit = base.recipe.config.context_budget.max_turns
     environment = sections.Environment(
-        task_sessions={"task_spec": {"max_turns_by_dataset": {"smartie-calibforge-rebuilt": turn_limit}}}
+        task_sessions={
+            "task_spec": {
+                "max_turns_by_dataset": {"smartie-calibforge-rebuilt": turn_limit},
+                "task_machine": {"network": "deny"},
+                "online_setup_families": ["calibforge", "curriculum_easy"],
+            }
+        }
     )
     # Expert-block synchronization needs GPU memory outside the vLLM allocation.
     config = base.recipe.config.merge(

@@ -13,6 +13,8 @@ import pytest
 from marinskyrl.task_sources import PreparedTaskCacheSource
 from omegaconf import OmegaConf
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
+from shellbox.machine import NetworkPolicy
+from shellbox.requirements import machine_spec
 from skyrl_train import task_inputs
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY
 from skyrl_train.config.utils import get_default_config
@@ -44,6 +46,29 @@ def test_canonical_task_uses_dataset_turn_override(dataset, limit):
     row = {TASK_SPEC_COLUMN: text_task(source=dataset).model_dump_json()}
     prompt = dataset_tasks._canonical_task_prompt(row, 0, environment_configs=config)
     assert TaskRolloutSpec.from_artifact(prompt[TASK_ROLLOUT_COLUMN]).limits.max_turns == limit
+
+
+@pytest.mark.parametrize(
+    ("family", "setup", "network", "online_setup"),
+    [
+        ("listed", ("install-dependencies",), None, True),
+        ("other", ("install-dependencies",), None, False),
+        ("listed", (), None, False),
+        ("listed", ("prepare-workspace",), NetworkPolicy.DENY, False),
+    ],
+)
+def test_actor_network_during_setup(family, setup, network, online_setup):
+    config = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)
+    config["task_spec"]["online_setup_families"] = ["listed"]
+    environment = NATIVE_ENVIRONMENT.model_copy(update={"setup_commands": setup, "network": network})
+    task = text_task().model_copy(update={"environment_requirements": environment})
+    row = {TASK_SPEC_COLUMN: task.model_dump_json(), FAMILY_COLUMN: family}
+
+    prompt = dataset_tasks._canonical_task_prompt(row, 0, environment_configs=config)
+    lowered = TaskRolloutSpec.from_artifact(prompt[TASK_ROLLOUT_COLUMN])
+    request = machine_spec(lowered.task.environment_requirements, lowered.task_machine)
+    assert request.network == (NetworkPolicy.ALLOW if online_setup else NetworkPolicy.DENY)
+    assert request.offline_after_setup is online_setup
 
 
 @pytest.mark.parametrize("widths", [(False, True), (True, False), (False, False)])

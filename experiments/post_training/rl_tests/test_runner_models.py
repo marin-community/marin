@@ -407,6 +407,8 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     sessions = source_launch["skyrl"]["environment"]["task_sessions"]["task_spec"]
     turn_limit = preset.recipe.config.context_budget.max_turns
     assert sessions["max_turns_by_dataset"]["smartie-calibforge-rebuilt"] == turn_limit
+    assert sessions["task_machine"]["network"] == "deny"
+    assert set(sessions["online_setup_families"]) == {"calibforge", "curriculum_easy"}
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"
