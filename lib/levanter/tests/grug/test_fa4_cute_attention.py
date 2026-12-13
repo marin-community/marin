@@ -536,32 +536,39 @@ def test_fa4_packed_halo_and_full_fallback_match_outputs_and_gradients(monkeypat
 
 @pytest.mark.multidevice
 def test_context_halo_exchanges_only_the_needed_history():
-    # Four ranks own four K/V rows each. Sum received rows to distinguish a
-    # short exchange from a full gather even when both give correct attention.
-    with use_test_devices(4) as devices:
-        mesh = Mesh(np.asarray(devices), ("context",), axis_types=(AxisType.Explicit,))
-        sharding = NamedSharding(mesh, P(None, "context"))
-        values = jax.device_put(np.arange(1, 17, dtype=np.float32)[None, :], sharding)
+    # Each expert has one row split over four context ranks. Sum received
+    # values to distinguish exchanges even when attention outputs would agree.
+    with use_test_devices(8) as devices:
+        mesh = Mesh(np.asarray(devices).reshape(2, 4), ("expert", "context"), axis_types=(AxisType.Explicit,) * 2)
+        sharding = NamedSharding(mesh, P("expert", "context"))
+        values = jax.device_put(np.tile(np.arange(1, 17, dtype=np.float32), (2, 1)), sharding)
+        ids = np.tile(np.arange(16, dtype=np.int32) // 6, (2, 1))
+        mixed_ids = ids.copy()
+        mixed_ids[1] = 0
 
-        @jax.shard_map(mesh=mesh, out_specs=P("context"), check_vma=False)
+        @jax.shard_map(mesh=mesh, out_specs=P("expert", "context"), check_vma=False)
         def received(x, halo):
             return halo.attend(
                 x,
                 x,
                 axis="context",
                 shards=4,
-                full=lambda k, v: v.sum()[None],
-                bounded=lambda k, v, history: v.sum()[None],
+                full=lambda k, v: v.sum(axis=1, keepdims=True),
+                bounded=lambda k, v, history: v.sum(axis=1, keepdims=True),
             )
 
         with jax.set_mesh(mesh):
-            packed = AttentionMask.causal().with_segment_ids(jnp.arange(16) // 6).with_context_halo(6)
-            np.testing.assert_array_equal(received(values, packed.context_halo), [10, 36, 75, 115])
-            long = AttentionMask.causal().with_segment_ids(jnp.zeros(16, jnp.int32)).with_context_halo(6)
-            local = long.with_sliding_window(2)
-            np.testing.assert_array_equal(received(values, local.context_halo), [10, 33, 57, 81])
+            packed = AttentionMask.causal().with_segment_ids(jax.device_put(ids, sharding)).with_context_halo(6)
+            np.testing.assert_array_equal(received(values, packed.context_halo), [[10, 36, 75, 115]] * 2)
+
+            # Replacing IDs introduces a long document on the second expert.
+            # Both experts must gather for global layers and keep the sliding exchange.
+            local = packed.with_sliding_window(2).with_segment_ids(jax.device_put(mixed_ids, sharding))
+            np.testing.assert_array_equal(received(values, local.context_halo), [[10, 33, 57, 81]] * 2)
             global_mask = local.with_sliding_window(None)
-            np.testing.assert_array_equal(received(values, global_mask.context_halo), [136] * 4)
+            np.testing.assert_array_equal(received(values, global_mask.context_halo), [[136] * 4] * 2)
+            repacked = global_mask.with_segment_ids(jax.device_put(ids, sharding))
+            np.testing.assert_array_equal(received(values, repacked.context_halo), [[10, 36, 75, 115]] * 2)
 
 
 @pytest.mark.parametrize("ids", [[0, 1, 0, 0], [3, -1, 3, 4], [2, 1, 1, 3]])

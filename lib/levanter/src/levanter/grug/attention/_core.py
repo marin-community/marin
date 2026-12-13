@@ -209,11 +209,14 @@ class AttentionMask(eqx.Module):
         kv_segment_ids: Int[Array, "..."] | None = None,
     ) -> "AttentionMask":
         kv_ids = q_segment_ids if kv_segment_ids is None else kv_segment_ids
-        return AttentionMask(
+        mask = AttentionMask(
             is_causal=self.is_causal,
             segment_ids=(q_segment_ids, kv_ids),
             sliding_window=self.sliding_window,
         )
+        if self.context_halo is None:
+            return mask
+        return mask.with_context_halo(self.context_halo.length)
 
     def with_context_halo(self, length: int) -> "AttentionMask":
         """Opt into bounded K/V exchange for packed causal self-attention."""
