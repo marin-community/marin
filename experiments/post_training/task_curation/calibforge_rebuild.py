@@ -611,11 +611,13 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
             and task.drops_dependency_runs
             and (task.needs.pip_commands or task.needs.imported_packages)
         ):
-            # One venv per package set, with one pin per package name; the grader's
-            # grade-time pin wins over the recipe's agent pin, and the import scan
-            # fills only what neither declares.
-            named = {package.partition("==")[0]: package for package in pip_packages_of(task.dependency_commands)}
-            named.update({package.partition("==")[0]: package for package in task.needs.imported_packages})
+            # One venv per package set, with one pin per package name. The venv is the
+            # graded interpreter, so it carries only grade-time pins (the grader's
+            # declared installs and test imports, plus the pytest set). Recipe agent
+            # pins stay out: a py3.13-incompatible agent pin would poison the shared
+            # build for every task on the base, and the agent can install its own
+            # packages at rollout time.
+            named = {package.partition("==")[0]: package for package in task.needs.imported_packages}
             named.update(
                 {
                     package.partition("==")[0]: package
