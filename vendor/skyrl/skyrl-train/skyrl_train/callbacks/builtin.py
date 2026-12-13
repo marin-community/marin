@@ -140,6 +140,10 @@ class CheckpointCallback(TrainerCallback):
             return self.save_steps
         return None
 
+    def checkpoint_step_limit(self, step: int, total_steps: int) -> int | None:
+        interval = self.active_interval(step, total_steps)
+        return step + interval if interval is not None else None
+
     def on_step_end(
         self,
         state: TrainerState,
@@ -221,6 +225,10 @@ class BestCheckpointCallback(TrainerCallback):
     """Persist the best sufficiently covered verifier score, retaining the initial policy on ties."""
 
     error_behavior = CallbackErrorBehavior.RAISE
+
+    def checkpoint_step_limit(self, step: int, total_steps: int) -> int:
+        # A new best score can follow any number of evaluations without improvement.
+        return total_steps
 
     def __init__(
         self,

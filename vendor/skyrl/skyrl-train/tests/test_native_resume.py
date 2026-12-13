@@ -172,6 +172,13 @@ def _delayed_checkpoints():
     ]
 
 
+def _best_checkpoints():
+    return [
+        {"type": "evaluation", "eval_steps": 5},
+        {"type": "best_checkpoint", "initial_model_uri": "base-model", "expected_tasks": 1, "minimum_scored_tasks": 1},
+    ]
+
+
 @pytest.mark.parametrize(
     ("callbacks", "step", "interval"),
     [
@@ -179,8 +186,10 @@ def _delayed_checkpoints():
         ([{"type": "checkpoint"}], 10, 10),
         (_delayed_checkpoints(), 10, 10),
         (_delayed_checkpoints(), 80, 5),
+        (_best_checkpoints(), 5, 5),
+        (_best_checkpoints(), 5, 15),
     ],
-    ids=["preset", "default", "before-save-gate", "after-save-gate"],
+    ids=["preset", "default", "before-save-gate", "after-save-gate", "best", "best-after-plateau"],
 )
 def test_latest_resumes_committed_step_during_next_callback_save(tmp_path, trainer_factory, callbacks, step, interval):
     writer = trainer_factory(tmp_path, callbacks=callbacks)
@@ -195,10 +204,18 @@ def test_latest_resumes_committed_step_during_next_callback_save(tmp_path, train
     assert next_prompt_index(retry) == 1
     torch.testing.assert_close(retry.policy_model.model.weight, writer.policy_model.model.weight)
 
-    # A second interval beyond the marker still indicates an inconsistent run.
+    # Writers drain the prior upload before staging another save.
     (tmp_path / f"global_step_{step + 2 * interval}").mkdir()
     with pytest.raises(ValueError):
         retry.load_checkpoints()
+
+
+def test_latest_rejects_a_save_beyond_the_active_period(tmp_path, trainer_factory):
+    writer = trainer_factory(tmp_path, callbacks=_delayed_checkpoints())
+    writer.policy_model.save(tmp_path, 80)
+    (tmp_path / "global_step_90/policy").mkdir(parents=True)
+    with pytest.raises(ValueError):
+        trainer_factory(tmp_path, callbacks=_delayed_checkpoints()).load_checkpoints()
 
 
 def test_latest_reports_lost_progress_after_interrupted_first_save(tmp_path, trainer_factory):
