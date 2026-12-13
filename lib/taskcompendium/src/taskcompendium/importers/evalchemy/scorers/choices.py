@@ -18,10 +18,9 @@ GPQA_ANSWER_TRIGGERS = re.compile("choice is|answer is")
 
 
 def extract_gpqa_answer(response: str) -> str:
-    """Qwen2.5-Math's ``choice_answer_clean`` without its few-shot first-paragraph split.
+    """Return the first A-D after the last answer trigger, else the last A-D, else the stripped reply.
 
-    Text after a trigger is upper-cased like the rest, so an article "a" or a label such as
-    "A = ..." after the chosen letter would otherwise become the last match.
+    Follows Qwen2.5-Math's ``choice_answer_clean`` without its few-shot first-paragraph split.
     """
     parts = GPQA_ANSWER_TRIGGERS.split(response.strip("\n"))
     after_trigger = len(parts) > 1
