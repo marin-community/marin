@@ -133,7 +133,7 @@ from skyrl_train.evaluation_profiles import (
 from skyrl_train.evaluate import evaluate, evaluate_step_wise, evaluation_session
 from skyrl_train.grader_reporting import write_grader_report
 from skyrl_train.evaluation_pool import EvaluationPool
-from skyrl_train.callbacks.base import TrainerCallback, TrainerState, TrainerControl, CallbackHandler, checkpoint_start_step
+from skyrl_train.callbacks.base import TrainerCallback, TrainerState, TrainerControl, CallbackHandler
 from skyrl_train.callbacks.builtin import CheckpointCallback, DefaultCallbackHandler, RefModelUpdateCallback
 from skyrl_train.telemetry import (
     TRAINER_ROLE,
@@ -2948,11 +2948,10 @@ class RayPPOTrainer:
                 checkpoint_path = os.path.join(self.cfg.trainer.ckpt_path, f"{GLOBAL_STEP_PREFIX}{ckpt_iteration}")
                 # Only callbacks active at the marker bound the gap to the next save.
                 intervals = (
-                    callback.save_steps
+                    interval
                     for callback in self.callback_handler.callbacks
                     if isinstance(callback, CheckpointCallback)
-                    and callback.save_steps > 0
-                    and ckpt_iteration >= checkpoint_start_step(self.total_training_steps, callback.save_after_fraction)
+                    and (interval := callback.active_interval(ckpt_iteration, self.total_training_steps)) is not None
                 )
                 validate_consistency_for_latest_checkpoint(
                     self.cfg.trainer.ckpt_path,
