@@ -105,7 +105,7 @@ class _InProcessActor:
         return SimpleNamespace(remote=lambda *args: asyncio.ensure_future(call(*args)))
 
 
-async def _ignore(groups: list[RolloutGroup]) -> None:
+async def _ignore(_groups: list[RolloutGroup]) -> None:
     pass
 
 
@@ -382,7 +382,7 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
         def run_policy(mode, method, data=None):
             if method == "empty_cache":
                 return []
-            assert method == "forward"
+            assert (mode, method) == ("mesh", "forward")
             assert ("score_topk_indices" in data) == ("score_probe_positions" in data) == probe
             tokens, packed = mmw.preprocess_packed_seqs(data["sequences"], data["attention_mask"].bool())
             scored = wrapper._response_logprobs(

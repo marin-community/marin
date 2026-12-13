@@ -83,8 +83,10 @@ def _packed_cp_reference(rank, rendezvous):
             torch.testing.assert_close(response.selected_logprobs[valid], expected_head[valid], atol=1e-5, rtol=1e-5)
             assert torch.isnan(response.selected_logprobs[~valid]).all()
 
-            positions = torch.tensor([[0, 5, 11], [0, 4, 9], [0, 1, 2]])
+            # The last response has one valid offset zero and two padded zeros.
+            positions = torch.tensor([[0, 5, 11], [0, 4, 9], [0, 0, 0]])
             compact_ids = candidates.gather(1, positions[..., None].expand(-1, -1, 3))
+            compact_ids[2, 1:] = -1
             with torch.no_grad():
                 compact = wrapper._response_logprobs(
                     logits, sequences, attention, actions, packed, compact_ids, positions
@@ -184,7 +186,7 @@ def test_pipeline_two_row_outputs_construct_before_collection(monkeypatch, megat
     torch.manual_seed(92)
     logits = torch.randn(2, 4, 7)
 
-    def model(sequences, *args, **kwargs):
+    def model(*args, **kwargs):
         return logits.clone()
 
     model.training = True

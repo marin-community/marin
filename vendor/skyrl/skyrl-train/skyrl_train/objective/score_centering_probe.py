@@ -23,6 +23,7 @@ from skyrl_train.utils.importance_ratio_diagnostics import POSITION_WINDOW
 
 LONG_RESPONSE_TOKENS = 2048
 PROBE_OBSERVED = "score_centering_probe/observed"
+PROBE_SAMPLED_TOKENS = "score_centering_probe/sampled_tokens"
 
 
 def collate_score_probe(
@@ -159,7 +160,7 @@ def hypothetical_score_probe(
     coverage = {
         PROBE_OBSERVED: float(count > 0),
         "score_centering_probe/future_source_tokens": float(future_tokens),
-        "score_centering_probe/sampled_tokens": float(count),
+        PROBE_SAMPLED_TOKENS: float(count),
         "score_centering_probe/sampled_responses": float(valid.any(-1).sum()),
         "score_centering_probe/loss_tokens": float(loss_tokens),
         "score_centering_probe/coverage": count / loss_tokens if loss_tokens else 0.0,
@@ -207,20 +208,19 @@ def _coverage_by_position_and_source(
     delta: torch.Tensor,  # [valid tokens] student minus behavior log probabilities
 ) -> dict[str, float]:
     """Describe which response offsets and behavior policy versions contributed."""
-    metrics = {}
     age = training_step - source_steps[valid]
     known = source_steps[valid] >= 0
     lengths = response_lengths.unsqueeze(-1).expand_as(valid)[valid]
     positions = response_positions[valid]
     long_response = lengths >= LONG_RESPONSE_TOKENS
-    metrics.update(
-        sampled_response_length_mean=float(response_lengths[valid.any(-1)].float().mean()),
-        sampled_response_length_max=float(lengths.max()),
-        first256_tokens=float((positions < POSITION_WINDOW).sum()),
-        last256_tokens=float((positions >= lengths - POSITION_WINDOW).sum()),
-        long_response_tokens=float(long_response.sum()),
-        long_responses=float((valid.any(-1) & (response_lengths >= LONG_RESPONSE_TOKENS)).sum()),
-    )
+    metrics = {
+        "sampled_response_length_mean": float(response_lengths[valid.any(-1)].float().mean()),
+        "sampled_response_length_max": float(lengths.max()),
+        f"first{POSITION_WINDOW}_tokens": float((positions < POSITION_WINDOW).sum()),
+        f"last{POSITION_WINDOW}_tokens": float((positions >= lengths - POSITION_WINDOW).sum()),
+        "long_response_tokens": float(long_response.sum()),
+        "long_responses": float((valid.any(-1) & (response_lengths >= LONG_RESPONSE_TOKENS)).sum()),
+    }
     for name, selected in (("fresh", known & (age == 0)), ("stale", known & (age > 0)), ("unknown", ~known)):
         metrics[f"{name}_source_tokens"] = float(selected.sum())
         if selected.any():
