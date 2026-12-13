@@ -335,10 +335,13 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
     )
 
 
-def _equations_match(gold: Any, target: Any) -> bool:
+def _compare_equations(gold: object, target: object) -> bool | None:
+    """Compare a pair of equations, returning None for other pairs."""
     from math_verify.utils import timeout  # noqa: PLC0415
-    from sympy import Expr, simplify  # noqa: PLC0415
+    from sympy import Eq, Expr, simplify  # noqa: PLC0415
 
+    if not isinstance(gold, Eq) or not isinstance(target, Eq):
+        return None
     if gold == target or gold == target.reversed:
         return True
     if not all(isinstance(side, Expr) and side.is_commutative for side in (*gold.args, *target.args)):
@@ -391,9 +394,10 @@ def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
         # cannot equal it.
         return False
     try:
-        if isinstance(gold, Eq) and isinstance(target, Eq):
-            # An empty solution list from math-verify does not establish equivalence.
-            return _equations_match(gold, target)
+        # An empty solution list from math-verify does not establish equivalence.
+        equation_match = _compare_equations(gold, target)
+        if equation_match is not None:
+            return equation_match
         return verify(
             gold,
             target,
