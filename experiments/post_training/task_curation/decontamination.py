@@ -15,7 +15,6 @@ task-set lock command imports this module, so RL launch code that imports :mod:`
 eval code.
 """
 
-import json
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
@@ -23,6 +22,7 @@ from fray.types import ResourceConfig
 from marin.datakit.decon import ITEMS_SUBDIR, mark_source
 from marin.datakit.decon_shingles import (
     MIN_OVERLAP,
+    SHINGLE_RULE_VERSION,
     Question,
     item_questions,
     question_shingles,
@@ -31,15 +31,14 @@ from marin.datakit.decon_shingles import (
 from marin.datakit.normalize import NormalizedData
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
-from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.storage_path import prefix_join
-from taskcompendium.identity import canonical_sha256
+from taskcompendium.identity import stored_task_digest
 from taskcompendium.models import TaskSpec, TextMessage
 from zephyr.context import ZephyrContext
 from zephyr.runners import InlineRunner
 from zephyr.writers import write_parquet_file
 
-from experiments.datakit.decontam.items import ITEMS_RELATIVE
+from experiments.datakit.decontam.items import ITEMS_RELATIVE, ITEMS_VERSION
 from experiments.post_training.task_curation.selection import (
     HeldoutSource,
     PanelFormat,
@@ -58,6 +57,8 @@ from experiments.post_training.task_curation.selection import (
 DECONTAMINATION_PREFIX = "rl-data/decontamination"
 # Build date of the item table at ``ITEMS_RELATIVE``; the adopted step's name carries the table's identity.
 ITEMS_BUILT = "2026.11.24"
+# The eval item table and matcher a decontaminated selection was built with; locks record it.
+DECONTAMINATION_VERSION = f"{ITEMS_VERSION}+shingles-v{SHINGLE_RULE_VERSION}"
 # Each source is marked in the selection step's own process.
 MARK_RESOURCES = ResourceConfig(cpu=1, ram="4g")
 
@@ -76,6 +77,8 @@ class DecontaminationConfig:
     panels: tuple[tuple[str, HeldoutSource], ...]
     items: str
     output_path: str
+    # Fingerprints the matcher, so a rule change rebuilds the step.
+    version: str = DECONTAMINATION_VERSION
 
 
 def _training_rows(source: SelectionInput, releases: Mapping[str, ReleasedSource]) -> Iterator[dict]:
@@ -83,7 +86,7 @@ def _training_rows(source: SelectionInput, releases: Mapping[str, ReleasedSource
     release = releases.get(source.source_id)
     rows = _release_tasks(release) if release is not None else _admitted_records(source)
     for task, task_json in rows:
-        yield {"id": canonical_sha256(json.loads(task_json)), "text": task_text(task)}
+        yield {"id": stored_task_digest(task_json), "text": task_text(task)}
 
 
 def decontaminate(config: DecontaminationConfig) -> None:
@@ -121,8 +124,8 @@ def decontaminate(config: DecontaminationConfig) -> None:
 
 
 def eval_items_step() -> ArtifactStep[Artifact]:
-    """The Data Kit eval item table of the current storage prefix, which every region holds a copy of."""
-    return ArtifactStep.adopt(ITEMS_RELATIVE, ITEMS_BUILT, prefix_join(marin_prefix(), ITEMS_RELATIVE), read_only=True)
+    """The Data Kit eval item table under the storage prefix the step runs with; every region holds a copy."""
+    return ArtifactStep.adopt(ITEMS_RELATIVE, ITEMS_BUILT, ITEMS_RELATIVE, read_only=True)
 
 
 def decontamination_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) -> ArtifactStep[Artifact]:
