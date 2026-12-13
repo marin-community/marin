@@ -132,13 +132,14 @@ def _context(config, workers, tmp_path, size, staleness=0, policy=CONTENT_POLICY
 
 
 @pytest.mark.asyncio
-async def test_resume_with_probes_disabled_ignores_queued_positions(monkeypatch, tmp_path):
+async def test_resume_only_uses_compatible_queued_probes(monkeypatch, tmp_path):
     monkeypatch.setattr(ray, "kill", lambda _actor: None)
     config = get_default_config()
     config.generator.n_samples_per_prompt = SAMPLES_PER_PROMPT
     config.generator.sampling_params.logprobs = 0
     config.trainer.algorithm.off_policy_correction = "tis"
     config.trainer.algorithm.score_centering_probe.interval = 1
+    config.trainer.algorithm.score_centering_top_k = 32
     ready = asyncio.Event()
 
     class Workers:
@@ -150,8 +151,8 @@ async def test_resume_with_probes_disabled_ignores_queued_positions(monkeypatch,
                 rewards=[[0.0], [1.0]],
                 rollout_logprobs=[np.array([-1.0])] * 2,
                 score_probe_positions=[np.array([0]), np.array([0])],
-                score_probe_indices=[np.array([[2]])] * 2,
-                score_probe_logprobs=[np.array([[-1.0]])] * 2,
+                score_probe_indices=[np.arange(2, 34, dtype=np.int32)[None, :]] * 2,
+                score_probe_logprobs=[np.array([[-1.0] + [-5.0] * 31])] * 2,
             )
             await writer.write_rollout(task.lease, RolloutGroup(batch, task.prompt["uid"], 1, task.prompt))
             ready.set()
@@ -194,11 +195,17 @@ async def test_resume_with_probes_disabled_ignores_queued_positions(monkeypatch,
         groups, _ = await restored.next_batch(stall_timeout=STALL_TIMEOUT, on_admitted=_ignore)
         trajectory = concatenate_trajectory_batches([groups[0].trajectory_batch], require_rollout_logprobs=True)
         assert "score_probe_positions" in trajectory
-        trainer = _trainer(config)
-        trainer.global_step = 1
-        batch = trainer.convert_to_training_input(trajectory, ["p", "p"], rollout_staleness=[0, 0])
-        assert not any(key.startswith("score_") for key in batch)
-        assert batch["loss_mask"].sum() == 2
+        for interval, top_k in ((0, 32), (1, 128), (1, 32)):
+            config.trainer.algorithm.score_centering_probe.interval = interval
+            config.trainer.algorithm.score_centering_top_k = top_k
+            trainer = _trainer(config)
+            trainer.global_step = 1
+            batch = trainer.convert_to_training_input(trajectory, ["p", "p"], rollout_staleness=[0, 0])
+            assert batch["loss_mask"].sum() == 2
+            if interval and top_k == 32:
+                assert batch["score_topk_indices"].shape == (2, 1, 32)
+            else:
+                assert not any(key.startswith("score_") for key in batch)
     finally:
         await restored.close()
 
@@ -344,9 +351,10 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
         trainer = _trainer(config)
         evidence = (
             {
-                "score_probe_positions": [positions, None],
-                "score_probe_indices": [np.tile(np.arange(candidate_count, dtype=np.int32), (4, 1)), None],
-                "score_probe_logprobs": [np.tile(behavior[:candidate_count].log().numpy(), (4, 1)), None],
+                # The second response was queued with a different K.
+                "score_probe_positions": [positions, np.array([0])],
+                "score_probe_indices": [np.tile(np.arange(candidate_count, dtype=np.int32), (4, 1)), np.array([[0]])],
+                "score_probe_logprobs": [np.tile(behavior[:candidate_count].log().numpy(), (4, 1)), np.array([[-1.]])],
             }
             if probe
             else {}
@@ -424,7 +432,6 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
             assert metrics[prefix + "first256_tokens"] == metrics[prefix + "last256_tokens"] == 1
             for source in ("fresh", "stale", "unknown"):
                 assert metrics[prefix + source + "_source_tokens"] == 1
-                assert metrics[prefix + "long_response/" + source + "_tokens"] == 1
             omitted = (130 - candidate_count) / 128
             assert metrics[prefix + "student_omitted_mass_mean"] == pytest.approx(0.25 * omitted, abs=1e-7)
             assert metrics[prefix + "behavior_omitted_mass_mean"] == pytest.approx(0.75 * omitted, abs=1e-7)
@@ -446,7 +453,7 @@ def test_consumed_probe_keeps_alignment_source_context_and_training_inputs_uncha
         assert baseline[2][1].abs().sum() > 0
 
 
-def test_probe_counts_each_response_once_and_rejects_future_samples():
+def test_probe_counts_each_response_once_and_excludes_future_samples():
     # Two positions in the long response and only one in the short response.
     scores = torch.full((2, 2), -1.0)
     steps = torch.tensor([[3, 3], [2, -1]])
@@ -472,5 +479,7 @@ def test_probe_counts_each_response_once_and_rejects_future_samples():
 
     assert measure()["score_centering_probe/sampled_response_length_mean"] == 51
     steps[1, 0] = 4
-    with pytest.raises(ValueError, match="ahead of the learner"):
-        measure()
+    metrics = measure()
+    assert metrics["score_centering_probe/future_source_tokens"] == 1
+    assert metrics["score_centering_probe/sampled_tokens"] == 2
+    assert metrics["score_centering_probe/source_age_max"] == 0

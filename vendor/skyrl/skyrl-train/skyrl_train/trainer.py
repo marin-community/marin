@@ -125,11 +125,10 @@ from skyrl_train.config.driver_validation import moe_router_replay_requested
 from skyrl_train.config.objective_spec import (
     rollout_logprobs_required,
     score_centering_config,
-    score_centering_tis_cap,
     score_probe_interval,
 )
 from skyrl_train.objective.score_centering import collate_score_centering
-from skyrl_train.objective.score_centering_probe import collate_score_probe, hypothetical_score_probe
+from skyrl_train.objective.score_centering_probe import collate_score_probe, consume_score_probe
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
 from skyrl_train.metric_names import PROMPTS_DROPPED_TOO_LONG_METRIC
 from skyrl_train.evaluation_profiles import (
@@ -2180,15 +2179,14 @@ class RayPPOTrainer:
         elif score_probe_interval(self.cfg.trainer.algorithm):
             self.all_metrics["score_centering_probe/observed"] = 0.0
             self.all_metrics["score_centering_probe/sampled_tokens"] = 0.0
-            if "score_probe_positions" in trajectory_batch:
-                training_input.update(
-                    collate_score_probe(
-                        trajectory_batch,
-                        response_ids,
-                        self.cfg.trainer.algorithm.score_centering_top_k,
-                        sampled_logprobs=training_input["rollout_logprobs"],
-                    )
+            training_input.update(
+                collate_score_probe(
+                    trajectory_batch,
+                    response_ids,
+                    self.cfg.trainer.algorithm.score_centering_top_k,
+                    sampled_logprobs=training_input["rollout_logprobs"],
                 )
+            )
         ftpo = ftpo_config(self.cfg.trainer.algorithm)
         rewards = trajectory_batch["rewards"]
         logprobs = trajectory_batch.get("rollout_logprobs")
@@ -2391,26 +2389,8 @@ class RayPPOTrainer:
 
     @torch.no_grad()
     def _finish_score_probe(self, training_input: TrainingInputBatch) -> None:
-        positions = training_input.pop("score_probe_positions")
-        valid = (training_input.pop("score_topk_indices") >= 0).all(-1)
-        valid &= training_input["loss_mask"].gather(1, positions).bool()
-        metrics = hypothetical_score_probe(
-            training_input.pop("score_old_logprobs"),
-            training_input.pop("score_behavior_logprobs"),
-            training_input["action_log_probs"].gather(1, positions),
-            training_input["rollout_logprobs"].gather(1, positions),
-            training_input["advantages"].gather(1, positions),
-            valid,
-            training_input.pop("score_probe_source_steps"),
-            response_positions=positions,
-            response_lengths=training_input["response_mask"].sum(-1),
-            training_step=self.global_step,
-            loss_tokens=int(training_input["loss_mask"].bool().sum()),
-            tis_cap=score_centering_tis_cap(self.cfg.trainer.algorithm),
-            eps_clip_low=self.cfg.trainer.algorithm.eps_clip_low,
-            eps_clip_high=self.cfg.trainer.algorithm.eps_clip_high,
-        )
-        if valid.any():
+        metrics = consume_score_probe(training_input, self.cfg.trainer.algorithm, self.global_step)
+        if metrics["score_centering_probe/observed"]:
             now = time.monotonic()
             if self._last_score_probe_time is not None and self._last_score_probe_step is not None:
                 metrics["score_centering_probe/seconds_since_previous"] = now - self._last_score_probe_time

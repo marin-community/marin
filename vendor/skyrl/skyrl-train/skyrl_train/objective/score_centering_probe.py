@@ -5,17 +5,24 @@ before its update, so its current and PPO snapshot probabilities coincide.
 """
 
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
 from torch.nn.utils.rnn import pad_sequence
 
+from omegaconf import DictConfig
+
+from skyrl_train.config.objective_spec import score_centering_tis_cap
 from skyrl_train.objective.score_centering import (
     collate_score_centering,
     ppo_tis_score_centering_correction,
 )
 from skyrl_train.trajectory_runners.types import TrajectoryBatch
 from skyrl_train.utils.importance_ratio_diagnostics import POSITION_WINDOW
+
+if TYPE_CHECKING:
+    from skyrl_train.training_batch import TrainingInputBatch
 
 
 LONG_RESPONSE_TOKENS = 2048
@@ -35,6 +42,8 @@ def collate_score_probe(
     log probabilities [B,S,K] use -1 IDs for padding. The student scores
     these same IDs at the queries immediately preceding those offsets.
     """
+    if "score_probe_positions" not in trajectory_batch:
+        return {}
     positions = trajectory_batch["score_probe_positions"]
     index_rows = trajectory_batch["score_probe_indices"]
     score_rows = trajectory_batch["score_probe_logprobs"]
@@ -47,8 +56,14 @@ def collate_score_probe(
         selected = np.asarray(positions[row] if positions[row] is not None else [], dtype=np.int64)
         if np.any(selected < 0) or np.any(selected >= len(response)) or len(np.unique(selected)) != len(selected):
             raise ValueError("score probe positions must be unique response positions")
-        if len(selected) and (index_rows[row] is None or score_rows[row] is None):
-            raise ValueError("score probe positions require aligned behavior candidate scores")
+        if len(selected):
+            ids, scores = index_rows[row], score_rows[row]
+            if ids is None or scores is None or ids.ndim != 2 or scores.shape != ids.shape or len(ids) != len(selected):
+                raise ValueError("score probe positions require aligned behavior candidate scores")
+            # A queued response can predate a change in K. Its sampled PPO
+            # data remains valid, but we cannot combine different probe widths.
+            if ids.shape[1] != top_k:
+                selected = selected[:0]
         keep = np.asarray(trajectory_batch["loss_masks"][row], dtype=np.bool_)[selected]
         selected = selected[keep]
         steps = source_steps[row] if source_steps is not None else None
@@ -75,6 +90,29 @@ def collate_score_probe(
     tensors["score_probe_positions"] = padded_positions
     tensors["score_probe_source_steps"] = pad_sequence(source_rows, batch_first=True, padding_value=-1)
     return tensors
+
+
+def consume_score_probe(training_input: "TrainingInputBatch", algorithm: DictConfig, training_step: int) -> dict[str, float]:
+    """Remove probe tensors before optimization and measure on the final PPO loss mask."""
+    positions = training_input.pop("score_probe_positions")
+    valid = (training_input.pop("score_topk_indices") >= 0).all(-1)
+    valid &= training_input["loss_mask"].gather(1, positions).bool()
+    return hypothetical_score_probe(
+        training_input.pop("score_old_logprobs"),
+        training_input.pop("score_behavior_logprobs"),
+        training_input["action_log_probs"].gather(1, positions),
+        training_input["rollout_logprobs"].gather(1, positions),
+        training_input["advantages"].gather(1, positions),
+        valid,
+        training_input.pop("score_probe_source_steps"),
+        response_positions=positions,
+        response_lengths=training_input["response_mask"].sum(-1),
+        training_step=training_step,
+        loss_tokens=int(training_input["loss_mask"].bool().sum()),
+        tis_cap=score_centering_tis_cap(algorithm),
+        eps_clip_low=algorithm.eps_clip_low,
+        eps_clip_high=algorithm.eps_clip_high,
+    )
 
 
 @torch.no_grad()
@@ -104,6 +142,9 @@ def hypothetical_score_probe(
     hypothetical correction, including the modeled tail. They do not measure
     parameter gradients or learning benefit.
     """
+    future = source_steps > training_step
+    future_tokens = int((valid & future).sum())
+    valid = valid & ~future
     terms = ppo_tis_score_centering_correction(
         student_candidates,
         student_candidates,
@@ -117,6 +158,7 @@ def hypothetical_score_probe(
     residual = terms.candidate_coefficients[valid]
     count = int(valid.sum())
     metrics = {
+        "future_source_tokens": float(future_tokens),
         "observed": float(count > 0),
         "sampled_tokens": float(count),
         "sampled_responses": float(valid.any(-1).sum()),
@@ -182,21 +224,11 @@ def _coverage_by_position_and_source(
         long_response_tokens=float(long_response.sum()),
         long_responses=float((valid.any(-1) & (response_lengths >= LONG_RESPONSE_TOKENS)).sum()),
     )
-    if torch.any(age[known] < 0):
-        raise ValueError("score probe source version is ahead of the learner snapshot")
     for name, selected in (("fresh", known & (age == 0)), ("stale", known & (age > 0)), ("unknown", ~known)):
         metrics[f"{name}_source_tokens"] = float(selected.sum())
         if selected.any():
             metrics[f"{name}_student_behavior_log_ratio_abs_mean"] = float(delta[selected].abs().mean())
-        selected_long = selected & long_response
-        metrics[f"long_response/{name}_tokens"] = float(selected_long.sum())
-        if selected_long.any():
-            metrics[f"long_response/{name}_student_behavior_log_ratio_abs_mean"] = float(
-                delta[selected_long].abs().mean()
-            )
     if known.any():
         metrics["source_age_mean"] = float(age[known].float().mean())
         metrics["source_age_max"] = float(age[known].max())
-        metrics["source_policy_step_min"] = float(source_steps[valid][known].min())
-        metrics["source_policy_step_max"] = float(source_steps[valid][known].max())
     return metrics

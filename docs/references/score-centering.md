@@ -97,6 +97,10 @@ of the correction before enabling it. The optimizer still runs ordinary
 PPO with TIS. Full SC already scores every eligible position and disables
 these probes.
 
+At this snapshot only TIS truncation contributes to the correction.
+The probe cannot see PPO clipping on later updates. Its estimate can be
+larger or smaller than the correction after an optimizer step.
+
 Set `trainer.algorithm.score_centering_probe.interval` to a positive integer
 in the same recipe with `score_centering_enabled: false`. The interval defaults
 to zero. With both options off, ordinary PPO requests and scores no
@@ -109,8 +113,9 @@ step 1 gives steps 1, 11 and 21 if the sampler sees every step. The worker
 keeps up to 32 evenly spaced positions per response among tokens with active
 loss masks. A position is a zero-based offset in the full response, so a
 masked tool token still occupies one position. The learner drops positions
-that later lost their mask and ignores queued probe data if probes are off
-at resume.
+that later lost their mask. On resume it ignores queued probes if probes
+are off. If K changed, it skips only the rows with a different width.
+In either case the response still trains ordinary PPO.
 
 For B responses and at most S retained positions, offsets, sampled token
 log probabilities and advantages have shape `[B, S]`. The behavior policy q
@@ -129,7 +134,8 @@ These measurements cannot predict parameter updates or learning benefit.
 
 The sampled `student_behavior_log_ratio_mean` compares scoring engines for
 fresh tokens. For stale tokens it also includes policy drift. Tokens without
-a policy stamp count as unknown.
+a policy stamp count as unknown. The learner counts stamps ahead of the
+current step in `future_source_tokens` and excludes them from the estimate.
 
 ## Evidence
 
