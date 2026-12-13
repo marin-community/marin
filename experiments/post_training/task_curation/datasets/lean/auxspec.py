@@ -16,7 +16,9 @@ from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUs
 
 from experiments.post_training.task_curation.datasets.environments import LEAN_KERNEL_GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.lean.proofs import (
+    LEAN_BUILD_PATH,
     LEAN_GRADER_MEMORY_MB,
+    LEAN_PROOF_FAMILY,
     proof_task,
     statement_contract,
 )
@@ -65,8 +67,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.ETH_ALGOPT,
                 upstream_dataset="AuXSpec-Proofs",
                 upstream_name="AuXSpec-Proofs",
-                build_path="Lean kernel replay",
-                family="math-proof",
+                build_path=LEAN_BUILD_PATH,
+                family=LEAN_PROOF_FAMILY,
                 tags=("lean", "code-verification", "theorem-proving", "single-turn", "license:apache-2.0"),
                 notes="Lean proofs about LeetCode programs. The training split includes some AuXSpec-Test problems.",
             ),

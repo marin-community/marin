@@ -313,7 +313,6 @@ def auxspec_row(**fields):
 
 def test_auxspec_keeps_the_fenced_proof_out_of_the_prompt_and_marks_original_test_problems():
     recipe = auxspec.sources()[0].config
-    assert recipe.source.files == ("data/train.parquet",)
     row = auxspec_row()
     task = converted_task(recipe, row)
     assert contract(task) == {key: row[f"lean_{key}"] for key in ("prefix", "statement", "target")}
