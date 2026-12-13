@@ -25,7 +25,7 @@ from typing import Any, Protocol
 
 import openai
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
-from shellbox.http_service import MAX_BODY, REQUEST_TIMEOUT, HttpRequest, HttpResponse, serve_http
+from shellbox.http_service import MAX_BODY, HttpRequest, HttpResponse, serve_http
 from shellbox.machine import Machine
 
 from rolloutengine.chat import CONTEXT_LENGTH_CODE, CONTEXT_LENGTH_PHRASES
@@ -224,7 +224,7 @@ async def serve_model_relay(
     relay: ModelRelay,
     *,
     port: int,
-    request_timeout: float = REQUEST_TIMEOUT,
+    request_timeout: float | None = None,
 ) -> AsyncIterator[str]:
     """Serve ``relay`` at ``http://127.0.0.1:{port}`` inside ``machine`` until the context exits.
 

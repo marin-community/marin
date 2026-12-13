@@ -25,8 +25,8 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from shellbox import http_service
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
-from shellbox.http_service import REQUEST_TIMEOUT as HTTP_SERVICE_REQUEST_TIMEOUT
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
@@ -460,11 +460,11 @@ def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[
 
 
 def _relay_request_timeout(limits: RolloutLimits) -> float:
-    """Return a relay request timeout above the rollout's active turn deadline so RolloutEngine fires first."""
+    """Return the relay request timeout, extending past any configured turn deadline so RolloutEngine fires first."""
     budget = limits.model_turn_timeout or limits.total_turn_timeout or limits.attempt_timeout
     if budget is None:
-        return HTTP_SERVICE_REQUEST_TIMEOUT
-    return max(HTTP_SERVICE_REQUEST_TIMEOUT, budget + RELAY_TIMEOUT_MARGIN)
+        return http_service.REQUEST_TIMEOUT
+    return max(http_service.REQUEST_TIMEOUT, budget + RELAY_TIMEOUT_MARGIN)
 
 
 async def run_pi(

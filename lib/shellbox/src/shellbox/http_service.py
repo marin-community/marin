@@ -176,7 +176,7 @@ async def serve_http(
     *,
     port: int,
     task_group: asyncio.TaskGroup,
-    request_timeout: float = http_service_guest.REQUEST_TIMEOUT,
+    request_timeout: float | None = None,
 ) -> AsyncIterator[str]:
     """Run a host handler behind one foreground machine-local HTTP listener.
 
@@ -188,12 +188,13 @@ async def serve_http(
     """
     if not 1 <= port <= 65535:
         raise ValueError("HTTP service port is out of range")
-    if not math.isfinite(request_timeout) or request_timeout <= 0:
+    effective_timeout = REQUEST_TIMEOUT if request_timeout is None else request_timeout
+    if not math.isfinite(effective_timeout) or effective_timeout <= 0:
         raise ValueError("HTTP service request timeout must be positive and finite")
     if not isinstance(machine, ProcessMachine):
         raise UnsupportedMachineSpec("HTTP services require persistent process sessions")
     source = Path(http_service_guest.__file__).read_text()
-    session = await machine.open_process(Command(("python3", "-u", "-c", source, str(port), str(request_timeout))))
+    session = await machine.open_process(Command(("python3", "-u", "-c", source, str(port), str(effective_timeout))))
     pump: asyncio.Task[None] | None = None
     primary: BaseException | None = None
 
@@ -201,7 +202,7 @@ async def serve_http(
         frames = _Frames(session)
         async with asyncio.timeout(TRANSPORT_TIMEOUT):
             _ReadyFrame.model_validate_json(await frames.receive())
-        pump = task_group.create_task(_pump(frames, handler, request_timeout=request_timeout))
+        pump = task_group.create_task(_pump(frames, handler, request_timeout=effective_timeout))
         yield f"http://127.0.0.1:{port}"
     except BaseException as error:
         primary = error
