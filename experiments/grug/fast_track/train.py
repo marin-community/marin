@@ -1488,6 +1488,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                                 "train/attn_res/",
                                 "train/aux/",
                                 "train/optim/",
+                                ARK_METRIC_PREFIX,
                                 LM_HEAD_GRAD_PREFIX,
                                 LM_HEAD_GRAD_PRE_PREFIX,
                                 FINAL_NORM_INPUT_RMS_PREFIX,
