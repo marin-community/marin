@@ -25,6 +25,7 @@ from rigging.filesystem.cross_region import (
 )
 from rigging.filesystem.listing_cache import configure_listing_cache_defaults
 from rigging.filesystem.s3_compat import s3_credential_options, s3_python_config_kwargs
+from rigging.filesystem.s3_refresh import S3RefreshHooks
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +56,12 @@ def _s3_filesystem_options(kwargs: dict[str, Any]) -> dict[str, Any]:
     for key, value in s3_python_config_kwargs().items():
         config_kwargs.setdefault(key, value)
     result = {**kwargs, "config_kwargs": config_kwargs}
-    if not kwargs.get("anon") and not any(name in kwargs for name in ("key", "secret", "token", "profile", "session")):
+    if kwargs.get("anon") or any(name in kwargs for name in ("key", "secret", "token", "session")):
+        return result
+    if "profile" not in kwargs:
         result.update(s3_credential_options())
+    if "key" not in result and "event_hooks" not in result:
+        result["event_hooks"] = S3RefreshHooks(result.get("profile"))
     return result
 
 

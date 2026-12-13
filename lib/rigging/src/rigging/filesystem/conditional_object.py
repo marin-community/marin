@@ -28,6 +28,7 @@ import rigging.filesystem.factory as factory
 from rigging.filesystem.atomic import unique_temp_path
 from rigging.filesystem.s3_compat import s3_credential_options
 from rigging.filesystem.s3_errors import is_transient_s3_error
+from rigging.filesystem.s3_refresh import register_s3_refresh
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import ExponentialBackoff, retry_with_backoff
 
@@ -220,6 +221,7 @@ class S3ConditionalObject:
     @functools.cache
     def _client(endpoint_url: str | None):
         session = botocore.session.get_session()
+        register_s3_refresh(session)
         config = botocore.config.Config(s3={"addressing_style": "virtual"})
         credentials = {}
         options = s3_credential_options()

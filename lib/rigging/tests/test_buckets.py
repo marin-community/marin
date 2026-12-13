@@ -16,9 +16,13 @@ import fsspec.config
 import pytest
 import rigging.filesystem.cluster_config as cluster_config
 import s3fs
+from botocore.exceptions import ClientError
 from fsspec.implementations.local import LocalFileSystem
+from rigging.cw_oidc import TemporaryS3Credentials, write_aws_credentials_file
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.cluster_config import StoreType, load_cluster_config, use_data_config
+from rigging.filesystem.conditional_object import ConditionalWriteError, S3ConditionalObject
+from rigging.filesystem.factory import filesystem
 from rigging.filesystem.s3_compat import configure_coreweave_s3, polars_s3_storage_options, s3_credentials
 from rigging.secrets import AWS_CREDENTIALS_FILENAME, secret_file_contents, secret_file_environment
 
@@ -411,3 +415,95 @@ def test_configure_coreweave_s3_does_not_pin_credential_process_keys(config, tmp
         fsspec.config.conf.clear()
         fsspec.config.conf.update(saved_conf)
         s3fs.S3FileSystem.clear_instance_cache()
+
+
+@pytest.fixture(params=["temporary", "mounted"])
+def rotating_s3(request, tmp_path, monkeypatch):
+    credentials = tmp_path / AWS_CREDENTIALS_FILENAME
+    expiration = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+
+    def rotate(key):
+        if request.param == "temporary":
+            write_aws_credentials_file(TemporaryS3Credentials(key, "test-secret", expiration), credentials)
+        else:
+            values = {"CW_KEY_ID": key, "CW_KEY_SECRET": "test-secret"}
+            for name, value in secret_file_contents(values, directory=tmp_path).items():
+                (tmp_path / name).write_text(value)
+
+    rotate("old")
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_DEFAULT_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
+    monkeypatch.setenv("AWS_PROFILE", "default")
+    monkeypatch.setitem(fsspec.config.conf, "s3", {})
+    writes = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_PUT(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            key = self.headers["Authorization"].split("Credential=")[1].split("/")[0]
+            writes.append((key, body, self.headers.get("If-Match"), self.headers.get("If-None-Match")))
+            if self.path.endswith("/denied"):
+                status, code = 403, "AccessDenied"
+            elif key == "old" or self.path.endswith("/persistent"):
+                rotate("new")
+                status, code = 403, "ExpiredToken" if self.path.endswith("/update") else "InvalidAccessKeyId"
+            elif self.path.endswith("/conflict"):
+                status, code = 412, "PreconditionFailed"
+            else:
+                status, code = 200, None
+            response = f"<Error><Code>{code}</Code></Error>".encode() if code else b""
+            self.send_response(status)
+            self.send_header("ETag", '"v2"')
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        endpoint = f"http://127.0.0.1:{server.server_port}"
+        try:
+            yield endpoint, writes
+        finally:
+            server.shutdown()
+            S3ConditionalObject._client.cache_clear()
+
+
+def test_s3fs_replays_trace_and_keeps_rotated_key(rotating_s3):
+    endpoint, writes = rotating_s3
+    fs = filesystem("s3", endpoint_url=endpoint, skip_instance_cache=True)
+    for payload in (b"trace", b"result"):
+        with fs.open("test_bucket/trace", "wb") as stream:
+            stream.write(payload)
+    assert writes == [("old", b"trace", None, None), ("new", b"trace", None, None), ("new", b"result", None, None)]
+
+
+def test_s3_replays_conditional_update_after_expired_token(rotating_s3):
+    endpoint, writes = rotating_s3
+    obj = S3ConditionalObject("s3://test_bucket/update", endpoint)
+    assert obj.write(b"update", expected_version='"v1"') == '"v2"'
+    assert writes == [("old", b"update", '"v1"', None), ("new", b"update", '"v1"', None)]
+
+
+def test_s3_replayed_create_propagates_conflict(rotating_s3):
+    endpoint, writes = rotating_s3
+    obj = S3ConditionalObject("s3://test_bucket/conflict", endpoint)
+    with pytest.raises(ConditionalWriteError):
+        obj.write(b"create", expected_version=None)
+    assert writes == [("old", b"create", None, "*"), ("new", b"create", None, "*")]
+
+
+@pytest.mark.parametrize(
+    ("path", "code", "attempts"), [("denied", "AccessDenied", 1), ("persistent", "InvalidAccessKeyId", 3)]
+)
+def test_s3_persistent_auth_failure_propagates(rotating_s3, path, code, attempts):
+    endpoint, writes = rotating_s3
+    obj = S3ConditionalObject(f"s3://test_bucket/{path}", endpoint)
+    with pytest.raises(ClientError) as error:
+        obj.write(b"fail", expected_version=None)
+    assert error.value.response["Error"]["Code"] == code
+    assert len(writes) == attempts
