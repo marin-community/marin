@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""In-cluster extraction for the local d512 attention probe: one checkpoint's params, long training documents,
+"""In-cluster extraction for the local attention probe: one checkpoint's params, long training documents,
 and the tokenizer's per-token strings, uploaded as a wandb artifact (CoreWeave storage is unreachable locally)."""
 
 import dataclasses
@@ -41,11 +41,12 @@ def _json_default(value):
 
 @click.command()
 @click.option("--checkpoint", required=True)
+@click.option("--size", required=True)
 @click.option("--model-set", multiple=True)
 @click.option("--artifact", required=True)
-def main(checkpoint: str, model_set: tuple[str, ...], artifact: str) -> None:
+def main(checkpoint: str, size: str, model_set: tuple[str, ...], artifact: str) -> None:
     settings = dict(item.split("=", 1) for item in model_set)
-    cfg = dataclasses.replace(_h100_ladder_model(_h100_ladder_rung("d512"), dense=True), vocab_size=V16384_VOCAB)
+    cfg = dataclasses.replace(_h100_ladder_model(_h100_ladder_rung(size), dense=True), vocab_size=V16384_VOCAB)
     cfg = _apply_settings(cfg, settings)
     mesh = Mesh(
         np.array(jax.devices()[:1], dtype=object).reshape((1, 1, 1, 1)),
