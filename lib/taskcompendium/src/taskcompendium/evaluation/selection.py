@@ -148,12 +148,13 @@ def _context_decision(
     if isinstance(case.item.operation, AgentEpisode):
         # The harness renders the prompts, so the episode has no prompt to admit before it starts.
         return SelectionDecision(record.model_copy(update={"max_tokens": cap}), case)
-    case = replace(case, task=prompt_variant(case, context_window, cap, tokenizer))
+    policy = protocol.context_policy or ContextPolicy()
+    reserve = cap if policy.variant_reserve is None else min(cap, policy.variant_reserve)
+    case = replace(case, task=prompt_variant(case, context_window, reserve, tokenizer))
     if tokenizer is None:
         if protocol.context_policy is not None:
             raise ValueError("Context-selected evaluations require the served model's pinned tokenizer")
         return SelectionDecision(record.model_copy(update={"max_tokens": cap}), case)
-    policy = protocol.context_policy or ContextPolicy()
     maximum = cap
     if policy.output_budget is not None:
         assert case.item.reference_text is not None

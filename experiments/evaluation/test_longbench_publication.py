@@ -15,7 +15,7 @@ from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from zephyr.context import ZephyrContext
 
-from experiments.evaluation.benchmarks.longbench import benchmarks
+from experiments.evaluation.benchmarks.longbench import LONGBENCH_V2_VARIANT_RESERVE, benchmarks
 from experiments.post_training.task_curation.pipeline import source_recipe
 
 
@@ -78,3 +78,13 @@ def test_publication_compiles_middle_truncated_variants_smallest_first(tmp_path)
     [only] = short_case.item.operation.variants
     assert only.fewshot == 0 and only.context == short_case.task.context
     assert "<text>\nA short context.\n</text>" in short_case.task.context.events[0].content
+
+
+def test_thinking_holds_back_less_than_its_output_cap_when_choosing_the_document_cut():
+    [thinking] = benchmarks()[0].resolve("thinking")
+    [no_thinking] = benchmarks()[0].resolve("no-thinking")
+    thinking_protocol = thinking.config.protocol
+    assert thinking_protocol.sampling.max_tokens == 32768
+    assert thinking_protocol.context_policy.variant_reserve == LONGBENCH_V2_VARIANT_RESERVE == 16384
+    # The 4,096-token no-thinking budget already fits under the reserve, so its protocol is unchanged.
+    assert no_thinking.config.protocol.context_policy is None
