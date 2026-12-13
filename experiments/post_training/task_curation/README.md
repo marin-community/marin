@@ -174,20 +174,23 @@ After publication, run the Atlas loader to refresh Postgres; no inference is rep
 
 ### Harbor compatibility view
 
-Harbor lowering writes the legacy 12-column `tasks.parquet` and
+The published TaskTrove Harbor datasets were lowered from normalized curation
+artifacts by the exporter in [`tasktrove/harbor_export.py`](tasktrove/harbor_export.py);
+`tasktrove/compare.py` reuses its payload assembly to compare releases against
+the pinned source. Lowering writes the legacy 12-column `tasks.parquet` and
 `manifest.json`, preserving source, original archive path, task ID and
 rejection accounting. Hidden tests stay private; oracles go in
 `solution_binary`. Unsupported contracts and reference leaks become explicit
 lowering rejections.
 
 TaskTrove tasks retain the actor's shared Harbor environment and need no
-separate verifier image; other supported tasks use one. Lowering restores
-source actor recipes and bundles current Verifyit.
+separate verifier image; other supported tasks use one. The lowering restores
+source actor recipes and bundles Verifyit.
 
-Export builds no images and runs no graders. Comparisons cover the emitted
+Lowering builds no images and runs no graders. Comparisons cover the emitted
 recipes, files and execution settings; image tags and build-time downloads
 retain the source's reproducibility limits.
-The exporter does not install Harbor or validate every generated `task.toml`
+The lowering does not install Harbor or validate every generated `task.toml`
 against Harbor's schema. The manifest records this limit. After extracting a
 `task.toml` from `task_binary`, check it with the vendored Harbor runtime:
 
