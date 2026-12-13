@@ -331,24 +331,32 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
 def _compare_equations(gold: object, target: object) -> bool | None:
     """Compare a pair of equations, returning None for other pairs."""
     from math_verify.utils import timeout  # noqa: PLC0415
-    from sympy import Eq, Expr, simplify  # noqa: PLC0415
+    from sympy import Add, Eq, Expr, simplify  # noqa: PLC0415
 
     if not isinstance(gold, Eq) or not isinstance(target, Eq):
         return None
     if gold == target or gold == target.reversed:
         return True
-    if not all(isinstance(side, Expr) and side.is_commutative for side in (*gold.args, *target.args)):
+    gold_left, gold_right = gold.lhs, gold.rhs
+    target_left, target_right = target.lhs, target.rhs
+    if not (
+        isinstance(gold_left, Expr)
+        and isinstance(gold_right, Expr)
+        and isinstance(target_left, Expr)
+        and isinstance(target_right, Expr)
+        and all(side.is_commutative for side in (gold_left, gold_right, target_left, target_right))
+    ):
         return False
 
     @timeout(_timeout())
     def compare() -> bool:
-        gold_gap = gold.lhs - gold.rhs
-        target_gap = target.lhs - target.rhs
+        gold_gap = Add(gold_left, -gold_right)
+        target_gap = Add(target_left, -target_right)
         if gold_gap.free_symbols and target_gap.free_symbols:
             # A nonzero rational factor in front of a symbolic residual leaves its zeros unchanged.
             gold_gap = gold_gap.as_content_primitive()[1]
             target_gap = target_gap.as_content_primitive()[1]
-        differences = (gold_gap - target_gap, gold_gap + target_gap)
+        differences = (Add(gold_gap, -target_gap), Add(gold_gap, target_gap))
         return any(simplify(difference, doit=False).is_zero is True for difference in differences)
 
     return compare()
