@@ -357,6 +357,15 @@ class PiOptions:
     def api_base(self) -> str:
         return f"http://127.0.0.1:{self.relay_port}/v1"
 
+    def context_budget_extension(self, api_base: str) -> str:
+        """Render Pi's prompt budgeting extension for the selected model relay."""
+        return (
+            CONTEXT_BUDGET_EXTENSION.replace("__TOKENIZE_URL__", json.dumps(tokenize_url(api_base))).replace(
+                "__CONTEXT_WINDOW__", str(self.max_input_tokens)
+            )
+            + "\n"
+        )
+
     def provider_document(self) -> dict[str, Any]:
         return {
             "providers": {
@@ -659,12 +668,7 @@ class PiAgent:
 
     async def _stage_context_budget_extension(self, target_path: PurePosixPath) -> None:
         """Stage exact vLLM request budgeting for the hosted Pi provider."""
-        extension = (
-            CONTEXT_BUDGET_EXTENSION.replace(
-                "__TOKENIZE_URL__", json.dumps(tokenize_url(self.options.api_base))
-            ).replace("__CONTEXT_WINDOW__", str(self.options.max_input_tokens))
-            + "\n"
-        )
+        extension = self.options.context_budget_extension(self.options.api_base)
         await self._upload_staged_text(extension, CONTEXT_BUDGET_EXTENSION_FILENAME, target_path)
 
     async def _upload_staged_text(self, contents: str, filename: str, target_path: PurePosixPath) -> None:

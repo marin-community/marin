@@ -730,9 +730,12 @@ async def test_worker_pi_edits_only_guest_files(tmp_path):
         return turn(call, "tool_calls")
 
     async def tokenize(payload):
+        assert payload["model"] == MODEL
         return {"tokens": [1, 2]}
 
-    options = PiOptions(MODEL, PiThinkingFormat.CHAT_TEMPLATE, 32768, 4096, version=INSTALLED_PI_VERSION)
+    options = PiOptions(
+        MODEL, PiThinkingFormat.CHAT_TEMPLATE, 32768, 4096, version=INSTALLED_PI_VERSION, setup_timeout=30
+    )
     async with ShellboxConfig(order=(Backend.SHELLSIM,)).context() as context:
         async with context.allocate_machine(MachineSpec(PackageSpec())) as machine:
             rollout = await harness_rollout(
