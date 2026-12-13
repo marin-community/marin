@@ -56,11 +56,11 @@ MAX_RECONNECTS = 64
 logger = logging.getLogger(__name__)
 
 
-def _new_digest() -> "hashlib._Hash":
+def _new_digest() -> hashlib.blake2b:
     return hashlib.blake2b(digest_size=16)
 
 
-def _update_digest(digest: "hashlib._Hash", item: bytes) -> None:
+def _update_digest(digest: hashlib.blake2b, item: bytes) -> None:
     digest.update(len(item).to_bytes(4, "big"))
     digest.update(item)
 
@@ -71,8 +71,8 @@ class _StreamAttempt:
     stderr_lines: FrameDecoder = field(default_factory=FrameDecoder)
     stdout_seen: int = 0
     stderr_seen: int = 0
-    stdout_replay_digest: "hashlib._Hash" = field(default_factory=_new_digest)
-    stderr_replay_digest: "hashlib._Hash" = field(default_factory=_new_digest)
+    stdout_replay_digest: hashlib.blake2b = field(default_factory=_new_digest)
+    stderr_replay_digest: hashlib.blake2b = field(default_factory=_new_digest)
 
 
 class DaytonaProcessSession(StreamProcessSession):
