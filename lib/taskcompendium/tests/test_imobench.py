@@ -49,3 +49,25 @@ def test_proof_grader_without_a_points_line_is_not_scored(judge_server, connecti
     judge_server.reply = "The proof is complete, so it earns 7 points."
     with pytest.raises(GradingInfraError):
         grade_judge_candidate(proof_judge_spec("P", "S", "G"), "Proof.", connection=connection)
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected_points"),
+    [
+        ("Complete proof.\n<points>7 out of 7</points>\n</answer>", 7),
+        ("Minor gap.\n<points>6 out of 7</points></reply>\n", 6),
+        ("Partial progress.\n<answer><points>1 out of 7</points></answer>", 1),
+        ("No progress.\n<points>0 out of 7</points>\n</response>", 0),
+    ],
+)
+def test_proof_grader_accepts_closing_wrapper_tags_after_points(judge_server, connection, reply, expected_points):
+    judge_server.reply = reply
+    verdict = grade_judge_candidate(proof_judge_spec("P", "S", "G"), "Proof.", connection=connection)
+    assert verdict.status is Status.SCORED
+    assert verdict.reward == pytest.approx(expected_points / 7)
+
+
+def test_proof_grader_rejects_trailing_prose_after_points(judge_server, connection):
+    judge_server.reply = "Draft.\n<points>7 out of 7</points>\nActually, wait."
+    with pytest.raises(GradingInfraError):
+        grade_judge_candidate(proof_judge_spec("P", "S", "G"), "Proof.", connection=connection)
