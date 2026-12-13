@@ -294,6 +294,43 @@ class GradeTimeNeeds:
     pip_commands: tuple[str, ...] = ()
     uvx_specs: tuple[str, ...] = ()
     """The argument lists of the verifier's ``uvx`` invocations, command word excluded."""
+    imported_packages: frozenset[str] = frozenset()
+    """Packages the graders' test files import that the bake knows how to pin."""
+
+
+_IMPORT_PACKAGES = MappingProxyType(
+    {
+        "duckdb": "duckdb",
+        "joblib": "joblib",
+        "numpy": "numpy",
+        "pandas": "pandas",
+        "pyarrow": "pyarrow",
+        "pytest": "pytest",
+        "pytest_json_ctrf": "pytest-json-ctrf",
+        "pyyaml": "pyyaml",
+        "sklearn": "scikit-learn",
+        "yaml": "pyyaml",
+    }
+)
+"""Test-file imports the bake can pin. ``torch`` stays out: its grade-time wheel needs
+the CPU index substitution that only a declared install carries, so an undeclared torch
+import fails closed instead of guessing. An import outside this map that no grade-time
+install declares stays unbaked: the grader fails closed and the qualification sample
+surfaces it."""
+
+
+def _imported_packages(test_files: Mapping[str, bytes]) -> frozenset[str]:
+    """The pinned packages the graders' test files import."""
+    imported: set[str] = set()
+    for _, content in sorted(test_files.items()):
+        for line in content.decode(errors="replace").splitlines():
+            match = re.match(r"\s*(?:import|from)\s+([A-Za-z_][A-Za-z_0-9]*)", line)
+            if match is None:
+                continue
+            name = _IMPORT_PACKAGES.get(match.group(1))
+            if name is not None:
+                imported.add(_BAKE_PINS[name])
+    return frozenset(imported)
 
 
 _APT_INSTALL = re.compile(r"apt-get\s+install\s+(.*)$")
@@ -581,6 +618,7 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
                 (
                     *pip_packages_of(task.dependency_commands),
                     *(p for command in task.needs.pip_commands for p in pip_packages(command)),
+                    *sorted(task.needs.imported_packages),
                 )
             )
             if packages:
@@ -589,7 +627,10 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
         recipe_packages = pip_packages_of(task.dependency_commands) if task.drops_dependency_runs else ()
         for package in recipe_packages:
             base.agent_packages.setdefault(package.partition("==")[0], package)
-        for package in (p for command in task.needs.pip_commands for p in pip_packages(command)):
+        for package in (
+            *(p for command in task.needs.pip_commands for p in pip_packages(command)),
+            *sorted(task.needs.imported_packages),
+        ):
             name = package.partition("==")[0]
             known = base.interpreter_packages.get(name)
             if known is not None and known != package:
@@ -1279,7 +1320,17 @@ def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
     if f"tests/{TEST_WRAPPER_PATH}" not in files:
         raise DeferredRebuild("missing_verifier_script")
     test_sh = files[f"tests/{TEST_WRAPPER_PATH}"]
-    return base_ref, grade_time_needs(test_sh.decode(errors="replace"))
+    needs = grade_time_needs(test_sh.decode(errors="replace"))
+    test_files = {name: content for name, content in files.items() if name.startswith("tests/") and name.endswith(".py")}
+    imported = _imported_packages(test_files)
+    if needs.uvx_specs:
+        # The graders' pytest runs in a uvx tool environment; its own package list
+        # governs what the tests can import.
+        imported = frozenset()
+    else:
+        declared = {p for command in needs.pip_commands for p in pip_packages(command)}
+        imported = frozenset(package for package in imported if package not in declared)
+    return base_ref, GradeTimeNeeds(needs.apt_packages, needs.installs_uv, needs.pip_commands, needs.uvx_specs, imported)
 
 
 def _exclusion_status(path: str, excluded: set[str]) -> TaskEvidence | None:
