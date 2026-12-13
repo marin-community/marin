@@ -5,14 +5,14 @@
 
 The archive's verifier (``tests/verifier.py``, run by ``tests/test.sh``) accepts any schedule that
 meets the final event constraints. It needs only the Python standard library (the source ran it in
-``python:3.11-slim``), so it runs as archived with the grader packages (``GRADER_PACKAGES``). The
+``python:3.11-slim``), so it runs with the grader packages (``GRADER_PACKAGES``). The
 archive asks for the calendar in ``/app/answer.txt``; the task asks for it in the reply, which the
 runtime writes to that file for the verifier. A source witness (``solution/answer.json``) is the
 golden control; an archive whose witness is not a nonempty JSON list of events is a source defect.
 
-The archived verifier compares event names after NFC normalization only, and about a third of the
-if_calendar names use U+2011 (non-breaking hyphen) or another dash. The task text and the model
-use either form, so the converter folds these dashes to ``-`` in the verifier's name comparison.
+The converter changes one line of the verifier: event names are compared after NFC normalization
+and after dashes are folded to ``-``. About a third of the if_calendar names use U+2011
+(non-breaking hyphen) or another dash, and the task text and the model use either form.
 """
 
 import json
