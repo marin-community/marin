@@ -37,13 +37,19 @@ _JSON_DEMAND = re.compile(
     r"|(?:based on|fit .* to|format .* based on) the (?:given|provided|following) (?:format|schema)",
     re.IGNORECASE,
 )
+_LETTER_END = r"(?=\s*(?:$|\r?\n|[)\]}>*`_%+/]|\.\s*(?:[0-9]|$)))"
+"""What may follow a demanded option letter: the reply's end, a line break, a closing or
+punctuating delimiter, or a period before a numeral or the end. A period before a word is a
+name's initial ("M. Roshdy"), and any other word character is a one-letter word or label
+("A tonsillectomy", "I do agree"), not an option."""
+_LETTER = r"[A-Z](?![A-Za-z])"
 _LETTER_MARKER_DEMAND = re.compile(
-    r"(?i:answer)\s*:\s*(?:\\boxed\{)?\s*[A-Z](?![A-Za-z])(?:\s*/\s*[A-Z](?![A-Za-z]))*\s*\}?"
-    r"|(?i:answer)\s*:\s*[`*_\\<{(\[]?\s*[A-Z](?![A-Za-z])\s*[`*_\\>})\]]?"
-    r"|(?i:answer) is \[?\s*[A-Z](?![A-Za-z])\s*\]?"
-    r"|(?i:answer) choice\s*:?\s*\{?\s*[A-Z](?![A-Za-z])\s*\}?"
-    r"|(?i:correct|chosen|selected)\s+(?i:option|answer)\s*(?::|=|->)\s*[<\[{(]?\s*[A-Z](?![A-Za-z])\s*[>\]})]?"
-    r"|(?i:option) selected\s*:\s*[A-Z](?![A-Za-z])"
+    rf"(?i:answer)\s*:\s*(?:\\boxed\{{)?\s*{_LETTER}(?:\s*/\s*{_LETTER})*\s*\}}?{_LETTER_END}"
+    rf"|(?i:answer)\s*:\s*[`*_\\<{{(\[]?\s*{_LETTER}\s*[`*_\\>}})\]]?{_LETTER_END}"
+    rf"|(?i:answer) is \[?\s*{_LETTER}\s*\]?{_LETTER_END}"
+    rf"|(?i:answer) choice\s*:?\s*\{{?\s*{_LETTER}\s*\}}?{_LETTER_END}"
+    rf"|(?i:correct|chosen|selected)\s+(?i:option|answer)\s*(?::|=|->)\s*[<\{{(]?\s*{_LETTER}\s*[>\]}})]?{_LETTER_END}"
+    rf"|(?i:option) selected\s*:\s*{_LETTER}{_LETTER_END}"
     r"|<(?i:Answer):\s*[A-Z](?![A-Za-z])\s*>"
     r"|<<\s*[A-Z](?![A-Za-z])\s*>>"
     r"|\[\[\s*[A-Z](?![A-Za-z])(?:\s*,\s*[A-Z](?![A-Za-z]))*\s*\]\]"
@@ -55,7 +61,9 @@ _LETTER_MARKER_DEMAND = re.compile(
 """A demand for an option letter, not a word after "answer". The letter tokens stay
 case-sensitive: an ``IGNORECASE`` whole-pattern flag would let ``[A-Z]`` match any letter,
 so "The answer is a positive integer." reads as a letter demand and rejects a good row. Each
-letter token also stops before another letter, so "the answer is True" names no option."""
+letter token also stops before another letter, so "the answer is True" names no option, and a
+letter must be followed by a delimiter or the line's end, so "ANSWER: A tonsillectomy" and
+"answer: M. Roshdy" name a word and a name, not an option."""
 _FENCED_CODE_DEMAND = re.compile(
     r"wrap (?:the|your|it in a|code|solution|program)[^.\n]{0,32}(?:```|fenced|code block)"
     r"|(?:return|submit|provide|place|put).{0,24}(?:final answer|answer|solution|code|program).{0,40}"
