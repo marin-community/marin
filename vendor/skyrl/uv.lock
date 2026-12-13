@@ -48,7 +48,7 @@ overrides = [
     { name = "flashinfer-cubin", marker = "sys_platform == 'linux'", specifier = "==0.6.18.post1", index = "https://flashinfer.ai/whl" },
     { name = "flashinfer-python", marker = "sys_platform == 'linux'", specifier = "==0.6.18.post1" },
     { name = "fsspec", specifier = "==2026.4.0" },
-    { name = "latex2sympy2-extended", git = "https://github.com/XiaoyuanWang111/latex2sympy2_extended?rev=8178050ae0122dbe8ef711c8e7ee1b724b8e98c4" },
+    { name = "latex2sympy2-extended", git = "https://github.com/XiaoyuanWang111/latex2sympy2_extended?rev=85baade95059542707c79b9bdb58db4c00afedaf" },
     { name = "marin-rigging", extras = ["secrets", "prometheus"], editable = "../../lib/rigging" },
     { name = "nvidia-nccl-cu13", marker = "sys_platform == 'linux'", specifier = ">=2.32.6" },
     { name = "nvidia-resiliency-ext", marker = "sys_platform == 'never'" },
@@ -2519,7 +2519,7 @@ wheels = [
 [[package]]
 name = "latex2sympy2-extended"
 version = "1.11.0"
-source = { git = "https://github.com/XiaoyuanWang111/latex2sympy2_extended?rev=8178050ae0122dbe8ef711c8e7ee1b724b8e98c4#8178050ae0122dbe8ef711c8e7ee1b724b8e98c4" }
+source = { git = "https://github.com/XiaoyuanWang111/latex2sympy2_extended?rev=85baade95059542707c79b9bdb58db4c00afedaf#85baade95059542707c79b9bdb58db4c00afedaf" }
 dependencies = [
     { name = "antlr4-python3-runtime" },
     { name = "sympy" },
