@@ -42,6 +42,15 @@ def jnp_to_python(a: jnp.ndarray):
         return a.tolist()
 
 
+def nvidia_compute_capability() -> float | None:
+    """CUDA compute capability of the default backend's first local device, or None on other platforms."""
+    device = jax.local_devices()[0]
+    # ROCm also reports platform "gpu", with a gfx architecture string instead of a CUDA version.
+    if device.platform != "gpu" or "nvidia" not in device.device_kind.lower():
+        return None
+    return float(device.compute_capability)
+
+
 @contextlib.contextmanager
 def use_cpu_device():
     """Temporarily sets the default device to CPU"""
