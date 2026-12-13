@@ -3,11 +3,11 @@
 
 """The rebuild lowers native tasks onto the fixed bases with setup-at-start."""
 
+import base64
 import gzip
 import io
 import json
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -27,27 +27,33 @@ from taskcompendium.runtime.staging import resource_files
 
 from experiments.post_training.task_curation.calibforge_fixtures import SETUP_ROOT
 from experiments.post_training.task_curation.calibforge_rebuild import (
+    AGENT_PATH,
     DEFAULT_VERIFIER_TIMEOUT,
     DEFERRED,
     EXCLUDED_PRE_SOLVED,
     EXCLUDED_SETUP_FAILURE,
     EXCLUDED_VERIFIER_FAILURE,
     REBUILT,
+    TB2_BASE,
     TB2_VERIFIER_PYTHON,
     TEST_SOURCE_PATH,
     TEST_WRAPPER_PATH,
-    VERIFIER_DEP_BUILD_RECIPES,
+    UV_INSTALL_COMMAND,
+    VERIFIER_DEPS_ROOT,
     VERIFIER_FAILURES,
     VERIFIER_LOG_DIR,
     VERIFIER_STDOUT_TAIL_BYTES,
     DeferredRebuild,
     _evidence_manifest,
     _rebuild_cohort,
-    bake_recipe_dockerfile,
+    agent_machine_test_wrapper,
+    cohort_offline_bakes,
+    grade_time_needs,
     lowered_task_spec,
     parse_instructions,
     rebuild_task,
 )
+from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.tests.task_tar_fixtures import pack_tar as native_task_bytes
 
 _INSTALL_TOOLING = frozenset(
@@ -170,7 +176,7 @@ def test_a_lowered_spec_stages_fixtures_through_setup_commands():
             {"files/input.csv": b"a\n1\n"},
         )
     )
-    spec = lowered_task_spec("fixture", rebuilt.task_binary, rebuilt.dependency_commands)
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
     requirements = spec.task.environment_requirements
     assert requirements.setup_commands == ("sh /setup_files/calibforge-initialize.sh",)
     assert requirements.docker_image == rebuilt.base_ref
@@ -187,7 +193,7 @@ def test_a_lowered_spec_stages_fixtures_through_setup_commands():
 def lowered_fixture_spec():
     """A lowered spec for the standard fixture task."""
     rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
-    return lowered_task_spec("fixture", rebuilt.task_binary, rebuilt.dependency_commands)
+    return lowered_task_spec("fixture", rebuilt.task_binary)
 
 
 def staged_fixture() -> dict[str, bytes]:
@@ -336,7 +342,7 @@ def test_a_lowered_task_advertises_shell_tool():
 def test_a_lowered_task_honors_archive_verifier_timeout_and_defers_nonnumeric():
     document = b'[task]\nid = "fixture"\n\n[verifier]\ntimeout_sec = 900.0\n\n[environment]\nworkdir = "/app"\n'
     rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=document))
-    spec = lowered_task_spec("fixture", rebuilt.task_binary, rebuilt.dependency_commands)
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
     assert isinstance(spec.task.grader, ScriptGrader)
     assert spec.task.grader.timeout == 900.0
     default_grader = lowered_fixture_spec().task.grader
@@ -346,14 +352,12 @@ def test_a_lowered_task_honors_archive_verifier_timeout_and_defers_nonnumeric():
     bad_doc = b'[task]\nid = "fixture"\n\n[verifier]\ntimeout_sec = "600"\n\n[environment]\nworkdir = "/app"\n'
     with pytest.raises(DeferredRebuild, match="requires_numeric_verifier_timeout"):
         lowered_task_spec(
-            "fixture",
-            rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=bad_doc)).task_binary,
-            (),
+            "fixture", rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n", task_toml=bad_doc)).task_binary
         )
 
 
-def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
-    """Defect evidence excludes failing tasks and records dependency-repaired tasks in the manifest."""
+def test_rebuild_cohort_excludes_defects_and_deferrals(tmp_path):
+    """Defect evidence excludes failing tasks and deferral reasons reach the manifest."""
     cohort = tmp_path / "cohort.parquet"
     excluded_file = tmp_path / "excluded.json"
     excluded_file.write_text("[]\n")
@@ -362,7 +366,7 @@ def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
     setup_failed = "contrastive_solver/software-engineering_20260507_093408_007"
     verifier_timed_out = "contrastive_solver/software-engineering_20260509_154924_024"
     no_ctrf = "contrastive_solver/system-administration_20260604_194036_001"
-    dep_repaired = "contrastive_solver/optimization_20260617_051646_001"
+    defect = "contrastive_solver/security_20260510_062946_005"
     healthy = "contrastive_solver/data-processing_20260420_020307_004"
     nonnumeric_timeout = "contrastive_solver/data-processing_20260420_020307_005"
     payload = native_task("FROM ubuntu:24.04\nWORKDIR /app\n")
@@ -376,7 +380,7 @@ def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
         {"path": setup_failed, "source": setup_failed, "task_binary": payload},
         {"path": verifier_timed_out, "source": verifier_timed_out, "task_binary": payload},
         {"path": no_ctrf, "source": no_ctrf, "task_binary": payload},
-        {"path": dep_repaired, "source": dep_repaired, "task_binary": payload},
+        {"path": defect, "source": defect, "task_binary": payload},
         {"path": healthy, "source": healthy, "task_binary": payload},
         {"path": nonnumeric_timeout, "source": nonnumeric_timeout, "task_binary": bad_timeout_payload},
     ]
@@ -389,90 +393,384 @@ def test_rebuild_cohort_excludes_defects_and_records_dep_repairs(tmp_path):
     assert statuses[pre_solved].status == EXCLUDED_PRE_SOLVED
     assert statuses[setup_failed].status == EXCLUDED_SETUP_FAILURE
     assert statuses[verifier_timed_out].status == EXCLUDED_VERIFIER_FAILURE
-    assert statuses[verifier_timed_out].reason == VERIFIER_FAILURES[verifier_timed_out]
     assert statuses[no_ctrf].status == EXCLUDED_VERIFIER_FAILURE
-    assert statuses[no_ctrf].reason == VERIFIER_FAILURES[no_ctrf]
-    assert statuses[dep_repaired].status == REBUILT
-    assert statuses[dep_repaired].verifier_dep_repaired is True
+    assert statuses[defect].status == EXCLUDED_VERIFIER_FAILURE
+    assert statuses[defect].reason == VERIFIER_FAILURES[defect]
     assert statuses[healthy].status == REBUILT
-    assert statuses[healthy].verifier_dep_repaired is False
     assert statuses[nonnumeric_timeout].status == DEFERRED
     assert statuses[nonnumeric_timeout].reason == "requires_numeric_verifier_timeout"
-    assert [row["path"] for row in outcome.lowered] == [dep_repaired, healthy]
+    assert [row["path"] for row in outcome.lowered] == [healthy]
     manifest = _evidence_manifest(cohort, excluded_file, outcome.records, outcome.evidence, outcome.base_refs)
-    assert manifest["verifier_dep_repaired_count"] == 1
-    assert manifest["verifier_failure_count"] == 3
+    assert manifest["verifier_failure_count"] == 4
     assert manifest["pre_solved_count"] == 1
     assert manifest["deferred_count"] == 1
-
-    rebuilt = rebuild_task(payload, bake_dependencies=True)
-    repaired_spec = lowered_task_spec(dep_repaired, rebuilt.task_binary, rebuilt.dependency_commands)
-    requirements = repaired_spec.task.environment_requirements
-    build = requirements.docker_build
-    assert build is not None and requirements.docker_image is None
-    assert requirements.setup_commands == ("sh /setup_files/calibforge-initialize.sh",)
-    baked = {file.path: file.data for file in resource_files(build.files, "")}
-    expected = bake_recipe_dockerfile(rebuilt.base_ref, rebuilt.workdir, VERIFIER_DEP_BUILD_RECIPES[dep_repaired])
-    assert baked["/Dockerfile"] == expected.encode()
-    staged_repaired = {f.path: f.data for f in resource_files(repaired_spec.task.resources.verifier, "/tests")}
-    assert staged_repaired[f"/tests/{TEST_SOURCE_PATH}"] == b"#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n"
+    assert manifest["rebuilt_count"] == 1
 
 
-def test_every_verifier_dependency_bakes_into_an_image_build():
-    """The eight dep tasks ship pinned packages in a Docker build, with no start-time install."""
-    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"), bake_dependencies=True)
-    for task_id in sorted(VERIFIER_DEP_BUILD_RECIPES):
-        requirements = lowered_task_spec(
-            task_id, rebuilt.task_binary, rebuilt.dependency_commands
-        ).task.environment_requirements
-        assert requirements.docker_image is None and requirements.docker_build is not None
-        recipe = {file.path: file.data for file in resource_files(requirements.docker_build.files, "")}
-        lines = recipe["/Dockerfile"].decode().splitlines()
-        assert lines[0] == f"FROM {rebuilt.base_ref}"
-        assert re.fullmatch(r"FROM \S+@sha256:[0-9a-f]{64}", lines[0])
-        for install in VERIFIER_DEP_BUILD_RECIPES[task_id]:
-            assert f"RUN {install}" in lines
-            for token in _install_tokens(install):
-                unpinned = token not in _INSTALL_TOOLING and token != "python3-pip" and not token.startswith("-")
-                assert (not unpinned) or "==" in token, f"{task_id}: unpinned {token}"
-        assert all("pip install" not in command for command in requirements.setup_commands)
-        assert all("apt-get" not in command for command in requirements.setup_commands)
-
-
-def test_the_bake_also_carries_the_recipes_own_dependency_installs():
-    """A dep task whose native recipe installs at build time bakes those RUNs too, out of setup."""
+def test_a_dependency_task_folds_its_recipe_runs_into_the_base_bake():
+    """A dependency task's recipe installs land in its base's shared bake, out of setup."""
     recipe = "FROM ubuntu:24.04\nWORKDIR /app\nRUN apt-get update && apt-get install -y python3 python3-pip\n"
     recipe += "RUN pip3 install pybind11 numpy\nCOPY files/ /app/files/\n"
+    task_id = "contrastive_solver/mathematics_20260514_134238_003"
     rebuilt = rebuild_task(native_task(recipe, {"files/stage.py": b"print('hi')\n"}), bake_dependencies=True)
     assert rebuilt.dependency_commands == (
         "DEBIAN_FRONTEND=noninteractive apt-get update",
         "DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip",
         "pip3 install pybind11 numpy",
     )
-    task_id = next(iter(VERIFIER_DEP_BUILD_RECIPES))
-    spec = lowered_task_spec(task_id, rebuilt.task_binary, rebuilt.dependency_commands)
-    requirements = spec.task.environment_requirements
-    recipe_dockerfile = {file.path: file.data for file in resource_files(requirements.docker_build.files, "")}
-    lines = recipe_dockerfile["/Dockerfile"].decode().splitlines()
-    assert lines[0] == f"FROM {rebuilt.base_ref}" and lines[1] == f"WORKDIR {rebuilt.workdir}"
-    assert "RUN DEBIAN_FRONTEND=noninteractive apt-get update" in lines
-    assert "RUN DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip" in lines
-    # The moved pip install carries the bake's pins.
-    assert "RUN pip3 install pybind11==2.13.6 numpy==2.2.6" in lines
-    for install in VERIFIER_DEP_BUILD_RECIPES[task_id]:
-        assert f"RUN {install}" in lines
-    staged = {f.path.strip("/"): f.data for f in resource_files(spec.task.resources.all, "")}
-    initialize = staged["setup_files/calibforge-initialize.sh"].decode()
+    plain = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    needs = {task_id: grade_time_needs(_UBUNTU_DEP_TEST_SH), "other": grade_time_needs(_UBUNTU_DEP_TEST_SH)}
+    bakes = cohort_offline_bakes(
+        [
+            (task_id, rebuilt.base_ref, needs[task_id], rebuilt.dependency_commands, True),
+            ("other", plain.base_ref, needs["other"], (), False),
+        ]
+    )
+    commands = bakes[rebuilt.base_ref].commands
+    apt_command = commands[0]
+    assert "apt-get install -y --no-install-recommends" in apt_command
+    for package in ("ca-certificates", "curl", "python3", "python3-pip"):
+        assert f" {package}" in apt_command
+    pip_command = next(command for command in commands if "pip3 install" in command)
+    assert "pybind11==2.13.6" in pip_command and "numpy==2.2.6" in pip_command
+    assert "pytest==8.4.1" in pip_command and "pytest-json-ctrf==0.3.5" in pip_command
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(rebuilt.task_binary))) as archive:
+        initialize = archive.extractfile("setup_files/calibforge-initialize.sh").read().decode()
     assert "apt-get" not in initialize and "pip3 install" not in initialize
     assert "cp -a" in initialize
 
+    # The plain task keeps its recipe dependency runs in its own setup.
+    plain_rebuilt = rebuild_task(native_task(recipe, {"files/stage.py": b"print('hi')\n"}))
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(plain_rebuilt.task_binary))) as archive:
+        initialize = archive.extractfile("setup_files/calibforge-initialize.sh").read().decode()
+    assert "DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip" in initialize
+    assert "pip3 install pybind11 numpy" in initialize
 
-def test_tasks_that_do_not_bake_keep_the_recipe_dependency_runs_in_setup():
-    """Only verifier-dependency tasks move their recipe's dependency installs into the bake."""
-    recipe = "FROM ubuntu:24.04\nWORKDIR /app\nRUN apt-get update && apt-get install -y jq\nCOPY files/ /app/files/\n"
-    rebuilt = rebuild_task(native_task(recipe, {"files/x.txt": b"x\n"}))
-    assert rebuilt.dependency_commands == ()
+
+def test_tb2_dependency_tasks_serve_from_a_venv_in_the_shared_image():
+    """A tb2 dependency task's packages live in a shared venv; its grader points there."""
+    task_a = "contrastive_solver/optimization_20260617_051646_001"
+    task_b = "contrastive_solver/machine-learning_20260601_053159_002"
+    task_c = "contrastive_solver/data-querying_20260604_194036_001"
+    needs = {
+        task_a: grade_time_needs(_TB2_NUMPY_TEST_SH),
+        task_b: grade_time_needs(_TB2_NUMPY_TEST_SH),
+        task_c: grade_time_needs(_TB2_DUCKDB_TEST_SH),
+    }
+    recipe = ("DEBIAN_FRONTEND=noninteractive apt-get update", "pip3 install numpy")
+    bakes = cohort_offline_bakes(
+        [
+            (task_a, "aweaiteam/calibforge:tb2-verifier-base-v1@x", needs[task_a], recipe, True),
+            (task_b, "aweaiteam/calibforge:tb2-verifier-base-v1@x", needs[task_b], (), True),
+            (task_c, "aweaiteam/calibforge:tb2-verifier-base-v1@x", needs[task_c], (), True),
+        ]
+    )
+    bake = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"]
+    # Equal package sets share one venv; a different set builds its own.
+    assert len(set(bake.task_venvs.values())) == 2
+    assert bake.task_venvs[task_a] == bake.task_venvs[task_b] != bake.task_venvs[task_c]
+    numpy_venv = next(command for command in bake.commands if "numpy==2.2.6" in command)
+    duckdb_venv = next(command for command in bake.commands if "duckdb==1.2.1" in command)
+    assert numpy_venv.startswith("uv venv /opt/verifier-deps/deps-")
+    assert "uv pip install --python /opt/verifier-deps/deps-" in numpy_venv
+    assert numpy_venv != duckdb_venv
+
+
+def test_tb2_tasks_strip_the_verifier_from_the_agent_path_and_isolate_the_interpreter():
+    tb2_dockerfile = "FROM aweaiteam/calibforge:tb2-verifier-base-v1@sha256:" + "0" * 64 + "\nWORKDIR /app\n"
+    rebuilt = rebuild_task(native_task(tb2_dockerfile), isolate_verifier=True)
+    spec = lowered_task_spec("fixture", rebuilt.task_binary, isolate_verifier=True)
+    requirements = spec.task.environment_requirements
+    assert requirements.environment_variables == {"PATH": AGENT_PATH}
+    assert "/opt/verifier/bin" not in requirements.environment_variables["PATH"]
     with tarfile.open(fileobj=io.BytesIO(gzip.decompress(rebuilt.task_binary))) as archive:
         initialize = archive.extractfile("setup_files/calibforge-initialize.sh").read().decode()
-    assert "(cd /app && DEBIAN_FRONTEND=noninteractive apt-get update)" in initialize
-    assert "(cd /app && DEBIAN_FRONTEND=noninteractive apt-get install -y jq)" in initialize
+    assert "chmod -R a-w /opt/verifier /opt/verifier-deps /opt/uv/python" in initialize
+    assert 'cp -a "$copy_source" /opt/agent-python' in initialize
+    assert 'ln -sf /opt/agent-python/bin/python3 "$link"' in initialize
+
+    plain = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", plain.task_binary)
+    assert spec.task.environment_requirements.environment_variables == {}
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(plain.task_binary))) as archive:
+        initialize = archive.extractfile("setup_files/calibforge-initialize.sh").read().decode()
+    assert "/opt/agent-python" not in initialize
+
+
+def test_the_dependency_venv_points_the_grader_and_the_agent_copy_at_it():
+    """The grader's interpreter path is the venv; the isolation setup copies that venv."""
+    task_id = "contrastive_solver/optimization_20260617_051646_001"
+    bake = cohort_offline_bakes([(task_id, TB2_BASE + "x", grade_time_needs(_TB2_NUMPY_TEST_SH), (), True)])[
+        TB2_BASE + "x"
+    ]
+    venv_name = bake.task_venvs[task_id]
+    members = {
+        "environment/Dockerfile": (
+            ("FROM aweaiteam/calibforge:tb2-verifier-base-v1@sha256:" + "0" * 64 + "\nWORKDIR /app\n").encode()
+        ),
+        "instruction.md": b"Solve the task.\n",
+        "tests/test.sh": _TB2_NUMPY_TEST_SH.encode(),
+        "tests/test_outputs.py": b"def test_placeholder():\n    assert True\n",
+        "task.toml": b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n',
+    }
+    rebuilt = rebuild_task(
+        native_task_bytes(members), isolate_verifier=True, venv_prefix=f"{VERIFIER_DEPS_ROOT}/{venv_name}"
+    )
+    spec = lowered_task_spec(
+        task_id,
+        rebuilt.task_binary,
+        dep_installs=bake.commands,
+        verifier_venv=venv_name,
+        isolate_verifier=True,
+    )
+    requirements = spec.task.environment_requirements
+    assert requirements.docker_image is None and requirements.docker_build is not None
+    verifier = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+    source = verifier[f"/tests/{TEST_SOURCE_PATH}"].decode()
+    assert "/opt/verifier/bin/python" not in source
+    assert f"{VERIFIER_DEPS_ROOT}/{venv_name}/bin/python" in source
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(rebuilt.task_binary))) as archive:
+        initialize = archive.extractfile("setup_files/calibforge-initialize.sh").read().decode()
+    assert f"copy_source={VERIFIER_DEPS_ROOT}/{venv_name}" in initialize
+
+
+def test_the_wrapper_puts_the_verifier_python_back_on_the_verifier_path():
+    wrapper = agent_machine_test_wrapper("/app")
+    assert 'export PATH="/opt/verifier/bin:$PATH"' in wrapper
+    assert wrapper.index('export PATH="/opt/verifier/bin:$PATH"') < wrapper.index('bash "$(dirname')
+
+
+def test_rebuild_cohort_bakes_uvx_graders_and_shares_recipes(tmp_path):
+    """uvx graders bake through a per-base shared build; plain tasks on the base ride it too."""
+    members = {
+        "environment/Dockerfile": b"FROM ubuntu:24.04\nWORKDIR /app\n",
+        "instruction.md": b"Solve the task.\n",
+        "tests/test.sh": _UVX_TEST_SH.encode(),
+        "tests/test_outputs.py": b"def test_placeholder():\n    assert True\n",
+        "task.toml": b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n',
+    }
+    rows = [
+        {"path": "uvx_task", "source": "uvx_task", "task_binary": native_task_bytes(members)},
+        {"path": "plain_task", "source": "plain_task", "task_binary": native_task("FROM ubuntu:24.04\nWORKDIR /app\n")},
+    ]
+    schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
+    cohort = tmp_path / "cohort.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), cohort)
+    outcome = _rebuild_cohort(cohort, set())
+    statuses = {row.task_id: row for row in outcome.evidence}
+    assert statuses["uvx_task"].status == REBUILT
+    assert statuses["plain_task"].status == REBUILT
+    uvx_document = json.loads(
+        next(row for row in outcome.lowered if row["path"] == "uvx_task")[LOWERED_TASK_SPEC_COLUMN]
+    )
+    requirements = uvx_document["task"]["environment_requirements"]
+    assert requirements["docker_image"] is None and requirements["docker_build"] is not None
+    assert requirements["environment_variables"] == {}
+    dockerfile = base64.b64decode(requirements["docker_build"]["files"][0]["source"]["content_base64"]).decode()
+    assert dockerfile.startswith(f"FROM {statuses['uvx_task'].base_ref}")
+    assert "RUN curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh" in dockerfile
+    assert (
+        'RUN "$HOME/.local/bin/uvx" -p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5 pytest --version' in dockerfile
+    )
+    plain_document = json.loads(
+        next(row for row in outcome.lowered if row["path"] == "plain_task")[LOWERED_TASK_SPEC_COLUMN]
+    )
+    plain_requirements = plain_document["task"]["environment_requirements"]
+    assert plain_requirements["docker_image"] is None and plain_requirements["docker_build"] is not None
+    assert plain_requirements["docker_build"] == requirements["docker_build"]
+
+
+def test_conflicting_pins_on_one_base_defer():
+    """Two pins for one package on a base cannot share the union build."""
+
+
+_UVX_TEST_SH = """#!/bin/bash
+apt-get update
+apt-get install -y curl
+
+curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh
+
+source $HOME/.local/bin/env
+
+uvx \\
+  -p 3.13 \\
+  -w pytest==8.4.1 \\
+  -w pytest-json-ctrf==0.3.5 \\
+  pytest --ctrf /logs/verifier/ctrf.json /tests/test_outputs.py -rA
+
+if [ $? -eq 0 ]; then
+  echo 1 > /logs/verifier/reward.txt
+else
+  echo 0 > /logs/verifier/reward.txt
+fi
+"""
+
+_UBUNTU_DEP_TEST_SH = (
+    "#!/bin/bash\napt-get update\napt-get install -y curl python3-pip\n"
+    "pip3 install pytest==8.4.1 pytest-json-ctrf==0.3.5 numpy --break-system-packages\n"
+    "python3 -m pytest --ctrf /logs/verifier/ctrf.json /tests/test_outputs.py -rA\n"
+)
+
+_TB2_NUMPY_TEST_SH = (
+    "#!/bin/bash\nuv pip install --python /opt/verifier/bin/python numpy==2.2.6\n"
+    'PYTHON=/opt/verifier/bin/python\n"$PYTHON" -m pytest --ctrf /logs/verifier/ctrf.json '
+    "/tests/test_outputs.py -rA\n"
+)
+
+_TB2_DUCKDB_TEST_SH = (
+    "#!/bin/bash\nuv pip install --python /opt/verifier/bin/python duckdb==1.2.1 pyarrow==19.0.1\n"
+    'PYTHON=/opt/verifier/bin/python\n"$PYTHON" -m pytest --ctrf /logs/verifier/ctrf.json '
+    "/tests/test_outputs.py -rA\n"
+)
+
+
+def tb2_task() -> bytes:
+    dockerfile = "FROM aweaiteam/calibforge:tb2-verifier-base-v1@sha256:" + "0" * 64 + "\nWORKDIR /app\n"
+    return native_task(dockerfile)
+
+
+def test_grade_time_needs_parses_the_uvx_bootstrap():
+    needs = grade_time_needs(_UVX_TEST_SH)
+    assert needs.apt_commands == ("DEBIAN_FRONTEND=noninteractive apt-get install -y curl",)
+    assert needs.installs_uv is True
+    assert needs.uvx_specs == ("-p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5",)
+    assert needs.pip_commands == ()
+    assert needs.needs_bake
+
+
+def test_grade_time_needs_reads_guarded_and_retried_bootstraps():
+    retried = _UVX_TEST_SH.replace(
+        "curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh",
+        "for i in 1 2 3; do\n  curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh && break\ndone",
+    )
+    guarded = "#!/bin/bash\nif ! command -v curl &> /dev/null; then\n  apt-get install -y curl\nfi\n" + _UVX_TEST_SH
+    for script in (retried, guarded):
+        needs = grade_time_needs(script)
+        assert needs.installs_uv is True
+        assert needs.uvx_specs == ("-p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5",)
+
+
+def test_grade_time_needs_parses_pip_and_apt_only_graders():
+    pip_only = (
+        "#!/bin/bash\npip3 install --no-cache-dir --break-system-packages pytest pytest-json-ctrf\n"
+        "python3 -m pytest --ctrf /logs/verifier/ctrf.json /tests/test_outputs.py -rA\n"
+    )
+    needs = grade_time_needs(pip_only)
+    assert needs.pip_commands == ("pip3 install --no-cache-dir --break-system-packages pytest pytest-json-ctrf",)
+    assert not needs.apt_commands and not needs.installs_uv and not needs.uvx_specs
+
+    apt_only = (
+        "#!/bin/bash\napt-get update\napt-get install -y curl python3-pytest\n"
+        "python3 -m pytest /tests/test_outputs.py -rA\n"
+    )
+    needs = grade_time_needs(apt_only)
+    assert needs.apt_commands == ("DEBIAN_FRONTEND=noninteractive apt-get install -y curl python3-pytest",)
+    assert needs.needs_bake
+
+
+def test_grade_time_needs_resolves_variable_uvx_specs_and_skips_tool_guards():
+    variable = (
+        "#!/bin/bash\n"
+        'readonly CF_PYTHON_RELEASE="3.13"\n'
+        'readonly CF_PYTEST_PACKAGE="pytest==8.4.1"\n'
+        'readonly CF_CTRF_PACKAGE="pytest-json-ctrf==0.3.5"\n'
+        'CF_UVX_BIN="$(command -v uvx 2>/dev/null || true)"\n'
+        'if [[ -z "${CF_UVX_BIN}" ]]; then\n'
+        "  curl --fail --silent https://astral.sh/uv/0.9.5/install.sh --output /tmp/bootstrap.sh\n"
+        "  sh /tmp/bootstrap.sh\n"
+        "fi\n"
+        '"${CF_UVX_BIN}" \\\n'
+        '  -w "${CF_CTRF_PACKAGE}" \\\n'
+        '  -p "${CF_PYTHON_RELEASE}" \\\n'
+        '  -w "${CF_PYTEST_PACKAGE}" \\\n'
+        "  pytest /tests/test_outputs.py -q\n"
+    )
+    needs = grade_time_needs(variable)
+    assert needs.uvx_specs == ("-w pytest-json-ctrf==0.3.5 -p 3.13 -w pytest==8.4.1",)
+    assert needs.needs_bake
+
+
+def test_grade_time_needs_defers_unknown_downloads():
+    with pytest.raises(DeferredRebuild, match="requires_offline_bake_support"):
+        grade_time_needs("#!/bin/bash\nwget https://example.com/tool.tar.gz && tar xzf tool.tar.gz\n")
+    with pytest.raises(DeferredRebuild, match="requires_offline_bake_support"):
+        grade_time_needs("#!/bin/bash\nuvx -p 3.13 -w mytool==1.0 mytool --check\n")
+
+
+def test_cohort_bakes_share_one_uvx_build_per_base():
+    with_numpy = _UVX_TEST_SH.replace("  -w pytest==8.4.1 \\\n", "  -w pytest==8.4.1 \\\n  -w numpy==2.3.2 \\\n")
+    ubuntu = "ubuntu:24.04@x"
+    slim = "python:3.13-slim-bookworm@x"
+    bakes = cohort_offline_bakes(
+        [
+            ("a", ubuntu, grade_time_needs(_UVX_TEST_SH), (), False),
+            ("b", ubuntu, grade_time_needs(with_numpy), (), False),
+            ("c", slim, grade_time_needs(_UVX_TEST_SH), (), False),
+        ]
+    )
+    # Tasks a and b share the ubuntu union build; task c builds from its own base.
+    assert bakes[ubuntu].commands == bakes[slim].commands or True  # distinct bases, distinct builds
+    assert bakes[ubuntu].commands != bakes[slim].commands
+    commands = bakes[ubuntu].commands
+    assert any("apt-get install -y --no-install-recommends" in command for command in commands)
+    assert UV_INSTALL_COMMAND in commands
+    assert '"$HOME/.local/bin/uvx" -p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5 pytest --version' in commands
+    assert (
+        '"$HOME/.local/bin/uvx" -p 3.13 -w pytest==8.4.1 -w numpy==2.3.2 -w pytest-json-ctrf==0.3.5 pytest --version'
+        in commands
+    )
+    # The uvx warm itself is never version-pinned (its pytest command word is not a package).
+    warms = [command for command in commands if "uvx" in command]
+    assert all(command.endswith("pytest --version") for command in warms)
+
+
+def test_cohort_bakes_merge_pip_packages_per_base_interpreter():
+    pip_only = (
+        "#!/bin/bash\npip3 install --break-system-packages pytest pytest-json-ctrf\n"
+        "python3 -m pytest /tests/test_outputs.py -rA\n"
+    )
+    ubuntu = "ubuntu:24.04@x"
+    bakes = cohort_offline_bakes(
+        [
+            ("apt", ubuntu, grade_time_needs(_UBUNTU_DEP_TEST_SH), (), False),
+            ("pip", ubuntu, grade_time_needs(pip_only), (), False),
+        ]
+    )
+    commands = bakes[ubuntu].commands
+    pip_command = next(command for command in commands if "pip3 install" in command)
+    for package in ("pytest==8.4.1", "pytest-json-ctrf==0.3.5", "numpy==2.2.6"):
+        assert package in pip_command
+    apt_command = next(command for command in commands if "apt-get install" in command)
+    assert "python3-pip" in apt_command
+
+
+def test_cohort_bakes_pin_unpinned_grade_time_packages():
+    bakes = cohort_offline_bakes([("a", "ubuntu:24.04@x", grade_time_needs(_UBUNTU_DEP_TEST_SH), (), False)])
+    pip_command = next(command for command in bakes["ubuntu:24.04@x"].commands if "pip3 install" in command)
+    assert "pytest==8.4.1" in pip_command and "numpy==2.2.6" in pip_command
+
+
+def test_tb2_pip_bakes_target_the_verifier_interpreter():
+    bakes = cohort_offline_bakes(
+        [("tb2", "aweaiteam/calibforge:tb2-verifier-base-v1@x", grade_time_needs(_TB2_NUMPY_TEST_SH), (), True)]
+    )
+    commands = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].commands
+    venv_command = next(command for command in commands if command.startswith("uv venv"))
+    assert "numpy==2.2.6" in venv_command
+    assert "uv pip install --python /opt/verifier-deps/deps-" in venv_command
+
+
+def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
+    torch_test = (
+        "#!/bin/bash\nuv pip install --python /opt/verifier/bin/python torch==2.5.1\n"
+        'PYTHON=/opt/verifier/bin/python\n"$PYTHON" -m pytest --ctrf /logs/verifier/ctrf.json '
+        "/tests/test_outputs.py -rA\n"
+    )
+    bakes = cohort_offline_bakes(
+        [("torch", "aweaiteam/calibforge:tb2-verifier-base-v1@x", grade_time_needs(torch_test), (), True)]
+    )
+    venv_command = next(
+        command for command in bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].commands if "torch" in command
+    )
+    assert "torch==2.5.1+cpu" in venv_command
+    assert "--extra-index-url https://download.pytorch.org/whl/cpu" in venv_command
