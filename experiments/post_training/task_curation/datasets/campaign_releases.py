@@ -36,6 +36,7 @@ from marin.execution.lazy import ArtifactStep
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
+from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS, ULTRA_REPO, ULTRA_REVISION
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
@@ -187,6 +188,24 @@ def sources() -> list[RlDataSource]:
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
     return [
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="nemotron-ultra-rlvr2-stem-mcqa-rima-big-mochi",
+                version="2026.12.13.1",
+                repo="open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v1",
+                revision="8f0dd9fff863edca06abc7110a837bab446d0936",
+                expected_rows=2061,
+            ),
+            info=replace(
+                BLENDS["rlvr2"]["ultra_sft_step3200_stem_mcqa_cot_rima_new"],
+                variant="big-mochi",
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                upstream_url=huggingface_dataset_url(ULTRA_REPO, ULTRA_REVISION),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                tags=("rlvr", "single-turn", "license:cc-by-4.0", "campaign-release", "converted"),
+                notes="RiMA multiple-choice tasks from Big Mochi with repaired answer instructions and prompts.",
+            ),
+        ),
         RlDataSource(
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,

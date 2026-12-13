@@ -1,0 +1,23 @@
+{
+  "content_sha256": "3bf41153f27a1cb008a8de27c79f95a28fe8ecfdf153161ae4d1b27692812ec5",
+  "definition_sha256": "b0ecc2d9c2770f9ca06062d7dc549d0a3f39ff4c1bc853fd4dd82015b471c1cb",
+  "held_out": {
+    "eval-lite": "2026.11.25.1"
+  },
+  "kind": "selection",
+  "rows": {
+    "skipped": 0,
+    "train": 69786
+  },
+  "sources": {
+    "AllenAI:rlvr_ifeval": {
+      "root": "s3://marin-us-east-02a/marin/data/rl/rlvr_ifeval-c000635bf2321263/2026.10.12.1",
+      "source_key": "94da0c6f3440e97ac57b8ea8df6f572830d12c8135ad822239ec5b356a97e56d"
+    },
+    "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": {
+      "root": "s3://marin-us-east-02a/marin/data/rl/tasktrove-if_calendar-3f4ff05324635a13/2026.10.12.1",
+      "source_key": "2a3d5e2c5a84815f8dee178c0127579c9c060b9e9428e98b327a462d7583c406"
+    }
+  },
+  "version": "2026.12.13.9159889"
+}

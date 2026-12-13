@@ -11,6 +11,7 @@ an unavailable live environment or cohort grader retain a ``NoGrader`` contract.
 import copy
 import json
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -88,6 +89,10 @@ AGENT_CAPABILITY_PREFIX = "nemotron-agent:"
 SCORER_TIMEOUT = 60.0
 CODE_SCORER_TIMEOUT = 330.0
 LEAN_GRADER_MEMORY_MB = 8192
+
+MCQA_ANSWER_TEMPLATE = "Place your final answer as '{answer_letter}' at the end of your response."
+MCQA_REASONING_ANNOTATION = "\n\n{reasoning effort: efficient}"
+MCQA_TEMPLATE_PLACEHOLDER = re.compile(r"\{(?:answer[_ ]letter|reasoning[_ ]effort(?:\s*:[^{}\r\n]*)?)\}", re.IGNORECASE)
 
 HERE = Path(__file__).parent
 SCORERS = HERE / "scorers"
@@ -399,7 +404,35 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     request = text_request(row.data, ("mcqa_simple_agent",))
     if isinstance(request, ImportRejection):
         return request
+    request = _repair_mcqa_prompt(request)
+    if isinstance(request, ImportRejection):
+        return request
     return _scored(row, _unescape_template_braces(request), MCQA_GRADE, context)
+
+
+def _repair_mcqa_prompt(request: BlendRequest) -> BlendRequest | ImportRejection:
+    """Render the known answer instruction and remove the upstream annotation after the question."""
+    events = list(request.context.events)
+    changes = list(request.changes)
+    for index, event in enumerate(events):
+        if not isinstance(event, TextMessage):
+            continue
+        content = event.content.replace(
+            MCQA_ANSWER_TEMPLATE, MCQA_ANSWER_TEMPLATE.replace("{answer_letter}", "{X}"), 1
+        ).removesuffix(MCQA_REASONING_ANNOTATION)
+        if unresolved := MCQA_TEMPLATE_PLACEHOLDER.search(content):
+            return source_defect("unresolved_mcqa_prompt_template", f"Unresolved placeholder {unresolved.group()!r}")
+        if content != event.content:
+            events[index] = event.model_copy(update={"content": content})
+            changes.append(
+                NormalizationChange(
+                    field=f"events[{index}].content",
+                    reason="Render the answer-letter instruction and remove the trailing reasoning annotation",
+                    original=event.content,
+                    replacement=content,
+                )
+            )
+    return replace(request, context=request.context.model_copy(update={"events": tuple(events)}), changes=tuple(changes))
 
 
 def _unescape_template_braces(request: BlendRequest) -> BlendRequest:

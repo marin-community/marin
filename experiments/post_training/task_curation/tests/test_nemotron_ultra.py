@@ -374,6 +374,38 @@ def braced_letter_task(path: str, instruction: str, output_regex: str) -> TaskSp
     return converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
 
 
+@pytest.mark.parametrize("marker", ["{answer_letter}", "{X}", "{{X}}"])
+def test_mcqa_prompt_scan_repairs_templates_and_keeps_answer_decorations(marker):
+    instruction = f"Place your final answer as '{marker}' at the end of your response."
+    question = "Which expression is equal to $2^{2}$?\nA. 2\nB. 4"
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(
+        path,
+        "mcqa_simple_agent",
+        f"{instruction}\n\n{question}\n\n{{reasoning effort: efficient}}",
+        options=[{"A": "2"}, {"B": "4"}],
+        expected_answer="B",
+        template_metadata={"output_regex": r"\{\{([A-Za-z])\}\}"},
+    )
+    task = converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+    (message,) = task.context.events
+    assert isinstance(message, TextMessage)
+    expected_marker = "{X}" if marker == "{answer_letter}" else marker
+    assert (
+        message.content == f"Place your final answer as '{expected_marker}' at the end of your response.\n\n{question}"
+    )
+
+
+@pytest.mark.parametrize("placeholder", ["{answer_letter}", "{reasoning effort: high}"])
+def test_mcqa_prompt_scan_rejects_an_unresolved_placeholder(placeholder):
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(path, "mcqa_simple_agent", f"Which expression equals {placeholder}?\nA. 2\nB. 4")
+    result = convert_row(RECIPES[pipeline_name("rlvr2", path)], row)
+    assert isinstance(result, ImportRejection)
+    assert result.kind is ImportFailureKind.SOURCE_DEFECT
+    assert result.reason == "unresolved_mcqa_prompt_template"
+
+
 # The source fills these prompts from str.format templates such as "... as '{{answer_letter}}' ...", and the
 # rows' regexes keep the template's doubled braces.
 @pytest.mark.parametrize(
