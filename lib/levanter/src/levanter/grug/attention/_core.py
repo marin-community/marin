@@ -140,10 +140,10 @@ class ContextHalo(eqx.Module):
         full: Callable[[jax.Array, jax.Array], jax.Array],
         bounded: Callable[[jax.Array, jax.Array, int], jax.Array],
     ) -> jax.Array:
-        """Exchange K/V inside shard_map and pass each layout to its attention kernel.
+        """Run attention with full K/V or a bounded history inside shard_map.
 
-        The two layouts have different key lengths. Run attention in each branch
-        so only the fixed-shape result crosses the collective decision.
+        The bounded callback receives the number of positions prepended to
+        local K/V. Both callbacks must return the same output shape and dtype.
         """
 
         def gather():
