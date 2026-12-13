@@ -279,6 +279,12 @@ class GradeTimeNeeds:
     uvx_specs: tuple[str, ...] = ()
     """The argument lists of the verifier's ``uvx`` invocations, command word excluded."""
     imported_packages: frozenset[str] = frozenset()
+
+    @property
+    def needs_bake(self) -> bool:
+        """Whether the grader itself downloads anything the bake must provide."""
+        return bool(self.apt_packages or self.installs_uv or self.pip_commands or self.uvx_specs)
+
     """Packages the graders' test files import that the bake knows how to pin."""
 
 
@@ -1364,11 +1370,22 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             continue
         try:
             base_ref, needs = _task_offline_needs(raw)
-            recipe = rebuild_task(raw, bake_dependencies=True)
-            # A package the bake cannot pin defers this task, not the cohort.
             for command in needs.pip_commands:
                 pip_packages(command)
-            pip_packages_of(recipe.dependency_commands)
+            recipe = rebuild_task(raw, bake_dependencies=False)
+            # Only tasks whose grader itself downloads fold their recipe's dependency
+            # runs into the base bake (offline setup AND grading); other tasks keep
+            # the recipe's start-time installs (v4 behavior) — the amendment covers
+            # grade-time downloads, and a start-time agent pin the verifier
+            # interpreter rejects would poison the base's shared build.
+            drops = needs.needs_bake
+            if drops:
+                probe = rebuild_task(raw, bake_dependencies=True)
+                pip_packages_of(probe.dependency_commands)
+                _apt_packages_of(probe.dependency_commands)
+                dependency_commands = probe.dependency_commands
+            else:
+                dependency_commands = recipe.dependency_commands
         except DeferredRebuild as error:
             first_pass[path] = error
             continue
@@ -1376,8 +1393,9 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             task_id=path,
             base_ref=base_ref,
             needs=needs,
-            dependency_commands=recipe.dependency_commands,
-            drops_dependency_runs=True,
+            dependency_commands=dependency_commands,
+            drops_dependency_runs=drops,
+            setup_uses_network=not drops and bool(dependency_commands),
         )
     bakes = cohort_offline_bakes(task for task in first_pass.values() if isinstance(task, VerifierBakeInput))
 
