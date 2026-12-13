@@ -417,6 +417,7 @@ class ShellSimMachineFactory(MachineFactory):
             spec,
             capabilities=SHELL_SIMULATOR_CAPABILITIES,
             image_reference=None,
+            backend=self.backend,
         )
 
     async def create(self, spec: MachineSpec) -> ShellSimMachine:

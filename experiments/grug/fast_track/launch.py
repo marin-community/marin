@@ -37,6 +37,7 @@ from marin.experiment.cli import build_options
 from marin.experiment.namespacing import user_namespaced_name
 from marin.training.training import checkpoint_resume_paths, temporary_checkpoint_base_path
 from rigging.filesystem.storage_path import prefix_join
+from rigging.secrets import require_secret
 
 from experiments.datasets.eval_policy_answer_bpb import eval_policy_answer_bpb_datasets
 from experiments.datasets.paloma import _PALOMA_DETOK_RAW, paloma_datasets
@@ -481,9 +482,7 @@ def _submit_to_cluster(
     launch_args = [a for a in sys.argv[1:] if a != "--submit"]
     if "--run" not in launch_args:
         launch_args.append("--run")
-    wandb_key = os.environ.get("WANDB_API_KEY")
-    if not wandb_key:
-        raise click.ClickException("WANDB_API_KEY must be set in the environment to submit a cluster run.")
+    require_secret("WANDB_API_KEY")
     placement_args = ["--target-cluster", target_cluster] if target_cluster else ["--reserve", "H100"]
     issue_args = ["--tracking-gh-issue", tracking_gh_issue] if tracking_gh_issue else []
     cmd = [
@@ -505,9 +504,6 @@ def _submit_to_cluster(
         tracking_category,
         *issue_args,
         "-e",
-        "WANDB_API_KEY",
-        wandb_key,
-        "-e",
         "WANDB_PROJECT",
         _WANDB_PROJECT,
         "--",
@@ -516,8 +512,7 @@ def _submit_to_cluster(
         "experiments.grug.fast_track.launch",
         *launch_args,
     ]
-    printable = " ".join(shlex.quote("$WANDB_API_KEY" if c == wandb_key else c) for c in cmd)
-    click.echo(f"submitting: {printable}", err=True)
+    click.echo(f"submitting: {shlex.join(cmd)}", err=True)
     os.execvp(cmd[0], cmd)
 
 

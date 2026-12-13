@@ -24,6 +24,8 @@ RUN npm run build
 
 FROM grafana/grafana:13.1.1-ubuntu
 
+LABEL org.opencontainers.image.source="https://github.com/marin-community/marin"
+
 USER root
 
 # ca-certificates is already in the base image; listing it upgrades the trust

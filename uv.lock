@@ -5343,6 +5343,7 @@ deploy = [
     { name = "pulumi-gcp" },
     { name = "pulumi-github" },
     { name = "pulumi-kubernetes" },
+    { name = "pulumi-vault" },
 ]
 
 [package.dev-dependencies]
@@ -5366,6 +5367,7 @@ requires-dist = [
     { name = "pulumi-gcp", marker = "extra == 'deploy'", specifier = ">=9,<10" },
     { name = "pulumi-github", marker = "extra == 'deploy'", specifier = ">=6,<7" },
     { name = "pulumi-kubernetes", marker = "extra == 'deploy'", specifier = ">=4.18,<5" },
+    { name = "pulumi-vault", marker = "extra == 'deploy'", specifier = ">=6,<8" },
     { name = "pyyaml", specifier = ">=6.0" },
 ]
 provides-extras = ["deploy"]
@@ -8837,6 +8839,20 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/63/d7/9b397f1328c15711210e06e25e6fead63b308edfc0298955746d23f043bb/pulumi_kubernetes-4.30.0.tar.gz", hash = "sha256:5d488be2a88ac9b3ea99d86c6d4a81be1fad449b3dcb2879f2c7757c63c92a72", size = 1981298, upload-time = "2026-04-25T00:05:30.513Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f9/ff/7aede0e0a620a878f35c3aebf2d1cf0ed1642b208b38ed94269cf9293d1e/pulumi_kubernetes-4.30.0-py3-none-any.whl", hash = "sha256:e8c2534ed8cd91105edc4ce1c57356259976b1ad5c26eecc7a4456098b61ac7f", size = 3095280, upload-time = "2026-04-25T00:05:26.918Z" },
+]
+
+[[package]]
+name = "pulumi-vault"
+version = "7.14.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "packaging" },
+    { name = "pulumi" },
+    { name = "semver" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d8/09/ebd11646e79043f078fc37e599433b012c5cdd520019e202fe295b179a00/pulumi_vault-7.14.1.tar.gz", hash = "sha256:1f1733020c8a8abdf419f4fe1473064382ddda2b624ccd6c2c28902227475a74", size = 911888, upload-time = "2026-10-27T19:27:13.897Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b4/a1/791cfc44fc766e59df8f27afc5de31817f9557b100ad599a568ea2d696b0/pulumi_vault-7.14.1-py3-none-any.whl", hash = "sha256:e8dd99602bf01b5e23d7fcf1d5e1c0c262d2aefca4cc94a9bf6acfe48d77c31a", size = 1245072, upload-time = "2026-10-27T19:27:11.817Z" },
 ]
 
 [[package]]

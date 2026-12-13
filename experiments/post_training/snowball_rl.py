@@ -54,18 +54,16 @@ from experiments.post_training.task_curation.selection import (
     TRAIN_FILENAME,
     VALIDATION_FILENAME,
 )
+from experiments.post_training.task_sets import task_set_ref
 
 SEED = 20261020
 MODEL_ID = "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
 MODEL_REVISION = "fe666478454e79fe6027a0bab0388d9abd68f51a"
 MODEL_URI = "s3://marin-us-east-02a/models/open-athena--Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
-DEFAULT_SELECTION_VERSION = "2026.11.25.1"
-DEFAULT_EVAL_LITE_NAME = "eval-lite"
-DEFAULT_EVAL_LITE_VERSION = "2026.11.25.1"
 EVAL_REPLY_TOKENS = 8192
 _RENO_CLUSTER = "cw-rno2a"
-_DEFAULT_TASKS = f"snowball-100k@{DEFAULT_SELECTION_VERSION}"
-_DEFAULT_EVAL_LITE = f"{DEFAULT_EVAL_LITE_NAME}@{DEFAULT_EVAL_LITE_VERSION}"
+_DEFAULT_TASKS = task_set_ref("snowball-100k")
+_DEFAULT_EVAL_LITE = task_set_ref("eval-lite", "eval_lite")
 
 _DSPARK = sections.SpeculatorModel(
     source_uri="hf://atutej/dspark_grug-67b-a2b-datakit-sft-dr-doom_datakit-sft-mix_targetgen-warm80k-20261020",

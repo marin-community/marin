@@ -45,49 +45,72 @@ Running on shared TPU/GPU capacity is handled by [Iris](https://github.com/marin
    uv sync --all-packages
    ```
 
-4. Setup [Weights and Biases (WandB)](https://wandb.ai) so you can monitor your runs:
-   ```bash
-   export WANDB_API_KEY=...  # Get this from https://wandb.ai/authorize
-   ```
-You can also set `WANDB_ENTITY` and `WANDB_PROJECT`.
+4. Choose a local directory for artifacts. For example, `export MARIN_PREFIX=local_store`
+   puts training checkpoints under `local_store/checkpoints/`. See
+   [Understanding `MARIN_PREFIX`](../explanations/marin-prefix.md).
 
-5. Setup the Hugging Face CLI so you can use gated models/tokenizers (such as [Meta's Llama 3.1 8B model](https://huggingface.co/meta-llama/Llama-3.1-8B)):
-   ```bash
-   export HF_TOKEN=...  # Get this from https://huggingface.co/settings/tokens
-   ```
+### Credentials for Iris jobs
 
-6. Define the path to where all artifacts generated during execution will be stored (e.g., `local_store`):
+On your workstation, keep one file per shared job credential in a private
+directory outside the checkout. Name each file after the credential and put
+only its value inside. Iris forwards every named file in this directory to
+ordinary jobs, including child jobs. Keep keys for individual jobs elsewhere.
 
-    ```bash
-    export MARIN_PREFIX=...
-    ```
-For example, training checkpoints usually will be written to
-`${MARIN_PREFIX}/checkpoints/`. You can set this to an fsspec-recognizable path
-(e.g., a GCS bucket) or a directory on your machine. See [Understanding
-`MARIN_PREFIX`](../explanations/marin-prefix.md) for details.
+| What needs access | Where to store the credential |
+| --- | --- |
+| W&B experiment tracking | Put your [W&B API key](https://wandb.ai/authorize) in `WANDB_API_KEY`. |
+| Gated Hugging Face models or datasets | Put a [Hugging Face token](https://huggingface.co/settings/tokens) with the required repository access in `HF_TOKEN`. |
+| One job, such as a Together judge | Keep its key in a private file outside the shared directory. Pass the file with `--secret` when you submit the job. |
+| GitHub access from a job | Use a fine-grained personal access token or a GitHub App token. Iris rejects classic GitHub personal access tokens in both environment variables and secrets. |
+| GitHub, GCP or Iris login on your workstation | Keep these logins in each tool's own credential store. Use `gh auth login`, `gcloud auth application-default login`, or `uv run iris --cluster=marin login`. |
+| CoreWeave S3 | The Marin hub issues temporary storage credentials to ordinary jobs. For workstation access, follow the [local CoreWeave S3 instructions](../ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts). |
 
-You might find it convenient to store `WANDB_API_KEY` and `HF_TOKEN` and
-`MARIN_PREFIX` in an `.env` file, which you can load in one go with `source
-.env`. The file is gitignored.
+To use the shared directory, add this line to your shell startup file (for example, `~/.zshrc` for zsh).
+Running it at a prompt sets the path for the current session only.
 
-### Local runs versus submitted jobs
+```bash
+export RIGGING_SECRETS_DIR="$HOME/.config/marin/job-secrets"
+```
 
-The exports above configure your shell, so they apply to scripts you run
-directly and to the `iris` CLI itself. A job submitted with `iris job run`,
-the Iris job-submission command, runs in a container on the cluster and does
-not inherit your shell. Three things reach it:
+Open a new terminal so the setting takes effect. Then create the directory and
+copy the keys your jobs use into it.
 
-- `WANDB_API_KEY` and `HF_TOKEN`, which the CLI copies from your shell when
-  they are set.
-- Any variable passed as `-e KEY VALUE` on the `iris job run` command line.
-- The `env:` section of a gitignored `.marin.yaml` at the checkout root, which
-  the CLI reads when you run it from that directory:
+```bash
+install -d -m 700 "$RIGGING_SECRETS_DIR"
+install -m 600 /path/to/wandb-key "$RIGGING_SECRETS_DIR/WANDB_API_KEY"
+install -m 600 /path/to/hf-token "$RIGGING_SECRETS_DIR/HF_TOKEN"
+```
 
-  ```yaml
-  env:
-    WANDB_ENTITY: your-entity
-    WANDB_PROJECT: marin
-  ```
+To save a key directly from a provider's website, run this in Bash and paste the key
+at the prompt. Bash hides the input and keeps the value out of shell history.
+
+```bash
+(umask 077; read -rs -p 'W&B API key: ' key && printf '%s' "$key" > "$RIGGING_SECRETS_DIR/WANDB_API_KEY")
+```
+
+Local Hugging Face tools can read the same token file. Set
+`export HF_TOKEN_PATH="$RIGGING_SECRETS_DIR/HF_TOKEN"` before running them.
+
+### Pass a secret to one job
+
+`--secret NAME file:/path` reads a file on the submitting machine. Iris mounts it
+read-only at `/run/rigging/secrets/NAME` in the job. Add `--secret-behavior isolate`
+to send only the application credentials you specify. Sandbox jobs always require
+explicit secrets. This command checks that the job received the key without printing it.
+
+```bash
+uv run iris --cluster=marin job run --secret-behavior isolate \
+  --secret TOGETHER_API_KEY file:/path/to/key -- test -s /run/rigging/secrets/TOGETHER_API_KEY
+```
+
+In Python, use `rigging.secrets.require_secret("TOGETHER_API_KEY")` to read the key.
+Use `-e` or the checkout's gitignored `.marin.yaml` for settings such as project names.
+
+```yaml
+env:
+  WANDB_ENTITY: your-entity
+  WANDB_PROJECT: marin
+```
 
 Leave `MARIN_PREFIX` out of `.marin.yaml`. The cluster sets it for every task
 to a bucket in the same region as the worker running the task; a value in the

@@ -20,6 +20,10 @@ The affected-test runner checks Harbor's standalone lock and runs its offline
 runtime suite when vendored Harbor or its local Rigging or FineStore dependencies
 change. Run those checks directly with `uv run --no-project infra/ci/run_harbor_tests.py`.
 
+The unit, slow and Torch jobs run W&B offline. Prefer the checked-in tokenizer
+or generate a small checkpoint or dataset locally. For tracker tests, capture
+calls with a fake run or use the W&B SDK in disabled or offline mode.
+
 The repository defaults exclude `slow`, `integration`, `data_integration`,
 `cluster`, `requires_cluster`, `docker`, and `manual` tests. Do not pass a
 partial marker expression such as `-m "not slow"`; pytest replaces the default
@@ -60,27 +64,25 @@ runs.
 Harbor's isolated test environment includes TaskCompendium for task-curation
 rebuild checks. The rebuild tests skip in environments without Harbor.
 
-Root `pyproject.toml` and `uv.lock` changes run the broad CPU matrix. The
-Levanter TPU lane runs for those changes when the resolved dependencies of
-`marin-levanter` with its `tpu` extra, its `test` group and uv's default `dev`
-group change, including transitive dependencies. If the selector cannot compare
-the base and head lockfiles, it runs the TPU lane. Levanter or Haliax source
-changes also select the lane. The Levanter Torch lane retains its root manifest
-trigger. Scheduled or manual runs without a base ref run every suite.
+Root `pyproject.toml` and `uv.lock` changes run the broad CPU matrix. Use
+`multidevice` for topology checks that run on multiple logical CPU devices.
 
-The Levanter TPU lane selects affected Levanter test files containing
-`pytest.mark.tpu` or `pytest.mark.multidevice`, then runs matching marked cases,
-including scheduled and full-suite runs. Tests outside Levanter stay in their
-existing CI scopes. Mark tests `tpu` when they exercise accelerator-specific
-kernels or TPU numerical behavior. Mark topology tests `multidevice` when they
-need several devices and also run on CPU. Use literal `@pytest.mark` decorators,
-`pytest.param(..., marks=...)` for selected parameters, or a module-level marker.
-Keep markers literal so [select_tests.py](infra/ci/select_tests.py) can find them
-without importing test dependencies. Both markers also work on test classes.
-CPU CI runs marked tests too; these markers select additional TPU coverage and
-do not imply a CPU skip. On the current four-device TPU runner, tests whose
-topology specifically requires eight devices run only in CPU CI. The TPU lane
-retains its safety exclusions and excludes Torch tests.
+Tests selected by GitHub Actions must run on a GitHub-hosted runner with public inputs. Prefer
+checked-in or generated fixtures. Any downloaded test data must be available
+anonymously from Hugging Face or GitHub. Pin public Hub inputs to a full
+commit SHA. The unit, SkyRL CPU nightly and Marin integration workflows disable
+implicit Hub authentication. The Iris fixture pipeline runs with the Hub offline
+from worker startup through pytest. Exercise services through a local
+server or a fake at the network boundary. Keep GPU and TPU tests that use
+local or public inputs. Have pytest skip them when the required backend,
+device model, or device count is unavailable. Run CPU reference cases wherever
+they are supported. Tests must work without developer credentials or a populated
+cache. Operators run standing-cluster and private-checkpoint qualification
+explicitly outside Actions.
+
+Test jobs use read-only permissions and check out code with
+`persist-credentials: false`. The scheduled Slack failure notification runs
+on a separate runner with no checkout and no repository permissions.
 
 ## Core Rule
 

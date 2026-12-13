@@ -16,7 +16,6 @@ from taskcompendium.evaluation.spec import (
 from taskcompendium.importers.evalchemy.grader import scorer_revision
 from taskcompendium.importers.pdbthink import (
     BUNDLE_PATH,
-    PDBTHINK_REVISION,
     convert_pdbthink,
     manifest,
     pdbthink_item,
@@ -25,9 +24,9 @@ from taskcompendium.importers.pdbthink import (
 from taskcompendium.pipeline.inputs import SourceFormat
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
+from experiments.evaluation.benchmarks.environments import PDBTHINK_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.evaluation.prompt_compilation import evaluation_source
-from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import UrlSource
 from experiments.post_training.task_curation.source import RlDataSource
 
@@ -64,12 +63,7 @@ def _source(*, trials: int) -> RlDataSource[EvaluationCorpusRecipe]:
         version=VERSION + "-" + scorer_revision("pdbthink"),
         protocol=protocol,
         item_builder=pdbthink_item,
-        grader=Environment(
-            requirements=(
-                "tomli-w==1.2.0",
-                f"pdbthink @ https://github.com/Open-Athena/pdbthink/archive/{PDBTHINK_REVISION}.tar.gz",
-            )
-        ),
+        grader=PDBTHINK_GRADER,
     )
 
 
