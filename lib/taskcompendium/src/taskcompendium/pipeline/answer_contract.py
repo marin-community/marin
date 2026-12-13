@@ -48,7 +48,7 @@ _LETTER_MARKER_DEMAND = re.compile(
     rf"|(?i:answer)\s*:\s*[`*_\\<{{(\[]?\s*{_LETTER}\s*[`*_\\>}})\]]?{_LETTER_END}"
     rf"|(?i:answer) is \[?\s*{_LETTER}\s*\]?{_LETTER_END}"
     rf"|(?i:answer) choice\s*:?\s*\{{?\s*{_LETTER}\s*\}}?{_LETTER_END}"
-    rf"|(?i:correct|chosen|selected)\s+(?i:option|answer)\s*(?::|=|->)\s*[<\{{(]?\s*{_LETTER}\s*[>\]}})]?{_LETTER_END}"
+    rf"|(?i:correct|chosen|selected)\s+(?i:option|answer)\s*(?::|=|->)\s*[<\{{(\[]?\s*{_LETTER}\s*[>\]}})]?{_LETTER_END}"
     rf"|(?i:option) selected\s*:\s*{_LETTER}{_LETTER_END}"
     r"|<(?i:Answer):\s*[A-Z](?![A-Za-z])\s*>"
     r"|<<\s*[A-Z](?![A-Za-z])\s*>>"
