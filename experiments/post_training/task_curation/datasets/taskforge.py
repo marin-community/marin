@@ -12,11 +12,17 @@ reference answer is. The converter rejects a task whose solution files cannot pr
 its grader reads, and a task with no golden control: the releases do not carry the controls that
 Taskforge authored, and an empty submission alone never shows that the grader gives credit. It
 rejects a task graded by an LLM judge, which these releases are meant to leave out.
+
+The GLM releases added the working directory to every workspace path, also to a path that already
+started with it, so ``app/data.csv`` became ``app/app/data.csv``. The converter writes such a path
+once, unless the task text or its grading files name the doubled directory, and rejects a task
+whose two copies of a file differ.
 """
 
 import json
 
 from finestore.rl.status_taxonomy import DataRestriction
+from shellbox.image import TaskResource
 from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, VerifyitGrader, grades_with_judge
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
@@ -41,7 +47,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-CONVERTER_VERSION = "4"
+CONVERTER_VERSION = "5"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 TAGS = ("rlvr", "synthetic", "taskforge")
@@ -51,6 +57,8 @@ UNBUILDABLE_GOLDEN = "unbuildable_golden_control"
 MACHINE_SHAPE = "machine_shape_not_carried"
 MISSING_GOLDEN = "missing_golden_control"
 JUDGE_GRADED = "judge_graded"
+CONFLICTING_PATHS = "conflicting_workspace_paths"
+DOUBLED_ROOT_REASON = "the release added the working directory to a path that already started with it"
 
 ORACLE_SOLVE_SCRIPT = "solution/solve.sh"
 ORACLE_ANSWER_FILE = "solution/answer.txt"
@@ -67,6 +75,45 @@ def _unbuildable_golden(task: TaskSpec) -> str | None:
     if not replies and ORACLE_ANSWER_FILE in oracle and ORACLE_SOLVE_SCRIPT not in oracle:
         return "the recorded answer of a file- or state-graded task has no solve script to write it"
     return None
+
+
+def _single_rooted(task: TaskSpec) -> tuple[TaskSpec, tuple[NormalizationChange, ...]] | ImportRejection:
+    """The task with each workspace path that repeats the working directory written once."""
+    root = (task.environment_requirements.working_directory or "").strip("/")
+    doubled = f"{root}/{root}/"
+    workspace = (*task.resources.all, *task.resources.worker)
+    if not root or not any(resource.path.startswith(doubled) for resource in workspace):
+        return task, ()
+    grading = (*task.resources.verifier, *task.resources.oracle)
+    named = (task.context.model_dump_json(), task.grader.model_dump_json(), *map(_text, grading))
+    if any(f"/{doubled}" in text for text in named):
+        return task, ()
+    groups = {}
+    for group in ("all", "worker"):
+        kept: dict[str, TaskResource] = {}
+        for resource in getattr(task.resources, group):
+            path = resource.path.removeprefix(f"{root}/") if resource.path.startswith(doubled) else resource.path
+            if path not in kept:
+                kept[path] = resource.model_copy(update={"path": path})
+            elif resource_bytes(kept[path]) != resource_bytes(resource):
+                return ImportRejection(
+                    kind=ImportFailureKind.SOURCE_DEFECT,
+                    reason=CONFLICTING_PATHS,
+                    detail=f"{task.id}: /{path} and /{root}/{path} differ",
+                )
+        groups[group] = tuple(kept.values())
+    single = task.model_copy(update={"resources": task.resources.model_copy(update=groups)})
+    change = NormalizationChange(
+        field="resources",
+        reason=DOUBLED_ROOT_REASON,
+        original=json.dumps(sorted(resource.path for resource in workspace)),
+        replacement=json.dumps(sorted(resource.path for resource in (*single.resources.all, *single.resources.worker))),
+    )
+    return single, (change,)
+
+
+def _text(resource: TaskResource) -> str:
+    return resource_bytes(resource).decode(errors="replace")
 
 
 def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection:
@@ -88,7 +135,11 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
             reason=MISSING_GOLDEN,
             detail=f"{task.id}: no solution files and no in-process reference answer",
         )
-    bound = task.model_copy(update={"id": row.id, "source": row.source})
+    rooted = _single_rooted(task)
+    if isinstance(rooted, ImportRejection):
+        return rooted
+    single, path_changes = rooted
+    bound = single.model_copy(update={"id": row.id, "source": row.source})
     changes = (
         NormalizationChange(field="id", reason=IDENTITY_REASON, original=task.id, replacement=bound.id),
         NormalizationChange(
@@ -97,6 +148,7 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
             original=task.source.model_dump_json(),
             replacement=bound.source.model_dump_json(),
         ),
+        *path_changes,
     )
     return NormalizedTask(bound, changes)
 

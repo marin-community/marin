@@ -19,6 +19,7 @@ from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import JudgeSpec
 
 from experiments.post_training.task_curation.datasets.taskforge import (
+    CONFLICTING_PATHS,
     JUDGE_GRADED,
     MACHINE_SHAPE,
     MISSING_GOLDEN,
@@ -197,3 +198,47 @@ def test_a_verifyit_task_is_graded_in_process_on_its_recorded_or_reference_answe
 )
 def test_a_machine_graded_task_runs_its_solve_script_before_grading(task, expected):
     assert control_checks(task, ShellboxContext((ShellSimImages(),))) == expected
+
+
+def workspace_task(*files: tuple[str, bytes], prompt: str = "Sum the values in /app/data.csv.") -> TaskSpec:
+    """A machine task in /app whose worker files are ``files``, by path from the machine root."""
+    task = file_task(solve=b"printf 7 > /app/solution.txt\n").model_copy(
+        update={"environment_requirements": AGENT_ENVIRONMENT}
+    )
+    worker = tuple(inline_resource(path, content) for path, content in files)
+    context = task.context.model_copy(
+        update={"events": (task.context.events[0].model_copy(update={"content": prompt}),)}
+    )
+    return task.model_copy(
+        update={"context": context, "resources": task.resources.model_copy(update={"worker": worker})}
+    )
+
+
+@pytest.mark.parametrize("release", sorted(RELEASES))
+@pytest.mark.parametrize(
+    "files",
+    [(("app/app/data.csv", b"1,2\n"),), (("app/data.csv", b"1,2\n"), ("app/app/data.csv", b"1,2\n"))],
+)
+def test_a_path_that_repeats_the_working_directory_is_written_once(release, files):
+    result = converted(release, workspace_task(*files))
+
+    assert not isinstance(result, ImportRejection)
+    assert [resource.path for resource in result.task.resources.worker] == ["app/data.csv"]
+
+
+@pytest.mark.parametrize("release", sorted(RELEASES))
+def test_two_different_copies_of_a_doubled_path_are_rejected(release):
+    result = converted(release, workspace_task(("app/data.csv", b"1,2\n"), ("app/app/data.csv", b"3,4\n")))
+
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, CONFLICTING_PATHS)
+
+
+@pytest.mark.parametrize("release", sorted(RELEASES))
+def test_a_doubled_directory_that_the_task_names_is_kept(release):
+    task = workspace_task(("app/app/data.csv", b"1,2\n"), prompt="Sum the values in /app/app/data.csv.")
+
+    result = converted(release, task)
+
+    assert not isinstance(result, ImportRejection)
+    assert [resource.path for resource in result.task.resources.worker] == ["app/app/data.csv"]
