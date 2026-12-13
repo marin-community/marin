@@ -174,8 +174,8 @@ RETRYABLE_ERRORS = (
 )
 
 
-# A pass stops the run when its first this many attempts, or all of a smaller pass's attempts, fail with one unexpected
-# error: the same exception type in the same operation.
+# A pass stops when its first this many checked attempts, or all of a smaller pass's checked attempts, fail
+# with the same unexpected exception type in the same operation.
 REPEATED_ERROR_ATTEMPTS = 8
 # One exhausted trial out of eight can still yield a score. Apply the limit per benchmark.
 AGENT_INFRA_FAILURE_PERCENT = 15
@@ -1031,6 +1031,9 @@ async def _score_rollout(
         raise permanent_error
     if outcome is not Outcome.INFRA_ERROR:
         return _Scored(outcome)
+    if isinstance(operation, AgentEpisode) and unexpected is not None and unexpected[0] is RolloutOperation.GRADE:
+        # A run of verifier failures can be local to related tasks at the start of a benchmark.
+        unexpected = None
     transient = (
         rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
         if rollout.failure is not None

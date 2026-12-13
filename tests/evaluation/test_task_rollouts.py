@@ -2215,7 +2215,7 @@ def test_worker_publishes_partial_agent_scores_only_after_retries(
     model, arguments = pi_run(agent)
     arguments["factory"] = GraderFactory()
     corpus = publish_episodes(tmp_path, tuple(map(str, range(trials))), PiAgent(), convert=convert)
-    config = run_config.model_copy(update={"concurrency": 2, "source_limit": None, "task_machine": machine_runtime()})
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
     output = str(tmp_path / "results")
 
     async def execute(datasets, root, config, _endpoint, _key, _judge, *, responses_from, final_pass):
@@ -2223,6 +2223,8 @@ def test_worker_publishes_partial_agent_scores_only_after_retries(
 
     monkeypatch.setattr(task_worker, "execute", execute)
     monkeypatch.setattr(task_worker, "time", SimpleNamespace(sleep=lambda _: None))
+    # Put the failing verifier commands first and exercise the early-stop guard with a small corpus.
+    monkeypatch.setattr(evaluation, "REPEATED_ERROR_ATTEMPTS", 2)
     run = partial(task_worker.execute_with_retries, (corpus,), output, config, "", "", None, max_attempts=3)
     if accepted:
         run()

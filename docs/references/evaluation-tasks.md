@@ -352,8 +352,8 @@ attempt backstop, a terminated machine, and a deadline reached before the first 
 response. An unexpected error after the harness starts, such as a harness bug, also fails
 only its attempt, which the next pass retries, but a pass whose first eight attempts (or
 all of its attempts, if it has two to seven) fail with the same exception type in the same
-operation stops the run. For agent episodes this check uses first attempts, so repeated
-failures in a retry-only tail can still finish the retry budget. A task that the harness
+operation stops the run. For agent episodes this check considers first attempts and
+leaves verifier failures to the retry budget. A task that the harness
 reports it cannot run (`UnsupportedTask`) is an `invalid_task` outcome and is not retried.
 A request the model server rejects with a client error stops the run, and so do harness
 options the harness rejects, before any attempt with those options starts. Every failure
