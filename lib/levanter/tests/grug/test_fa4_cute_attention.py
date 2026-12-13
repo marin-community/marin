@@ -490,6 +490,7 @@ def test_fa4_packed_halo_and_full_fallback_match_outputs_and_gradients(monkeypat
             output = reference_attention(q, k, v, mask, logits_dtype=jnp.float32)
             return jnp.where((ids >= 0)[..., None, None], output, 0)
 
+        @jax.checkpoint
         def packed(q, k, v, ids, use_global):
             mask = AttentionMask.causal().with_segment_ids(ids).with_context_halo(12)
             starts, valid = fa4_cute_segment_bounds(mask, batch_size=2, seq_len=32, sliding_window=None)
@@ -601,6 +602,7 @@ def test_real_gpu_sm100_packed_halo_matches_full_attention():
             if bounded:
                 mask = mask.with_context_halo(768)
 
+            @jax.checkpoint
             def evaluate(q, k, v):
                 if not bounded:
                     k, v = (jax.sharding.reshard(x, P()) for x in (k, v))
@@ -610,6 +612,7 @@ def test_real_gpu_sm100_packed_halo_matches_full_attention():
                     v,
                     mask.with_fa4_bounds(starts, valid),
                     implementation="gpu_fa4_cute_sm100",
+                    context_layout="zigzag",
                 )
 
             out, backward = jax.vjp(evaluate, q, k, v)

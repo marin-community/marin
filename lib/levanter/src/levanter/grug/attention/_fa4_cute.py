@@ -203,6 +203,25 @@ def _validate_head_layout(q: jax.Array, k: jax.Array, *, backend_name: str) -> N
         raise ValueError(f"{backend_name} requires Hq divisible by Hkv, got q={q.shape}, k={k.shape}")
 
 
+@jax.custom_vjp
+def _defer_mirror_gradient(early, late):
+    """Delay the zigzag dQ exchange until both query gradients are ready."""
+    return early, late
+
+
+def _defer_mirror_gradient_fwd(early, late):
+    return (early, late), ()
+
+
+def _defer_mirror_gradient_bwd(_residual, gradients):
+    # A rank that finishes its mirror block early can otherwise spend most
+    # of the other backward kernel waiting in the exchange for its peer.
+    return jax.lax.optimization_barrier(gradients)
+
+
+_defer_mirror_gradient.defvjp(_defer_mirror_gradient_fwd, _defer_mirror_gradient_bwd)
+
+
 def _fa4_cute_attention_forward_sharded(
     q: jax.Array,
     k: jax.Array,
@@ -313,11 +332,16 @@ def _fa4_cute_attention_forward_sharded(
         def _swap_late(x):
             return jax.lax.ppermute(x[:, split:], permute_axes, mirror)
 
-        early = _run(
-            q_local[:, :split], lower_bounds_local[:, :split], valid_local[:, :split], shard_index * local_len
-        )
+        if halo is not None and shards == 4 and kernel_config.sm100_backward is not None:
+            early_q, late_q = _defer_mirror_gradient(q_local[:, :split], _swap_late(q_local))
+            early = _run(early_q, lower_bounds_local[:, :split], valid_local[:, :split], shard_index * local_len)
+        else:
+            early = _run(
+                q_local[:, :split], lower_bounds_local[:, :split], valid_local[:, :split], shard_index * local_len
+            )
+            late_q = _swap_late(q_local)
         late = _run(
-            _swap_late(q_local),
+            late_q,
             _swap_late(lower_bounds_local),
             _swap_late(valid_local),
             (shards - 1 - shard_index) * local_len + split,
