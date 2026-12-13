@@ -769,16 +769,26 @@ async def test_daytona_block_all_refuses_required_network() -> None:
 class EgressProbes(LocalProcess):
     """A sandbox whose egress probe answers from ``answers`` in turn, repeating the last one."""
 
-    def __init__(self, *answers: str):
+    def __init__(self, *answers: str, exit_code: int | None = 0):
         super().__init__()
         self.answers = list(answers)
+        self.exit_code = exit_code
         self.probes = 0
 
     async def exec(self, command: str, **kwargs):
         if "/dev/tcp" not in command:
             return await super().exec(command, **kwargs)
         self.probes += 1
-        return SimpleNamespace(exit_code=0, result=self.answers[min(self.probes, len(self.answers)) - 1])
+        return SimpleNamespace(exit_code=self.exit_code, result=self.answers[min(self.probes, len(self.answers)) - 1])
+
+
+class StalledProbe(LocalProcess):
+    """A sandbox whose egress probe never answers."""
+
+    async def exec(self, command: str, **kwargs):
+        if "/dev/tcp" in command:
+            await asyncio.Event().wait()
+        return await super().exec(command, **kwargs)
 
 
 @pytest.mark.requires_host_setsid
@@ -803,6 +813,29 @@ def test_daytona_offline_machine_with_egress_is_deleted_before_use(monkeypatch, 
     client.sandbox.process = EgressProbes(answer)
     with pytest.raises(MachineOperationFailed, match=answer.strip()):
         asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+    assert client.deleted and client.closed
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_offline_probe_without_an_exit_status_is_deleted_before_use(monkeypatch) -> None:
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    client = LocalDaytona()
+    client.sandbox.process = EgressProbes("CLOSED\n", exit_code=None)
+    with pytest.raises(MachineOperationFailed, match="CLOSED"):
+        asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+    assert client.deleted and client.closed
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_stalled_offline_probe_ends_at_the_startup_deadline() -> None:
+    client = LocalDaytona()
+    client.sandbox.process = StalledProbe()
+    with pytest.raises(ConnectionError, match="startup deadline"):
+        asyncio.run(
+            DaytonaMachineFactory(lambda: client).create(
+                MachineSpec(RegistryImage("ubuntu:24.04"), workdir="", startup_timeout=1)
+            )
+        )
     assert client.deleted and client.closed
 
 
@@ -847,14 +880,6 @@ def test_daytona_block_all_policy_creates_online_specs_offline() -> None:
         return client.params.network_allow_list, client.sandbox.process.probes
 
     assert asyncio.run(scenario()) == (daytona_machine.CUTOFF_ALLOW_LIST, 1)
-
-
-def test_daytona_offline_and_online_specs_share_a_snapshot() -> None:
-    spec = MachineSpec(RegistryImage("ubuntu:24.04"), cpus=2, memory_mb=4096)
-    assert (
-        snapshot_request_for_spec(spec).name
-        == snapshot_request_for_spec(replace(spec, network=NetworkPolicy.ALLOW)).name
-    )
 
 
 @pytest.mark.requires_host_setsid

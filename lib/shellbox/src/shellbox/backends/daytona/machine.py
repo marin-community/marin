@@ -116,20 +116,18 @@ STOP_COMMAND = (
 )
 
 
-# An offline sandbox may reach only TEST-NET-1 (RFC 5737), which is never routed. On the Daytona RL account,
-# ``network_block_all=True`` was measured (2026-12-11) to leave outbound TCP open, both on a running sandbox for over
-# five minutes and on a sandbox created with it, while this allow-list closed egress within about five seconds.
+# An offline sandbox may reach only TEST-NET-1 (RFC 5737), which is never routed. Daytona's ``network_block_all=True``
+# breaks DNS but leaves outbound TCP open.
 CUTOFF_ALLOW_LIST = "192.0.2.0/24"
 OFFLINE_NETWORK: Mapping[str, str | bool] = {"network_allow_list": CUTOFF_ALLOW_LIST}
 CUTOFF_TIMEOUT = 60.0
 CUTOFF_POLL = 5.0
-# One probe tries each target for at most 5 s; a probe that has not answered by then has stalled.
-CUTOFF_PROBE_TIMEOUT = 30.0
 PROBE_OPEN = "OPEN"
 PROBE_CLOSED = "CLOSED"
 PROBE_UNAVAILABLE = "NO_PROBE"
 # Only an explicit CLOSED counts as offline; a missing tool or any other output fails closed.
-EGRESS_PROBE_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443))
+# An address family with no route fails to connect, which counts as closed.
+EGRESS_PROBE_TARGETS = (("1.1.1.1", 443), ("8.8.8.8", 443), ("2606:4700:4700::1111", 443))
 
 
 def egress_probe(targets: tuple[tuple[str, int], ...]) -> str:
@@ -419,30 +417,6 @@ class DaytonaMachine(ProcessMachine):
     async def _control(self, script: str):
         """Run a root command that is safe to run twice, repeating a request that failed in transit."""
         return await retry_transient(lambda: self.sandbox.process.exec(_control_command(script), cwd=CONTROL_CWD))
-
-    async def _require_no_egress(self) -> None:
-        """Prove from inside the sandbox, as root, that public IPv4 addresses refuse TCP connections.
-
-        The provider applies a network policy asynchronously, so the probe repeats every ``CUTOFF_POLL`` seconds for
-        up to ``CUTOFF_TIMEOUT`` seconds. Only an explicit CLOSED passes; OPEN, NO_PROBE or a failed probe raises.
-        """
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + CUTOFF_TIMEOUT
-        while True:
-            try:
-                async with asyncio.timeout(CUTOFF_PROBE_TIMEOUT):
-                    probe = await self._control(egress_probe(EGRESS_PROBE_TARGETS))
-            except TimeoutError as error:
-                raise MachineOperationFailed("The Daytona sandbox's egress probe did not answer") from error
-            # The provider may print shell diagnostics, such as a failed getcwd, before the script's answer.
-            answer = (probe.result.strip().splitlines() or [""])[-1]
-            if (probe.exit_code == 0 and answer != PROBE_OPEN) or loop.time() >= deadline:
-                break
-            await asyncio.sleep(CUTOFF_POLL)
-        if probe.exit_code or answer != PROBE_CLOSED:
-            raise MachineOperationFailed(
-                f"The Daytona sandbox has egress although its network is blocked: {probe.result.strip()!r}"
-            )
 
     async def _require_user_switch(self) -> None:
         if self._user_switch_checked:
@@ -913,6 +887,28 @@ async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None =
     )
 
 
+async def _require_no_egress(sandbox: AsyncSandbox) -> None:
+    """Prove from inside the sandbox, as root, that public addresses refuse TCP connections.
+
+    The provider applies a network policy asynchronously, so the probe repeats every ``CUTOFF_POLL`` seconds for
+    up to ``CUTOFF_TIMEOUT`` seconds. Only a completed probe that answers CLOSED passes.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + CUTOFF_TIMEOUT
+    while True:
+        probe = await _startup_command(sandbox, egress_probe(EGRESS_PROBE_TARGETS))
+        # The provider may print shell diagnostics, such as a failed getcwd, before the script's answer.
+        answer = (probe.result.strip().splitlines() or [""])[-1]
+        if (probe.exit_code == 0 and answer != PROBE_OPEN) or loop.time() >= deadline:
+            break
+        await asyncio.sleep(CUTOFF_POLL)
+    # The SDK reports a missing exit status as None, which is not a completed probe.
+    if probe.exit_code != 0 or answer != PROBE_CLOSED:
+        raise MachineOperationFailed(
+            f"The Daytona sandbox has egress although its network is blocked: {probe.result.strip()!r}"
+        )
+
+
 async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
     """Check that a started sandbox can run commands, create its workdir, and return ``spec`` with it resolved."""
     prepared = await _startup_command(sandbox, "command -v setsid")
@@ -957,7 +953,7 @@ class DaytonaMachineFactory(MachineFactory):
         self.output_collection_timeout = output_collection_timeout
         self._online_network = {"network_block_all": False} if network_policy is None else network_policy.parameters()
         # A ``block_all`` policy makes every spec offline, including specs that allow the network.
-        self._online_blocks_all = self._online_network == OFFLINE_NETWORK
+        self._online_blocks_all = network_policy is not None and network_policy.mode == DaytonaNetworkMode.BLOCK_ALL
         self.image_build = image_build
 
     def _clients(self) -> Callable[[], AsyncDaytona]:
@@ -1052,6 +1048,8 @@ class DaytonaMachineFactory(MachineFactory):
             try:
                 async with asyncio.timeout_at(startup.when()):
                     effective_spec = await _prepared_spec(sandbox, spec)
+                    if self._offline(spec):
+                        await _require_no_egress(sandbox)
             except TimeoutError as error:
                 raise ConnectionError(
                     f"Daytona sandbox {sandbox.id} did not answer before its startup deadline"
@@ -1064,7 +1062,5 @@ class DaytonaMachineFactory(MachineFactory):
             )
             if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
                 await machine._require_user_switch()
-            if self._offline(spec):
-                await machine._require_no_egress()
             machine.resources = lifetime.pop_all()
             return machine
