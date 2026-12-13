@@ -4,8 +4,9 @@
 """GPQA and MMLU-Pro extraction from Marin's Evalchemy fork.
 
 GPQA's extraction was adapted there from QwenLM/Qwen2.5-Math (Apache-2.0).
-These protocols deliberately differ: GPQA takes the last A-D anywhere, while
-MMLU-Pro prioritizes the first answer marker before its case-sensitive fallback.
+These protocols deliberately differ: GPQA takes the first A-D after the last
+"answer is" or "choice is", and otherwise the last A-D anywhere, while MMLU-Pro
+prioritizes the first answer marker before its case-sensitive fallback.
 """
 
 import re
@@ -13,10 +14,23 @@ import re
 from verifyit.adapters.completion import final_text
 from verifyit.grade import Reward, scored
 
+GPQA_ANSWER_TRIGGERS = re.compile("choice is|answer is")
+
 
 def extract_gpqa_answer(response: str) -> str:
-    matches = re.findall(r"\b(A|B|C|D)\b", response.upper())
-    answer = matches[-1] if matches else response.strip().strip(".")
+    """Qwen2.5-Math's ``choice_answer_clean`` without its few-shot first-paragraph split.
+
+    Text after a trigger is upper-cased like the rest, so an article "a" or a label such as
+    "A = ..." after the chosen letter would otherwise become the last match.
+    """
+    parts = GPQA_ANSWER_TRIGGERS.split(response.strip("\n"))
+    after_trigger = len(parts) > 1
+    text = parts[-1].strip("\n").rstrip(".").rstrip("/").strip(" ").lstrip(":")
+    matches = re.findall(r"\b(A|B|C|D)\b", text.upper())
+    if matches:
+        answer = matches[0] if after_trigger else matches[-1]
+    else:
+        answer = text.strip().strip(".")
     return answer.rstrip(".").rstrip("/")
 
 
