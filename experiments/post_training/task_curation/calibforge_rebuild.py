@@ -1257,7 +1257,9 @@ def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
         files = {member.name: archive.extractfile(member).read() for member in archive.getmembers() if member.isfile()}
     instructions = parse_instructions(files[ENVIRONMENT_DOCKERFILE].decode(errors="replace"))
     base_ref = _resolved_base(next(item for item in instructions if item.command == "from"))
-    test_sh = files.get(f"tests/{TEST_WRAPPER_PATH}", b"")
+    if f"tests/{TEST_WRAPPER_PATH}" not in files:
+        raise DeferredRebuild("missing_verifier_script")
+    test_sh = files[f"tests/{TEST_WRAPPER_PATH}"]
     return base_ref, grade_time_needs(test_sh.decode(errors="replace"))
 
 
