@@ -37,6 +37,8 @@ from taskcompendium.models import (
 from taskcompendium.runtime.grading import grade_empty_in_agent_machine
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
+REVISION = re.compile(r"[0-9a-f]{40}")
+CLEANUP_TIMEOUT = 30
 REPOSITORY_ROOT = "testbed"
 WORKSPACE = f"/{REPOSITORY_ROOT}"
 ROOT_PREFIX = f"{REPOSITORY_ROOT}/"
@@ -47,7 +49,7 @@ RUNTIME = MachineRuntimeSpec(
     storage_mb=None,
     gpus=0,
     startup_timeout=180,
-    cleanup_timeout=30,
+    cleanup_timeout=CLEANUP_TIMEOUT,
 )
 # A missing, skipped or uncollectable node makes the comparison inconclusive.
 PYTEST_CONTROL = """
@@ -60,7 +62,7 @@ outcomes = {}
 
 class Results:
     def pytest_runtest_logreport(self, report):
-        if report.when == "call":
+        if report.when == "call" or report.skipped:
             outcomes[report.nodeid] = report.outcome
         elif report.failed:
             raise RuntimeError(report.longreprtext)
@@ -94,7 +96,7 @@ class SnapshotFile:
 
 
 def _snapshot(repository: Path, revision: str) -> dict[str, SnapshotFile]:
-    if not re.fullmatch("[0-9a-f]{40}", revision):
+    if not REVISION.fullmatch(revision):
         raise ValueError("Pin the clean repository to a full Git commit")
     archive = subprocess.check_output(["git", "-C", str(repository), "archive", revision])
     files = {}
@@ -121,7 +123,10 @@ def _apply(files: dict[str, bytes], patch: str) -> dict[str, bytes]:
         paths = list(root.rglob("*"))
         if any(path.is_symlink() for path in paths):
             raise ValueError("Patches that introduce links are unsupported")
-        return {path.relative_to(root).as_posix(): path.read_bytes() for path in paths if path.is_file()}
+        updated = {path.relative_to(root).as_posix(): path.read_bytes() for path in paths if path.is_file()}
+        if updated.keys() != files.keys() or updated == files:
+            raise ValueError("Expected a nonempty edit to existing files")
+        return updated
 
 
 def shellsim_task(
@@ -135,13 +140,11 @@ def shellsim_task(
     test_file: str | None = None,
 ) -> TaskSpec:
     """Apply the source mutation before staging. Only the oracle receives clean changed files."""
-    if not re.fullmatch("[0-9a-f]{40}", dataset_revision):
+    if not REVISION.fullmatch(dataset_revision):
         raise ValueError("Pin the dataset to a full revision")
     snapshot = _snapshot(repository, commit)
     clean = {name: file.data for name, file in snapshot.items()}
     broken = _apply(clean, row.patch)
-    if clean.keys() != broken.keys() or clean == broken:
-        raise ValueError("Expected a mutation of existing files")
     nodes = (test_file,) if test_file else (*row.fail_to_pass, *row.pass_to_pass)
     if not test_file and any("::" not in node for node in nodes):
         raise ValueError("Full controls require pytest node IDs")
@@ -191,6 +194,23 @@ def shellsim_task(
     )
 
 
+def _controls(task: TaskSpec, incorrect: Path | None) -> dict[str, tuple[TaskResource, ...]]:
+    controls: dict[str, tuple[TaskResource, ...]] = {"empty": (), "oracle": task.resources.oracle}
+    if incorrect:
+        broken = {
+            file.path.removeprefix(ROOT_PREFIX): resource_bytes(file)
+            for file in task.resources.worker
+            if file.path.startswith(ROOT_PREFIX)
+        }
+        wrong = _apply(broken, incorrect.read_text())
+        targets = {resource.path for resource in task.resources.oracle}
+        edits = tuple(inline_resource(ROOT_PREFIX + name, data) for name, data in wrong.items() if data != broken[name])
+        if any(edit.path not in targets for edit in edits):
+            raise ValueError("Negative controls must edit only the mutated files")
+        controls["incorrect"] = edits
+    return controls
+
+
 async def replay(task: TaskSpec, *, image: str | None, incorrect: Path | None) -> None:
     """Replay controls in independent workspaces and report the outcome for each backend."""
     environments = {Backend.SHELLSIM: task.environment_requirements}
@@ -202,21 +222,7 @@ async def replay(task: TaskSpec, *, image: str | None, incorrect: Path | None) -
             network=NetworkPolicy.DENY,
             environment_variables={"PATH": "/opt/miniconda3/envs/testbed/bin:/usr/local/bin:/usr/bin:/bin"},
         )
-    controls: dict[str, tuple[TaskResource, ...]] = {"empty": (), "oracle": task.resources.oracle}
-    if incorrect:
-        broken = {
-            file.path.removeprefix(ROOT_PREFIX): resource_bytes(file)
-            for file in task.resources.worker
-            if file.path.startswith(ROOT_PREFIX)
-        }
-        wrong = _apply(broken, incorrect.read_text())
-        if wrong.keys() != broken.keys() or wrong == broken:
-            raise ValueError("Expected an edit to existing files")
-        targets = {resource.path for resource in task.resources.oracle}
-        edits = tuple(inline_resource(ROOT_PREFIX + name, data) for name, data in wrong.items() if data != broken[name])
-        if any(edit.path not in targets for edit in edits):
-            raise ValueError("Negative controls must edit only the mutated files")
-        controls["incorrect"] = edits
+    controls = _controls(task, incorrect)
     for backend, environment in environments.items():
         worker = tuple(
             file for file in task.resources.worker if backend == Backend.SHELLSIM or file.path.startswith(ROOT_PREFIX)
@@ -224,7 +230,9 @@ async def replay(task: TaskSpec, *, image: str | None, incorrect: Path | None) -
         async with ShellboxConfig(order=(backend,)).context() as machines:
             for control, edits in controls.items():
                 start = time.monotonic()
-                async with prepare_machine(environment, worker, machines, RUNTIME, cleanup_timeout=30) as machine:
+                async with prepare_machine(
+                    environment, worker, machines, RUNTIME, cleanup_timeout=CLEANUP_TIMEOUT
+                ) as machine:
                     for resource in edits:
                         await machine.upload_resource(resource)
                     result = await grade_empty_in_agent_machine(task, machine)
