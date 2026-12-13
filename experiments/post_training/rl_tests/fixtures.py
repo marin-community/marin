@@ -110,7 +110,7 @@ def native_compositions():
     compose_configs = gate.compose_configs
     cached = {}
 
-    def compose(paths, *, validate_driver=False):
+    def compose(paths, *, validate_driver=False, **kwargs):
         documents = [Path(path).read_text() for path in paths]
         attempts = [yaml.safe_load(document)["run"]["attempt_id"] for document in documents]
         token = "<fixture-attempt>"
@@ -118,7 +118,7 @@ def native_compositions():
             document.replace(attempt, token) for document, attempt in zip(documents, attempts, strict=True)
         )
         if key not in cached:
-            configs = compose_configs(paths, validate_driver=validate_driver)
+            configs = compose_configs(paths, validate_driver=validate_driver, **kwargs)
             cached[key] = [
                 json.dumps(config).replace(attempt, token) for config, attempt in zip(configs, attempts, strict=True)
             ]
