@@ -94,21 +94,29 @@ type PackageSource = HarborRepoSource | HarborArchiveSource | HarborHubSource
 
 @dataclass(frozen=True)
 class PackageEdit:
-    """Replace one occurrence of ``old`` in ``path``, optionally limited to named packages."""
+    """Replace the one occurrence of ``old`` with ``new`` in the package file at relative ``path``."""
 
     path: str
     old: str
     new: str
-    packages: frozenset[str] | None = None
 
     def apply(self, directory: Path) -> None:
-        if self.packages is not None and directory.name not in self.packages:
-            return
         file = directory / self.path
         text = file.read_text()
         if text.count(self.old) != 1:
             raise ValueError(f"{self.path} must contain the edited text exactly once")
         file.write_text(text.replace(self.old, self.new))
+
+
+@dataclass(frozen=True)
+class ScopedPackageEdit(PackageEdit):
+    """Apply a package edit only to the named packages."""
+
+    packages: tuple[str, ...]
+
+    def apply(self, directory: Path) -> None:
+        if directory.name in self.packages:
+            super().apply(directory)
 
 
 @dataclass(frozen=True)

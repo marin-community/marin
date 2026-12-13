@@ -28,6 +28,7 @@ from experiments.evaluation.benchmarks.harbor import (
     HarborDataset,
     PackageCopy,
     PackageEdit,
+    ScopedPackageEdit,
     github_packages,
     harbor_source,
     huggingface_packages,
@@ -56,7 +57,7 @@ VERSION = "2026.11.17.2"
 # does not cover the rendered judge, so a change to it bumps this version.
 JUDGED_VERSION = "2026.11.23"
 # Bump this version when package edits change how the agent runs or is graded.
-SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
+SWEBENCH_MULTILINGUAL_VERSION = "2026.12.13"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.
 TERMINAL_BENCH_ATTEMPT_TIMEOUT = 8 * 60 * 60
 
@@ -395,11 +396,11 @@ SWEBENCH_MULTILINGUAL_EDITS = (
         "tests/test.sh", 'exec > >(tee "$LOG_FILE") 2>&1\n', f'exec > >(tee "$LOG_FILE") 2>&1\n\n{SWEBENCH_APPLY}'
     ),
     *(
-        PackageEdit(
+        ScopedPackageEdit(
             "tests/test.sh",
             f"{FMT_CONFIGURE}\n{FMT_BUILD} {target}\n",
             f"{FMT_CONFIGURE} || {FMT_BUILD_FAILURE}\n{FMT_BUILD} {target} || {FMT_BUILD_FAILURE}\n",
-            packages=frozenset(f"fmtlib__fmt-{number}" for number in numbers),
+            packages=tuple(f"fmtlib__fmt-{number}" for number in numbers),
         )
         for target, numbers in FMT_TEST_TARGETS.items()
     ),
