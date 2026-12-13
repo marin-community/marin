@@ -20,12 +20,3 @@ datasources:
       allowedHosts: ["http://127.0.0.1:8081"]
     url: http://127.0.0.1:8081/iris/marin
 
-  - name: iris-marin-dev
-    uid: iris-marin-dev
-    type: yesoreyeram-infinity-datasource
-    access: proxy
-    editable: false
-    jsonData:
-      auth_method: none
-      allowedHosts: ["http://127.0.0.1:8081"]
-    url: http://127.0.0.1:8081/iris/marin-dev

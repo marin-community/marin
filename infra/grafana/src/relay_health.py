@@ -93,13 +93,19 @@ def _relay_state(sender: RelaySenderStatus | None, namespace: str, now_ms: int) 
     status = next((status for status in sender.namespaces if status.namespace == namespace), None)
     if status is None:
         return "namespace_missing"
-    if (
+    # A legacy local table publishes no object HEAD, so its sender always reports
+    # published_high_water 0. For that table, the forwarder sends rows from local
+    # durable segments, and the visible high-water mark is the forwarding target.
+    forwarding_target = status.published_high_water
+    if forwarding_target == 0:
+        forwarding_target = status.visible_high_water
+    elif (
         status.visible_high_water > status.published_high_water
         and now_ms - status.publication_progress_at_ms >= RELAY_PROGRESS_MAX_AGE_MS
     ):
         return "publication_stalled"
     if (
-        status.published_high_water > (status.settled_cursor or 0)
+        forwarding_target > (status.settled_cursor or 0)
         and now_ms - status.cursor_progress_at_ms >= RELAY_PROGRESS_MAX_AGE_MS
     ):
         return "forwarding_stalled"

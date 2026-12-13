@@ -99,7 +99,7 @@
         "label": "Cluster",
         "type": "custom",
         "description": "The clusters the bridge serves. GCE clusters have no CoreWeave NodePool objects and return no rows.",
-        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin,marin-dev",
+        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin",
         "options": [
           {
             "selected": false,
@@ -120,11 +120,6 @@
             "selected": false,
             "text": "marin",
             "value": "marin"
-          },
-          {
-            "selected": false,
-            "text": "marin-dev",
-            "value": "marin-dev"
           }
         ],
         "current": {

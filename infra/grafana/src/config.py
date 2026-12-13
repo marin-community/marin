@@ -10,7 +10,7 @@ per entry and addresses it by name in the URL path.
 import dataclasses
 import os
 
-# Port finelog listens on, set in lib/finelog/config/{marin,marin-dev}.yaml.
+# Port finelog listens on, set in lib/finelog/config/marin-cw.yaml.
 FINELOG_PORT = 10001
 
 # Port the Iris controller's HTTP/RPC surface listens on.
@@ -104,13 +104,6 @@ CLUSTERS: tuple[ClusterTarget, ...] = (
         zone="us-central1-a",
         instance_filter="name = finelog-marin",
         controller_filter="labels.iris-marin-controller=true AND status=RUNNING",
-    ),
-    ClusterTarget(
-        name="marin-dev",
-        project="hai-gcp-models",
-        zone="us-central1-a",
-        instance_filter="name = finelog-marin-dev",
-        controller_filter="labels.iris-marin-dev-controller=true AND status=RUNNING",
     ),
 )
 
