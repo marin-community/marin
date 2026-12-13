@@ -9,7 +9,7 @@ import ray
 import torch
 import torch.distributed as dist
 
-from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
+from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX, LATEST_CHECKPOINT_FILE
 from skyrl_train.callbacks.builtin import DefaultCallbackHandler
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
@@ -195,7 +195,7 @@ def test_latest_resumes_committed_step_during_next_callback_save(tmp_path, train
     writer = trainer_factory(tmp_path, callbacks=callbacks)
     writer.policy_model.update()
     committed = writer.policy_model.save(tmp_path, step)
-    policy = tmp_path / f"global_step_{step + interval}/policy"
+    policy = tmp_path / f"{GLOBAL_STEP_PREFIX}{step + interval}/policy"
     policy.mkdir(parents=True)
     (policy / "shard.distcp").write_bytes(b"partial")
 
@@ -205,7 +205,7 @@ def test_latest_resumes_committed_step_during_next_callback_save(tmp_path, train
     torch.testing.assert_close(retry.policy_model.model.weight, writer.policy_model.model.weight)
 
     # Writers drain the prior upload before staging another save.
-    (tmp_path / f"global_step_{step + 2 * interval}").mkdir()
+    (tmp_path / f"{GLOBAL_STEP_PREFIX}{step + 2 * interval}").mkdir()
     with pytest.raises(ValueError):
         retry.load_checkpoints()
 
@@ -213,13 +213,13 @@ def test_latest_resumes_committed_step_during_next_callback_save(tmp_path, train
 def test_latest_rejects_a_save_beyond_the_active_period(tmp_path, trainer_factory):
     writer = trainer_factory(tmp_path, callbacks=_delayed_checkpoints())
     writer.policy_model.save(tmp_path, 80)
-    (tmp_path / "global_step_90/policy").mkdir(parents=True)
+    (tmp_path / f"{GLOBAL_STEP_PREFIX}90/policy").mkdir(parents=True)
     with pytest.raises(ValueError):
         trainer_factory(tmp_path, callbacks=_delayed_checkpoints()).load_checkpoints()
 
 
 def test_latest_reports_lost_progress_after_interrupted_first_save(tmp_path, trainer_factory):
-    policy = tmp_path / "global_step_5/policy"
+    policy = tmp_path / f"{GLOBAL_STEP_PREFIX}5/policy"
     policy.mkdir(parents=True)
     (policy / "shard.distcp").write_bytes(b"partial")
     errors = []
@@ -229,7 +229,7 @@ def test_latest_reports_lost_progress_after_interrupted_first_save(tmp_path, tra
     finally:
         loguru.logger.remove(sink)
     assert any(
-        error.get("checkpoint_dir") == "global_step_5" and error.get("marker") == str(tmp_path / LATEST_CHECKPOINT_FILE)
+        error.get("checkpoint_dir") == policy.parent.name and error.get("marker") == str(tmp_path / LATEST_CHECKPOINT_FILE)
         for error in errors
     )
 
