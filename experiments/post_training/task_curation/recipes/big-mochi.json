@@ -90,9 +90,9 @@
       "format": "task_spec",
       "license": "Apache-2.0",
       "rows": 5092,
-      "sha256": "68bc3d3625825e654b44502cdb02305890eadb6a71ef9dc5635fb65326c2eb2d",
-      "uri": "hf://datasets/open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1@eaaf91e9180bc6fbead91e8ee3cd63b117d205f4/tasks.parquet",
-      "version": "2026.12.07.1"
+      "sha256": "b65354d8276ea8b638cb481a511ecfa6a04fc4d7f5f046c9036fda6479ca5a63",
+      "uri": "hf://datasets/open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1@64af5b592dbd93f4f2ff4d071bac23479b593b55/tasks.parquet",
+      "version": "2026.12.13.1"
     }
   ],
   "seed": 20261207,
@@ -105,5 +105,5 @@
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
   "validation_per_family": 1,
-  "version": "2026.12.11.5"
+  "version": "2026.12.13.1"
 }
