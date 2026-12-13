@@ -407,7 +407,7 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     request = _repair_mcqa_prompt(request)
     if isinstance(request, ImportRejection):
         return request
-    return _scored(row, _unescape_template_braces(request), MCQA_GRADE, context)
+    return _scored(row, _allow_bare_mcqa_letter(_unescape_template_braces(request)), MCQA_GRADE, context)
 
 
 def _repair_mcqa_prompt(request: BlendRequest) -> BlendRequest | ImportRejection:
@@ -458,6 +458,66 @@ def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
     )
     contract = {**request.contract, "template_metadata": {**template, "output_regex": repaired}}
     return replace(request, contract=contract, changes=(*request.changes, change))
+
+
+MCQA_DECORATIONS = (
+    (r"\*\*", r"\*\*"),
+    (r"\{\{", r"\}\}"),
+    (r"\[\[", r"\]\]"),
+    (r"\(\(", r"\)\)"),
+    ("<<", ">>"),
+    (r"\*", r"\*"),
+    (r"\{", r"\}"),
+    ("{", "}"),
+    (r"\[", r"\]"),
+    (r"\(", r"\)"),
+    (r"\|", r"\|"),
+    ("<", ">"),
+    ("<final_answer>", "</final_answer>"),
+    ("## ", "##"),
+)
+MCQA_LETTER_CAPTURE = re.compile(r"(.*)\(\[A-Z(?:a-z(?:0-9)?)?\]\)(.*)")
+MCQA_ANSWER_LABEL = re.compile(r"(?:[A-Za-z :#=>_-]|\\s\*)*")
+
+
+def _allow_bare_mcqa_letter(request: BlendRequest) -> BlendRequest:
+    template = request.contract.get("template_metadata")
+    if not isinstance(template, dict):
+        return request
+    pattern = template.get("output_regex")
+    if not isinstance(pattern, str) or (match := MCQA_LETTER_CAPTURE.fullmatch(pattern)) is None:
+        return request
+    prefix, suffix = match.groups()
+    prefix = prefix.removesuffix(r"\s*") if prefix.endswith(r"\s*") and suffix.startswith(r"\s*") else prefix
+    suffix = suffix.removeprefix(r"\s*")
+    for opening, closing in MCQA_DECORATIONS:
+        if suffix != closing:
+            continue
+        if prefix.endswith(opening):
+            label = prefix.removesuffix(opening)
+        elif prefix.startswith(opening):
+            label = prefix.removeprefix(opening)
+        else:
+            continue
+        if MCQA_ANSWER_LABEL.fullmatch(label) is None:
+            continue
+
+        # The last regex match wins. Keep both forms in one pattern so a bare final answer can supersede an earlier
+        # decorated answer. An unlabelled bare letter must occupy the final line.
+        bare = r"([A-Za-z])(?![A-Za-z0-9])[ \t]*\.?[ \t]*"
+        final_line = rf"(?m:^[ \t]*(?:(?:Final[ \t]+)?Answer(?:[ \t]+Choice)?[ \t]*:[ \t]*)?{bare}\Z)"
+        repaired = f"{pattern}|{final_line}"
+        if label:
+            repaired += rf"|(?m:\b{label}[ \t]*{bare}$)"
+        change = NormalizationChange(
+            field="template_metadata.output_regex",
+            reason="Accept a bare option letter after an answer label or alone on the final line",
+            original=pattern,
+            replacement=repaired,
+        )
+        contract = {**request.contract, "template_metadata": {**template, "output_regex": repaired}}
+        return replace(request, contract=contract, changes=(*request.changes, change))
+    return request
 
 
 def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
