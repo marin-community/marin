@@ -54,7 +54,12 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, I
 
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.campaign import CampaignRuntime
-from experiments.post_training.task_curation.harbor_packages import PACKAGE_ARCHIVES, extract_package, package_rows
+from experiments.post_training.task_curation.harbor_packages import (
+    ARCHIVE_SUFFIX,
+    PACKAGE_ARCHIVES,
+    extract_package,
+    package_rows,
+)
 from experiments.post_training.task_curation.pipeline import (
     CurationRecipe,
     DownloadRequest,
@@ -122,7 +127,20 @@ class PackageCopy:
         shutil.copyfile(directory / self.source, target)
 
 
-type PackageChange = PackageEdit | PackageCopy
+@dataclass(frozen=True)
+class PackageEdits:
+    """Apply these edits only to the package with the given archive stem."""
+
+    package: str
+    edits: tuple[PackageEdit, ...]
+
+    def apply(self, directory: Path) -> None:
+        if directory.name == self.package:
+            for edit in self.edits:
+                edit.apply(directory)
+
+
+type PackageChange = PackageEdit | PackageCopy | PackageEdits
 
 
 def edit_package(directory: Path, edits: tuple[PackageChange, ...]) -> None:
@@ -419,7 +437,7 @@ def lock_images(dataset: HarborDataset) -> dict[str, str]:
         root = Path(directory)
         download_source(DownloadRequest(dataset.source, str(root / "staged")), campaign=CampaignRuntime())
         for archive in sorted(root.glob(f"staged/{PACKAGE_ARCHIVES}")):
-            package = root / "package"
+            package = root / archive.name.removesuffix(ARCHIVE_SUFFIX)
             extract_package(archive.read_bytes(), package)
             edit_package(package, dataset.edits)
             references.update(image_references(package))
