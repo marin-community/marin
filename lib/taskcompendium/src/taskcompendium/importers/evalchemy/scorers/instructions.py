@@ -83,8 +83,14 @@ def loose_responses(response: str) -> tuple[str, ...]:
 
 
 def grade_source_instructions(spec: InstructionSpec, response: str) -> Reward:
-    """Retain per-instruction flags, weights and category evidence for later reduction."""
+    """Retain per-instruction flags, weights and category evidence for later reduction.
+
+    IFBench checks the reply without its leading whitespace: several served models open every reply with a
+    newline, which otherwise fails line-anchored checkers such as CSV row counts and no-whitespace.
+    """
     validate_source_instructions(spec)
+    if spec.profile is InstructionProfile.IFBENCH:
+        response = response.lstrip()
     if spec.profile is InstructionProfile.HARNESS and any(
         constraint.name == "language:response_language" for constraint in spec.constraints
     ):

@@ -106,6 +106,19 @@ def test_ifbench_european_capitals_requires_complete_latitude_order(capitals, ex
     assert result.detail["metrics"]["loose_prompt_accuracy"] == expected
 
 
+def test_ifbench_strict_check_ignores_leading_newline():
+    spec = InstructionSpec(
+        constraints=(Constraint("format:no_whitespace", {}),),
+        profile=InstructionProfile.IFBENCH,
+        prompt="Answer without any whitespace.",
+    )
+
+    result = grade_source_instructions(spec, "\nparticleconcentrationdependsonsensor")
+
+    assert result.reward == 1
+    assert result.detail["metrics"]["strict_prompt_accuracy"] == 1
+
+
 @pytest.mark.parametrize("profile", list(InstructionProfile))
 def test_instruction_publication_preserves_prompt_channel_and_private_constraints(profile, tmp_path):
     prompt = "Respond with two bullet points."
