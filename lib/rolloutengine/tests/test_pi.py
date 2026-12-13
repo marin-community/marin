@@ -17,7 +17,16 @@ import openai
 import pytest
 from shellbox.deployment import ShellboxConfig
 from shellbox.http_service import HttpRequest, HttpResponse
-from shellbox.machine import Backend, Command, CommandSemantics, ExitReason, Result, UnsupportedMachineSpec
+from shellbox.machine import (
+    Backend,
+    Command,
+    CommandSemantics,
+    ExitReason,
+    MachineSpec,
+    PackageSpec,
+    Result,
+    UnsupportedMachineSpec,
+)
 from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.process_session import SubprocessSession
 from taskcompendium.models import ConversationInput, EnvironmentRequirements, ProviderRequirement, TextMessage
@@ -39,6 +48,7 @@ from rolloutengine.agents.pi.agent import (
     mcp_servers,
     pi_harness,
 )
+from rolloutengine.agents.pi.worker import worker_pi_harness
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import (
@@ -63,6 +73,7 @@ from rolloutengine.test_support import (
     replay_rollout,
     replay_scenarios,
     rollout_limits,
+    tool_call,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "pi"
@@ -692,3 +703,50 @@ def test_pi_harness_accepts_only_the_tasks_http_mcp_servers(providers, error):
     else:
         with pytest.raises(error):
             harness.check(spec, rollout_limits())
+
+
+@pytest.mark.skipif(shutil.which("pi") is None, reason="Requires the worker Pi installation")
+async def test_worker_pi_edits_only_guest_files(tmp_path):
+    host_file = tmp_path / "answer"
+    host_file.write_text("worker")
+    actions = iter(
+        [
+            ("write", {"path": str(host_file), "content": "guest"}),
+            ("read", {"path": str(host_file)}),
+            ("edit", {"path": str(host_file), "oldText": "guest", "newText": "edited"}),
+            ("bash", {"command": f"cat {host_file}"}),
+        ]
+    )
+    observations = []
+
+    async def complete(prompt):
+        if prompt.messages[-1]["role"] == "tool":
+            observations.append(prompt.messages[-1]["content"])
+        action = next(actions, None)
+        if action is None:
+            return turn({"role": "assistant", "content": "done"})
+        name, args = action
+        call = tool_call(name, args, call_id=f"call_{name}")
+        return turn(call, "tool_calls")
+
+    async def tokenize(payload):
+        return {"tokens": [1, 2]}
+
+    options = PiOptions(MODEL, PiThinkingFormat.CHAT_TEMPLATE, 32768, 4096, version=INSTALLED_PI_VERSION)
+    async with ShellboxConfig(order=(Backend.SHELLSIM,)).context() as context:
+        async with context.allocate_machine(MachineSpec(PackageSpec())) as machine:
+            rollout = await harness_rollout(
+                worker_pi_harness(options, tokenize),
+                task(),
+                complete,
+                machine=machine,
+                limits=rollout_limits(max_turns=6),
+                trace=TraceMode.MESSAGES,
+            )
+            assert rollout.failure is None, rollout.failure
+            assert sum(len(chat.steps) for chat in rollout.conversations) == 5
+            assert (await machine.run(Command(("cat", str(host_file))))).stdout == b"edited"
+    assert host_file.read_text() == "worker"
+    assert str(host_file) in observations[0]
+    assert observations[1] == "guest"
+    assert observations[3] == "edited"
