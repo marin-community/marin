@@ -136,8 +136,7 @@ class PackageEdits:
 
     def apply(self, directory: Path) -> None:
         if directory.name == self.package:
-            for edit in self.edits:
-                edit.apply(directory)
+            edit_package(directory, self.edits)
 
 
 type PackageChange = PackageEdit | PackageCopy | PackageEdits
@@ -437,7 +436,7 @@ def lock_images(dataset: HarborDataset) -> dict[str, str]:
         root = Path(directory)
         download_source(DownloadRequest(dataset.source, str(root / "staged")), campaign=CampaignRuntime())
         for archive in sorted(root.glob(f"staged/{PACKAGE_ARCHIVES}")):
-            package = root / archive.name.removesuffix(ARCHIVE_SUFFIX)
+            package = root / "package" / archive.name.removesuffix(ARCHIVE_SUFFIX)
             extract_package(archive.read_bytes(), package)
             edit_package(package, dataset.edits)
             references.update(image_references(package))

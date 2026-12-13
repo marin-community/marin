@@ -47,6 +47,7 @@ from experiments.evaluation.benchmarks.harbor import (
     HarborConversion,
     HarborDataset,
     PackageEdit,
+    PackageEdits,
     edit_package,
     harbor_source,
     huggingface_packages,
@@ -395,6 +396,33 @@ def test_tb2_pipeline_parallelism_grades_the_submission_in_a_fresh_image(tmp_pat
         ]
     else:
         assert isinstance(task.grader.placement, AgentMachine)
+
+
+def test_image_lock_applies_scoped_edits_to_an_archive_named_staged(tmp_path, monkeypatch):
+    package = tmp_path / "staged"
+    write_package(package, f'[environment]\ndocker_image = "{IMAGE}"\n')
+
+    def stage(request, *, campaign):
+        archives = Path(request.output_path) / "tasks"
+        archives.mkdir(parents=True)
+        archive = package_archive(package)
+        (archives / "staged.tar.gz").write_bytes(archive)
+        (archives / "other.tar.gz").write_bytes(archive)
+
+    verifier_image = "fixture/verifier:1"
+    monkeypatch.setattr(harbor_module, "download_source", stage)
+    monkeypatch.setattr(harbor_module, "resolve_image_digests", lambda refs: {ref: DIGEST for ref in refs})
+    dataset = replace(
+        TERMINAL_BENCH_2_1,
+        edits=(
+            PackageEdits(
+                "staged",
+                (PackageEdit("task.toml", IMAGE, verifier_image),),
+            ),
+        ),
+    )
+
+    assert harbor_module.lock_images(dataset) == {IMAGE: DIGEST, verifier_image: DIGEST}
 
 
 def test_a_judged_answer_file_ignores_the_size_of_the_verifier_it_replaces(tmp_path):
