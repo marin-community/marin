@@ -109,6 +109,7 @@ from skyrl_train.checkpoint_listing import (
     best_checkpoint_step,
     cleanup_old_checkpoints,
     extract_step_from_path,
+    list_checkpoint_dirs,
     periodic_checkpoint_steps,
 )
 from skyrl_train.utils.trainer_utils import (
@@ -120,6 +121,7 @@ from skyrl_train.utils.trainer_utils import (
     build_eval_dataloader,
 )
 from skyrl_train.utils.utils import configure_ray_worker_logging, policy_per_gpu_bundles_enabled, policy_force_cvd_mask_enabled
+from skyrl_train.config.callbacks import checkpoint_intervals
 from skyrl_train.config.driver_validation import moe_router_replay_requested
 
 from skyrl_train.config.objective_spec import rollout_logprobs_required
@@ -2951,13 +2953,20 @@ class RayPPOTrainer:
                     ckpt_iteration,
                     checkpoint_path,
                     latest_checkpoint_file,
-                    self.cfg.trainer.ckpt_interval,
+                    min(checkpoint_intervals(self.cfg), default=0),
                 )
             elif not self.cfg.trainer.get("resume_path"):
-                logger.warning(
-                    f"resume_mode=latest found no checkpoint marker at {latest_checkpoint_file}; "
-                    "starting training from global_step 0"
-                )
+                root = self.cfg.trainer.ckpt_path
+                directories = list_checkpoint_dirs(root, strict=True) if io.exists(root) else []
+                if directories:
+                    logger.error(
+                        "Found {} but no checkpoint marker at {}. Cannot recover these updates. "
+                        "Starting training from global_step 0.",
+                        max(directories, key=extract_step_from_path),
+                        latest_checkpoint_file,
+                    )
+                else:
+                    logger.info("No checkpoint at {}. Starting training from global_step 0.", root)
                 return 0, None
         if checkpoint_path is None:
             # Get and validate resume path

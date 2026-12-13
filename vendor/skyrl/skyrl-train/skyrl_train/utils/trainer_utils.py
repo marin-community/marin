@@ -83,17 +83,12 @@ def run_on_each_node(node_ids: List[str], fn: Callable, *args, **kwargs):
 def validate_consistency_for_latest_checkpoint(
     root_ckpt_folder: str, ckpt_iteration: int, checkpoint_path: str, latest_checkpoint_file: str, save_interval: int
 ):
-    """Validate that the checkpoint folder is consistent with the latest checkpoint file.
-
-    Asserts that the folder with the highest global step is the latest checkpoint tracked by `latest_checkpoint_file`.
-    Otherwise, the folder state is inconsistent and the user should delete other checkpoints.
-    """
+    """Allow one in-flight save interval beyond the committed checkpoint."""
     if io.exists(root_ckpt_folder):
         checkpoint_dirs = list_checkpoint_dirs(root_ckpt_folder)
         if checkpoint_dirs:
             global_step_values = [extract_step_from_path(d) for d in checkpoint_dirs]
             max_global_step_in_folder = max(global_step_values)
-            # NOTE (sumanthrh): We allow a checkpoint folder to be `save_interval` steps ahead of the latest checkpoint in `latest_checkpoint_file`. This is because the last checkpoint can be an incomplete checkpoint.
             if max_global_step_in_folder - ckpt_iteration > save_interval:
                 max_global_step_in_folder_path = os.path.join(
                     root_ckpt_folder, f"{GLOBAL_STEP_PREFIX}{max_global_step_in_folder}"

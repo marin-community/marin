@@ -213,6 +213,10 @@ The run's artifact version identifies its storage format.
 - **Resume.** Repeat the original `--run --wait` invocation from the same source and inputs.
   The executor reuses successful artifacts. When training resumes, either train-long preset loads its
   latest retained checkpoint and records the new attempt and parent checkpoint.
+  The latest marker advances after the policy, trainer and rollout state finish writing.
+  A retry during the next save uses the marked step. If the first save was interrupted
+  and there is no starting checkpoint, the trainer logs an error naming the unmarked
+  directory and restarts at step zero.
 
 Submission without `--wait` returns 0 when accepted. A terminal invocation returns 0 for PASS
 or successful ungated completion, 1 for FAIL, 2 for INVALID, 3 for an unexpected error, failed

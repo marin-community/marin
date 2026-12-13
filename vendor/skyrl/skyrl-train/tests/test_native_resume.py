@@ -7,6 +7,7 @@ import pytest
 import ray
 import torch
 import torch.distributed as dist
+from loguru import logger
 
 from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
 from skyrl_train.config.utils import get_default_config
@@ -158,6 +159,39 @@ def test_bad_own_checkpoint_never_falls_back_to_seed(tmp_path, trainer_factory, 
 
     with pytest.raises(error):
         trainer_factory(output, seed).load_checkpoints()
+
+
+def test_latest_resumes_committed_step_during_next_callback_save(tmp_path, trainer_factory):
+    writer = trainer_factory(tmp_path)
+    writer.policy_model.update()
+    committed = writer.policy_model.save(tmp_path, 5)
+    (tmp_path / "global_step_10/policy").mkdir(parents=True)
+    (tmp_path / "global_step_10/policy/shard.distcp").write_bytes(b"partial")
+
+    retry = trainer_factory(tmp_path)
+    retry.cfg.trainer.ckpt_interval = 0
+    retry.cfg.trainer.callbacks = [{"type": "checkpoint", "save_steps": 5}]
+    assert retry.load_checkpoints() == (5, str(committed))
+    assert next_prompt_index(retry) == 1
+    torch.testing.assert_close(retry.policy_model.model.weight, writer.policy_model.model.weight)
+
+    # A second interval beyond the marker still indicates an inconsistent run.
+    (tmp_path / "global_step_15").mkdir()
+    with pytest.raises(ValueError, match="Inconsistent checkpoint folder"):
+        retry.load_checkpoints()
+
+
+def test_latest_reports_lost_progress_after_interrupted_first_save(tmp_path, trainer_factory, caplog):
+    policy = tmp_path / "global_step_5/policy"
+    policy.mkdir(parents=True)
+    (policy / "shard.distcp").write_bytes(b"partial")
+    sink = logger.add(caplog.handler, level="ERROR", format="{message}")
+    try:
+        assert trainer_factory(tmp_path).load_checkpoints() == (0, None)
+    finally:
+        logger.remove(sink)
+    assert "global_step_5" in caplog.text
+    assert LATEST_CHECKPOINT_FILE in caplog.text
 
 
 def test_missing_starting_checkpoint_is_an_error(tmp_path, trainer_factory):
