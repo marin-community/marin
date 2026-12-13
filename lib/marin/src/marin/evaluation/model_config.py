@@ -181,7 +181,9 @@ class GenerationConfig:
     """Per-model generation settings for evaluation clients.
 
     ``max_gen_toks`` sets the Evalchemy generation limit and Harbor agent output budget.
-    ``extra_gen_kwargs`` apply only to Evalchemy. ``chat_template_kwargs`` are render-time template
+    ``extra_gen_kwargs`` are JSON values sent in the ``extra_body`` of every curated chat request and of
+    agent turns other than Pi's and mini-swe-agent's; they replace a benchmark's own sampling settings of the
+    same name. ``chat_template_kwargs`` are render-time template
     arguments forwarded on the Evalchemy chat route; an Evalchemy launch file overrides these per
     key. ``thinking_off_template_kwargs`` translates a benchmark's ``enable_thinking=false`` into
     the model's lowest supported reasoning setting when its template cannot disable reasoning.

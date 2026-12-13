@@ -23,7 +23,7 @@ entry with the same architecture, such as
 ```yaml
 name: mochi-sft-step<N>
 location: s3://marin-us-east-08a/marin/models/mochi-sft/<run>/step-<N>/<export>
-# The rest as in Mochi-SFT-step400407.yaml: tokenizer, apply_chat_template, resource_hint, serve, agent.
+# The rest as in Mochi-SFT-step400407.yaml: tokenizer, apply_chat_template, resource_hint, generation, serve, agent.
 ```
 
 ```bash

@@ -26,6 +26,22 @@ resource_hint:
   cpu: 100
   memory: 880g
   disk: 1t
+# Sampling for curated evaluations: chat requests, and agent turns other than Pi's and mini-swe-agent's. These keys go
+# into each request's extra_body, which the client merges last, so they replace a benchmark's own temperature or top_p (supergpqa pins 0, longbench-v2 top_p 0.95, pdbthink 0.7).
+# - temperature 1.0 / top_p 1.0 instead of the export's 0.6 / 0.95: at 0.6 / 0.95 Mochi often repeats itself word for
+#   word until the reply cap; at 1.0 / 1.0 it rarely does. Seed repeats: genomeqa 0.50 vs 0.22, longbench-v2 0.46 vs
+#   0.24. mrcr scores higher at 0.6. marin-community/marin#13352, #13183 (comments 7617782767, 7640334280,
+#   7644996627).
+# - logit_bias -100 on <|end_of_text|> (128001) and <|begin_of_text|> (128000): the export stops on 128001, and every
+#   pretraining replay document ends in a space then 128001. Mochi sometimes emits it mid-thought at 7k-10k tokens,
+#   ending the reply with an empty answer; when it may not stop there, it writes 128000 and starts a new document. With
+#   both forbidden, the 380-reply test had no such stops and no score cost. marin-community/marin#13354,
+#   #13183 (comment 7677964954).
+generation:
+  extra_gen_kwargs:
+    temperature: "1.0"
+    top_p: "1.0"
+    logit_bias: '{"128001": -100, "128000": -100}'
 # Long reasoning at 131,072 tokens outlasts the default 30-minute request deadline on a loaded server; the reply cap,
 # not the clock, should end a reply. Not part of the launch identity.
 evaluation_request_timeout: 7200
