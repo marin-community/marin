@@ -9,8 +9,8 @@ them can be a root.
 A replay sends about as many bytes as a sync.
 """
 
-from dataclasses import dataclass
 import time
+from dataclasses import dataclass
 
 import torch
 import torch.distributed as dist
@@ -74,7 +74,9 @@ def _replay(stream: Stream, version: int, chunk_bytes: int) -> ReplayReport:
     if stream.device.type == "cuda":
         torch.cuda.synchronize(stream.device)
     mismatch_count = int(mismatched.item())
-    return ReplayReport(stream.participant, version, compared, parameter_bytes, mismatch_count, time.perf_counter() - started)
+    return ReplayReport(
+        stream.participant, version, compared, parameter_bytes, mismatch_count, time.perf_counter() - started
+    )
 
 
 @dataclass(frozen=True)
@@ -86,7 +88,7 @@ class ReplicaReport:
     compared_bytes: int
     mismatched_bytes: int
     seconds: float = 0.0
-    peer_bytes: int = 0
+    source_bytes: int = 0
 
 
 # Bound scratch for the two byte-wise collectives and the mismatch mask.
@@ -110,16 +112,17 @@ def compare_replicas(
         raise ValueError("Replica comparison chunks must contain at least one byte")
     started = time.perf_counter()
     mismatch_count = None
-    compared = peer_bytes = 0
+    source_bytes = 0
+    compared_bytes = 0
     with torch.no_grad():
         for name, source in sources.items():
             group = groups[name]
             nbytes = source.numel() * source.element_size()
-            compared += nbytes
+            source_bytes += nbytes
             if dist.get_world_size(group) == 1:
                 # A singleton contributes to logical coverage and cannot disagree with a peer.
                 continue
-            peer_bytes += nbytes
+            compared_bytes += nbytes
             if mismatch_count is None:
                 mismatch_count = torch.zeros((), device=source.device, dtype=torch.int64)
             words = source.detach().contiguous().view(-1).view(torch.uint8)
@@ -132,4 +135,11 @@ def compare_replicas(
                 dist.all_reduce(high, op=dist.ReduceOp.MAX, group=group)
                 mismatch_count.add_(torch.count_nonzero(low != high))
     mismatched = 0 if mismatch_count is None else int(mismatch_count.item())
-    return ReplicaReport(participant, version, compared, mismatched, time.perf_counter() - started, peer_bytes)
+    return ReplicaReport(
+        participant=participant,
+        version=version,
+        compared_bytes=compared_bytes,
+        mismatched_bytes=mismatched,
+        seconds=time.perf_counter() - started,
+        source_bytes=source_bytes,
+    )
