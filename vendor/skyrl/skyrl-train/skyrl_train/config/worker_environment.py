@@ -77,6 +77,12 @@ def worker_nccl_environment(
 def configured_ray_worker_environment(cfg: DictConfig) -> dict[str, str]:
     """Resolve config-defined Ray worker settings before probing hardware."""
     environment = EnvVarManager.from_config(cfg).environment_for(EnvVarScope.RAY_WORKER)
+    # Keep the vLLM cuMem workaround on both sides of NCCL weight sync unless
+    # the job needs NCCL's default for cross-host NVLink expert collectives.
+    # https://docs.vllm.ai/en/v0.9.2/usage/troubleshooting.html#known-issues
+    if cfg.generator.weight_sync_backend == "nccl" and not cfg.trainer.distributed.use_nccl_cumem_default:
+        environment["NCCL_CUMEM_ENABLE"] = "0"
+
     # The collective timeout caps the debug preset's heartbeat deadline.
     environment.update(
         worker_nccl_environment(

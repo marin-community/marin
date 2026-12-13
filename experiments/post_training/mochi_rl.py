@@ -98,7 +98,9 @@ def _big_mochi_layout(racks: int, train_batch_size: int = _ONE_RACK_PLAN.train_b
     return replace(
         ONE_RACK,
         name=f"big-mochi-{racks}-rack",
-        megatron=replace(ONE_RACK.megatron, pipeline_model_parallel_size=16),
+        # One 64-GPU learner rack. Each of four stages owns one EP16 group
+        # and serves 16 data replicas, each with a whole rollout per call.
+        megatron=MegatronGeometry(1, 4, 1, 16, 1),
         workload=Training(
             replace(
                 _ONE_RACK_PLAN,
@@ -113,7 +115,11 @@ def _big_mochi_layout(racks: int, train_batch_size: int = _ONE_RACK_PLAN.train_b
     )
 
 
-THREE_RACK = replace(_big_mochi_layout(_BIG_MOCHI_DEFAULT_RACKS), name="mochi-three-rack")
+THREE_RACK = replace(
+    _big_mochi_layout(_BIG_MOCHI_DEFAULT_RACKS),
+    name="mochi-three-rack",
+    megatron=replace(ONE_RACK.megatron, pipeline_model_parallel_size=16),
+)
 
 
 # FULL_AND_PIECEWISE replays one full graph for capturable uniform decode batches and runs prefill and mixed
@@ -336,7 +342,11 @@ def _big_mochi_preset() -> Preset:
     )
     # Expert-block synchronization needs GPU memory outside the vLLM allocation.
     config = base.recipe.config.merge(
-        RecipePatch(environment=environment, generator=sections.Generator(gpu_memory_utilization=0.80))
+        RecipePatch(
+            environment=environment,
+            generator=sections.Generator(gpu_memory_utilization=0.80),
+            trainer=sections.Trainer(distributed=sections.Distributed(use_nccl_cumem_default=True)),
+        )
     )
     recipes = {
         racks: replace(

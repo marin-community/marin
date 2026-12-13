@@ -70,6 +70,8 @@ class TrajectorySelector(Section):
 class Distributed(Section):
     placement_group_timeout_seconds: int = field(180)
     worker_collective_timeout_seconds: int = field(1800)
+    use_nccl_cumem_default: bool = field(False)
+    "Let NCCL select cuMem on both sides of weight sync."
 
 
 class ModelLoadRetry(Section):
