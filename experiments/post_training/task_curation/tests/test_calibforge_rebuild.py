@@ -709,6 +709,31 @@ def test_conflicting_pins_on_one_base_defer():
         )
 
 
+def test_recipe_agent_pins_yield_to_the_verifier_pins():
+    """The recipe's agent pin for a package the grader also needs does not conflict."""
+    recipe = (
+        "FROM ubuntu:24.04\nWORKDIR /app\n" "RUN pip3 install --no-cache-dir --break-system-packages pyyaml==6.0.1\n"
+    )
+    rebuilt = rebuild_task(native_task(recipe), bake_dependencies=True)
+    grade = (
+        "#!/bin/bash\npip3 install --break-system-packages pytest==8.4.1 pytest-json-ctrf==0.3.5 pyyaml\n"
+        "python3 -m pytest --ctrf /logs/verifier/ctrf.json /tests/test_outputs.py -rA\n"
+    )
+    bakes = cohort_offline_bakes(
+        [
+            VerifierBakeInput(
+                "dep",
+                rebuilt.base_ref,
+                grade_time_needs(grade),
+                rebuilt.dependency_commands,
+                drops_dependency_runs=True,
+            )
+        ]
+    )
+    pip_command = next(command for command in bakes[rebuilt.base_ref].commands if "pip3 install" in command)
+    assert "pyyaml==6.0.2" in pip_command and "pyyaml==6.0.1" not in pip_command
+
+
 def test_tb2_pip_bakes_target_the_verifier_interpreter():
     bakes = cohort_offline_bakes(
         [

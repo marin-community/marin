@@ -460,7 +460,8 @@ def _apt_install_packages(statement: str) -> set[str]:
     match = _APT_INSTALL.search(statement)
     if match is None:
         return set()
-    return {token for token in match.group(1).split() if token not in _APT_TRANSIENT_FLAGS}
+    segment = re.split(r"\s*(?:\|\||&&|;|#|>|$)", match.group(1), maxsplit=1)[0]
+    return {token for token in segment.split() if token not in _APT_TRANSIENT_FLAGS and not token.startswith("--")}
 
 
 def _apt_packages_of(dependency_commands: tuple[str, ...]) -> set[str]:
@@ -547,11 +548,17 @@ class VerifierBakeInput:
 
 @dataclass
 class _BaseNeeds:
-    """What one base's shared bake must provide, collected across its tasks."""
+    """What one base's shared bake must provide, collected across its tasks.
+
+    ``agent_packages`` are the recipe's agent-env pins; ``interpreter_packages`` are
+    the grade-time needs. The verifier's pin wins where the two disagree, because
+    offline grading is what the shared bake must serve.
+    """
 
     apt: set[str] = field(default_factory=set)
     uvx_warms: set[str] = field(default_factory=set)
     interpreter_packages: dict[str, str] = field(default_factory=dict)
+    agent_packages: dict[str, str] = field(default_factory=dict)
     venvs: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
     needs_uv: bool = False
 
@@ -579,11 +586,9 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
             if packages:
                 base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
             continue
-        # The recipe's agent-env pins land first; a grade-time pin for the same package
-        # overrides it, because the verifier's version is what offline grading needs.
-        if task.drops_dependency_runs:
-            for package in pip_packages_of(task.dependency_commands):
-                base.interpreter_packages.setdefault(package.partition("==")[0], package)
+        recipe_packages = pip_packages_of(task.dependency_commands) if task.drops_dependency_runs else ()
+        for package in recipe_packages:
+            base.agent_packages.setdefault(package.partition("==")[0], package)
         for package in (p for command in task.needs.pip_commands for p in pip_packages(command)):
             name = package.partition("==")[0]
             known = base.interpreter_packages.get(name)
@@ -594,10 +599,14 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
 
 
 def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
-    """The Dockerfile RUN commands of one base's shared offline bake."""
+    """One base's BaseBake: its Dockerfile RUN commands and per-task venv assignments."""
     commands: list[str] = []
     apt = set(base.apt)
-    if base.interpreter_packages and not re.search(r"python:", base_ref) and not base_ref.startswith(TB2_BASE):
+    if (
+        (base.interpreter_packages or base.agent_packages)
+        and not re.search(r"python:", base_ref)
+        and not base_ref.startswith(TB2_BASE)
+    ):
         apt.add("python3-pip")
     if apt or base.needs_uv:
         merged = sorted(apt | {"curl", "ca-certificates"})
@@ -608,8 +617,10 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
     if base.needs_uv:
         commands.append(UV_INSTALL_COMMAND)
         commands.extend(sorted(base.uvx_warms))
-    if base.interpreter_packages:
-        packages = tuple(sorted(base.interpreter_packages.values()))
+    if base.interpreter_packages or base.agent_packages:
+        merged = dict(base.agent_packages)
+        merged.update(base.interpreter_packages)
+        packages = tuple(sorted(merged.values()))
         if base_ref.startswith(TB2_BASE):
             commands.append(_tb2_install(packages, python=TB2_VERIFIER_PYTHON))
         else:
