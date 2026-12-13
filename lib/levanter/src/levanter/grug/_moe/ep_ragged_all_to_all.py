@@ -705,18 +705,17 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
                 plan.return_params.recv_sizes,
                 site=_TransportBufferSite.RETURN_COTANGENT,
             )
-            source = returned_cotangent
+            # Each transport's cotangent travels back along its mirror transfer.
+            out_dispatch_cotangent = jax.lax.ragged_all_to_all(
+                returned_cotangent, out_dispatch_init, *plan.dispatch_params, axis_name="expert"
+            )
             if previous_cotangents is not None:
                 # Serialize the chunks in the order the forward's barrier makes their residuals, so
                 # a recompute for the backward need not hold both chunks' gate/up outputs at once.
                 # The wait covers the previous chunk's whole expert backward, whose weight gradients
-                # are the last readers of its residuals. Waiting before the dispatch, as the forward
-                # does, keeps the chunks' cotangent transport buffers from being live at once.
-                source, _ = jax.lax.optimization_barrier((returned_cotangent, previous_cotangents))
-            # Each transport's cotangent travels back along its mirror transfer.
-            out_dispatch_cotangent = jax.lax.ragged_all_to_all(
-                source, out_dispatch_init, *plan.dispatch_params, axis_name="expert"
-            )
+                # are the last readers of its residuals. It holds the dispatch's result, not its
+                # source, so this chunk's dispatch can overlap the previous chunk's expert GEMMs.
+                out_dispatch_cotangent, _ = jax.lax.optimization_barrier((out_dispatch_cotangent, previous_cotangents))
             x_dispatch_cotangent, w13_cotangent, w2_cotangent, row_output_dot = layout.expert_mlp.backward(
                 expert_mlp_residuals, out_dispatch_cotangent
             )
