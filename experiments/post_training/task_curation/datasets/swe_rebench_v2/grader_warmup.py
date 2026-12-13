@@ -1,0 +1,76 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Fill the grader's dependency caches while setup still has the network.
+
+Setup installs dependencies as root, but the shared-source grader runs the test
+command as its own user with ``HOME=/home/taskcompendium-grade``. Go modules
+and toolchains, Maven, Gradle, Cargo and NuGet packages, corepack's package
+managers and Hardhat's compilers are cached under that home, so a grader whose
+network is blocked starts with an empty cache and fails before any test runs.
+Setup therefore runs the task's own test command once, as the grader with the
+grader's home, in a throwaway copy of the workspace.
+"""
+
+import base64
+import json
+import re
+import shlex
+import zlib
+
+GRADER_HOME = "/home/taskcompendium-grade"
+TESTBED = "/testbed"
+SOURCE_INPUT = "setup_files/taskcompendium-source-input.zlib"
+# The shared-source bootstrap begins here. The warm-up runs just before it, after
+# the task's dependencies are installed and before the workspace is snapshotted.
+BOOTSTRAP = 'control_python=""\n'
+TEST_COMMAND = re.compile(r"<<'HARBOR_TEST_CMD_EOF'\n(?P<command>.*?)\nHARBOR_TEST_CMD_EOF\n", re.DOTALL)
+DELIMITER = "GRADER_WARMUP_TEST_CMD_EOF"
+# Keeps setup within the controls' 600 s setup limit. Dependencies download
+# before tests start, so a warm-up cut short still fills the caches.
+WARMUP_TIMEOUT = 300
+
+
+def native_test_command(task: dict) -> tuple[str, int]:
+    """Return the task's native test command and the grader's uid from its bootstrap input."""
+    (resource,) = (r for r in task["resources"]["verifier"] if r["path"] == SOURCE_INPUT)
+    payload = json.loads(zlib.decompress(base64.b64decode(resource["source"]["content_base64"], validate=True)))
+    script = bytes.fromhex(payload["tests"]["test.sh"]).decode()
+    matches = list(TEST_COMMAND.finditer(script))
+    if len(matches) != 1:
+        raise ValueError("Expected exactly one HARBOR_TEST_CMD in the native test script")
+    command = matches[0]["command"]
+    if DELIMITER in command:
+        raise ValueError("The native test command contains the warm-up heredoc delimiter")
+    return command, payload["contract"]["grader_uid"]
+
+
+def warmup_script(test_command: str, grader_uid: int) -> str:
+    """Run the test command as the grader in a copy of the workspace, then discard the copy."""
+    inner = shlex.quote(f'timeout -k 10 {WARMUP_TIMEOUT} bash -lc "$GRADER_WARMUP_TEST_CMD"')
+    return (
+        "grader_warmup=$(mktemp -d /tmp/grader-warmup.XXXXXX)\n"
+        f'cp -a {TESTBED}/. "$grader_warmup" || true\n'
+        f'chown -R {grader_uid}:{grader_uid} "$grader_warmup" || true\n'
+        f"IFS= read -r -d '' GRADER_WARMUP_TEST_CMD <<'{DELIMITER}' || true\n"
+        f"{test_command}\n"
+        f"{DELIMITER}\n"
+        "export GRADER_WARMUP_TEST_CMD=\"${GRADER_WARMUP_TEST_CMD%$'\\n'}\"\n"
+        f'( cd "$grader_warmup" && setpriv --reuid={grader_uid} --regid={grader_uid} --clear-groups '
+        f"env HOME={GRADER_HOME} bash -lc {inner} ) >/dev/null 2>&1 || true\n"
+        f"pkill -KILL -u {grader_uid} || true\n"
+        'rm -rf "$grader_warmup"\n'
+        "unset GRADER_WARMUP_TEST_CMD\n"
+    )
+
+
+def warmed_bash_setup(command: str, test_command: str, grader_uid: int) -> str:
+    """Insert the grader warm-up before the shared-source bootstrap of a ``bash -c`` setup."""
+    args = shlex.split(command)
+    if len(args) != 3 or args[:2] != ["bash", "-c"] or shlex.join(args) != command:
+        raise ValueError("Expected the release's explicit bash -c setup")
+    script = args[2]
+    if script.count(BOOTSTRAP) != 1:
+        raise ValueError("Expected exactly one shared-source bootstrap in the setup")
+    args[2] = script.replace(BOOTSTRAP, warmup_script(test_command, grader_uid) + BOOTSTRAP)
+    return shlex.join(args)

@@ -8,6 +8,7 @@ import os
 import shlex
 import subprocess
 import tomllib
+import zlib
 from pathlib import Path
 
 import pyarrow as pa
@@ -15,7 +16,7 @@ import pyarrow.parquet as pq
 import pytest
 from pydantic import ValidationError
 
-from experiments.post_training.task_curation.datasets.swe_rebench_v2 import repair_release
+from experiments.post_training.task_curation.datasets.swe_rebench_v2 import grader_warmup, repair_release
 
 PROJECT_URL = "https://github.com/example/project"
 
@@ -26,11 +27,20 @@ def archived_task(base: str) -> dict:
         f"git clone -o origin {PROJECT_URL} /testbed\nchmod -R 777 /testbed\ncd /testbed\n"
         f"git reset --hard {base}\ngit remote remove origin"
     )
-    setup = shlex.join(["bash", "-c", "set -eu\n" + original + "\nprintf '%s' \"done\""])
+    setup = shlex.join(["bash", "-c", "set -eu\n" + original + '\ncontrol_python=""\nprintf \'%s\' "done"'])
     manifest = "[environment.setup]\ncommand = " + json.dumps(setup) + "\n"
     resource = {
         "path": "task.toml",
         "source": {"kind": "inline_file", "content_base64": base64.b64encode(manifest.encode()).decode()},
+    }
+    native_test = "#!/bin/bash\nIFS= read -r -d '' HARBOR_TEST_CMD <<'HARBOR_TEST_CMD_EOF'\ntrue\nHARBOR_TEST_CMD_EOF\n"
+    source_input = {"contract": {"grader_uid": 10002}, "tests": {"test.sh": native_test.encode().hex()}}
+    bootstrap_input = {
+        "path": grader_warmup.SOURCE_INPUT,
+        "source": {
+            "kind": "inline_file",
+            "content_base64": base64.b64encode(zlib.compress(json.dumps(source_input).encode())).decode(),
+        },
     }
     return {
         "id": "fixture",
@@ -39,7 +49,7 @@ def archived_task(base: str) -> dict:
         "answer_type": "workspace_state",
         "answer_format": {"kind": "plain_text"},
         "environment_requirements": {"setup_commands": [setup]},
-        "resources": {"verifier": [resource]},
+        "resources": {"verifier": [resource, bootstrap_input]},
         "grader": {"kind": "none", "reason": "native harness"},
         "tags": ["harbor"],
     }
@@ -93,7 +103,7 @@ def test_solver_checkout_contains_base_tree_and_no_later_objects(tmp_path):
     assert hashlib.sha256(row["task_spec"].encode()).hexdigest() == row["task_sha256"]
     repaired = json.loads(row["task_spec"])
     (command,) = repaired["environment_requirements"]["setup_commands"]
-    (resource,) = repaired["resources"]["verifier"]
+    (resource,) = (r for r in repaired["resources"]["verifier"] if r["path"] == "task.toml")
     manifest = base64.b64decode(resource["source"]["content_base64"]).decode()
     assert tomllib.loads(manifest)["environment"]["setup"]["command"] == command
     assert repaired["id"] == task["id"] and repaired["grader"] == task["grader"] and repaired["tags"] == task["tags"]
@@ -126,3 +136,20 @@ def test_solver_checkout_contains_base_tree_and_no_later_objects(tmp_path):
         assert subprocess.run(["git", "cat-file", "-e", obj], cwd=checkout).returncode != 0
     (checkout / "source").write_text("solver edit\n")
     assert git("diff", "--name-only", cwd=checkout) == "source"
+
+
+def test_grader_warmup_runs_the_test_command_as_the_grader_in_a_workspace_copy(tmp_path, monkeypatch):
+    workspace = tmp_path / "testbed"
+    workspace.mkdir()
+    (workspace / "source").write_text("base\n")
+    report = tmp_path / "report"
+    test_command = f"""printf '%s|%s|%s' "$HOME" "$(cat source)" 'quoted "$x"' > {report} && touch created"""
+    monkeypatch.setattr(grader_warmup, "TESTBED", str(workspace))
+    # setpriv needs root; the stub drops its options and runs the command as the current user.
+    stub = 'setpriv() { while [ "${1#--}" != "$1" ]; do shift; done; "$@"; }\nexport -f setpriv\n'
+    script = stub + grader_warmup.warmup_script(test_command, 10002)
+
+    subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], check=True, capture_output=True)
+
+    assert report.read_text() == f'{grader_warmup.GRADER_HOME}|base|quoted "$x"'
+    assert sorted(p.name for p in workspace.iterdir()) == ["source"]
