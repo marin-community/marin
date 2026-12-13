@@ -181,17 +181,20 @@ def test_latest_resumes_committed_step_during_next_callback_save(tmp_path, train
         retry.load_checkpoints()
 
 
-def test_latest_reports_lost_progress_after_interrupted_first_save(tmp_path, trainer_factory, caplog):
+def test_latest_reports_lost_progress_after_interrupted_first_save(tmp_path, trainer_factory):
     policy = tmp_path / "global_step_5/policy"
     policy.mkdir(parents=True)
     (policy / "shard.distcp").write_bytes(b"partial")
-    sink = logger.add(caplog.handler, level="ERROR", format="{message}")
+    errors = []
+    sink = logger.add(lambda message: errors.append(message.record["extra"]), level="ERROR")
     try:
         assert trainer_factory(tmp_path).load_checkpoints() == (0, None)
     finally:
         logger.remove(sink)
-    assert "global_step_5" in caplog.text
-    assert LATEST_CHECKPOINT_FILE in caplog.text
+    assert any(
+        error.get("checkpoint_dir") == "global_step_5" and error.get("marker") == str(tmp_path / LATEST_CHECKPOINT_FILE)
+        for error in errors
+    )
 
 
 def test_missing_starting_checkpoint_is_an_error(tmp_path, trainer_factory):

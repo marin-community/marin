@@ -2960,10 +2960,10 @@ class RayPPOTrainer:
                 directories = list_checkpoint_dirs(root, strict=True) if io.exists(root) else []
                 if directories:
                     logger.error(
-                        "Found {} but no checkpoint marker at {}. Cannot recover these updates. "
+                        "Found {checkpoint_dir} but no checkpoint marker at {marker}. Cannot recover these updates. "
                         "Starting training from global_step 0.",
-                        max(directories, key=extract_step_from_path),
-                        latest_checkpoint_file,
+                        checkpoint_dir=max(directories, key=extract_step_from_path),
+                        marker=latest_checkpoint_file,
                     )
                 else:
                     logger.info("No checkpoint at {}. Starting training from global_step 0.", root)
