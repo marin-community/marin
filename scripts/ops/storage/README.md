@@ -78,7 +78,7 @@ queries.
 | `CoreWeaveStorageQuotaExceeded` | Usage is above the zone quota for 5 minutes | Critical, `#marin-alerts` |
 | `CoreWeaveStorageQuotaPredicted` | The usage trend gets above the quota in 24 hours | Warning, `#marin-alerts`, again after 4 hours |
 | `CoreWeaveStorageHeadroomLow` | The usage trend gets above the quota in 72 hours, and usage is below the quota | Warning, `#marin-alerts`, daily 15:00–16:00 `America/Los_Angeles` |
-| `CoreWeaveStorageTelemetryMissing` | The usage metric has no samples for 12 hours, or the API returns an error | Warning, `#marin-alerts` |
+| `CoreWeaveStorageTelemetryMissing` | The usage metric has no samples for 12 hours, a zone has usage but no active quota, or the API returns an error | Warning, `#marin-alerts` |
 
 The trend is the faster positive slope (`deriv`) of the zone usage over the
 last 24 hours and over the last 72 hours, with one point each hour. If the
@@ -115,5 +115,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 A 302 to `console.coreweave.com/login` shows that CoreWeave rejected the token.
 Cloudflare in front of the API rejects the `Python-urllib` User-Agent (error
 1010). `curl` and Grafana do not have this problem.
+
+When the alert has the label `missing="quota"`, the quota alerts cannot evaluate
+that zone. Compare the zone with the active quotas on the [CoreWeave quota page].
 
 [CoreWeave quota page]: https://docs.coreweave.com/products/storage/object-storage/manage-quotas

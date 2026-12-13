@@ -384,6 +384,20 @@ def test_coreweave_storage_alert_routes():
     assert not headroom_route.get("mute_time_intervals")
 
 
+def test_storage_telemetry_alert_finds_each_zone_that_the_quota_alerts_cannot_divide():
+    """A zone with usage but no quota gives the quota alerts no data, and their NoData state is OK."""
+    rules = {rule["uid"]: rule for rule in _rules()}
+
+    def expr(uid: str) -> str:
+        return " ".join(rules[uid]["data"][0]["model"]["expr"].split())
+
+    quota = expr("coreweave-storage-capacity").split(" / ", 1)[1]
+    for uid in ("coreweave-storage-growth", "coreweave-storage-headroom"):
+        assert f"/ {quota}" in expr(uid), uid
+    usage_zones = 'count by (zone, storage_class) (billing:object_storage_used_bytes:total{storage_class="STANDARD"})'
+    assert f"{usage_zones} unless on (zone, storage_class) {quota}" in expr("coreweave-storage-telemetry-stale")
+
+
 def test_each_contact_point_posts_one_slack_message_with_the_environment_token():
     """A second receiver would post a duplicate message, and a literal token would be a committed secret."""
     points = {point["name"]: point for point in _load(ALERTING / "contact-points.yaml")["contactPoints"]}

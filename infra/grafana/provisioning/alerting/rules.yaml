@@ -729,8 +729,9 @@ groups:
   # CoreWeave bucket usage and zone quotas come from the CoreWeave Prometheus
   # API (datasource coreweave-observe). Each query is an instant vector with
   # the labels zone and storage_class. An empty result is NoData, and NoData is
-  # OK. TelemetryMissing alerts when the usage series stops for 12 hours. An
-  # API failure (for example, an expired token) is an error, and it alerts.
+  # OK. TelemetryMissing alerts when the usage series stops for 12 hours, or
+  # when a zone has usage but no active quota. An API failure (for example,
+  # an expired token) is an error, and it alerts.
   # Each forecast uses the faster positive linear trend over 24 or 72 hours.
   - orgId: 1
     name: coreweave-storage
@@ -903,8 +904,11 @@ groups:
           severity: warning
           notification: slack
         annotations:
-          summary: "CoreWeave storage telemetry has not been collected in 12 hours"
-          runbook_url: https://github.com/marin-community/marin/blob/main/scripts/ops/storage/README.md
+          summary: >-
+            {{ if eq $labels.missing "quota" }}{{ $labels.zone }} / {{ $labels.storage_class }}:
+            CoreWeave storage has usage but no active quota, so the quota alerts cannot evaluate{{ else }}CoreWeave
+            storage usage telemetry has not been collected in 12 hours{{ end }}
+          runbook_url: https://github.com/marin-community/marin/blob/main/scripts/ops/storage/README.md#coreweave-storage-telemetry
         data:
           - refId: A
             relativeTimeRange: { from: 600, to: 0 }
@@ -914,8 +918,22 @@ groups:
               datasource: { type: prometheus, uid: coreweave-observe }
               instant: true
               range: false
+              # The second branch finds each zone that has usage but no
+              # quota series. The quota alerts divide by that quota, so they
+              # get no data for that zone.
               expr: >-
-                absent_over_time(billing:object_storage_used_bytes:total{storage_class="STANDARD"}[12h])
+                label_replace(
+                  absent_over_time(billing:object_storage_used_bytes:total{storage_class="STANDARD"}[12h]),
+                  "missing", "usage", "", ""
+                )
+                or label_replace(
+                  count by (zone, storage_class) (billing:object_storage_used_bytes:total{storage_class="STANDARD"})
+                  unless on (zone, storage_class)
+                  max by (zone, storage_class) (label_replace(cwobject_quota_info{active="true",
+                  measurement_type="MEASUREMENT_TYPE_USAGE_BYTES", storage_class="STANDARD"},
+                  "zone", "$1", "quota_zone", "(.+)")),
+                  "missing", "quota", "", ""
+                )
           - refId: C
             datasourceUid: __expr__
             model:
