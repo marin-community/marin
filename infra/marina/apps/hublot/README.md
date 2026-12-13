@@ -104,6 +104,30 @@ The signal definitions in `web/src/contracts.js` drive both the browser charts
 and the server predicates. Run `npm run sync-query-contract` in `web/` after
 changing a signal. The app build checks the generated Python contract.
 
+## Run sidecar
+
+A run can serve its own Hublot from its Iris task. Start the sidecar as a
+background process beside the run's entry point, from the repository root:
+
+```sh
+python -m infra.marina.apps.hublot.backend.sidecar \
+  --run /user/job --archive s3://bucket/path/run-records
+```
+
+The sidecar registers the Iris endpoint `hublot`. Open
+`/proxy/<namespace>.hublot/` on the Iris dashboard origin, for example
+`https://iris.oa.dev/proxy/user.job.hublot/`. That link opens the run's
+**Rollouts** view.
+
+The sidecar reads the task's regional Finelog store, because the federation
+hub admits only controller tokens. It reads rollouts from `--archive` and does
+not look up the archive in Finelog. It runs the `build_command` from
+`applet.toml` in a background thread, with the task image's Node. The API
+serves during the build. The page shows a build message until the build
+finishes. A build failure writes a warning to the task log, and the page stays
+unavailable. The sidecar runs in its own process, so a Hublot failure does not
+stop the run. The job needs egress to `registry.npmjs.org` for `npm ci`.
+
 ## Validate and release
 
 ```sh

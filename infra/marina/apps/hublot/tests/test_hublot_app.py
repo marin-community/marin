@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from threading import Event
 from time import time
@@ -476,6 +477,17 @@ def test_measured_duration_sort_keeps_zero_and_pages_into_pinned_failures(
 
 def test_rollouts_without_catalog_or_startup_record_are_unavailable(api: TestClient) -> None:
     assert rollout_page(api)["state"] == "absent"
+
+
+def test_fixed_archive_serves_rollouts_without_a_catalog_or_startup_record(
+    telemetry: Table, finelog_url: str, archive_storage: SimulatedS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(queries, "PAGE_ROWS", 2)
+    fixed = app.hublot_api(
+        partial(app._connect, finelog_url), finelog_key=finelog_url, archive_root=StoragePath(ARCHIVE)
+    )
+    with TestClient(fixed) as client:
+        assert rollout_page(client)["total"] == 28
 
 
 def test_rollout_detail_uses_the_snapshot_shown_in_the_table(

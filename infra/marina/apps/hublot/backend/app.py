@@ -10,11 +10,12 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import wait
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import Annotated, Any, Literal, Protocol, TypedDict, cast
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -591,14 +592,30 @@ def _read_metrics(
 
 
 def create_api(_services: Services) -> FastAPI:
+    url = os.environ.get("HUBLOT_FINELOG_URL")
+    return hublot_api(partial(_connect, url), finelog_key=url)
+
+
+def hublot_api(
+    connect: Callable[[int], LogClient], *, finelog_key: str | None, archive_root: StoragePath | None = None
+) -> FastAPI:
+    """Build the Hublot API.
+
+    Args:
+        connect: Opens a Finelog client with the given RPC timeout in milliseconds.
+        finelog_key: Identifies the Finelog deployment in shared process caches.
+        archive_root: Serves rollouts from this archive for every resolved run instead of
+            finding the run's archive through Finelog. A sidecar that serves one run sets it.
+    """
     configure_coreweave_s3()
     api = FastAPI(openapi_url=None)
-    url = os.environ.get("HUBLOT_FINELOG_URL")
-    client = process_cache.get_or_create("hublot.finelog.v1", (url, RPC_TIMEOUT), lambda: _connect(url))
+    client = process_cache.get_or_create(
+        "hublot.finelog.v1", (finelog_key, RPC_TIMEOUT), lambda: connect(RPC_TIMEOUT * 1000)
+    )
     slot = process_cache.get_or_create("hublot.read_slot", (), lambda: threading.BoundedSemaphore(1))
     # Keep a plain, typed record that all loaded app revisions can share.
-    pace = process_cache.get_or_create("hublot.sample_pace", (url,), lambda: ReadPace(next_start=0.0))
-    indexes = process_cache.get_or_create("hublot.rollout_indexes.v5", (url,), rollouts.RolloutIndexes)
+    pace = process_cache.get_or_create("hublot.sample_pace", (finelog_key,), lambda: ReadPace(next_start=0.0))
+    indexes = process_cache.get_or_create("hublot.rollout_indexes.v5", (finelog_key,), rollouts.RolloutIndexes)
 
     @contextmanager
     def finelog_reader(*, background: bool = False) -> Iterator[ReadRows]:
@@ -613,7 +630,7 @@ def create_api(_services: Services) -> FastAPI:
             if timeout <= 0 or timeout > remaining:
                 raise _read_timeout()
             try:
-                connection = closing(_connect(url, timeout * 1000)) if timeout < RPC_TIMEOUT else nullcontext(client)
+                connection = closing(connect(timeout * 1000)) if timeout < RPC_TIMEOUT else nullcontext(client)
                 with connection as query_client:
                     return query_client.query(sql, max_rows=max_rows).to_pylist()
             except TimeoutError as error:
@@ -659,8 +676,10 @@ def create_api(_services: Services) -> FastAPI:
         run, date, commit_id = lookup
         with finelog_reader() as read:
             match = _resolve_execution(read, run, _search_window(date), date)
-        with finelog_reader() as read:
-            root = _rollout_archive_path(read, match, int(time.time() * 1000))
+        root = archive_root
+        if root is None:
+            with finelog_reader() as read:
+                root = _rollout_archive_path(read, match, int(time.time() * 1000))
         return archive.open_archive(root, commit_id=commit_id) if root is not None else None
 
     def prepare_rollouts(lookup: rollouts.RunLookup) -> rollouts.RolloutSummary | JSONResponse:
