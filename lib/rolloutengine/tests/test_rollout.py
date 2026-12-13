@@ -107,6 +107,7 @@ from rolloutengine.models import (
     MachineReady,
     ModelTurn,
     ModelTurnCompleted,
+    ModelTurnTimeout,
     OverlappingModelRequest,
     Prompt,
     RolloutContractError,
@@ -4346,7 +4347,7 @@ async def test_a_turn_after_the_model_turn_deadline_is_a_model_failure(answers):
         await RolloutEngine(ShellboxContext(), shell_harnesses()).run_task(
             rollout_spec(arithmetic_task(), model_turn_timeout=0.05), model
         )
-    assert (caught.value.operation, type(caught.value.__cause__)) == (RolloutOperation.MODEL, TimeoutError)
+    assert (caught.value.operation, type(caught.value.__cause__)) == (RolloutOperation.MODEL, ModelTurnTimeout)
     assert caught.value.rollout.conversations[-1].steps == ()
 
 

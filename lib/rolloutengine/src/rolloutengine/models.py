@@ -315,6 +315,10 @@ class GradedRolloutInterrupted(RolloutInterrupted):
         return type(self), (self.rollout, self.operation, self.grade, self.grade_source)
 
 
+class ModelTurnTimeout(TimeoutError):
+    """The model did not finish a turn within ``RolloutLimits.model_turn_timeout``."""
+
+
 class RolloutEnded(Exception):
     """The attempt permits no more model requests. After a failed model request, the model's error is the cause."""
 
