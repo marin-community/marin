@@ -768,7 +768,7 @@ def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
         ]
     )
     (venv,) = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].task_venvs.values()
-    assert venv.packages == ("torch==2.5.1+cpu",)
+    assert venv.packages == ("pytest-json-ctrf==0.3.5", "pytest==8.4.1", "torch==2.5.1+cpu")
     assert venv.install == (
         f"uv venv {venv.prefix} && uv pip install --python {venv.python}"
         " --extra-index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu"

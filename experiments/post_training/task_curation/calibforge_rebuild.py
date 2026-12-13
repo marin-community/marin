@@ -499,11 +499,12 @@ cannot fit the provider's 5 GB snapshot cap."""
 
 
 def _tb2_package_pins(packages: Iterable[str]) -> tuple[str, ...]:
-    """The tb2 interpreter's package pins, with torch resolved to the CPU wheel."""
-    return tuple(
-        f"torch=={match.group(1)}+cpu" if (match := re.fullmatch(r"torch==([0-9][0-9.]*)", package)) else package
-        for package in packages
-    )
+    """The tb2 venv's package pins: the grader's pytest set plus torch on the CPU wheel."""
+    resolved = {"pytest==8.4.1", "pytest-json-ctrf==0.3.5"}
+    for package in packages:
+        match = re.fullmatch(r"torch==([0-9][0-9.]*)", package)
+        resolved.add(f"torch=={match.group(1)}+cpu" if match else package)
+    return tuple(sorted(resolved))
 
 
 def _tb2_install(packages: tuple[str, ...], *, python: str) -> str:
@@ -599,14 +600,24 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
         if task.needs.uvx_specs:
             uvx_binary = "uvx" if task.base_ref.startswith(TB2_BASE) else '"$HOME/.local/bin/uvx"'
             base.uvx_warms.update(f"{uvx_binary} {spec} pytest --version" for spec in task.needs.uvx_specs)
-        if task.base_ref.startswith(TB2_BASE) and task.drops_dependency_runs:
-            packages = _tb2_package_pins(
-                (
-                    *pip_packages_of(task.dependency_commands),
-                    *(p for command in task.needs.pip_commands for p in pip_packages(command)),
-                    *sorted(task.needs.imported_packages),
-                )
+        if (
+            task.base_ref.startswith(TB2_BASE)
+            and task.drops_dependency_runs
+            and (task.needs.pip_commands or task.needs.imported_packages)
+        ):
+            # One venv per package set, with one pin per package name; the grader's
+            # grade-time pin wins over the recipe's agent pin, and the import scan
+            # fills only what neither declares.
+            named = {package.partition("==")[0]: package for package in pip_packages_of(task.dependency_commands)}
+            named.update({package.partition("==")[0]: package for package in task.needs.imported_packages})
+            named.update(
+                {
+                    package.partition("==")[0]: package
+                    for command in task.needs.pip_commands
+                    for package in pip_packages(command)
+                }
             )
+            packages = _tb2_package_pins(named.values())
             if packages:
                 base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
             continue
@@ -1317,7 +1328,8 @@ def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
         imported = frozenset()
     else:
         declared = {p for command in needs.pip_commands for p in pip_packages(command)}
-        imported = frozenset(package for package in imported if package not in declared)
+        declared_names = {package.partition("==")[0] for package in declared}
+        imported = frozenset(package for package in imported if package.partition("==")[0] not in declared_names)
     return base_ref, GradeTimeNeeds(needs.apt_packages, needs.installs_uv, needs.pip_commands, needs.uvx_specs, imported)
 
 
