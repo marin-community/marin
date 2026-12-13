@@ -23,8 +23,8 @@ def extract_gpqa_answer(response: str) -> str:
     """Return the last boxed A-D, else the first A-D after the last answer trigger, else the last A-D.
 
     The prompt asks for the letter in ``\\boxed{}``. Without a box this follows Qwen2.5-Math's
-    ``choice_answer_clean`` minus its few-shot first-paragraph split, and returns the stripped
-    reply when it holds no A-D.
+    ``choice_answer_clean`` minus its few-shot first-paragraph split. With no A-D it returns the
+    stripped text after the last trigger, or the whole stripped reply if no trigger appears.
     """
     boxed = GPQA_BOXED_LETTER.findall(response)
     if boxed:
