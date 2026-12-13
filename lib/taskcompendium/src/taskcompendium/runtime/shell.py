@@ -122,7 +122,7 @@ async def run_shell_call(
     result = await machine.run(
         Command(("bash", "-c", command), cwd=cwd, timeout=timeout, output_limit_bytes=output_limit_bytes)
     )
-    observation = {
+    observation: dict[str, object] = {
         "exit_code": result.exit_code,
         "reason": result.reason.value,
         "stdout": result.stdout.decode(errors="replace"),
