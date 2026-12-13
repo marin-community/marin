@@ -16,7 +16,9 @@ kernels attend only the kept keys and carry the linear part as a recurrent state
 
 The router gets no gradient from the LM loss (``keep`` is a hard threshold). It is trained by an auxiliary loss on
 detached inputs, ``approx_weight * KL(P_exp || P_mix) + budget_lambda * max(target_lin - lin_frac, 0)^2``, whose
-gradient is injected at the layer output (``inject_aux_grad``) so it needs no plumbing into the training loss.
+gradient is injected into the backward (``inject_aux_grad``) so it needs no plumbing into the training loss. The
+budget's ``lin_frac`` is per sequence; the paper pools it over every layer and KV group (``pooled_budget_loss``,
+computed by the caller from each layer's per-sequence fractions), or it can be taken per layer.
 """
 
 import functools
@@ -40,6 +42,9 @@ class ArkAuxOptions(NamedTuple):
     """Weight of the approximation KL (the repo's ``alignment_weight``)."""
     num_queries: int
     """Query positions sampled per sequence for the KL."""
+    pool_budget: bool
+    """The caller applies the budget pooled over layers (``pooled_budget_loss``), so the layer's own aux is the KL
+    alone; otherwise the aux adds this layer's budget term."""
 
 
 def feature_map(x: jax.Array) -> jax.Array:
@@ -145,14 +150,16 @@ def ark_router_aux(
     budget_lambda: jax.Array,
     options: ArkAuxOptions,
 ) -> tuple[jax.Array, dict[str, jax.Array]]:
-    """The router's auxiliary loss and its logging stats. Every input but ``router_logit [B, H, S]`` is detached
-    here, so the loss trains only the router.
+    """The router's auxiliary loss, its logging stats, and the per-sequence linear fraction ``[B]`` (hard value,
+    straight-through gradient into the router). Every input but ``router_logit [B, H, S]`` is detached here, so
+    the loss trains only the router.
 
     ``positions [B, Q]`` are the sampled query positions. For each, the KL is between the full softmax
     distribution ``P_exp`` (every valid key on the exponential kernel) and the routed mixture
     ``P_mix ∝ r_j P_exp_j + (1 - r_j) P_lin_j`` with ``r = sigmoid(router_logit)`` and ``P_lin`` every key on the
-    linear kernel. The budget term is per sequence, ``max(target_lin - lin_frac, 0)^2``, on the hard linear
-    fraction with a straight-through gradient through ``sigmoid(-router_logit)``."""
+    linear kernel. The budget term (unless ``options.pool_budget``) is this layer's, per sequence,
+    ``max(target_lin - lin_frac, 0)^2``, on the hard linear fraction with a straight-through gradient through
+    ``sigmoid(-router_logit)``."""
     q_exp, k_exp, q_lin, k_lin, log_decay = jax.lax.stop_gradient((q_exp, k_exp, q_lin, k_lin, log_decay))
     seq = q_exp.shape[2]
     cum = jnp.cumsum(log_decay.astype(jnp.float32), axis=-1)
@@ -181,19 +188,28 @@ def ark_router_aux(
     hard_lin = (router_logit <= ROUTER_THRESHOLD_LOGIT).astype(jnp.float32)
     lin_ste = soft_lin + jax.lax.stop_gradient(hard_lin - soft_lin)
     lin_frac_per_seq = jnp.mean(lin_ste, axis=(1, 2))
-    budget = jnp.mean(jnp.square(jnp.maximum(options.target_lin - lin_frac_per_seq, 0.0)))
-    lam = jax.lax.stop_gradient(budget_lambda)
-    aux = options.approx_weight * approx + lam * budget
+    aux = options.approx_weight * approx
+    stats = {}
+    if not options.pool_budget:
+        budget = pooled_budget_loss(lin_frac_per_seq[None], options.target_lin)
+        aux = aux + jax.lax.stop_gradient(budget_lambda) * budget
+        stats["budget_loss"] = jax.lax.stop_gradient(budget)
 
-    stats = {
+    stats |= {
         "approx_kl": jax.lax.stop_gradient(approx),
-        "budget_loss": jax.lax.stop_gradient(budget),
         "lin_frac": jnp.mean(hard_lin),
         "kv_frac_head": 1.0 - jnp.mean(hard_lin, axis=(0, 2)),
         "router_prob": jnp.mean(jax.nn.sigmoid(jax.lax.stop_gradient(router_logit).astype(jnp.float32))),
         "log_decay_head": jnp.mean(log_decay.astype(jnp.float32), axis=(0, 2)),
     }
-    return aux, stats
+    return aux, stats, lin_frac_per_seq
+
+
+def pooled_budget_loss(lin_frac: jax.Array, target_lin: float) -> jax.Array:
+    """The paper's budget term: ``lin_frac [L, B]`` (per layer and sequence, equal-sized layers) is pooled over the
+    layers per sequence, then ``mean_b max(target_lin - pooled_b, 0)^2``."""
+    pooled = jnp.mean(lin_frac, axis=0)
+    return jnp.mean(jnp.square(jnp.maximum(target_lin - pooled, 0.0)))
 
 
 @jax.custom_vjp
