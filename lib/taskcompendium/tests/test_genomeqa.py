@@ -28,6 +28,7 @@ from taskcompendium.pipeline.models import RawRow
         ("### Analysis\nB fits.\n### Answer\nB. No", "B"),
         ("### Answer\n**B**", "B"),
         ("Option B — the second choice", "B"),
+        ("### 回答\n\n回答\uff1aB", "B"),
         ("### Answer\nA variant is unlikely, so I pick B", ""),
     ],
 )

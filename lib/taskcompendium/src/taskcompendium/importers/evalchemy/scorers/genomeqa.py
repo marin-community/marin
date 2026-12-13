@@ -9,8 +9,8 @@ from verifyit.grade import Reward, scored
 from verifyit.modes.grade_mcq import WRAPPERS, answer_letters
 
 MACRO_METRIC = "genomeqa_macro"
-# A final line that leads with the chosen letter: "B", "B. No", "Option B — text", "**B**".
-LEADING_LETTER = re.compile(r"^(?i:option\s+)?([A-Z])(?:[.:]|\s+[-\u2013\u2014]|$)")
+# A final line that leads with the chosen letter: "B", "B. No", "Option B — text", "**B**", or a Chinese "回答" line.
+LEADING_LETTER = re.compile(r"^(?:(?i:option)\s+|(?:回答|答案)\s*[:\uff1a]\s*)?([A-Z])(?:[.:]|\s+[-\u2013\u2014]|$)")
 
 
 def _final_line_answer(selected: str) -> str:
