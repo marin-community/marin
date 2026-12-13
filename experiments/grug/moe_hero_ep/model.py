@@ -40,7 +40,6 @@ from levanter.grug.attention import (
     DEFAULT_CONTEXT_ATTENTION_LAYOUT,
     AttentionMask,
     ContextAttentionLayout,
-    Fa4ContextHalo,
     GrugAttentionImplementation,
     RotaryConfig,
     align_kv_heads,
@@ -790,7 +789,12 @@ class CausalSelfAttention(eqx.Module):
         v_local = v
         if seq_axis is not None:
             q = _reshard_sequence_axis(q, seq_axis)
-            kv_axis = seq_axis if isinstance(mask, AttentionMask) and mask.fa4_halo is not None else None
+            use_halo = (
+                isinstance(mask, AttentionMask)
+                and mask.context_halo is not None
+                and self.cfg.attention_implementation in ("gpu_fa4_cute", "gpu_fa4_cute_sm100")
+            )
+            kv_axis = seq_axis if use_halo else None
             k = _reshard_sequence_axis(k, kv_axis)
             v = _reshard_sequence_axis(v, kv_axis)
         attn_out = attention(
@@ -1409,18 +1413,13 @@ class Transformer(eqx.Module):
         self,
         token_ids: Int[Array, "B S"],
         mask: AttentionMask | jax.Array | None = None,
-        *,
-        packed_document_length: int | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
-        if mask is None:
-            mask = AttentionMask.causal()
-
         cfg = self.config
         hidden = _embedding_gather(self.token_embed, token_ids)
         hidden = self.embed_gated_norm(self.embed_norm(hidden))
 
         # Local layers use a sliding window; every global_every-th layer is full causal.
-        segment_ids = None
+        long_mask = AttentionMask.causal()
         if isinstance(mask, AttentionMask) and mask.segment_ids is not None:
             # Pin the per-token [B, S] segment ids batch-sharded before they enter the layer-scan
             # and use one array for both sides of self-attention. Resharding the original tuple
@@ -1428,9 +1427,9 @@ class Transformer(eqx.Module):
             # is pinned to device 0.
             q_segment_ids, _ = mask.segment_ids
             q_segment_ids = _batch_reshard(q_segment_ids)
-            segment_ids = (q_segment_ids, q_segment_ids)
-        short_mask = AttentionMask(is_causal=True, sliding_window=cfg.sliding_window, segment_ids=segment_ids)
-        long_mask = AttentionMask(is_causal=True, sliding_window=None, segment_ids=segment_ids)
+            long_mask = AttentionMask(
+                is_causal=True, segment_ids=(q_segment_ids, q_segment_ids), context_halo=mask.context_halo
+            )
 
         if cfg.remat_mode == "save_moe":
             remat_policy = jax.checkpoint_policies.save_only_these_names(*MOE_REMAT_SAVE_NAMES)
@@ -1460,17 +1459,8 @@ class Transformer(eqx.Module):
             long_mask, batch_size=batch_size, seq_len=seq_len, sliding_window=None
         )
         short_lower_bounds, _ = fa4_cute_segment_bounds(
-            short_mask, batch_size=batch_size, seq_len=seq_len, sliding_window=cfg.sliding_window
+            long_mask, batch_size=batch_size, seq_len=seq_len, sliding_window=cfg.sliding_window
         )
-        # Bound the K/V exchange for this batch. Longer documents use the full layout.
-        halo = None
-        if (
-            packed_document_length is not None
-            and segment_ids is not None
-            and _seq_axis(get_abstract_mesh()) is not None
-            and cfg.attention_implementation in ("gpu_fa4_cute", "gpu_fa4_cute_sm100")
-        ):
-            halo = Fa4ContextHalo.from_segments(segment_ids[0], long_lower_bounds, length=packed_document_length)
         # The bounds hold global key positions, so a context-parallel run splits them along
         # the sequence exactly like Q.
         bounds_spec = P(_BATCH_AXES, _seq_axis(get_abstract_mesh()))
@@ -1485,11 +1475,9 @@ class Transformer(eqx.Module):
         ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
             layer, layer_use_long_mask = scan_inputs
             use_long = jnp.asarray(layer_use_long_mask, dtype=jnp.bool_)
-            lower_bounds = jnp.where(use_long, long_lower_bounds, short_lower_bounds)
-            layer_halo = None
-            if halo is not None:
-                layer_halo = dataclasses.replace(halo, window=cfg.sliding_window, use_window=halo.ordered & ~use_long)
-            layer_mask = long_mask.with_fa4_bounds(lower_bounds, valid, halo=layer_halo)
+            layer_mask = long_mask.for_layer(
+                long_lower_bounds, short_lower_bounds, valid, window=cfg.sliding_window, use_global=use_long
+            )
             return eqx.filter_checkpoint(layer, policy=remat_policy)(
                 carry_hidden,
                 layer_mask,
@@ -1542,13 +1530,12 @@ class Transformer(eqx.Module):
         loss_weight: Float[Array, "B S"] | None,
         *,
         mask: AttentionMask | jax.Array | None = None,
-        packed_document_length: int | None = None,
         reduction: str = "mean",
         logsumexp_weight: float | None = None,
         loss_dtype: jnp.dtype = jnp.float32,
         return_router_metrics: bool = False,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
-        hidden, router_metrics = self(token_ids, mask=mask, packed_document_length=packed_document_length)
+        hidden, router_metrics = self(token_ids, mask=mask)
         labels = jnp.pad(token_ids[:, 1:], ((0, 0), (0, 1))).astype(jnp.int32)
         if loss_weight is not None:
             loss_weight = loss_weight.astype(loss_dtype)

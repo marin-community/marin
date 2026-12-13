@@ -19,7 +19,9 @@ from levanter.grug.attention._core import (
     DEFAULT_CONTEXT_ATTENTION_LAYOUT,
     AttentionMask,
     ContextAttentionLayout,
-    Fa4ContextHalo,
+    ContextHalo,
+    _replicate_metadata,
+    _replicate_sequence_axis,
 )
 from levanter.grug.attention._fa4_cute_backend import fa4_cute_attention_forward
 from levanter.grug.attention._fa4_cute_config import (
@@ -30,13 +32,6 @@ from levanter.grug.attention._fa4_cute_config import (
     sm100_flash4_cute_kernel_config,
 )
 from levanter.sharding import partition_spec_of, partitioned_dims
-
-
-def _replicate_metadata(x: jax.Array) -> jax.Array:
-    mesh = get_abstract_mesh()
-    if mesh is None or mesh.empty:
-        return x
-    return reshard(x, P(None, None))
 
 
 def _batched_segment_ids(segment_ids: jax.Array, *, batch_size: int, seq_len: int) -> jax.Array:
@@ -52,19 +47,6 @@ def _batched_segment_ids(segment_ids: jax.Array, *, batch_size: int, seq_len: in
     else:
         raise ValueError(f"segment_ids must be 1D or 2D, got ndim={segment_ids.ndim}")
     return _replicate_sequence_axis(segment_ids)
-
-
-def _replicate_sequence_axis(x: jax.Array) -> jax.Array:
-    """Replicate a ``[B, S]`` metadata array over sequence, preserving batch sharding."""
-    # A singleton batch cannot be physically partitioned. Remove its unit-mesh
-    # labels before slicing: JAX drops them on [1, 1] slices but retains them on
-    # [1, S] slices, otherwise making adjacent-position concatenation ill-typed.
-    if x.shape[0] == 1:
-        return _replicate_metadata(x)
-    spec = partition_spec_of(x)
-    if spec is None or len(spec) < 2 or spec[1] is None:
-        return x
-    return reshard(x, P(spec[0], None))
 
 
 def _segment_starts(segment_ids: jax.Array) -> jax.Array:
@@ -221,19 +203,6 @@ def _validate_head_layout(q: jax.Array, k: jax.Array, *, backend_name: str) -> N
         raise ValueError(f"{backend_name} requires Hq divisible by Hkv, got q={q.shape}, k={k.shape}")
 
 
-def _prepend_kv_halo(x: jax.Array, axis: str, *, shards: int, length: int) -> jax.Array:
-    """Prepend preceding shards' suffixes. The transpose returns each suffix's gradient to its owner."""
-    local_len = x.shape[1]
-    pieces = []
-    for distance in range(math.ceil(length / local_len), 0, -1):
-        width = min(local_len, length - (distance - 1) * local_len)
-        # As in short_conv, no wraparound. The first ranks receive zeros
-        # before the beginning of the sequence, excluded by the lower bounds.
-        shift = [(src, src + distance) for src in range(shards - distance)]
-        pieces.append(jax.lax.ppermute(x[:, -width:], axis, shift))
-    return jnp.concatenate([*pieces, x], axis=1)
-
-
 def _fa4_cute_attention_forward_sharded(
     q: jax.Array,
     k: jax.Array,
@@ -244,7 +213,7 @@ def _fa4_cute_attention_forward_sharded(
     sm_scale: float,
     kernel_config: Flash4CuteKernelConfig,
     context_layout: ContextAttentionLayout,
-    halo: Fa4ContextHalo | None = None,
+    halo: ContextHalo | None = None,
 ) -> jax.Array:
     # Check global lengths before shard_map replaces Q with one rank's query slice.
     if q.shape[1] != k.shape[1]:
@@ -361,23 +330,20 @@ def _fa4_cute_attention_forward_sharded(
         )
 
     axis = kv_axes[0]
-    length, window = halo.length, halo.window
 
     @shard_map(mesh=mesh, out_specs=output_spec, check_vma=False)
-    def _packed_attention(q_local, k_local, v_local, lower, active, fits, use_window):
-        def full():
-            keys = jax.lax.all_gather(k_local, axis, axis=1, tiled=True)
-            values = jax.lax.all_gather(v_local, axis, axis=1, tiled=True)
+    def _packed_attention(q_local, k_local, v_local, lower, active, plan):
+        def full(keys, values):
             return _full_attention(q_local, keys, values, lower, active)
 
-        def bounded(history):
+        def bounded(keys, values, history):
             # Preserve contiguous Q. Translate the global bounds into the
             # compact K/V frame, where query zero follows the left halo.
             origin = jax.lax.axis_index(axis) * q_local.shape[1] - history
             return fa4_cute_attention_forward(
                 q_local,
-                _prepend_kv_halo(k_local, axis, shards=shards, length=history),
-                _prepend_kv_halo(v_local, axis, shards=shards, length=history),
+                keys,
+                values,
                 jnp.minimum(lower - origin, history + q_local.shape[1]),
                 active,
                 sm_scale=sm_scale,
@@ -385,18 +351,9 @@ def _fa4_cute_attention_forward_sharded(
                 q_offset=jnp.array([history], dtype=jnp.int32),
             )
 
-        remote = (shards - 1) * q_local.shape[1]
+        return plan.attend(k_local, v_local, axis=axis, shards=shards, full=full, bounded=bounded)
 
-        def packed_or_full():
-            if length >= remote:
-                return full()
-            return jax.lax.cond(fits, lambda: bounded(length), full)
-
-        if window is not None and window < remote:
-            return jax.lax.cond(use_window, lambda: bounded(window), packed_or_full)
-        return packed_or_full()
-
-    return _packed_attention(q, k, v, lower_bounds, valid, halo.enabled, halo.use_window)
+    return _packed_attention(q, k, v, lower_bounds, valid, halo)
 
 
 def _segmented_kernel_config(head_dim: int) -> Flash4CuteKernelConfig:
@@ -446,7 +403,7 @@ def _gpu_fa4_cute_attention(
         sm_scale=1.0 / math.sqrt(q.shape[-1]),
         kernel_config=kernel_config,
         context_layout=context_layout,
-        halo=mask.fa4_halo if isinstance(mask, AttentionMask) else None,
+        halo=mask.context_halo if isinstance(mask, AttentionMask) else None,
     )
 
 

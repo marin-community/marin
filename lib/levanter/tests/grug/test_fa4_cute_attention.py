@@ -3,7 +3,6 @@
 
 import itertools
 import math
-from dataclasses import replace
 from types import SimpleNamespace
 
 import jax
@@ -18,7 +17,6 @@ import levanter.grug.attention._fa4_cute_backend as fa4_cute_backend
 from levanter.grug.attention import (
     AttentionMask,
     ContextAttentionLayout,
-    Fa4ContextHalo,
     GrugAttentionImplementation,
     attention,
     gpu_fa4_cute_attention,
@@ -492,27 +490,26 @@ def test_fa4_packed_halo_and_full_fallback_match_outputs_and_gradients(monkeypat
             output = reference_attention(q, k, v, mask, logits_dtype=jnp.float32)
             return jnp.where((ids >= 0)[..., None, None], output, 0)
 
-        def packed(q, k, v, ids):
-            mask = AttentionMask.causal().with_segment_ids(ids)
+        def packed(q, k, v, ids, use_global):
+            mask = AttentionMask.causal().with_segment_ids(ids).with_context_halo(12)
             starts, valid = fa4_cute_segment_bounds(mask, batch_size=2, seq_len=32, sliding_window=None)
-            halo = Fa4ContextHalo.from_segments(ids, starts, length=12)
-            if window is not None:
-                halo = replace(halo, window=window, use_window=halo.ordered)
-            lower, _ = fa4_cute_segment_bounds(mask, batch_size=2, seq_len=32, sliding_window=window)
+            short, _ = fa4_cute_segment_bounds(mask, batch_size=2, seq_len=32, sliding_window=4)
+            layer_mask = mask.for_layer(starts, short, valid, window=4, use_global=use_global)
+            assert layer_mask.context_halo is not None
             return (
                 fa4_cute._gpu_fa4_cute_attention(
                     q,
                     k,
                     v,
-                    mask.with_fa4_bounds(lower, valid, halo=halo),
+                    layer_mask,
                     kernel_config=fa4_cute.sm100_flash4_cute_kernel_config(),
                     context_layout="zigzag",
                 ),
-                halo.enabled,
+                layer_mask.context_halo.fits,
             )
 
-        def gradients(q, k, v, ids, cotangent):
-            out, pullback, enabled = jax.vjp(lambda q, k, v: packed(q, k, v, ids), q, k, v, has_aux=True)
+        def gradients(q, k, v, ids, cotangent, use_global):
+            out, pullback, enabled = jax.vjp(lambda q, k, v: packed(q, k, v, ids, use_global), q, k, v, has_aux=True)
             return enabled, out, *pullback(cotangent)
 
         run = jax.jit(gradients)
@@ -530,20 +527,50 @@ def test_fa4_packed_halo_and_full_fallback_match_outputs_and_gradients(monkeypat
                 sharded = NamedSharding(mesh, P(None, "context"))
                 inputs = [jax.device_put(x, sharded) for x in (q, k, v)]
                 enabled, *actual = run(
-                    *inputs, jax.device_put(ids, NamedSharding(mesh, P())), jax.device_put(dout, sharded)
+                    *inputs, jax.device_put(ids, sharded), jax.device_put(dout, sharded), jnp.asarray(window is None)
                 )
             assert bool(enabled) == use_halo
             for got, want in zip(actual, expected, strict=True):
                 np.testing.assert_allclose(got, want, rtol=1e-5, atol=1e-5)
 
 
+@pytest.mark.multidevice
+def test_context_halo_exchanges_only_the_needed_history():
+    # Four ranks own four K/V rows each. Sum received rows to distinguish a
+    # short exchange from a full gather even when both give correct attention.
+    with use_test_devices(4) as devices:
+        mesh = Mesh(np.asarray(devices), ("context",), axis_types=(AxisType.Explicit,))
+        sharding = NamedSharding(mesh, P(None, "context"))
+        values = jax.device_put(np.arange(1, 17, dtype=np.float32)[None, :], sharding)
+
+        @jax.shard_map(mesh=mesh, out_specs=P("context"), check_vma=False)
+        def received(x, halo):
+            return halo.attend(
+                x,
+                x,
+                axis="context",
+                shards=4,
+                full=lambda k, v: v.sum()[None],
+                bounded=lambda k, v, history: v.sum()[None],
+            )
+
+        with jax.set_mesh(mesh):
+            packed = AttentionMask.causal().with_segment_ids(jnp.arange(16) // 6).with_context_halo(6)
+            np.testing.assert_array_equal(received(values, packed.context_halo), [10, 36, 75, 115])
+            long = AttentionMask.causal().with_segment_ids(jnp.zeros(16, jnp.int32)).with_context_halo(6)
+            local = long.with_sliding_window(2)
+            np.testing.assert_array_equal(received(values, local.context_halo), [10, 33, 57, 81])
+            global_mask = local.with_sliding_window(None)
+            np.testing.assert_array_equal(received(values, global_mask.context_halo), [136] * 4)
+
+
 @pytest.mark.parametrize("ids", [[0, 1, 0, 0], [3, -1, 3, 4], [2, 1, 1, 3]])
 def test_fa4_halo_rejects_unordered_or_discontinuous_segments(ids):
     segments = jnp.asarray([ids], dtype=jnp.int32)
-    bounds, _ = fa4_cute_segment_bounds(
-        AttentionMask.causal().with_segment_ids(segments), batch_size=1, seq_len=len(ids), sliding_window=None
-    )
-    assert not Fa4ContextHalo.from_segments(segments, bounds, length=4).enabled
+    mask = AttentionMask.causal().with_segment_ids(segments).with_context_halo(4)
+    assert mask.context_halo is not None
+    assert not mask.context_halo.ordered
+    assert not mask.context_halo.fits
 
 
 @pytest.mark.multidevice
@@ -564,7 +591,8 @@ def test_real_gpu_sm100_packed_halo_matches_full_attention():
         def gradients(q, k, v, dout, ids, *, bounded):
             mask = AttentionMask.causal().with_segment_ids(ids)
             starts, valid = fa4_cute_segment_bounds(mask, batch_size=1, seq_len=2048, sliding_window=None)
-            halo = Fa4ContextHalo.from_segments(ids, starts, length=768) if bounded else None
+            if bounded:
+                mask = mask.with_context_halo(768)
 
             def evaluate(q, k, v):
                 if not bounded:
@@ -573,7 +601,7 @@ def test_real_gpu_sm100_packed_halo_matches_full_attention():
                     q,
                     k,
                     v,
-                    mask.with_fa4_bounds(starts, valid, halo=halo),
+                    mask.with_fa4_bounds(starts, valid),
                     implementation="gpu_fa4_cute_sm100",
                 )
 
