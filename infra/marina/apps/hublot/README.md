@@ -111,7 +111,7 @@ background process beside the run's entry point, from the repository root:
 
 ```sh
 python -m infra.marina.apps.hublot.backend.sidecar \
-  --run /user/job --archive s3://bucket/path/run-records
+  --archive s3://bucket/path/run-records
 ```
 
 The sidecar registers the Iris endpoint `hublot`. Open
@@ -121,7 +121,8 @@ The sidecar registers the Iris endpoint `hublot`. Open
 
 The sidecar reads the task's regional Finelog store, because the federation
 hub admits only controller tokens. It reads rollouts from `--archive` and does
-not look up the archive in Finelog. It runs the `build_command` from
+not look up the archive in Finelog. It serves rollouts only for its own task
+attempt, which is the run's execution, and rejects other executions. It runs the `build_command` from
 `applet.toml` in a background thread, with the task image's Node. The API
 serves during the build. The page shows a build message until the build
 finishes. A build failure writes a warning to the task log, and the page stays

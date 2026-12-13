@@ -33,7 +33,7 @@ from rigging.connect import proxy_path
 from rigging.filesystem.storage_path import StoragePath
 from rigging.port_lease import allocate_tcp_port
 
-from .app import hublot_api
+from .app import RunArchive, hublot_api
 
 logger = logging.getLogger(__name__)
 
@@ -113,8 +113,7 @@ def sidecar_app(api: FastAPI, build: WebBuild, *, run: str) -> FastAPI:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--run", required=True, help="Iris job path or execution ID that the page opens")
-    parser.add_argument("--archive", required=True, help="FineStore rollout archive root of the run")
+    parser.add_argument("--archive", required=True, help="FineStore rollout archive root of this task's run")
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -123,21 +122,24 @@ def main() -> None:
 
     ctx = iris_ctx()
     job_info = get_job_info()
-    assert job_info is not None, "the Hublot sidecar runs inside an Iris task"
+    assert job_info is not None and job_info.attempt_uid, "the Hublot sidecar runs inside an Iris task attempt"
 
     def connect(timeout_ms: int) -> LogClient:
         # A task reaches its regional store; the federation hub admits only controller tokens.
         return LogClient.connect(LOG_SERVER_ENDPOINT_NAME, resolver=ctx.client.resolve_endpoint, timeout_ms=timeout_ms)
 
-    api = hublot_api(connect, finelog_key=LOG_SERVER_ENDPOINT_NAME, archive_root=StoragePath(arguments.archive))
+    # The run's entry point shares this task, so the run's execution is this task attempt.
+    job = job_info.job_id.to_wire()
+    run_archive = RunArchive(f"iris:{job_info.attempt_uid}", job, StoragePath(arguments.archive))
+    api = hublot_api(connect, finelog_key=LOG_SERVER_ENDPOINT_NAME, run_archive=run_archive)
     port = allocate_tcp_port(job_info.ports.get(ENDPOINT_NAME, 0))
     address = f"http://{job_info.advertise_host}:{port}"
     endpoint_id = ctx.registry.register(ENDPOINT_NAME, address, {"job_id": ctx.job_id.to_wire()})
     public = proxy_path(f"/{Namespace.from_job_id(ctx.job_id)}/{ENDPOINT_NAME}")
-    logger.info("Hublot for %s at Iris proxy path %s/", arguments.run, public)
+    logger.info("Hublot for %s at Iris proxy path %s/", run_archive.execution_uid, public)
     try:
         uvicorn.run(
-            sidecar_app(api, build, run=arguments.run),
+            sidecar_app(api, build, run=job),
             host=os.environ.get("IRIS_BIND_HOST", "0.0.0.0"),
             port=port,
             log_level="warning",

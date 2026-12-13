@@ -120,6 +120,15 @@ class TelemetryRead:
 
 
 @dataclass(frozen=True)
+class RunArchive:
+    """A rollout archive and the execution that wrote it."""
+
+    execution_uid: str
+    job: str
+    root: StoragePath
+
+
+@dataclass(frozen=True)
 class RunMatch:
     cluster: str
     execution_uid: str
@@ -597,7 +606,7 @@ def create_api(_services: Services) -> FastAPI:
 
 
 def hublot_api(
-    connect: Callable[[int], LogClient], *, finelog_key: str | None, archive_root: StoragePath | None = None
+    connect: Callable[[int], LogClient], *, finelog_key: str | None, run_archive: RunArchive | None = None
 ) -> FastAPI:
     """Build the Hublot API.
 
@@ -605,8 +614,8 @@ def hublot_api(
         connect: Opens a Finelog client with the given RPC timeout in milliseconds.
         finelog_key: Names the Finelog deployment that ``connect`` opens; process caches share
             clients and read pacing per deployment.
-        archive_root: Serves rollouts from this archive for every resolved run instead of
-            finding the run's archive through Finelog. A sidecar that serves one run sets it.
+        run_archive: Serves rollouts only for this archive's execution, from its archive, instead
+            of finding each run's archive through Finelog. A sidecar that serves one run sets it.
     """
     configure_coreweave_s3()
     api = FastAPI(openapi_url=None)
@@ -617,7 +626,7 @@ def hublot_api(
     # Keep a plain, typed record that all loaded app revisions can share.
     pace = process_cache.get_or_create("hublot.sample_pace", (finelog_key,), lambda: ReadPace(next_start=0.0))
     indexes = process_cache.get_or_create(
-        "hublot.rollout_indexes.v5", (finelog_key, archive_root), rollouts.RolloutIndexes
+        "hublot.rollout_indexes.v5", (finelog_key, run_archive), rollouts.RolloutIndexes
     )
 
     @contextmanager
@@ -679,10 +688,15 @@ def hublot_api(
         run, date, commit_id = lookup
         with finelog_reader() as read:
             match = _resolve_execution(read, run, _search_window(date), date)
-        root = archive_root
-        if root is None:
+        if run_archive is None:
             with finelog_reader() as read:
                 root = _rollout_archive_path(read, match, int(time.time() * 1000))
+        elif (match.execution_uid, match.job_id) == (run_archive.execution_uid, run_archive.job):
+            root = run_archive.root
+        else:
+            raise RunError(
+                404, f"This Hublot serves rollouts only for {run_archive.execution_uid} of {run_archive.job}."
+            )
         return archive.open_archive(root, commit_id=commit_id) if root is not None else None
 
     def prepare_rollouts(lookup: rollouts.RunLookup) -> rollouts.RolloutSummary | JSONResponse:
