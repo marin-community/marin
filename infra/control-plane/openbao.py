@@ -6,10 +6,16 @@
 Deploys the control-plane secrets store onto the tainted control-plane NodePool
 in namespace `openbao`, exposes `openbao.oa.dev` via Traefik + cert-manager,
 configures a default VSO `VaultConnection`, and schedules Raft snapshot backups
-to the configured S3-compatible bucket (CoreWeave `marin-us-east-02a` via
-`cwobject.com` in the checked-in stack).
+to CoreWeave AI Object Storage (`marin-us-east-02a` via `cwobject.com` in the
+checked-in stack).
+
+Raft data lives on node-local NVMe (`emptyDir`), so one storage fault stops at
+most one of the three instances. A deleted pod starts empty, and after unseal it
+joins Raft again and copies the data from the leader. The snapshots protect
+against the loss of all three instances.
 """
 
+import shlex
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,8 +44,17 @@ VSO_CHART_NAME = "vault-secrets-operator"
 VSO_CHART_VERSION = "1.6.2"
 VSO_RELEASE_NAME = "vault-secrets-operator"
 
-OPENBAO_CLI_IMAGE = "ghcr.io/openbao/openbao:2.2.1"
+# The server and the snapshot CronJob use the same image, so `bao operator raft
+# snapshot save` always matches the server version.
+OPENBAO_VERSION = "2.7.3"
+OPENBAO_IMAGE_REGISTRY = "quay.io"
+OPENBAO_IMAGE_REPOSITORY = "openbao/openbao"
+OPENBAO_IMAGE = f"{OPENBAO_IMAGE_REGISTRY}/{OPENBAO_IMAGE_REPOSITORY}:{OPENBAO_VERSION}"
 AWS_CLI_IMAGE = "amazon/aws-cli:2.27.3"
+
+OPENBAO_RAFT_DATA_PATH = "/openbao/data"
+OPENBAO_RAFT_VOLUME_NAME = "raft-data"
+OPENBAO_RAFT_DATA_SIZE_LIMIT = "20Gi"
 
 OPENBAO_ACTIVE_SERVICE_URL = f"http://openbao-active.{OPENBAO_NAMESPACE}.svc.cluster.local:{OPENBAO_API_PORT}"
 # Distinct cert/secret name so rollout issues cleanly alongside legacy `Ingress/openbao`
@@ -48,11 +63,34 @@ OPENBAO_API_TLS_SECRET_NAME = "openbao-api-tls"
 OPENBAO_API_TLS_CERTIFICATE_NAME = "openbao-api-tls"
 OPENBAO_API_INGRESS_ROUTE_NAME = "openbao-api"
 OPENBAO_CW_SPOKES_MIDDLEWARE_NAME = "openbao-cw-spokes-ipallowlist"
+OPENBAO_BACKUP_CRONJOB_NAME = "openbao-raft-snapshot"
 OPENBAO_BACKUP_SERVICE_ACCOUNT = "openbao-backup"
-OPENBAO_BACKUP_R2_SECRET_NAME = "openbao-r2-backup-creds"
 OPENBAO_BACKUP_ROLE = "snapshot-backup"
-OPENBAO_BACKUP_SCHEDULE = "0 */6 * * *"
+# OpenBao identity OIDC role whose JWT CoreWeave exchanges for temporary S3 credentials
+# (`infra/openbao-config`, readable by policy `snapshot-backup`).
+OPENBAO_BACKUP_OIDC_ROLE = "cw-openbao-backup"
+OPENBAO_BACKUP_LOGIN_TOKEN_DIR = "/var/run/secrets/openbao-login"
+OPENBAO_BACKUP_SCHEDULE = "*/15 * * * *"
+# Shorter than the schedule interval, so a hung job cannot block the next one
+# under `concurrencyPolicy: Forbid`.
+OPENBAO_BACKUP_DEADLINE = 600
 OPENBAO_REPLICAS = 3
+# The OpenBao image user (uid 100, gid 1000), the same as the server pods.
+OPENBAO_UID = 100
+OPENBAO_GID = 1000
+
+COREWEAVE_ORG_ID = "208261"
+COREWEAVE_OIDC_EXCHANGE_URL = "https://api.coreweave.com/v1/cwobject/temporary-credentials/oidc"
+COREWEAVE_S3_CREDENTIAL_SECONDS = 3600
+# The AWS CLI reads the temporary credentials through `credential_process`, which needs
+# `"Version": 1`, `AccessKeyId`, and `SecretAccessKey`. These `sed` expressions rename
+# the keys of CoreWeave's flat exchange response, and the CLI validates the result.
+CW_CREDENTIALS_SED_EXPRESSIONS: tuple[str, ...] = (
+    '1s/^[[:space:]]*{/{"Version": 1, /',
+    's/"accessKeyId"/"AccessKeyId"/',
+    's/"secretKey"/"SecretAccessKey"/',
+    's/"sessionToken"/"SessionToken"/',
+)
 
 # CoreWeave remote-spoke public egress CIDRs (`cw-rno2a`, `cw-us-east-08a`).
 # Intentionally excludes `10.0.0.0/8` (hub workloads use cluster-internal
@@ -125,7 +163,7 @@ class OpenBaoStackArgs:
     r2_snapshot_prefix: str = "openbao-snapshots"
     public_host: str = OPENBAO_PUBLIC_HOST
     replicas: int = OPENBAO_REPLICAS
-    storage_size: str = "20Gi"
+    raft_data_size_limit: str = OPENBAO_RAFT_DATA_SIZE_LIMIT
     backup_schedule: str = OPENBAO_BACKUP_SCHEDULE
     namespace_dependency: pulumi.Resource | None = None
     nodepool_dependency: pulumi.Resource | None = None
@@ -169,7 +207,7 @@ listener "tcp" {{
 }}
 
 storage "raft" {{
-  path = "/openbao/data"
+  path = "{OPENBAO_RAFT_DATA_PATH}"
 {retry_joins}
 }}
 
@@ -203,9 +241,14 @@ audit "file" "stdout" {{
 def build_openbao_helm_values(
     *,
     replicas: int = OPENBAO_REPLICAS,
-    storage_size: str = "20Gi",
+    raft_data_size_limit: str = OPENBAO_RAFT_DATA_SIZE_LIMIT,
 ) -> dict[str, Any]:
-    """Build Helm values for the 3-node HA Raft OpenBao deployment."""
+    """Build Helm values for the 3-node HA Raft OpenBao deployment.
+
+    Raft data is an `emptyDir` on the node-local NVMe, not a PVC on the default
+    `shared-vast` (VAST NFS) storage class: one NFS fault blocked `fsync` on two
+    instances at once and Raft lost quorum (#13269).
+    """
     return {
         "global": {
             "enabled": True,
@@ -220,6 +263,11 @@ def build_openbao_helm_values(
             "servicePort": OPENBAO_API_PORT,
         },
         "server": {
+            "image": {
+                "registry": OPENBAO_IMAGE_REGISTRY,
+                "repository": OPENBAO_IMAGE_REPOSITORY,
+                "tag": OPENBAO_VERSION,
+            },
             "nodeSelector": dict(CONTROL_PLANE_NODE_SELECTOR),
             "tolerations": [dict(t) for t in CONTROL_PLANE_TOLERATIONS],
             "affinity": {
@@ -239,9 +287,20 @@ def build_openbao_helm_values(
                 }
             },
             "dataStorage": {
-                "enabled": True,
-                "size": storage_size,
+                "enabled": False,
             },
+            "volumes": [
+                {
+                    "name": OPENBAO_RAFT_VOLUME_NAME,
+                    "emptyDir": {"sizeLimit": raft_data_size_limit},
+                }
+            ],
+            "volumeMounts": [
+                {
+                    "name": OPENBAO_RAFT_VOLUME_NAME,
+                    "mountPath": OPENBAO_RAFT_DATA_PATH,
+                }
+            ],
             # Audit events are emitted as JSON on stdout (enabled in openbao/bootstrap.sh
             # via `bao audit enable file file_path=stdout`), so no local audit PVC is needed.
             "auditStorage": {
@@ -421,34 +480,60 @@ def build_default_vault_connection_manifest(
     }
 
 
+def build_backup_service_account_manifest() -> dict[str, Any]:
+    """Build the ServiceAccount the snapshot CronJob uses to log in to OpenBao (role `snapshot-backup`)."""
+    return {
+        "apiVersion": "v1",
+        "kind": "ServiceAccount",
+        "metadata": {
+            "name": OPENBAO_BACKUP_SERVICE_ACCOUNT,
+            "namespace": OPENBAO_NAMESPACE,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        "automountServiceAccountToken": False,
+    }
+
+
 def build_raft_backup_cronjob_manifest(
     *,
-    r2_endpoint: str,
+    s3_endpoint: str,
     snapshot_s3_uri: str,
     schedule: str = OPENBAO_BACKUP_SCHEDULE,
     openbao_address: str = OPENBAO_ACTIVE_SERVICE_URL,
-    service_account_name: str = OPENBAO_BACKUP_SERVICE_ACCOUNT,
-    r2_secret_name: str = OPENBAO_BACKUP_R2_SECRET_NAME,
 ) -> dict[str, Any]:
-    """Build the OpenBao Raft snapshot CronJob using the caller's cron schedule.
+    """Build the OpenBao Raft snapshot CronJob.
 
-    Separates snapshot capture (initContainer authenticated via K8s SA JWT to the
-    least-privilege `snapshot-backup` role) from S3 upload (main container holding
-    narrow write credentials) so neither container sees the other's credentials.
+    The `take-snapshot` init container logs in to OpenBao with the
+    `openbao-backup` ServiceAccount (role `snapshot-backup`), saves a Raft
+    snapshot, and reads a `cw-openbao-backup` OIDC JWT. The `upload-snapshot`
+    container exchanges the JWT with CoreWeave for temporary S3 credentials and
+    uploads the snapshot. Only the init container gets the ServiceAccount token,
+    so the upload container cannot log in to OpenBao, and no long-lived S3 key
+    exists.
     """
     snapshot_script = (
         "set -euo pipefail\n"
-        'JWT="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"\n'
-        f'BAO_TOKEN="$(bao write -field=token auth/kubernetes/login role={OPENBAO_BACKUP_ROLE} jwt="$JWT")"\n'
+        f'BAO_TOKEN="$(bao write -field=token auth/kubernetes/login role={OPENBAO_BACKUP_ROLE} '
+        f'jwt=@{OPENBAO_BACKUP_LOGIN_TOKEN_DIR}/token)"\n'
         "export BAO_TOKEN\n"
         'STAMP="$(date -u +%Y%m%dT%H%M%SZ)"\n'
         'bao operator raft snapshot save "/snapshots/openbao-raft-${STAMP}.snap"\n'
+        f'OIDC_TOKEN="$(bao read -field=token identity/oidc/token/{OPENBAO_BACKUP_OIDC_ROLE})"\n'
+        'printf \'{"orgId":"%s","oidcToken":"%s","durationSeconds":%s}\' '
+        '"$CW_ORG_ID" "$OIDC_TOKEN" "$CW_CREDENTIAL_SECONDS" > /exchange/request.json\n'
     )
+    # CoreWeave S3 rejects path-style requests, so the profile sets virtual addressing.
+    sed_args = " ".join(f"-e {shlex.quote(expression)}" for expression in CW_CREDENTIALS_SED_EXPRESSIONS)
     upload_script = (
-        "set -euo pipefail\n" f'aws s3 cp /snapshots/ "{snapshot_s3_uri}" --recursive --endpoint-url "$R2_ENDPOINT"\n'
+        "set -euo pipefail\n"
+        "curl --fail --silent --show-error --max-time 60 -H 'Content-Type: application/json' "
+        '--data-binary @/exchange/request.json "$CW_OIDC_EXCHANGE_URL" \\\n'
+        f"  | sed {sed_args} > /exchange/credentials.json\n"
+        "printf '[default]\\ncredential_process = cat /exchange/credentials.json\\n"
+        's3 =\\n  addressing_style = virtual\\n\' > "$AWS_CONFIG_FILE"\n'
+        'aws s3 cp /snapshots/ "$SNAPSHOT_S3_URI" --recursive --endpoint-url "$S3_ENDPOINT"\n'
     )
-    restricted_security_context = {
-        "runAsNonRoot": True,
+    container_security_context = {
         "allowPrivilegeEscalation": False,
         "readOnlyRootFilesystem": True,
         "capabilities": {"drop": ["ALL"]},
@@ -457,7 +542,7 @@ def build_raft_backup_cronjob_manifest(
         "apiVersion": "batch/v1",
         "kind": "CronJob",
         "metadata": {
-            "name": "openbao-raft-snapshot",
+            "name": OPENBAO_BACKUP_CRONJOB_NAME,
             "namespace": OPENBAO_NAMESPACE,
             "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
         },
@@ -469,30 +554,63 @@ def build_raft_backup_cronjob_manifest(
             "jobTemplate": {
                 "spec": {
                     "backoffLimit": 2,
+                    "activeDeadlineSeconds": OPENBAO_BACKUP_DEADLINE,
                     "template": {
                         "metadata": {
                             "labels": {
-                                "app.kubernetes.io/name": "openbao-raft-snapshot",
+                                "app.kubernetes.io/name": OPENBAO_BACKUP_CRONJOB_NAME,
                                 PLANE_LABEL_KEY: PLANE_LABEL_VALUE,
                             }
                         },
                         "spec": {
-                            "serviceAccountName": service_account_name,
-                            "automountServiceAccountToken": True,
+                            "serviceAccountName": OPENBAO_BACKUP_SERVICE_ACCOUNT,
+                            "automountServiceAccountToken": False,
                             "restartPolicy": "OnFailure",
                             "nodeSelector": dict(CONTROL_PLANE_NODE_SELECTOR),
                             "tolerations": [dict(t) for t in CONTROL_PLANE_TOLERATIONS],
-                            "volumes": [{"name": "snapshots", "emptyDir": {}}],
+                            # The image users are not numeric (`openbao`) or are root (`aws-cli`),
+                            # so `runAsNonRoot` needs an explicit uid.
+                            "securityContext": {
+                                "runAsNonRoot": True,
+                                "runAsUser": OPENBAO_UID,
+                                "runAsGroup": OPENBAO_GID,
+                                "fsGroup": OPENBAO_GID,
+                                "seccompProfile": {"type": "RuntimeDefault"},
+                            },
+                            "volumes": [
+                                {
+                                    "name": "openbao-login",
+                                    "projected": {
+                                        "sources": [{"serviceAccountToken": {"path": "token", "expirationSeconds": 600}}]
+                                    },
+                                },
+                                {"name": "snapshots", "emptyDir": {}},
+                                # The OIDC JWT and the temporary S3 credentials stay in memory.
+                                {"name": "exchange", "emptyDir": {"medium": "Memory", "sizeLimit": "1Mi"}},
+                            ],
                             "initContainers": [
                                 {
                                     "name": "take-snapshot",
-                                    "image": OPENBAO_CLI_IMAGE,
+                                    "image": OPENBAO_IMAGE,
                                     "command": ["sh", "-c", snapshot_script],
                                     "env": [
                                         {"name": "BAO_ADDR", "value": openbao_address},
+                                        {"name": "CW_ORG_ID", "value": COREWEAVE_ORG_ID},
+                                        {
+                                            "name": "CW_CREDENTIAL_SECONDS",
+                                            "value": str(COREWEAVE_S3_CREDENTIAL_SECONDS),
+                                        },
                                     ],
-                                    "volumeMounts": [{"name": "snapshots", "mountPath": "/snapshots"}],
-                                    "securityContext": dict(restricted_security_context),
+                                    "volumeMounts": [
+                                        {
+                                            "name": "openbao-login",
+                                            "mountPath": OPENBAO_BACKUP_LOGIN_TOKEN_DIR,
+                                            "readOnly": True,
+                                        },
+                                        {"name": "snapshots", "mountPath": "/snapshots"},
+                                        {"name": "exchange", "mountPath": "/exchange"},
+                                    ],
+                                    "securityContext": dict(container_security_context),
                                 }
                             ],
                             "containers": [
@@ -501,30 +619,19 @@ def build_raft_backup_cronjob_manifest(
                                     "image": AWS_CLI_IMAGE,
                                     "command": ["sh", "-c", upload_script],
                                     "env": [
-                                        {"name": "R2_ENDPOINT", "value": r2_endpoint},
+                                        {"name": "CW_OIDC_EXCHANGE_URL", "value": COREWEAVE_OIDC_EXCHANGE_URL},
+                                        {"name": "S3_ENDPOINT", "value": s3_endpoint},
+                                        {"name": "SNAPSHOT_S3_URI", "value": snapshot_s3_uri},
+                                        {"name": "AWS_CONFIG_FILE", "value": "/exchange/aws-config"},
+                                        {"name": "AWS_SHARED_CREDENTIALS_FILE", "value": "/exchange/no-credentials"},
                                         {"name": "AWS_DEFAULT_REGION", "value": "auto"},
                                         {"name": "AWS_EC2_METADATA_DISABLED", "value": "true"},
-                                        {
-                                            "name": "AWS_ACCESS_KEY_ID",
-                                            "valueFrom": {
-                                                "secretKeyRef": {
-                                                    "name": r2_secret_name,
-                                                    "key": "access_key_id",
-                                                }
-                                            },
-                                        },
-                                        {
-                                            "name": "AWS_SECRET_ACCESS_KEY",
-                                            "valueFrom": {
-                                                "secretKeyRef": {
-                                                    "name": r2_secret_name,
-                                                    "key": "secret_access_key",
-                                                }
-                                            },
-                                        },
                                     ],
-                                    "volumeMounts": [{"name": "snapshots", "mountPath": "/snapshots", "readOnly": True}],
-                                    "securityContext": dict(restricted_security_context),
+                                    "volumeMounts": [
+                                        {"name": "snapshots", "mountPath": "/snapshots", "readOnly": True},
+                                        {"name": "exchange", "mountPath": "/exchange"},
+                                    ],
+                                    "securityContext": dict(container_security_context),
                                 }
                             ],
                         },
@@ -536,7 +643,7 @@ def build_raft_backup_cronjob_manifest(
 
 
 class OpenBaoStack(pulumi.ComponentResource):
-    """OpenBao 3-node HA Raft cluster, Traefik Ingress, VSO, and R2 backup CronJob."""
+    """OpenBao 3-node HA Raft cluster, VSO, and the Raft snapshot CronJob."""
 
     def __init__(
         self,
@@ -569,7 +676,7 @@ class OpenBaoStack(pulumi.ComponentResource):
             namespace=OPENBAO_NAMESPACE,
             create_namespace=False,
             repository_opts=k8s.helm.v3.RepositoryOptsArgs(repo=OPENBAO_CHART_REPO),
-            values=build_openbao_helm_values(replicas=args.replicas, storage_size=args.storage_size),
+            values=build_openbao_helm_values(replicas=args.replicas, raft_data_size_limit=args.raft_data_size_limit),
             opts=child_opts(depends_on=base_deps or None),
         )
 
@@ -595,24 +702,21 @@ class OpenBaoStack(pulumi.ComponentResource):
             opts=child_opts(depends_on=[self.vso_release]),
         )
 
+        service_account_manifest = build_backup_service_account_manifest()
         self.backup_service_account = k8s.core.v1.ServiceAccount(
             "openbao-backup-sa",
-            metadata={
-                "name": OPENBAO_BACKUP_SERVICE_ACCOUNT,
-                "namespace": OPENBAO_NAMESPACE,
-                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
-            },
-            automount_service_account_token=True,
+            metadata=service_account_manifest["metadata"],
+            automount_service_account_token=service_account_manifest["automountServiceAccountToken"],
             opts=child_opts(depends_on=base_deps or None),
         )
 
         cronjob_manifest = build_raft_backup_cronjob_manifest(
-            r2_endpoint=args.r2_endpoint,
+            s3_endpoint=args.r2_endpoint,
             snapshot_s3_uri=args.snapshot_s3_uri,
             schedule=args.backup_schedule,
         )
         self.backup_cronjob = k8s.batch.v1.CronJob(
-            "openbao-raft-snapshot",
+            OPENBAO_BACKUP_CRONJOB_NAME,
             metadata=cronjob_manifest["metadata"],
             spec=cronjob_manifest["spec"],
             opts=child_opts(depends_on=[self.openbao_release, self.backup_service_account]),

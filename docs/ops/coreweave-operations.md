@@ -150,7 +150,9 @@ kubectl --context marin-gpu_US-EAST-02A -n finelog-hub get pods
 
 ## 5. OpenBao HA Operations (`namespace: openbao`)
 
-OpenBao runs as a 3-node Raft cluster (`openbao-0`, `openbao-1`, `openbao-2`) pinned to the `cw-use02a-control-plane` Genoa node pool, with Vault Secrets Operator syncing `secret/*` into K8s Secrets.
+OpenBao runs as a 3-node Raft cluster (`openbao-0`, `openbao-1`, `openbao-2`) pinned to the `cw-use02a-control-plane` Genoa node pool, with Vault Secrets Operator syncing `secret/*` into K8s Secrets. Unseal is Shamir 3-of-5, so each pod start needs 3 share holders.
+
+Each pod keeps its Raft data in an `emptyDir` on the node-local NVMe (`/openbao/data`, limit 20Gi), not on `shared-vast`. One VAST NFS fault can stop two pods at the same time, and then Raft loses quorum ([#13269](https://github.com/marin-community/marin/issues/13269)). The data stays when the container restarts in the same pod. A pod that is deleted, or that moves to a different node, starts with empty data, and after unseal it copies the data from the leader. The `openbao-raft-snapshot` CronJob protects against the loss of all three pods.
 
 Check cluster health and seal status:
 
@@ -163,24 +165,183 @@ for pod in openbao-0 openbao-1 openbao-2; do
 done
 ```
 
+Check Raft membership and replication with an operator token (port-forward from [Section 1](#1-operator-prerequisites)). Each voter must show `Healthy: true` and a `Last Index` near the leader's:
+
+```bash
+bao operator raft list-peers
+bao operator raft autopilot state
+```
+
 ### Unsealing after a pod restart
 
-OpenBao uses 3-of-5 Shamir unseal shares held by distinct operators. If a pod restarts and reports `Sealed: true`, three share holders each run:
+A sealed pod shows `Initialized: true` in `bao status` also when its data is empty, because it reads the seal configuration from the leader. Use the pod age to find which procedure applies:
+
+```bash
+kubectl --context marin-gpu_US-EAST-02A -n openbao get pod openbao-<N>
+```
+
+- The `AGE` is old and `RESTARTS` increased: the container restarted in the same pod and kept its data. Three share holders unseal it with the command below.
+- The `AGE` is new: the pod was recreated and its data is empty. Do the steps in [Replacing a pod with empty data](#replacing-a-pod-with-empty-data) before you unseal it.
+
+Each of the three share holders runs:
 
 ```bash
 kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it openbao-<N> -- \
   env BAO_ADDR=http://127.0.0.1:8200 bao operator unseal
 ```
 
-### Rotating secrets and taking a manual Raft snapshot
+### Replacing a pod with empty data
 
-- Update KV secrets under `secret/` (`bao kv put secret/<path> ...`); Vault Secrets Operator refreshes mounted Kubernetes Secrets automatically on its refresh interval (or restart the target Deployment to pick up new env/file mounts immediately).
-- Trigger an on-demand encrypted Raft snapshot to `s3://marin-us-east-02a/openbao-snapshots/`:
+Use this procedure for a pod that was deleted or moved to a different node, and for a planned restart (for example, a new image). Replace one pod at a time. The other two pods must be unsealed and healthy.
+
+The `remove-peer` step makes the empty pod join as a non-voter, and autopilot promotes it after it is caught up (about 15 seconds). Without that step, the empty pod rejoins as a voter with an empty log. If a second pod fails during that time, a committed write can be lost.
+
+1. If `openbao-<N>` is the active node (`bao status` shows `HA Mode: active`), make a different pod the leader:
+
+   ```bash
+   bao operator step-down
+   ```
+
+2. Remove the old Raft peer. For an unplanned loss, do this while the new pod is still sealed:
+
+   ```bash
+   bao operator raft remove-peer openbao-<N>
+   ```
+
+3. For a planned restart, delete the pod:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n openbao delete pod openbao-<N>
+   ```
+
+4. Three share holders unseal the new pod with the original shares (as in [Unsealing after a pod restart](#unsealing-after-a-pod-restart)). The unseal lets the pod answer the join challenge of the leader. After the third share, `Sealed: true` with `Unseal Progress: 0/3` is normal: the join continues, and `bao status` shows `Sealed: false` some seconds later.
+5. Wait until `bao operator raft autopilot state` shows `openbao-<N>` as a healthy voter and `Failure Tolerance: 1` (about 15 to 30 seconds). Only then replace the next pod.
+
+### Raft snapshots
+
+The `openbao-raft-snapshot` CronJob runs every 15 minutes on the control-plane nodes:
+
+1. The `take-snapshot` init container (the server image) logs in with the `openbao-backup` ServiceAccount (OpenBao role `snapshot-backup`), saves a Raft snapshot, and reads a JWT from `identity/oidc/token/cw-openbao-backup`.
+2. The `upload-snapshot` container exchanges the JWT with CoreWeave for temporary S3 credentials and uploads `openbao-raft-<UTC time>.snap` to `s3://marin-us-east-02a/openbao-snapshots/`.
+
+Only the init container gets a ServiceAccount token, and no static S3 key exists. The `openbao-snapshots-30d` lifecycle rule (`infra/buckets`) deletes snapshots after 30 days. A snapshot holds the Raft data encrypted by the OpenBao barrier, so a restore also needs 3 of the 5 original unseal shares.
+
+Check the newest snapshot (the `aws` command needs CoreWeave S3 credentials and a profile with `s3 = addressing_style = virtual`):
+
+```bash
+kubectl --context marin-gpu_US-EAST-02A -n openbao get cronjob openbao-raft-snapshot \
+  -o jsonpath='{.status.lastSuccessfulTime}{"\n"}'
+aws s3 ls s3://marin-us-east-02a/openbao-snapshots/ --endpoint-url https://cwobject.com | tail -n 3
+```
+
+Take a snapshot now, for example before a risky change:
 
 ```bash
 kubectl --context marin-gpu_US-EAST-02A -n openbao create job \
   --from=cronjob/openbao-raft-snapshot "openbao-snapshot-manual-$(date +%Y%m%d%H%M)"
 ```
+
+The live objects were applied with the Helm CLI and `kubectl`, not by `pulumi up`. To apply a change to the OpenBao Helm values or to the snapshot CronJob, render the objects that `infra/control-plane/openbao.py` declares:
+
+```bash
+uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py helm-values > /tmp/openbao-values.json
+helm upgrade openbao openbao --repo https://openbao.github.io/openbao-helm --version 0.30.8 \
+  --kube-context marin-gpu_US-EAST-02A -n openbao -f /tmp/openbao-values.json
+uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py \
+  snapshot-manifests --stack cw-us-east-02a \
+  | kubectl --context marin-gpu_US-EAST-02A apply -f -
+```
+
+`updateStrategy: OnDelete` keeps the running pods after a `helm upgrade`. Roll each pod with [Replacing a pod with empty data](#replacing-a-pod-with-empty-data).
+
+### Restoring from a snapshot
+
+Use this procedure when all three pods lost their data. The restore must not depend on OpenBao: `iris auth cw-s3-creds` and the Pulumi passphrase both come from OpenBao.
+
+You need:
+
+- 3 holders of the original unseal shares.
+- A CoreWeave access key that does not come from OpenBao. Create a temporary key in the CoreWeave Console (organization `208261`, Object Storage access keys), and revoke it after the restore.
+
+1. Download the newest snapshot with the break-glass key. CoreWeave S3 rejects path-style requests, so the AWS CLI profile sets virtual addressing:
+
+   ```bash
+   export AWS_ACCESS_KEY_ID="<break-glass-key-id>" AWS_SECRET_ACCESS_KEY="<break-glass-secret>"
+   printf '[default]\nregion = us-east-02a\ns3 =\n  addressing_style = virtual\n' > /tmp/cw-break-glass.aws-config
+   export AWS_CONFIG_FILE=/tmp/cw-break-glass.aws-config
+   SNAP="$(aws s3 ls s3://marin-us-east-02a/openbao-snapshots/ --endpoint-url https://cwobject.com | sort | tail -n 1 | awk '{print $4}')"
+   aws s3 cp "s3://marin-us-east-02a/openbao-snapshots/${SNAP}" "/tmp/${SNAP}" --endpoint-url https://cwobject.com
+   ```
+
+2. Let all three pods start with empty data. Do not unseal `openbao-1` or `openbao-2` yet: their `retry_join` waits for unseal keys, so they do not join the temporary cluster of the next step.
+3. Initialize `openbao-0` with one temporary key, and unseal it with that key:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it openbao-0 -- \
+     bao operator init -key-shares=1 -key-threshold=1
+   kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it openbao-0 -- \
+     bao operator unseal  # the temporary unseal key
+   ```
+
+4. Copy the snapshot into the pod as a stream (`kubectl cp` makes a file that the `openbao` user cannot read), then restore it with the temporary root token:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n openbao exec -i openbao-0 -- \
+     sh -c 'cat > /tmp/restore.snap' < "/tmp/${SNAP}"
+   kubectl --context marin-gpu_US-EAST-02A -n openbao exec -it openbao-0 -- \
+     env BAO_TOKEN="<temporary-root-token>" bao operator raft snapshot restore -force /tmp/restore.snap
+   ```
+
+   The restore keeps the current Raft membership (only `openbao-0`), and `openbao-0` seals itself about 5 seconds later.
+
+5. Restart the `bao` process of `openbao-0` without deleting the pod. Until it restarts, it rejects the original shares. Do not use `kubectl delete pod`, because that erases the `emptyDir` and the restored data:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n openbao exec openbao-0 -- sh -c 'kill -TERM "$(pidof bao)"'
+   ```
+
+6. When the container is running again, three share holders unseal `openbao-0` with the original shares. Log in with `bao login -method=oidc -role=operator` (port-forward from [Section 1](#1-operator-prerequisites)). The temporary root token no longer works.
+7. Three share holders unseal `openbao-1` and `openbao-2` with the original shares. They join and receive the data from the leader. Wait until `bao operator raft autopilot state` shows `Failure Tolerance: 1`.
+8. Make sure that the secrets are present (for example, `bao kv get secret/shared/principal-directory`), take a new snapshot, and revoke the break-glass key in the CoreWeave Console.
+
+Writes after the snapshot are lost. Tokens that OpenBao issued after the snapshot are not valid, so their clients must log in again.
+
+### Migrating Raft data off `shared-vast` (one time, #13269)
+
+Before this migration, the pods kept Raft data on the PVCs `data-openbao-{0,1,2}` (`shared-vast`). The StatefulSet field `volumeClaimTemplates` cannot change, so the StatefulSet must be recreated. The running pods stay, and each pod moves to node-local data when it is replaced.
+
+1. Deploy the snapshot CronJob, run it once, and make sure that a new `.snap` object is in `s3://marin-us-east-02a/openbao-snapshots/` (see [Raft snapshots](#raft-snapshots)). This also proves the WIF upload path. Keep a local copy too:
+
+   ```bash
+   bao operator raft snapshot save "/tmp/openbao-pre-migration-$(date -u +%Y%m%dT%H%M%SZ).snap"
+   ```
+
+2. Delete the StatefulSet object but keep its pods, then let Helm recreate it with the node-local volume:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n openbao delete statefulset openbao --cascade=orphan
+   uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py helm-values > /tmp/openbao-values.json
+   helm upgrade openbao openbao --repo https://openbao.github.io/openbao-helm --version 0.30.8 \
+     --kube-context marin-gpu_US-EAST-02A -n openbao -f /tmp/openbao-values.json
+   ```
+
+3. Replace the two followers, then the leader, one at a time, with [Replacing a pod with empty data](#replacing-a-pod-with-empty-data).
+4. Make sure that no pod mounts a PVC:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n openbao get pods \
+     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.volumes[*].persistentVolumeClaim.claimName}{"\n"}{end}'
+   ```
+
+5. Delete the old PVCs and, because their reclaim policy is `Retain`, their PVs:
+
+   ```bash
+   for n in 0 1 2; do
+     pv="$(kubectl --context marin-gpu_US-EAST-02A -n openbao get pvc "data-openbao-${n}" -o jsonpath='{.spec.volumeName}')"
+     kubectl --context marin-gpu_US-EAST-02A -n openbao delete pvc "data-openbao-${n}"
+     kubectl --context marin-gpu_US-EAST-02A delete pv "${pv}"
+   done
+   ```
 
 ## 6. Managing Operators and Service Tokens
 
@@ -250,5 +411,5 @@ Once `pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff` is cl
 1. **Rotate `cloudflare-oa-dns-token`:** after `infra/pulumi` applies ambient `CLOUDFLARE_API_TOKEN` (removing the token from Pulumi state), revoke the legacy `cloudflare-oa-dns-token` in Cloudflare Dashboard and mint a replacement scoped only to zone `169959d6aafcbfd77764b8efafa3a509` (DNS Edit) and account `74981a43be0de7712369306c7b19133d` (Zero Trust Access Edit). Store the replacement in OpenBao.
 2. **Tighten the `marin-iac-state` bucket policy:** apply the explicit-deny policy from `infra/pulumi/src/iac/buckets/coreweave.py` via `infra/buckets` (or CoreWeave Console if needed ahead of `infra/buckets` reconciliation) so Belay and all workload OIDC roles (`cw-task-user`, `cw-task-belay`, `cw-iris-hub`, `cw-iris-spoke`, `cw-finelog-hub`, `cw-finelog-spoke`, `cw-openbao-backup`) are explicitly denied `s3:*` on `marin-iac-state` and `marin-iac-state/*`, overriding CoreWeave's org-wide `admin-use-bucket-go-fast` policy. Once active, operators running Pulumi should mint S3 credentials with `cw-human` (`eval "$(uv run python -m rigging.cw_oidc --role cw-human --format env)"`) or direct operator credentials rather than `iris auth cw-s3-creds` (which mints `cw-task-user`).
 3. **Bring up Grafana (deferred):** Grafana is currently turned down. When ready to bring it back up, apply `infra/grafana/k8s/cw-us-east-02a.yaml`, point the `grafana.oa.dev` CNAME at the `cw-us-east-02a` Traefik LoadBalancer (`control-plane.208261-marin-gpu.coreweave.app`), and verify Cloudflare Access gates it.
-4. **Migrate control-plane pods off the temporary static S3 key onto OpenBao OIDC WIF:** move `iris-hub`, `finelog-hub`, and `openbao-raft-snapshot` onto short-lived S3 credentials minted through OpenBao Identity OIDC (`cw-iris-hub`, `cw-finelog-hub`, `cw-openbao-backup`), confirm snapshots and state writes succeed, and revoke the temporary static S3 key in CoreWeave Console.
+4. **Migrate control-plane pods off the temporary static S3 key onto OpenBao OIDC WIF:** move `iris-hub` and `finelog-hub` onto short-lived S3 credentials minted through OpenBao Identity OIDC (`cw-iris-hub`, `cw-finelog-hub`), as `openbao-raft-snapshot` does with `cw-openbao-backup`, confirm state writes succeed, and revoke the temporary static S3 key in CoreWeave Console.
 5. **Revoke the OpenBao root token:** once every operator in `marin-openbao-config:operatorEmails` verifies `bao login -method=oidc -role=operator` grants `operator-admin` over port-forward, revoke the initial bootstrap root token (`bao token revoke -self`).

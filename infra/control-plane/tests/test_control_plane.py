@@ -5,6 +5,7 @@
 
 import json
 import re
+import subprocess
 from typing import Any
 
 import pulumi
@@ -44,10 +45,10 @@ from iris_hub import (  # pyrefly: ignore[missing-import]
 )
 from openbao import (  # pyrefly: ignore[missing-import]
     COREWEAVE_SPOKE_IP_RANGES,
+    CW_CREDENTIALS_SED_EXPRESSIONS,
     OPENBAO_ACTIVE_SERVICE_URL,
     OPENBAO_API_TLS_CERTIFICATE_NAME,
     OPENBAO_API_TLS_SECRET_NAME,
-    OPENBAO_BACKUP_R2_SECRET_NAME,
     OPENBAO_BACKUP_SERVICE_ACCOUNT,
     OPENBAO_CW_SPOKES_MIDDLEWARE_NAME,
     OpenBaoPublicRoutes,
@@ -278,7 +279,7 @@ def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egres
 
 
 def test_openbao_helm_values_configure_ha_raft_on_control_plane_nodes() -> None:
-    values = build_openbao_helm_values(replicas=3, storage_size="20Gi")
+    values = build_openbao_helm_values(replicas=3)
     server = values["server"]
 
     assert values["ui"]["enabled"] is True
@@ -304,6 +305,14 @@ def test_openbao_helm_values_configure_ha_raft_on_control_plane_nodes() -> None:
     assert "ui = true" in hcl
     for idx in range(3):
         assert f"http://openbao-{idx}.openbao-internal:8200" in hcl
+
+    # Raft data is node-local: no PVC on the default `shared-vast` NFS class, and an
+    # `emptyDir` mounted at the Raft `path` of the HCL.
+    assert server["dataStorage"]["enabled"] is False
+    raft_path = re.search(r'storage "raft" \{\s*path = "([^"]+)"', hcl).group(1)
+    mounts = {mount["mountPath"]: mount["name"] for mount in server["volumeMounts"]}
+    (raft_volume,) = [volume for volume in server["volumes"] if volume["name"] == mounts[raft_path]]
+    assert "emptyDir" in raft_volume
 
 
 _TRAEFIK_TOKEN_RE = re.compile(r"\s*(?:(\|\||&&|[()!])|([A-Za-z]+)\(`([^`]*)`\))")
@@ -492,26 +501,50 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     assert vault_conn["spec"]["address"] == OPENBAO_ACTIVE_SERVICE_URL
 
     cronjob = build_raft_backup_cronjob_manifest(
-        r2_endpoint="https://example.r2.cloudflarestorage.com",
-        snapshot_s3_uri="s3://marin-na/openbao-snapshots/",
+        s3_endpoint="https://cwobject.com",
+        snapshot_s3_uri="s3://marin-us-east-02a/openbao-snapshots/",
     )
-    assert cronjob["spec"]["schedule"] == "0 */6 * * *"
     pod_spec = cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]
     assert pod_spec["serviceAccountName"] == OPENBAO_BACKUP_SERVICE_ACCOUNT
     assert pod_spec["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
+    (take_snapshot,) = pod_spec["initContainers"]
+    (upload,) = pod_spec["containers"]
 
-    # Init container captures Raft snapshot and never receives R2 upload secrets.
-    init_env = {e["name"]: e for e in pod_spec["initContainers"][0]["env"]}
-    assert "AWS_ACCESS_KEY_ID" not in init_env
-    assert "AWS_SECRET_ACCESS_KEY" not in init_env
-    assert "bao operator raft snapshot save" in pod_spec["initContainers"][0]["command"][2]
+    # The snapshot CLI is the server image, so `raft snapshot save` matches the server version.
+    server_image = build_openbao_helm_values()["server"]["image"]
+    assert take_snapshot["image"] == f"{server_image['registry']}/{server_image['repository']}:{server_image['tag']}"
+    assert "bao operator raft snapshot save" in take_snapshot["command"][2]
 
-    # Upload container holds only R2 secret references and uploads to the R2 bucket path.
-    upload_container = pod_spec["containers"][0]
-    upload_env = {e["name"]: e for e in upload_container["env"]}
-    assert upload_env["AWS_ACCESS_KEY_ID"]["valueFrom"]["secretKeyRef"]["name"] == OPENBAO_BACKUP_R2_SECRET_NAME
-    assert upload_env["AWS_SECRET_ACCESS_KEY"]["valueFrom"]["secretKeyRef"]["name"] == OPENBAO_BACKUP_R2_SECRET_NAME
-    assert "s3://marin-na/openbao-snapshots/" in upload_container["command"][2]
+    # Only the snapshot container gets a ServiceAccount token (to log in to OpenBao), and
+    # neither container reads a static S3 key from a Secret.
+    assert pod_spec["automountServiceAccountToken"] is False
+    token_volumes = {volume["name"] for volume in pod_spec["volumes"] if "projected" in volume}
+    assert token_volumes & {mount["name"] for mount in take_snapshot["volumeMounts"]}
+    assert not token_volumes & {mount["name"] for mount in upload["volumeMounts"]}
+    assert "BAO_ADDR" not in {env["name"] for env in upload["env"]}
+    for container in (take_snapshot, upload):
+        assert not any("secretKeyRef" in env.get("valueFrom", {}) for env in container["env"])
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+@pytest.mark.parametrize("session_token", [None, "SESSION"])
+def test_coreweave_exchange_response_becomes_aws_credential_process_json(
+    indent: int | None, session_token: str | None
+) -> None:
+    response: dict[str, str] = {"accessKeyId": "AKID", "secretKey": "SECRET", "expiry": "2026-12-13T05:00:00Z"}
+    if session_token is not None:
+        response["sessionToken"] = session_token
+    sed_args = [arg for expression in CW_CREDENTIALS_SED_EXPRESSIONS for arg in ("-e", expression)]
+
+    result = subprocess.run(
+        ["sed", *sed_args], input=json.dumps(response, indent=indent), capture_output=True, text=True, check=True
+    )
+
+    credentials = json.loads(result.stdout)
+    assert credentials["Version"] == 1
+    assert credentials["AccessKeyId"] == "AKID"
+    assert credentials["SecretAccessKey"] == "SECRET"
+    assert credentials.get("SessionToken") == session_token
 
 
 @pytest.mark.parametrize(

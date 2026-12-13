@@ -1,8 +1,8 @@
 # Marin Control Plane (`infra/control-plane`)
 
 Pulumi project (`marin-control-plane`) provisioning the CoreWeave CKS control-plane substrate,
-OpenBao 3-node HA Raft cluster, Vault Secrets Operator (VSO), encrypted R2 Raft snapshot
-backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
+OpenBao 3-node HA Raft cluster, Vault Secrets Operator (VSO), encrypted Raft snapshot
+backups to CoreWeave S3, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
 
 ## What This Stack Owns
 
@@ -26,17 +26,21 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
        `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,
        blocking Loom sessions from reaching the K8s API server or `iris` task pods.
 2. **OpenBao HA + VSO + S3 Raft Backups (`openbao.py`)**
-   - `openbao` Helm release (`0.30.8`, 3-node HA integrated Raft) pinned to control-plane nodes
-     with hostname anti-affinity, JSON logging, UI enabled (cluster-internal only, accessed over
+   - `openbao` Helm release (`0.30.8`, server `2.7.3`, 3-node HA integrated Raft) pinned to control-plane
+     nodes with hostname anti-affinity, Raft data in a node-local NVMe `emptyDir` (not `shared-vast` NFS,
+     #13269), JSON logging, UI enabled (cluster-internal only, accessed over
      `kubectl -n openbao port-forward svc/openbao-active 8200:8200`), `disable_mlock = true`,
      and an HTTPS-only Traefik `IngressRoute` (`openbao-api`) backed by a DNS-01 certificate
      (`letsencrypt-dns01-prod`) on `openbao.oa.dev` exposing only the allowlisted machine/CLI API.
    - `vault-secrets-operator` Helm release (`1.6.2`) pinned to control-plane nodes with a
      default `VaultConnection` pointing to `http://openbao-active.openbao.svc.cluster.local:8200`.
-   - `openbao-raft-snapshot` CronJob (`0 */6 * * *`) using a dedicated `openbao-backup`
+   - `openbao-raft-snapshot` CronJob (`*/15 * * * *`) using a dedicated `openbao-backup`
      ServiceAccount (`snapshot-backup` policy) to take Raft snapshots and upload them to
-     S3 (`s3://marin-us-east-02a/openbao-snapshots/` via `https://cwobject.com` in
-     `Pulumi.cw-us-east-02a.yaml`, or Cloudflare R2).
+     `s3://marin-us-east-02a/openbao-snapshots/` (via `https://cwobject.com` in
+     `Pulumi.cw-us-east-02a.yaml`) with temporary S3 credentials exchanged from a
+     `cw-openbao-backup` OIDC JWT. `render_openbao.py` prints the Helm values and the snapshot
+     manifests for the Helm CLI and `kubectl` path that the live cluster uses
+     (`docs/ops/coreweave-operations.md` section 5).
    - Remote CKS spoke clusters (`cw-rno2a`, `cw-us-east-08a`) authenticate to
      OpenBao via stateless `jwt` auth against each cluster's public CKS OIDC issuer
      (`https://oidc.cks.coreweave.com/id/<uuid>`) rather than Kubernetes TokenReview.
@@ -190,18 +194,11 @@ After verifying operator OIDC login (`bao login -method=oidc`), revoke the initi
 bao token revoke -self
 ```
 
-### 4. Provision the R2 backup credential Secret
+### 4. Smoke-test the Raft snapshot CronJob
 
-Create the narrow Kubernetes Secret in namespace `openbao` (or sync it via a VSO
-`VaultStaticSecret` backed by an R2 token restricted solely to `marin-na/openbao-snapshots/*`):
-
-```bash
-kubectl --context marin-gpu_US-EAST-02A -n openbao create secret generic openbao-r2-backup-creds \
-  --from-literal=access_key_id="<r2-backup-access-key-id>" \
-  --from-literal=secret_access_key="<r2-backup-secret-access-key>"
-```
-
-Trigger a test backup and confirm a `.snap` archive lands in R2:
+The CronJob needs no S3 key Secret: it exchanges a `cw-openbao-backup` OIDC JWT for temporary
+CoreWeave S3 credentials. Trigger a test backup and confirm a `.snap` archive lands in
+`s3://marin-us-east-02a/openbao-snapshots/`:
 
 ```bash
 kubectl --context marin-gpu_US-EAST-02A -n openbao create job \
@@ -233,6 +230,5 @@ To eliminate manual Shamir unsealing after pod restarts without reusing compromi
 ## Running Tests
 
 ```bash
-uv run pytest infra/control-plane/tests/
-uv run pyrefly check infra/control-plane/
+uv run --package marin-iac --extra deploy --group test python -m pytest infra/control-plane/tests/
 ```
