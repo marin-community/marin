@@ -603,7 +603,8 @@ def hublot_api(
 
     Args:
         connect: Opens a Finelog client with the given RPC timeout in milliseconds.
-        finelog_key: Identifies the Finelog deployment in shared process caches.
+        finelog_key: Names the Finelog deployment that ``connect`` opens; process caches share
+            clients and read pacing per deployment.
         archive_root: Serves rollouts from this archive for every resolved run instead of
             finding the run's archive through Finelog. A sidecar that serves one run sets it.
     """
@@ -615,7 +616,9 @@ def hublot_api(
     slot = process_cache.get_or_create("hublot.read_slot", (), lambda: threading.BoundedSemaphore(1))
     # Keep a plain, typed record that all loaded app revisions can share.
     pace = process_cache.get_or_create("hublot.sample_pace", (finelog_key,), lambda: ReadPace(next_start=0.0))
-    indexes = process_cache.get_or_create("hublot.rollout_indexes.v5", (finelog_key,), rollouts.RolloutIndexes)
+    indexes = process_cache.get_or_create(
+        "hublot.rollout_indexes.v5", (finelog_key, archive_root), rollouts.RolloutIndexes
+    )
 
     @contextmanager
     def finelog_reader(*, background: bool = False) -> Iterator[ReadRows]:

@@ -15,7 +15,6 @@ import logging
 import os
 import subprocess
 import threading
-import tomllib
 from enum import StrEnum
 from pathlib import Path
 from urllib.parse import urlencode
@@ -29,6 +28,7 @@ from iris.client.client import iris_ctx
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.endpoints import LOG_SERVER_ENDPOINT_NAME
 from iris.cluster.types import Namespace
+from marina.applets import APPLET_MANIFEST, parse_applet_manifest
 from rigging.connect import proxy_path
 from rigging.filesystem.storage_path import StoragePath
 from rigging.port_lease import allocate_tcp_port
@@ -57,7 +57,9 @@ class WebBuild:
     def __init__(self, app_dir: Path):
         self.dist = app_dir / "dist"
         self._app_dir = app_dir
-        self._command = tomllib.loads((app_dir / "applet.toml").read_text())["build_command"]
+        command = parse_applet_manifest((app_dir / APPLET_MANIFEST).read_bytes()).build_command
+        assert command is not None, f"{app_dir / APPLET_MANIFEST} declares no build_command"
+        self._command = command
         self.state = BuildState.BUILDING
 
     def start(self) -> None:
@@ -93,10 +95,11 @@ def sidecar_app(api: FastAPI, build: WebBuild, *, run: str) -> FastAPI:
     app = FastAPI(openapi_url=None)
 
     @app.middleware("http")
-    async def open_run(request: Request, call_next):
+    async def route_page(request: Request, call_next):
         path = request.url.path
         if path == "/" and "run" not in request.query_params:
-            return RedirectResponse("/?" + urlencode({"run": run, "view": "rollouts"}), status_code=307)
+            # Relative, because each federation proxy hop prefixes an absolute Location again.
+            return RedirectResponse("?" + urlencode({"run": run, "view": "rollouts"}), status_code=307)
         if path.startswith("/api/") or build.state is BuildState.READY:
             return await call_next(request)
         if build.state is BuildState.BUILDING:
