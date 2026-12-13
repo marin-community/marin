@@ -13,7 +13,7 @@ MACRO_METRIC = "genomeqa_macro"
 LEADING_LETTER = re.compile(r"^(?i:option\s+)?([A-Z])(?:[.:]|\s+[-\u2013\u2014]|$)")
 
 
-def _final_line_letter(selected: str) -> str:
+def _final_line_answer(selected: str) -> str:
     lines = [line for line in selected.splitlines() if line.strip()]
     if not lines:
         return ""
@@ -26,7 +26,7 @@ def grade_genomeqa(expected: str, options: str, cell_weight: float, response: st
     # The upstream prompt puts a choice after the last heading, sometimes as a bare letter.
     selected = response.rsplit("### Answer", 1)[-1].strip()
     declarations = answer_letters(selected)
-    candidate = (declarations[-1] if declarations else _final_line_letter(selected)).upper()
+    candidate = (declarations[-1] if declarations else _final_line_answer(selected)).upper()
     answer = candidate if candidate in tuple(options) else ""
     correct = float(answer == expected)
     return scored(
