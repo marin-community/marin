@@ -91,9 +91,9 @@
       "format": "task_spec",
       "license": "cc-by-4.0",
       "rows": 2061,
-      "sha256": "e4b44938e9b6de79721c046c1b8553ca287118c285c2e8c09decb4ef03cf439d",
-      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v1@8f0dd9fff863edca06abc7110a837bab446d0936/tasks.parquet",
-      "version": "2026.12.13.1"
+      "sha256": "a80930a5511038f0199ab5cc2c939ba5c7a5f8b7a68a1d4db11ec64334f0b84d",
+      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v2@ddf32457a38daa987967c4c3d56aa3f5f4df617f/tasks.parquet",
+      "version": "2026.12.13.2"
     }
   ],
   "seed": 20261207,

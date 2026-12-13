@@ -1,6 +1,6 @@
 {
-  "content_sha256": "3bf41153f27a1cb008a8de27c79f95a28fe8ecfdf153161ae4d1b27692812ec5",
-  "definition_sha256": "b0ecc2d9c2770f9ca06062d7dc549d0a3f39ff4c1bc853fd4dd82015b471c1cb",
+  "content_sha256": "6f3464d51ee1f99abbf2360e0711a6202cdcc1607324741edcd7fa60b278bb5f",
+  "definition_sha256": "07d1496534932eebb0936a996561c256bba8bf6293a682a360b5dba27fa76b5a",
   "held_out": {
     "eval-lite": "2026.11.25.1"
   },
@@ -19,5 +19,5 @@
       "source_key": "2a3d5e2c5a84815f8dee178c0127579c9c060b9e9428e98b327a462d7583c406"
     }
   },
-  "version": "2026.12.13.9159889"
+  "version": "2026.12.13.7363381"
 }
