@@ -18,6 +18,7 @@ from experiments.post_training.mochi_sft import (
     MIXTURE_1208_1500_262K_64NODE,
     MIXTURE_1210_262K_64NODE,
     MIXTURE_1210_1500_262K_64NODE,
+    MIXTURE_1212_FILTERED_REPLAY_1500_262K_64NODE,
     V10_1_262K_176NODE,
 )
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE, OPENTHOUGHTS_32K_4NODE, OPENTHOUGHTS_SPEC
@@ -167,6 +168,33 @@ def test_mochi_1210_presets_replay_the_filtered_harrier_slice(monkeypatch, prese
     shares = [sum(weights[name] for name in replay) for _, weights in config.data.train_weights]
     assert sum(shares) / len(shares) == pytest.approx(0.1307, abs=1e-4)
     assert step.fingerprint() == fingerprint
+
+
+def test_mochi_filtered_replay_preset_changes_only_the_replay(monkeypatch):
+    _stub_mochi_initializer(monkeypatch)
+    unfiltered, filtered = (
+        preset.recipe.train_artifact(preset.resources)
+        for preset in (MIXTURE_1208_1500_262K_64NODE, MIXTURE_1212_FILTERED_REPLAY_1500_262K_64NODE)
+    )
+    old, new = (
+        step.build_config(StepContext.for_fingerprint(step.runtime_args.keys(), step.deps))
+        for step in (unfiltered, filtered)
+    )
+    assert new.optimizer == old.optimizer
+    assert new.stop_step == old.stop_step
+    assert new.data.train_weights == old.data.train_weights
+    assert new.data.components.keys() == old.data.components.keys()
+    changed = {name for name, component in new.data.components.items() if component != old.data.components[name]}
+    assert changed == {name for name in new.data.components if name.startswith("replay/")}
+    assert {component.stats_path for name, component in new.data.components.items() if name in changed} == {
+        "grug/moe-hero/harrier-replay-filtered-length-stats@2026.12.10"
+    }
+    assert new.trainer.trainer.tracker == replace(old.trainer.trainer.tracker, name=filtered.name.removeprefix("grug/"))
+    assert (filtered.name, filtered.version, filtered.fingerprint()) == (
+        "grug/mochi-sft-1212-filtered-replay-4-rack-1500",
+        "2026.12.12",
+        "458a83e5",
+    )
 
 
 def test_replay_store_requires_its_length_stats(monkeypatch):
