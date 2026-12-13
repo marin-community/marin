@@ -52,8 +52,12 @@ from experiments.post_training.task_curation.lowered_envelope import LOWERED_TAS
 
 logger = logging.getLogger(__name__)
 
-PREPARATION_TIMEOUT = 900.0
+PREPARATION_TIMEOUT = 7200.0
 """Machine startup, resource staging and task-setup budget for one liveness run.
+
+The first task on a base also builds that base's shared offline bake (a Docker build
+whose uvx warmups download and cache every tool environment once), so the budget
+covers a one-time multi-gigabyte build; later tasks on the base reuse the snapshot.
 
 The verifier itself runs under the grader's own declared limit.
 """
