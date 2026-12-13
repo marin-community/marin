@@ -69,6 +69,8 @@ class MachineCapability(Flag):
     PERSISTENT_PROCESS = auto()
     FILE_MTIME = auto()
     ISOLATED_LOOPBACK = auto()
+    NETWORK_CUTOFF = auto()
+    """The backend can block a running machine's egress, for tasks that need network only for setup."""
 
     @classmethod
     def from_names(cls, names: tuple[str, ...]) -> "MachineCapability":
@@ -214,8 +216,14 @@ class MachineSpec:
     capabilities: MachineCapability = MachineCapability.NONE
     required_image: str | None = None
     required_backend: Backend | None = None
+    offline_after_setup: bool = False
+    """Create the machine with ``network`` and block its egress once the task's setup succeeds."""
 
     def __post_init__(self) -> None:
+        if self.offline_after_setup and (
+            self.network is not NetworkPolicy.ALLOW or MachineCapability.NETWORK_CUTOFF not in self.capabilities
+        ):
+            raise ValueError("Blocking egress after setup requires an online machine with the network-cutoff capability")
         if self.cpus is not None and self.cpus <= 0:
             raise ValueError("cpus must be positive")
         if self.storage_mb is not None and self.storage_mb <= 0:
@@ -421,6 +429,23 @@ class Machine(Protocol):
     async def reset(self) -> bool:
         """Clear task state for reuse, or return false if the machine must be recreated."""
         return False
+
+    async def block_network(self) -> None:
+        """Block all egress for the rest of the machine's life, or raise.
+
+        Only backends that advertise ``MachineCapability.NETWORK_CUTOFF`` implement this; the default
+        raises so a machine that cannot cut its network never runs an agent online.
+        """
+        raise UnsupportedMachineSpec(f"{type(self).__name__} cannot block its network after setup")
+
+
+async def finish_setup(machine: Machine, spec: MachineSpec) -> None:
+    """End the setup phase: block egress when the spec asks for an offline machine after setup.
+
+    Call it after a task's setup commands succeed and before an agent, oracle or grader runs.
+    """
+    if spec.offline_after_setup:
+        await machine.block_network()
 
 
 class ProcessScope(Protocol):
