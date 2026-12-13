@@ -18,6 +18,7 @@ from experiments.post_training.mochi_sft import (
     MIXTURE_1208_1500_262K_64NODE,
     MIXTURE_1210_262K_64NODE,
     MIXTURE_1210_1500_262K_64NODE,
+    MIXTURE_1212_MRCR_1500_262K_64NODE,
     V10_1_262K_176NODE,
 )
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE, OPENTHOUGHTS_32K_4NODE, OPENTHOUGHTS_SPEC
@@ -167,6 +168,51 @@ def test_mochi_1210_presets_replay_the_filtered_harrier_slice(monkeypatch, prese
     shares = [sum(weights[name] for name in replay) for _, weights in config.data.train_weights]
     assert sum(shares) / len(shares) == pytest.approx(0.1307, abs=1e-4)
     assert step.fingerprint() == fingerprint
+
+
+def _first_updates_shares(config, updates: int) -> dict[str, float]:
+    stages = config.data.train_weights
+    shares: dict[str, float] = {}
+    for index, (start, weights) in enumerate(stages):
+        end = stages[index + 1][0] if index + 1 < len(stages) else updates
+        for name, weight in weights.items():
+            shares[name] = shares.get(name, 0.0) + weight * max(0, min(end, updates) - start) / updates
+    return shares
+
+
+def test_mochi_mrcr_preset_adds_only_the_mrcr_caches(monkeypatch):
+    _stub_mochi_initializer(monkeypatch)
+    base, mrcr = (
+        preset.recipe.train_artifact(preset.resources)
+        for preset in (MIXTURE_1208_1500_262K_64NODE, MIXTURE_1212_MRCR_1500_262K_64NODE)
+    )
+    old, new = (
+        step.build_config(StepContext.for_fingerprint(step.runtime_args.keys(), step.deps)) for step in (base, mrcr)
+    )
+    assert new.optimizer == old.optimizer
+    assert new.stop_step == old.stop_step
+    assert new.trainer.trainer.tracker == replace(old.trainer.trainer.tracker, name=mrcr.name.removeprefix("grug/"))
+    added = new.data.components.keys() - old.data.components.keys()
+    assert added == {
+        f"{launch_hero_sft.FINAL_TURN_COMPONENT_PREFIX}mrcr/{name}"
+        for name in ("pillar1-denovo", "30k/pillar2", "30k/pillar3")
+    }
+    assert all(new.data.components[name] == component for name, component in old.data.components.items())
+    assert len(new.data.train_weights) == len(old.data.train_weights) == 15
+
+    old_shares, new_shares = (_first_updates_shares(config, 1500) for config in (old, new))
+    replay = sum(share for name, share in new_shares.items() if name.startswith("replay/"))
+    assert replay == pytest.approx(
+        sum(share for name, share in old_shares.items() if name.startswith("replay/")), abs=2e-4
+    )
+    sft = 1 - replay
+    of_sft = {name.rsplit("/", 1)[-1]: new_shares[name] / sft for name in added}
+    assert of_sft == pytest.approx({"pillar1-denovo": 0.0047, "pillar2": 0.0663, "pillar3": 0.0281}, abs=1e-4)
+    assert (mrcr.name, mrcr.version, mrcr.fingerprint()) == (
+        "grug/mochi-sft-1212-mrcr-4-rack-1500",
+        "2026.12.12",
+        "a1a950bc",
+    )
 
 
 def test_replay_store_requires_its_length_stats(monkeypatch):

@@ -113,6 +113,29 @@ HARRIER_REPLAY_FILTERED_LENGTH_STATS = ArtifactStep.adopt(
     source="s3://marin-us-east-02a/marin/grug/moe-hero/harrier-replay-filtered-length-stats/2026.12.10",
     read_only=True,
 )
+# Pre-packed MRCR anti-recency caches: Pillar 2 (MRCR real traces) and Pillar 3 (ACC search) of the 30k slice, and
+# the Pillar 1 de novo rows. Published caches, so read-only handles leave their records alone.
+MRCR_30K_PILLAR2 = ArtifactStep.adopt(
+    "sft/mrcr-anti-recency/30k/pillar2",
+    "2026.12.08",
+    source="s3://marin-us-east-02a/marin/sft/mrcr-anti-recency/30k/pillar2/2026.12.08",
+    kind=FinalTurnCache,
+    read_only=True,
+)
+MRCR_30K_PILLAR3 = ArtifactStep.adopt(
+    "sft/mrcr-anti-recency/30k/pillar3",
+    "2026.12.08",
+    source="s3://marin-us-east-02a/marin/sft/mrcr-anti-recency/30k/pillar3/2026.12.08",
+    kind=FinalTurnCache,
+    read_only=True,
+)
+MRCR_PILLAR1_DENOVO = ArtifactStep.adopt(
+    "sft/mrcr-anti-recency/pillar1-denovo",
+    "2026.12.12",
+    source="s3://marin-us-east-02a/marin/sft/mrcr-anti-recency/pillar1-denovo/2026.12.12",
+    kind=FinalTurnCache,
+    read_only=True,
+)
 SFT_TOKENIZER = SFT_MIX_TOKENIZER
 # The 10.05 run's 64,000-sequence mixture blocks, rounded up to whole training steps.
 SFT_TARGET_BLOCK_SIZE = 64_000
