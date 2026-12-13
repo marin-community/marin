@@ -194,7 +194,8 @@ def shellsim_task(
     )
 
 
-def _controls(task: TaskSpec, incorrect: Path | None) -> dict[str, tuple[TaskResource, ...]]:
+def control_edits(task: TaskSpec, incorrect: Path | None) -> dict[str, tuple[TaskResource, ...]]:
+    """Build the same workspace edits for every backend."""
     controls: dict[str, tuple[TaskResource, ...]] = {"empty": (), "oracle": task.resources.oracle}
     if incorrect:
         broken = {
@@ -222,7 +223,7 @@ async def replay(task: TaskSpec, *, image: str | None, incorrect: Path | None) -
             network=NetworkPolicy.DENY,
             environment_variables={"PATH": "/opt/miniconda3/envs/testbed/bin:/usr/local/bin:/usr/bin:/bin"},
         )
-    controls = _controls(task, incorrect)
+    controls = control_edits(task, incorrect)
     for backend, environment in environments.items():
         worker = tuple(
             file for file in task.resources.worker if backend == Backend.SHELLSIM or file.path.startswith(ROOT_PREFIX)

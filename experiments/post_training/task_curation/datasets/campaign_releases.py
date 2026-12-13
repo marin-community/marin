@@ -56,6 +56,13 @@ CAMPAIGN_ISSUE = "https://github.com/marin-community/marin/issues/10305"
 MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1"
 MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
+SWESMITH_REPAIRED = PrebuiltCohort(
+    name="swesmith-verifier-repaired-v5",
+    version="harbor-cohort-taskspec-v1",
+    repo="open-athena/swesmith-verifier-repaired-v5-0bfcd894-taskspec-20261124g",
+    revision="aab66e36193afed777ceea90bf04e2001f2cf11e",
+    expected_rows=7016,
+)
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
 
 STAGE3_IMAGE_CAVEAT = (
@@ -1182,13 +1189,7 @@ def sources() -> list[RlDataSource]:
         # release's qualification evidence stays at its revisions and in the atlas branch's
         # declaration history.
         _canonical_cohort(
-            config=PrebuiltCohort(
-                name="swesmith-verifier-repaired-v5",
-                version="harbor-cohort-taskspec-v1",
-                repo="open-athena/swesmith-verifier-repaired-v5-0bfcd894-taskspec-20261124g",
-                revision="aab66e36193afed777ceea90bf04e2001f2cf11e",
-                expected_rows=7016,
-            ),
+            config=SWESMITH_REPAIRED,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="swesmith-verifier-repaired-v5",
