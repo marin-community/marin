@@ -261,7 +261,7 @@ async def forward_http_posts(
 
         try:
             async with asyncio.TaskGroup() as services:
-                async with serve_http(machine, forward, port=port, task_group=services, request_timeout=timeout):
+                async with serve_http(machine, forward, port=port, task_group=services):
                     yield
         except BaseExceptionGroup as errors:
             if len(errors.exceptions) == 1:

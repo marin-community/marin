@@ -694,18 +694,36 @@ def test_pi_harness_accepts_only_the_tasks_http_mcp_servers(providers, error):
             harness.check(spec, rollout_limits())
 
 
-async def test_pi_relay_extends_http_timeout_to_cover_model_turn_timeout(monkeypatch):
-    monkeypatch.setattr("rolloutengine.agents.pi.agent.HTTP_SERVICE_REQUEST_TIMEOUT", 0.05)
-    monkeypatch.setattr("rolloutengine.agents.pi.agent.RELAY_TIMEOUT_MARGIN", 0.5)
+async def test_pi_relay_forwards_extended_request_timeout_to_guest_listener():
+    assert pi_agent._relay_request_timeout(rollout_limits(model_turn_timeout=7200)) == 7230.0
+    assert pi_agent._relay_request_timeout(rollout_limits(model_turn_timeout=None, total_turn_timeout=3600)) == 3630.0
+    assert (
+        pi_agent._relay_request_timeout(
+            rollout_limits(model_turn_timeout=None, total_turn_timeout=None, attempt_timeout=10800)
+        )
+        == 10830.0
+    )
+    assert (
+        pi_agent._relay_request_timeout(
+            rollout_limits(model_turn_timeout=None, total_turn_timeout=None, attempt_timeout=None)
+        )
+        == pi_agent.HTTP_SERVICE_REQUEST_TIMEOUT
+    )
 
-    async def slow_model(_request):
-        await asyncio.sleep(0.2)
-        return turn("done")
+    opened_argvs: list[tuple[str, ...]] = []
+
+    class RecordingPiMachine(SimulatedPiMachine):
+        async def open_process(self, command: Command) -> SubprocessSession:
+            opened_argvs.append(command.argv)
+            return await super().open_process(command)
+
+    async def model(_request):
+        return turn({"role": "assistant", "content": "Done."})
 
     async def tokenize(_payload):
         return {"count": 2, "tokens": [1, 2]}
 
-    machine = SimulatedPiMachine(available_port(), 1)
+    machine = RecordingPiMachine(available_port(), 0)
     options = PiOptions(
         model=MODEL,
         thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
@@ -716,10 +734,13 @@ async def test_pi_relay_extends_http_timeout_to_cover_model_turn_timeout(monkeyp
     rollout = await harness_rollout(
         pi_harness(options, tokenize),
         task(),
-        slow_model,
-        limits=rollout_limits(max_turns=None, model_turn_timeout=2.0),
+        model,
+        limits=rollout_limits(max_turns=None, model_turn_timeout=7200.0),
         machine=machine,
         trace=TraceMode.MESSAGES,
     )
     assert rollout.stop_reason == "stop"
-    assert [len(conversation.steps) for conversation in rollout.conversations] == [1]
+    assert len(opened_argvs) == 1
+    assert opened_argvs[0][-1] == "7230.0"
+    assert machine.answers[1].status_code == 200
+    assert "Done." in machine.answers[1].text

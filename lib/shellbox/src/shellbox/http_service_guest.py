@@ -64,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def setup(self):
-        self.request.settimeout(self.server.request_timeout)
+        self.request.settimeout(REQUEST_TIMEOUT)
         super().setup()
 
     def send_body(self, status, body, content_type="application/json"):
@@ -160,5 +160,4 @@ def serve(port, request_timeout=REQUEST_TIMEOUT):
 
 
 if __name__ == "__main__":
-    timeout = float(sys.argv[2]) if len(sys.argv) > 2 else REQUEST_TIMEOUT
-    serve(int(sys.argv[1]), request_timeout=timeout)
+    serve(int(sys.argv[1]), request_timeout=float(sys.argv[2]))

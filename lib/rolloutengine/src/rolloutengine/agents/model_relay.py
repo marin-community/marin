@@ -25,7 +25,7 @@ from typing import Any, Protocol
 
 import openai
 from openai.types.chat.completion_create_params import CompletionCreateParamsBase
-from shellbox.http_service import MAX_BODY, HttpRequest, HttpResponse, serve_http
+from shellbox.http_service import MAX_BODY, REQUEST_TIMEOUT, HttpRequest, HttpResponse, serve_http
 from shellbox.machine import Machine
 
 from rolloutengine.chat import CONTEXT_LENGTH_CODE, CONTEXT_LENGTH_PHRASES
@@ -224,7 +224,7 @@ async def serve_model_relay(
     relay: ModelRelay,
     *,
     port: int,
-    request_timeout: float | None = None,
+    request_timeout: float = REQUEST_TIMEOUT,
 ) -> AsyncIterator[str]:
     """Serve ``relay`` at ``http://127.0.0.1:{port}`` inside ``machine`` until the context exits.
 
@@ -236,8 +236,9 @@ async def serve_model_relay(
     """
     try:
         async with asyncio.TaskGroup() as services:
-            kwargs = {} if request_timeout is None else {"request_timeout": request_timeout}
-            async with serve_http(machine, relay.handle, port=port, task_group=services, **kwargs) as url:
+            async with serve_http(
+                machine, relay.handle, port=port, task_group=services, request_timeout=request_timeout
+            ) as url:
                 yield url
     except BaseExceptionGroup as group:
         # The task group wraps the one failure of the body or of the relay's transport; raise it as it is.
