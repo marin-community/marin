@@ -42,6 +42,7 @@ from taskcompendium.grader import GraderPackage, grader_config, verifyit_package
 from taskcompendium.models import (
     SUBSET_LABEL,
     AnswerType,
+    ConversationInput,
     EnvironmentRequirements,
     FinalAction,
     GraderMachine,
@@ -156,6 +157,8 @@ DECORATED_CHOICE = re.compile(
 """Matches the 13 labeled answer regexes of the two Ultra MCQA sources, such as ``Answer:\\s*\\*([A-Za-z])\\*``."""
 STANDALONE_LETTER = r"(?![ \t]*[\w'\u2019])"
 """No word or apostrophe follows the chosen letter on its line, so ``Answer: I think it is B`` does not read as I."""
+ANSWER_SLOT_NAME = "{answer_letter}"
+"""The answer slot's name, which two rima templates leave in the prompt where the stem_mcqa templates show ``{X}``."""
 
 DAPO = "BytedTsinghua-SIA/DAPO-Math-17k"
 DAPO_PREFIX = (
@@ -407,7 +410,8 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     request = text_request(row.data, ("mcqa_simple_agent",))
     if isinstance(request, ImportRejection):
         return request
-    return _scored(row, _optional_choice_decoration(_unescape_template_braces(request)), MCQA_GRADE, context)
+    request = _optional_choice_decoration(_unescape_template_braces(request))
+    return _scored(row, _shown_answer_slot(request), MCQA_GRADE, context)
 
 
 def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
@@ -459,6 +463,30 @@ def _optional_choice_decoration(request: BlendRequest) -> BlendRequest:
     )
     contract = {**request.contract, "template_metadata": {**template, "output_regex": relaxed}}
     return replace(request, contract=contract, changes=(*request.changes, change))
+
+
+def _shown_answer_slot(request: BlendRequest) -> BlendRequest:
+    """Show the answer slot as ``{X}`` where the prompt shows its name ``{answer_letter}``.
+
+    Two rima templates write the slot as ``'{{answer_letter}}'``, which ``str.format`` fills as the literal name; the
+    same templates in stem_mcqa write ``{{X}}``. The name reads as text to copy or as a placeholder whose braces go
+    away, while the row's regex wants the choice letter between braces, as in ``{B}``.
+    """
+    events = list(request.context.events)
+    changes = []
+    for index, event in enumerate(events):
+        if isinstance(event, TextMessage) and ANSWER_SLOT_NAME in event.content:
+            events[index] = TextMessage(role=event.role, content=event.content.replace(ANSWER_SLOT_NAME, "{X}"))
+            change = NormalizationChange(
+                field=f"input[{index}]",
+                reason="Show the answer slot as {X}, as the same template does in stem_mcqa, instead of its name",
+                original=event.content,
+                replacement=events[index].content,
+            )
+            changes.append(change)
+    if not changes:
+        return request
+    return replace(request, context=ConversationInput(events=tuple(events)), changes=(*request.changes, *changes))
 
 
 def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:

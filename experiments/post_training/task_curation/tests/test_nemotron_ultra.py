@@ -422,6 +422,20 @@ def test_mcqa_regex_keeps_the_double_braces_a_prompt_shows(answer, reward, tmp_p
     assert grade_script_reward(task, answer, tmp_path) == reward
 
 
+def test_mcqa_prompt_shows_the_answer_slot_instead_of_its_name():
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(
+        path,
+        "mcqa_simple_agent",
+        "Place your final answer as '{answer_letter}' at the end of your response.\n\nWhat is 2 + 2?\nA. 3\nB. 4",
+        options=[{"A": "3"}, {"B": "4"}],
+        expected_answer="B",
+        template_metadata={"output_regex": r"\{\{([A-Za-z])\}\}"},
+    )
+    task = converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+    assert task.context.events[0].content.startswith("Place your final answer as '{X}' at the end of your response.")
+
+
 @pytest.mark.parametrize(
     ("path", "output_regex", "label", "decorated"),
     [
