@@ -40,6 +40,7 @@ from levanter.grug.attention import (
     DEFAULT_CONTEXT_ATTENTION_LAYOUT,
     AttentionMask,
     ContextAttentionLayout,
+    Fa4ContextHalo,
     GrugAttentionImplementation,
     RotaryConfig,
     align_kv_heads,
@@ -356,6 +357,8 @@ class GrugModelConfig:
     """Query-row layout for FA4 under context parallelism. "zigzag" balances causal work across
     context shards at the cost of a query swap and a second kernel launch per call; it pays off at 262K
     but costs 0.7% at 65K, where the hero should use "contiguous". See README "Context-length switches"."""
+    packed_document_length: int | None = None
+    """FA4 halo length for packed rows. Longer documents use the full context layout."""
     moe_implementation: MoeImplementation | None = None
     expert_chunks: int = 1
     pooled_transport_capacity_factor: float | None = None
@@ -378,6 +381,8 @@ class GrugModelConfig:
 
     def __post_init__(self) -> None:
         _ = self.inferred_head_dim
+        if self.packed_document_length is not None and self.packed_document_length <= 0:
+            raise ValueError("packed_document_length must be positive")
         if self.num_heads % self.stored_kv_heads != 0:
             raise ValueError("num_heads must be divisible by the stored KV-head count")
         if (self.local_kv_heads is None) != (self.global_kv_heads is None):
@@ -782,17 +787,16 @@ class CausalSelfAttention(eqx.Module):
         # Q holds this row's position-dependent scale from here on, so FA4's zigzag query swap carries it.
         if global_query_scale is not None:
             q = q * jnp.where(is_global, global_query_scale, 1.0)[..., None, None].astype(q.dtype)
-        # Context parallelism: shard Q's sequence over "context" and all-gather K/V, so each
-        # shard attends its own queries against the whole key sequence. The backends reject a
-        # sharded K/V sequence, and the output returns to the residual stream's layout, which
-        # `w_o` and the residual add then keep.
+        # Exchange K/V only after RoPE and Q scaling in the original positional
+        # coordinates. With a packed halo FA4 does the exchange inside shard_map.
         seq_axis = _seq_axis(get_abstract_mesh())
         # XSA needs v row-aligned with the local attention output, so keep the pre-gather v.
         v_local = v
         if seq_axis is not None:
             q = _reshard_sequence_axis(q, seq_axis)
-            k = _reshard_sequence_axis(k, None)
-            v = _reshard_sequence_axis(v, None)
+            kv_axis = seq_axis if isinstance(mask, AttentionMask) and mask.fa4_halo is not None else None
+            k = _reshard_sequence_axis(k, kv_axis)
+            v = _reshard_sequence_axis(v, kv_axis)
         attn_out = attention(
             q,
             k,
@@ -1460,6 +1464,14 @@ class Transformer(eqx.Module):
         short_lower_bounds, _ = fa4_cute_segment_bounds(
             short_mask, batch_size=batch_size, seq_len=seq_len, sliding_window=cfg.sliding_window
         )
+        halo = None
+        if (
+            cfg.packed_document_length is not None
+            and segment_ids is not None
+            and _seq_axis(get_abstract_mesh()) is not None
+            and cfg.attention_implementation in ("gpu_fa4_cute", "gpu_fa4_cute_sm100")
+        ):
+            halo = Fa4ContextHalo.from_segments(segment_ids[0], long_lower_bounds, length=cfg.packed_document_length)
         # The bounds hold global key positions, so a context-parallel run splits them along
         # the sequence exactly like Q.
         bounds_spec = P(_BATCH_AXES, _seq_axis(get_abstract_mesh()))
@@ -1475,7 +1487,10 @@ class Transformer(eqx.Module):
             layer, layer_use_long_mask = scan_inputs
             use_long = jnp.asarray(layer_use_long_mask, dtype=jnp.bool_)
             lower_bounds = jnp.where(use_long, long_lower_bounds, short_lower_bounds)
-            layer_mask = long_mask.with_fa4_bounds(lower_bounds, valid)
+            layer_halo = None
+            if halo is not None:
+                layer_halo = dataclasses.replace(halo, window=cfg.sliding_window, use_window=halo.ordered & ~use_long)
+            layer_mask = long_mask.with_fa4_bounds(lower_bounds, valid, halo=layer_halo)
             return eqx.filter_checkpoint(layer, policy=remat_policy)(
                 carry_hidden,
                 layer_mask,
