@@ -193,12 +193,26 @@ def test_mochi_mrcr_preset_adds_only_the_mrcr_caches(monkeypatch):
     assert new.stop_step == old.stop_step
     assert new.trainer.trainer.tracker == replace(old.trainer.trainer.tracker, name=mrcr.name.removeprefix("grug/"))
     added = new.data.components.keys() - old.data.components.keys()
+    # Seventeen blocks pool the three stores with fewer sequences than blocks; each is still read once.
+    pooled = old.data.components.keys() - new.data.components.keys()
+    assert pooled == {
+        f"{launch_hero_sft.SFT_COMPONENT_PREFIX}penfever-traces/{name}"
+        for name in (
+            "qwen35-122b-131k-opencode/exp_rpt_pymethods2test-v3",
+            "qwen35-122b-32k/exp_rpt_pymethods2test-v3",
+            "qwen35-122b-32k/exp_rpt_unitsyn-python-v3",
+        )
+    }
     assert added == {
         f"{launch_hero_sft.FINAL_TURN_COMPONENT_PREFIX}mrcr/{name}"
         for name in ("pillar1-denovo", "30k/pillar2", "30k/pillar3")
     }
-    assert all(new.data.components[name] == component for name, component in old.data.components.items())
-    assert len(new.data.train_weights) == len(old.data.train_weights) == 15
+    assert all(
+        new.data.components[name] == component
+        for name, component in old.data.components.items()
+        if name not in pooled and name != launch_hero_sft.SFT_POOLED_COMPONENT
+    )
+    assert (len(old.data.train_weights), len(new.data.train_weights)) == (15, 17)
 
     old_shares, new_shares = (_first_updates_shares(config, 1500) for config in (old, new))
     replay = sum(share for name, share in new_shares.items() if name.startswith("replay/"))
@@ -207,11 +221,11 @@ def test_mochi_mrcr_preset_adds_only_the_mrcr_caches(monkeypatch):
     )
     sft = 1 - replay
     of_sft = {name.rsplit("/", 1)[-1]: new_shares[name] / sft for name in added}
-    assert of_sft == pytest.approx({"pillar1-denovo": 0.0047, "pillar2": 0.0663, "pillar3": 0.0281}, abs=1e-4)
+    assert of_sft == pytest.approx({"pillar1-denovo": 0.0045, "pillar2": 0.0663, "pillar3": 0.0281}, abs=1e-4)
     assert (mrcr.name, mrcr.version, mrcr.fingerprint()) == (
         "grug/mochi-sft-1212-mrcr-4-rack-1500",
         "2026.12.12",
-        "a1a950bc",
+        "7eb34e77",
     )
 
 

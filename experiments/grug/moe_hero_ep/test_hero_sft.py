@@ -527,6 +527,11 @@ def test_final_turn_caches_are_read_their_passes_beside_replay(tmp_path):
     assert sum(draws["replay/x"]) == plan.run_sequences - plan.sft_sequences
 
 
+def test_plan_refuses_blocks_at_levanters_limit():
+    with pytest.raises(ValueError, match="reach Levanter's limit of 65536"):
+        plan_sft_mixture({"a": _store(600_000)}, batch_size=64, replay_fraction=0.2, target_block_size=65_500)
+
+
 def test_final_turn_cache_must_hold_its_declared_sequences(tmp_path):
     caches = [FinalTurnPasses("pillar2", _final_turn_cache(tmp_path, "pillar2", 260), passes=2, packed_sequences=261)]
     stores = {"a": _store(600_000)}

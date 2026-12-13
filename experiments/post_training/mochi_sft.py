@@ -126,16 +126,16 @@ MIXTURE_1210_1500_262K_64NODE = replace(
     name="mixture-1210-1500-262k-64node",
 )
 # The 1,500-update 12.08 run with the MRCR anti-recency caches at 9.9% of its SFT sequences. Their draws lengthen the
-# epoch's 15 blocks to 71,040 sequences, which keeps replay at Bundle 1's share. The first 1,500 updates read 2.95
-# passes of Pillar 1 (0.47% of SFT) and 1.98 of Pillars 2 (6.63%) and 3 (2.81%); the 199 stores give 90.1% of SFT.
+# epoch to 17 blocks of 62,656 sequences, which keeps replay at Bundle 1's share. The first 1,500 updates read 2.9
+# passes of Pillar 1 (0.45% of SFT) and 2.0 of Pillars 2 (6.6%) and 3 (2.8%); the 199 stores give 90.1% of SFT.
 MIXTURE_1212_MRCR_1500_262K_64NODE = replace(
     MIXTURE_1208_1500_262K_64NODE,
     recipe=replace(
         MIXTURE_1208_1500_262K_64NODE.recipe,
         run_id="mochi-sft-1212-mrcr-4-rack-1500",
-        target_block_size=71_040,
+        target_block_size=62_656,
         final_turn_caches=(
-            FinalTurnPasses("mrcr/pillar1-denovo", launch_hero_sft.MRCR_PILLAR1_DENOVO, passes=33, packed_sequences=130),
+            FinalTurnPasses("mrcr/pillar1-denovo", launch_hero_sft.MRCR_PILLAR1_DENOVO, passes=32, packed_sequences=130),
             FinalTurnPasses("mrcr/30k/pillar2", launch_hero_sft.MRCR_30K_PILLAR2, passes=22, packed_sequences=2776),
             FinalTurnPasses("mrcr/30k/pillar3", launch_hero_sft.MRCR_30K_PILLAR3, passes=22, packed_sequences=1178),
         ),

@@ -139,6 +139,8 @@ MRCR_PILLAR1_DENOVO = ArtifactStep.adopt(
 SFT_TOKENIZER = SFT_MIX_TOKENIZER
 # The 10.05 run's 64,000-sequence mixture blocks, rounded up to whole training steps.
 SFT_TARGET_BLOCK_SIZE = 64_000
+# ``MixtureDataset`` refuses blocks of 2^16 sequences or more.
+MAX_MIXTURE_BLOCK_SIZE = 2**16
 SFT_COMPONENT_PREFIX = "sft/source/"
 SFT_POOLED_COMPONENT = "sft/pooled"
 FINAL_TURN_COMPONENT_PREFIX = "sft/final_turn/"
@@ -284,6 +286,8 @@ def plan_sft_mixture(
     if not 0.0 < replay_fraction < 1.0:
         raise ValueError(f"replay_fraction must be in (0, 1), got {replay_fraction}")
     block_size = batch_size * math.ceil(target_block_size / batch_size)
+    if block_size >= MAX_MIXTURE_BLOCK_SIZE:
+        raise ValueError(f"mixture blocks of {block_size} sequences reach Levanter's limit of {MAX_MIXTURE_BLOCK_SIZE}")
     sft_sequences = sum(store.packed_sequences for store in stores.values()) + sum(item.draws for item in final_turn)
     num_blocks = max(1, round(sft_sequences / ((1.0 - replay_fraction) * block_size)))
     if sft_sequences >= num_blocks * block_size:
