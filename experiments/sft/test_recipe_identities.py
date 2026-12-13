@@ -19,7 +19,7 @@ from experiments.post_training.mochi_sft import (
     MIXTURE_1210_262K_64NODE,
     MIXTURE_1210_1500_262K_64NODE,
     MIXTURE_1212_FILTERED_REPLAY_1500_262K_64NODE,
-    MIXTURE_1212_MRCR_1500_262K_64NODE,
+    MIXTURE_1213_BRIDGE_MRCR_1500_262K_64NODE,
     V10_1_262K_176NODE,
 )
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE, OPENTHOUGHTS_32K_4NODE, OPENTHOUGHTS_SPEC
@@ -208,11 +208,11 @@ def _first_updates_shares(config, updates: int) -> dict[str, float]:
     return shares
 
 
-def test_mochi_mrcr_preset_adds_only_the_mrcr_caches(monkeypatch):
+def test_mochi_bridge_mrcr_preset_adds_only_the_mrcr_caches(monkeypatch):
     _stub_mochi_initializer(monkeypatch)
     base, mrcr = (
         preset.recipe.train_artifact(preset.resources)
-        for preset in (MIXTURE_1208_1500_262K_64NODE, MIXTURE_1212_MRCR_1500_262K_64NODE)
+        for preset in (MIXTURE_1212_FILTERED_REPLAY_1500_262K_64NODE, MIXTURE_1213_BRIDGE_MRCR_1500_262K_64NODE)
     )
     old, new = (
         step.build_config(StepContext.for_fingerprint(step.runtime_args.keys(), step.deps)) for step in (base, mrcr)
@@ -251,9 +251,9 @@ def test_mochi_mrcr_preset_adds_only_the_mrcr_caches(monkeypatch):
     of_sft = {name.rsplit("/", 1)[-1]: new_shares[name] / sft for name in added}
     assert of_sft == pytest.approx({"pillar1-denovo": 0.0045, "pillar2": 0.0663, "pillar3": 0.0281}, abs=1e-4)
     assert (mrcr.name, mrcr.version, mrcr.fingerprint()) == (
-        "grug/mochi-sft-1212-mrcr-4-rack-1500",
-        "2026.12.12",
-        "7eb34e77",
+        "grug/mochi-sft-1213-bridge-mrcr-4-rack-1500",
+        "2026.12.13",
+        "99b3ccb9",
     )
 
 
