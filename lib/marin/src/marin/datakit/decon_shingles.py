@@ -36,7 +36,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from zephyr.input_file import InputFileSpec
 from zephyr.readers import load_file
 
-from marin.datakit.decon import _SCORE_COLUMNS, DeconScores, _shards
+from marin.datakit.decon import SCORE_COLUMNS, DeconScores, normalized_shards
 from marin.datakit.decon_tables import write_frame
 from marin.datakit.normalize import NormalizedData
 
@@ -192,7 +192,7 @@ def score_shingles(*, normalized: NormalizedData, questions: QuestionShingles, o
 
     Writes one file of scored pairs per input shard that has one, with the shard's name, as the pair scorer does.
     """
-    files = _shards(normalized)
+    files = normalized_shards(normalized)
     shards = [
         [(str(row["id"]), row["text"]) for row in load_file(InputFileSpec(path=path, columns=["id", "text"]))]
         for path in files
@@ -220,6 +220,6 @@ def score_shingles(*, normalized: NormalizedData, questions: QuestionShingles, o
             for pair in by_record[record_id]
         ]
         if rows:
-            write_frame(pd.DataFrame(rows, columns=_SCORE_COLUMNS), prefix_join(scores_dir, os.path.basename(path)))
+            write_frame(pd.DataFrame(rows, columns=SCORE_COLUMNS), prefix_join(scores_dir, os.path.basename(path)))
             scored += len(rows)
     return DeconScores(scores_dir=scores_dir, counters={"decon/scored_pairs": scored})
