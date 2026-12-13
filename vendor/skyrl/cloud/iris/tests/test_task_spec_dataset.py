@@ -257,13 +257,7 @@ def test_required_backend_routes_task_and_verifier_machines(tmp_path: Path):
 
 def test_default_config_admits_a_daytona_task(tmp_path: Path):
     daytona = text_task("daytona-task", source="math-tir-release").model_copy(
-        update={
-            "environment_requirements": EnvironmentRequirements(
-                command_semantics=CommandSemantics.LINUX_PROCESS,
-                docker_image="fixture@sha256:" + "1" * 64,
-                required_backend="daytona",
-            )
-        }
+        update={"environment_requirements": NATIVE_ENVIRONMENT.model_copy(update={"required_backend": "daytona"})}
     )
 
     (loaded,) = _load(tmp_path, (daytona,))
