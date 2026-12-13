@@ -24,6 +24,7 @@ from rigging.filesystem.cluster_config import StoreType, load_cluster_config, us
 from rigging.filesystem.conditional_object import ConditionalWriteError, S3ConditionalObject
 from rigging.filesystem.factory import filesystem
 from rigging.filesystem.s3_compat import configure_coreweave_s3, polars_s3_storage_options, s3_credentials
+from rigging.filesystem.storage_path import prefix_join
 from rigging.secrets import AWS_CREDENTIALS_FILENAME, secret_file_contents, secret_file_environment
 
 CLUSTER_YAML = """
@@ -502,7 +503,7 @@ def test_s3_replayed_create_propagates_conflict(rotating_s3):
 )
 def test_s3_persistent_auth_failure_propagates(rotating_s3, path, code, attempts):
     endpoint, writes = rotating_s3
-    obj = S3ConditionalObject(f"s3://test_bucket/{path}", endpoint)
+    obj = S3ConditionalObject(prefix_join("s3://test_bucket", path), endpoint)
     with pytest.raises(ClientError) as error:
         obj.write(b"fail", expected_version=None)
     assert error.value.response["Error"]["Code"] == code
