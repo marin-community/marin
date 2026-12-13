@@ -211,11 +211,18 @@ For each control-plane node that gets Raft data:
    uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py raft-prepare --node <node> \
      | kubectl --context marin-gpu_US-EAST-02A apply -f -
    kubectl --context marin-gpu_US-EAST-02A -n openbao wait --for=condition=complete --timeout=5m \
-     job/openbao-raft-prepare-<node>
+     job/openbao-raft-prepare-<node> \
+     && kubectl --context marin-gpu_US-EAST-02A -n openbao delete job openbao-raft-prepare-<node>
+   ```
+
+   The Job is deleted only when it completes. If it fails, do not apply the volume. Read its log, then delete the failed Job:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n openbao logs job/openbao-raft-prepare-<node>
    kubectl --context marin-gpu_US-EAST-02A -n openbao delete job openbao-raft-prepare-<node>
    ```
 
-   If the Job fails, read its log (`kubectl logs job/openbao-raft-prepare-<node>`), and do not apply the volume. A failure with `is not empty` means that the directory has Raft data of an earlier peer. If you do not need that data, run the Job again with `raft-prepare --node <node> --existing-data erase`. Step 2 makes sure that no pod mounts the directory while the Job erases it.
+   A failure with `is not empty` means that the directory has Raft data of an earlier peer. If you do not need that data, do step 3 again with `raft-prepare --node <node> --existing-data erase`. Step 2 makes sure that no pod mounts the directory while the Job erases it.
 
 4. Apply the volume:
 
