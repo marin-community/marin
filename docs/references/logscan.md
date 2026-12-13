@@ -5,8 +5,9 @@ They can run independently or as a pipeline.
 
 ## Prerequisites
 
-`GEMINI_API_KEY` must be set. The log is sent to an external Gemini API and
-incurs model usage; do not send secrets or sensitive logs without approval.
+The standalone script reads `GEMINI_API_KEY` from its local process environment.
+Keep that key outside the Iris job secrets directory. The script sends the log
+to the Gemini API and incurs model usage. Get approval before sending sensitive logs.
 
 ## Modes
 

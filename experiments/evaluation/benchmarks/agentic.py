@@ -20,6 +20,8 @@ from taskcompendium.importers.harbor.package import JobSettings
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.harbor import (
     COLLECT_TIMEOUT,
+    FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+    FULL_CONTEXT_PROTOCOL,
     IMAGE_LOCKS,
     PI_MAX_OUTPUT_TOKENS,
     TMUX_INSTALL,
@@ -666,6 +668,49 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
             job=replace(CAMPAIGN_JOB, storage_mb=BIXBENCH_STORAGE_MB, agent_install=pi_install(BIXBENCH_PI_32K)),
             protocol=BIXBENCH_32K_PROTOCOL,
+        ),
+        # Full-context protocols: budget agent context against the served model's window instead of fixed caps.
+        harbor_source(
+            TERMINAL_BENCH_2_1_3TRIAL,
+            terminus,
+            max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+            trials=CAMPAIGN_TRIALS,
+            protocol=FULL_CONTEXT_PROTOCOL,
+        ),
+        harbor_source(
+            OT_TBLITE_3TRIAL,
+            terminus,
+            max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+            trials=CAMPAIGN_TRIALS,
+            protocol=FULL_CONTEXT_PROTOCOL,
+            job=JobSettings(agent_install=TMUX_INSTALL),
+        ),
+        harbor_source(
+            DS_1000_MINI_200,
+            terminus,
+            max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+            protocol=FULL_CONTEXT_PROTOCOL,
+            job=JobSettings(agent_install=TMUX_INSTALL),
+        ),
+        *(
+            harbor_source(
+                dataset,
+                terminus,
+                max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+                protocol=FULL_CONTEXT_PROTOCOL,
+                job=JobSettings(agent_install=TMUX_INSTALL),
+            )
+            for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
+        ),
+        *(
+            harbor_source(
+                dataset,
+                MiniSweAgent(),
+                max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+                job=SWEBENCH_PRO_JOB,
+                protocol=FULL_CONTEXT_PROTOCOL,
+            )
+            for dataset in SWEBENCH_PRO_DATASETS
         ),
     ]
 

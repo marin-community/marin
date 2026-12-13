@@ -26,9 +26,9 @@ the test starts itself (those are the Iris smokes in `iris-smoke-*.yaml`, marker
 - `run_test_job` — submits a `JobRequest`, bounds its queue/runtime waits, and
   terminates it on interruption. Used by the vLLM e2es.
 
-The Snowball serving nightly runs the vLLM backend-parity arms (H100 pp1/pp2
-and v4-32 TP16) through one Iris CPU parent per cluster. It reuses the canary monitor for
-capacity shutdown and Slack handling. The Levanter arm remains available by hand.
+Operators run these tests outside GitHub Actions with their own cluster access.
+GitHub-hosted tests exercise the serving protocol and stored reference scores
+with local fixtures.
 
 `iris_client` and `marin_gpu_client` build on `open_cluster_client(name)`, which skips
 when no credential reaches the cluster: a missing kubeconfig (`ConfigException`,
@@ -41,8 +41,8 @@ So `-m cluster` is a no-op on a machine without credentials.
 # TPU smokes against the marin cluster (needs a login or ambient GCP creds).
 # No MARIN_PREFIX: the tests pin a region (smoke_region) that binds both the slice
 # and the storage root.
-HF_TOKEN=... WANDB_API_KEY=... \
-  uv run pytest tests/cluster/evals tests/cluster/sft \
+# Iris forwards the HF_TOKEN and WANDB_API_KEY files from your Rigging secrets directory.
+uv run pytest tests/cluster/sft \
     -m cluster -o addopts= --import-mode=importlib --timeout=0 -vv -s
 
 # GPU e2es against CoreWeave (needs ~/.kube/coreweave-iris):

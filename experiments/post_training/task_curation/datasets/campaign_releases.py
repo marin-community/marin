@@ -49,6 +49,8 @@ from experiments.post_training.task_curation.source import (
 
 TASK_TROVE_PUBLIC = "open-athena/task-trove"
 TASKTROVE_UPSTREAM_URL = f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}"
+TASK_TROVE_RELEASE_REVISION = "ec049a4fb541ffbe5bbccb803e826563f5718dbf"
+TASK_TROVE_RELEASE_URL = f"https://huggingface.co/datasets/{TASK_TROVE_PUBLIC}/tree/{TASK_TROVE_RELEASE_REVISION}"
 PUBLIC_STAGED_REVISION = "5d6a5c9cbbf1541ae7325cbdba290a102ab05ca0"
 CAMPAIGN_ISSUE = "https://github.com/marin-community/marin/issues/10305"
 MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1"
@@ -224,51 +226,48 @@ def sources() -> list[RlDataSource]:
         _rebuilt_cohort(
             config=PrebuiltCohort(
                 name="calibforge-v1-rebuilt",
-                version="2026.11.12.1",
-                repo="open-athena/calibforge-v1-rebuilt-taskcompendium-20261111",
-                revision="8f00c12884d6a68107b245e7c98711b6bd64f4af",
-                expected_rows=1357,
+                version="2026.12.04.1",
+                repo="open-athena/calibforge-v3-rebuilt-taskcompendium-20261204",
+                revision="41eb4e300b959ab388d6788619dcb896aa6dd79d",
+                expected_rows=1347,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="smartie-calibforge-rebuilt-v1",
-                upstream_name="Snowball Smartie CalibForge V1 rebuilt cohort (TaskCompendium)",
+                upstream_name="Snowball Smartie CalibForge rebuilt cohort (TaskCompendium)",
                 subset=None,
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
                 origin=SourceOrigin.TASKTROVE,
                 family="terminal-agent",
-                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted", EXCLUDED_TAG),
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 daytona_snapshot_count=7,
                 daytona_count_basis=(
-                    "production snapshot_identity with Harbor's machine_spec over the lowered task specs "
-                    "at the pinned revision: 1,357 specs, seven distinct identities, zero failures"
+                    "production snapshot_identity over the V3 lowered task specs at the pinned revision: "
+                    "1,347 specs, seven distinct identities, zero snapshot-build failures (release README)"
                 ),
                 daytona_execution_failures=0,
-                oracle_validation=OracleValidation.SKIPPED,
+                oracle_validation=OracleValidation.VERIFIER_EXECUTED,
                 oversight=OversightEvidence(
                     campaign="Snowball Smartie RL",
-                    recipe_revision="calibforge_rebuild.py @ 817f7dbd00",
-                    verification=(
-                        "Unverified historical reward-only sample; does not certify test execution. "
-                        "setup fidelity executed on all 1,357 tasks (1,357 pass) and verifier liveness on "
-                        "76 sampled tasks drawn across all seven bases (76 negative verdicts, reward 0.0, "
-                        "no infrastructure errors)"
+                    recipe_revision=(
+                        "experiments/post_training/task_curation/calibforge_rebuild.py @ "
+                        "b23070b880a7e17b8d15031e841735eda110aa09 (PR #12758)"
                     ),
-                    reviewed=1357,
-                    admitted=1357,
+                    verification=(
+                        "Release README qualification: 50 stratified untouched workspaces graded through the "
+                        "rollout engine with Daytona machines; 48 graded exactly 0 with 491 executed tests "
+                        "recorded through the artifact path, zero pristine 1.0s; the policy leg produced "
+                        "graded 1.0s with tool calls and byte-diffed workspaces. Ten defect tasks excluded."
+                    ),
+                    reviewed=1347,
+                    admitted=1347,
                     level=OversightLevel.NONE,
                 ),
                 notes=(
-                    "Excluded pending file-delivery repair and qualification with verifier execution receipts. "
-                    "1,357 CalibForge V1 tasks rebuilt onto seven digest-pinned base images, with fixtures "
-                    "staged through task resources and environment_requirements.setup_commands. Upstream: "
-                    "smartie-continuation-20261016/calibforge @ 6a6429ccba098e11ea9f6297a70cb43a34670c0f, "
-                    "minus the curated decontamination list. 732 tasks deferred because their recipe needs a "
-                    "step the lowering cannot express; one excluded because its own setup segfaults. "
-                    "Withdrawn reward-only claim: 1,357 of 1,357 reproduce the native copies at their "
-                    "destinations, and 76 of 76 sampled verifiers return a negative verdict on the "
-                    "untouched workspace. The repository is private pending release."
+                    "1,347 CalibForge V3 rebuilt tasks (2026-12-04 lowered TaskCompendium release) "
+                    "updating smartie-calibforge-rebuilt-v1 in place. The V3 rebuild excludes the ten "
+                    "defect tasks that kept V1 out of the mix; importer_revision 5."
                 ),
             ),
         ),
@@ -1219,6 +1218,81 @@ def sources() -> list[RlDataSource]:
                     "output. The prior release's qualification evidence (5,628 admitted v4 packages, "
                     "the control receipts, the independent review) stays at its revisions and in this "
                     "file's history. The repair-campaign repositories are private."
+                ),
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="polaris-dataset-53k",
+                version="2026.12.04.1",
+                repo="open-athena/polaris-project-polaris-dataset-53k-contracts-v7-20261204-v1",
+                revision="50a68c9be84f3c208ce9000d4ac7fda99eeb60fc",
+                expected_rows=51767,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="Polaris-Dataset-53K",
+                upstream_name="POLARIS Dataset 53K",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.POLARIS_PROJECT,
+                upstream_url="https://huggingface.co/datasets/POLARIS-Project/Polaris-Dataset-53K",
+                family="math-answer",
+                tags=("rlvr", "math", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                notes=(
+                    "51,767 POLARIS-Project/Polaris-Dataset-53K math tasks (2026-12-04 contracts v7 "
+                    "canonical TaskSpec release). The canonical tasks.parquet is minted by "
+                    "experiments/post_training/task_curation/scripts/release_mint.py @ "
+                    "71f91c2cd0a184350d1686f5ef4efd130ad60a5f from the converter in "
+                    "experiments/post_training/task_curation/datasets/polaris/tasks.py on the "
+                    "atlas-env-audit branch. This declaration owns the "
+                    "POLARIS-Project:Polaris-Dataset-53K source id; the unmerged atlas-env-audit "
+                    "converter still declares its own polaris-53k source and must drop it before landing."
+                ),
+            ),
+        ),
+        _canonical_cohort(
+            config=PrebuiltCohort(
+                name="tasktrove-gair__openswe__openswe_oss",
+                version="2026.12.07.1",
+                repo="open-athena/tasktrove-gair-openswe-oss-qc-drop-20261207-v1",
+                revision="3fcf18750b228034b408da396d9b5c80fe0f0e9a",
+                expected_rows=36715,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="GAIR__OpenSWE__openswe_oss",
+                upstream_name="GAIR/OpenSWE__openswe_oss",
+                subset=None,
+                upstream_url=TASK_TROVE_RELEASE_URL,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="swe",
+                tags=("agentic", "multi-turn", "license:other", "language:unknown", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.GOOD,
+                    method=(
+                        "Atlas v2 qc-drop across 3 passes (44/36,759 defective tasks removed) followed by "
+                        "100-task Sample QC (zai-org/GLM-5.3-Flash, atlas-v2-qc-v1): 70 good, 6 some_issues, "
+                        "24 unknown, 0 bad (issue_rate=0.060)."
+                    ),
+                    reviewed=100,
+                    evidence_url=(
+                        "s3://marin-us-east-02a/marin/rl-data/atlas/qc/"
+                        "tasktrove-gair__openswe__openswe_oss/sample/"
+                        "172d411b-186a-45a1-8973-574e3670371a.parquet"
+                    ),
+                ),
+                notes=(
+                    "Repaired via Atlas v2 qc-drop across 3 passes: 44 defective tasks dropped from the "
+                    "36,759-task deduped pool, leaving 36,715 tasks published in canonical TaskSpec layout "
+                    "to a private open-athena repository. Post-drop 100-task Sample QC improved "
+                    "monotonically from 0.280 (Some issues) -> 0.200 -> 0.140 -> 0.100 -> 0.060 (Good, 0 bad). "
+                    "Native runtime controls cover one selected OSS task; a separate OTHER-configuration "
+                    "control reproduced a native grading false positive in the shared harness, which is "
+                    "cross-configuration evidence rather than an executed OSS bypass or a prevalence estimate."
                 ),
             ),
         ),

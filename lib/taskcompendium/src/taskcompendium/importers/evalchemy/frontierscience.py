@@ -7,6 +7,7 @@ import hashlib
 from pathlib import Path
 
 from verifyit.grade import VERDICT_JSON
+from verifyit.modes.grade_judge import judge_call_window
 from verifyit.spec import EmptyOutputPolicy, JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, source_evidence
@@ -66,13 +67,13 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
         exact_gate=False,
     )
     environment = required_grader_environment(context)
-    environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})
     grader = ScriptGrader(
         argv=GRADE_ARGV,
         placement=GraderMachine(environment=environment),
         judge=spec,
         empty_output=EmptyOutputPolicy.GRADE,
-        timeout=60 + max(spec.transport_budget, spec.request_timeout),
+        # The scorer asks the judge once through judge_reply, so it needs one call window.
+        timeout=60 + judge_call_window(spec),
         reward=FileReward(files=(RewardFile(path=f"/app/{VERDICT_JSON}", format=RewardFileFormat.VERDICT_JSON),)),
     )
     task = conversation_task(
