@@ -21,6 +21,14 @@ For a Snowball RL preset run through `rl`, including train-long, use `run-rl` in
   on an ambient checkpoint path or whatever happens to be on a worker.
 - Keep the generated `SkyRLLaunchConfig` YAML as the only Marin-to-MarinSkyRL boundary. Extend that
   config instead of adding request envelopes or internal per-field command-line flags.
+- Size GB200/GB300 NVL72 allocations for Kueue rack placement.
+  - When every role (policy and each inference engine) fits in `<= 16` nodes (`<= 64` GPUs), set
+    `role_topology=RoleTopologyMode.NVLINK_DOMAIN` so each role group binds to one NVLink domain.
+  - When any role exceeds `16` nodes, leave `role_topology=None` for `nvlink.domain.sliced` placement.
+    A total of `N` nodes must split evenly across `ceil(N / 16)` racks with 10–16 nodes per rack.
+    Valid totals are `20, 22, 24, 26, 28, 30, 32` for two racks, `33, 36, 39, 42, 45, 48`
+    for three, and `52, 56, 60, 64` for four. If the total is off-grid, add an inference engine
+    to reach a valid total, for example from `24 + 20 = 44` to `24 + 24 = 48`.
 
 ## Validate before launch
 

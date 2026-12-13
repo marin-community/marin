@@ -44,19 +44,7 @@ provisioning:
 # in-cluster task pods never gain implicit admin access and must present a bearer.
 # Off-cluster requests arrive through Traefik with X-Forwarded-For, never match a
 # CIDR, and must present a federation bearer.
-#
-# `signing_key` signs this controller's worker and /proxy tokens. VSO-mounted
-# secrets under `/run/rigging/secrets` take precedence over Secret Manager
-# references resolved in the operator's shell. Rotate with
-# `iris cluster init-keys --rotate`.
 auth:
-  principal_directory:
-    - file:/run/rigging/secrets/IRIS_PRINCIPAL_DIRECTORY
-    - env:IRIS_PRINCIPAL_DIRECTORY
-    - gcp-secret://projects/hai-gcp-models/secrets/iris-principal-directory/versions/latest
-  signing_key:
-    - file:/run/rigging/secrets/IRIS_SIGNING_KEY
-    - gcp-secret://projects/748532799086/secrets/iris-cw-us-west-04a-signing-key/versions/1
   trusted_cidrs: [127.0.0.1/32, "::1/128"]
   federation_peers:
     marin: |
@@ -65,9 +53,6 @@ auth:
       -----END PUBLIC KEY-----
   allowed_submitters:
     - "*@openathena.ai"
-    # Cloudflare Access Service Tokens
-    - iris-ci
-    - iris-loom
 
 platform:
   label_prefix: iris-ci
@@ -106,9 +91,22 @@ kubernetes_provider:
 controller:
   image: ghcr.io/marin-community/iris-controller:latest
   coreweave:
+    # OpenBao syncs these Secrets into the namespace through VSO; the deploy only
+    # mounts them. They hold the signing key, principal directory, and S3 key pair.
+    synced_secrets:
+      signing_key: iris-cw-us-west-04a-signing-key
+      principal_directory: iris-cw-us-west-04a-principal-directory
+      storage_credentials: iris-cw-us-west-04a-storage-credentials
     port: 10000
     service_name: iris-ci-controller-svc
-    scale_group: cpu-erapids
+    # Runs on the spoke's tainted control-plane NodePool, away from task capacity.
+    node_selector:
+      marin.oa.dev/control-plane: "true"
+    tolerations:
+      - key: marin.oa.dev/control-plane
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
 
 defaults:
   autoscaler:
