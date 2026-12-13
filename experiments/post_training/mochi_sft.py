@@ -125,6 +125,19 @@ MIXTURE_1210_1500_262K_64NODE = replace(
     recipe=replace(MIXTURE_1210_262K_64NODE.recipe, run_id="mochi-sft-1210-4-rack-1500", updates=1500),
     name="mixture-1210-1500-262k-64node",
 )
+# The 1,500-update 12.08 run with the filtered Harrier slice as its replay: the 199 stores and 64,000-sequence blocks of
+# that run, so the replay stays at 13.47%.
+MIXTURE_1212_FILTERED_REPLAY_1500_262K_64NODE = replace(
+    MIXTURE_1208_1500_262K_64NODE,
+    recipe=replace(
+        MIXTURE_1208_1500_262K_64NODE.recipe,
+        run_id="mochi-sft-1212-filtered-replay-4-rack-1500",
+        replay_store=launch_hero_sft.HARRIER_REPLAY_FILTERED,
+        replay_length_stats=launch_hero_sft.HARRIER_REPLAY_FILTERED_LENGTH_STATS,
+        version="2026.12.12",
+    ),
+    name="mixture-1212-filtered-replay-1500-262k-64node",
+)
 # The 1,500-update 12.08 run with the MRCR anti-recency caches at 9.9% of its SFT sequences. Their draws lengthen the
 # epoch to 17 blocks of 62,656 sequences, which keeps replay at Bundle 1's share. The first 1,500 updates read 2.9
 # passes of Pillar 1 (0.45% of SFT) and 2.0 of Pillars 2 (6.6%) and 3 (2.8%); the 199 stores give 90.1% of SFT.
@@ -175,6 +188,7 @@ MOCHI_SFT_PRESETS = (
     MIXTURE_1208_1500_262K_64NODE,
     MIXTURE_1210_262K_64NODE,
     MIXTURE_1210_1500_262K_64NODE,
+    MIXTURE_1212_FILTERED_REPLAY_1500_262K_64NODE,
     MIXTURE_1212_MRCR_1500_262K_64NODE,
     V10_1_262K_176NODE,
 )
