@@ -9,7 +9,8 @@ import shlex
 # Match the archived setup verbatim so a changed checkout recipe requires review.
 TESTBED = "/testbed"
 CHECKOUT = re.compile(
-    rf"^git clone -o origin (?P<url>https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+) {TESTBED}\n"
+    rf"^(?P<cleanup>cd / && rm -rf {TESTBED} && mkdir -p {TESTBED})\n"
+    rf"git clone -o origin (?P<url>https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+) {TESTBED}\n"
     rf"chmod -R 777 {TESTBED}\ncd {TESTBED}\ngit reset --hard (?P<base>[a-f0-9]{{40}})\ngit remote remove origin$",
     re.MULTILINE,
 )
@@ -22,6 +23,8 @@ def base_only_setup(command: str) -> str:
         raise ValueError("Expected exactly one published SWE-rebench checkout block")
     match = matches[0]
     checkout = (
+        # Bash ignores set -e for a failed rm in the middle of an && chain.
+        f"{match['cleanup']} || exit 1\n"
         f"git init -q {TESTBED}\n"
         f"cd {TESTBED}\n"
         f"git fetch --no-write-fetch-head --no-recurse-submodules {match['url']} {match['base']}:refs/heads/base\n"

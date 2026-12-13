@@ -22,6 +22,7 @@ PROJECT_URL = "https://github.com/example/project"
 
 def archived_task(base: str) -> dict:
     original = (
+        "cd / && rm -rf /testbed && mkdir -p /testbed\n"
         f"git clone -o origin {PROJECT_URL} /testbed\nchmod -R 777 /testbed\ncd /testbed\n"
         f"git reset --hard {base}\ngit remote remove origin"
     )
@@ -96,13 +97,23 @@ def test_solver_checkout_contains_base_tree_and_no_later_objects(tmp_path):
     manifest = base64.b64decode(resource["source"]["content_base64"]).decode()
     assert tomllib.loads(manifest)["environment"]["setup"]["command"] == command
     assert repaired["id"] == task["id"] and repaired["grader"] == task["grader"] and repaired["tags"] == task["tags"]
-    command = command.replace("/testbed", str(checkout))
+    command = command.replace("/testbed", '"$CHECKOUT"')
     env = {
         **os.environ,
+        "CHECKOUT": str(checkout),
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": f"url.{upstream.as_uri()}.insteadOf",
         "GIT_CONFIG_VALUE_0": PROJECT_URL,
     }
+    # A failed cleanup must stop setup before Git can reuse the previous checkout.
+    git("clone", "-q", upstream.as_uri(), str(checkout))
+    rm = tmp_path / "rm"
+    rm.write_text("#!/bin/sh\nexit 1\n")
+    rm.chmod(0o755)
+    failed = subprocess.run(["sh", "-c", command], env={**env, "PATH": f"{tmp_path}:{env['PATH']}"})
+    assert failed.returncode != 0
+    assert git("rev-parse", "HEAD", cwd=checkout) == future
+
     subprocess.run(["sh", "-c", command], env=env, check=True)
     assert git("rev-parse", "HEAD", cwd=checkout) == base
     assert git("write-tree", cwd=checkout) == tree
