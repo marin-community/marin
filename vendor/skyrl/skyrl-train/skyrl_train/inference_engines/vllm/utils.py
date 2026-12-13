@@ -122,6 +122,20 @@ def ensure_token_ids_in_sse_chunk(sse_chunk: str) -> str:
     return sse_chunk
 
 
+def response_sampling_params(params: Mapping[str, Any]) -> dict[str, Any]:
+    """Use flat storage for natural response top-K only.
+
+    Leave rescoring requests alone. They rely on the first prompt logprob
+    being None and on explicit token IDs staying in request order.
+    """
+    result = dict(params)
+    if (params.get("logprobs") or 0) > 0 and all(
+        params.get(key) is None for key in ("prompt_logprobs", "prompt_logprob_token_ids", "logprob_token_ids")
+    ):
+        result.setdefault("flat_logprobs", True)
+    return result
+
+
 def apply_openai_sampling(
     body: Mapping[str, Any],
     sampling_params: Mapping[str, Any],

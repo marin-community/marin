@@ -10,7 +10,7 @@ import pytest
 from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
 from skyrl_train.inference_engines.response_topk import CHAT_TOPK_WIDTH_KEY, CHOICE_TOPK_KEY, select_flat_response_topk
 from skyrl_train.inference_engines.vllm.compact_chat import CompactChatEngineClient, chat_capture_width
-from skyrl_train.inference_engines.vllm.utils import apply_openai_sampling
+from skyrl_train.inference_engines.vllm.utils import apply_openai_sampling, response_sampling_params
 
 
 @dataclass
@@ -220,3 +220,20 @@ def test_native_capture_enforces_training_sampling_and_keeps_public_echo_options
         assert resolved.get("prompt_logprobs") == extra.get("prompt_logprobs")
         with pytest.raises(ValueError):
             chat_capture_width({**payload, "json": public}, "/chat/completions")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"logprobs": 0},
+        {"prompt_logprobs": 0},
+        {"prompt_logprob_token_ids": [7, 2]},
+        {"logprob_token_ids": [7, 2]},
+        {"flat_logprobs": False},
+    ],
+)
+def test_generate_only_defaults_to_flat_for_natural_response_topk(overrides):
+    params = {"logprobs": 2}
+    assert response_sampling_params(params) == {"logprobs": 2, "flat_logprobs": True}
+    assert params == {"logprobs": 2}
+    assert response_sampling_params(params | overrides) == params | overrides

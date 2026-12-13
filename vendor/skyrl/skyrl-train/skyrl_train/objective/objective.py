@@ -160,8 +160,9 @@ def compute_policy_objective(
             eps_clip_low=config.eps_clip_low,
             eps_clip_high=config.eps_clip_high,
         )
-        # The expectation already integrates TIS. Only the sampled action needs its weight here.
-        values = values * weights + correction.loss
+        # Report the sampled PPO/TIS loss. Only the derivative of the centering
+        # surrogate is meaningful, and its coefficients already include TIS.
+        values = values * weights + (correction.loss - correction.loss.detach())
         weights = None
     policy_row = reduce_to_step(
         values, batch.policy_data_weights, counts.policy, mode, numerator_weights=weights, **common

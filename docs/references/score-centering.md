@@ -27,7 +27,6 @@ skyrl:
       sequence_parallel_size: 1
       megatron_config:
         tensor_model_parallel_size: 1
-        context_parallel_size: 5
   generator:
     backend: vllm
     run_engines_locally: true
@@ -72,12 +71,14 @@ different importance weights or clip decisions.
 
 PPO detaches the coefficients and differentiates the correction only through
 current student log probabilities. The correction already includes TIS.
-PPO weights the sampled loss by TIS once, adds the correction, then applies
-the same mask, policy data weights and whole-step reduction to both terms.
-The correction is a surrogate for its gradient. When the omitted mass is
-near float32 precision, rounding can change its value substantially while
-barely changing that gradient. Avoid using the reported policy loss to
-measure the size of the gradient correction.
+PPO weights the sampled loss by TIS once. Both terms share the same mask,
+policy data weights and whole-step reduction. The reported policy loss stays
+equal to sampled PPO with TIS on the same inputs. Only the gradient changes.
+
+At the start of an update, p equals o. PPO clipping is inactive and the
+correction comes from truncating importance weights. If no weight exceeds
+the cap, the correction vanishes. Later optimizer steps on the same batch
+can also activate PPO clipping.
 
 ## Chat and generate
 
@@ -94,4 +95,6 @@ The [packed CP5 qualification](https://wandb.ai/marin-community/score-centering-
 and [Grug cost study](https://github.com/marin-community/marin-logbooks/issues/13)
 describe earlier training revisions and workloads. Their timing results apply
 to those versions. The [Snowball experiments](https://github.com/yonromai/marin/blob/14dae4c5e21179fd1b664e97ae6104b21837d6cd/docs/reports/score-centering-tim.md)
-established no learning benefit.
+measured 8.61% more wall time for full SC on one allocation with fixed
+weights and synthetic advantages. This does not establish the cost or
+learning effect on a new training run.

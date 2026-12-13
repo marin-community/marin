@@ -282,57 +282,67 @@ class MegatronModelWrapper:
         original padded response suffix; IDs index the vocabulary.
         """
         chosen = self._token_logprobs(logits, sequences, attention_mask.to(bool), packed_seq_params)[:, -num_actions:]
-        selected = None
-        if candidate_ids is not None:
-            if candidate_ids.ndim != 3 or candidate_ids.shape[:2] != chosen.shape:
-                raise ValueError("selected response IDs must align with chosen logprobs")
-            response_positions = torch.arange(num_actions, device=logits.device).expand(chosen.shape[0], -1)
-            query_start = attention_mask.shape[1] - num_actions - 1
-            if query_start < 0:
-                raise ValueError("selected response IDs require at least one prompt token")
-            queries = query_start + response_positions
-            valid = candidate_ids != INVALID_TOPK_INDEX
-            valid_rows = valid.any(-1)
-            if torch.any(
-                valid_rows & ~(attention_mask.gather(1, queries).bool() & attention_mask.gather(1, queries + 1).bool())
-            ):
-                raise ValueError("selected response IDs refer to padded prompt or response positions")
-            if torch.any(candidate_ids < INVALID_TOPK_INDEX) or torch.any(candidate_ids[valid] >= logits.shape[-1]):
-                raise ValueError("selected token IDs are outside the student vocabulary")
-            # Map each flattened [batch, response] candidate row to its causal query.
-            # Zero denotes padding; positive entries are row indices plus one.
-            score_row_map = torch.zeros_like(sequences)
-            rows = torch.arange(sequences.shape[0], device=logits.device)[:, None].expand_as(queries)
-            flat_score_rows = torch.arange(valid_rows.numel(), device=logits.device).view_as(valid_rows)
-            score_row_map[rows[valid_rows], queries[valid_rows]] = flat_score_rows[valid_rows] + 1
-            if self.use_sample_packing:
-                local_score_rows, _ = preprocess_packed_seqs(score_row_map, attention_mask.bool(), pre_process=True)
-            else:
-                local_score_rows = compact_left_padded_tokens(score_row_map, attention_mask.bool())
-            local_rows, local_positions = local_score_rows.nonzero(as_tuple=True)
-            score_row_indices = local_score_rows[local_rows, local_positions] - 1
-            sampled_ids = sequences[:, -num_actions:].gather(1, response_positions).flatten()
-            token_ids = torch.cat(
-                (candidate_ids.flatten(0, 1)[score_row_indices].clamp_min(0), sampled_ids[score_row_indices, None]),
-                dim=-1,
-            ).long()
-            # Gather chosen and candidate logits together to need just one native-dtype
-            # vocabulary gradient buffer for this indexing operation.
-            candidate_and_chosen_logits = logits[local_rows[:, None], local_positions[:, None], token_ids].float()
-            local_logit_deltas = candidate_and_chosen_logits[:, :-1] - candidate_and_chosen_logits[:, -1:]
-            logit_deltas = local_logit_deltas.new_zeros((valid_rows.numel(), candidate_ids.shape[-1]))
-            logit_deltas = logit_deltas.index_copy(0, score_row_indices, local_logit_deltas)
-            if mpu.get_context_parallel_world_size() > 1:
-                gathered = logit_deltas.detach().clone()
-                torch.distributed.all_reduce(gathered, group=mpu.get_context_parallel_group())
-                # Every CP rank evaluates the replicated loss. Keep gradients only
-                # for its own logits; Megatron later sums parameter gradients over CP.
-                logit_deltas = logit_deltas + (gathered - logit_deltas.detach())
-            # Reuse the differentiable chosen normalizer; save no second FP32 vocabulary tensor.
-            selected = (
-                chosen.gather(1, response_positions).unsqueeze(-1) + logit_deltas.view_as(candidate_ids)
-            ).masked_fill(~valid, torch.nan)
+        if candidate_ids is None:
+            return MegatronForwardResult(chosen, None)
+        if candidate_ids.ndim != 3 or candidate_ids.shape[:2] != chosen.shape:
+            raise ValueError("selected response IDs must align with chosen logprobs")
+        selected = self._candidate_logprobs(logits, sequences, attention_mask, chosen, candidate_ids)
         return MegatronForwardResult(chosen, selected)
+
+    def _candidate_logprobs(
+        self,
+        logits: torch.Tensor,
+        sequences: torch.Tensor,
+        attention_mask: torch.Tensor,
+        chosen: torch.Tensor,
+        candidate_ids: torch.Tensor,
+    ) -> torch.Tensor:
+        """Recover full-vocabulary logprobs from logit differences to the chosen token."""
+        num_actions = chosen.shape[1]
+        query_start = attention_mask.shape[1] - num_actions - 1
+        if query_start < 0:
+            raise ValueError("selected response IDs require at least one prompt token")
+        valid = candidate_ids != INVALID_TOPK_INDEX
+        valid_rows = valid.any(-1)
+        attended = attention_mask[:, query_start:].bool()
+        torch._assert_async(
+            (~valid_rows | (attended[:, :-1] & attended[:, 1:])).all(),
+            "selected response IDs refer to padded prompt or response positions",
+        )
+        torch._assert_async(
+            ((candidate_ids >= INVALID_TOPK_INDEX) & (candidate_ids < logits.shape[-1])).all(),
+            "selected token IDs are outside the student vocabulary",
+        )
+        # The query for response token t is one position to its left.
+        # Zero denotes padding and positive entries are candidate row indices plus one.
+        score_row_map = torch.zeros_like(sequences)
+        row_ids = torch.arange(1, valid_rows.numel() + 1, device=logits.device).view_as(valid_rows)
+        score_row_map[:, query_start:-1] = row_ids * valid_rows
+        if self.use_sample_packing:
+            local_score_rows, _ = preprocess_packed_seqs(score_row_map, attention_mask.bool(), pre_process=True)
+        else:
+            local_score_rows = compact_left_padded_tokens(score_row_map, attention_mask.bool())
+        local_rows, local_positions = local_score_rows.nonzero(as_tuple=True)
+        score_row_indices = local_score_rows[local_rows, local_positions] - 1
+        sampled_ids = sequences[:, -num_actions:].flatten()
+        token_ids = torch.cat(
+            (candidate_ids.flatten(0, 1)[score_row_indices].clamp_min(0), sampled_ids[score_row_indices, None]),
+            dim=-1,
+        ).long()
+        # Gather chosen and candidate logits together to need just one native-dtype
+        # vocabulary gradient buffer for this indexing operation.
+        candidate_and_chosen_logits = logits[local_rows[:, None], local_positions[:, None], token_ids].float()
+        local_logit_deltas = candidate_and_chosen_logits[:, :-1] - candidate_and_chosen_logits[:, -1:]
+        logit_deltas = local_logit_deltas.new_zeros((valid_rows.numel(), candidate_ids.shape[-1]))
+        logit_deltas = logit_deltas.index_copy(0, score_row_indices, local_logit_deltas)
+        if mpu.get_context_parallel_world_size() > 1:
+            gathered = logit_deltas.detach().clone()
+            torch.distributed.all_reduce(gathered, group=mpu.get_context_parallel_group())
+            # Every CP rank evaluates the replicated loss. Keep gradients only
+            # for its own logits; Megatron later sums parameter gradients over CP.
+            logit_deltas = logit_deltas + (gathered - logit_deltas.detach())
+        # Reuse the differentiable chosen normalizer; save no second FP32 vocabulary tensor.
+        return (chosen.unsqueeze(-1) + logit_deltas.view_as(candidate_ids)).masked_fill(~valid, torch.nan)
 
     def _token_entropies(self, logits: torch.Tensor, attention_mask: torch.Tensor, packed_seq_params) -> torch.Tensor:
         """Compute entropy before reconstructing only scalar token values."""

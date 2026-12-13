@@ -82,6 +82,7 @@ from skyrl_train.weight_sync.vllm_weight_conversion import load_weights_into_vll
 from skyrl_train.weight_sync.weight_extractor import is_weight_sync_dtype_compatible
 from skyrl_train.inference_engines.vllm.utils import (
     pop_vllm_wrapper_kwargs,
+    response_sampling_params,
     apply_openai_sampling,
     ensure_token_ids_in_sse_chunk,
     is_port_collision,
@@ -1147,11 +1148,9 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
             "The vLLM engine only accepts `prompt_token_ids`, not `prompts`."
         )
 
-        base_params = dict(request_sampling_params or {})
-        if (base_params.get("logprobs") or 0) > 0:
-            base_params.setdefault("flat_logprobs", True)
+        base_params = request_sampling_params or {}
         if per_prompt_sampling_params is None:
-            sampling_params = SamplingParams(**base_params)
+            sampling_params = SamplingParams(**response_sampling_params(base_params))
         else:
             if len(per_prompt_sampling_params) != len(prompt_token_ids):
                 raise ValueError("per-prompt sampling parameters must align with prompt token rows")
