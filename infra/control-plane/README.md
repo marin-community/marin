@@ -136,17 +136,13 @@ pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff
 pulumi -C infra/control-plane up --stack cw-us-east-02a
 ```
 
-3. Prepare a node-local Raft volume on each of the three control-plane nodes. The OpenBao pods
-   stay `Pending` until their volumes exist:
+3. Prepare a node-local Raft volume on each of the three control-plane nodes with
+   `docs/ops/coreweave-operations.md` section 5, "Preparing a node-local Raft volume". The
+   OpenBao pods stay `Pending` until their volumes exist.
 
-```bash
-for node in $(kubectl --context marin-gpu_US-EAST-02A get nodes -l marin.oa.dev/control-plane=true -o name); do
-  uv run --package marin-iac --extra deploy python infra/control-plane/render_openbao.py \
-    raft-volume --node "${node#node/}" | kubectl --context marin-gpu_US-EAST-02A apply -f -
-done
-```
-
-4. Verify the 3 OpenBao pods are running on `cw-use02a-control-plane` nodes:
+4. Verify that `openbao-0` is running on a `cw-use02a-control-plane` node. The StatefulSet
+   (`podManagementPolicy: OrderedReady`) makes `openbao-1` only after `openbao-0` is unsealed,
+   and `openbao-2` only after `openbao-1` is unsealed:
 
 ```bash
 kubectl --context marin-gpu_US-EAST-02A -n openbao get pods -o wide

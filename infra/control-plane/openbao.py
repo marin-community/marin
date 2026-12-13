@@ -487,7 +487,7 @@ class ExistingRaftData(StrEnum):
     """Fail, so that a volume never starts with Raft data of an earlier peer."""
 
     ERASE = "erase"
-    """Delete the files. Use only after the PVC that used the volume is deleted."""
+    """Delete the files. Use only when no PersistentVolume names the node, so no pod mounts the directory."""
 
 
 def build_raft_storage_class_manifest() -> dict[str, Any]:
@@ -538,7 +538,9 @@ def build_raft_prepare_job_manifest(*, node: str, existing_data: ExistingRaftDat
 
     A `local` volume needs its directory to exist before a pod can mount it. The
     Job makes the directory, owned by the OpenBao user and empty, so a pod that
-    mounts it starts as a new Raft peer.
+    mounts it starts as a new Raft peer. Kubernetes binds a PVC to a volume
+    without regard to this Job, so apply the node's volume only after the Job
+    completes.
     """
     host_root_mount = "/host-local"
     raft_dir = f"{host_root_mount}/{OPENBAO_RAFT_HOST_DIR_NAME}"
@@ -769,8 +771,8 @@ class OpenBaoStack(pulumi.ComponentResource):
 
     The stack declares the Raft StorageClass but not its `local` PersistentVolumes.
     Each volume names a node, so operators make one when a control-plane node
-    gets Raft data (`render_openbao.py raft-volume`, `docs/ops/coreweave-operations.md`
-    section 5).
+    gets Raft data (`render_openbao.py raft-prepare` and `raft-volume`,
+    `docs/ops/coreweave-operations.md` section 5).
     """
 
     def __init__(
