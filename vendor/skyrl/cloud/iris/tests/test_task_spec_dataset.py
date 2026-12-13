@@ -255,6 +255,22 @@ def test_required_backend_routes_task_and_verifier_machines(tmp_path: Path):
     validate_spec(loaded[2], ShellboxContext(FACTORIES.values()))
 
 
+def test_default_config_admits_a_daytona_task(tmp_path: Path):
+    daytona = text_task("daytona-task", source="math-tir-release").model_copy(
+        update={
+            "environment_requirements": EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_image="fixture@sha256:" + "1" * 64,
+                required_backend="daytona",
+            )
+        }
+    )
+
+    (loaded,) = _load(tmp_path, (daytona,))
+
+    validate_spec(loaded.spec, ShellboxContext((FACTORIES["daytona"],)))
+
+
 def test_required_backend_without_a_template_is_refused(tmp_path: Path):
     local = text_task("local-task", source="math-tir-release").model_copy(
         update={
