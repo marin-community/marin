@@ -75,8 +75,10 @@ def ppo_tis_score_centering_correction(
     def include_tail(scores: torch.Tensor) -> torch.Tensor:
         # The last column is the omitted mass. Use a finite log for a numerically empty tail.
         remaining = 1 - scores.exp().sum(dim=-1, keepdim=True)
-        if not torch.isfinite(scores).all() or torch.any(remaining < -PROBABILITY_MASS_TOLERANCE):
-            raise ValueError("candidate scores must be finite full-vocabulary log probabilities")
+        torch._assert_async(
+            torch.isfinite(scores).all() & (remaining >= -PROBABILITY_MASS_TOLERANCE).all(),
+            "candidate scores must be finite full-vocabulary log probabilities",
+        )
         return torch.cat((scores, remaining.clamp_min(torch.finfo(compute_dtype).tiny).log()), -1)
 
     with torch.no_grad():
@@ -115,12 +117,34 @@ def collate_score_centering(
     size = len(response_token_ids)
     if top_k <= 0 or any(len(rows) != size for rows in (index_rows, behavior_rows, loss_masks)):
         raise ValueError("behavior top-k channels must align with response rows")
-    for ids, scores, response, mask in zip(index_rows, behavior_rows, response_token_ids, loss_masks, strict=True):
+    if sampled_logprobs.shape != (size, max(map(len, response_token_ids))):
+        raise ValueError("sampled behavior logprobs must align with response rows")
+
+    # Keep temporary copies (especially the sort) to one response. A single
+    # padded [1024, 16384, 128] field already occupies 8 GiB at four bytes.
+    for row, (ids, scores, response, mask) in enumerate(
+        zip(index_rows, behavior_rows, response_token_ids, loss_masks, strict=True)
+    ):
         if ids.shape != (len(response), top_k) or scores.shape != ids.shape:
             raise ValueError("behavior top-k width must match the configured capture width")
         values = np.asarray(mask)
         if values.shape != (len(response),) or not np.isin(values, (0, 1)).all():
             raise ValueError("behavior loss masks must align with response tokens")
+        active = values.astype(bool)
+        ids = ids[active]
+        scores = scores[active].astype(np.float32, copy=False)
+        ordered = np.sort(ids, axis=-1)
+        if (ids < 0).any() or (ordered[:, 1:] == ordered[:, :-1]).any():
+            raise ValueError("trainable behavior top-k token IDs must be nonnegative and unique")
+        if not np.isfinite(scores).all() or (scores > 0).any():
+            raise ValueError("trainable behavior top-k logprobs must be finite and nonpositive")
+        if (np.exp(scores).sum(axis=-1) > 1 + PROBABILITY_MASS_TOLERANCE).any():
+            raise ValueError("behavior top-k probabilities must be normalized over the full vocabulary")
+        matched, columns = np.nonzero(ids == np.asarray(response)[active, None])
+        sampled = sampled_logprobs[row, :len(response)].float().numpy()[active]
+        if not np.allclose(scores[matched, columns], sampled[matched], rtol=0, atol=1e-4):
+            raise ValueError("behavior top-k and sampled-token logprobs disagree for the same token IDs")
+
     index_dtype = (
         torch.int32 if all(np.can_cast(row.dtype, np.int32, casting="safe") for row in index_rows) else torch.long
     )
@@ -133,21 +157,6 @@ def collate_score_centering(
         [torch.as_tensor(row, dtype=torch.float32) for row in behavior_rows], batch_first=True, padding_value=torch.nan
     )
     selected = pad_sequence([torch.tensor(row, dtype=torch.bool) for row in loss_masks], batch_first=True)
-    if selected.shape != sampled_logprobs.shape:
-        raise ValueError("sampled behavior logprobs must align with response rows")
     indices.masked_fill_(~selected.unsqueeze(-1), INVALID_TOPK_INDEX)
     behavior.masked_fill_(~selected.unsqueeze(-1), torch.nan)
-    ids, scores = indices[selected], behavior[selected]
-    ordered = torch.from_numpy(np.sort(ids.numpy(), axis=-1))
-    if torch.any(ids < 0) or torch.any(ordered[:, 1:] == ordered[:, :-1]):
-        raise ValueError("trainable behavior top-k token IDs must be nonnegative and unique")
-    if not torch.isfinite(scores).all() or torch.any(scores > 0):
-        raise ValueError("trainable behavior top-k logprobs must be finite and nonpositive")
-    if torch.any(scores.exp().sum(dim=-1) > 1 + PROBABILITY_MASS_TOLERANCE):
-        raise ValueError("behavior top-k probabilities must be normalized over the full vocabulary")
-    tokens = pad_sequence([torch.tensor(row, dtype=torch.long) for row in response_token_ids], batch_first=True)
-    matched = ids == tokens[selected].unsqueeze(-1)
-    expected = sampled_logprobs[selected].unsqueeze(-1).expand_as(matched)
-    if not torch.allclose(scores[matched], expected[matched], rtol=0, atol=1e-4):
-        raise ValueError("behavior top-k and sampled-token logprobs disagree for the same token IDs")
     return {"score_topk_indices": indices, "score_behavior_logprobs": behavior}

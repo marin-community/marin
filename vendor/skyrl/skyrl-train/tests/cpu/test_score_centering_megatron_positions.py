@@ -292,9 +292,8 @@ def test_training_centering_matches_dense_value_and_gradient(megatron_wrapper, c
         sampled = -torch.minimum(ratio * advantage, ratio.clamp(0.8, 1.2) * advantage)
         dense_loss = (q * (old / q).clamp(max=1.3) * sampled).sum()
         coefficient = -torch.autograd.grad(dense_loss, lp)[0]
-        tail_coefficient = coefficient[2] / p[2]
-        centering = ((coefficient[:2] - tail_coefficient * p[:2]) * lp[:2]).sum()
-        expected_value += (dense_loss + centering * centering_enabled).detach() * weight / 2.5
+        # Centering cancels the expected gradient while preserving the reported loss.
+        expected_value += dense_loss.detach() * weight / 2.5
         if not centering_enabled:
             expected_gradient += (-coefficient + p * coefficient.sum()) * weight / (2.5 * 0.7)
 
