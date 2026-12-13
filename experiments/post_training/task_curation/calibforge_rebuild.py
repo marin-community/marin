@@ -243,10 +243,16 @@ _BAKE_NUMPY = "numpy==2.2.6"
 
 _BAKE_PINS = MappingProxyType(
     {
+        "duckdb": "duckdb==1.2.1",
+        "joblib": "joblib==1.4.2",
         "numpy": _BAKE_NUMPY,
+        "pandas": "pandas==2.2.3",
+        "pyarrow": "pyarrow==19.0.1",
         "pybind11": "pybind11==2.13.6",
         "pytest": "pytest==8.4.1",
         "pytest-json-ctrf": "pytest-json-ctrf==0.3.5",
+        "scikit-learn": "scikit-learn==1.6.1",
+        "pyyaml": "pyyaml==6.0.2",
     }
 )
 """Pins the bake applies to unpinned pip packages it installs at build time.
@@ -1294,6 +1300,10 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
         try:
             base_ref, needs = _task_offline_needs(raw)
             recipe = rebuild_task(raw, bake_dependencies=dependency_bake)
+            # A package the bake cannot pin defers this task, not the cohort.
+            for command in needs.pip_commands:
+                pip_packages(command)
+            pip_packages_of(recipe.dependency_commands)
         except DeferredRebuild as error:
             first_pass[path] = error
             continue
