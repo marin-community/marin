@@ -335,6 +335,29 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
     )
 
 
+def _equations_match(gold: Any, target: Any) -> bool:
+    from math_verify.utils import timeout  # noqa: PLC0415
+    from sympy import Expr, simplify  # noqa: PLC0415
+
+    if gold == target or gold == target.reversed:
+        return True
+    if not all(isinstance(side, Expr) and side.is_commutative for side in (*gold.args, *target.args)):
+        return False
+
+    @timeout(_timeout())
+    def compare() -> bool:
+        gold_gap = gold.lhs - gold.rhs
+        target_gap = target.lhs - target.rhs
+        if gold_gap.free_symbols and target_gap.free_symbols:
+            # A nonzero rational factor in front of a symbolic residual leaves its zeros unchanged.
+            gold_gap = gold_gap.as_content_primitive()[1]
+            target_gap = target_gap.as_content_primitive()[1]
+        differences = (gold_gap - target_gap, gold_gap + target_gap)
+        return any(simplify(difference, doit=False).is_zero is True for difference in differences)
+
+    return compare()
+
+
 def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
     from math_verify import verify  # noqa: PLC0415
     from sympy import Eq, Ne, Set  # noqa: PLC0415
@@ -368,6 +391,9 @@ def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
         # cannot equal it.
         return False
     try:
+        if isinstance(gold, Eq) and isinstance(target, Eq):
+            # An empty solution list from math-verify does not establish equivalence.
+            return _equations_match(gold, target)
         return verify(
             gold,
             target,
