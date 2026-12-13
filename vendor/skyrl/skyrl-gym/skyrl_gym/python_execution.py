@@ -47,7 +47,7 @@ class PythonKernel:
     async def execute(
         self, code: str, *, timeout: float, output_limit_bytes: int = KERNEL_OUTPUT_LIMIT_BYTES
     ) -> Result:
-        """Execute Python in the current namespace, restarting after process loss."""
+        """Execute Python in the current namespace, restarting after a stored failure."""
         restarted = self.failure is not None
         if restarted:
             await self.start()
