@@ -20,6 +20,8 @@ to execute tasks from the screened public release alone.
 # ingest_stages/configs/tasktrove-taco-built-image-repair.json requalifies taco, and
 # datasets/tasktrove/puzzles_qa.py converts puzzles-qa.
 
+import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -39,6 +41,7 @@ from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS, ULTRA_REPO, ULTRA_REVISION
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
+from experiments.post_training.task_curation.selection import ReleasedSource
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
@@ -47,6 +50,7 @@ from experiments.post_training.task_curation.source import (
     SourceReference,
     TaskFormat,
 )
+from experiments.post_training.task_sets import TASK_SETS_DIRECTORY
 
 TASK_TROVE_PUBLIC = "open-athena/task-trove"
 TASKTROVE_UPSTREAM_URL = f"https://huggingface.co/datasets/open-thoughts/TaskTrove/tree/{TASKTROVE_REVISION}"
@@ -187,14 +191,23 @@ def sources() -> list[RlDataSource]:
         MATHTIR_DEDUP_REVISION,
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
+    big_mochi = json.loads((TASK_SETS_DIRECTORY / "big-mochi.json").read_text())
+    (rima_release,) = (
+        ReleasedSource.model_validate(release)
+        for release in big_mochi["released"]
+        if release["family"] == "stem_mcqa_rima"
+    )
+    rima_pin = re.fullmatch(r"hf://datasets/([^/@]+/[^/@]+)@([0-9a-f]{40})/tasks\.parquet", rima_release.uri)
+    if rima_pin is None:
+        raise ValueError(f"Big Mochi RiMA must pin a Hugging Face tasks.parquet revision: {rima_release.uri}")
     return [
         _canonical_cohort(
             config=PrebuiltCohort(
                 name="nemotron-ultra-rlvr2-stem-mcqa-rima-big-mochi",
-                version="2026.12.13.1",
-                repo="open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v1",
-                revision="8f0dd9fff863edca06abc7110a837bab446d0936",
-                expected_rows=2061,
+                version=rima_release.version,
+                repo=rima_pin[1],
+                revision=rima_pin[2],
+                expected_rows=rima_release.rows,
             ),
             info=replace(
                 BLENDS["rlvr2"]["ultra_sft_step3200_stem_mcqa_cot_rima_new"],

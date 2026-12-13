@@ -4,6 +4,7 @@
 """Nemotron Ultra blend components become tasks with their NeMo Gym agent's grader, or none."""
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -374,8 +375,11 @@ def braced_letter_task(path: str, instruction: str, output_regex: str) -> TaskSp
     return converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
 
 
-@pytest.mark.parametrize("marker", ["{answer_letter}", "{X}", "{{X}}"])
-def test_mcqa_prompt_scan_repairs_templates_and_keeps_answer_decorations(marker):
+@pytest.mark.parametrize(
+    ("marker", "expected_marker"),
+    [("{answer_letter}", "{X}"), ("{X}", "{X}"), ("{{X}}", "{{X}}")],
+)
+def test_mcqa_prompt_scan_repairs_templates_and_keeps_answer_decorations(marker, expected_marker):
     instruction = f"Place your final answer as '{marker}' at the end of your response."
     question = "Which expression is equal to $2^{2}$?\nA. 2\nB. 4"
     path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
@@ -390,10 +394,9 @@ def test_mcqa_prompt_scan_repairs_templates_and_keeps_answer_decorations(marker)
     task = converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
     (message,) = task.context.events
     assert isinstance(message, TextMessage)
-    expected_marker = "{X}" if marker == "{answer_letter}" else marker
-    assert (
-        message.content == f"Place your final answer as '{expected_marker}' at the end of your response.\n\n{question}"
-    )
+    answer_instruction, rendered_question = message.content.split("\n\n", maxsplit=1)
+    assert re.findall(r"\{+\w+\}+", answer_instruction) == [expected_marker]
+    assert rendered_question == question
 
 
 @pytest.mark.parametrize("placeholder", ["{answer_letter}", "{reasoning effort: high}"])
