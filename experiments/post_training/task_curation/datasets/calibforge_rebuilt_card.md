@@ -51,7 +51,7 @@ rebuild changes the environment and the staging mechanism, not the task.
 | Deferred | 732 |
 | Excluded by the decontamination list | 115 |
 | Excluded because its own setup fails | 1 |
-| Excluded because its verifier fails, grades correct work at zero, or cannot be served offline | 19 |
+| Excluded because its verifier fails or grades correct work at zero | 19 |
 | Excluded because its untouched workspace already grades 1.0 | 1 |
 
 **Seven** distinct snapshot identities — one shared offline bake per digest-pinned
@@ -159,8 +159,10 @@ fixtures.
 Graders run in place in the agent's machine (`placement=AgentMachine()`,
 `answer_type=WORKSPACE_STATE`, `importer_revision="6"`) so system-state deliverables
 outside the working directory remain visible to the verifier. Each task's archived
-`test.sh` is staged unmodified as `/tests/test.source.sh` behind a `/tests/test.sh`
-wrapper that puts the verifier's interpreter back on the grader PATH, preserves exit
-status, writes `/logs/verifier/reward.json` with the numeric reward and its CTRF
-executed-test total whenever the first line of `/logs/verifier/reward.txt` is a single
-number, and emits the trailing 12 KiB of verifier stdout.
+`test.sh` is staged as `/tests/test.source.sh` — byte-identical for every task except
+the five tb2 dependency tasks, whose grader interpreter path points at their dependency
+venv in the shared image — behind a `/tests/test.sh` wrapper that puts the verifier's
+interpreter back on the grader PATH, preserves exit status, writes
+`/logs/verifier/reward.json` with the numeric reward and its CTRF executed-test total
+whenever the first line of `/logs/verifier/reward.txt` is a single number, and emits
+the trailing 12 KiB of verifier stdout.

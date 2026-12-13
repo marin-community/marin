@@ -35,11 +35,9 @@ from experiments.post_training.task_curation.calibforge_rebuild import (
     EXCLUDED_VERIFIER_FAILURE,
     REBUILT,
     TB2_BASE,
-    TB2_VERIFIER_PYTHON,
     TEST_SOURCE_PATH,
     TEST_WRAPPER_PATH,
     UV_INSTALL_COMMAND,
-    VERIFIER_DEPS_ROOT,
     VERIFIER_FAILURES,
     VERIFIER_LOG_DIR,
     VERIFIER_STDOUT_TAIL_BYTES,
@@ -55,39 +53,6 @@ from experiments.post_training.task_curation.calibforge_rebuild import (
 )
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.tests.task_tar_fixtures import pack_tar as native_task_bytes
-
-_INSTALL_TOOLING = frozenset(
-    {
-        "pip3",
-        "pip",
-        "uv",
-        "install",
-        "--python",
-        TB2_VERIFIER_PYTHON,
-        "apt-get",
-        "apt",
-        "update",
-        "&&",
-        "--index-url",
-        "--extra-index-url",
-    }
-)
-"""Tokens of a verifier-dependency install that are tooling, index flags or their arguments."""
-
-
-def _install_tokens(install: str) -> list[str]:
-    """The meaningful tokens of one install line, with flag arguments and tooling dropped."""
-    tokens = []
-    skip_next = False
-    for token in install.split():
-        if skip_next:
-            skip_next = False
-            continue
-        if token in ("--index-url", "--extra-index-url"):
-            skip_next = True
-            continue
-        tokens.append(token)
-    return tokens
 
 
 def native_task(dockerfile: str, files: dict[str, bytes] | None = None, task_toml: bytes | None = None) -> bytes:
@@ -436,15 +401,13 @@ def test_a_dependency_task_folds_its_recipe_runs_into_the_base_bake():
     pip_command = next(command for command in commands if "pip3 install" in command)
     assert "pybind11==2.13.6" in pip_command and "numpy==2.2.6" in pip_command
     assert "pytest==8.4.1" in pip_command and "pytest-json-ctrf==0.3.5" in pip_command
-    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(rebuilt.task_binary))) as archive:
-        initialize = archive.extractfile("setup_files/calibforge-initialize.sh").read().decode()
+    initialize = unpack(rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode()
     assert "apt-get" not in initialize and "pip3 install" not in initialize
     assert "cp -a" in initialize
 
     # The plain task keeps its recipe dependency runs in its own setup.
     plain_rebuilt = rebuild_task(native_task(recipe, {"files/stage.py": b"print('hi')\n"}))
-    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(plain_rebuilt.task_binary))) as archive:
-        initialize = archive.extractfile("setup_files/calibforge-initialize.sh").read().decode()
+    initialize = unpack(plain_rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode()
     assert "DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip" in initialize
     assert "pip3 install pybind11 numpy" in initialize
 
@@ -470,8 +433,8 @@ def test_tb2_dependency_tasks_serve_from_a_venv_in_the_shared_image():
     )
     bake = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"]
     # Equal package sets share one venv; a different set builds its own.
-    assert len(set(bake.task_venvs.values())) == 2
-    assert bake.task_venvs[task_a] == bake.task_venvs[task_b] != bake.task_venvs[task_c]
+    assert len({venv.name for venv in bake.task_venvs.values()}) == 2
+    assert bake.task_venvs[task_a].name == bake.task_venvs[task_b].name != bake.task_venvs[task_c].name
     numpy_venv = next(command for command in bake.commands if "numpy==2.2.6" in command)
     duckdb_venv = next(command for command in bake.commands if "duckdb==1.2.1" in command)
     assert numpy_venv.startswith("uv venv /opt/verifier-deps/deps-")
@@ -485,9 +448,7 @@ def test_tb2_tasks_strip_the_verifier_from_the_agent_path_and_isolate_the_interp
     spec = lowered_task_spec("fixture", rebuilt.task_binary, isolate_verifier=True)
     requirements = spec.task.environment_requirements
     assert requirements.environment_variables == {"PATH": AGENT_PATH}
-    assert "/opt/verifier/bin" not in requirements.environment_variables["PATH"]
-    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(rebuilt.task_binary))) as archive:
-        initialize = archive.extractfile("setup_files/calibforge-initialize.sh").read().decode()
+    initialize = unpack(rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode()
     assert "chmod -R a-w /opt/verifier /opt/verifier-deps /opt/uv/python" in initialize
     assert 'cp -a "$copy_source" /opt/agent-python' in initialize
     assert 'ln -sf /opt/agent-python/bin/python3 "$link"' in initialize
@@ -495,9 +456,7 @@ def test_tb2_tasks_strip_the_verifier_from_the_agent_path_and_isolate_the_interp
     plain = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
     spec = lowered_task_spec("fixture", plain.task_binary)
     assert spec.task.environment_requirements.environment_variables == {}
-    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(plain.task_binary))) as archive:
-        initialize = archive.extractfile("setup_files/calibforge-initialize.sh").read().decode()
-    assert "/opt/agent-python" not in initialize
+    assert "/opt/agent-python" not in unpack(plain.task_binary)["setup_files/calibforge-initialize.sh"].decode()
 
 
 def test_the_dependency_venv_points_the_grader_and_the_agent_copy_at_it():
@@ -506,7 +465,7 @@ def test_the_dependency_venv_points_the_grader_and_the_agent_copy_at_it():
     bake = cohort_offline_bakes(
         [VerifierBakeInput(task_id, TB2_BASE + "x", grade_time_needs(_TB2_NUMPY_TEST_SH), drops_dependency_runs=True)]
     )[TB2_BASE + "x"]
-    venv_name = bake.task_venvs[task_id]
+    venv = bake.task_venvs[task_id]
     members = {
         "environment/Dockerfile": (
             ("FROM aweaiteam/calibforge:tb2-verifier-base-v1@sha256:" + "0" * 64 + "\nWORKDIR /app\n").encode()
@@ -516,14 +475,12 @@ def test_the_dependency_venv_points_the_grader_and_the_agent_copy_at_it():
         "tests/test_outputs.py": b"def test_placeholder():\n    assert True\n",
         "task.toml": b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n',
     }
-    rebuilt = rebuild_task(
-        native_task_bytes(members), isolate_verifier=True, venv_prefix=f"{VERIFIER_DEPS_ROOT}/{venv_name}"
-    )
+    rebuilt = rebuild_task(native_task_bytes(members), isolate_verifier=True, venv=venv)
     spec = lowered_task_spec(
         task_id,
         rebuilt.task_binary,
-        dep_installs=bake.commands,
-        verifier_venv=venv_name,
+        offline_bake=bake.commands,
+        verifier_venv=venv,
         isolate_verifier=True,
     )
     requirements = spec.task.environment_requirements
@@ -531,10 +488,9 @@ def test_the_dependency_venv_points_the_grader_and_the_agent_copy_at_it():
     verifier = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
     source = verifier[f"/tests/{TEST_SOURCE_PATH}"].decode()
     assert "/opt/verifier/bin/python" not in source
-    assert f"{VERIFIER_DEPS_ROOT}/{venv_name}/bin/python" in source
-    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(rebuilt.task_binary))) as archive:
-        initialize = archive.extractfile("setup_files/calibforge-initialize.sh").read().decode()
-    assert f"copy_source={VERIFIER_DEPS_ROOT}/{venv_name}" in initialize
+    assert venv.python in source
+    initialize = unpack(rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode()
+    assert f"copy_source={venv.prefix}" in initialize
 
 
 def test_the_wrapper_puts_the_verifier_python_back_on_the_verifier_path(tmp_path):
@@ -587,10 +543,6 @@ def test_rebuild_cohort_bakes_uvx_graders_and_shares_recipes(tmp_path):
     assert plain_requirements["docker_build"] == requirements["docker_build"]
 
 
-def test_conflicting_pins_on_one_base_defer():
-    """Two pins for one package on a base cannot share the union build."""
-
-
 _UVX_TEST_SH = """#!/bin/bash
 apt-get update
 apt-get install -y curl
@@ -631,18 +583,12 @@ _TB2_DUCKDB_TEST_SH = (
 )
 
 
-def tb2_task() -> bytes:
-    dockerfile = "FROM aweaiteam/calibforge:tb2-verifier-base-v1@sha256:" + "0" * 64 + "\nWORKDIR /app\n"
-    return native_task(dockerfile)
-
-
 def test_grade_time_needs_parses_the_uvx_bootstrap():
     needs = grade_time_needs(_UVX_TEST_SH)
     assert needs.apt_packages == frozenset({"curl"})
     assert needs.installs_uv is True
     assert needs.uvx_specs == ("-p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5",)
     assert needs.pip_commands == ()
-    assert needs.needs_bake
 
 
 def test_grade_time_needs_reads_guarded_and_retried_bootstraps():
@@ -672,7 +618,6 @@ def test_grade_time_needs_parses_pip_and_apt_only_graders():
     )
     needs = grade_time_needs(apt_only)
     assert needs.apt_packages == frozenset({"curl", "python3-pytest"})
-    assert needs.needs_bake
 
 
 def test_grade_time_needs_resolves_variable_uvx_specs_and_skips_tool_guards():
@@ -694,7 +639,6 @@ def test_grade_time_needs_resolves_variable_uvx_specs_and_skips_tool_guards():
     )
     needs = grade_time_needs(variable)
     assert needs.uvx_specs == ("-w pytest-json-ctrf==0.3.5 -p 3.13 -w pytest==8.4.1",)
-    assert needs.needs_bake
 
 
 def test_grade_time_needs_defers_unknown_downloads():
@@ -750,10 +694,19 @@ def test_cohort_bakes_merge_pip_packages_per_base_interpreter():
     assert "python3-pip" in apt_command
 
 
-def test_cohort_bakes_pin_unpinned_grade_time_packages():
-    bakes = cohort_offline_bakes([VerifierBakeInput("a", "ubuntu:24.04@x", grade_time_needs(_UBUNTU_DEP_TEST_SH))])
-    pip_command = next(command for command in bakes["ubuntu:24.04@x"].commands if "pip3 install" in command)
-    assert "pytest==8.4.1" in pip_command and "numpy==2.2.6" in pip_command
+def test_conflicting_pins_on_one_base_defer():
+    """Two pins for one package on a base cannot share the union build."""
+    with pytest.raises(DeferredRebuild, match="requires_conflict_free_verifier_packages:pytest"):
+        cohort_offline_bakes(
+            [
+                VerifierBakeInput("a", "ubuntu:24.04@x", grade_time_needs(_UBUNTU_DEP_TEST_SH)),
+                VerifierBakeInput(
+                    "b",
+                    "ubuntu:24.04@x",
+                    grade_time_needs("#!/bin/bash\npip3 install --break-system-packages pytest==8.3.4\n"),
+                ),
+            ]
+        )
 
 
 def test_tb2_pip_bakes_target_the_verifier_interpreter():
@@ -789,8 +742,9 @@ def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
             )
         ]
     )
-    venv_command = next(
-        command for command in bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].commands if "torch" in command
+    (venv,) = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].task_venvs.values()
+    assert venv.packages == ("torch==2.5.1+cpu",)
+    assert venv.install == (
+        f"uv venv {venv.prefix} && uv pip install --python {venv.python}"
+        " --extra-index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu"
     )
-    assert "torch==2.5.1+cpu" in venv_command
-    assert "--extra-index-url https://download.pytorch.org/whl/cpu" in venv_command
