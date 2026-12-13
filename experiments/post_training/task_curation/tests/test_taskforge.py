@@ -235,6 +235,23 @@ def test_two_different_copies_of_a_doubled_path_are_rejected(release):
 
 
 @pytest.mark.parametrize("release", sorted(RELEASES))
+@pytest.mark.parametrize("content", [b"1,2\n", b"3,4\n"], ids=["same file", "different file"])
+def test_a_doubled_worker_copy_of_a_file_staged_for_all_machines(release, content):
+    task = workspace_task(("app/app/data.csv", content))
+    staged = task.resources.model_copy(update={"all": (inline_resource("app/data.csv", b"1,2\n"),)})
+
+    result = converted(release, task.model_copy(update={"resources": staged}))
+
+    if content == b"1,2\n":
+        assert not isinstance(result, ImportRejection)
+        resources = TaskSpec.model_validate_json(result.task.model_dump_json()).resources
+        assert ([resource.path for resource in resources.all], resources.worker) == (["app/data.csv"], ())
+    else:
+        assert isinstance(result, ImportRejection)
+        assert result.reason == CONFLICTING_PATHS
+
+
+@pytest.mark.parametrize("release", sorted(RELEASES))
 def test_a_doubled_directory_that_the_task_names_is_kept(release):
     task = workspace_task(("app/app/data.csv", b"1,2\n"), prompt="Sum the values in /app/app/data.csv.")
 

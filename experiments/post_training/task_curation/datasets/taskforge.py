@@ -92,20 +92,21 @@ def _single_rooted(task: TaskSpec) -> NormalizedTask | ImportRejection:
     named = (task.context.model_dump_json(), task.grader.model_dump_json(), *map(_text, grading))
     if any(f"/{doubled}" in text for text in named):
         return NormalizedTask(task, ())
-    groups = {}
-    for group in ("all", "worker"):
-        kept: dict[str, TaskResource] = {}
+    # ``all`` also stages its files on the worker, so a worker file at the same path is a second copy.
+    kept: dict[str, dict[str, TaskResource]] = {"all": {}, "worker": {}}
+    for group in kept:
         for resource in getattr(task.resources, group):
             path = resource.path.removeprefix(f"{root}/") if resource.path.startswith(doubled) else resource.path
-            if path not in kept:
-                kept[path] = resource.model_copy(update={"path": path})
-            elif resource_bytes(kept[path]) != resource_bytes(resource):
+            previous = kept[group].get(path) or kept["all"].get(path)
+            if previous is None:
+                kept[group][path] = resource.model_copy(update={"path": path})
+            elif resource_bytes(previous) != resource_bytes(resource):
                 return ImportRejection(
                     kind=ImportFailureKind.SOURCE_DEFECT,
                     reason=CONFLICTING_PATHS,
                     detail=f"{task.id}: /{path} and /{root}/{path} differ",
                 )
-        groups[group] = tuple(kept.values())
+    groups = {group: tuple(resources.values()) for group, resources in kept.items()}
     single = task.model_copy(update={"resources": task.resources.model_copy(update=groups)})
     change = NormalizationChange(
         field="resources",
