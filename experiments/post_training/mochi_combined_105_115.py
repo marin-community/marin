@@ -74,6 +74,12 @@ _COMBINED_RUNTIME = RecipePatch(
             "remote_judge": DIRECT_TOGETHER_JUDGE,
             "factory_order": ["shellsim", "daytona", "local"],
             "task_spec": {
+                "session": {
+                    "model_turn_timeout": None,
+                    "tool_turn_timeout": None,
+                    "total_turn_timeout": None,
+                    "command_timeout": None,
+                },
                 # Unpinned image tasks use the same Daytona profile as rows
                 # that name that backend; SWE-rebench declares network access.
                 "task_machine": MOCHI_LOOP_JUDGE_CONTROL.recipe.config.to_skyrl()["environment"]["task_sessions"][
