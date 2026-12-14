@@ -217,13 +217,23 @@ controller also stores its expiration as `CW_KEY_EXPIRATION`. The payload
 then includes `Expiration`, and the profile runs the
 `iris.cluster.s3_credential_refresh` helper (`.aws-credential-refresh.py`) with
 the task's `python3`. Iris adds the helper on each delivery path: the attempt
-Secret, VM worker files, and the OpenBao `fetch-secrets` init container. The helper prints the delivered key until shortly before it
-expires. After that, it calls `MintStorageCredentials` with the task's
-`IRIS_TASK_TOKEN`. The controller mints one new key for each job and gives it
-to all tasks of that job. Thus a task keeps S3 access for as long as its
-attempt runs. The output uploader does not have a task token, so it uses only
-the delivered key. Clients that read `CW_KEY_ID` and `CW_KEY_SECRET` directly,
-such as Polars scans, also use only the delivered key.
+Secret, VM worker files, and the OpenBao `fetch-secrets` init container. The
+helper prints the delivered key until shortly before it expires. After that, it
+calls `MintStorageCredentials` with the task's `IRIS_TASK_TOKEN`. The
+controller mints one new key for each job and gives it to all tasks of that
+job. Thus a task keeps S3 access for as long as its attempt runs.
+
+Some tasks cannot get a new key, so they do not get `CW_KEY_EXPIRATION` and
+keep the delivered key until it expires:
+
+- Tasks on a controller without a broker, such as hub-forwarded jobs on a
+  spoke that has no broker
+- Tasks with `INTERNET` or `NONE` egress, which cannot reach the controller.
+
+Child jobs do not inherit `CW_KEY_EXPIRATION`, because their controller mints
+their key. The output uploader does not have a task token, so it uses only the
+delivered key. Clients that read `CW_KEY_ID` and `CW_KEY_SECRET` directly, such
+as Polars scans, also use only the delivered key.
 
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;
