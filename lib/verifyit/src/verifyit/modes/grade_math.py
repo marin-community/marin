@@ -361,6 +361,23 @@ def _scalar_equation_residuals_match(sides: tuple[object, object, object, object
                 replacements[atom] = Rational(value.numerator, value.denominator)
         return tuple(expression.xreplace(replacements) for expression in expressions) if replacements else expressions
 
+    def same_residual(gold_gap: Expr, target_gap: Expr) -> bool:
+        for difference in (Add(gold_gap, -target_gap), Add(gold_gap, target_gap)):
+            reduced = simplify(difference, doit=False)
+            if reduced.is_zero is True:
+                return True
+            # Principal arccos reflects across pi/2 on its real domain [-1, 1].
+            reflections = {
+                term: pi - acos(-argument)
+                for term in reduced.atoms(acos)
+                if isinstance(argument := term.args[0], Rational)
+                and argument.is_negative
+                and Add(argument, 1).is_nonnegative
+            }
+            if reflections and simplify(reduced.xreplace(reflections), doit=False).is_zero is True:
+                return True
+        return False
+
     match sides:
         case (Expr() as reference_left, Expr() as reference_right, Expr() as candidate_left, Expr() as candidate_right):
             normalized = exact_atoms((reference_left, reference_right, candidate_left, candidate_right))
@@ -372,24 +389,19 @@ def _scalar_equation_residuals_match(sides: tuple[object, object, object, object
     gold_gap = Add(gold_left, -gold_right)
     target_gap = Add(target_left, -target_right)
     if gold_gap.free_symbols and target_gap.free_symbols:
-        # A nonzero rational factor in front of a symbolic residual leaves its zeros unchanged.
-        gold_gap = gold_gap.as_content_primitive()[1]
-        target_gap = target_gap.as_content_primitive()[1]
-    for difference in (Add(gold_gap, -target_gap), Add(gold_gap, target_gap)):
-        reduced = simplify(difference, doit=False)
-        if reduced.is_zero is True:
+        gold_content, gold_primitive = gold_gap.as_content_primitive()
+        target_content, target_primitive = target_gap.as_content_primitive()
+        if gold_content == target_content:
+            return same_residual(gold_primitive, target_primitive)
+        # Parsing can retain unevaluated terms such as 0*b. A constant residual keeps its magnitude.
+        if (
+            gold_primitive.free_symbols
+            and target_primitive.free_symbols
+            and same_residual(gold_primitive, target_primitive)
+            and simplify(gold_primitive, doit=False).free_symbols
+        ):
             return True
-        # Principal arccos reflects across pi/2 on its real domain [-1, 1].
-        reflections = {
-            term: pi - acos(-argument)
-            for term in reduced.atoms(acos)
-            if isinstance(argument := term.args[0], Rational)
-            and argument.is_negative
-            and Add(argument, 1).is_nonnegative
-        }
-        if reflections and simplify(reduced.xreplace(reflections), doit=False).is_zero is True:
-            return True
-    return False
+    return same_residual(gold_gap, target_gap)
 
 
 def _compare_equations(gold: object, target: object) -> bool | None:
