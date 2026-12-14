@@ -33,6 +33,12 @@ def learner_attempt_root(policy_dir: str, attempt_id: str) -> str:
     return join_resource_path(policy_dir, f"attempt-{quote(attempt_id, safe='')}")
 
 
+def score_export_lease_path(checkpoint_path: str) -> str:
+    """Locate the scoring lease outside the directory it protects."""
+    root = StoragePath(checkpoint_path)
+    return str(root.parent / "score-export-leases" / f"{root.name}.json")
+
+
 def checkpoint_scores_path(run_output: str | StoragePath) -> StoragePath:
     """Return the checkpoint scoring directory within the training run."""
     return StoragePath(run_output) / CHECKPOINT_SCORES_DIRECTORY

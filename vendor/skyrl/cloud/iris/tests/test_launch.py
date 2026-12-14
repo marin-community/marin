@@ -36,7 +36,7 @@ from iris.resources.state import JobState
 from rigging.timing import Timestamp
 from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, HF_EXPORT_REQUEST_FILENAME, policy_export_path
 from skyrl_train.trainer import RayPPOTrainer
-from skyrl_train.checkpoint_listing import ROLLOUT_STATE_FILENAME
+from skyrl_train.checkpoint_listing import ROLLOUT_STATE_FILENAME, cleanup_old_checkpoints
 from skyrl_train.hf_export import score_export_lease_path, write_hf_export_request
 from skyrl_train.hf_export_schema import HFExportRequest, HFExportStatus, TRAINER_STATE_FILENAME
 
@@ -293,7 +293,7 @@ class RetentionCase:
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker=None, expected_marker=None), id="no-marker"),
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker="invalid", expected_marker="invalid"), id="unreadable-marker"),
     pytest.param(RetentionCase((1, 2, 4), pending_exports=(2, 4), expected_marker="2"), id="pending-exports"),
-    pytest.param(RetentionCase((1, 2, 4), pending_exports=(2,), expected_marker="2", scoring_leases=True),
+    pytest.param(RetentionCase((1, 2), pending_exports=(1,), marker="4", expected_marker="2", scoring_leases=True),
                  id="scoring-leases"),
     pytest.param(
         RetentionCase((1, 2, 3, 4), keep_every=2, best_format="hf", inventory_error=True),
@@ -326,14 +326,13 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
                 training.skyrl.trainer, step=step, checkpoint_root=str(root), export_root=training.artifacts.export_root
             ))
         if case.scoring_leases:
-            stale = score_export_lease_path(str(root / "global_step_3"))
-            Path(stale).write_text('{"worker_id":"abandoned","timestamp":0}')
+            (root / "global_step_3" / "score_export.json").write_text('{"worker_id":"abandoned","timestamp":0}')
             legacy_output = root.parent / "checkpoint-scores" / "old-attempt" / "exports"
             legacy = HFExportRequest.from_trainer(
                 training.skyrl.trainer, step=3, checkpoint_root=str(root), export_root=str(legacy_output)
             ).with_status(HFExportStatus.IN_PROGRESS, timeout=120)
             os.utime(write_hf_export_request(legacy), (0, 0))
-            lease = create_lock(score_export_lease_path(str(root / "global_step_4")))
+            lease = create_lock(score_export_lease_path(str(root / "global_step_2")))
             assert lease.try_acquire()
     if case.inventory_error:
         listing = launch.checkpoint_io.list_dir
@@ -363,9 +362,12 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
     if case.export_hf:
         assert result.model is not None and result.model.global_step == 1
     if case.scoring_leases:
+        # The cleanup snapshot can precede acquisition of the scoring lease.
+        cleanup_old_checkpoints(str(root), 0, {1}, latest_step=2)
+        assert (root / "global_step_2").exists()
         lease.release()
         launch.main(["iris", "retain-checkpoints", "--config", str(path)])
-        assert {path.name for path in root.glob("global_step_*")} == {"global_step_1", "global_step_2"}
+        assert {path.name for path in root.glob("global_step_*")} == {"global_step_1"}
 
 
 def test_checkpoint_export_launch_preserves_training_checkpoints(completed_run_checkpoints, tmp_path):

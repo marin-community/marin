@@ -18,7 +18,6 @@ from rigging.secrets import NAMED_SCHEME
 
 from experiments.evaluation.curated import load_evaluations, selection_dataset
 from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
-from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER
 from experiments.evaluation.models import models
 from experiments.evaluation.pipeline import EvaluationResult, run_eval_pipeline_step
 from experiments.post_training.skyrl_evaluation import evaluate_model
@@ -125,7 +124,8 @@ def mini_steps(
             evaluations,
             version=MINI_VERSION,
             accelerator=None,
-            submission_cluster=EVALUATION_CONTROLLER_CLUSTER,
+            # Mini runs inside the RL coordinator and its children use the same controller.
+            submission_cluster=federated_cluster,
             federated_cluster=federated_cluster,
             max_concurrent=lanes,
             rl_attempt=rl_attempt,

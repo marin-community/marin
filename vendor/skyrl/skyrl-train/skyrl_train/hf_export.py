@@ -9,6 +9,7 @@ from time import time
 
 from loguru import logger
 from marinskyrl.checkpoint_paths import CHECKPOINT_SCORES_DIRECTORY, HF_EXPORT_REQUEST_FILENAME
+from marinskyrl.checkpoint_paths import score_export_lease_path as score_export_lease_path
 from rigging.filesystem.distributed_lock import create_lock
 from rigging.filesystem.storage_path import StoragePath
 
@@ -25,11 +26,6 @@ from skyrl_train.hf_export_schema import (
 
 def hf_export_request_path(checkpoint_path: str) -> str:
     return os.path.join(checkpoint_path, HF_EXPORT_REQUEST_FILENAME)
-
-
-def score_export_lease_path(checkpoint_path: str) -> str:
-    """Locate the checkpoint's scoring export lease."""
-    return os.path.join(checkpoint_path, "score_export.json")
 
 
 def write_hf_export_request(request: HFExportRequest) -> str:
@@ -63,7 +59,10 @@ def protected_hf_export_steps(checkpoint_base_path: str, *, strict: bool = False
         step = extract_step_from_path(directory)
         checkpoint_path = os.path.join(checkpoint_base_path, directory)
         try:
-            if create_lock(score_export_lease_path(checkpoint_path)).has_active_holder():
+            if any(
+                create_lock(path).has_active_holder()
+                for path in (score_export_lease_path(checkpoint_path), os.path.join(checkpoint_path, "score_export.json"))
+            ):
                 protected.add(step)
                 continue
             request = read_hf_export_request(checkpoint_path)
