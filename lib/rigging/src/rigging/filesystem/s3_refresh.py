@@ -24,9 +24,11 @@ _RELOAD_PENDING = "rigging_reload_process"
 _BEFORE_SIGN = "before-sign.s3"
 _NEEDS_RETRY = "needs-retry.s3"
 _REJECTED = frozenset({"InvalidAccessKeyId", "ExpiredToken", "InvalidToken", "TokenRefreshRequired"})
-# A HEAD response has no body, so botocore reports only the status code.
+# A HEAD response has no body, so botocore reports only the status code. That
+# 403 may also be a real denial, so it gets a single reload.
 _HEAD_FORBIDDEN = "403"
 _MAX_RELOADS = 2
+_MAX_HEAD_RELOADS = 1
 _BACKOFF = ExponentialBackoff(initial=0.5, maximum=2, factor=2, jitter=0.25)
 
 
@@ -36,10 +38,14 @@ def _retry_rejected_key(response, request_dict, **kwargs) -> float | None:
     if response is None or _CREDENTIALS_ID not in context:
         return None
     code = response[1].get("Error", {}).get("Code")
-    if code not in _REJECTED and not (code == _HEAD_FORBIDDEN and request_dict["method"] == "HEAD"):
+    if code in _REJECTED:
+        max_reloads = _MAX_RELOADS
+    elif code == _HEAD_FORBIDDEN and request_dict["method"] == "HEAD":
+        max_reloads = _MAX_HEAD_RELOADS
+    else:
         return None
     reloads = context.get(_RELOADS, 0)
-    if reloads >= _MAX_RELOADS:
+    if reloads >= max_reloads:
         return None
     context[_RELOADS] = reloads + 1
     context[_RELOAD_PENDING] = True

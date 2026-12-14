@@ -467,6 +467,17 @@ def rotating_s3(request, tmp_path, monkeypatch):
             self.end_headers()
             self.wfile.write(response)
 
+        def do_GET(self):
+            listing = (
+                b"<ListBucketResult><Name>test_bucket</Name><Prefix></Prefix><KeyCount>1</KeyCount>"
+                b"<EncodingType>url</EncodingType><IsTruncated>false</IsTruncated>"
+                b"<Contents><Key>a%2520b</Key><Size>1</Size></Contents></ListBucketResult>"
+            )
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(listing)))
+            self.end_headers()
+            self.wfile.write(listing)
+
         def do_HEAD(self):
             key = self.headers["Authorization"].split("Credential=")[1].split("/")[0]
             writes.append((key, None, None, None))
@@ -520,17 +531,15 @@ def test_s3fs_denied_head_propagates_after_reloads(rotating_s3):
     fs = filesystem("s3", endpoint_url=endpoint, skip_instance_cache=True)
     with pytest.raises(PermissionError):
         fs.info("test_bucket/denied")
-    assert [key for key, *_ in writes] == ["old", "new", "new"]
+    assert [key for key, *_ in writes] == ["old", "new"]
 
 
-def test_s3fs_session_refresh_keeps_single_builtin_handlers(rotating_s3):
+def test_s3fs_session_refresh_decodes_listed_keys_once(rotating_s3):
     endpoint, _ = rotating_s3
     fs = filesystem("s3", endpoint_url=endpoint, skip_instance_cache=True)
-    fs.connect()
-    hooks = fs.storage_options["event_hooks"]
-    before = list(hooks._handlers.prefix_search("after-call.s3.ListObjectsV2"))
-    fs.connect(refresh=True)
-    assert list(hooks._handlers.prefix_search("after-call.s3.ListObjectsV2")) == before
+    for refresh in (False, True):
+        fs.connect(refresh=refresh)
+        assert fs.ls("test_bucket", refresh=True) == ["test_bucket/a%20b"]
 
 
 def test_s3_replays_conditional_update_after_expired_token(rotating_s3):
