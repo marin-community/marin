@@ -1,12 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from finestore.rl.licenses import LicenseVerdict
 from marin.processing.tokenize.cache_stats import TokenizedCacheStats
 
 from experiments.data_belay.intake import IntakeReport, RungNeed, SampleStats
-from experiments.data_belay.prepare import MANIFEST_NAME, CacheManifest, CachePlan, PreparedCache
+from experiments.data_belay.prepare import MANIFEST_NAME, CacheManifest, CachePlan, PreparedCache, drop_records
 
 
 def write_manifest(root, share: float = 0.2) -> None:
@@ -67,3 +69,19 @@ def test_a_rung_reads_the_cache_and_sees_at_most_the_cache_of_the_dataset(tmp_pa
     assert (below.tokens, below.epochs, below.dataset_seen) == (1300, pytest.approx(0.5), pytest.approx(1300 / 3000))
     past = cache.reading(0.2, 26_000)
     assert (past.tokens, past.epochs, past.dataset_seen) == (5200, pytest.approx(2.0), pytest.approx(2600 / 3000))
+
+
+def test_a_removal_list_drops_its_records_and_gives_the_cache_its_own_path(tmp_path):
+    kept_file, dirty_file = str(tmp_path / "a.parquet"), str(tmp_path / "b.parquet")
+    pq.write_table(pa.table({"id": ["a0", "a1"], "text": ["x", "y"]}), kept_file)
+    pq.write_table(pa.table({"id": ["b0", "b1", "b2"], "text": ["p", "q", "r"]}), dirty_file)
+    removals = str(tmp_path / "removed.parquet")
+    pq.write_table(pa.table({"path": [dirty_file, "elsewhere.parquet"], "record": ["b1", "a0"]}), removals)
+    plan = CachePlan(str(tmp_path / "cache"), (kept_file, dirty_file), max_rows=10, estimated_tokens=5, need_tokens=5)
+
+    decon_plan, dropped = drop_records(plan, removals)
+
+    assert decon_plan.cache_path != plan.cache_path
+    assert decon_plan.files[0] == kept_file
+    assert pq.read_table(decon_plan.files[1]).column("id").to_pylist() == ["b0", "b2"]
+    assert (dropped.records, dropped.files) == (1, 1)

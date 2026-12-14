@@ -29,11 +29,13 @@ from experiments.data_belay.prepare import (
     CACHE_PATH,
     CachePlan,
     CacheReading,
+    DroppedRecords,
     PreparedCache,
     build_cache,
     hf_files,
     plan_cache,
 )
+from experiments.data_belay.prepare import drop_records as drop_planned_records
 from experiments.data_belay.results import (
     CHOICE_DIR,
     DILUTION_REFERENCE_SOURCES,
@@ -267,9 +269,11 @@ def prepare(
     _build(report, plan, allow_test_in_train=False)
 
 
-def _build(report: IntakeReport, plan: CachePlan, *, allow_test_in_train: bool) -> None:
+def _build(
+    report: IntakeReport, plan: CachePlan, *, allow_test_in_train: bool, dropped: DroppedRecords | None = None
+) -> None:
     click.echo(f"plan: {len(plan.files)} files, about {plan.estimated_tokens:,} tokens -> {plan.cache_path}")
-    manifest = build_cache(report, plan, V16384_TOKENIZER, allow_test_in_train=allow_test_in_train)
+    manifest = build_cache(report, plan, V16384_TOKENIZER, allow_test_in_train=allow_test_in_train, dropped=dropped)
     cache = PreparedCache.read(plan.cache_path)
     click.echo(f"cache: {cache.root} ({manifest.stats.total_tokens:,} tokens), runs named {cache.candidate}")
 
@@ -287,12 +291,18 @@ def _build(report: IntakeReport, plan: CachePlan, *, allow_test_in_train: bool) 
     callback=_whole_percent,
     help="Share of each rung's tokens, a whole percent.",
 )
+@click.option(
+    "--drop-records",
+    default=None,
+    help="A decontamination removal list (Parquet: path, record); its records are dropped from the planned files.",
+)
 @click.option("--submit", is_flag=True, help=f"Run as an Iris CPU job on {CLUSTER}.")
 @tracking_options
 def prepare_datakit(
     label: str,
     sources: tuple[str, ...],
     share: float,
+    drop_records: str | None,
     submit: bool,
     tracking_category: str | None,
     tracking_gh_issue: str | None,
@@ -318,7 +328,11 @@ def prepare_datakit(
     cache_root = prefix_join(_training_prefix(), CACHE_PATH)
     # Registry sources are training data, and some are named for test generation (methods2test).
     plan = plan_cache(report, list(intake.files), need_tokens, V16384_TOKENIZER, cache_root)
-    _build(report, plan, allow_test_in_train=True)
+    dropped = None
+    if drop_records is not None:
+        plan, dropped = drop_planned_records(plan, drop_records)
+        click.echo(f"dropped {dropped.records:,} records from {dropped.files} files: {drop_records}")
+    _build(report, plan, allow_test_in_train=True, dropped=dropped)
 
 
 @cli.command()

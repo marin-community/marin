@@ -16,6 +16,9 @@ import math
 import random
 import typing
 
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 from datasets import load_dataset_builder
 from levanter.data.text.formats import TextLmDatasetFormat
 from marin.processing.tokenize._core import FileEntry, drop_sidecars, glob_with_sizes
@@ -64,6 +67,8 @@ def select_files(files: list[FileEntry], tokens_per_byte: float, need_tokens: in
 def hf_files(report: IntakeReport) -> list[FileEntry]:
     """The data files of ``report``'s split at its pinned revision."""
     data_files = load_dataset_builder(report.repo, report.config, revision=report.revision).config.data_files
+    if data_files is None:
+        raise ValueError(f"{report.repo} {report.config} lists no data files")
     return drop_sidecars(glob_with_sizes(list(data_files[report.split])))
 
 
@@ -95,6 +100,47 @@ def plan_cache(
     return CachePlan(path, paths, max_rows, estimated, need_tokens)
 
 
+@dataclasses.dataclass(frozen=True)
+class DroppedRecords:
+    """Records that a removal list (a decontamination run) took out of the plan's files before tokenizing."""
+
+    removal_list: str
+    records: int
+    files: int
+
+
+def drop_records(plan: CachePlan, removal_list: str) -> tuple[CachePlan, DroppedRecords]:
+    """The plan with the removal list's records taken out: each planned file that holds one is copied without them
+    beside the cache, whose path gets the digest of the dropped ids.
+
+    The removal list is a Parquet table with the columns ``path`` (the input file) and ``record`` (the record id).
+    """
+    with StoragePath(removal_list).open("rb") as f:
+        removed = pq.read_table(f, columns=["path", "record"]).to_pandas()
+    removed = removed[removed["path"].isin(set(plan.files))]
+    by_file = {path: set(frame["record"]) for path, frame in removed.groupby("path")}
+    ids = sorted(removed["record"].unique())
+    digest = hashlib.sha256(json.dumps([removal_list, ids]).encode()).hexdigest()[:10]
+    cache_path = f"{plan.cache_path}-decon-{digest}"
+    files = []
+    for i, path in enumerate(plan.files):
+        drop = by_file.get(path)
+        if not drop:
+            files.append(path)
+            continue
+        filtered_path = prefix_join(cache_path, f"files/{i:05d}-{path.rsplit('/', 1)[-1]}")
+        if not StoragePath(filtered_path).exists():
+            with StoragePath(path).open("rb") as f:
+                table = pq.read_table(f)
+            kept = table.filter(pc.invert(pc.is_in(table["id"], value_set=pa.array(sorted(drop), type=pa.string()))))
+            with StoragePath(filtered_path).open("wb") as f:
+                pq.write_table(kept, f)
+            logger.info("%s: dropped %d of %d records", path, table.num_rows - kept.num_rows, table.num_rows)
+        files.append(filtered_path)
+    dropped = DroppedRecords(removal_list, len(ids), len(by_file))
+    return dataclasses.replace(plan, cache_path=cache_path, files=tuple(files)), dropped
+
+
 def cache_epochs(need_tokens: int, cache_tokens: int, dataset_tokens: int) -> float:
     """Epochs of the built cache that the largest rung reads.
 
@@ -120,6 +166,7 @@ class CacheManifest:
     plan: CachePlan
     stats: TokenizedCacheStats
     epochs_at_need: float
+    dropped: DroppedRecords | None = None
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), indent=2)
@@ -198,7 +245,14 @@ class PreparedCache:
             )
 
 
-def build_cache(report: IntakeReport, plan: CachePlan, tokenizer: str, *, allow_test_in_train: bool) -> CacheManifest:
+def build_cache(
+    report: IntakeReport,
+    plan: CachePlan,
+    tokenizer: str,
+    *,
+    allow_test_in_train: bool,
+    dropped: DroppedRecords | None = None,
+) -> CacheManifest:
     """Tokenize the plan's files (skipped when the cache exists), check its epochs, then write the cache manifest.
 
     ``train`` reads the share and the run name from the manifest, so a cache without one cannot be trained on.
@@ -217,7 +271,7 @@ def build_cache(report: IntakeReport, plan: CachePlan, tokenizer: str, *, allow_
     tokenize(config)
     stats = read_tokenized_cache_stats(plan.cache_path, "train")
     manifest = CacheManifest(
-        report, plan, stats, cache_epochs(plan.need_tokens, stats.total_tokens, report.estimated_tokens)
+        report, plan, stats, cache_epochs(plan.need_tokens, stats.total_tokens, report.estimated_tokens), dropped
     )
     StoragePath(prefix_join(plan.cache_path, MANIFEST_NAME)).write_text(manifest.to_json())
     logger.info("cache %s: %s", plan.cache_path, stats)
