@@ -8,23 +8,52 @@ import shlex
 
 # Match the archived setup verbatim so a changed checkout recipe requires review.
 TESTBED = "/testbed"
+_CLEANUP = f"cd / && rm -rf {TESTBED} && mkdir -p {TESTBED}"
+_REPO_URL_PATTERN = r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+_SHA_PATTERN = r"[a-f0-9]{40}"
+
 CHECKOUT = re.compile(
-    rf"^(?P<cleanup>cd / && rm -rf {TESTBED} && mkdir -p {TESTBED})\n"
-    rf"git clone -o origin (?P<url>https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+) {TESTBED}\n"
-    rf"chmod -R 777 {TESTBED}\ncd {TESTBED}\ngit reset --hard (?P<base>[a-f0-9]{{40}})\ngit remote remove origin$",
-    re.MULTILINE,
-)
-BASE_ONLY_CHECKOUT = re.compile(
-    rf"^cd / && rm -rf {TESTBED} && mkdir -p {TESTBED} \|\| exit 1\n"
-    rf"git init -q {TESTBED}\n"
-    rf"cd {TESTBED}\n"
-    rf"git fetch --no-write-fetch-head --no-recurse-submodules "
-    rf"(?P<url>https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+) "
-    rf"(?P<base>[a-f0-9]{{40}}):refs/heads/base\n"
-    rf"git checkout -q --detach (?P=base)$",
+    rf"^(?P<cleanup>{re.escape(_CLEANUP)})\n"
+    rf"git clone -o origin (?P<url>{_REPO_URL_PATTERN}) {re.escape(TESTBED)}\n"
+    rf"chmod -R 777 {re.escape(TESTBED)}\ncd {re.escape(TESTBED)}\n"
+    rf"git reset --hard (?P<base>{_SHA_PATTERN})\ngit remote remove origin$",
     re.MULTILINE,
 )
 _TESTBED_CLONE_RE = re.compile(rf"\bgit\s+clone\b[^\n]*[\s'\"=]{re.escape(TESTBED)}(?=$|[\s'\"&;|)/])")
+
+
+def _render_base_only_checkout(cleanup: str, url: str, base: str, *, checkout_ref: str | None = None) -> str:
+    """Render the base-only checkout block (also used to build BASE_ONLY_CHECKOUT from one template)."""
+    target = base if checkout_ref is None else checkout_ref
+    return (
+        # Bash ignores set -e for a failed rm in the middle of an && chain.
+        f"{cleanup} || exit 1\n"
+        f"git init -q {TESTBED}\n"
+        f"cd {TESTBED}\n"
+        f"git fetch --no-write-fetch-head --no-recurse-submodules {url} {base}:refs/heads/base\n"
+        f"git checkout -q --detach {target}"
+    )
+
+
+BASE_ONLY_CHECKOUT = re.compile(
+    "^"
+    + _render_base_only_checkout(
+        re.escape(_CLEANUP),
+        f"(?P<url>{_REPO_URL_PATTERN})",
+        f"(?P<base>{_SHA_PATTERN})",
+        checkout_ref="(?P=base)",
+    ).replace("||", r"\|\|")
+    + "$",
+    re.MULTILINE,
+)
+
+
+def _unwrap_bash_c(command: str) -> str | None:
+    """Return the inner script when command is a canonical `bash -c <script>` invocation, else None."""
+    args = shlex.split(command)
+    if len(args) == 3 and args[:2] == ["bash", "-c"] and shlex.join(args) == command:
+        return args[2]
+    return None
 
 
 def _assert_no_target_clone(script: str, repo_url: str) -> None:
@@ -45,14 +74,7 @@ def base_only_setup(command: str) -> str:
     if len(matches) != 1:
         raise ValueError("Expected exactly one published SWE-rebench checkout block")
     match = matches[0]
-    checkout = (
-        # Bash ignores set -e for a failed rm in the middle of an && chain.
-        f"{match['cleanup']} || exit 1\n"
-        f"git init -q {TESTBED}\n"
-        f"cd {TESTBED}\n"
-        f"git fetch --no-write-fetch-head --no-recurse-submodules {match['url']} {match['base']}:refs/heads/base\n"
-        f"git checkout -q --detach {match['base']}"
-    )
+    checkout = _render_base_only_checkout(match["cleanup"], match["url"], match["base"])
     repaired = command[: match.start()] + checkout + command[match.end() :]
     _assert_no_target_clone(repaired, match["url"])
     return repaired
@@ -60,21 +82,21 @@ def base_only_setup(command: str) -> str:
 
 def repaired_bash_setup(command: str) -> str:
     """Preserve the released Bash invocation and change only its checkout block."""
-    args = shlex.split(command)
-    if len(args) != 3 or args[:2] != ["bash", "-c"] or shlex.join(args) != command:
+    script = _unwrap_bash_c(command)
+    if script is None:
         raise ValueError("Expected the released SWE-rebench setup to use an explicit bash -c command")
-    args[2] = base_only_setup(args[2])
-    return shlex.join(args)
+    return shlex.join(["bash", "-c", base_only_setup(script)])
 
 
 def ensure_base_only_setup(command: str) -> str:
-    """Enforce a base-only checkout for a sealed SWE-rebench setup command, failing closed on any target git clone."""
-    try:
-        args = shlex.split(command)
-    except ValueError:
-        args = []
-    if len(args) == 3 and args[:2] == ["bash", "-c"] and shlex.join(args) == command:
-        script = args[2]
+    """Enforce a base-only checkout for a sealed setup command.
+
+    Rewrites a legacy clone/reset block to a base-only fetch, verifies an already-repaired checkout
+    does not re-clone /testbed or the task repository, and rejects unrecognized git clones targeting
+    /testbed or malformed shell quoting.
+    """
+    script = _unwrap_bash_c(command)
+    if script is not None:
         if CHECKOUT.search(script):
             return repaired_bash_setup(command)
         base_only = BASE_ONLY_CHECKOUT.search(script)

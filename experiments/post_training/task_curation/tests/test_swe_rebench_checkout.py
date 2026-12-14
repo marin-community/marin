@@ -10,6 +10,7 @@ import os
 import shlex
 import subprocess
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 import pyarrow as pa
@@ -21,6 +22,22 @@ from experiments.post_training.task_curation.datasets.swe_rebench_v2 import chec
 
 PROJECT_URL = "https://github.com/vaskoz/dailycodingproblem-go"
 IMAGE = "cr.hf.co/open-athena/swe-rebench-go@sha256:" + "1" * 64
+
+
+@dataclass(frozen=True)
+class UpstreamFixture:
+    repo: Path
+    base: str
+    tree: str
+    future_commit: str
+    future_tree: str
+    fixed_blob: str
+    reference_bytes: bytes
+    env_base: dict[str, str]
+
+
+def _git(*args: str, cwd: Path) -> str:
+    return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
 
 
 def _legacy_setup_command(base: str, url: str = PROJECT_URL) -> str:
@@ -37,9 +54,9 @@ def _archived_task(base: str, *, setup_command: str | None = None) -> dict:
     setup = _legacy_setup_command(base) if setup_command is None else setup_command
     manifest = (
         'version = "1.0"\n\n'
-        "[agent]\ntimeout_sec = 3000.0\nuser = \"10001\"\n\n"
+        '[agent]\ntimeout_sec = 3000.0\nuser = "10001"\n\n'
         "[verifier]\ntimeout_sec = 2400.0\n\n"
-        "[environment]\ncpus = 4\nmemory_mb = 8192\nstorage_mb = 10240\nworkdir = \"/testbed\"\n\n"
+        '[environment]\ncpus = 4\nmemory_mb = 8192\nstorage_mb = 10240\nworkdir = "/testbed"\n\n'
         "[environment.setup]\n"
         f"command = {json.dumps(setup)}\n"
         "timeout_sec = 3600.0\n"
@@ -86,6 +103,53 @@ def _release_row(task: dict) -> dict:
     return {"path": "fixture", "task_spec": encoded, "task_sha256": hashlib.sha256(encoded.encode()).hexdigest()}
 
 
+@pytest.fixture
+def upstream_fixture(tmp_path: Path) -> UpstreamFixture:
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git("init", "-q", cwd=upstream)
+    _git("config", "user.name", "Fixture", cwd=upstream)
+    _git("config", "user.email", "fixture@example.org", cwd=upstream)
+    _git("commit", "--allow-empty", "-qm", "release", cwd=upstream)
+    _git("tag", "-a", "v1.0", "-m", "release v1.0", cwd=upstream)
+    (upstream / "README.md").write_text("base\n")
+    (upstream / "link").symlink_to("README.md")
+    _git("add", ".", cwd=upstream)
+    _git("commit", "-qm", "base", cwd=upstream)
+    base = _git("rev-parse", "HEAD", cwd=upstream)
+    tree = _git("rev-parse", "HEAD^{tree}", cwd=upstream)
+
+    # Add an 889-byte reference implementation file after the base commit.
+    day5 = upstream / "day5"
+    day5.mkdir()
+    reference_bytes = b"package day5\n// reference fix\n" + b"x" * 858 + b"\n"
+    assert len(reference_bytes) == 889
+    (day5 / "problem.go").write_bytes(reference_bytes)
+    _git("add", ".", cwd=upstream)
+    _git("commit", "-qm", "PR #10 reference fix", cwd=upstream)
+    future_commit = _git("rev-parse", "HEAD", cwd=upstream)
+    future_tree = _git("rev-parse", "HEAD^{tree}", cwd=upstream)
+    fixed_blob = _git("rev-parse", "HEAD:day5/problem.go", cwd=upstream)
+    _git("tag", "v2.0-later", cwd=upstream)
+
+    env_base = {
+        **os.environ,
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": f"url.{upstream.as_uri()}.insteadOf",
+        "GIT_CONFIG_VALUE_0": PROJECT_URL,
+    }
+    return UpstreamFixture(
+        repo=upstream,
+        base=base,
+        tree=tree,
+        future_commit=future_commit,
+        future_tree=future_tree,
+        fixed_blob=fixed_blob,
+        reference_bytes=reference_bytes,
+        env_base=env_base,
+    )
+
+
 def test_invalid_task_prevents_release_publication(tmp_path, monkeypatch):
     task = _archived_task("a" * 40)
     source = tmp_path / "source.parquet"
@@ -100,56 +164,28 @@ def test_invalid_task_prevents_release_publication(tmp_path, monkeypatch):
     assert not destination.exists()
 
 
-def test_solver_checkout_blocks_reference_fix_and_preserves_base_ancestry(tmp_path):
-    """Prove the legacy setup leaks an 889-byte reference fix blob and the repaired setup blocks all Git reads."""
-    upstream = tmp_path / "upstream"
-    upstream.mkdir()
-
-    def git(*args: str, cwd: Path = upstream) -> str:
-        return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
-
-    git("init", "-q")
-    git("config", "user.name", "Fixture")
-    git("config", "user.email", "fixture@example.org")
-    git("commit", "--allow-empty", "-qm", "release")
-    git("tag", "-a", "v1.0", "-m", "release v1.0")
-    (upstream / "README.md").write_text("base\n")
-    (upstream / "link").symlink_to("README.md")
-    git("add", ".")
-    git("commit", "-qm", "base")
-    base = git("rev-parse", "HEAD")
-    tree = git("rev-parse", "HEAD^{tree}")
-
-    # Add an exact 889-byte reference implementation file (matching the #13065 day5/problem.go repro) after base.
-    day5 = upstream / "day5"
-    day5.mkdir()
-    reference_bytes = (b"package day5\n// reference fix\n" + b"x" * 858 + b"\n")
-    assert len(reference_bytes) == 889
-    (day5 / "problem.go").write_bytes(reference_bytes)
-    git("add", ".")
-    git("commit", "-qm", "PR #10 reference fix")
-    future_commit = git("rev-parse", "HEAD")
-    future_tree = git("rev-parse", "HEAD^{tree}")
-    fixed_blob = git("rev-parse", "HEAD:day5/problem.go")
-    git("tag", "v2.0-later")
-
-    task = _archived_task(base)
-    env_base = {
-        **os.environ,
-        "GIT_CONFIG_COUNT": "1",
-        "GIT_CONFIG_KEY_0": f"url.{upstream.as_uri()}.insteadOf",
-        "GIT_CONFIG_VALUE_0": PROJECT_URL,
-    }
-
-    # 1. Confirm the legacy setup actually exposes the 889-byte reference blob in Git history.
+def test_legacy_setup_exposes_reference_fix_blob(tmp_path, upstream_fixture: UpstreamFixture):
+    task = _archived_task(upstream_fixture.base)
     leaked_checkout = tmp_path / "leaked"
     legacy_cmd = task["environment_requirements"]["setup_commands"][0].replace("/testbed", '"$CHECKOUT"')
-    subprocess.run(["sh", "-c", legacy_cmd], env={**env_base, "CHECKOUT": str(leaked_checkout)}, check=True)
+    subprocess.run(
+        ["sh", "-c", legacy_cmd],
+        env={**upstream_fixture.env_base, "CHECKOUT": str(leaked_checkout)},
+        check=True,
+    )
     assert not (leaked_checkout / "day5" / "problem.go").exists()
-    assert subprocess.check_output(["git", "cat-file", "-p", fixed_blob], cwd=leaked_checkout) == reference_bytes
-    assert future_commit in git("rev-list", "--all", "--reflog", f"^{base}", cwd=leaked_checkout).splitlines()
+    assert (
+        subprocess.check_output(["git", "cat-file", "-p", upstream_fixture.fixed_blob], cwd=leaked_checkout)
+        == upstream_fixture.reference_bytes
+    )
+    assert (
+        upstream_fixture.future_commit
+        in _git("rev-list", "--all", "--reflog", f"^{upstream_fixture.base}", cwd=leaked_checkout).splitlines()
+    )
 
-    # 2. Repair the row and confirm both setup_commands and archived task.toml match.
+
+def test_repaired_row_updates_manifest_and_checksum(upstream_fixture: UpstreamFixture):
+    task = _archived_task(upstream_fixture.base)
     row = repair_release.repaired_row(_release_row(task))
     assert hashlib.sha256(row["task_spec"].encode()).hexdigest() == row["task_sha256"]
     repaired = json.loads(row["task_spec"])
@@ -159,38 +195,54 @@ def test_solver_checkout_blocks_reference_fix_and_preserves_base_ancestry(tmp_pa
     assert tomllib.loads(manifest)["environment"]["setup"]["command"] == command
     assert repaired["id"] == task["id"] and repaired["grader"] == task["grader"] and repaired["tags"] == task["tags"]
 
+
+def test_repaired_setup_aborts_when_cleanup_fails(tmp_path, upstream_fixture: UpstreamFixture):
+    task = _archived_task(upstream_fixture.base)
+    row = repair_release.repaired_row(_release_row(task))
+    (command,) = json.loads(row["task_spec"])["environment_requirements"]["setup_commands"]
     repaired_checkout = tmp_path / "repaired"
     repaired_cmd = command.replace("/testbed", '"$CHECKOUT"')
-    env = {**env_base, "CHECKOUT": str(repaired_checkout)}
+    env = {**upstream_fixture.env_base, "CHECKOUT": str(repaired_checkout)}
 
-    # A failed cleanup must stop setup before Git can reuse a previous checkout.
-    git("clone", "-q", upstream.as_uri(), str(repaired_checkout))
+    _git("clone", "-q", upstream_fixture.repo.as_uri(), str(repaired_checkout), cwd=tmp_path)
     fake_rm = tmp_path / "rm"
     fake_rm.write_text("#!/bin/sh\nexit 1\n")
     fake_rm.chmod(0o755)
     failed = subprocess.run(["sh", "-c", repaired_cmd], env={**env, "PATH": f"{tmp_path}:{env['PATH']}"})
     assert failed.returncode != 0
-    assert git("rev-parse", "HEAD", cwd=repaired_checkout) == future_commit
+    assert _git("rev-parse", "HEAD", cwd=repaired_checkout) == upstream_fixture.future_commit
 
-    # Run the repaired setup cleanly and verify all leak vectors are closed.
-    subprocess.run(["sh", "-c", repaired_cmd], env=env, check=True)
-    assert git("rev-parse", "HEAD", cwd=repaired_checkout) == base
-    assert git("write-tree", cwd=repaired_checkout) == tree
+
+def test_repaired_setup_blocks_reference_fix_and_preserves_base_ancestry(tmp_path, upstream_fixture: UpstreamFixture):
+    task = _archived_task(upstream_fixture.base)
+    row = repair_release.repaired_row(_release_row(task))
+    (command,) = json.loads(row["task_spec"])["environment_requirements"]["setup_commands"]
+    repaired_checkout = tmp_path / "repaired"
+    repaired_cmd = command.replace("/testbed", '"$CHECKOUT"')
+    subprocess.run(
+        ["sh", "-c", repaired_cmd],
+        env={**upstream_fixture.env_base, "CHECKOUT": str(repaired_checkout)},
+        check=True,
+    )
+
+    assert _git("rev-parse", "HEAD", cwd=repaired_checkout) == upstream_fixture.base
+    assert _git("write-tree", cwd=repaired_checkout) == upstream_fixture.tree
     assert not (repaired_checkout / "day5" / "problem.go").exists()
     assert (repaired_checkout / "link").is_symlink()
-    assert git("status", "--porcelain", cwd=repaired_checkout) == ""
-    assert git("remote", cwd=repaired_checkout) == ""
-    assert git("stash", "list", cwd=repaired_checkout) == ""
-    assert git("tag", cwd=repaired_checkout) == "v1.0"
-    assert git("describe", "--tags", cwd=repaired_checkout) == git("describe", "--tags", base)
-    assert git("rev-list", "--all", "--reflog", f"^{base}", cwd=repaired_checkout) == ""
-    assert future_commit not in git("log", "--all", "--format=%H", cwd=repaired_checkout).splitlines()
-    for obj in (future_commit, future_tree, fixed_blob):
+    assert _git("status", "--porcelain", cwd=repaired_checkout) == ""
+    assert _git("remote", cwd=repaired_checkout) == ""
+    assert _git("stash", "list", cwd=repaired_checkout) == ""
+    assert _git("tag", cwd=repaired_checkout) == "v1.0"
+    assert _git("describe", "--tags", cwd=repaired_checkout) == _git(
+        "describe", "--tags", upstream_fixture.base, cwd=upstream_fixture.repo
+    )
+    assert _git("rev-list", "--all", "--reflog", f"^{upstream_fixture.base}", cwd=repaired_checkout) == ""
+    assert upstream_fixture.future_commit not in _git("log", "--all", "--format=%H", cwd=repaired_checkout).splitlines()
+    for obj in (upstream_fixture.future_commit, upstream_fixture.future_tree, upstream_fixture.fixed_blob):
         assert subprocess.run(["git", "cat-file", "-e", obj], cwd=repaired_checkout).returncode != 0
 
-    # Solver can still edit files and inspect its own diff.
     (repaired_checkout / "README.md").write_text("solver edit\n")
-    assert git("diff", "--name-only", cwd=repaired_checkout) == "README.md"
+    assert _git("diff", "--name-only", cwd=repaired_checkout) == "README.md"
 
 
 def test_sealed_task_enforces_base_only_checkout_and_fails_closed():
@@ -208,10 +260,14 @@ def test_sealed_task_enforces_base_only_checkout_and_fails_closed():
     lowered_again = sealed.sealed_task(repaired_row["task_spec"])
     assert lowered_again.environment_requirements.setup_commands == lowered.environment_requirements.setup_commands
 
-    # Unrecognized git clone commands fail closed rather than silently admitting a leaky checkout.
+    # Unrecognized git clone targeting /testbed fails closed.
     unknown_clone = _archived_task(base, setup_command=shlex.join(["bash", "-c", f"git clone {PROJECT_URL} /testbed"]))
     with pytest.raises(ValueError, match="Unrecognized git clone"):
         sealed.sealed_task(json.dumps(unknown_clone))
+
+    # Malformed shell quoting fails closed instead of bypassing checkout enforcement.
+    with pytest.raises(ValueError):
+        checkout.ensure_base_only_setup("bash -c 'unterminated")
 
     # A second git clone of the target repo elsewhere in a script also fails closed.
     extra_clone = _legacy_setup_command(base)
@@ -226,4 +282,4 @@ def test_sealed_task_enforces_base_only_checkout_and_fails_closed():
     args[2] += "\n( git clone https://github.com/w3c/qt3tests.git test/assets/qt3tests ) || true"
     repaired_with_dep = checkout.repaired_bash_setup(shlex.join(args))
     assert "w3c/qt3tests.git" in repaired_with_dep
-    assert f"git fetch --no-write-fetch-head --no-recurse-submodules {PROJECT_URL} {base}:refs/heads/base" in repaired_with_dep
+    assert expected_fetch in repaired_with_dep
