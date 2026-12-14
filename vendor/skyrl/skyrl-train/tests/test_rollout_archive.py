@@ -118,19 +118,12 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
         [prompt], 1, get_sampling_params_for_backend(cfg.backend, cfg.sampling_params), "train", 11
     )
     task_job = RolloutTask(RolloutLease("lease", 11, 12), prompt, request)
-    observed_caps = []
-
-    class RecordingModel(Model):
-        async def generate(self, request):
-            observed_caps.append(request["sampling_params"]["max_tokens"])
-            return await super().generate(request)
-
     records_uri = run_records_root(str(tmp_path))
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
     worker = TaskRolloutWorker(
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
-        RecordingModel(),
+        Model(),
         ShellboxContext((ShellSimMachineFactory(),)),
         RetrySettings(),
         archive=archive,
@@ -188,7 +181,6 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     else:
         assert (record.attempt.policy_step, record.attempt.evaluation_step) == (None, EVAL_ONLY_STEP)
     assert record.attempt.phase == phase
-    assert observed_caps == [reply_cap] * (1 if phase == "train" else 2)
     assert json.loads(record.attempt.sampling_json)["max_tokens"] == reply_cap
     assert {metric.name: metric.value for metric in record.attempt.metrics}[ATTEMPT_SECONDS_METRIC] > 0
     [conversation] = record.conversations

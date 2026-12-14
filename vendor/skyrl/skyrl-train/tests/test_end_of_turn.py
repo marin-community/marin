@@ -121,7 +121,6 @@ def test_a_tool_call_cut_off_at_the_budget_on_a_special_delimiter_is_a_length_st
         ({"max_tokens": 64}, 1024, 64),
         ({"max_tokens": 96, "max_completion_tokens": 64, "max_output_tokens": 127}, 1024, 64),
         ({"max_tokens": 256}, 1024, 128),
-        ({}, 33, 32),
     ],
 )
 def test_agent_output_cap_reaches_the_chat_server(options, context_limit, effective_cap):

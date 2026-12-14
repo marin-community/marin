@@ -98,9 +98,9 @@ uv run python -m experiments.post_training.mochi_rl \
 ### Run Big Mochi
 
 The pilot lock `2026.12.14.2147225` has 2,000 training tasks. The full lock `2026.12.14.7614012` has
-69,680. Both exclude the version-3 IFEval paragraph-count and repeat-prompt tasks until an admitted
-version-4 conversion is available. They exclude 106 STEM MCQA rows whose grader template requires
-doubled braces until the source is prepared again.
+69,680, including 1,955 STEM MCQA rows. Both exclude the version-3 IFEval paragraph-count and repeat-prompt
+tasks until an admitted version-4 conversion is available. They exclude 106 STEM MCQA rows whose grader
+template requires doubled braces until the source is prepared again.
 
 CalibForge uses `DAYTONA_RL_API_KEY` and limits turns to 45 minutes within a 60-minute attempt. Plan
 a fresh three-rack pilot for five updates and use an immutable `RUN_VERSION`.
