@@ -39,6 +39,7 @@ from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
+from rigging.secrets import get_secret
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
@@ -46,7 +47,13 @@ from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, T
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness, UnsupportedTask
 from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
-from rolloutengine.likelihood import InvalidLikelihoodRequest, LikelihoodScorer, LikelihoodTransportError
+from rolloutengine.likelihood import (
+    InvalidLikelihoodRequest,
+    LikelihoodScore,
+    LikelihoodScorer,
+    LikelihoodTransportError,
+    encode_pair,
+)
 from rolloutengine.models import (
     GradedRolloutInterrupted,
     Model,
@@ -80,6 +87,8 @@ from taskcompendium.evaluation.selection import (
     EvaluationTokenizer,
     Selection,
     select_cases,
+    single_token_flags,
+    user_turn_context,
     wire_messages,
 )
 from taskcompendium.evaluation.spec import (
@@ -91,16 +100,20 @@ from taskcompendium.evaluation.spec import (
     EpisodeAgent,
     EpisodeInputs,
     EvaluationProtocol,
+    LikelihoodContext,
+    LikelihoodRequest,
     MetricKind,
     MiniSweAgent,
     OperationKind,
     PiAgent,
     TextGeneration,
+    UnscorableChoice,
 )
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
+    ScriptGrader,
     TaskSpec,
     VerifyitGrader,
     grader_environment,
@@ -109,7 +122,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.environment import host_variables
 from taskcompendium.submission import conversation_messages
-from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.modes.grade_judge import JudgeConnection, judge_grading_time
 
 logger = logging.getLogger(__name__)
 
@@ -118,19 +131,23 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.12.02"
+EVALUATION_EXECUTION_REVISION = "2026.12.05"
 
 
-# Time for a judge-graded attempt's grading beyond the judge's own transport budget.
+# Time for a judge-graded attempt's grading beyond the time its grader declares.
 JUDGE_GRADING_MARGIN = 30.0
 
 
 def grading_limits(limits: RolloutLimits, task: TaskSpec) -> RolloutLimits:
-    """Extend the run's grading deadline, and the attempt deadline with it, to cover the task judge's budget."""
+    """Extend the run's grading deadline, and the attempt deadline with it, to the time a judged grader declares.
+
+    A script grader declares its own timeout; a verifyit judge may make every call its rubric allows.
+    """
     judge = judge_spec(task.grader)
     if judge is None or limits.verifier_timeout is None:
         return limits
-    needed = max(judge.transport_budget, judge.request_timeout) + JUDGE_GRADING_MARGIN
+    grading_time = task.grader.timeout if isinstance(task.grader, ScriptGrader) else judge_grading_time(judge)
+    needed = grading_time + JUDGE_GRADING_MARGIN
     extension = needed - limits.verifier_timeout
     if extension <= 0:
         return limits
@@ -266,6 +283,8 @@ class ModelIdentity(RunModel):
     tokenizer_revision: str
     context_window: int = Field(gt=0)
     serving: dict[str, str]
+    chat_template: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The serving-side chat template override, which user-turn likelihood contexts render with."""
 
 
 class EvaluationRunConfig(RunModel):
@@ -749,10 +768,16 @@ async def _score_likelihood(
     attempt: Attempt,
     timeout: float | None,
     evidence: TaskEvidence,
+    tokenizer: EvaluationTokenizer | None,
+    chat_template_kwargs: Mapping[str, bool | str],
+    chat_template: str | None,
 ) -> _Scored:
     operation = case.item.operation
     assert isinstance(operation, ChoiceLikelihood | ContinuationLikelihood)
     requests = operation.requests if isinstance(operation, ChoiceLikelihood) else (operation.request,)
+    user_turn = isinstance(operation, ChoiceLikelihood) and operation.context_format is LikelihoodContext.USER_TURN
+    contexts = _likelihood_contexts(requests, user_turn, tokenizer, chat_template_kwargs, chat_template)
+    single_token = single_token_flags(operation, tokenizer) if isinstance(operation, ChoiceLikelihood) else None
     results = []
     failure_evidence = None
     permanent_error = None
@@ -760,10 +785,14 @@ async def _score_likelihood(
     error = None
     transient = False
     try:
+        if isinstance(operation, ChoiceLikelihood):
+            # Reject an unscorable pooled group before sending any request.
+            operation.scored_terms(single_token)
+            _check_pooled_tokens(operation, contexts, tokenizer, single_token)
         async with asyncio.timeout(timeout):
-            for request in requests:
-                results.append(await scorer(request.context, request.continuation, seed=attempt.seed))
-    except InvalidLikelihoodRequest as failure:
+            for context, request in zip(contexts, requests, strict=True):
+                results.append(await scorer(context, request.continuation, seed=attempt.seed))
+    except (InvalidLikelihoodRequest, UnscorableChoice) as failure:
         outcome = Outcome.INVALID_TASK
         error = str(failure)
     except (APIError, LikelihoodTransportError, TimeoutError) as failure:
@@ -783,15 +812,24 @@ async def _score_likelihood(
             tuple(result.loglikelihood for result in results),
             protocol,
             is_greedy=tuple(result.is_greedy for result in results),
+            single_token=single_token,
         )
         if outcome is Outcome.GRADED
         else {}
     )
     primary = metrics.get(protocol.primary_metric)
+    complete = outcome is Outcome.GRADED and len(results) == len(requests)
+    choice_scores = (
+        operation.choice_scores(tuple(result.loglikelihood for result in results), single_token)
+        if isinstance(operation, ChoiceLikelihood) and complete
+        else None
+    )
     raw = {
         **saved_task_fields(case.task, evidence),
         "item": case.item.model_dump(mode="json"),
         "scores": [dataclasses.asdict(result) for result in results],
+        "choice_scores": choice_scores,
+        "rendered_contexts": list(contexts) if user_turn else None,
         "outcome": outcome,
         "error": error,
         "failure_evidence": failure_evidence,
@@ -800,14 +838,14 @@ async def _score_likelihood(
         task=protocol.benchmark,
         doc_id=case.task.id,
         kind=SampleKind.MULTIPLE_CHOICE if isinstance(operation, ChoiceLikelihood) else SampleKind.GENERATION,
-        prompt_text=requests[0].context,
+        prompt_text=contexts[0],
         choices=(
             [
                 Choice(
                     label=str(index),
                     text=choice,
-                    loglikelihood=results[index].loglikelihood if index < len(results) else None,
-                    is_greedy=results[index].is_greedy if index < len(results) else None,
+                    loglikelihood=_choice_loglikelihood(operation, results, choice_scores, index),
+                    is_greedy=(results[index].is_greedy if not operation.terms and index < len(results) else None),
                 )
                 for index, choice in enumerate(operation.choices)
             ]
@@ -815,9 +853,7 @@ async def _score_likelihood(
             else None
         ),
         model_choice=(
-            max(range(len(results)), key=lambda index: results[index].loglikelihood)
-            if outcome is Outcome.GRADED and results and isinstance(operation, ChoiceLikelihood)
-            else None
+            max(range(len(choice_scores)), key=choice_scores.__getitem__) if choice_scores is not None else None
         ),
         target_choice=operation.gold[0] if isinstance(operation, ChoiceLikelihood) else None,
         target_text=operation.request.continuation if isinstance(operation, ContinuationLikelihood) else None,
@@ -848,6 +884,64 @@ async def _score_likelihood(
     return _Scored(outcome, transient)
 
 
+def _likelihood_contexts(
+    requests: tuple[LikelihoodRequest, ...],
+    user_turn: bool,
+    tokenizer: EvaluationTokenizer | None,
+    chat_template_kwargs: Mapping[str, bool | str],
+    chat_template: str | None,
+) -> tuple[str, ...]:
+    """The contexts sent to the scorer: verbatim, or each rendered as a user turn with the served chat template."""
+    if not user_turn:
+        return tuple(request.context for request in requests)
+    if tokenizer is None:
+        raise ValueError("User-turn likelihood contexts require the run's pinned tokenizer")
+    return tuple(
+        user_turn_context(tokenizer, request.context, chat_template_kwargs, chat_template) for request in requests
+    )
+
+
+def _check_pooled_tokens(
+    operation: ChoiceLikelihood,
+    contexts: tuple[str, ...],
+    tokenizer: EvaluationTokenizer | None,
+    single_token: tuple[bool, ...] | None,
+) -> None:
+    """Require each pooled single-token alternative to end its scored continuation with that same token.
+
+    A tokenizer that normalizes standalone text, such as SentencePiece's dummy prefix, can encode a spelling
+    alone as one token and differently after the context, so the scorer would compare another token.
+    """
+    if single_token is None:
+        return
+    assert tokenizer is not None
+    for index in operation.pooled_requests():
+        if not single_token[index]:
+            continue
+        request = operation.requests[index]
+        (alone,) = tokenizer.encode(request.continuation, add_special_tokens=False)
+        # The prefix token only fills an empty context, which a pooled request never scores without.
+        _, scored = encode_pair(tokenizer, contexts[index], request.continuation, prefix_token_id=0, bos_token_id=None)
+        if not scored or scored[-1] != alone:
+            raise UnscorableChoice(
+                f"Pooled continuation {request.continuation!r} tokenizes differently after its context"
+            )
+
+
+def _choice_loglikelihood(
+    operation: ChoiceLikelihood,
+    results: list[LikelihoodScore],
+    choice_scores: tuple[float, ...] | None,
+    index: int,
+) -> float | None:
+    """A choice's folded score, or its own request's score while an untermed attempt is partial."""
+    if choice_scores is not None:
+        return choice_scores[index]
+    if operation.terms or index >= len(results):
+        return None
+    return results[index].loglikelihood
+
+
 async def _score_rollout(
     case: EvaluationCase,
     protocol: EvaluationProtocol,
@@ -859,6 +953,7 @@ async def _score_rollout(
     *,
     machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory],
+    task_secrets: Mapping[str, str],
     judge_connection: JudgeConnection | None,
     retry_turn: ModelTurn | None,
     stored: tuple[dict[str, str], ModelTurn] | None,
@@ -870,9 +965,7 @@ async def _score_rollout(
     if isinstance(operation, AgentEpisode):
         assert case.item.episode is not None and config.task_machine is not None
         harness = operation.harness.kind
-        engine = RolloutEngine(
-            machines, {harness: _episode_harness(operation, harnesses, config.model.context_window, max_tokens)}
-        )
+        runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
         task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
         limits = episode_limits(config.limits, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
@@ -885,8 +978,8 @@ async def _score_rollout(
         )
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
-        engine = RolloutEngine(machines, {EXACT_CHAT_HARNESS: ExactChatHarness(options)})
         harness = EXACT_CHAT_HARNESS
+        runner = ExactChatHarness(options)
         # A mixed run's task machine serves only the generation tasks that need one.
         task_machine = config.task_machine if task_machine_reason(task) is not None else None
         limits = config.limits
@@ -898,6 +991,7 @@ async def _score_rollout(
             if retry_turn is not None
             else partial(generation_turn, model=transport, operation=operation)
         )
+    engine = RolloutEngine(machines, {harness: runner}, host_environment=task_secrets)
     # A host judge grades without a machine; an agent-machine grader uses the task machine and its network.
     grader_build = (
         None
@@ -1080,7 +1174,7 @@ def _validate_judge(task: TaskSpec, identity: JudgeIdentity | None) -> None:
 
 
 def _validate_task_secrets(task: TaskSpec, supplied: tuple[str, ...]) -> None:
-    """The runtime resolves templates from the worker's environment, so each name must be one the run supplies."""
+    """Reject task templates that request an undeclared secret."""
     unsupplied = host_variables(task.environment_requirements.environment_variables) - set(supplied)
     if unsupplied:
         raise ValueError(f"Task machine reads host variables the run does not supply: {sorted(unsupplied)} ({task.id})")
@@ -1115,7 +1209,10 @@ async def run_evaluation(
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")
     if config.judge is not None:
         assert judge_connection is not None
-        judge_connection = dataclasses.replace(judge_connection, default_model=config.judge.default_model or "")
+        judge_connection = dataclasses.replace(
+            judge_connection, default_model=config.judge.default_model or "", extra_body=config.judge.extra_body
+        )
+    task_secrets = {name: value for name in config.task_secrets if (value := get_secret(name)) is not None}
     corpora = [(root, *evaluation_protocol(root)) for root in datasets]
     if len({canonical_sha256(manifest.model_dump(mode="json", exclude_none=True)) for _, _, manifest in corpora}) != len(
         corpora
@@ -1317,6 +1414,9 @@ async def run_evaluation(
                             attempt,
                             config.limits.attempt_timeout,
                             config.task_evidence,
+                            tokenizer,
+                            config.chat_template_kwargs,
+                            config.model.chat_template,
                         )
                     )
                     continue
@@ -1332,6 +1432,7 @@ async def run_evaluation(
                     selection.max_tokens,
                     machines=machines,
                     harnesses=harnesses,
+                    task_secrets=task_secrets,
                     judge_connection=judge_connection,
                     retry_turn=retry_turn,
                     stored=stored,

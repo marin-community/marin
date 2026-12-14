@@ -218,15 +218,20 @@ class NativeProxyIdentityAuthenticator:
         role = payload.get("role")
         audience = payload.get("audience")
         job_id = payload.get("job_id")
+        attempt_uid = payload.get("attempt_uid")
         if not isinstance(user_id, str) or not user_id or not isinstance(role, str) or not role:
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         if audience is not None and not isinstance(audience, str):
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         if job_id is not None and not isinstance(job_id, str):
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
+        if attempt_uid is not None and not isinstance(attempt_uid, str):
+            return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         return AuthOutcome(
             AuthDecision.AUTHENTICATED,
-            identity=VerifiedIdentity(user_id=user_id, role=role, audience=audience, job_id=job_id),
+            identity=VerifiedIdentity(
+                user_id=user_id, role=role, audience=audience, job_id=job_id, attempt_uid=attempt_uid
+            ),
         )
 
 
@@ -300,19 +305,24 @@ class JwtTokenManager:
             ttl_seconds=ttl_seconds,
         )
 
-    def create_task_token(self, job_id: JobName) -> str:
+    def create_task_token(self, job_id: JobName, attempt_uid: str | None) -> str:
         """Mint the control-plane token a task of ``job_id`` presents as its owner.
 
         The ``job_id`` claim binds the token to ``job_id``, so the controller lets
         it pass the parent's elevated band or profile only to ``job_id``'s children.
+        An ``attempt_uid`` claim binds the token to one attempt, which a later job
+        of the same name cannot reuse.
         """
+        claims = {
+            "sub": job_id.user,
+            "role": TASK_ROLE,
+            "jti": f"iris_task_{secrets.token_urlsafe(8)}",
+            "job_id": job_id.to_wire(),
+        }
+        if attempt_uid is not None:
+            claims["attempt_uid"] = attempt_uid
         return self._signer.mint(
-            {
-                "sub": job_id.user,
-                "role": TASK_ROLE,
-                "jti": f"iris_task_{secrets.token_urlsafe(8)}",
-                "job_id": job_id.to_wire(),
-            },
+            claims,
             audience=CONTROL_PLANE_AUDIENCE,
             ttl_seconds=TASK_TOKEN_TTL_SECONDS,
         )
@@ -393,6 +403,7 @@ class JwtTokenManager:
             role=claims.claims.get("role", "user"),
             audience=endpoint,
             job_id=None if is_proxy_scope else claims.claims.get("job_id"),
+            attempt_uid=None if is_proxy_scope else claims.claims.get("attempt_uid"),
         )
 
 
@@ -533,6 +544,8 @@ class ControllerAuth:
     verifier: TokenVerifier | None = None
     provider: str | None = None
     worker_token_provider: TokenProvider | None = None
+    # Mints this controller's Finelog JWTs (``aud="finelog"``, ``sub`` = cluster name).
+    finelog_token_provider: TokenProvider | None = None
     jwt_manager: JwtTokenManager | None = None
     optional: bool = False
     # Verifies IAP's signed-header assertion to authenticate tokenless callers
@@ -695,6 +708,7 @@ def create_controller_auth(
     worker_token_provider = RefreshingTokenProvider(
         mint_worker_token(jwt_mgr), lambda _token: mint_worker_token(jwt_mgr)
     )
+    finelog_token_provider = _finelog_token_provider(jwt_mgr, cluster_name=cluster_name)
 
     # Inbound federation trust: a dedicated verifier over the configured peer keys.
     # When present, the request verifier accepts both control-plane tokens and (via
@@ -714,6 +728,7 @@ def create_controller_auth(
         return ControllerAuth(
             verifier=request_verifier,
             worker_token_provider=worker_token_provider,
+            finelog_token_provider=finelog_token_provider,
             jwt_manager=jwt_mgr,
             role_policy=_build_role_policy(auth_config, None),
             allowed_submitters=allowed_submitters,
@@ -787,6 +802,7 @@ def create_controller_auth(
         verifier=request_verifier,
         provider=provider,
         worker_token_provider=worker_token_provider,
+        finelog_token_provider=finelog_token_provider,
         jwt_manager=jwt_mgr,
         optional=optional,
         iap_assertion_verifier=iap_assertion_verifier,
@@ -815,7 +831,7 @@ def mint_worker_token(jwt_mgr: JwtTokenManager) -> str:
     return jwt_token
 
 
-def finelog_token_provider(jwt_mgr: JwtTokenManager, *, cluster_name: str) -> RefreshingTokenProvider:
+def _finelog_token_provider(jwt_mgr: JwtTokenManager, *, cluster_name: str) -> RefreshingTokenProvider:
     """Mint and refresh short-lived EdDSA JWTs (``aud="finelog"``) for Finelog RPCs."""
 
     def _mint(_previous: str = "") -> str:

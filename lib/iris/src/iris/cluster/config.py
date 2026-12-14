@@ -28,7 +28,12 @@ from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, field_validator, model_validator
-from rigging.cw_oidc import DEFAULT_CW_OBJECT_ENDPOINT, DEFAULT_CW_ORG_ID, DEFAULT_CW_TTL_SECONDS
+from rigging.cw_oidc import (
+    DEFAULT_CW_OBJECT_ENDPOINT,
+    DEFAULT_CW_ORG_ID,
+    DEFAULT_CW_TTL_SECONDS,
+    DEFAULT_K8S_SA_TOKEN_PATH,
+)
 from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.secrets import (
     as_secret_spec,
@@ -40,6 +45,7 @@ from rigging.timing import Duration
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.platforms.k8s.constants import DEFAULT_SANDBOX_RUNTIME_CLASS
 from iris.cluster.platforms.k8s.coreweave_topology import TopologyMode
+from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.tpu_topology import TPU_FAMILY_VARIANT_PREFIX, get_tpu_topology, tpu_variant_name
 from iris.cluster.types import (
     AUTO_DEVICE_VARIANT,
@@ -132,8 +138,8 @@ class SecretRef:
     """
 
 
-# A secret-bearing config field: a bare reference (``env:`` / ``file:`` /
-# ``gcp-secret://``) or an ordered list of them (first-present-wins). Empty means
+# A secret-bearing config field: a Rigging source reference or an ordered list
+# of references (first-present-wins). Empty means
 # unset. Marked with :class:`SecretRef` so the resolver / render guard find it.
 SecretRefSpec = Annotated[str | tuple[str, ...], SecretRef()]
 
@@ -515,12 +521,30 @@ class LocalControllerConfig(_Config):
     port: int = 0  # 0 = auto-assign
 
 
+class CoreweaveSyncedSecrets(_Config):
+    """Secrets that an external sync, such as OpenBao through VSO, keeps in the controller namespace.
+
+    The deploy mounts these Secrets and never writes or deletes them. Each field names
+    a Secret: ``signing_key`` holds ``IRIS_SIGNING_KEY``, ``principal_directory``
+    holds ``IRIS_PRINCIPAL_DIRECTORY``, and ``storage_credentials`` holds the
+    ``CW_KEY_ID`` and ``CW_KEY_SECRET`` pair.
+    """
+
+    signing_key: str
+    principal_directory: str
+    storage_credentials: str
+
+
 class CoreweaveControllerConfig(_Config):
     port: int = 0  # default: 10000
     service_name: str = ""  # K8s Service name for discovery
     scale_group: str = ""  # scale group whose NodePool runs the controller
     hostname: str = ""  # pins node-local controller state across restarts
     storage_credentials_ref: SecretRefSpec = ""  # deploy-only reference(s) to the S3 key pair
+    # Deploy-only: mount these cluster Secrets instead of resolving secrets in the
+    # operator's shell. Replaces auth.signing_key, auth.principal_directory, and
+    # storage_credentials_ref.
+    synced_secrets: CoreweaveSyncedSecrets | None = None
     # IngressClass the operator-managed federation ingress binds to; see
     # scripts/install_cw_network.py and docs/coreweave.md.
     ingress_class: str = "traefik"
@@ -607,7 +631,7 @@ class IapAuthConfig(_Config):
     url: str = ""
     # Desktop OAuth client the CLI drives for the browser edge-login flow.
     oauth_client_id: str = ""
-    # A secret reference (env: / file: / gcp-secret://), never an inlined value.
+    # A secret reference (secret: / env: / file: / gcp-secret://), never an inlined value.
     oauth_client_secret: SecretRefSpec = ""
     # Audiences a service-account (CI / in-cluster) caller mints its IAP *edge*
     # token for. Empty falls back to the desktop client id, which IAP registers as
@@ -647,17 +671,31 @@ class CfAccessAuthConfig(_Config):
     unprovisioned_role: UserRole | None = None
 
 
+# The controller pod mounts its OpenBao login token here when
+# ``storage_credentials_broker.k8s_auth_audience`` is set.
+OPENBAO_SA_TOKEN_PATH = Path("/var/run/secrets/openbao/token")
+
+
 class StorageCredentialsBrokerConfig(_Config):
     """OpenBao OIDC -> CoreWeave WIF storage credential broker settings."""
 
     openbao_addr: str = ""
     k8s_auth_mount: str = "kubernetes"
     k8s_auth_role: str = ""
+    # Audience of a projected service account token for OpenBao ``jwt`` auth,
+    # which remote CoreWeave spokes use. Empty logs in with the default pod
+    # token through OpenBao Kubernetes auth.
+    k8s_auth_audience: str = ""
     cw_object_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT
     cw_org_id: str = DEFAULT_CW_ORG_ID
     default_oidc_role: str = "cw-task-user"
     user_oidc_roles: dict[str, str] = Field(default_factory=dict)
     ttl_seconds: int = DEFAULT_CW_TTL_SECONDS
+
+    @property
+    def sa_token_path(self) -> Path:
+        """Service account token that the broker logs in to OpenBao with."""
+        return OPENBAO_SA_TOKEN_PATH if self.k8s_auth_audience else DEFAULT_K8S_SA_TOKEN_PATH
 
     @field_validator("ttl_seconds")
     @classmethod
@@ -687,7 +725,7 @@ class AuthConfig(_OneofConfig):
     # requests fall through as anonymous admin; invalid tokens still rejected.
     optional: bool = False
     # The controller's per-cluster EdDSA private signing key, as a secret
-    # reference (env: / file: / gcp-secret://). Empty = unset → the controller
+    # reference (secret: / env: / file: / gcp-secret://). Empty = unset → the controller
     # mints an ephemeral in-process keypair (dev / null-auth; tokens do not
     # survive a restart). Never inlined; never stored in the DB.
     signing_key: SecretRefSpec = ""
@@ -986,6 +1024,19 @@ def _validate_provider_platform_compat(config: IrisClusterConfig) -> None:
         )
 
 
+def _validate_synced_secrets(config: IrisClusterConfig) -> None:
+    coreweave = config.controller.coreweave
+    if coreweave is None or coreweave.synced_secrets is None:
+        return
+    if coreweave.storage_credentials_ref:
+        raise ValueError("controller.coreweave.synced_secrets replaces storage_credentials_ref; remove it")
+    if config.auth and (config.auth.signing_key or config.auth.principal_directory):
+        raise ValueError(
+            "controller.coreweave.synced_secrets supplies the signing key and principal directory; "
+            "remove auth.signing_key and auth.principal_directory"
+        )
+
+
 def _validate_egress_allowlist(config: IrisClusterConfig) -> None:
     kubernetes = config.kubernetes_provider
     if config.defaults.egress_allowlist.default and kubernetes is not None and kubernetes.cilium is None:
@@ -1233,12 +1284,15 @@ def validate_config(config: IrisClusterConfig) -> None:
     _validate_cluster_name(config)
     _validate_peers(config)
     _validate_provider_platform_compat(config)
+    _validate_synced_secrets(config)
     _validate_egress_allowlist(config)
     _validate_accelerator_types(config)
     validate_scale_group_resources(config.scale_groups)
     _validate_slice_templates(config)
     _validate_worker_settings(config)
     _validate_worker_defaults(config)
+    validate_task_credentials(config.defaults.task_env, {})
+    validate_task_credentials(config.defaults.worker.task_env, {})
     _validate_gcp_service_accounts(config)
     validate_autoscaler_config(config.defaults.autoscaler, context="config.defaults.autoscaler")
 
@@ -1362,7 +1416,7 @@ def assert_no_inlined_secrets(config: IrisClusterConfig) -> None:
             if ref and not is_secret_reference(ref):
                 raise ValueError(
                     f"{type(model).__name__}.{field} holds an inlined secret literal; a SecretRefSpec "
-                    "field must be a reference (env: / file: / gcp-secret://) so plaintext is never "
+                    "field must be a reference (secret: / env: / file: / gcp-secret://) so plaintext is never "
                     "serialized into a ConfigMap or GCE metadata (#6873). Provision the secret and set "
                     "the field to its reference."
                 )

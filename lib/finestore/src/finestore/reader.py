@@ -16,7 +16,7 @@ from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
-from typing import BinaryIO, ClassVar, Protocol, TypeVar, cast
+from typing import BinaryIO, ClassVar, NamedTuple, Protocol, TypeVar, cast
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -49,12 +49,16 @@ from finestore.merge import key_values, merge_sorted_runs, newest_indices, sorte
 _SUPPORTED_OPS = frozenset({"==", "!=", "in"})
 MAX_DESCRIPTOR_READS = 4
 _READ_CACHE_BYTES = 64 * 1024 * 1024
+# Limit the compressed bytes held by each active shard iterator.
+_SHARD_BUFFER_BYTES = 32 * 1024 * 1024
 # An ordered read slices each decoded row group into tables of about this many bytes.
 _MERGE_BATCH_BYTES = 1024 * 1024
 # A shard reads row groups ahead up to this many decoded bytes: one full-width 4 MB group, or many
 # groups of a narrow projection, whose small reads would otherwise wait on each other.
 _ROW_GROUP_PREFETCH_BYTES = 4 * 1024 * 1024
 _ROW_GROUP_PREFETCH_WORKERS = 32
+
+_VERSION_COLUMNS = (SystemColumns.SEQUENCE, SystemColumns.COMMIT, SystemColumns.GENERATION)
 
 
 @dataclass
@@ -515,6 +519,10 @@ def _resolved_version_columns(rows: _ArrowRows, commit_sequence: int, generation
     return cast(_ArrowRows, result)
 
 
+def _rows_above_history_floor(rows: _ArrowRows, history_floor: int) -> _ArrowRows:
+    return rows.filter(pc.greater(rows.column(SystemColumns.COMMIT), history_floor)) if history_floor else rows
+
+
 def _sorted_shard_run(shard: _ReadableShard, plan: _ReadPlan, prefetch: Executor) -> Generator[pa.Table, None, None]:
     """Yield one shard's matching rows in primary-key order, a slice at a time when the shard is sorted."""
     groups = iter_shard_row_groups(
@@ -553,16 +561,7 @@ def _read_plan(
     read_columns = None
     if columns is not None:
         filter_columns = {clause.column for clause in post_dedup_where}
-        needed = (
-            set(columns)
-            | set(primary_key)
-            | filter_columns
-            | {
-                SystemColumns.SEQUENCE,
-                SystemColumns.COMMIT,
-                SystemColumns.GENERATION,
-            }
-        )
+        needed = set(columns) | set(primary_key) | filter_columns | set(_VERSION_COLUMNS)
         read_columns = [name for name in schema.names if name in needed]
     return _ReadPlan(
         shards=shards,
@@ -606,9 +605,7 @@ def _scan_plan(
         parts.append(_resolved_version_columns(part, commit_sequence, generation))
 
     combined = parts[0] if len(parts) == 1 else pa.concat_tables(parts, promote_options="permissive")
-    if history_floor:
-        combined = combined.filter(pc.greater(combined[SystemColumns.COMMIT], history_floor))
-    combined = _deduplicate(combined, plan.primary_key)
+    combined = _deduplicate(_rows_above_history_floor(combined, history_floor), plan.primary_key)
     if plan.post_dedup_where:
         combined = pds.dataset(combined).to_table(filter=_build_filter(plan.post_dedup_where))
     if columns is not None:
@@ -715,8 +712,7 @@ class _ReadOperations:
             prefetch = stack.enter_context(ThreadPoolExecutor(max_workers=workers))
             runs = [stack.enter_context(closing(_sorted_shard_run(shard, plan, prefetch))) for shard in plan.shards]
             for rows in merge_sorted_runs(runs, plan.primary_key):
-                if self._history_floor:
-                    rows = rows.filter(pc.greater(rows[SystemColumns.COMMIT], self._history_floor))
+                rows = _rows_above_history_floor(rows, self._history_floor)
                 if plan.post_dedup_where:
                     rows = rows.filter(_build_filter(plan.post_dedup_where))
                 if columns is None:
@@ -944,6 +940,13 @@ class _ReadOperations:
         return self.read_blob(ref.key)
 
 
+class ShardBatch(NamedTuple):
+    """Selected fields and their primary keys and versions, in matching row order."""
+
+    rows: pa.RecordBatch
+    identity: pa.RecordBatch
+
+
 class ReadView(_ReadOperations):
     """A read-only archive view pinned to one commit token."""
 
@@ -960,6 +963,50 @@ class ReadView(_ReadOperations):
         self._read_filesystem: PyFileSystem | None = None
         self._cache_bytes = cache_bytes
         self._filesystem_lock = threading.Lock()
+
+    def shard_batches(self, table: str, *, columns: Sequence[str], batch_size: int) -> Sequence[Generator[ShardBatch]]:
+        """Return one lazy iterator per shard in this snapshot.
+
+        Each batch pairs up to ``batch_size`` rows with their keys and versions.
+        Use Parquet paths to select nested fields. Schemas can vary by shard.
+        Close any iterator you stop early.
+
+        The snapshot's history cutoff applies, but superseded rows can remain.
+        Attach each result to its identity in row order, then combine all shards
+        and call ``finestore.merge.newest_rows`` to select the latest row per key.
+        """
+        shards = self.list_shards(table)
+        if not shards:
+            return ()
+        identity = (*self.primary_key(table), *_VERSION_COLUMNS)
+        read_columns = list(dict.fromkeys((*identity, *columns)))
+        implicit = set(identity).difference(columns)
+        filesystem = self._filesystem(table)
+        history_floor = self._history_floor
+        buffer_limit = min(self._cache_bytes, _SHARD_BUFFER_BYTES)
+
+        def read(shard: Shard) -> Generator[ShardBatch]:
+            with ExitStack() as stack:
+                source = stack.enter_context(filesystem.open_input_file(shard.path))
+                # One GET avoids a round trip per column and row group on small shards.
+                buffered = shard.size_bytes <= buffer_limit
+                if buffered:
+                    source = stack.enter_context(pa.BufferReader(source.read_buffer(shard.size_bytes)))
+                parquet = stack.enter_context(pq.ParquetFile(source, pre_buffer=not buffered))
+                batches = itertools.chain.from_iterable(
+                    parquet.iter_batches(
+                        row_groups=[group], columns=read_columns, batch_size=batch_size, use_threads=False
+                    )
+                    for group in range(parquet.num_row_groups)
+                )
+                for batch in batches:
+                    batch = _resolved_version_columns(batch, shard.commit_sequence, shard.generation)
+                    batch = _rows_above_history_floor(batch, history_floor)
+                    rows = batch.select([name for name in batch.column_names if name not in implicit])
+                    identity_batch = batch.select([name for name in identity if name in batch.column_names])
+                    yield ShardBatch(rows, identity_batch)
+
+        return tuple(read(shard) for shard in shards)
 
     def _shard_sizes(self, table: str) -> Mapping[str, int]:
         return {shard.path: shard.size_bytes for shard in self.list_shards(table)}

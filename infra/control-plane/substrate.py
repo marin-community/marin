@@ -27,6 +27,7 @@ IRIS_HUB_NAMESPACE = "iris-hub"
 FINELOG_HUB_NAMESPACE = "finelog-hub"
 LOOM_NAMESPACE = "loom"
 GRAFANA_NAMESPACE = "grafana"
+CERT_MANAGER_NAMESPACE = "cert-manager"
 TRAEFIK_NAMESPACE = "traefik"
 KUBE_SYSTEM_NAMESPACE = "kube-system"
 
@@ -217,8 +218,8 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
 
     Each namespace receives an explicit default-deny policy paired with minimal
     allow rules:
-    - `openbao`: port 8200 only from control-plane callers + Traefik; port 8201 Raft
-      peer-to-peer within `openbao` only. The `iris` task namespace is never permitted.
+    - `openbao`: port 8200 only from control-plane callers, `cert-manager`, and `traefik`;
+      port 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is never permitted.
     - `iris-hub`: controller port 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
     - `finelog-hub`: port 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
     - `grafana`: ingress port 8080 only from `traefik`; egress allows DNS (53 to `kube-system`),
@@ -249,6 +250,7 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                             _namespace_peer(FINELOG_HUB_NAMESPACE),
                             _namespace_peer(LOOM_NAMESPACE),
                             _namespace_peer(GRAFANA_NAMESPACE),
+                            _namespace_peer(CERT_MANAGER_NAMESPACE),
                             _namespace_peer(TRAEFIK_NAMESPACE),
                             _namespace_peer(OPENBAO_NAMESPACE),
                         ],

@@ -11,19 +11,27 @@ workflows (existing OpenBao token in ``BAO_TOKEN`` or ``~/.vault-token`` /
 
 import argparse
 import json
+import logging
 import os
 import shlex
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME, render_aws_credential_process_ini
+
+logger = logging.getLogger(__name__)
+
 DEFAULT_CW_OBJECT_ENDPOINT = "https://api.coreweave.com"
 DEFAULT_CW_ORG_ID = "208261"
 DEFAULT_CW_TTL_SECONDS = 3600
+DEFAULT_K8S_AUTH_MOUNT = "kubernetes"
+_REFRESH_RETRY_DELAY = 60
 CW_OIDC_EXCHANGE_PATH = "/v1/cwobject/temporary-credentials/oidc"
 DEFAULT_OPENBAO_ADDR = "https://openbao.oa.dev"
 DEFAULT_K8S_SA_TOKEN_PATH = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
@@ -131,7 +139,7 @@ def k8s_login_openbao(
     role: str,
     *,
     bao_addr: str = DEFAULT_OPENBAO_ADDR,
-    mount: str = "kubernetes",
+    mount: str = DEFAULT_K8S_AUTH_MOUNT,
     jwt_token: str | None = None,
     sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH,
     timeout: float = 10.0,
@@ -269,6 +277,7 @@ def _resolve_openbao_token(
     bao_token: str | None,
     k8s_role: str | None,
     k8s_mount: str,
+    sa_token_path: Path,
 ) -> str:
     if bao_token is not None and bao_token.strip():
         return bao_token.strip()
@@ -278,7 +287,7 @@ def _resolve_openbao_token(
             k8s_role,
             bao_addr=bao_addr,
             mount=k8s_mount,
-            sa_token_path=DEFAULT_K8S_SA_TOKEN_PATH,
+            sa_token_path=sa_token_path,
         )
 
     env_token = os.environ.get("BAO_TOKEN", "").strip()
@@ -309,26 +318,29 @@ def mint_cw_s3_via_openbao(
     bao_addr: str = DEFAULT_OPENBAO_ADDR,
     bao_token: str | None = None,
     k8s_role: str | None = None,
-    k8s_mount: str = "kubernetes",
+    k8s_mount: str = DEFAULT_K8S_AUTH_MOUNT,
     cw_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT,
     cw_org_id: str = DEFAULT_CW_ORG_ID,
     duration_seconds: int = DEFAULT_CW_TTL_SECONDS,
+    sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH,
 ) -> TemporaryS3Credentials:
     """Mint temporary CoreWeave S3 credentials through OpenBao OIDC.
 
-    Resolves an OpenBao client token in order: explicit ``bao_token``,
-    Kubernetes auth when ``k8s_role`` is provided, ``BAO_TOKEN``, and
-    ``~/.vault-token`` / ``~/.bao-token``.
+    Resolves an OpenBao client token in order: explicit ``bao_token``, a
+    service account login when ``k8s_role`` is provided, ``BAO_TOKEN``, and
+    ``~/.vault-token`` / ``~/.bao-token``. The login works with an OpenBao
+    ``kubernetes`` or ``jwt`` auth mount.
 
     Args:
         oidc_role: OpenBao identity OIDC role name.
         bao_addr: Base URL of the OpenBao server.
         bao_token: Explicit OpenBao client token, if already available.
-        k8s_role: OpenBao Kubernetes auth role for in-cluster login fallback.
-        k8s_mount: Kubernetes auth mount path in OpenBao.
+        k8s_role: OpenBao role for the service account login.
+        k8s_mount: OpenBao auth mount path for the service account login.
         cw_endpoint: CoreWeave API base URL.
         cw_org_id: CoreWeave organization ID.
         duration_seconds: Requested credential lifetime in seconds.
+        sa_token_path: Service account JWT that ``k8s_role`` logs in with.
 
     Returns:
         Temporary S3 credentials minted for the role.
@@ -338,6 +350,7 @@ def mint_cw_s3_via_openbao(
         bao_token=bao_token,
         k8s_role=k8s_role,
         k8s_mount=k8s_mount,
+        sa_token_path=sa_token_path,
     )
     oidc_token = fetch_openbao_oidc_token(oidc_role, bao_addr=bao_addr, bao_token=resolved_token)
     return exchange_oidc_for_cw_s3(
@@ -360,6 +373,52 @@ def _format_env_exports(creds: TemporaryS3Credentials) -> str:
     return "\n".join(f"export {name}={shlex.quote(value)}" for name, value in pairs)
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.tmp")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(content)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    os.replace(tmp_path, path)
+
+
+def write_aws_credentials_file(creds: TemporaryS3Credentials, path: Path, *, profile: str = "default") -> Path:
+    """Write the ``credential_process`` JSON payload and shared credentials file.
+
+    Each file is replaced atomically with ``0600`` permissions; the sibling
+    ``.aws-credential-process.json`` payload is written before *path* so readers
+    never see a dangling ``credential_process`` reference.
+    """
+    cred_json_path = path.parent / AWS_CREDENTIAL_PROCESS_FILENAME
+    _atomic_write_text(cred_json_path, json.dumps(creds.to_credential_process_dict()) + "\n")
+    _atomic_write_text(path, render_aws_credential_process_ini(cred_json_path, profile=profile))
+    return cred_json_path
+
+
+def _write_and_refresh_credentials_file(
+    mint_once: Callable[[], TemporaryS3Credentials],
+    output_file: Path,
+    refresh_interval: int,
+) -> None:
+    write_aws_credentials_file(mint_once(), output_file)
+    if refresh_interval == 0:
+        return
+    delay = refresh_interval
+    while True:
+        time.sleep(delay)
+        try:
+            write_aws_credentials_file(mint_once(), output_file)
+            delay = refresh_interval
+        except (RuntimeError, OSError) as exc:
+            logger.warning("CoreWeave S3 credential refresh failed: %s", exc)
+            delay = _REFRESH_RETRY_DELAY
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for minting CoreWeave S3 credentials via OpenBao OIDC."""
     parser = argparse.ArgumentParser(
@@ -373,7 +432,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="OpenBao server URL (default: BAO_ADDR or %(default)s).",
     )
     parser.add_argument("--k8s-role", default=None, help="OpenBao Kubernetes auth role for in-cluster login.")
-    parser.add_argument("--k8s-mount", default="kubernetes", help="OpenBao Kubernetes auth mount path.")
+    parser.add_argument("--k8s-mount", default=DEFAULT_K8S_AUTH_MOUNT, help="OpenBao Kubernetes auth mount path.")
     parser.add_argument(
         "--cw-endpoint",
         default=DEFAULT_CW_OBJECT_ENDPOINT,
@@ -396,17 +455,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=OutputFormat.CREDENTIAL_PROCESS.value,
         help="Output format: AWS SDK credential-process JSON or shell env exports.",
     )
-    args = parser.parse_args(argv)
-
-    creds = mint_cw_s3_via_openbao(
-        args.role,
-        bao_addr=args.bao_addr,
-        k8s_role=args.k8s_role,
-        k8s_mount=args.k8s_mount,
-        cw_endpoint=args.cw_endpoint,
-        cw_org_id=args.cw_org_id,
-        duration_seconds=args.duration,
+    parser.add_argument(
+        "--output-file",
+        type=Path,
+        default=None,
+        help="Atomically write a credential_process AWS credentials file and sibling JSON payload.",
     )
+    parser.add_argument(
+        "--refresh-interval",
+        type=int,
+        default=0,
+        help="Re-mint and overwrite --output-file every N seconds (0 runs once and exits).",
+    )
+    args = parser.parse_args(argv)
+    if args.refresh_interval < 0:
+        parser.error("--refresh-interval must be non-negative")
+    if args.refresh_interval > 0 and args.output_file is None:
+        parser.error("--refresh-interval requires --output-file")
+    if args.output_file is not None and OutputFormat(args.format) is not OutputFormat.CREDENTIAL_PROCESS:
+        parser.error("--output-file only supports --format=credential-process")
+
+    def mint_once() -> TemporaryS3Credentials:
+        return mint_cw_s3_via_openbao(
+            args.role,
+            bao_addr=args.bao_addr,
+            k8s_role=args.k8s_role,
+            k8s_mount=args.k8s_mount,
+            cw_endpoint=args.cw_endpoint,
+            cw_org_id=args.cw_org_id,
+            duration_seconds=args.duration,
+        )
+
+    if args.output_file is not None:
+        _write_and_refresh_credentials_file(mint_once, args.output_file, args.refresh_interval)
+        return 0
+
+    creds = mint_once()
     output_format = OutputFormat(args.format)
     if output_format is OutputFormat.CREDENTIAL_PROCESS:
         print(json.dumps(creds.to_credential_process_dict()))
