@@ -10,11 +10,19 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 from iris.cluster.setup_scripts import default_setup_script
+from iris.cluster.types import EnvironmentSpec
 from iris.rpc import job_pb2
 from levanter.compat.hf_checkpoints import load_tokenizer
 from openai import AsyncOpenAI
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from rigging.secrets import get_secret, require_secret
+from rigging.secrets import (
+    COREWEAVE_SECRET_NAMES,
+    SecretBehavior,
+    get_secret,
+    has_coreweave_secret_pair,
+    list_secret_names,
+    require_secret,
+)
 from rolloutengine.agents.mini_swe.agent import MiniSweOptions, mini_swe_harness
 from rolloutengine.agents.model_relay import VllmTokenizer
 from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, pi_harness
@@ -52,6 +60,7 @@ SOLVER_ENDPOINT = "EVALUATION_SOLVER_ENDPOINT"
 SOLVER_API_KEY = "EVALUATION_SOLVER_API_KEY"
 JUDGE_ENDPOINT = "EVALUATION_JUDGE_ENDPOINT"
 JUDGE_API_KEY = "EVALUATION_JUDGE_API_KEY"
+HF_TOKEN_SECRET = "HF_TOKEN"
 MODEL_REQUEST_RETRIES = 8
 """Retries of a model request that fails with a rate limit, server error or lost connection.
 
@@ -152,6 +161,39 @@ def worker_container_profile(deployment: ShellboxConfig) -> job_pb2.ContainerPro
     """Request USERNS when the deployment uses in-pod bubblewrap."""
     return (
         job_pb2.CONTAINER_PROFILE_USERNS if Backend.LOCAL in deployment.order else job_pb2.CONTAINER_PROFILE_UNSPECIFIED
+    )
+
+
+def _worker_secrets(explicit: Mapping[str, str]) -> dict[str, str]:
+    """Return explicit secrets plus mounted CoreWeave keys and ``HF_TOKEN``."""
+    secrets: dict[str, str] = {}
+    if not any(name in explicit for name in COREWEAVE_SECRET_NAMES):
+        mounted = set(list_secret_names())
+        cw_secrets = {name: value for name in COREWEAVE_SECRET_NAMES if name in mounted and (value := get_secret(name))}
+        if has_coreweave_secret_pair(cw_secrets):
+            secrets.update(cw_secrets)
+    if HF_TOKEN_SECRET not in explicit and (hf_token := get_secret(HF_TOKEN_SECRET)):
+        secrets[HF_TOKEN_SECRET] = hf_token
+    secrets.update(explicit)
+    return secrets
+
+
+def worker_environment(
+    config: EvaluationRunConfig,
+    secrets: Mapping[str, str],
+    *,
+    env_vars: Mapping[str, str] | None = None,
+) -> EnvironmentSpec:
+    """Build the isolated Iris environment for an evaluation worker."""
+    resolved_secrets = _worker_secrets(secrets)
+    resolved_env_vars = (
+        {key: value for key, value in env_vars.items() if key not in resolved_secrets} if env_vars is not None else None
+    )
+    return EnvironmentSpec(
+        setup_scripts=(worker_setup_script(config),),
+        secrets=resolved_secrets,
+        secret_behavior=SecretBehavior.ISOLATE,
+        env_vars=resolved_env_vars,
     )
 
 

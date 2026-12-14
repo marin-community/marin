@@ -23,6 +23,7 @@ from iris.cluster.types import Entrypoint, ResourceSpec
 from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation import task_worker
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, ModelIdentity
+from rigging.secrets import SECRETS_DIR_ENV
 from rolloutengine.models import RolloutLimits
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.deployment import ShellboxConfig
@@ -294,6 +295,45 @@ def test_submission_serializes_iris_timeout_and_separates_connection_secrets(
         assert value.encode() not in request.entrypoint.SerializeToString()
 
 
+def test_submit_evaluation_isolates_unrelated_mounted_and_env_secrets(
+    tmp_path, iris_submission, driver_config, monkeypatch
+):
+    client, requests = iris_submission
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    for name, value in {
+        "CW_KEY_ID": "mounted-cw-id",
+        "CW_KEY_SECRET": "mounted-cw-secret",
+        "HF_TOKEN": "mounted-hf",
+        "DAYTONA_API_KEY": "unrelated-daytona",
+        "WANDB_API_KEY": "unrelated-wandb",
+        "OTHER_SECRET": "unrelated-other",
+    }.items():
+        (secrets_dir / name).write_text(value)
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(secrets_dir))
+    monkeypatch.setenv("WANDB_API_KEY", "env-wandb")
+    connections = {SOLVER_ENDPOINT: "https://solver.invalid/v1", SOLVER_API_KEY: "secret-solver-key"}
+
+    submit_evaluation(
+        client,
+        ("s3://fixture/corpus",),
+        "s3://fixture/results",
+        driver_config,
+        name="isolated-eval",
+        resources=ResourceSpec(cpu=2, memory="4g", disk="8g"),
+        timeout=73,
+        secrets=connections,
+    )
+
+    (request,) = requests
+    assert dict(request.environment.secrets) == {
+        **connections,
+        "CW_KEY_ID": "mounted-cw-id",
+        "CW_KEY_SECRET": "mounted-cw-secret",
+        "HF_TOKEN": "mounted-hf",
+    }
+
+
 def test_worker_regrades_a_responses_root_without_asking_the_endpoint_again(
     tmp_path, recovery_corpora, recovery_endpoint, driver_config, monkeypatch
 ):
@@ -388,8 +428,23 @@ def test_served_cli_submits_through_task_client_with_private_judge_connection(
     tmp_path, monkeypatch, iris_submission, driver_config
 ):
     client, requests = iris_submission
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    for name, value in {
+        "EVAL_DAYTONA_KEY": "daytona-key",
+        "TASK_TOOL_KEY": "tool-key",
+        "UNRELATED_PARENT_KEY": "must-not-leak",
+    }.items():
+        (secrets_dir / name).write_text(value)
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(secrets_dir))
     config = driver_config.model_copy(
-        update={"judge": JudgeIdentity(deployment="judge-pin", models={"judge": "revision"}, default_model="judge")}
+        update={
+            "judge": JudgeIdentity(deployment="judge-pin", models={"judge": "revision"}, default_model="judge"),
+            "deployment": ShellboxConfig(
+                order=(Backend.DAYTONA,), options={Backend.DAYTONA: {"api_key_env": "EVAL_DAYTONA_KEY"}}
+            ),
+            "task_secrets": ("TASK_TOOL_KEY",),
+        }
     )
     config_path = tmp_path / "run.json"
     config_path.write_text(config.model_dump_json())
@@ -425,7 +480,10 @@ def test_served_cli_submits_through_task_client_with_private_judge_connection(
         SOLVER_API_KEY: endpoint.api_key,
         task_driver.JUDGE_ENDPOINT: "http://judge.invalid/private-token",
         task_driver.JUDGE_API_KEY: "private-judge-key",
+        "EVAL_DAYTONA_KEY": "daytona-key",
+        "TASK_TOOL_KEY": "tool-key",
     }
     for name, secret in expected_secrets.items():
         assert request.environment.secrets[name] == secret
         assert secret.encode() not in request.entrypoint.SerializeToString()
+    assert "UNRELATED_PARENT_KEY" not in request.environment.secrets
