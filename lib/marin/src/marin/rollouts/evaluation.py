@@ -47,7 +47,13 @@ from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, T
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness, UnsupportedTask
 from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
-from rolloutengine.likelihood import InvalidLikelihoodRequest, LikelihoodScorer, LikelihoodTransportError
+from rolloutengine.likelihood import (
+    InvalidLikelihoodRequest,
+    LikelihoodScore,
+    LikelihoodScorer,
+    LikelihoodTransportError,
+    encode_pair,
+)
 from rolloutengine.models import (
     GradedRolloutInterrupted,
     Model,
@@ -81,6 +87,8 @@ from taskcompendium.evaluation.selection import (
     EvaluationTokenizer,
     Selection,
     select_cases,
+    single_token_flags,
+    user_turn_context,
     wire_messages,
 )
 from taskcompendium.evaluation.spec import (
@@ -92,11 +100,14 @@ from taskcompendium.evaluation.spec import (
     EpisodeAgent,
     EpisodeInputs,
     EvaluationProtocol,
+    LikelihoodContext,
+    LikelihoodRequest,
     MetricKind,
     MiniSweAgent,
     OperationKind,
     PiAgent,
     TextGeneration,
+    UnscorableChoice,
 )
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
@@ -120,7 +131,7 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.12.05"
+EVALUATION_EXECUTION_REVISION = "2026.12.14"
 
 
 # Time for a judge-graded attempt's grading beyond the time its grader declares.
@@ -255,6 +266,16 @@ def _rejected_request(error: BaseException | None) -> bool:
     return isinstance(error, APIStatusError) and error.status_code in REJECTED_REQUEST_STATUSES
 
 
+def _provider_serialization_failed(error: BaseException | None) -> bool:
+    """Recognize the vLLM preprocessor exception reported as HTTP 400."""
+    return (
+        isinstance(error, APIStatusError)
+        and error.status_code == 400
+        and isinstance(error.body, dict)
+        and error.body.get("message") == "cannot pickle 'pydantic_core._pydantic_core.ValidatorIterator' object"
+    )
+
+
 def _verifier_timed_out(grade: GradeResult) -> bool:
     """Whether the verifier outlasted its command timeout or the engine's verifier deadline, which also covers grader
     setup. A grading step's own timeout, such as unpacking the grading archive, is not the agent's failure."""
@@ -272,6 +293,8 @@ class ModelIdentity(RunModel):
     tokenizer_revision: str
     context_window: int = Field(gt=0)
     serving: dict[str, str]
+    chat_template: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The serving-side chat template override, which user-turn likelihood contexts render with."""
 
 
 class EvaluationRunConfig(RunModel):
@@ -570,7 +593,11 @@ async def generation_turn(
     selection = operation.response_selection if isinstance(operation, ChatGeneration) else "combine"
     if refusal := turn.metadata.get("refusal"):
         raw_message["refusal"] = refusal
-    content = completion_text(raw_message, turn.stop_reason, selection)
+    graded_message = raw_message
+    if selection != "provider_response" and isinstance(operation, ChatGeneration):
+        # Reasoning parsers leave the template's think/answer separator (`</think>\n\n`) at the start of the content.
+        graded_message = {**raw_message, "content": (raw_message.get("content") or "").lstrip("\n")}
+    content = completion_text(graded_message, turn.stop_reason, selection)
     return dataclasses.replace(
         turn,
         message=(
@@ -630,8 +657,16 @@ def grader_runtime(
 
 
 def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
-    """Task limits over the protocol's; the run supplies only tool-turn and cleanup deadlines."""
-    return run.model_copy(update=operation.limits_for(inputs).model_dump())
+    """Task limits over the protocol's, extending finite model-turn deadlines with the run's."""
+    task = operation.limits_for(inputs)
+    update = task.model_dump()
+    if (
+        task.model_turn_timeout is not None
+        and run.model_turn_timeout is not None
+        and run.model_turn_timeout > task.model_turn_timeout
+    ):
+        update["model_turn_timeout"] = run.model_turn_timeout
+    return run.model_copy(update=update)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -755,10 +790,16 @@ async def _score_likelihood(
     attempt: Attempt,
     timeout: float | None,
     evidence: TaskEvidence,
+    tokenizer: EvaluationTokenizer | None,
+    chat_template_kwargs: Mapping[str, bool | str],
+    chat_template: str | None,
 ) -> _Scored:
     operation = case.item.operation
     assert isinstance(operation, ChoiceLikelihood | ContinuationLikelihood)
     requests = operation.requests if isinstance(operation, ChoiceLikelihood) else (operation.request,)
+    user_turn = isinstance(operation, ChoiceLikelihood) and operation.context_format is LikelihoodContext.USER_TURN
+    contexts = _likelihood_contexts(requests, user_turn, tokenizer, chat_template_kwargs, chat_template)
+    single_token = single_token_flags(operation, tokenizer) if isinstance(operation, ChoiceLikelihood) else None
     results = []
     failure_evidence = None
     permanent_error = None
@@ -766,10 +807,14 @@ async def _score_likelihood(
     error = None
     transient = False
     try:
+        if isinstance(operation, ChoiceLikelihood):
+            # Reject an unscorable pooled group before sending any request.
+            operation.scored_terms(single_token)
+            _check_pooled_tokens(operation, contexts, tokenizer, single_token)
         async with asyncio.timeout(timeout):
-            for request in requests:
-                results.append(await scorer(request.context, request.continuation, seed=attempt.seed))
-    except InvalidLikelihoodRequest as failure:
+            for context, request in zip(contexts, requests, strict=True):
+                results.append(await scorer(context, request.continuation, seed=attempt.seed))
+    except (InvalidLikelihoodRequest, UnscorableChoice) as failure:
         outcome = Outcome.INVALID_TASK
         error = str(failure)
     except (APIError, LikelihoodTransportError, TimeoutError) as failure:
@@ -789,15 +834,24 @@ async def _score_likelihood(
             tuple(result.loglikelihood for result in results),
             protocol,
             is_greedy=tuple(result.is_greedy for result in results),
+            single_token=single_token,
         )
         if outcome is Outcome.GRADED
         else {}
     )
     primary = metrics.get(protocol.primary_metric)
+    complete = outcome is Outcome.GRADED and len(results) == len(requests)
+    choice_scores = (
+        operation.choice_scores(tuple(result.loglikelihood for result in results), single_token)
+        if isinstance(operation, ChoiceLikelihood) and complete
+        else None
+    )
     raw = {
         **saved_task_fields(case.task, evidence),
         "item": case.item.model_dump(mode="json"),
         "scores": [dataclasses.asdict(result) for result in results],
+        "choice_scores": choice_scores,
+        "rendered_contexts": list(contexts) if user_turn else None,
         "outcome": outcome,
         "error": error,
         "failure_evidence": failure_evidence,
@@ -806,14 +860,14 @@ async def _score_likelihood(
         task=protocol.benchmark,
         doc_id=case.task.id,
         kind=SampleKind.MULTIPLE_CHOICE if isinstance(operation, ChoiceLikelihood) else SampleKind.GENERATION,
-        prompt_text=requests[0].context,
+        prompt_text=contexts[0],
         choices=(
             [
                 Choice(
                     label=str(index),
                     text=choice,
-                    loglikelihood=results[index].loglikelihood if index < len(results) else None,
-                    is_greedy=results[index].is_greedy if index < len(results) else None,
+                    loglikelihood=_choice_loglikelihood(operation, results, choice_scores, index),
+                    is_greedy=(results[index].is_greedy if not operation.terms and index < len(results) else None),
                 )
                 for index, choice in enumerate(operation.choices)
             ]
@@ -821,9 +875,7 @@ async def _score_likelihood(
             else None
         ),
         model_choice=(
-            max(range(len(results)), key=lambda index: results[index].loglikelihood)
-            if outcome is Outcome.GRADED and results and isinstance(operation, ChoiceLikelihood)
-            else None
+            max(range(len(choice_scores)), key=choice_scores.__getitem__) if choice_scores is not None else None
         ),
         target_choice=operation.gold[0] if isinstance(operation, ChoiceLikelihood) else None,
         target_text=operation.request.continuation if isinstance(operation, ContinuationLikelihood) else None,
@@ -852,6 +904,64 @@ async def _score_likelihood(
     if permanent_error is not None:
         raise permanent_error
     return _Scored(outcome, transient)
+
+
+def _likelihood_contexts(
+    requests: tuple[LikelihoodRequest, ...],
+    user_turn: bool,
+    tokenizer: EvaluationTokenizer | None,
+    chat_template_kwargs: Mapping[str, bool | str],
+    chat_template: str | None,
+) -> tuple[str, ...]:
+    """The contexts sent to the scorer: verbatim, or each rendered as a user turn with the served chat template."""
+    if not user_turn:
+        return tuple(request.context for request in requests)
+    if tokenizer is None:
+        raise ValueError("User-turn likelihood contexts require the run's pinned tokenizer")
+    return tuple(
+        user_turn_context(tokenizer, request.context, chat_template_kwargs, chat_template) for request in requests
+    )
+
+
+def _check_pooled_tokens(
+    operation: ChoiceLikelihood,
+    contexts: tuple[str, ...],
+    tokenizer: EvaluationTokenizer | None,
+    single_token: tuple[bool, ...] | None,
+) -> None:
+    """Require each pooled single-token alternative to end its scored continuation with that same token.
+
+    A tokenizer that normalizes standalone text, such as SentencePiece's dummy prefix, can encode a spelling
+    alone as one token and differently after the context, so the scorer would compare another token.
+    """
+    if single_token is None:
+        return
+    assert tokenizer is not None
+    for index in operation.pooled_requests():
+        if not single_token[index]:
+            continue
+        request = operation.requests[index]
+        (alone,) = tokenizer.encode(request.continuation, add_special_tokens=False)
+        # The prefix token only fills an empty context, which a pooled request never scores without.
+        _, scored = encode_pair(tokenizer, contexts[index], request.continuation, prefix_token_id=0, bos_token_id=None)
+        if not scored or scored[-1] != alone:
+            raise UnscorableChoice(
+                f"Pooled continuation {request.continuation!r} tokenizes differently after its context"
+            )
+
+
+def _choice_loglikelihood(
+    operation: ChoiceLikelihood,
+    results: list[LikelihoodScore],
+    choice_scores: tuple[float, ...] | None,
+    index: int,
+) -> float | None:
+    """A choice's folded score, or its own request's score while an untermed attempt is partial."""
+    if choice_scores is not None:
+        return choice_scores[index]
+    if operation.terms or index >= len(results):
+        return None
+    return results[index].loglikelihood
 
 
 async def _score_rollout(
@@ -948,13 +1058,17 @@ async def _score_rollout(
             failure_evidence = {"response": cause.response, "response_json": cause.response_json}
         elif isinstance(cause, APIError):
             failure_evidence = {"provider_error": cause.body}
+        provider_serialization_failed = _provider_serialization_failed(cause)
         graded_after_rejection = (
             isinstance(operation, AgentEpisode)
+            and not provider_serialization_failed
             and _rejected_request(cause)
             and any(conversation.steps for conversation in rollout.conversations)
         )
         verifier_ran = graded_after_rejection or error.operation is RolloutOperation.GRADE
-        if isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
+        if provider_serialization_failed:
+            grade = GradeResult(Outcome.INFRA_ERROR, None, "The model endpoint could not serialize the request")
+        elif isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
             failed_attempt = True
             grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"The task machine failed during the episode: {cause}")
         elif isinstance(cause, UnsupportedTask):
@@ -1326,6 +1440,9 @@ async def run_evaluation(
                             attempt,
                             config.limits.attempt_timeout,
                             config.task_evidence,
+                            tokenizer,
+                            config.chat_template_kwargs,
+                            config.model.chat_template,
                         )
                     )
                     continue
