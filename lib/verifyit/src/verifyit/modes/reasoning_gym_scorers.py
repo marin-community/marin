@@ -222,7 +222,7 @@ def _parse_formula(text: str) -> Formula:
     """Parse a propositional formula in the generator's notation, or raise ``ValueError``.
 
     Atoms are single uppercase letters; ∧ binds tightest, then \u2228 (logical OR), then →, then ↔;
-    every binary operator is right-associative, matching the pinned generator's parser.
+    every binary operator chains left-associatively, matching the pinned generator's parser exactly.
     """
     tokens: list[str] = []
     for character in text:
@@ -240,7 +240,7 @@ def _parse_formula(text: str) -> Formula:
 
 
 class _FormulaParser:
-    """Recursive descent over formula tokens; each binary level is right-associative."""
+    """Recursive descent over formula tokens; each binary level chains left-associatively."""
 
     def __init__(self, tokens: list[str]):
         self.tokens = tokens
@@ -251,30 +251,30 @@ class _FormulaParser:
 
     def iff(self) -> Formula:
         left = self.implication()
-        if self.peek() == IFF:
+        while self.peek() == IFF:
             self.position += 1
-            return FormulaTree(IFF, left, self.iff())
+            left = FormulaTree(IFF, left, self.implication())
         return left
 
     def implication(self) -> Formula:
         left = self.disjunction()
-        if self.peek() == IMPLIES:
+        while self.peek() == IMPLIES:
             self.position += 1
-            return FormulaTree(IMPLIES, left, self.implication())
+            left = FormulaTree(IMPLIES, left, self.disjunction())
         return left
 
     def disjunction(self) -> Formula:
         left = self.conjunction()
-        if self.peek() == OR:
+        while self.peek() == OR:
             self.position += 1
-            return FormulaTree(OR, left, self.disjunction())
+            left = FormulaTree(OR, left, self.conjunction())
         return left
 
     def conjunction(self) -> Formula:
         left = self.negation()
-        if self.peek() == AND:
+        while self.peek() == AND:
             self.position += 1
-            return FormulaTree(AND, left, self.conjunction())
+            left = FormulaTree(AND, left, self.negation())
         return left
 
     def negation(self) -> Formula:

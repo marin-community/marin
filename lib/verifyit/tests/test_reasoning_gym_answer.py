@@ -77,8 +77,9 @@ def test_reasoning_gym_constant_reply_scores_zero_and_reference_scores_one(datas
 
 
 def test_propositional_logic_reference_and_constant_reply():
-    # Row 4 of the seed-42 data: the premises are P, (P iff Q) and P, and the stored
-    # example (Q ∧ Q) is a conclusion that combines them. A disjunction over an entailed atom does not.
+    # Row 4 of the seed-42 data: the premises are P, (P → Q) written as ((P \u2228 P) ↔ (Q ∧ P)),
+    # and P, and the stored example (Q ∧ Q) is a conclusion that combines them. A disjunction over
+    # an entailed atom does not.
     entry = reasoning_gym.create_dataset("propositional_logic", size=5, seed=42)[4]
     score = grade_reasoning_gym.score_reasoning_gym_answer
     assert score("propositional_logic", entry, "P \u2228 Q") == 0.0
@@ -95,6 +96,13 @@ def propositional_entry(premises, variables, example_answer):
             "example_answer": example_answer,
         },
     }
+
+
+def test_propositional_logic_chains_operators_like_the_generator():
+    # The pinned generator's parser chains every binary operator left-associatively, so
+    # "P → R → S" reads ((P → R) → S): with P forced false and S free it is not entailed.
+    entry = propositional_entry(["¬(P ∧ Q)", "Q"], ["P", "Q", "R", "S"], "(P ∧ Q)")
+    assert grade_reasoning_gym.score_reasoning_gym_answer("propositional_logic", entry, "P → R → S") == 0.0
 
 
 def test_propositional_logic_scores_a_conclusion_that_combines_the_premises():
@@ -119,7 +127,7 @@ def test_propositional_logic_scores_equivalent_spellings_of_one_conclusion():
 
 def test_propositional_logic_rejects_the_disjunction_exploit():
     # The original exploit reported in #11653: a disjunction naming an atom the premises entail.
-    # Row 0 of the generator's seed-42 data has the premises R and Q and the example (Q ↔ R).
+    # Row 0 of the generator's own task seed has the premises R and Q and the example (Q ↔ R).
     entry = propositional_entry(["R", "Q"], ["P", "Q", "R"], "(Q ↔ R)")
     score = grade_reasoning_gym.score_reasoning_gym_answer
     for reply in ["P \u2228 Q", "Q \u2228 R", "R \u2228 P"]:
