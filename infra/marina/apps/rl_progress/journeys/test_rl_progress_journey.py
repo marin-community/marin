@@ -345,9 +345,9 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
     expect(chart.get_by_role("group", name="Seconds per update").locator(".training-line")).to_have_count(2)
     recorded = logical.get_by_role("region", name="Recorded runs")
     for name, cells in (
-        ("Mochi segment 2", ["10–15", "Running", "29", "40 elapsed so far"]),
-        ("Mochi segment 1", ["5–10", "Succeeded", "—", "40"]),
-        ("Mochi segment 0", ["0–5", "Succeeded", "60", "40"]),
+        ("Mochi segment 2", ["10\N{EN DASH}15", "Running", "29", "40 elapsed so far"]),
+        ("Mochi segment 1", ["5\N{EN DASH}10", "Succeeded", "—", "40"]),
+        ("Mochi segment 0", ["0\N{EN DASH}5", "Succeeded", "60", "40"]),
     ):
         row = recorded.get_by_role("row").filter(has_text=name)
         expect(row.get_by_role("cell")).to_have_text([name, *cells])
