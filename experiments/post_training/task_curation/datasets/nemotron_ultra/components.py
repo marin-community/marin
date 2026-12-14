@@ -1277,9 +1277,9 @@ def pipeline_name(blend: str, path: str) -> str:
 # pinned release is the change record.
 MATHTIR_SLIM_COHORT = PrebuiltCohort(
     name=pipeline_name("rlvr1", "ultra_sft_step3200_math_tir"),
-    version="2026.12.13.1",
-    repo="open-athena/nemotron-ultra-rlvr1-math-tir-qc-20261213-v1",
-    revision="25ed7e631d65d352569eb3336618f9346137f0e2",
+    version="2026.12.14.1",
+    repo="open-athena/nemotron-ultra-rlvr1-math-tir-qc-20261214-v1",
+    revision="fc1aeb73ffb6b18bd7523ebbd1b3fb29fbccdd6e",
     expected_rows=1412,
 )
 

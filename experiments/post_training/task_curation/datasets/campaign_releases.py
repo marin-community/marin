@@ -933,9 +933,11 @@ def sources() -> list[RlDataSource]:
                     "from public bases). A read-every-zero QC pass over all 1,501 rows appended the boxed-only "
                     "answer instruction to every task, rewrote 31 AMC option-letter references so the letter and "
                     "the value both grade, corrected 15 wrong or unparsable references, and dropped 89 "
-                    "open-ended or unverifiable rows; every row change and its reason is in the release manifest, "
-                    "and every kept row grades its reference 1.0 while crafted wrong answers grade 0. Replaces "
-                    "the prior amd64-only math_tir Boxed v11 dedup release "
+                    "open-ended or unverifiable rows; a round-15 rollout check found one further wrong "
+                    "reference (the floor-product count that ignores negative x), corrected to 28 in version "
+                    "2026.12.14.1. Every row change and its reason is in the release manifest, and every kept "
+                    "row grades its reference 1.0 while crafted wrong answers grade 0. Replaces the prior "
+                    "amd64-only math_tir Boxed v11 dedup release "
                     f"({MATHTIR_DEDUP_REPO} @ {MATHTIR_DEDUP_REVISION})."
                 ),
                 independent_qc=IndependentQC(
