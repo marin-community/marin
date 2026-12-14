@@ -146,6 +146,7 @@ class ControlHealth(BaseModel):
     nightly_at: datetime | None = None
     nightly_result: Literal["submitted", "pending", "failed"] | None = None
     description: str | None = None
+    summary: str | None = None
 
 
 class GateResult(BaseModel):

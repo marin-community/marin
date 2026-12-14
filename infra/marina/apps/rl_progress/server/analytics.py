@@ -313,12 +313,17 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
         if normal is not None
         else []
     )
-    current = set(cohorts[latest["preset_version"]][:CONTROL_COUNT]) if latest else set()
+    version = latest["preset_version"] if latest else None
+    current = set(cohorts[version][:CONTROL_COUNT]) if version else set()
     return {
         "trend": trend,
-        "resources": _weekly_resources(rows, [row for row in main if _key(row) in current], measurements),
+        "resources": {
+            **_weekly_resources(rows, [row for row in main if _key(row) in current], measurements),
+            "control_version": version,
+            "control_count": len(current),
+        },
         "health": {
-            "version": latest["preset_version"] if latest else None,
+            "version": version,
             "succeeded": {version: len(keys) for version, keys in cohorts.items() if version},
             "failed": failed,
             "stale_after": overdue,

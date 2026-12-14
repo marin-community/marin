@@ -46,7 +46,7 @@ button:hover, select:hover { border-color: var(--accent); }
 .tracker-nav button { border: 0; border-radius: 0; background: transparent; }
 .tracker-nav [aria-current="page"] { border-bottom: 2px solid var(--accent); color: var(--accent); font-weight: 600; }
 .note, .empty, label { color: var(--muted); font-size: var(--sm); }
-.preset-description { display: block; min-width: 18ch; max-width: 36ch; overflow-wrap: anywhere; }
+.preset-summary { display: block; white-space: nowrap; }
 .preset-name[data-tooltip] { text-decoration-style: dotted; text-underline-offset: .2em; }
 .preset-kind { margin-inline-start: var(--s1); text-transform: capitalize; }
 .pips { display: flex; gap: 3px; }
@@ -89,6 +89,11 @@ th { color: var(--muted); font-size: var(--xs); font-weight: 600; }
 .total { font-weight: 600; }
 #attempts > tr { cursor: pointer; }
 #attempts .run-cell { min-width: 19rem; }
+#run-table table { table-layout: fixed; min-width: 1060px; }
+#run-columns th:first-child { width: 29%; }
+#run-columns th:nth-child(2) { width: 12%; }
+#run-columns [data-column="storage"] { width: 8.5rem; }
+#run-table .num .note { display: block; white-space: normal; overflow-wrap: anywhere; }
 .meter { display: block; padding-inline: var(--s1); background: linear-gradient(to right, var(--band) var(--share), transparent 0); }
 .meter.danger { --band: var(--danger-weak); }
 .deviation { display: inline-block; min-width: 4rem; padding-bottom: var(--s2); background:
@@ -160,7 +165,9 @@ dialog::backdrop { background: var(--backdrop); }
 .progress-chart :is(line, polyline, path) { fill: none; stroke: var(--series-color, var(--border)); }
 .progress-chart path.plot-fill { fill: var(--fill); stroke: none; }
 .progress-chart path.failure-mark { stroke: var(--danger); stroke-width: 2; }
-.progress-chart .plot-target { fill: transparent; cursor: pointer; }
+.progress-chart .plot-frame { fill: var(--surface-2); stroke: var(--border); }
+.progress-chart path.plot-target { fill: transparent; stroke: none; cursor: pointer; }
+.progress-chart :is(.history-marker, .crosshair) { stroke-linecap: butt; }
 .progress-chart path.crosshair { stroke: var(--muted); pointer-events: none; }
 .progress-chart circle { fill: var(--series-color); }
 .history-chain { --series-color: var(--accent); stroke-width: 2; }
@@ -179,10 +186,9 @@ body:not(.show-control-band) :is(.progress-group, #scatter-chart) .control-band,
 body:not(.show-start-line) :is(.progress-group, #scatter-chart) .start-line { display: none; }
 #chart-tip { position: fixed; z-index: 10; max-width: min(28rem, calc(100vw - var(--s4))); padding: var(--s2) var(--s3); border-radius: var(--radius); font-size: var(--xs); background: var(--tip-bg); color: var(--tip-text); overflow-wrap: anywhere; pointer-events: none; }
 #progress-charts { position: relative; }
-#progress-charts > [hidden], main > .panel[hidden] {
-  display: block !important; position: absolute; inset: 0 var(--s6) auto; visibility: hidden; content-visibility: hidden; pointer-events: none;
+#progress-charts > [hidden] {
+  display: block !important; position: absolute; inset: 0 0 auto; visibility: hidden; content-visibility: hidden; pointer-events: none;
 }
-#progress-charts > [hidden] { inset-inline: 0; }
 main:has(#preset-heading:not([hidden])) #runs-panel { content-visibility: auto; contain-intrinsic-size: auto 45rem; }
 .sticky-table { content-visibility: auto; contain-intrinsic-size: auto 260px; }
 @media (min-width: 900px) {
@@ -191,7 +197,7 @@ main:has(#preset-heading:not([hidden])) #runs-panel { content-visibility: auto; 
   .sticky-table th { position: sticky; top: 0; z-index: 1; background: var(--surface); }
 }
 @media (max-width: 700px) {
+  .preset-summary { max-width: min(42ch, 55vw); overflow: hidden; text-overflow: ellipsis; }
   main, .panel { padding: var(--s4); }
-  main > .panel[hidden] { inset-inline: var(--s4); }
   .dialog-heading, .dialog-scroll { padding: var(--s3) var(--s4); }
 }

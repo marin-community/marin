@@ -279,6 +279,10 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "reserved_gpu_hours": 40,
         "training_gpu_hours": None,
     }
+    landing = client.get(api_path.replace("/runs", "/landing"), headers={"If-None-Match": initial.headers["etag"]})
+    assert landing.status_code == 200 and landing.headers["etag"] != initial.headers["etag"]
+    assert landing.json()["choices"] == initial.json()["choices"] == [["snowball", "learning-medium"]]
+    assert landing.json()["runs"] == [initial_rows[rich["attempt_id"]]]
     comparison = client.get(
         api_path.replace("/runs", "/compare"),
         params={

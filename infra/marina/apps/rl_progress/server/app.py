@@ -348,11 +348,35 @@ def _listing(entries: Iterable[tuple[dict, AttemptSummary | None]], *, tracker: 
     return result
 
 
+def _preset_choices(runs: list[dict]) -> list[tuple[str, str]]:
+    """List presets of the main control models in tracker menu order."""
+    models = {row.get("model") for row in runs if row.get("is_control") and row.get("branch") == "main"}
+    choices = {
+        (row["model"], row["series"])
+        for row in runs
+        if row.get("model")
+        and row["model"] in models
+        and row.get("series")
+        and (
+            row.get("is_control")
+            or (
+                row.get("branch") not in (None, "", "main")
+                and (
+                    row.get("gate")
+                    or row.get("gate_result")
+                    or "required_gate_report" in (row.get("failed_facts") or ())
+                )
+            )
+        )
+    }
+    return sorted(choices, key=lambda pair: (" · ".join(pair).casefold(), pair))
+
+
 def create_api(services):
     api = FastAPI()
     engine = services.engine()
     cache_lock = Lock()
-    cached: tuple[str, bytes, bytes | None] | None = None
+    cached: tuple[str, dict[str, dict | tuple[bytes, bytes | None]]] | None = None
 
     @api.post("/runs")
     def publish(record: dict[str, Any]) -> dict:
@@ -442,34 +466,49 @@ def create_api(services):
             raise HTTPException(422, detail="Record contains text PostgreSQL cannot store as JSON.") from error
         return response
 
-    @api.get("/runs")
-    def runs(request: Request, tracker: bool = False):
-        if not tracker:
-            with engine.connect() as connection:
-                return _listing(_records(connection, tracker=False), tracker=False)
+    def compact_response(request: Request, view: str) -> Response:
         nonlocal cached
         with cache_lock, engine.connect().execution_options(isolation_level="REPEATABLE READ") as connection:
             count, imported_at = connection.execute(_TRACKER_VERSION).one()
-            tag = f'"{services.version}-{count}-{imported_at.isoformat() if imported_at else "empty"}"'
+            revision = f'{services.version}-{count}-{imported_at.isoformat() if imported_at else "empty"}'
+            tag = f'"{revision}-{view}"'
             headers = {"ETag": f"W/{tag}", "Cache-Control": "private, no-cache", "Vary": "Accept-Encoding"}
             candidates = request.headers.get("if-none-match", "").split(",")
             if any(value.strip().removeprefix("W/") in ("*", tag) for value in candidates):
                 return Response(status_code=304, headers=headers)
-            if cached is None or cached[0] != tag:
+            if cached is None or cached[0] != revision:
                 aggregate = connection.execute(_TRACKER_ROWS).scalar_one()
                 stored = [(record, None) for record in aggregate]
                 if len(stored) != count:
                     stored.extend(_records(connection, tracker=True))
                     stored.sort(key=lambda entry: (entry[0]["run_id"], entry[0]["attempt_id"]))
                 listing = _listing(stored, tracker=True)
-                body = json.dumps(listing, separators=(",", ":")).encode()
+                choices = _preset_choices(listing["runs"])
+                first = choices[0] if choices else None
+                rows = [row for row in listing["runs"] if (row.get("model"), row.get("series")) == first]
+                listing["choices"] = choices
+                cached = (revision, {"runs": listing, "landing": {**listing, "runs": rows}})
+            payload = cached[1][view]
+            if isinstance(payload, dict):
+                body = json.dumps(payload, separators=(",", ":")).encode()
                 zipped = gzip.compress(body, compresslevel=6, mtime=0) if len(body) > API_GZIP_MIN_BYTES else None
-                cached = (tag, body, zipped)
-            _, body, zipped = cached
+                payload = cached[1][view] = (body, zipped)
+            body, zipped = payload
         if zipped is not None and accepts_encoding(request.headers.get("accept-encoding", ""), "gzip"):
             body = zipped
             headers["Content-Encoding"] = "gzip"
         return Response(body, media_type="application/json", headers=headers)
+
+    @api.get("/runs")
+    def runs(request: Request, tracker: bool = False):
+        if tracker:
+            return compact_response(request, "runs")
+        with engine.connect() as connection:
+            return _listing(_records(connection, tracker=False), tracker=False)
+
+    @api.get("/landing")
+    def landing(request: Request):
+        return compact_response(request, "landing")
 
     @api.get("/attempt")
     def attempt(run_id: str, attempt_id: str):
@@ -565,6 +604,7 @@ def create_api(services):
                     "target": CONTROL_COUNT,
                     "pending": report.get("pending"),
                     "description": report.get("description"),
+                    "summary": report.get("summary"),
                     "nightly_at": report.get("nightly_at"),
                     "nightly_result": report.get("nightly_result"),
                     "stale": [item[:3] for item in view.get("stale_after", ()) if datetime.fromisoformat(item[3]) < now],

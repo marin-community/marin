@@ -50,7 +50,8 @@ def test_gated_presets_require_checkpoint_free_runs_and_descriptions():
         preset.name
         for table in (SNOWBALL, MOCHI)
         for preset in table.by_name.values()
-        if preset.gated and not preset.purpose.strip()
+        if preset.gated
+        and (not preset.purpose.strip() or not 0 < len(preset.summary.strip()) <= 60 or "\n" in preset.summary)
     ]
 
 

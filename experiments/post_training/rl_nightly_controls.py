@@ -132,7 +132,11 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                 except FileNotFoundError:
                     continue
                 health[target] = ControlHealth(
-                    model=model, preset=preset.name, pending=1, description=preset.purpose or None
+                    model=model,
+                    preset=preset.name,
+                    pending=1,
+                    description=preset.purpose or None,
+                    summary=preset.summary or None,
                 )
                 job = JobName.from_wire(submission.job)
                 try:
@@ -187,7 +191,14 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
         for model, preset in selected:
             key = (model, preset.name)
             entry = health.setdefault(
-                key, ControlHealth(model=model, preset=preset.name, pending=0, description=preset.purpose or None)
+                key,
+                ControlHealth(
+                    model=model,
+                    preset=preset.name,
+                    pending=0,
+                    description=preset.purpose or None,
+                    summary=preset.summary or None,
+                ),
             )
             entry.nightly_at = now
             status = "pending"

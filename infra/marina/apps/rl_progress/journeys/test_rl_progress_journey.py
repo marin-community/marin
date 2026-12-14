@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import pytest
 from finestore.rl.rl_progress import Comparison, EvaluationScore
 from marina.journeys import Journey
-from playwright.sync_api import Locator, expect
+from playwright.sync_api import Locator, Route, expect
 
 from infra.marina.tests.rl_progress_fixtures import APPLET_ID, grader_report, progress_record
 
@@ -456,6 +456,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         "Measures the final family score and gain per training hour. "
         "Use this learning run to compare objectives, samplers, and starting checkpoints."
     )
+    summary = "Learning: final family score and gain per training hour"
     health = journey.page.request.post(
         health_url,
         data={
@@ -466,6 +467,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
             "nightly_at": "2026-11-08T01:00:00Z",
             "nightly_result": "submitted",
             "description": description,
+            "summary": summary,
         },
     )
     assert health.ok, health.text()
@@ -476,7 +478,10 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     assert pending.ok, pending.text()
     stored_health = journey.page.request.get(health_url)
     assert stored_health.ok, stored_health.text()
-    assert next(row for row in stored_health.json() if row["preset"] == "learning-medium")["description"] == description
+    stored = next(
+        row for row in stored_health.json() if (row["model"], row["preset"]) == ("snowball", "learning-medium")
+    )
+    assert (stored["description"], stored["summary"]) == (description, summary)
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
     expect(journey.page.locator("#runs-panel")).to_be_hidden()
     expect(journey.page.locator("#run-filters")).to_be_hidden()
@@ -653,7 +658,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
     health_row = page.locator("#control-health tr").filter(has_text="snowball · learning-medium")
     name = health_row.get_by_role("link", name="snowball · learning-medium")
-    expect(health_row.get_by_role("cell").first).to_contain_text(description)
+    expect(health_row.locator(".preset-summary")).to_have_text(summary)
     name.focus()
     expect(page.get_by_role("tooltip")).to_have_text(description)
     expect(health_row.locator("td:not(:first-child)")).to_have_text(
@@ -783,7 +788,16 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
     page.on(
         "request", lambda request: compute_requests.append(request) if request.url.endswith("/api/compute") else None
     )
-    page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
+    listing_url = re.compile(r"/api/runs\?tracker=true$")
+    pending_listings: list[Route] = []
+    page.route(listing_url, lambda route: pending_listings.append(route))
+    with page.expect_request(listing_url):
+        page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
+    expect(page.locator("#progress-charts svg")).to_be_visible()
+    expect(page.locator("main")).to_have_attribute("aria-busy", "true")
+    assert pending_listings
+    pending_listings.pop().continue_()
+    page.unroute(listing_url)
     expect(page.locator("main")).to_have_attribute("aria-busy", "false")
     assert not page.locator("#error").is_visible(), page.locator("#error").text_content()
     expect(page.locator("#progress-charts svg")).to_be_visible()
@@ -795,6 +809,12 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
     speed = chart.get_by_role("group", name="Speed", exact=True)
     compute = chart.get_by_role("group", name="Compute", exact=True)
     point = chart.get_by_role("link", name="axis-first · 50.0%").locator("circle")
+    expect(heading.get_by_text("Main controls · bbbbbbb2", exact=True)).to_be_visible()
+    expect(heading.locator("strong .gate-count")).to_have_text("2/5")
+    expect(heading.get_by_text(re.compile("No update times recorded"))).to_be_visible()
+    expect(heading.locator(".tile").filter(has_text="Median control reserved H100-h").locator("strong")).to_have_text(
+        "90"
+    )
 
     def check_shared_horizontal_position():
         x = float(point.get_attribute("cx") or "nan")
@@ -812,6 +832,13 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
     )
     assert bottom == pytest.approx(end)
     assert length < height
+    gaps = chart.locator(".plot-frame").evaluate_all(
+        "(frames) => frames.slice(1).map((frame, i) => "
+        "frame.getBoundingClientRect().top - frames[i].getBoundingClientRect().bottom)"
+    )
+    assert len(gaps) == 2 and min(gaps) >= 24
+    chart.press("ArrowRight")
+    assert chart.locator(".crosshair").evaluate("(line) => line.getTotalLength() < line.getBBox().height")
     page.get_by_role("button", name="Date", exact=True).click()
     expect(page.get_by_role("button", name="Date", exact=True)).to_have_attribute("aria-pressed", "true")
     assert parse_qs(urlsplit(page.url).fragment)["axis"] == ["date"]

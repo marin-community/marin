@@ -26,7 +26,9 @@ export function showHealth(container, rows, route, presetRoute) {
     heading.append(presetName(row.model, row.preset, presetRoute(row.model, row.preset), row.description));
     const kind = /^(speed|learning|data|train|eval)-(short|medium|long)/i.exec(row.preset);
     if (kind) heading.append(el('span', kind[1] + ' · ' + kind[2], { class: 'chip preset-kind' }));
-    if (row.description) heading.append(el('small', row.description, { class: 'preset-description note' }));
+    if (row.summary) heading.append(el('small', row.summary, {
+      class: 'preset-summary note', tabindex: '0', 'data-tooltip': row.summary,
+    }));
     return [
       heading, el('code', row.version, { class: 'mono' }),
       controlCount(row),
@@ -48,10 +50,23 @@ export function showPreset(container, model, preset, health, resources) {
   const summary = resources?.summary ?? {}, tiles = el('div', null, { class: 'tiles' });
   const title = el('h2', presetLabel(model, preset));
   const description = el('p', health?.description ?? 'No description recorded.', { class: 'note' });
-  if (health) tiles.append(tile('Main controls', health.version, controlCount(health)));
-  tiles.append(tile('Median control seconds / update', fmt.number(summary.trainer_seconds)),
-    tile('Median control reserved H100-h', fmt.number(summary.reserved_gpu_hours),
-      el('span', fmt.number(summary.training_gpu_hours) + ' training', { class: 'note' })));
+  const sameVersion = resources?.control_version === health?.version;
+  const succeeded = (sameVersion ? resources?.control_count : null) ?? health?.succeeded;
+  if (health) tiles.append(tile(`Main controls · ${health.version.slice(0, 8)}`,
+    controlCount({ ...health, succeeded })));
+  const missing = !resources ? 'Control measurements unavailable.'
+    : succeeded === 0 ? 'No completed main controls on this version.'
+    : health && resources.control_version !== health.version ? 'Control measurements are for a different version.'
+    : null;
+  for (const [key, label, measurement] of [
+    ['trainer_seconds', 'Median control seconds / update', 'update times'],
+    ['reserved_gpu_hours', 'Median control reserved H100-h', 'reserved hours'],
+  ]) {
+    const value = missing ? null : summary[key];
+    const caption = value == null ? missing ?? `No ${measurement} recorded for completed main controls.`
+      : key === 'reserved_gpu_hours' && summary.training_gpu_hours != null ? `${fmt.number(summary.training_gpu_hours)} training` : '';
+    tiles.append(tile(label, fmt.number(value), caption ? el('span', caption, { class: 'note' }) : null));
+  }
   if (resources?.kept_bytes != null) tiles.append(tile('Kept at completion', formatBytes(resources.kept_bytes)));
   if (idleShare(resources?.inference_activity) != null) tiles.append(tile('Inference idle', fmt.pct(idleShare(resources.inference_activity))));
   if (summary.failed_reserved_share != null) tiles.append(tile('Reserved hours on failed runs', fmt.pct(summary.failed_reserved_share)));

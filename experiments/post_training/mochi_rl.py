@@ -267,6 +267,7 @@ _SPEED_MEDIUM = replace(
     temporary_output=False,
     guards=(_UPDATE_SECONDS,),
     objectives=(_UPDATE_SECONDS,),
+    summary="Mochi training speed: seconds per update, one GB200 rack",
     purpose=(
         "Runs 10 Mochi updates on one rack of 60 GB200s with 32 prompts and eight answers per prompt. "
         "Measures median seconds over updates 2 through 10 to detect changes in training-loop speed. "
@@ -281,6 +282,7 @@ _LEARNING_MEDIUM = replace(
     temporary_output=False,
     guards=(_LEARNING_SCORE,),
     objectives=(_LEARNING_SCORE,),
+    summary="Mochi learning: EvalLite gain after 10 updates",
     purpose=(
         "Trains Mochi for 10 updates on snowball-100k on one rack of 60 GB200s. "
         "Scores the EvalLite active set before and after training to compare the final family mean and score gain."

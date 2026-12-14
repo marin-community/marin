@@ -142,7 +142,9 @@ export function deviation(value, lowerIsBetter) {
 
 export function tile(label, value, extra) {
   const box = element('div', null, { class: 'tile' });
-  box.append(element('span', label, { class: 'note' }), element('strong', value));
+  const headline = element('strong');
+  if (value != null) headline.append(value);
+  box.append(element('span', label, { class: 'note' }), headline);
   if (extra) box.append(extra);
   return box;
 }
@@ -279,7 +281,7 @@ function drawProgress(rows, metric, width, axis, options, initialOnly) {
   const latest = scatter ? points.reduce((current, row) => row.control && row.time > (current?.time ?? -Infinity) ? row : current, null) : null;
   const currentBand = latest?.facts?.band, currentStart = latest?.facts?.initial;
   const hasIdle = detailed && rows.some(({ idle }) => idle != null);
-  const panels = [{ top, bottom }];
+  const panels = [{ top, bottom }], frames = [];
   const height = bottom + (detailed ? (panelHeight + panelGap) * (hasIdle ? 3 : 2) : 0) + 42;
   const extent = points.flatMap(({ value, facts }) => [value,
     ...(facts?.band ? [facts.band[0] - facts.band[1], facts.band[0] + facts.band[1]] : []),
@@ -289,11 +291,19 @@ function drawProgress(rows, metric, width, axis, options, initialOnly) {
     rows.map(({ position }) => position), extent, format,
     scatter ? `${axis === 'reserved' ? 'Reserved' : 'Training'} H100-equivalent hours` : 'Recorded time (UTC)',
     [...new Map(ticks.map(({ position, time }) => [position, dayStamp.format(time)]))], scatter, [top, bottom, height]);
+  const frame = (parent, top, bottom) => {
+    const bounds = { x: left - 7, y: top - 4, width: right - left + 14, height: bottom - top + 8 };
+    frames.push(bounds);
+    parent.prepend(svg('rect', { ...bounds, class: 'plot-frame' }));
+  };
   const caption = (parent, at, title, meaning) => {
     parent.append(svg('text', { x: left, y: at - 27, class: 'plot-title' }, title),
       svg('text', { x: left, y: at - 10 }, meaning));
   };
-  if (detailed) caption(chart, top, 'Result', `${label || 'Gate measure'} · ${lowerIsBetter ? 'lower' : 'higher'} is better`);
+  if (detailed) {
+    frame(chart, top, bottom);
+    caption(chart, top, 'Result', `${label || 'Gate measure'} · ${lowerIsBetter ? 'lower' : 'higher'} is better`);
+  }
   else chart.append(svg('text', { x: left, y: 12 }, label || 'Result'));
   const at = (row) => x(row.position);
   const line = (a, b, av = a.value, bv = b.value) => `M${at(a)} ${y(av)}L${at(b)} ${y(bv)}`;
@@ -336,6 +346,7 @@ function drawProgress(rows, metric, width, axis, options, initialOnly) {
     ]) {
       const start = panels.at(-1).bottom + panelGap, end = start + panelHeight;
       const panel = svg('g', { role: 'group', 'aria-label': title, 'data-panel': title.toLowerCase() });
+      frame(panel, start, end);
       caption(panel, start, title, meaning);
       const data = rows.map(maximum).filter(Number.isFinite);
       if (title === 'Speed' && !initialOnly) for (const row of rows) data.push(row.phases.reduce((sum, value) => sum + (value ?? 0), 0));
@@ -393,7 +404,8 @@ function drawProgress(rows, metric, width, axis, options, initialOnly) {
   }
   if (detailed) {
     const cross = svg('path', { class: 'crosshair', visibility: 'hidden' });
-    const overlay = svg('rect', { x: left, y: top, width: right - left, height: panels.at(-1).bottom - top, class: 'plot-target' });
+    const overlay = svg('path', { class: 'plot-target', d: frames.map(({ x, y, width, height }) =>
+      `M${x} ${y}h${width}v${height}h${-width}Z`).join(' ') });
     chart.insertBefore(overlay, chart.children[belowMarks] ?? null);
     chart.append(cross);
     let active = 0;
@@ -416,7 +428,7 @@ function drawProgress(rows, metric, width, axis, options, initialOnly) {
     overlay.onpointermove = (event) => focus(nearest(event), event);
     overlay.onclick = (event) => options.pick(rows[nearest(event)].run);
     chart.setAttribute('tabindex', 0);
-    chart.onpointerleave = chart.onblur = () => {
+    chart.onpointerleave = overlay.onpointerleave = chart.onblur = () => {
       cross.setAttribute('visibility', 'hidden');
       document.getElementById('chart-tip').hidden = true;
     };
@@ -432,39 +444,50 @@ function drawProgress(rows, metric, width, axis, options, initialOnly) {
   return chart;
 }
 
-export function showProgress(container, runs, controls, showBranches, route, axis, options) {
-  const width = Math.max(220, container.clientWidth), included = new Set(controls);
-  const selected = runs.filter((run) => included.has(run) || (!options.summary && run.is_control
-    ? run.branch === options.controlBranch && run.status === 'failed'
-    : !run.is_control && showBranches && run.branch && run.branch !== 'main'));
-  const scatter = ['reserved', 'training'].includes(axis);
-  const ordered = selected.map((run) => ({ run, time: time(run) })).filter((row) => Number.isFinite(row.time))
-    .sort((a, b) => a.time - b.time);
+export function showProgress(container, width, runs, controls, axis, options) {
+  const included = new Set(controls), families = new Set(), ordered = [], selected = [];
+  const scatter = axis === 'reserved' || axis === 'training';
+  const familyMetrics = new Set();
+  for (const run of runs) {
+    const control = included.has(run);
+    if (!control && !(run.is_control
+      ? !options.summary && run.branch === options.controlBranch && run.status === 'failed'
+      : options.showBranches && run.branch && run.branch !== 'main')) continue;
+    selected.push(run);
+    const detail = options.trend?.get(attemptKey(run)), when = time(run);
+    for (const key of Object.keys(detail?.points ?? {})) {
+      const family = key.match(/\/family\/([^/]+)\/mean$/)?.[1];
+      if (family) families.add(family);
+      if (family && family === options.family) familyMetrics.add(key);
+    }
+    if (Number.isFinite(when)) ordered.push({ run, control, time: when, detail });
+  }
+  ordered.sort((a, b) => a.time - b.time);
   // Smaller spacing overlaps the 7 px score markers.
   const omitted = scatter || options.showAll ? 0 : Math.max(0, ordered.length - Math.floor((width - 72) / 7));
-  const metrics = options.trend ? [...new Set(selected.flatMap((run) => Object.keys(options.trend.get(attemptKey(run))?.points ?? {})))] : [];
-  const familyOf = (key) => key.match(/\/family\/([^/]+)\/mean$/)?.[1];
-  const families = [...new Set(metrics.map(familyOf).filter(Boolean))].sort();
   let primary;
   for (const run of controls.length ? controls : selected) {
     const metric = resultMetric(run);
     if (metric) primary = metric;
     if (primary && primary !== 'trainer_seconds') break;
   }
-  const familyMetrics = options.family ? metrics.filter((key) => familyOf(key) === options.family) : [];
-  const metric = familyMetrics.find((key) => key.startsWith(primary?.split('/')[0] + '/')) ?? familyMetrics[0] ?? primary ?? '';
-  const rows = ordered.slice(omitted).map(({ run, time }, index) => {
-    const detail = options.trend?.get(attemptKey(run)), facts = detail?.points?.[metric];
-    const training = h100Hours(run.compute, run.compute?.training_gpu_hours), reserved = h100Hours(run.compute, run.compute?.reserved_gpu_hours);
-    return { run, time, facts, training, reserved, marker: detail?.marker, control: included.has(run),
-      value: facts?.value ?? run.points?.[metric]?.[0], comparability: facts?.comparability ?? run.points?.[metric]?.[1],
-      seconds: detail?.points?.trainer_seconds?.value ?? run.points?.trainer_seconds?.[0],
+  const preferred = `${primary?.split('/')[0]}/`, choices = [...familyMetrics];
+  const metric = choices.find((key) => key.startsWith(preferred)) ?? choices[0] ?? primary ?? '';
+  const rows = ordered.slice(omitted).map(({ run, control, time, detail }, index) => {
+    const facts = detail?.points?.[metric], point = run.points?.[metric];
+    const row = { run, time, control, facts, marker: detail?.marker, value: facts?.value ?? point?.[0],
+      comparability: facts?.comparability ?? point?.[1], position: axis === 'date' ? time : index };
+    if (options.summary) return row;
+    const training = h100Hours(run.compute, run.compute?.training_gpu_hours);
+    const reserved = h100Hours(run.compute, run.compute?.reserved_gpu_hours);
+    if (scatter) return { ...row, position: axis === 'reserved' ? reserved : training };
+    return { ...row, training, reserved, seconds: detail?.points?.trainer_seconds?.value ?? run.points?.trainer_seconds?.[0],
       wall: (Date.parse(run.completed_at) - Date.parse(run.started_at)) / 60000,
-      phases: PHASES.map((phase) => detail?.points?.[`step_seconds/${phase}`]?.value), idle: idleShare(run.diagnostics?.inference_activity),
-      position: scatter ? axis === 'reserved' ? reserved : training : axis === 'date' ? time : index };
+      phases: PHASES.map((phase) => detail?.points?.[`step_seconds/${phase}`]?.value), idle: idleShare(run.diagnostics?.inference_activity) };
   }).filter((row) => Number.isFinite(row.position));
   if (scatter) rows.sort((a, b) => a.position - b.position);
-  const initialOnly = runs.some((run) => run.planned_updates === 0) && runs.every((run) => !run.planned_updates);
-  container.replaceChildren(...(rows.length ? [drawProgress(rows, metric, width, axis, { ...options, route }, initialOnly)] : []));
-  return { hasPlot: rows.length > 0, families, missing: scatter ? ordered.length - rows.length : 0, omitted };
+  const initialOnly = !options.summary && !scatter
+    && runs.some((run) => run.planned_updates === 0) && runs.every((run) => !run.planned_updates);
+  container.replaceChildren(...(rows.length ? [drawProgress(rows, metric, width, axis, options, initialOnly)] : []));
+  return { hasPlot: rows.length > 0, families: [...families].sort(), missing: scatter ? ordered.length - rows.length : 0, omitted };
 }

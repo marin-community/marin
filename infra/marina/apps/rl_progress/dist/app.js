@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id);
 const CONTROL_MODELS = 'control-models';
 const REPOSITORY = 'https://github.com/marin-community/marin';
 const PAGE_SIZE = 25;
+const FIRST_PAINT_ROWS = 10;
 const URL_CONTROLS = {
   model: ['model-filter', CONTROL_MODELS], kind: ['kind-filter'], status: ['status-filter'], user: ['user-filter'],
   q: ['search-filter'], issue: ['issue-filter'], within: ['age-filter'],
@@ -14,9 +15,8 @@ const URL_CONTROLS = {
   band: ['control-band', '0'], initial: ['start-line', '0'], branches: ['show-branches', '1'],
 };
 const RUN_COLUMNS = [
-  ['result', 'Result', (run) => run.points?.[resultMetric(run)]?.[0],
-    (value, run) => metricDescriptor(resultMetric(run) ?? '').format(value)],
-  ['sd', 'vs controls (SD)', (run, trend) => trend?.get(attemptKey(run))?.points?.[resultMetric(run)]?.noise, fmt.number],
+  ['result', 'Result', (run, result) => run.points?.[result]?.[0],
+    (value, result) => metricDescriptor(result).format(value)],
   ['seconds', 's / update', (run) => run.points?.trainer_seconds?.[0], fmt.number],
   ['training', 'Training H100-h', (run) => h100Hours(run.compute, run.compute?.training_gpu_hours), fmt.number],
   ['reserved', 'Reserved H100-h', (run) => h100Hours(run.compute, run.compute?.reserved_gpu_hours), fmt.number],
@@ -24,10 +24,9 @@ const RUN_COLUMNS = [
   ['storage', 'Kept at completion', (run) => run.diagnostics?.storage_bytes, formatBytes],
 ];
 let health = null;
-let purposes = '';
 let fleetResources;
 let shownWeekly;
-let runs = [], sortedRuns;
+let runs = [], sortedRuns, runsByModel, measures, modelSelections;
 let trackerEtag;
 let controlModels = new Set();
 let visibleLimit = PAGE_SIZE;
@@ -40,12 +39,16 @@ let comparisons = null;
 let generation = 0;
 let activeView = 'overview';
 let plotted;
+let chartWidth;
 let histories;
 let tableRendered;
 let tableSelection;
+let trendRequest;
 let reachedPresetTable = false;
 let selectionVersion = 0;
 const sameValues = (left, right) => left?.length === right.length && left.every((value, index) => value === right[index]);
+const afterPaint = (work) => requestAnimationFrame(() => setTimeout(work, 0));
+const whenIdle = (work) => window.requestIdleCallback ? requestIdleCallback(work, { timeout: 150 }) : afterPaint(work);
 const fetchView = (path, project = (data) => data) => {
   if (path.startsWith('trend?')) {
     for (const key of viewData.keys()) if (key.startsWith('trend?') && key !== path) viewData.delete(key);
@@ -63,18 +66,27 @@ const attemptTime = (run) => Date.parse(run.started_at ?? run.run_date ?? run.co
 const newestFirst = (records) => records.map((run) => [attemptTime(run), run])
   .sort(([a, left], [b, right]) => b - a || right.attempt_id.localeCompare(left.attempt_id)).map(([, run]) => run);
 const orderedRuns = () => sortedRuns ??= newestFirst(runs);
-function groupedRuns(records) {
-  const groups = new Map();
-  for (const run of records) {
-    if (!groups.has(run.run_id)) groups.set(run.run_id, []);
-    groups.get(run.run_id).push(run);
+function modelRuns(model) {
+  if (!runsByModel) {
+    runsByModel = new Map([['', orderedRuns()], [CONTROL_MODELS, []]]);
+    for (const run of sortedRuns) {
+      if (!controlModels.has(run.model)) continue;
+      runsByModel.get(CONTROL_MODELS).push(run);
+      if (!runsByModel.has(run.model)) runsByModel.set(run.model, []);
+      runsByModel.get(run.model).push(run);
+    }
   }
-  return groups;
+  return runsByModel.get(model) ?? [];
+}
+function modelSelection(candidates) {
+  if (!modelSelections.has(candidates)) modelSelections.set(candidates, measureSelection(candidates));
+  return modelSelections.get(candidates);
 }
 const hashParams = () => new URLSearchParams(location.hash.slice(1));
 const presetKey = (model, preset) => [model, preset].map(encodeURIComponent).join('/');
 const presetParts = (key) => key.split('/').map(decodeURIComponent);
-const description = (model, preset) => health?.get(presetKey(model, preset))?.description;
+const presetChoices = (pairs) => pairs.map(([model, name]) => [presetKey(model, name), `${model} · ${name}`])
+  .sort((a, b) => a[1].localeCompare(b[1]));
 const attemptParams = (run) => new URLSearchParams({ run: run.run_id, attempt: run.attempt_id });
 const commitHash = (value) => /^[0-9a-f]{7,40}$/i.test(value ?? '');
 const compareCommits = (a, b) => commitHash(a) && commitHash(b) && a !== b ? `${REPOSITORY}/compare/${a}...${b}` : null;
@@ -126,8 +138,10 @@ function disclosure(title, read, display) {
 
 function runPreset(run) {
   const key = presetKey(run.model, run.series);
-  return histories?.has(key) ? presetName(run.model, run.series, viewRoute('preset', key), description(run.model, run.series))
-    : element('span', series(run));
+  if (!histories?.has(key)) return element('span', series(run));
+  const link = presetName(run.model, run.series, viewRoute('preset', key), health?.get(key)?.description);
+  link.dataset.presetKey = key;
+  return link;
 }
 
 function configuration(run, signal) {
@@ -298,8 +312,8 @@ function followHash() {
     selectedAttempts.set(run.run_id, run.attempt_id);
     selectionVersion += 1;
   }
-  render();
   loadView();
+  render();
   if (oldCompute) $('weekly').scrollIntoView();
   if (run) showDetails(run);
   else if ($('run-detail').open) closeDetails();
@@ -326,7 +340,11 @@ function render() {
     renderWeekly(detailed ? plotted?.resources : fleetResources);
   }
   if (activeView === 'overview' || detailed && !reachedPresetTable) return;
+  renderRunTable();
+}
 
+function renderRunTable() {
+  const detailed = activeView === 'preset', preset = $('progress-preset').value;
   const model = $('model-filter').value;
   const kind = $('kind-filter').value, status = $('status-filter').value, user = $('user-filter').value;
   const search = $('search-filter').value.trim().toLowerCase(), issue = $('issue-filter').value;
@@ -334,19 +352,21 @@ function render() {
   const earliest = Date.now() - Number(age) * 86400000;
   const sort = hashParams().get('sort') ?? '';
   const trend = detailed ? plotted?.trend : null;
-  const filterKey = detailed ? [preset, trend] : [model, kind, status, user, search, issue, age, age ? Math.floor(earliest / 60000) : null];
-  const tableKey = [...filterKey, selectionVersion, visibleLimit, sort, purposes];
-  if (sameValues(tableRendered, tableKey)) return;
-  tableRendered = tableKey;
-  if (!sameValues(tableSelection?.key, filterKey)) {
-    const matching = detailed ? newestFirst(histories.get(preset) ?? []) : orderedRuns().filter((run) =>
-      (!model || (model === CONTROL_MODELS ? controlModels.has(run.model) : run.model === model))
-      && (!kind || runKind(run) === kind) && (!status || run.status === status) && (!user || run.user === user)
-      && (!search || [run.label, series(run)].some((value) => value.toLowerCase().includes(search)))
-      && (!issue || String(run.issue) === issue) && (!age || Date.parse(run.started_at) >= earliest));
-    tableSelection = { key: filterKey, matching, groups: groupedRuns(matching) };
+  const filter = detailed ? [preset, trend] : [model, kind, status, user, search, issue, age, age ? Math.floor(earliest / 60000) : null];
+  if (!sameValues(tableSelection?.filter, filter)) {
+    const candidates = detailed ? newestFirst(histories.get(preset) ?? []) : modelRuns(model);
+    const narrowed = !detailed && (kind || status || user || search || issue || age);
+    const matching = narrowed ? candidates.filter((run) =>
+      (!kind || runKind(run) === kind) && (!status || run.status === status) && (!user || run.user === user)
+      && (!search || run.label.toLowerCase().includes(search) || series(run).toLowerCase().includes(search))
+      && (!issue || String(run.issue) === issue) && (!age || Date.parse(run.started_at) >= earliest)) : candidates;
+    tableSelection = { filter, ...(detailed || narrowed ? measureSelection(matching, detailed, trend) : modelSelection(matching)) };
   }
-  renderRows(tableSelection, sort, trend);
+  const key = [tableSelection, selectionVersion, visibleLimit, sort];
+  if (!sameValues(tableRendered?.key, key)) {
+    const prior = tableRendered?.rows;
+    tableRendered = { key, rows: renderRows(tableSelection, sort, key, prior ?? new Map()) };
+  }
 }
 function openVersion(transitions, marker) {
   const view = $('version-detail');
@@ -388,10 +408,11 @@ function renderPlots(history) {
   }
   for (const [key, value] of Object.entries({ axis, hours }))
     document.querySelectorAll(`[data-${key}]`).forEach((button) => { button.ariaPressed = String(button.dataset[key] === value); });
-  const selected = controls.get(branch.value) ?? [], href = (run) => route(run, params);
-  const options = { family, trend: detailed ? trend : null, openVersion, controlBranch: branch.value, showAll,
+  const selected = controls.get(branch.value) ?? [];
+  const options = { family, trend: detailed ? trend : null, openVersion, controlBranch: branch.value, showAll, showBranches,
+    route: (run) => route(run, params),
     summary: !detailed || !trend, pick: (run) => { if (comparisons) void pickAttempt(run); else location.hash = route(run); } };
-  plotted.width = root.clientWidth;
+  plotted.width = chartWidth ?? root.clientWidth;
   const key = [branch.value, family, showBranches, options.trend, plotted.width, showAll];
   function draw(id, coordinate, container) {
     const cacheKey = [...key, coordinate], cached = charts.get(id);
@@ -402,7 +423,8 @@ function renderPlots(history) {
       else root.append(container);
       $('version-detail').replaceChildren();
     }
-    const plot = { key: cacheKey, container, ...showProgress(container, history, selected, showBranches, href, coordinate, options) };
+    const width = Math.max(220, id === 'scatter' ? container.clientWidth : plotted.width);
+    const plot = { key: cacheKey, container, ...showProgress(container, width, history, selected, coordinate, options) };
     charts.set(id, plot);
     return plot;
   }
@@ -434,43 +456,72 @@ function renderPlots(history) {
   $('progress-empty').hidden = chart.hasPlot;
   $('progress-empty').textContent = 'No measurements for the selected preset and branches.';
 }
-function renderRows(selection, sort, trend) {
-  const { matching, groups } = selection;
-  const ascending = sort.endsWith('-asc'), sortKey = sort.replace(/-asc$/, '');
-  const columns = RUN_COLUMNS.filter(([key]) => key !== 'sd' || activeView === 'preset');
-  if (!selection.values) {
-    selection.results = new Map(matching.map((run) => [run, resultMetric(run) ?? '']));
-    selection.maxResult = new Map();
-    const maxima = columns.map(() => null);
-    selection.values = new Map(matching.map((run) => [run, columns.map(([key, , value], index) => {
-      const measured = value(run, trend);
-      if (Number.isFinite(measured)) {
-        if (key === 'result') {
-          const metric = selection.results.get(run);
-          selection.maxResult.set(metric, Math.max(selection.maxResult.get(metric) ?? 0, Math.abs(measured)));
-        } else maxima[index] = Math.max(maxima[index] ?? 0, Math.abs(measured));
-      }
-      return measured;
-    })]));
-    selection.metrics = columns.map(([key, label, , format, optional], index) => ({ key, label, format, index, max: maxima[index], optional }))
-      .filter(({ optional, max }) => !optional || max != null);
-  }
-  const metrics = selection.metrics, index = columns.findIndex(([key]) => key === sortKey);
-  const score = (run) => selection.values.get(run)[index] ?? -Infinity;
-  const selected = [...groups.values()].map((attempts) => {
-    const picked = selectedAttempts.get(attempts[0].run_id);
-    return (picked && attempts.find((run) => run.attempt_id === picked))
-      || (index < 0 ? attempts[0] : attempts.reduce((largest, run) => score(run) > score(largest) ? run : largest));
-  });
-  if (index >= 0) selected.sort((a, b) => {
-    const left = score(a), right = score(b);
-    if (left === -Infinity || right === -Infinity) return Number(left === -Infinity) - Number(right === -Infinity);
-    if (sortKey === 'result' && selection.maxResult.size > 1) {
-      const first = selection.results.get(a), second = selection.results.get(b);
-      if (first !== second) return first < second ? -1 : 1;
+function measureSelection(matching, detailed, trend) {
+  const groups = new Map(), maxResult = new Map();
+  const maxima = RUN_COLUMNS.map(() => null);
+  const noise = (run, result) => trend?.get(attemptKey(run))?.points?.[result]?.noise;
+  for (const run of matching) {
+    if (!groups.has(run.run_id)) groups.set(run.run_id, []);
+    groups.get(run.run_id).push(run);
+    if (!measures.has(run)) {
+      const result = resultMetric(run) ?? '';
+      measures.set(run, { result, values: RUN_COLUMNS.map(([, , value]) => value(run, result)) });
     }
-    return (ascending ? 1 : -1) * (left - right);
-  });
+    const { result, values } = measures.get(run);
+    if (Number.isFinite(values[0])) maxResult.set(result, Math.max(maxResult.get(result) ?? 0, Math.abs(values[0])));
+    for (let i = 1; i < values.length; i++) {
+      if (Number.isFinite(values[i])) maxima[i] = Math.max(maxima[i] ?? 0, Math.abs(values[i]));
+    }
+  }
+  const metrics = RUN_COLUMNS.map(([key, label, , format, optional], index) => ({ key, label, format, optional,
+    max: maxima[index], value: (run) => measures.get(run).values[index] })).filter(({ max, optional }) => !optional || max != null);
+  if (detailed) metrics.splice(1, 0, { key: 'sd', label: 'vs controls (SD)', format: fmt.number,
+    value: (run) => noise(run, measures.get(run).result) });
+  const storage = [...groups.values()].filter((attempts) => attempts.some((run) => Number.isFinite(run.diagnostics?.storage_bytes)));
+  return { groups, maxResult, metrics, storage, count: matching.length };
+}
+
+function listedAttempts(selection, sort, column, direction) {
+  const { groups, maxResult } = selection;
+  const picked = (attempts) => {
+    const id = selectedAttempts.get(attempts[0].run_id);
+    return id ? attempts.find((run) => run.attempt_id === id) : null;
+  };
+  if (!column) {
+    const shown = [];
+    for (const attempts of groups.values()) {
+      shown.push(picked(attempts) ?? attempts[0]);
+      if (shown.length === visibleLimit) break;
+    }
+    return shown;
+  }
+  if (selection.order?.sort !== sort || selection.order.version !== selectionVersion
+    || selection.order.rows.length < Math.min(visibleLimit, groups.size)) {
+    const scored = [], missing = [];
+    const candidates = column.key === 'storage' && !selectedAttempts.size && selection.storage.length >= visibleLimit
+      ? selection.storage : groups.values();
+    for (const attempts of candidates) {
+      const chosen = picked(attempts);
+      let run = chosen ?? attempts[0], score = column.value(run) ?? -Infinity;
+      if (!chosen) for (let i = 1; i < attempts.length; i++) {
+        const other = attempts[i];
+        const value = column.value(other) ?? -Infinity;
+        if (value > score) { run = other; score = value; }
+      }
+      if (score === -Infinity) missing.push(run);
+      else scored.push({ run, score, result: measures.get(run).result });
+    }
+    scored.sort((left, right) => column.key === 'result' && maxResult.size > 1 && left.result !== right.result
+      ? (left.result < right.result ? -1 : 1) : direction * (left.score - right.score));
+    selection.order = { sort, version: selectionVersion, rows: scored.map(({ run }) => run).concat(missing) };
+  }
+  return selection.order.rows.slice(0, visibleLimit);
+}
+
+function renderRows(selection, sort, key, prior) {
+  const { groups, maxResult, metrics, count } = selection;
+  const ascending = sort.endsWith('-asc'), sortKey = sort.replace(/-asc$/, '');
+  const shown = listedAttempts(selection, sort, metrics.find(({ key }) => key === sortKey), ascending ? 1 : -1);
   const headings = $('run-columns'), existing = [...headings.querySelectorAll('[data-column]')];
   if (!sameValues(existing.map((head) => head.dataset.column), metrics.map(({ key }) => key))) {
     existing.forEach((head) => head.remove());
@@ -479,7 +530,10 @@ function renderRows(selection, sort, trend) {
       const button = element('button', label, { class: 'text-link' });
       button.onclick = () => {
         visibleLimit = PAGE_SIZE;
-        updateRoute({ sort: hashParams().get('sort') === key ? key + '-asc' : key });
+        const params = hashParams();
+        params.set('sort', params.get('sort') === key ? key + '-asc' : key);
+        replaceHash(params);
+        renderRunTable();
       };
       header.append(button);
       headings.append(header);
@@ -489,60 +543,33 @@ function renderRows(selection, sort, trend) {
     if (head.dataset.column === sortKey) head.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
     else head.removeAttribute('aria-sort');
   }
-  const shown = selected.slice(0, visibleLimit);
-  $('count').textContent = `${shown.length} of ${selected.length} runs · ${matching.length} recorded attempts`;
-  $('show-more').hidden = shown.length === selected.length;
-  $('compare-runs').hidden = !matching.length;
-  $('runs-empty').hidden = !!matching.length;
-  $('run-table').hidden = !matching.length;
-  $('attempts').replaceChildren(...shown.map((run) => {
-    const tr = element('tr', null, { tabindex: '0', 'data-run-id': run.run_id });
-    const open = () => { location.hash = route(run); };
-    tr.onclick = (event) => { if (!event.target.closest('a, button, select')) open(); };
-    tr.onkeydown = (event) => { if (event.target === tr && event.key === 'Enter') open(); };
-    const name = element('td', null, { class: 'run-cell' });
-    const heading = element('div', null, { class: 'run-title' });
-    heading.append(element('a', series(run), { class: 'run-name', href: route(run), 'aria-label': `Details for ${run.label}` }),
-      statusLabel(run), element('time', fmt.date(run.started_at ?? run.run_date ?? run.completed_at), { class: 'note' }));
-    const settings = run.settings?.join(' · ');
-    name.append(heading);
-    if (settings) name.append(element('div', settings, { class: 'run-settings mono', title: settings }));
-    const pick = element('button', 'Select', { class: 'compare-pick text-link', 'aria-label': `Compare ${run.label}`,
-      'data-attempt-key': attemptKey(run) });
-    indicatePick(pick);
-    pick.onclick = () => pickAttempt(run);
-    heading.append(element('span', [run.user, run.branch].filter(Boolean).join(' · '), { class: 'note' }));
-    const reason = failureReason(run);
-    const links = attemptLinks(run);
-    const history = groups.get(run.run_id);
-    if (history.length > 1) {
-      const attempts = element('select', null, { 'aria-label': `Attempt for ${run.label}` });
-      const labels = history.map((attempt) => `${fmt.date(attempt.started_at ?? attempt.run_date ?? attempt.completed_at) ?? 'Time unavailable'} · ${attempt.status}`);
-      for (const [index, { attempt_id }] of history.entries()) {
-        const label = labels[index];
-        const option = element('option', labels.indexOf(label) === labels.lastIndexOf(label) ? label : `${label} · ${attempt_id}`, { value: attempt_id });
-        option.selected = attempt_id === run.attempt_id;
-        attempts.append(option);
-      }
-      attempts.onchange = () => { location.hash = route(history.find((attempt) => attempt.attempt_id === attempts.value)); };
-      links.append(attempts);
+  $('count').textContent = `${shown.length} of ${groups.size} runs · ${count} recorded attempts`;
+  $('show-more').hidden = shown.length === groups.size;
+  $('compare-runs').hidden = !count;
+  $('runs-empty').hidden = !!count;
+  $('run-table').hidden = !count;
+  const params = hashParams(), body = $('attempts'), visibleRows = new Map();
+  const renderRow = (run) => {
+    const history = groups.get(run.run_id), existing = prior.get(run);
+    const tr = sameValues(existing?.history, history) ? existing.tr : runRow(run, history, params);
+    if (existing?.tr === tr) {
+      tr.querySelector('.run-name').href = route(run, params);
+      const preset = tr.querySelector('[data-preset-key]');
+      if (preset) preset.href = viewRoute('preset', preset.dataset.presetKey);
     }
-    links.append(pick);
-    if (reason && run.status === 'failed') links.append(element('span', reason, { class: 'warning' }));
-    name.append(links);
-    const preset = element('td');
-    preset.append(runPreset(run));
-    if (run.compute) preset.append(element('div', `${run.compute.devices}×${run.compute.accelerator}`, { class: 'note' }));
-    tr.append(name, preset, ...metrics.map(({ key, max, index, format }) => {
-      const measured = selection.values.get(run)[index];
+    visibleRows.set(run, { history, tr, selection });
+    if (existing?.tr === tr && existing.selection === selection) return tr;
+    const metric = measures.get(run).result;
+    for (const old of [...tr.cells].slice(2)) old.remove();
+    tr.append(...metrics.map(({ key, max, value, format }) => {
+      const measured = value(run);
       const cell = element('td', null, { class: 'num' });
-      const metric = selection.results.get(run);
       if (!Number.isFinite(measured)) cell.textContent = '—';
       else cell.append(key === 'sd' ? deviation(measured, metricDescriptor(metric).lowerIsBetter)
-        : meter(measured, key === 'result' ? selection.maxResult.get(metric) : max, format(measured, run),
+        : meter(measured, key === 'result' ? maxResult.get(metric) : max, format(measured, metric),
           run.status === 'failed' && ['reserved', 'storage'].includes(key)));
       if (key === 'result') {
-        if (selection.maxResult.size > 1 && Number.isFinite(measured)) cell.append(element('span', metricDescriptor(metric).label, { class: 'note' }));
+        if (maxResult.size > 1 && Number.isFinite(measured)) cell.append(element('span', metricDescriptor(metric).label, { class: 'note' }));
         if (run.gate_result) {
           cell.append(statusLabel({ status: run.gate_result.verdict.toLowerCase() }));
           if (run.gate_result.objective) cell.append(element('span', run.gate_result.objective, { class: 'note gate-objective' }));
@@ -551,7 +578,55 @@ function renderRows(selection, sort, trend) {
       return cell;
     }));
     return tr;
-  }));
+  };
+  const first = activeView === 'runs' && visibleLimit === PAGE_SIZE ? FIRST_PAINT_ROWS : shown.length;
+  const rows = shown.slice(0, first).map(renderRow);
+  if (!sameValues(rows, body.rows)) body.replaceChildren(...rows);
+  if (shown.length > first) whenIdle(() => {
+    if (tableRendered?.key === key) body.append(...shown.slice(first).map(renderRow));
+  });
+  return visibleRows;
+}
+
+function runRow(run, history, params) {
+  const tr = element('tr', null, { tabindex: '0', 'data-run-id': run.run_id });
+  const open = () => { location.hash = route(run); };
+  tr.onclick = (event) => { if (!event.target.closest('a, button, select')) open(); };
+  tr.onkeydown = (event) => { if (event.target === tr && event.key === 'Enter') open(); };
+  const name = element('td', null, { class: 'run-cell' });
+  const heading = element('div', null, { class: 'run-title' });
+  heading.append(element('a', series(run), { class: 'run-name', href: route(run, params), 'aria-label': `Details for ${run.label}` }),
+    statusLabel(run), element('time', fmt.date(run.started_at ?? run.run_date ?? run.completed_at), { class: 'note' }));
+  const settings = run.settings?.join(' · ');
+  name.append(heading);
+  if (settings) name.append(element('div', settings, { class: 'run-settings mono', title: settings }));
+  const pick = element('button', 'Select', { class: 'compare-pick text-link', 'aria-label': `Compare ${run.label}`,
+    'data-attempt-key': attemptKey(run) });
+  indicatePick(pick);
+  pick.onclick = () => pickAttempt(run);
+  heading.append(element('span', [run.user, run.branch].filter(Boolean).join(' · '), { class: 'note' }));
+  const reason = failureReason(run);
+  const links = attemptLinks(run);
+  if (history.length > 1) {
+    const attempts = element('select', null, { 'aria-label': `Attempt for ${run.label}` });
+    const labels = history.map((attempt) => `${fmt.date(attempt.started_at ?? attempt.run_date ?? attempt.completed_at) ?? 'Time unavailable'} · ${attempt.status}`);
+    for (const [index, { attempt_id }] of history.entries()) {
+      const label = labels[index];
+      const option = element('option', labels.indexOf(label) === labels.lastIndexOf(label) ? label : `${label} · ${attempt_id}`, { value: attempt_id });
+      option.selected = attempt_id === run.attempt_id;
+      attempts.append(option);
+    }
+    attempts.onchange = () => { location.hash = route(history.find((attempt) => attempt.attempt_id === attempts.value)); };
+    links.append(attempts);
+  }
+  links.append(pick);
+  if (reason && run.status === 'failed') links.append(element('span', reason, { class: 'warning' }));
+  name.append(links);
+  const preset = element('td');
+  preset.append(runPreset(run));
+  if (run.compute) preset.append(element('div', `${run.compute.devices}×${run.compute.accelerator}`, { class: 'note' }));
+  tr.append(name, preset);
+  return tr;
 }
 function renderWeekly(resources) {
   if (sameValues(shownWeekly, [activeView, resources])) return;
@@ -584,31 +659,38 @@ async function loadView() {
     void pending.then((data) => {
       if (viewData.get('control-health') !== pending) return;
       health = new Map(data.map((row) => [presetKey(row.model, row.preset), row]));
-      purposes = JSON.stringify(data.filter((row) => row.description).map((row) => [row.model, row.preset, row.description]));
       showHealth($('control-health'), data, route, (model, preset) => viewRoute('preset', presetKey(model, preset)));
       $('control-health').ariaBusy = 'false';
-      if (detailRun) $('detail-preset').replaceChildren(runPreset(detailRun));
+      for (const link of document.querySelectorAll('[data-preset-key]')) {
+        const text = health.get(link.dataset.presetKey)?.description;
+        if (text) link.dataset.tooltip = text;
+        else delete link.dataset.tooltip;
+      }
       render();
     }).catch(showError);
   }
-  const chart = plotted, panel = $('progress-panel');
-  const pending = activeView === 'preset' && chart && !chart.trend;
-  panel.ariaBusy = String(Boolean(pending));
-  $('plot-options').inert = Boolean(pending);
-  if (!pending) return;
+  const preset = $('progress-preset').value, panel = $('progress-panel');
+  const needsTrend = activeView === 'preset' && preset && (plotted?.preset !== preset || !plotted.trend);
+  panel.ariaBusy = String(Boolean(needsTrend));
+  $('plot-options').inert = Boolean(needsTrend);
+  if (!needsTrend) return;
 
+  const request = presetFacts(preset);
+  if (request === trendRequest) return;
+  trendRequest = request;
   try {
-    const facts = await presetFacts(chart.preset);
-    if (chart !== plotted || chart.trend) return;
-    Object.assign(chart, facts);
+    const facts = await request;
+    if (request !== trendRequest || plotted?.preset !== preset) return;
+    Object.assign(plotted, facts);
     if (activeView === 'preset') render();
   } catch (error) {
-    if (chart === plotted && activeView === 'preset') showError(error);
+    if (request === trendRequest && activeView === 'preset') showError(error);
   } finally {
-    if (chart === plotted && activeView === 'preset') {
+    if (request === trendRequest && activeView === 'preset') {
       panel.ariaBusy = 'false';
       $('plot-options').inert = false;
     }
+    if (request === trendRequest) trendRequest = null;
   }
 }
 
@@ -663,10 +745,21 @@ async function pickAttempt(run) {
     if (pending === target.firstChild) target.replaceChildren(element('p', error.message, { role: 'alert' }));
   }
 }
-async function refresh() {
+async function paintLanding() {
+  const { runs: initial, choices, gb200_h100_equivalent: ratio } = await readView('landing');
+  if (!initial.length || location.hash || histories) return;
+  const [value, label] = presetChoices(choices)[0];
+  if (value !== presetKey(initial[0].model, initial[0].series)) return;
+  $('progress-preset').replaceChildren(new Option(label, value));
+  setGb200H100Equivalent(ratio);
+  renderPlots(initial);
+}
+
+async function refresh({ landing = false } = {}) {
   $('refresh').disabled = true; $('error').hidden = true;
   document.querySelector('main').setAttribute('aria-busy', 'true');
   try {
+    if (landing && !location.hash) void paintLanding().catch((error) => console.warn('Could not load the initial preset.', error));
     const response = await fetch('./api/runs?tracker=true', trackerEtag
       ? { cache: 'no-store', headers: { 'If-None-Match': trackerEtag } }
       : { mode: 'cors', credentials: 'same-origin' });
@@ -680,27 +773,26 @@ async function refresh() {
     if (etag && etag === trackerEtag) return;
     const data = await response.json();
     runs = data.runs;
-    sortedRuns = undefined;
+    sortedRuns = runsByModel = undefined;
+    measures = new WeakMap();
+    modelSelections = new WeakMap();
     setGb200H100Equivalent(data.gb200_h100_equivalent);
     trackerEtag = etag;
     generation += 1;
     viewData.clear();
     health = null;
     fleetResources = shownWeekly = null;
-    plotted = null;
+    plotted = trendRequest = null;
     tableRendered = tableSelection = null;
     controlModels = new Set(runs.filter((run) => run.model && run.is_control && run.branch === 'main').map((run) => run.model));
     histories = new Map();
-    const choices = new Map();
     for (const run of runs) {
       if (!run.series || !run.model) continue;
       const key = presetKey(run.model, run.series);
       if (!histories.has(key)) histories.set(key, []);
       histories.get(key).push(run);
-      if (controlModels.has(run.model) && (run.is_control || runKind(run) === 'gated')) choices.set(key, `${run.model} · ${run.series}`);
     }
-    $('progress-preset').replaceChildren(...[...choices].sort((a, b) => a[1].localeCompare(b[1]))
-      .map(([value, label]) => element('option', label, { value })));
+    $('progress-preset').replaceChildren(...presetChoices(data.choices).map(([value, label]) => new Option(label, value)));
     $('model-filter').replaceChildren(element('option', 'Main control models', { value: CONTROL_MODELS }),
       element('option', 'All models', { value: '' }), ...[...controlModels].sort().map((model) => element('option', model, { value: model })));
     const users = [...new Set(runs.map((run) => run.user).filter(Boolean))].sort();
@@ -709,6 +801,10 @@ async function refresh() {
     $('warnings').hidden = !(data.skipped_records?.length);
     $('warnings').textContent = (data.skipped_records ?? []).map((record) => `Skipped malformed record ${record.run_id}/${record.attempt_id}: ${record.error}`).join('\n');
     followHash();
+    const records = runs;
+    for (const model of [CONTROL_MODELS, '']) {
+      window.requestIdleCallback?.(() => { if (records === runs) modelSelection(modelRuns(model)); });
+    }
   } catch (error) { showError(error); }
   finally { $('refresh').disabled = false; document.querySelector('main').setAttribute('aria-busy', 'false'); }
 }
@@ -780,11 +876,13 @@ $('run-detail').addEventListener('click', (event) => {
 });
 window.addEventListener('hashchange', followHash);
 new ResizeObserver(([entry]) => {
-  const width = entry.target.clientWidth;
-  if (width && plotted && plotted.width !== width && activeView !== 'runs') requestAnimationFrame(render);
+  const width = Math.round(entry.contentRect.width);
+  if (!width) return;
+  chartWidth = width;
+  if (histories && plotted && plotted.width !== width && activeView !== 'runs') requestAnimationFrame(render);
 }).observe($('progress-charts'));
 for (const phase of [...PHASES, 'unattributed'])
   $('progress-legend').append(element('span', phase, { class: phaseClass(phase), 'data-series': phaseClass(phase), hidden: '' }));
 themePreference();
 chartTooltips($('chart-tip'));
-refresh();
+refresh({ landing: true });
