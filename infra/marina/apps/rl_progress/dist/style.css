@@ -133,6 +133,8 @@ table col.delta { width: 10%; }
 .recorded-attempts { min-width: 34rem; white-space: nowrap; }
 .recorded-attempts tr td:first-child { width: 45%; }
 .recorded-runs { margin-top: var(--s5); }
+.recorded-runs h3 { margin: 0; }
+.recorded-runs .actions { margin-bottom: var(--s2); }
 dialog {
   width: min(880px, 94vw); min-height: min(60vh, 520px); max-height: 90vh; padding: 0; overflow: hidden;
   border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text); background: var(--surface);

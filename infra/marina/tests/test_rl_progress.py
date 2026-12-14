@@ -425,7 +425,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     }
     signals = [{"step": 23, "reward": -0.25}, {"step": 26, "update_seconds": 45}]
     assert publish(native_head | {"training_steps": signals})["training_steps"] == signals
-    assert publish(native_head)["training_steps"] == signals
+    assert publish(native_head | {"label": "Updated lineage"})["training_steps"] == signals
     lineage = client.get(evals_path, params={"run_id": "test/chain-0", "attempt_id": "chain-2"}).json()["attempts"]
     assert [(row["attempt_id"], row["through_step"]) for row in lineage] == [
         ("chain-2", None),
@@ -434,14 +434,19 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     ]
     assert [point["step"] for point in lineage[-1]["evals"] if point["step"] <= lineage[-1]["through_step"]] == [5, 10]
     head = {"run_id": "test/chain-0", "attempt_id": "chain-2"}
+    assert lineage[0]["label"] == "Updated lineage"
     assert lineage[0]["training_steps"] == signals and "training_steps" not in lineage[1]
     assert client.get(evals_path, params=head | {"pooled": "true"}).json()["attempts"][0]["training_steps"] == signals
+    assert "training_steps" not in client.get(evals_path, params=head | {"training": "false"}).json()["attempts"][0]
     (drawer,) = client.get(evals_path, params=head | {"ancestors": "false"}).json()["attempts"]
     assert "training_steps" not in drawer
+    assert publish(native_head | {"training_steps": []})["training_steps"] == []
+    assert "training_steps" not in client.get(evals_path, params=head).json()["attempts"][0]
     publish(rich | {"run_id": "test/other-run", "attempt_id": "chain-1"})
     assert len(client.get(evals_path, params=head).json()["attempts"]) == 1
     assert all("evals" not in row for row in client.get(api_path, params=params).json()["runs"])
-    assert all("training_steps" not in row for row in client.get(api_path).json()["runs"])
+    listed = {row["attempt_id"]: row for row in client.get(api_path).json()["runs"]}
+    assert "training_steps" not in listed["chain-2"]
     skipped = {row["run_id"]: row["error"] for row in payload["skipped_records"]}
     assert "gate_result.comparisons" in skipped["test/bad-result"]
     assert "status: literal_error" in skipped["test/bad-status"]

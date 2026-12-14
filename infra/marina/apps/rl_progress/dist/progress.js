@@ -44,9 +44,13 @@ export function h100Hours(compute, hours) {
 
 export function reservedH100Hours({ compute, status, started_at }, now = Date.now()) {
   const elapsed = now - Date.parse(started_at);
-  const hours = status === 'running' && elapsed >= 0 && compute
-    ? elapsed * compute.devices / 3600000 : compute?.reserved_gpu_hours;
+  const hours = status === 'running' ? elapsed * (compute?.devices ?? NaN) / 3600000 : compute?.reserved_gpu_hours;
+  if (status === 'running' && !(elapsed >= 0)) return null;
   return h100Hours(compute, hours);
+}
+
+export function trainingSteps({ training_steps, resumed_from, through_step }) {
+  return (training_steps ?? []).filter(({ step }) => step > (resumed_from?.step ?? 0) && step <= (through_step ?? Infinity));
 }
 
 export function element(tag, text, attrs = {}) {

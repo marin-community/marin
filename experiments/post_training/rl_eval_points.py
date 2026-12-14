@@ -18,6 +18,20 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.post_training.rl_scoring import score_answers, score_membership, score_slices
 
 _SCORE_DIR = "checkpoint-scores"
+_MINI_LITE = frozenset(
+    "gpqa-diamond supergpqa-2500 longbench-v2 livecodebench-sample simpleqa-verified multichallenge "
+    "physics-verified ifbench genomeqa facts-grounding-v2 tb2 ot-tblite ds-1000 swebench-multilingual "
+    "swebench-pro-hard swebench-science".split()
+)
+_FULL_MINI = _MINI_LITE | {
+    "arc-agi-2",
+    "imo-answerbench",
+    "imo-proofbench",
+    "pdbthink",
+    "frontierscience-olympiad",
+    "frontierscience-research",
+    "mrcr",
+}
 
 
 def _digest(value: object) -> str:
@@ -131,9 +145,7 @@ def attempt_eval_records(
     ]
 
 
-def _record_point(record: EvalRunRecord, final: bool) -> EvalPoint:
-    reference = record.rl_attempt
-    assert reference is not None and reference.step is not None
+def _record_point(record: EvalRunRecord, step: int, final: bool) -> EvalPoint:
     measured = measurement_from_record(record)
     coverage = measured.coverage if measured is not None else None
     return EvalPoint(
@@ -141,7 +153,7 @@ def _record_point(record: EvalRunRecord, final: bool) -> EvalPoint:
         panel="final" if final else None,
         benchmark=record.evaluation.name,
         metric=measured.metric if measured else "score",
-        step=reference.step,
+        step=step,
         value=measured.value if measured and record.status is RunStatus.SUCCEEDED else None,
         n_scored=coverage.n_scored if coverage else None,
         n_expected=coverage.n_attempted if coverage else None,
@@ -163,11 +175,14 @@ def record_points(rounds: Iterable[EvalRound], attempt_id: str, native_run_id: s
         observed = set()
         for name, record in records.items():
             ref = record.rl_attempt if record else None
-            if ref is None or (ref.run_id, ref.attempt_id, ref.step) != (native_run_id, attempt_id, step):
+            if (
+                record is None
+                or ref is None
+                or (ref.run_id, ref.attempt_id, ref.step) != (native_run_id, attempt_id, step)
+            ):
                 unplaced.add(name)
                 continue
-            assert record is not None
-            point = _record_point(record, final)
+            point = _record_point(record, step, final)
             observed.add(point.suite)
             groups.setdefault((point.suite, final), {}).setdefault(step, {})[record.evaluation.name] = point
         missing[step, final] = unplaced, observed
@@ -198,6 +213,11 @@ def record_points(rounds: Iterable[EvalRound], attempt_id: str, native_run_id: s
             points.append(
                 EvalPoint(
                     suite=suite,
+                    suite_name=(
+                        ("Full mini" if final else "Mini-lite")
+                        if identities.keys() == (_FULL_MINI if final else _MINI_LITE)
+                        else None
+                    ),
                     panel="final" if final else None,
                     metric="benchmark_mean",
                     step=step,

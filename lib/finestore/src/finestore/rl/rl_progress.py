@@ -112,6 +112,7 @@ class EvalPoint(BaseModel):
     """One checkpoint score for an evaluation suite or a benchmark within it."""
 
     suite: Identity
+    suite_name: Identity | None = Field(default=None, exclude_if=lambda value: value is None)
     panel: Literal["final"] | None = Field(default=None, exclude_if=lambda value: value is None)
     benchmark: Identity | None = None
     metric: Identity
@@ -328,7 +329,7 @@ class AttemptSummary(BaseModel):
     wandb_url: str | None = None
     grafana_url: str | None = None
     evals: list[EvalPoint] = Field(default_factory=list, exclude_if=lambda value: not value)
-    training_steps: list[TrainingStep] | None = Field(default=None, exclude_if=lambda value: not value)
+    training_steps: list[TrainingStep] | None = Field(default=None, exclude_if=lambda value: value is None)
     result_step: Count | None = Field(default=None, exclude_if=lambda value: value is None)
     resumed_from: ResumePoint | None = Field(default=None, exclude_if=lambda value: value is None)
     grader_report: GraderReport | None = None

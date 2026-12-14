@@ -293,6 +293,7 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
                     [{"step": 5, "reward": 0.37, "update_seconds": 60}, {"step": 7, "reward": 9, "update_seconds": 900}],
                     None,
                     [
+                        {"step": 10, "reward": 9, "update_seconds": 900},
                         {"step": 11, "reward": 0.44},
                         {"step": 14, "update_seconds": 26},
                         {"step": 15, "update_seconds": 32},
@@ -301,7 +302,8 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
                 "evals": (
                     [
                         EvalPoint(
-                            suite="2026.11.30",
+                            suite="2026.12.14",
+                            suite_name="Mini-lite",
                             metric="benchmark_mean",
                             step=step,
                             value=0.3 + step / 100,
@@ -313,14 +315,14 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
                     ]
                     + [
                         EvalPoint(
-                            suite="2026.11.30",
+                            suite="2026.12.14",
                             metric="accuracy",
-                            benchmark="math",
+                            benchmark="gpqa-diamond",
                             step=step,
                             value=0.4 if segment == 0 else 0.5,
                             n_scored=3 if step == 10 else 4,
                             n_expected=4,
-                            record=f"math-{segment}" if step == steps[-1] else f"math-{segment}-initial",
+                            record=f"gpqa-{segment}" if step == steps[-1] else f"gpqa-{segment}-initial",
                         ).model_dump(mode="json")
                         for step in ((5,), (10,), (10, 15))[segment]
                     ]
@@ -341,8 +343,12 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
     chart = logical.get_by_role("group", name="Evaluation scores across steps")
     expect(chart).to_be_visible()
     expect(logical.get_by_text("Loading benchmarks…")).to_be_visible()
-    expect(chart.get_by_role("group", name="Mean raw reward").locator(".training-line")).to_have_count(2)
-    expect(chart.get_by_role("group", name="Seconds per update").locator(".training-line")).to_have_count(2)
+    for name, value in (("Mean raw reward", "0.37"), ("Seconds per update", "60")):
+        hit = chart.get_by_role("group", name=name).locator(".plot-target")
+        bounds = hit.bounding_box()
+        assert bounds is not None
+        hit.hover(position={"x": bounds["width"] * 7 / 15, "y": bounds["height"] / 2})
+        expect(page.get_by_role("tooltip")).to_contain_text(f"Step 5 · {name} {value}")
     recorded = logical.get_by_role("region", name="Recorded runs")
     for name, cells in (
         ("Mochi segment 2", ["10\N{EN DASH}15", "Running", "29", "40 elapsed so far"]),
@@ -350,7 +356,7 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
         ("Mochi segment 0", ["0\N{EN DASH}5", "Succeeded", "60", "40"]),
     ):
         row = recorded.get_by_role("row").filter(has_text=name)
-        expect(row.get_by_role("cell")).to_have_text([name, *cells])
+        expect(row.get_by_role("cell")).to_have_text([name, *cells], use_inner_text=True)
     for point in head_record["evals"]:
         if point["step"] == 15 and point["benchmark"] is None:
             point["value"] = 0.58
@@ -366,12 +372,17 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
     expect(logical.get_by_role("link", name="Evaluations for selected step")).to_have_attribute(
         "href", "/evaldash/runs?view=runs&rl_run=logical%2Fmochi-2&rl_attempt=mochi-2&rl_step=15"
     )
-    expect(logical.get_by_role("link", name="50.0%", exact=True)).to_have_attribute("href", "/evaldash/runs/math-2")
+    expect(logical.get_by_role("link", name="50.0%", exact=True)).to_have_attribute("href", "/evaldash/runs/gpqa-2")
     expect(logical.locator(".evaluation-table").get_by_text("+10.0 pp")).to_be_visible()
     expect(logical.locator(".tile").filter(has_text="Latest mini-lite")).to_contain_text("58.0%")
     chart.press("ArrowLeft")
     expect(logical.locator(".coverage-low")).to_have_text("3/4")
-    expect(page.get_by_role("tooltip")).to_contain_text("Suite version 2026.11.30")
+    expect(page.get_by_role("tooltip")).to_contain_text("Suite version 2026.12.14")
+    recorded.get_by_role("button", name="Compare", exact=True).click()
+    recorded.get_by_role("button", name="Compare Mochi segment 2").click()
+    recorded.get_by_role("button", name="Compare Mochi segment 0").click()
+    expect(page.get_by_role("dialog", name="Compare attempts")).to_be_visible()
+    page.keyboard.press("Escape")
 
     duplicate = page.request.post(api, data=record | {"run_id": "duplicate-parent", "attempt_id": "mochi-1"})
     assert duplicate.ok, duplicate.text()

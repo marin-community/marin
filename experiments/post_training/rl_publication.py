@@ -399,7 +399,8 @@ def build_record(
     started, finished = result.started_at, result.finished_at
     terminal = result.state.is_terminal
     interrupted = attempt.interruption is not None and not terminal
-    metrics = read_attempt_metrics(launch.export_root, attempt_id) if terminal or attempt.metrics_started_at else {}
+    has_metrics = terminal or attempt.metrics_started_at is not None
+    metrics = read_attempt_metrics(launch.export_root, attempt_id) if has_metrics else {}
     measured = (
         _terminal_measurements(run_output, preset, attempt, launch, evidence, inputs, metrics)
         if terminal
@@ -488,7 +489,7 @@ def build_record(
         diagnostics=measured.diagnostics,
         optimizer_steps=optimizer_steps,
         evals=evals,
-        training_steps=_training_steps(attempt, metrics) or None,
+        training_steps=_training_steps(attempt, metrics) if has_metrics else None,
         result_step=preset.recipe.layout.workload.metric_step(preset.updates) if terminal else None,
         resumed_from=(
             ResumePoint(attempt_id=attempt.parent.attempt_id, step=attempt.parent.step) if attempt.parent else None

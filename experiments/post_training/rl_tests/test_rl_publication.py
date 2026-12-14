@@ -48,6 +48,7 @@ from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_index import APPLET_ID
 from experiments.post_training.rl_index import list_attempts as read_progress_index
 from experiments.post_training.rl_measurements import lineage_gpu_hours
+from experiments.post_training.rl_presets import UPDATE_SECONDS_METRIC
 from experiments.post_training.rl_tests.fixtures import (
     FakeIris,
     FakeLauncher,
@@ -148,10 +149,10 @@ def test_publish_cli_rebuilds_stored_measurements(
         if case == "lineage":
             for step, seconds in ((1, 1800), (2, 360), (4, 720)):
                 metrics[step]["async/performance/cycle_seconds"] = seconds
-            metrics[1]["speed/update_seconds"] = 100
-            metrics[2].update({"reward/avg_raw_reward": 0.4, "speed/update_seconds": 300, "timing/step": 310})
+            metrics[1][UPDATE_SECONDS_METRIC] = 100
+            metrics[2].update({"reward/avg_raw_reward": 0.4, UPDATE_SECONDS_METRIC: 300, "timing/step": 310})
             metrics[3].update({"reward/avg_raw_reward": 0.0, "timing/step": 0.0})
-            metrics[4]["timing/step"] = 650
+            metrics[4]["reward/avg_raw_reward"] = 0.7
         write_metrics(path, metrics)
     if case == "unknown-accelerator":
         config = deepcopy(record.native.config)
@@ -221,7 +222,7 @@ def test_publish_cli_rebuilds_stored_measurements(
         assert [step.model_dump() for step in row.training_steps] == [
             {"step": 2, "reward": 0.4, "update_seconds": 300},
             {"step": 3, "reward": 0.0, "update_seconds": 0.0},
-            {"step": 4, "update_seconds": 650},
+            {"step": 4, "reward": 0.7},
         ]
     if case == "unknown-accelerator":
         assert row.compute is None

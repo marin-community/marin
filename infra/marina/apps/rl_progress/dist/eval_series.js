@@ -1,23 +1,29 @@
-import { element, fmt, grid, h100Hours, plotFrame, reservedH100Hours, showTooltip, svg, table, tile } from './progress.js';
+import { element, fmt, grid, h100Hours, plotFrame, reservedH100Hours, showTooltip, svg, table, tile, trainingSteps } from './progress.js';
 
 const LABELS = { step: 'Step', time: 'Training time', h100: 'H100-h' };
 const EDASH = '/evaldash/runs';
-const score = fmt.pct;
+const rawScore = (value) => value < 0 || value > 1;
+const score = (value) => rawScore(value) ? fmt.score(value) : fmt.pct(value);
 const signedPoints = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: 'exceptZero' });
 const change = (value) => Number.isFinite(value) ? `${signedPoints.format(100 * value)} pp` : '—';
 const pooled = (point) => !point.benchmark;
 const lowCoverage = (point, minimum = .8) => point?.n_expected > 0 && point.n_scored != null && point.n_scored < point.n_expected * minimum;
 const complete = (point) => Number.isFinite(point.value) && !lowCoverage(point, pooled(point) ? 1 : .8);
 const seriesKey = (point) => [point.suite, point.panel, point.benchmark, point.metric].join('/');
-const mini = (point) => point.suite === '2026.11.30';
 const final = (point) => point.panel === 'final';
 const version = (point) => /^\d{4}[.-]\d{2}[.-]\d{2}/.test(point.suite) ? point.suite : null;
 const suiteDetail = (point) => version(point) ? `Suite version ${version(point)}`
   : point.suite === 'eval_lite_100' ? point.attempt.evaluation_data_identity : null;
-const suiteName = (point) => mini(point) ? final(point) ? 'Full mini (23)' : 'Mini-lite (16)'
-  : point.suite === 'eval_lite_100' ? 'EvalLite 100' : version(point) ? 'Checkpoint evaluation' : point.suite;
+function miniName(point) {
+  const pool = pooled(point) ? point : point.attempt?.evals.find((row) => pooled(row) && row.suite === point.suite && row.panel === point.panel);
+  const count = final(point) ? 23 : 16;
+  const name = final(point) ? 'Full mini' : 'Mini-lite';
+  return pool?.suite_name === name || point.suite === '2026.11.30' && pool?.n_expected === count ? `${name} (${count})` : null;
+}
+const suiteName = (point) => miniName(point)
+  ?? (point.suite === 'eval_lite_100' ? 'EvalLite 100' : version(point) ? 'Checkpoint evaluation' : point.suite);
 const chartLabel = (point) => [suiteName(point), point.benchmark ?? (point.metric === 'benchmark_mean' ? null : point.metric.replaceAll('_', ' ')),
-  final(point) && !mini(point) ? 'Final' : null].filter(Boolean).join(' · ');
+  final(point) && !miniName(point) ? 'Final' : null].filter(Boolean).join(' · ');
 const groupBy = (rows, key) => {
   const groups = new Map();
   for (const row of rows) {
@@ -49,8 +55,7 @@ function project(chains, axis, benchmark, expanded) {
         abandoned: attempt.through_step != null && point.step > attempt.through_step });
       const points = (attempt.evals ?? []).filter((point) => pooled(point)
         || !index && benchmark && seriesKey(point) === seriesKey(benchmark));
-      const training = expanded ? (attempt.training_steps ?? []).map(adapt)
-        .filter((step) => !step.abandoned && Number.isFinite(step.x)) : [];
+      const training = expanded ? trainingSteps(attempt).map(adapt).filter((step) => Number.isFinite(step.x)) : [];
       return { index, attempt, position, points: points.map(adapt), training };
     });
   }).flat();
@@ -100,6 +105,7 @@ function benchmarks(container, points, selected, columns, redraw) {
     return button;
   });
   const rows = points.map((entries) => {
+    entries.sort((a, b) => a.step - b.step);
     const current = entries.find((row) => row.step === selected.step && row.attempt === selected.attempt && !row.abandoned);
     const protocol = (current ?? entries.at(-1)).comparability;
     const comparable = entries.filter((row) => !row.abandoned && complete(row) && row.comparability === protocol);
@@ -114,6 +120,7 @@ function benchmarks(container, points, selected, columns, redraw) {
   });
   const sparklines = [];
   container.replaceChildren(table(head, rows.map(({ entries, first, best, current, delta }) => {
+    const raw = entries.some(({ value }) => rawScore(value)), format = raw ? fmt.score : fmt.pct;
     const label = element('button', entries[0].benchmark, { class: 'text-link' });
     label.onclick = () => redraw(entries[0]);
     const spark = svg('svg', { class: 'progress-chart sparkline', viewBox: '0 0 90 26', preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Score history' });
@@ -125,11 +132,11 @@ function benchmarks(container, points, selected, columns, redraw) {
       const y = (value) => 23 - 20 * (value - lo) / (hi - lo || 1);
       plotLines(spark, entries, x, y, 3, 23, false, true);
     });
-    const result = current?.record ? element('a', score(current.value), { href: `${EDASH}/${encodeURIComponent(current.record)}` }) : score(current?.value);
+    const result = current?.record ? element('a', format(current.value), { href: `${EDASH}/${encodeURIComponent(current.record)}` }) : format(current?.value);
     const coverage = current?.n_expected ? `${current.n_scored ?? '—'}/${current.n_expected}` : '—';
-    return [label, result, spark, change(delta),
+    return [label, result, spark, raw ? fmt.score(delta) : change(delta),
       lowCoverage(current) ? element('span', coverage, { class: 'coverage-low', title: 'Below 80% coverage' }) : coverage,
-      score(first?.value), score(best?.value), fmt.pct(current?.truncated)];
+      format(first?.value), format(best?.value), fmt.pct(current?.truncated)];
   }), { className: 'evaluation-table', columns: [1, 3, 4, 5, 6, 7] }));
   let next = 0;
   requestAnimationFrame(function drawSparklines() {
@@ -141,13 +148,15 @@ function benchmarks(container, points, selected, columns, redraw) {
 
 function runTiles(segments, summary) {
   const rounds = [...groupBy(summary, seriesKey).values()].map(lastPerStep).filter((points) => points.length);
-  const main = rounds.find(([point]) => mini(point) && !final(point))
-    ?? rounds.find(([point]) => point.metric === 'family_mean') ?? rounds.find(([point]) => !final(point));
-  const mainLabel = main?.length && mini(main[0]) ? 'mini-lite' : 'score';
+  const full = rounds.find(([point]) => miniName(point) && final(point));
+  const interim = rounds.find(([point]) => miniName(point) && !final(point));
+  const hasMini = Boolean(full || interim);
+  const main = hasMini ? interim : rounds.find(([point]) => point.metric === 'family_mean')
+    ?? rounds.find(([point]) => !final(point)) ?? rounds[0];
+  const mainLabel = hasMini ? 'mini-lite' : 'score';
   const finished = main?.filter(complete), latest = finished?.at(-1);
   const comparable = finished?.filter((point) => point.comparability === latest?.comparability) ?? [];
   const best = comparable.reduce((a, b) => a == null || b.value > a.value ? b : a, null);
-  const full = rounds.find(([point]) => mini(point) && final(point));
   const fullLatest = full?.filter(complete).at(-1);
   const step = (point) => point ? `Step ${point.step}` : 'No complete round';
   const reservations = segments.map(({ attempt }) => reservedH100Hours(attempt));
@@ -155,10 +164,10 @@ function runTiles(segments, summary) {
   const running = segments.some(({ attempt }, index) => attempt.status === 'running' && Number.isFinite(reservations[index]));
   const count = (points) => new Set(points.map((point) => point.step)).size;
   return [
-    ...(main ? [tile(`Latest ${mainLabel}`, score(latest?.value), latest
-      ? `${step(latest)} · ${change(latest.value - comparable[0].value)}` : step(latest)),
+    ...(hasMini || main ? [tile(`Latest ${mainLabel}`, score(latest?.value), latest
+      ? `${step(latest)} · ${(rawScore(latest.value) ? fmt.score : change)(latest.value - comparable[0].value)}` : step(latest)),
     tile(`Best ${mainLabel}`, score(best?.value), step(best))] : []),
-    ...(full || mainLabel === 'mini-lite' ? [tile('Latest full mini', score(fullLatest?.value), step(fullLatest))] : []),
+    ...(hasMini ? [tile('Latest full mini', score(fullLatest?.value), step(fullLatest))] : []),
     tile('Compute', fmt.number(reserved.length ? reserved.reduce((a, b) => a + b) : null),
       `Reserved H100-h${running ? ' · includes elapsed' : ''}`),
     tile('Evaluated steps', String(count(rounds.flat())), `${count(rounds.flat().filter((point) => !complete(point)))} incomplete`),
@@ -319,15 +328,15 @@ export function drawSeries(container, chains, options = {}) {
       legend.append(action, element('span', primary.at(-1).attempt.label));
     }
     if (options.expanded && displayed.length) legend.append(action);
-    const isMini = primaryDrawn.some((point) => mini(point) && !final(point));
+    const isMini = primaryDrawn.some((point) => miniName(point) && !final(point));
     figures.replaceChildren(...(options.runLink ? [element('h3', `${options.presetTitle} · ${isMini ? 'mini-lite score' : 'evaluation scores'} over steps`),
-      element('p', isMini ? 'Mean benchmark primary score (%)' : 'Evaluation score (%)', { class: 'note' })] : []), chart, legend);
+      element('p', isMini ? 'Mean benchmark primary score (%)' : 'Evaluation score', { class: 'note' })] : []), chart, legend);
     function focus(point, event) {
       if (!point) return;
       move(point.x);
       const first = summary.find((row) => seriesKey(row) === seriesKey(point) && row.comparability === point.comparability
         && !row.abandoned && complete(row));
-      const gain = first && complete(point) ? ` · Change ${change(point.value - first.value)}` : '';
+      const gain = first && complete(point) ? ` · Change ${(rawScore(point.value) ? fmt.score : change)(point.value - first.value)}` : '';
       const units = point.n_expected != null ? `\n${point.n_scored ?? '—'} of ${point.n_expected} ${point.metric === 'benchmark_mean' ? 'benchmarks' : 'graded'}` : '';
       const detail = suiteDetail(point);
       showTooltip(chart, `Step ${point.step} · ${chartLabel(point)} · ${score(point.value)}${gain}${units}${complete(point) ? '' : ' · Incomplete'}${detail ? `\n${detail}` : ''}`,

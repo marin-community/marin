@@ -1,6 +1,6 @@
 import { attemptKey, chartTooltips, controlHistory, element, external, failureReason, fmt, formatBytes,
   deviation, h100Hours, idleShare, meter, metricDescriptor, phaseClass, PHASES, resultMetric, series, setGb200H100Equivalent,
-  reservedH100Hours, showProgress, statusLabel, table, themePreference } from './progress.js';
+  reservedH100Hours, showProgress, statusLabel, table, themePreference, trainingSteps } from './progress.js';
 import { configurationTable, presetName, readView, showComparison, showHealth, showPreset, showWeekly } from './tracker_views.js';
 
 const $ = (id) => document.getElementById(id);
@@ -104,8 +104,8 @@ const route = (run, state = hashParams()) => `#${attemptParams(run)}&` + changeR
   view: activeView === 'run' ? 'runs' : state.get('view') ?? activeView, run: null, attempt: null,
 }, new URLSearchParams(state));
 const runPageLink = (run) => '#' + new URLSearchParams({ view: 'run', run: run.run_id, attempt: run.attempt_id });
-const readEvals = (run, signal, { ancestors = false, pooled = false } = {}) => readView(`evals?${new URLSearchParams({
-  run_id: run.run_id, attempt_id: run.attempt_id, ancestors, pooled,
+const readEvals = (run, signal, { ancestors = false, pooled = false, training = true } = {}) => readView(`evals?${new URLSearchParams({
+  run_id: run.run_id, attempt_id: run.attempt_id, ...(training ? {} : { training }), ancestors, pooled,
 })}`, { signal });
 function updateRoute(values) {
   replaceHash(changeRoute(values));
@@ -285,27 +285,34 @@ async function showDetails(run) {
 
 const scoreAxes = () => ({ axes: true, axis: hashParams().get('rx') ?? 'step', changeAxis: (rx) => replaceHash(changeRoute({ rx })) });
 
-const lastStep = (attempt) => attempt.through_step ?? Math.max(attempt.optimizer_steps ?? 0, attempt.resumed_from?.step ?? 0,
-  ...attempt.evals.map(({ step }) => step), ...(attempt.training_steps ?? []).map(({ step }) => step));
+const lastStep = (attempt) => attempt.through_step ?? attempt.optimizer_steps ?? Math.max(attempt.resumed_from?.step ?? 0,
+  ...attempt.evals.map(({ step }) => step), ...trainingSteps(attempt).map(({ step }) => step));
 
-function recordedAttempts(attempts, openAttempt) {
+function recordedAttempts(attempts, openAttempt, compact) {
   const now = Date.now();
   return table(['Attempt', 'Steps', 'Status', 's/update', 'Reserved H100-h'], attempts.map((attempt) => {
     const link = element('a', attempt.label ?? attempt.attempt_id, { href: route(attempt), class: 'run-name',
       title: attempt.attempt_id, 'aria-label': `Details for ${attempt.label ?? attempt.attempt_id}` });
-    link.onclick = (event) => { event.preventDefault(); openAttempt(attempt); };
+    link.onclick = (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      openAttempt(attempt);
+    };
+    const name = element('span');
+    name.append(link);
+    if (attempts.length > 1) name.append(' ', comparePick(attempt));
     const start = attempt.resumed_from?.step ?? 0;
-    const steps = attempt.training_steps ?? [];
     const end = lastStep(attempt);
-    const times = steps.filter((row) => row.step <= end && Number.isFinite(row.update_seconds))
-      .map((row) => row.update_seconds).sort((a, b) => a - b);
+    const times = trainingSteps(attempt).map(({ update_seconds }) => update_seconds).filter(Number.isFinite).sort((a, b) => a - b);
     const median = times.length ? (times[Math.floor((times.length - 1) / 2)] + times[Math.floor(times.length / 2)]) / 2 : null;
-    const mean = !attempt.resumed_from && end === attempt.optimizer_steps ? attempt.points?.trainer_seconds?.[0] : null;
-    const rate = element('span', fmt.oneDecimal(median ?? mean), { title: median == null ? 'Recorded mean' : 'Median of recorded updates' });
+    const mean = !attempt.resumed_from && end === attempt.optimizer_steps
+      ? (attempt.points ?? compact.get(attemptKey(attempt))?.points)?.trainer_seconds?.[0] : null;
+    const rate = element('span', fmt.oneDecimal(median ?? mean),
+      Number.isFinite(median ?? mean) ? { title: median == null ? 'Recorded mean' : 'Median of recorded updates' } : {});
     const hours = reservedH100Hours(attempt, now);
     const reserved = element('span', fmt.number(hours));
     if (attempt.status === 'running' && Number.isFinite(hours)) reserved.append(element('span', ' elapsed so far', { class: 'note' }));
-    return [link, `${start}–${end}`, statusLabel(attempt), rate, reserved];
+    return [name, `${start}–${end}`, statusLabel(attempt), rate, reserved];
   }), { className: 'recorded-attempts', columns: [3, 4] });
 }
 
@@ -325,26 +332,39 @@ function showRunPage(run) {
     ...(config ? [config] : []), element('p', 'Loading evaluation series…', { role: 'status' }));
   void Promise.all([readEvals(run, request.signal, { ancestors: true, pooled: true }), import('./eval_series.js')]).then(async ([{ attempts }, { drawSeries }]) => {
     if (request.signal.aborted) return;
-    const head = attempts[0];
     const figure = element('div');
     const recorded = element('section', null, { 'aria-label': 'Recorded runs', class: 'recorded-runs' });
+    const summary = element('p', null, { class: 'note' });
     const loading = element('p', 'Loading benchmarks…', { role: 'status' });
-    target.lastChild.replaceWith(element('p', `${attempts.length} attempts · ${statusLabel(run).textContent}`
-      + ` · Step ${lastStep(head)} of ${run.planned_updates ?? '—'}`, { class: 'note' }), figure, loading, recorded);
+    target.lastChild.replaceWith(summary, figure, loading, recorded);
     const compact = new Map(runs.map((row) => [attemptKey(row), row]));
     const openAttempt = (attempt) => showDetails(compact.get(attemptKey(attempt)) ?? attempt);
-    const showRecorded = (rows) => recorded.replaceChildren(element('h3', 'Recorded runs'), recordedAttempts(rows, openAttempt));
+    const showRecorded = (rows) => {
+      const head = rows[0], heading = element('div', null, { class: 'actions' });
+      summary.textContent = `${rows.length} attempts · ${statusLabel(head).textContent} · Step ${lastStep(head)} of ${head.planned_updates ?? '—'}`;
+      heading.append(element('h3', 'Recorded runs'));
+      if (rows.length > 1) {
+        const compare = element('button', 'Compare', { 'data-compare-action': '', 'aria-pressed': String(Boolean(comparisons)) });
+        compare.onclick = () => setComparison(!comparisons);
+        heading.append(compare);
+      }
+      recorded.replaceChildren(heading, recordedAttempts(rows, openAttempt, compact));
+    };
     showRecorded(attempts);
     const showBenchmarks = drawSeries(figure, [attempts], {
       ...scoreAxes(), expanded: true, pending: true, attemptLink: (attempt) => route(attempt), openAttempt,
     });
     await new Promise(afterPaint);
     if (request.signal.aborted) return;
-    const { attempts: full } = await readEvals(run, request.signal, { ancestors: true });
+    const { attempts: details } = await readEvals(run, request.signal, { ancestors: true, training: false });
     if (request.signal.aborted) return;
+    const revised = details.length !== attempts.length || details.some((row, index) => row.revision !== attempts[index]?.revision);
+    const full = revised ? (await readEvals(run, request.signal, { ancestors: true })).attempts : details;
+    if (request.signal.aborted) return;
+    if (!revised) for (const [index, row] of full.entries()) row.training_steps = attempts[index].training_steps;
     loading.remove();
+    if (revised || full.some((row, index) => lastStep(row) !== lastStep(attempts[index]))) showRecorded(full);
     showBenchmarks(full);
-    if (full.length !== attempts.length || full.some((row, index) => row.revision !== attempts[index]?.revision)) showRecorded(full);
   }).catch((error) => { if (!request.signal.aborted) showError(error); });
 }
 function followHash() {
@@ -375,6 +395,7 @@ function followHash() {
   const view = params.get('view') ?? (Object.entries(URL_CONTROLS).some(([key, [id]]) => params.has(key) && $(id).closest('#run-filters')) ? 'runs' : 'overview');
   if (view === 'runs' && !params.has('view')) { params.set('view', view); replaceHash(params); }
   if (view !== activeView) {
+    if (activeView === 'run' && comparisons) setComparison(false);
     activeView = ['preset', 'runs', 'run'].includes(view) ? view : 'overview';
     if (activeView !== 'run') {
       logicalRun?.request.abort();
@@ -385,7 +406,7 @@ function followHash() {
     tableObserver.unobserve($('runs-panel'));
     if (activeView === 'preset') tableObserver.observe($('runs-panel'));
   }
-  if (comparisons && !['preset', 'runs'].includes(activeView)) setComparison(false);
+  if (comparisons && !['preset', 'runs', 'run'].includes(activeView)) setComparison(false);
   for (const button of document.querySelectorAll('.tracker-nav button[data-view]')) {
     const current = button.dataset.view === activeView;
     if (current !== button.hasAttribute('aria-current')) button.ariaCurrent = current ? 'page' : null;
@@ -709,10 +730,7 @@ function runRow(run, history, params) {
   const settings = run.settings?.join(' · ');
   name.append(heading);
   if (settings) name.append(element('div', settings, { class: 'run-settings mono', title: settings }));
-  const pick = element('button', 'Select', { class: 'compare-pick text-link', 'aria-label': `Compare ${run.label}`,
-    'data-attempt-key': attemptKey(run) });
-  indicatePick(pick);
-  pick.onclick = () => pickAttempt(run);
+  const pick = comparePick(run);
   heading.append(element('span', [run.user, run.branch].filter(Boolean).join(' · '), { class: 'note' }));
   const reason = failureReason(run);
   const links = attemptLinks(run);
@@ -835,6 +853,13 @@ function indicatePick(button) {
   const picked = comparisons?.length && attemptKey(comparisons[0]) === button.dataset.attemptKey;
   button.setAttribute('aria-pressed', String(Boolean(picked)));
   button.textContent = picked ? 'Selected' : 'Select';
+}
+function comparePick(run) {
+  const pick = element('button', 'Select', { class: 'compare-pick text-link', 'aria-label': `Compare ${run.label}`,
+    'data-attempt-key': attemptKey(run) });
+  indicatePick(pick);
+  pick.onclick = () => pickAttempt(run);
+  return pick;
 }
 async function pickAttempt(run) {
   if (!comparisons || comparisons.some((picked) => attemptKey(run) === attemptKey(picked))) return;

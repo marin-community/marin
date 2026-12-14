@@ -112,7 +112,7 @@ _EVAL_CHAIN = text(
         CASE WHEN :pooled THEN jsonb_path_query_array(analysis -> 'evals', '$[*] ? (!exists(@.benchmark))')
              ELSE record -> 'evals' END AS evals,
         record -> 'compute' AS compute, record -> 'optimizer_steps' AS optimizer_steps,
-        CASE WHEN :ancestors THEN record -> 'training_steps' END AS training_steps,
+        CASE WHEN :ancestors AND :training THEN record -> 'training_steps' END AS training_steps,
         CASE WHEN NOT (record ? 'evals') AND record ? 'evaluations' THEN record END AS legacy
     FROM rl_runs JOIN lineage USING (run_id, attempt_id)
 """
@@ -583,11 +583,25 @@ def create_api(services):
         return row["config"]
 
     @api.get("/evals")
-    def evals(request: Request, run_id: str, attempt_id: str, ancestors: bool = True, pooled: bool = False):
+    def evals(
+        request: Request,
+        run_id: str,
+        attempt_id: str,
+        ancestors: bool = True,
+        pooled: bool = False,
+        training: bool = True,
+    ):
         with engine.connect() as connection:
             rows = (
                 connection.execute(
-                    _EVAL_CHAIN, {"run_id": run_id, "attempt_id": attempt_id, "ancestors": ancestors, "pooled": pooled}
+                    _EVAL_CHAIN,
+                    {
+                        "run_id": run_id,
+                        "attempt_id": attempt_id,
+                        "ancestors": ancestors,
+                        "pooled": pooled,
+                        "training": training,
+                    },
                 )
                 .mappings()
                 .all()
@@ -604,7 +618,7 @@ def create_api(services):
             }
             if row["compute"] is not None:
                 item["compute"] = row["compute"]
-            if row["training_steps"] is not None:
+            if row["training_steps"]:
                 item["training_steps"] = row["training_steps"]
             if row["legacy"]:
                 try:
