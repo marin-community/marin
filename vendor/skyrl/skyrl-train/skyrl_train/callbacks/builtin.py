@@ -62,6 +62,7 @@ from .base import (
     TrainerControl,
     TrainerState,
     checkpoint_save_allowed,
+    checkpoint_start_step,
     validate_save_after_fraction,
 )
 from .types import (
@@ -133,17 +134,20 @@ class CheckpointCallback(TrainerCallback):
         self.save_on_train_end = save_on_train_end
         self.save_after_fraction = save_after_fraction
 
+    def active_interval(self, step: int, total_steps: int) -> int | None:
+        """Return the save interval once checkpointing is enabled at this step."""
+        if self.save_steps > 0 and step >= checkpoint_start_step(total_steps, self.save_after_fraction):
+            return self.save_steps
+        return None
+
     def on_step_end(
         self,
         state: TrainerState,
         control: TrainerControl,
         **kwargs,
     ) -> Optional[TrainerControl]:
-        if (
-            self.save_steps > 0
-            and state.global_step % self.save_steps == 0
-            and checkpoint_save_allowed(state, self.save_after_fraction)
-        ):
+        interval = self.active_interval(state.global_step, state.total_steps)
+        if interval is not None and state.global_step % interval == 0:
             control.should_save = True
         return control
 
@@ -153,7 +157,7 @@ class CheckpointCallback(TrainerCallback):
         control: TrainerControl,
         **kwargs,
     ) -> Optional[TrainerControl]:
-        if self.save_on_train_end and self.save_steps > 0 and checkpoint_save_allowed(state, self.save_after_fraction):
+        if self.save_on_train_end and self.active_interval(state.global_step, state.total_steps) is not None:
             control.should_save = True
         return control
 

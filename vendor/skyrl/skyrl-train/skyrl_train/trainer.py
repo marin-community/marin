@@ -109,6 +109,7 @@ from skyrl_train.checkpoint_listing import (
     best_checkpoint_step,
     cleanup_old_checkpoints,
     extract_step_from_path,
+    list_checkpoint_dirs,
     periodic_checkpoint_steps,
 )
 from skyrl_train.utils.trainer_utils import (
@@ -2945,19 +2946,21 @@ class RayPPOTrainer:
                 with io.open_file(latest_checkpoint_file, "r") as f:
                     ckpt_iteration = int(f.read().strip())
                 checkpoint_path = os.path.join(self.cfg.trainer.ckpt_path, f"{GLOBAL_STEP_PREFIX}{ckpt_iteration}")
-                # A corrupt or incomplete current-run checkpoint must still fail validation.
                 validate_consistency_for_latest_checkpoint(
-                    self.cfg.trainer.ckpt_path,
-                    ckpt_iteration,
-                    checkpoint_path,
-                    latest_checkpoint_file,
-                    self.cfg.trainer.ckpt_interval,
+                    self.cfg.trainer.ckpt_path, ckpt_iteration, latest_checkpoint_file
                 )
             elif not self.cfg.trainer.get("resume_path"):
-                logger.warning(
-                    f"resume_mode=latest found no checkpoint marker at {latest_checkpoint_file}; "
-                    "starting training from global_step 0"
-                )
+                root = self.cfg.trainer.ckpt_path
+                directories = list_checkpoint_dirs(root, strict=True) if io.exists(root) else []
+                if directories:
+                    logger.error(
+                        "Found {checkpoint_dir} but no checkpoint marker at {marker}. Cannot recover these updates. "
+                        "Starting training from global_step 0.",
+                        checkpoint_dir=max(directories, key=extract_step_from_path),
+                        marker=latest_checkpoint_file,
+                    )
+                else:
+                    logger.info("No checkpoint at {}. Starting training from global_step 0.", root)
                 return 0, None
         if checkpoint_path is None:
             # Get and validate resume path

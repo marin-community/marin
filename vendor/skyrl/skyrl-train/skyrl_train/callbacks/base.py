@@ -27,10 +27,15 @@ def validate_save_after_fraction(save_after_fraction: float) -> None:
         raise ValueError("save_after_fraction must be between 0 and 1")
 
 
+def checkpoint_start_step(total_steps: int, save_after_fraction: float) -> int:
+    """Return the first step eligible for checkpoint writes."""
+    validate_save_after_fraction(save_after_fraction)
+    return math.ceil(save_after_fraction * total_steps)
+
+
 def checkpoint_save_allowed(state: "TrainerState", save_after_fraction: float) -> bool:
     """Allow checkpoint writes after the configured fraction of planned updates."""
-    validate_save_after_fraction(save_after_fraction)
-    return state.global_step >= math.ceil(save_after_fraction * state.total_steps)
+    return state.global_step >= checkpoint_start_step(state.total_steps, save_after_fraction)
 
 
 class AtomicStepCounter:

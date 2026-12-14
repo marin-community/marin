@@ -197,6 +197,7 @@ async def test_periodic_checkpoint_can_be_selected_on_write_once_storage(tmp_pat
         trainer.distillation_scored_tokens_total = 0
         trainer.colocate_all = False
         trainer.resume_mode = ResumeMode.LATEST
+        trainer.total_training_steps = 1
         trainer.callback_handler = CallbackHandler(create_callbacks_from_config(config))
         trainer._control = TrainerControl()
         return trainer

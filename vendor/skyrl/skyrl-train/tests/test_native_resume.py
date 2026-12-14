@@ -3,12 +3,13 @@
 import pickle
 from pathlib import Path
 
+import loguru
 import pytest
 import ray
 import torch
 import torch.distributed as dist
 
-from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
+from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX, LATEST_CHECKPOINT_FILE
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
 from skyrl_train.rollouts.context import TrainingContextState
@@ -158,6 +159,55 @@ def test_bad_own_checkpoint_never_falls_back_to_seed(tmp_path, trainer_factory, 
 
     with pytest.raises(error):
         trainer_factory(output, seed).load_checkpoints()
+
+
+def _write_unfinished_save(root: Path, step: int) -> None:
+    policy = root / f"{GLOBAL_STEP_PREFIX}{step}/policy"
+    policy.mkdir(parents=True)
+    (policy / "shard.distcp").write_bytes(b"partial")
+
+
+@pytest.mark.parametrize(
+    "unfinished",
+    [[10], [10, 11], [10, 15]],
+    ids=["interrupted", "failed-then-best", "failed-then-periodic"],
+)
+def test_latest_resumes_committed_step_past_unfinished_saves(tmp_path, trainer_factory, unfinished):
+    # Training continues past a failed save, so a retry can find several unfinished saves after the marker.
+    writer = trainer_factory(tmp_path)
+    writer.policy_model.update()
+    committed = writer.policy_model.save(tmp_path, 5)
+    for step in unfinished:
+        _write_unfinished_save(tmp_path, step)
+
+    retry = trainer_factory(tmp_path)
+    assert retry.load_checkpoints() == (5, str(committed))
+    assert next_prompt_index(retry) == 1
+    torch.testing.assert_close(retry.policy_model.model.weight, writer.policy_model.model.weight)
+
+
+def test_latest_rejects_a_later_checkpoint_with_trainer_state(tmp_path, trainer_factory):
+    writer = trainer_factory(tmp_path)
+    writer.policy_model.save(tmp_path, 10)
+    writer.policy_model.save(tmp_path, 5)
+    with pytest.raises(ValueError, match=r"later steps \[10\] have trainer state"):
+        trainer_factory(tmp_path).load_checkpoints()
+
+
+def test_latest_reports_lost_progress_after_interrupted_first_save(tmp_path, trainer_factory):
+    policy = tmp_path / f"{GLOBAL_STEP_PREFIX}5/policy"
+    policy.mkdir(parents=True)
+    (policy / "shard.distcp").write_bytes(b"partial")
+    errors = []
+    sink = loguru.logger.add(lambda message: errors.append(message.record["extra"]), level="ERROR")
+    try:
+        assert trainer_factory(tmp_path).load_checkpoints() == (0, None)
+    finally:
+        loguru.logger.remove(sink)
+    assert any(
+        error.get("checkpoint_dir") == policy.parent.name and error.get("marker") == str(tmp_path / LATEST_CHECKPOINT_FILE)
+        for error in errors
+    )
 
 
 def test_missing_starting_checkpoint_is_an_error(tmp_path, trainer_factory):
