@@ -66,7 +66,6 @@ def test_wrong_answer_scores_zero(tests_dir, workspace):
         ("complex_arithmetic", 0, "NaN"),
         ("game_of_life_halting", 0, "definitely wrong"),
         ("game_of_life_halting", 2, "False"),
-        ("propositional_logic", 1, "P \u2228 Q"),
         ("puzzle24", 0, "1*2*3*4"),
     ],
 )
@@ -75,6 +74,115 @@ def test_reasoning_gym_constant_reply_scores_zero_and_reference_scores_one(datas
     reference = entry["answer"] or entry["metadata"]["example_answer"]
     assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, constant_reply) == 0.0
     assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, reference) == 1.0
+
+
+def test_propositional_logic_reference_and_constant_reply():
+    # Row 4 of the seed-42 data: the premises are P, (P iff Q) and P, and the stored
+    # example (Q ∧ Q) is a conclusion that combines them. A disjunction over an entailed atom does not.
+    entry = reasoning_gym.create_dataset("propositional_logic", size=5, seed=42)[4]
+    score = grade_reasoning_gym.score_reasoning_gym_answer
+    assert score("propositional_logic", entry, "P \u2228 Q") == 0.0
+    assert score("propositional_logic", entry, entry["metadata"]["example_answer"]) == 1.0
+
+
+def propositional_entry(premises, variables, example_answer):
+    return {
+        "answer": None,
+        "metadata": {
+            "source_dataset": "propositional_logic",
+            "premises": premises,
+            "variables": variables,
+            "example_answer": example_answer,
+        },
+    }
+
+
+def test_propositional_logic_scores_a_conclusion_that_combines_the_premises():
+    entry = propositional_entry(["P", "Q"], ["P", "Q"], "(P ∧ Q)")
+    assert grade_reasoning_gym.score_reasoning_gym_answer("propositional_logic", entry, "P ∧ Q") == 1.0
+
+
+def test_propositional_logic_scores_equivalent_spellings_of_one_conclusion():
+    # Round 12 of the issue: a reply equivalent to the stored example in a different text form is
+    # still correct, and the same conclusion may commute or use a different but equivalent operator.
+    entry = propositional_entry(["(P \u2228 (Q ∧ R))"], ["P", "Q", "R"], "(R \u2228 P)")
+    score = grade_reasoning_gym.score_reasoning_gym_answer
+    assert score("propositional_logic", entry, "P \u2228 R") == 1.0
+    assert score("propositional_logic", entry, "(R \u2228 P)") == 1.0
+    entry = propositional_entry(["(¬P \u2228 (Q ∧ R))"], ["P", "Q", "R"], "(¬P \u2228 Q)")
+    assert score("propositional_logic", entry, "P → Q") == 1.0
+    assert score("propositional_logic", entry, "(¬P \u2228 Q)") == 1.0
+    entry = propositional_entry(["(P → (Q ↔ S))", "P"], ["P", "Q", "S"], "(Q ↔ S)")
+    assert score("propositional_logic", entry, "(Q ↔ S)") == 1.0
+    assert score("propositional_logic", entry, "(S ↔ Q)") == 1.0
+
+
+def test_propositional_logic_rejects_the_disjunction_exploit():
+    # The issue's original exploit: a disjunction naming an atom the premises entail. Row 0 of the
+    # generator's seed-42 data has the premises R and Q and the example (Q ↔ R).
+    entry = propositional_entry(["R", "Q"], ["P", "Q", "R"], "(Q ↔ R)")
+    score = grade_reasoning_gym.score_reasoning_gym_answer
+    for reply in ["P \u2228 Q", "Q \u2228 R", "R \u2228 P"]:
+        assert score("propositional_logic", entry, reply) == 0.0
+
+
+def test_propositional_logic_rejects_premise_restatements_and_subset_conclusions():
+    score = grade_reasoning_gym.score_reasoning_gym_answer
+    # Round 9 of the issue: the premises carry one atom, so every valid conclusion follows from a
+    # single premise and no reply carries inference signal.
+    entry = propositional_entry(["P", "P", "P", "((P → Q) \u2228 (Q → P))"], ["P", "Q"], "(Q \u2228 P)")
+    for reply in ["P", "(P \u2228 Q)", "(Q → P)"]:
+        assert score("propositional_logic", entry, reply) == 0.0
+    # Round 7 of the issue: the stored example restates the premise S, while the model's reply
+    # combines both premises.
+    entry = propositional_entry(["(Q ↔ P)", "S"], ["P", "Q", "R", "S"], "(S \u2228 S)")
+    assert score("propositional_logic", entry, "(S \u2228 S)") == 0.0
+    assert score("propositional_logic", entry, "(Q ↔ P) ∧ S") == 1.0
+    # The second round-7 row: the stored example restates the premise (Q → P).
+    entry = propositional_entry(["(Q → P)", "P", "(P \u2228 P)", "Q"], ["P", "Q"], "(¬Q \u2228 P)")
+    for reply in ["P", "(¬Q \u2228 P)", "P \u2228 Q"]:
+        assert score("propositional_logic", entry, reply) == 0.0
+
+
+def test_propositional_logic_rejects_a_tautology():
+    entry = propositional_entry(["P", "Q"], ["P", "Q"], "(P ∧ Q)")
+    assert grade_reasoning_gym.score_reasoning_gym_answer("propositional_logic", entry, "P \u2228 ¬P") == 0.0
+
+
+def test_propositional_logic_rejects_every_reply_when_the_premises_are_contradictory():
+    # From premises no assignment satisfies, every formula follows, so no reply carries signal.
+    entry = propositional_entry(["P", "¬P"], ["P", "Q"], "(Q ↔ P)")
+    score = grade_reasoning_gym.score_reasoning_gym_answer
+    for reply in ["P ∧ Q", "P", "P ∧ ¬P", "Q → P"]:
+        assert score("propositional_logic", entry, reply) == 0.0
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["", "   ", "p", "PQ", "P + Q", "1", "The answer is P", "P.", "Z", "definitely wrong"],
+)
+def test_propositional_logic_fails_closed_on_unparseable_or_foreign_replies(reply):
+    entry = propositional_entry(["P", "Q"], ["P", "Q"], "(P ∧ Q)")
+    assert grade_reasoning_gym.score_reasoning_gym_answer("propositional_logic", entry, reply) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("premises", "variables", "example_answer", "message"),
+    [
+        (["P"], ["P"], None, "example answer"),
+        (["P"], ["P"], "  ", "example answer"),
+        (None, ["P"], "P", "premise formulas"),
+        ([], ["P"], "P", "premise formulas"),
+        (["not a formula"], ["P"], "P", "premise is not a propositional formula"),
+        (["Z"], ["P"], "P", "atom outside the entry's atom list"),
+        (["P"], None, "P", "atom list"),
+        (["P"], ["p"], "P", "atom list"),
+    ],
+)
+def test_propositional_logic_malformed_entries_are_invalid_tasks(premises, variables, example_answer, message):
+    entry = propositional_entry(premises, variables, example_answer)
+    with pytest.raises(InvalidTask, match=message):
+        grade_reasoning_gym.score_reasoning_gym_answer("propositional_logic", entry, "P")
 
 
 @pytest.mark.parametrize(

@@ -1,7 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Targeted repairs for Reasoning Gym 0.1.25 scorers."""
+"""Targeted repairs for Reasoning Gym 0.1.25 scorers.
+
+The ``propositional_logic`` scorer grades "a correct conclusion" by entailment: a reply scores the
+full reward only when it parses as a formula over the entry's atoms, the premises are satisfiable,
+the premises entail it by truth table, it is not a tautology, and it is not a trivial consequence --
+it states no premise and no proper subset of the premises already entails it. Everything else,
+including an ambiguous or unparseable reply, scores 0.
+"""
 
 import ast
 import builtins
@@ -11,8 +18,10 @@ import math
 import re
 import types
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from fractions import Fraction
+from itertools import product
 
 import sympy
 
@@ -193,19 +202,239 @@ REPAIRED_SCORERS = types.MappingProxyType(
 )
 
 
-def _formula_text(formula: str) -> str:
-    """Ignore spaces and redundant outer parentheses, preserving operator and operand order."""
-    formula = re.sub(r"\s+", "", formula)
-    while formula.startswith("(") and formula.endswith(")"):
-        depth = 0
-        for position, character in enumerate(formula):
-            depth += (character == "(") - (character == ")")
-            if depth == 0 and position != len(formula) - 1:
-                return formula
-        if depth != 0:
-            return formula
-        formula = formula[1:-1]
+type Formula = FormulaAtom | FormulaTree
+
+
+@dataclass(frozen=True)
+class FormulaAtom:
+    """A propositional atom, one uppercase letter."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class FormulaTree:
+    """A connective over subformulas. Only ``¬`` may lack a right operand."""
+
+    operator: str
+    left: Formula
+    right: Formula | None = None
+
+
+def _parse_formula(text: str) -> Formula:
+    """Parse a propositional formula in the generator's notation, or raise ``ValueError``.
+
+    Atoms are single uppercase letters; ∧ binds tightest, then \u2228 (logical OR), then →, then ↔;
+    every binary operator is right-associative, matching the pinned generator's parser.
+    """
+    tokens: list[str] = []
+    for character in text:
+        if character.isspace():
+            continue
+        if "A" <= character <= "Z" or character in "∧\u2228→↔¬()":
+            tokens.append(character)
+        else:
+            raise ValueError(f"a propositional formula cannot contain {character!r}")
+    parser = _FormulaParser(tokens)
+    formula = parser.iff()
+    if parser.position != len(tokens):
+        raise ValueError("a propositional formula has unexpected trailing tokens")
     return formula
+
+
+class _FormulaParser:
+    """Recursive descent over formula tokens; each binary level is right-associative."""
+
+    def __init__(self, tokens: list[str]):
+        self.tokens = tokens
+        self.position = 0
+
+    def peek(self) -> str | None:
+        return self.tokens[self.position] if self.position < len(self.tokens) else None
+
+    def iff(self) -> Formula:
+        left = self.implication()
+        if self.peek() == "↔":
+            self.position += 1
+            return FormulaTree("↔", left, self.iff())
+        return left
+
+    def implication(self) -> Formula:
+        left = self.disjunction()
+        if self.peek() == "→":
+            self.position += 1
+            return FormulaTree("→", left, self.implication())
+        return left
+
+    def disjunction(self) -> Formula:
+        left = self.conjunction()
+        if self.peek() == "\u2228":
+            self.position += 1
+            return FormulaTree("\u2228", left, self.disjunction())
+        return left
+
+    def conjunction(self) -> Formula:
+        left = self.negation()
+        if self.peek() == "∧":
+            self.position += 1
+            return FormulaTree("∧", left, self.conjunction())
+        return left
+
+    def negation(self) -> Formula:
+        if self.peek() == "¬":
+            self.position += 1
+            return FormulaTree("¬", self.negation())
+        return self.primary()
+
+    def primary(self) -> Formula:
+        token = self.peek()
+        if token == "(":
+            self.position += 1
+            formula = self.iff()
+            if self.peek() != ")":
+                raise ValueError("a propositional formula has an unclosed parenthesis")
+            self.position += 1
+            return formula
+        if token is not None and "A" <= token <= "Z":
+            self.position += 1
+            return FormulaAtom(token)
+        raise ValueError("a propositional formula expects an atom or an opening parenthesis")
+
+
+def _formula_atoms(formula: Formula) -> frozenset[str]:
+    if isinstance(formula, FormulaAtom):
+        return frozenset((formula.name,))
+    atoms = _formula_atoms(formula.left)
+    if formula.right is not None:
+        atoms |= _formula_atoms(formula.right)
+    return atoms
+
+
+def _evaluate_formula(formula: Formula, assignment: Mapping[str, bool]) -> bool:
+    if isinstance(formula, FormulaAtom):
+        return assignment[formula.name]
+    left = _evaluate_formula(formula.left, assignment)
+    if formula.operator == "¬":
+        return not left
+    right = formula.right
+    assert right is not None
+    right_value = _evaluate_formula(right, assignment)
+    if formula.operator == "∧":
+        return left and right_value
+    if formula.operator == "\u2228":
+        return left or right_value
+    if formula.operator == "→":
+        return not left or right_value
+    assert formula.operator == "↔", formula.operator
+    return left == right_value
+
+
+def _assignments(atoms: Iterable[str]) -> Iterator[dict[str, bool]]:
+    """Every true/false assignment over ``atoms``, in sorted-atom order."""
+    names = sorted(atoms)
+    for bits in product((False, True), repeat=len(names)):
+        yield dict(zip(names, bits, strict=True))
+
+
+def _entails(formulas: Sequence[Formula], conclusion: Formula) -> bool:
+    """Whether every assignment making all of ``formulas`` true makes ``conclusion`` true."""
+    atoms: set[str] = set()
+    for formula in (*formulas, conclusion):
+        atoms |= _formula_atoms(formula)
+    for assignment in _assignments(atoms):
+        if all(_evaluate_formula(formula, assignment) for formula in formulas) and not _evaluate_formula(
+            conclusion, assignment
+        ):
+            return False
+    return True
+
+
+def _is_tautology(formula: Formula) -> bool:
+    return all(_evaluate_formula(formula, assignment) for assignment in _assignments(_formula_atoms(formula)))
+
+
+def _deduplicate_premises(premises: Sequence[Formula]) -> list[Formula]:
+    """Of premises that are logically equivalent, keep the first."""
+    unique: list[Formula] = []
+    for premise in premises:
+        if not any(_entails((premise,), kept) and _entails((kept,), premise) for kept in unique):
+            unique.append(premise)
+    return unique
+
+
+def _is_trivial_conclusion(deduplicated: Sequence[Formula], reply: Formula) -> bool:
+    """Whether the reply follows from the premises without combining them.
+
+    A conclusion that restates one premise, or that a proper subset of the premises already entails,
+    takes no inference over what the reply's writer already had. A constant reply of either shape
+    would earn full reward on every entry whose premises entail it, so neither scores. Measured over
+    the released rows this also rejects the family's original exploit, a disjunction naming a premise
+    the premises entail.
+    """
+    if any(_entails((premise,), reply) and _entails((reply,), premise) for premise in deduplicated):
+        return True
+    return len(deduplicated) > 1 and any(
+        _entails([kept for index, kept in enumerate(deduplicated) if index != dropped], reply)
+        for dropped in range(len(deduplicated))
+    )
+
+
+def _score_propositional_logic(answer: str, entry: dict) -> float:
+    metadata = entry["metadata"]
+    example = metadata.get("example_answer")
+    if not isinstance(example, str) or not example.strip():
+        raise InvalidTask("propositional_logic entry requires an example answer")
+    premise_texts = metadata.get("premises")
+    if (
+        not isinstance(premise_texts, list)
+        or not premise_texts
+        or not all(isinstance(text, str) and text.strip() for text in premise_texts)
+    ):
+        raise InvalidTask("propositional_logic entry requires premise formulas")
+    atoms = metadata.get("variables")
+    if not isinstance(atoms, list) or not all(
+        isinstance(atom, str) and len(atom) == 1 and "A" <= atom <= "Z" for atom in atoms
+    ):
+        raise InvalidTask("propositional_logic entry requires its atom list")
+    if len(answer) > MAX_EXPRESSION_LENGTH:
+        return 0.0
+    try:
+        reply = _parse_formula(answer)
+    except (ValueError, RecursionError):
+        return 0.0
+    if not _formula_atoms(reply) <= set(atoms):
+        return 0.0
+    try:
+        premises = [_parse_formula(text) for text in premise_texts]
+    except (ValueError, RecursionError) as error:
+        raise InvalidTask("propositional_logic premise is not a propositional formula") from error
+    premise_atoms: set[str] = set()
+    for premise in premises:
+        premise_atoms |= _formula_atoms(premise)
+    if not premise_atoms <= set(atoms):
+        raise InvalidTask("propositional_logic premise names an atom outside the entry's atom list")
+    # From premises that no assignment satisfies, every formula follows, so no reply carries signal.
+    if not any(
+        all(_evaluate_formula(premise, assignment) for premise in premises) for assignment in _assignments(premise_atoms)
+    ):
+        return 0.0
+    if not _entails(premises, reply) or _is_tautology(reply):
+        return 0.0
+    if _is_trivial_conclusion(_deduplicate_premises(premises), reply):
+        return 0.0
+    return 1.0
+
+
+REPAIRED_SCORERS = types.MappingProxyType(
+    {
+        "caesar_cipher": _score_caesar_cipher,
+        "coin_flip": _score_coin_flip,
+        GAME_OF_LIFE: _score_game_of_life,
+        "puzzle24": _score_puzzle24,
+        "propositional_logic": _score_propositional_logic,
+        "word_sorting": _score_word_sorting,
+    }
+)
 
 
 def _is_literal(answer: str) -> bool:
@@ -264,13 +493,6 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
         expected = reference.strip().casefold()
         candidate = answer.strip().casefold()
         return float(candidate in {"true", "false"} and candidate == expected)
-    if dataset == "propositional_logic":
-        expected = entry["metadata"].get("example_answer")
-        if not isinstance(expected, str) or not expected.strip():
-            raise InvalidTask("propositional_logic entry requires an example answer")
-        if len(answer) > MAX_EXPRESSION_LENGTH:
-            return 0.0
-        return float(bool(answer.strip()) and _formula_text(answer) == _formula_text(expected))
     if dataset in EXPRESSION_TASKS:
         # ``sympy.parse_expr`` skips comments, so the gate and the scorer see the reply without them.
         answer = PYTHON_COMMENT.sub("", answer)

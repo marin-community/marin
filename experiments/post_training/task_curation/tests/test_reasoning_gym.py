@@ -173,7 +173,7 @@ def test_generated_row_whose_reference_is_blank_is_rejected():
     ],
 )
 def test_generated_row_with_repaired_scorer_is_kept(task_name):
-    row = generated_row(task_name, 1 if task_name == "propositional_logic" else 0)
+    row = generated_row(task_name, 0)
     controls = row["recorded_pinned_generator_controls"]
     assert controls["positive"]["reward"] == 1.0
     assert controls["negative"]["reward"] == 0.0
@@ -281,7 +281,10 @@ class Dataset:
             os.write(1, b'not json\\n')
         metadata = {'source_dataset': self.name, 'output': ((index,),), 'exact_fraction': Fraction(2**60 + 1, 3)}
         if self.name == 'graph_color': metadata['possible_answer'] = {0: 1}
-        if self.name == 'propositional_logic': metadata['example_answer'] = 'Example'
+        if self.name == 'propositional_logic':
+            metadata['premises'] = ['(P ∧ Q)']
+            metadata['variables'] = ['P', 'Q']
+            metadata['example_answer'] = 'P'
         if self.name == 'rubiks_cube': metadata['example_correct_answer'] = 'Example'
         return {'question': f'Puzzle {index}' + (f' (instance {self.generation})' if self.generation else ''),
                 'answer': None if os.environ.get('REASONING_TEST_NO_ANSWER') or self.name != 'puzzle' else str(index),
@@ -414,7 +417,7 @@ def test_generated_row_without_a_known_answer_has_no_golden(noisy_generator_whee
 
 @pytest.mark.parametrize(
     ("family", "candidate"),
-    [("graph_color", '{"0": 1}'), ("propositional_logic", "Example"), ("rubiks_cube", "Example")],
+    [("graph_color", '{"0": 1}'), ("propositional_logic", "P"), ("rubiks_cube", "Example")],
 )
 def test_generated_rows_use_the_documented_example_when_the_answer_is_unset(
     noisy_generator_wheel, monkeypatch, family, candidate
