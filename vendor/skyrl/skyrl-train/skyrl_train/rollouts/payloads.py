@@ -136,6 +136,9 @@ class MemoryRolloutWriter:
     buffer: ActorHandle
     content_policy: RolloutContentPolicy
 
+    async def finish_response(self, lease_id: str, index: int) -> None:
+        await self.buffer.finish_response.remote(lease_id, index)
+
     async def write_rollout(self, lease: RolloutLease, group: RolloutGroup) -> None:
         verdict = self.content_policy.verdict(group)
         payload = None
@@ -184,6 +187,9 @@ class ObjectStoreRolloutWriter:
     buffer: ActorHandle
     content_policy: RolloutContentPolicy
     object_store_root: str
+
+    async def finish_response(self, lease_id: str, index: int) -> None:
+        await self.buffer.finish_response.remote(lease_id, index)
 
     async def write_rollout(self, lease: RolloutLease, group: RolloutGroup) -> None:
         verdict = self.content_policy.verdict(group)

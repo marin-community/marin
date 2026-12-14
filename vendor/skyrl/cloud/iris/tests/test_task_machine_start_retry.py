@@ -385,17 +385,17 @@ async def test_completion_refill_keeps_slot_across_machine_retries(worker_config
     factory = ResettingFactory(failures=2)
     events = []
 
-    async def wait(delay):
+    async def wait(_delay):
         events.append("retry")
 
     async def finish_response(lease_id, index):
         events.append((lease_id, index))
 
-    async def write_rollout(lease, group):
+    async def write_rollout(_lease, _group):
         events.append("commit")
 
     writer = SimpleNamespace(
-        buffer=SimpleNamespace(finish_response=SimpleNamespace(remote=finish_response)),
+        finish_response=finish_response,
         write_rollout=write_rollout,
     )
     worker = TaskRolloutWorker(

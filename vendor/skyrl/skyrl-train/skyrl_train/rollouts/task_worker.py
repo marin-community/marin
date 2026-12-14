@@ -633,8 +633,6 @@ class TaskRolloutWorker:
                 ):
                     delay = None
                 if delay is None:
-                    if finish_response is not None:
-                        await finish_response(index)
                     return replace(result, metrics={**result.metrics, "rollout_retries": float(retries)})
                 if self.archive is not None:
                     # The write can complete after cancellation, so transfer ownership before awaiting it.
@@ -648,9 +646,15 @@ class TaskRolloutWorker:
                 retries += 1
                 attempt_id = f"{session_id}:retry-{retries}"
 
+        async def response(index, lowered):
+            result = await run(index, lowered)
+            if finish_response is not None:
+                await finish_response(index)
+            return result
+
         with rollout_phase("collect"):
             async with asyncio.TaskGroup() as tasks_in_flight:
-                pending = [tasks_in_flight.create_task(run(index, item)) for index, item in enumerate(lowered_tasks)]
+                pending = [tasks_in_flight.create_task(response(index, item)) for index, item in enumerate(lowered_tasks)]
             if evidence:
                 assert self.task_health_export is not None
                 await asyncio.to_thread(write_attempt_receipts, self.task_health_export, evidence)
@@ -779,7 +783,7 @@ class TaskRolloutWorker:
         with self._active_request():
 
             async def finish_response(index: int) -> None:
-                await writer.buffer.finish_response.remote(task.lease.lease_id, index)
+                await writer.finish_response(task.lease.lease_id, index)
 
             batch = await self._run_request(
                 task.request,

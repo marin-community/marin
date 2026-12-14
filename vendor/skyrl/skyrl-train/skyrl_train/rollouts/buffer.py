@@ -18,8 +18,6 @@ from dataclasses import dataclass, field, replace
 from itertools import repeat
 from typing import Protocol
 
-from ray.actor import ActorHandle
-
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy, Refill
 from skyrl_train.dynamic_sampling import DynamicSamplingType, GroupSelectionPolicy, GroupSelectionResult
 from skyrl_train.group_admission import (
@@ -88,7 +86,7 @@ class RolloutBufferConfig:
         return (self.max_staleness_steps + 1) * self.batch_size
 
     @property
-    def max_concurrent_rollouts(self) -> int:
+    def generation_capacity_groups(self) -> int:
         """Generation capacity in units of whole prompt groups."""
         if self.max_in_flight is None:
             return self.max_untrained_groups
@@ -351,8 +349,7 @@ class RolloutContentPolicy:
 
 
 class RolloutWriter(Protocol):
-    @property
-    def buffer(self) -> ActorHandle: ...
+    async def finish_response(self, lease_id: str, index: int) -> None: ...
 
     async def write_rollout(self, lease: RolloutLease, group: RolloutGroup) -> None: ...
 
@@ -622,9 +619,9 @@ class RolloutBuffer:
         if self.config.refill is Refill.COMPLETION:
             size = self.config.samples_per_prompt
             active = sum(map(len, self._pending_responses.values()))
-            if active + size > self.config.max_concurrent_rollouts * size:
+            if active + size > self.config.generation_capacity_groups * size:
                 return None
-        elif len(self._leases) >= self.config.max_concurrent_rollouts:
+        elif len(self._leases) >= self.config.generation_capacity_groups:
             return None
         occupancy = collections.Counter(lease.batch_id for lease in self._leases.values())
         occupancy.update(rollout.batch_id for rollout in self._ready)
