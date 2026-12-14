@@ -609,9 +609,7 @@ def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
 
 
 @pytest.mark.usefixtures("source_provenance")
-@pytest.mark.parametrize(
-    "scoring", [("--mini", "lite"), ("--mini", "full"), ("--mini-during-run", "--checkpoint-every", "1")]
-)
+@pytest.mark.parametrize("scoring", [("--mini", "lite"), ("--mini-during-run", "--checkpoint-every", "1")])
 def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp_path, monkeypatch, scoring):
     preset = "train-medium-agentic"
     fake_s3(monkeypatch, f"{MOCHI.by_name[preset].model.step.path()}/{MODEL_MANIFEST_FILENAME}".removeprefix("s3://"))

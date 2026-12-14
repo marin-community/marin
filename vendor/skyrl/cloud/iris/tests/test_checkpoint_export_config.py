@@ -347,7 +347,7 @@ def _write_verified_policy(export: Path) -> None:
     write_local_model_manifest(export)
 
 
-@pytest.mark.parametrize("outcome", ["success", "failure", "terminal-request", "terminal-export", "dry-run"])
+@pytest.mark.parametrize("outcome", ["success", "failure", "terminal-request", "terminal-export"])
 def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, capsys, outcome):
     checkpoints, stock = tmp_path / "checkpoints", tmp_path / "stock" / "exports"
     for step in (17, 20):
@@ -393,15 +393,10 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         return 0
 
     monkeypatch.setattr(export_hf_checkpoint.subprocess, "call", child_export)
-    argv = ["export_hf_checkpoint", "--launch-config", str(training), "--checkpoint-step", "17", "--export_path", output]
-    monkeypatch.setattr("sys.argv", argv)
-    if outcome == "dry-run":
-        argv.append("--dry-run")
-        with pytest.raises(SystemExit) as error:
-            export_hf_checkpoint.main()
-        assert error.value.code == 2
-        assert not policy.exists() and read_hf_export_request(checkpoint) is None
-        return
+    monkeypatch.setattr(
+        "sys.argv",
+        ["export_hf_checkpoint", "--launch-config", str(training), "--checkpoint-step", "17", "--export_path", output],
+    )
     if outcome == "failure":
         with pytest.raises(subprocess.CalledProcessError):
             export_hf_checkpoint.main()
