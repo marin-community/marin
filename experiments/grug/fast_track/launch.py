@@ -151,24 +151,42 @@ class SmallShape:
 @dataclasses.dataclass(frozen=True)
 class H100LadderRung:
     shape: SmallShape
-    gpus_per_task: int
     baseline_batch: int  # baseline global batch for this rung (larger rungs run bigger batches)
-
-    @property
-    def global_device_count(self) -> int:
-        return self.gpus_per_task
 
 
 def h100_ladder_rung(size: str) -> H100LadderRung:
     if size == "d512":
-        return H100LadderRung(SmallShape(512, 6, 4, 1, 1), gpus_per_task=8, baseline_batch=128)
+        return H100LadderRung(SmallShape(512, 6, 4, 1, 1), baseline_batch=128)
     if size == "d768":
-        return H100LadderRung(SmallShape(768, 8, 6, 1, 1), gpus_per_task=8, baseline_batch=128)
+        return H100LadderRung(SmallShape(768, 8, 6, 1, 1), baseline_batch=128)
     if size == "d1024":
-        return H100LadderRung(SmallShape(1024, 12, 8, 2, 1), gpus_per_task=8, baseline_batch=256)
+        return H100LadderRung(SmallShape(1024, 12, 8, 2, 1), baseline_batch=256)
     if size == "d1280":
-        return H100LadderRung(SmallShape(1280, 14, 10, 2, 1), gpus_per_task=8, baseline_batch=256)
+        return H100LadderRung(SmallShape(1280, 14, 10, 2, 1), baseline_batch=256)
     raise ValueError(f"size must be one of {list(H100_LADDER_SIZES)}, got {size!r}")
+
+
+class Accelerator(StrEnum):
+    """The GPU node that one run trains on. A run takes one whole node; the global batch and the step count do not
+    depend on the accelerator, so runs on either node type train the same model on the same data."""
+
+    H100 = "H100"
+    GB200 = "GB200"
+
+
+@dataclasses.dataclass(frozen=True)
+class NodeShape:
+    gpus: int
+    cpu: int
+    ram: str
+    disk: str
+
+
+# H100 nodes hold 8 GPUs (x86, cw-us-east-02a and cw-rno2a); GB200 trays hold 4 (aarch64 Grace, cw-us-east-08a).
+NODE_SHAPES = {
+    Accelerator.H100: NodeShape(gpus=8, cpu=32, ram="600g", disk="900g"),
+    Accelerator.GB200: NodeShape(gpus=4, cpu=32, ram="600g", disk="900g"),
+}
 
 
 def h100_ladder_model(size: str, *, dense: bool, vocab_size: int) -> GrugModelConfig:
@@ -305,6 +323,7 @@ def build_h100_ladder_run(
     output_path: str | None = None,
     mix: TrainMix | None = None,
     eval_policy_answer_bpb: bool = False,
+    accelerator: Accelerator = Accelerator.H100,
 ) -> ArtifactStep[ThroughputResult]:
     """Build one H100 scaling-ladder rung.
 
@@ -319,13 +338,14 @@ def build_h100_ladder_run(
         raise ValueError("wandb_project must not be empty")
 
     rung = h100_ladder_rung(size)
+    node = NODE_SHAPES[accelerator]
     model = h100_ladder_model(size, dense=dense, vocab_size=vocab_size)
-    expert_axis_size = 1 if dense else rung.gpus_per_task
+    expert_axis_size = 1 if dense else node.gpus
     replica_axis_size = 1
-    if rung.global_device_count % (expert_axis_size * replica_axis_size) != 0:
+    if node.gpus % (expert_axis_size * replica_axis_size) != 0:
         raise ValueError(
             f"expert_axis ({expert_axis_size}) * replica_axis ({replica_axis_size}) must divide "
-            f"global_device_count ({rung.global_device_count})"
+            f"the node's {node.gpus} GPUs"
         )
 
     # Baseline: the recorded dense/MoE baseline for this size (DENSE_TPP/MOE_TPP at the rung's baseline
@@ -337,8 +357,8 @@ def build_h100_ladder_run(
     baseline_flops = _BASELINE_FLOPS_PER_EXAMPLE[(size, dense)] * steps_of_baseline * rung.baseline_batch
 
     batch_size = batch_size if batch_size is not None else rung.baseline_batch
-    if batch_size <= 0 or batch_size % rung.global_device_count != 0:
-        raise ValueError(f"batch_size must be positive and divisible by {rung.global_device_count}, got {batch_size}")
+    if batch_size <= 0 or batch_size % node.gpus != 0:
+        raise ValueError(f"batch_size must be positive and divisible by {node.gpus}, got {batch_size}")
     if num_steps is None:
         if match is MatchMode.DATA:
             # DATA holds the baseline's token budget.
@@ -371,12 +391,7 @@ def build_h100_ladder_run(
         replica_axis_size=replica_axis_size,
     )
     train_resources = ResourceConfig.with_gpu(
-        "H100",
-        count=rung.gpus_per_task,
-        cpu=32,
-        ram="600g",
-        disk="900g",
-        replicas=1,
+        accelerator.value, count=node.gpus, cpu=node.cpu, ram=node.ram, disk=node.disk, replicas=1
     )
     name = f"grug/{run_id}"
     version = resolve_version(name, version)
@@ -404,7 +419,7 @@ def build_h100_ladder_run(
             tracker=WandbConfig(
                 entity="marin-community",
                 project=wandb_project,
-                tags=["h100", "fasttrack", "vocab-16k"],
+                tags=[accelerator.value.lower(), "fasttrack", "vocab-16k"],
                 group="fasttrack-scaling-ladder",
                 name=run_id,
                 replicate_path=ctx.output_path,
@@ -444,14 +459,14 @@ def build_h100_ladder_run(
                 if no_eval
                 else GrugEvalConfig(
                     steps_per_eval=steps_per_eval,
-                    eval_batch_size=rung.global_device_count,
+                    eval_batch_size=node.gpus,
                     compute_bpb=True,
                     dropless_eval=True,
                     dropless_eval_moe_implementation="sonic",
                 )
             ),
             stop_after_steps=num_steps,
-            processes_per_task=rung.gpus_per_task,
+            processes_per_task=node.gpus,
             max_retries_failure=MAX_RETRIES_FAILURE,
             max_task_failures=MAX_TASK_FAILURES,
         )
@@ -468,13 +483,18 @@ def build_h100_ladder_run(
     )
 
 
-_WANDB_PROJECT = "marin_moe"
-
-
 def _submit_to_cluster(
-    run_id: str, target_cluster: str | None, priority: str, tracking_category: str, tracking_gh_issue: str | None
+    run_id: str,
+    wandb_project: str,
+    accelerator: Accelerator,
+    target_cluster: str | None,
+    priority: str,
+    tracking_category: str,
+    tracking_gh_issue: str | None,
 ) -> None:
-    """Re-exec this launcher as an Iris H100 job with ``--run`` in place of ``--submit``.
+    """Re-exec this launcher as an Iris job with ``--run`` in place of ``--submit``.
+
+    Without ``target_cluster``, Iris places the job in a cluster that has ``accelerator``.
 
     The coordinator gets the tracking category and optional GitHub issue.
     Its training job inherits the issue.
@@ -483,7 +503,7 @@ def _submit_to_cluster(
     if "--run" not in launch_args:
         launch_args.append("--run")
     require_secret("WANDB_API_KEY")
-    placement_args = ["--target-cluster", target_cluster] if target_cluster else ["--reserve", "H100"]
+    placement_args = ["--target-cluster", target_cluster] if target_cluster else ["--reserve", accelerator.value]
     issue_args = ["--tracking-gh-issue", tracking_gh_issue] if tracking_gh_issue else []
     cmd = [
         "uv",
@@ -505,7 +525,7 @@ def _submit_to_cluster(
         *issue_args,
         "-e",
         "WANDB_PROJECT",
-        _WANDB_PROJECT,
+        wandb_project,
         "--",
         "python",
         "-m",
@@ -518,6 +538,12 @@ def _submit_to_cluster(
 
 @click.command()
 @click.option("--run-id", required=True, help="Run identifier for artifact and W&B names.")
+@click.option(
+    "--wandb-project",
+    default=DEFAULT_WANDB_PROJECT,
+    show_default=True,
+    help="W&B project of the run, in the marin-community entity.",
+)
 @click.option("--size", required=True, type=click.Choice(H100_LADDER_SIZES), help="H100 ladder rung width.")
 @click.option(
     "--match",
@@ -565,6 +591,13 @@ def _submit_to_cluster(
     show_default=True,
     help="Iris scheduling priority for --submit.",
 )
+@click.option(
+    "--accelerator",
+    type=click.Choice([a.value for a in Accelerator]),
+    default=Accelerator.H100.value,
+    show_default=True,
+    help="GPU node of the run: 8 H100s or 4 GB200s. The global batch and the steps are the same on either.",
+)
 @click.option("--dense", is_flag=True, help="Dense baseline: 3x hidden SwiGLU per block, no MoE.")
 @click.option(
     "--save-checkpoints",
@@ -587,6 +620,7 @@ def _submit_to_cluster(
 @build_options
 def main(
     run_id: str,
+    wandb_project: str,
     size: str,
     match: str,
     batch_size: int | None,
@@ -598,6 +632,7 @@ def main(
     mix_share: float | None,
     eval_policy_answer_bpb: bool,
     priority: str,
+    accelerator: str,
     dense: bool,
     save_checkpoints: bool,
     submit: bool,
@@ -610,10 +645,17 @@ def main(
     mix = TrainMix(mix_cache, mix_share) if mix_cache is not None and mix_share is not None else None
     if submit:
         _submit_to_cluster(
-            run_id, target_cluster, priority, tracking_category or JobCategory.PRE_TRAINING.value, tracking_gh_issue
+            run_id,
+            wandb_project,
+            Accelerator(accelerator),
+            target_cluster,
+            priority,
+            tracking_category or JobCategory.PRE_TRAINING.value,
+            tracking_gh_issue,
         )
     return build_h100_ladder_run(
         run_id=run_id,
+        wandb_project=wandb_project,
         size=size,
         match=MatchMode(match),
         batch_size=batch_size,
@@ -625,6 +667,7 @@ def main(
         output_path=output_path,
         mix=mix,
         eval_policy_answer_bpb=eval_policy_answer_bpb,
+        accelerator=Accelerator(accelerator),
     )
 
 

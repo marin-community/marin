@@ -16,8 +16,11 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.data_belay.judge import CHOICE_METRIC_PREFIX, GROUP_METRICS, group_values
 
-# W&B project of the runs; the fast_track launcher logs there.
-WANDB_PROJECT = "marin-community/marin_moe"
+# W&B projects of the runs, in lookup order. New runs log to the first. The runs of the Datakit sweep (#11582), which
+# include the shared control and the dilution references, are in the second.
+WANDB_ENTITY = "marin-community"
+WANDB_PROJECT = "data-belay"
+WANDB_PROJECTS = (f"{WANDB_ENTITY}/{WANDB_PROJECT}", f"{WANDB_ENTITY}/marin_moe")
 # Run ids start with this, apart from the runs that trained the Belay `vanilla` model.
 RUN_PREFIX = "dbelay-main"
 # Seeds of the shared control runs at each rung; every candidate at the rung is compared with all of them.
@@ -90,13 +93,22 @@ def parse_scores(text: str) -> dict[str, TaskScore]:
     return {task: TaskScore(**score) for task, score in json.loads(text).items()}
 
 
+def _run_project(run_id: str) -> str | None:
+    """The first of WANDB_PROJECTS that has a run named ``run_id``, or None."""
+    api = wandb.Api()
+    return next((project for project in WANDB_PROJECTS if len(api.runs(project, filters={"name": run_id})) > 0), None)
+
+
 def run_exists(run_id: str) -> bool:
-    return len(wandb.Api().runs(WANDB_PROJECT, filters={"name": run_id})) > 0
+    return _run_project(run_id) is not None
 
 
 @functools.cache
 def _wandb_run(run_id: str):
-    return wandb.Api().run(f"{WANDB_PROJECT}/{run_id}")
+    project = _run_project(run_id)
+    if project is None:
+        raise ValueError(f"no run {run_id} in the W&B projects {', '.join(WANDB_PROJECTS)}")
+    return wandb.Api().run(f"{project}/{run_id}")
 
 
 def trained_mix(config: Mapping[str, Any]) -> TrainedMix | None:

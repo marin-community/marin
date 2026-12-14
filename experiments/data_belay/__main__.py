@@ -39,6 +39,7 @@ from experiments.data_belay.results import (
     CONTROL_SEEDS,
     DILUTION_REFERENCE_SOURCES,
     REFERENCE_SEEDS,
+    WANDB_PROJECT,
     arm_metrics,
     arm_mix,
     arm_share,
@@ -52,6 +53,7 @@ from experiments.data_belay.results import (
 from experiments.grug.fast_track.launch import (
     SEQ_LEN,
     V16384_TOKENIZER,
+    Accelerator,
     baseline_steps,
     h100_ladder_rung,
 )
@@ -64,6 +66,9 @@ HARM_LIMIT_RUNG = "d512"
 # The cluster and Iris band of the runs. prepare's tokenize job runs there too, beside the caches it writes.
 CLUSTER = "cw-us-east-02a"
 BAND = "batch"
+# The cluster that trains each accelerator's runs. Both set MARIN_PREFIX to CLUSTER's, so runs on either write to
+# the same RUNS_ROOT, and `score` and `report` read them in one place.
+TRAIN_CLUSTERS = {Accelerator.H100: CLUSTER, Accelerator.GB200: "cw-us-east-08a"}
 # The launcher's --version, which only the run step takes: the validation caches pin their own.
 LAUNCH_VERSION = "2026.09.25"
 # Runs write their outputs here, under the cluster's MARIN_PREFIX, with a 30-day TTL.
@@ -83,14 +88,31 @@ def _tracking_flags(category: str | None, gh_issue: str | None) -> list[str]:
     return [*flags, "--tracking-gh-issue", gh_issue] if gh_issue else flags
 
 
-def train_command(rung: str, run_id: str, flags: list[str], seed: int) -> list[str]:
+def train_command(rung: str, run_id: str, flags: list[str], seed: int, accelerator: Accelerator) -> list[str]:
     """The launch of one run of the dense baseline at ``rung`` plus ``flags``, writing under RUNS_ROOT."""
     return [
         *("uv", "run", "python", "-m", "experiments.grug.fast_track.launch"),
-        *("--size", rung, "--dense", "--save-checkpoints", "--version", LAUNCH_VERSION, *flags),
+        *(
+            "--size",
+            rung,
+            "--dense",
+            "--save-checkpoints",
+            "--version",
+            LAUNCH_VERSION,
+            "--wandb-project",
+            WANDB_PROJECT,
+        ),
+        *flags,
         *("--seed", str(seed), "--run-id", run_id, "--output-path", prefix_join(RUNS_ROOT, run_id)),
-        *("--submit", "--target-cluster", CLUSTER, "--priority", BAND),
+        *("--accelerator", accelerator.value, "--submit"),
+        *("--target-cluster", TRAIN_CLUSTERS[accelerator], "--priority", BAND),
     ]
+
+
+def arm_label(label: str, accelerator: Accelerator) -> str:
+    """The run label of an arm on ``accelerator``. H100 runs keep the label; GB200 runs add ``-gb200``, so that
+    `report --candidate <label>-gb200` judges them as an arm of their own."""
+    return label if accelerator is Accelerator.H100 else f"{label}-{accelerator.value.lower()}"
 
 
 def _iris_job(job_name: str, resources: tuple[str, ...], module_args: list[str], tracking_flags: list[str]) -> list[str]:
@@ -307,13 +329,21 @@ def prepare_datakit(
     help="The cache path that `prepare` printed; omit for the control. It names the runs and sets the share.",
 )
 @click.option("--num-steps", type=int, default=None, help="Smoke run of this many steps; the run id gets -smoke<N>.")
-@click.option("--submit", is_flag=True, help=f"Submit to {CLUSTER}; without it, print the command.")
+@click.option(
+    "--accelerator",
+    type=click.Choice([a.value for a in Accelerator]),
+    default=Accelerator.H100.value,
+    show_default=True,
+    help="GPU node of the run, on its cluster in TRAIN_CLUSTERS. A GB200 run's label ends in -gb200.",
+)
+@click.option("--submit", is_flag=True, help="Submit the run; without it, print the command.")
 @tracking_options
 def train(
     rung: str,
     seed: int,
     mix_cache: str | None,
     num_steps: int | None,
+    accelerator: str,
     submit: bool,
     tracking_category: str | None,
     tracking_gh_issue: str | None,
@@ -321,8 +351,9 @@ def train(
     """Train one arm of the dense baseline: the control, or the base cache mixed with a prepared cache."""
     # Without --tracking-category the launcher tags the run pre-training.
     flags = ["--eval-policy-answer-bpb", *_tracking_flags(tracking_category, tracking_gh_issue)]
+    node = Accelerator(accelerator)
     if mix_cache is None:
-        run_id = control_run_id(rung, seed)
+        run_id = treatment_run_id(rung, arm_label("control", node), seed)
     else:
         configure_coreweave_s3()
         cache = PreparedCache.read(mix_cache)
@@ -330,12 +361,12 @@ def train(
             cache.check_rung(rung, rung_tokens(rung))
         except ValueError as e:
             raise click.ClickException(str(e)) from e
-        run_id = treatment_run_id(rung, cache.candidate, seed)
+        run_id = treatment_run_id(rung, arm_label(cache.candidate, node), seed)
         flags += ["--mix-cache", cache.train_cache, "--mix-share", str(cache.share)]
     if num_steps is not None:
         run_id += f"-smoke{num_steps}"
         flags += ["--num-steps", str(num_steps)]
-    command = train_command(rung, run_id, flags, seed)
+    command = train_command(rung, run_id, flags, seed, node)
     if not submit:
         click.echo(shlex.join(command))
         return
