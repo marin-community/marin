@@ -221,7 +221,7 @@ def materialize_secrets_to_dir(
         validate_secret_name(name)
 
     output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    files = secret_file_contents(merged, credential_helper=credential_helper)
+    files = secret_file_contents(merged, directory=output_dir, credential_helper=credential_helper)
     for filename, value in files.items():
         _atomic_write_secret_file(output_dir / filename, value, mode=file_mode)
 
