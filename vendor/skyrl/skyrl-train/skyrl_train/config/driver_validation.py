@@ -50,14 +50,11 @@ def moe_router_replay_requested(cfg: DictConfig, role: str = "policy") -> bool:
 
 
 def validate_batch_sizes(cfg: DictConfig):
-    """
-    Validate configured batch sizes.
+    """Validate the learner batch layout before rollout.
 
-    Explanation of how batching operates:
-    1. Each prompt creates `optimization_samples_per_prompt` learner rows after trajectory selection.
-    2. During training, these rows are split across data parallel (DP) workers.
-    3. Each shard must hold complete optimizer steps, including any driver padding.
-    4. Each step must contain complete microbatches.
+    Use the response count after trajectory selection. Each policy shard must
+    hold complete updates made of full microbatches. For step-wise training,
+    the driver also accounts for the observed turn count after rollout.
     """
     assert cfg.trainer.train_batch_size >= cfg.trainer.policy_mini_batch_size
     assert cfg.trainer.policy_mini_batch_size > 0, "policy_mini_batch_size must be greater than 0"
@@ -89,7 +86,10 @@ def data_parallel_batch_alignment(rows: int, policy_multiple: int, ref_dp_size: 
 
 
 def policy_mini_batch_size_per_gpu(cfg: DictConfig, policy_dp_size: int) -> int:
-    """Return the physical rows each policy replica accumulates per optimizer step."""
+    """Return the configured rows per policy replica per update, including DP padding.
+
+    For step-wise training, the driver adjusts this size to the actual number of turns.
+    """
     trainer = cfg.trainer
     samples = optimization_samples_per_prompt(cfg)
     if samples < 1 or policy_dp_size < 1:
