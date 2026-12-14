@@ -269,6 +269,21 @@ class MegatronRouterReplay:
         self._scoring_mode = REPLAY_MODE
         self._keep_fraction: float | None = None
 
+    def validate_pipeline_stage(self, pp_rank: int, pp_size: int) -> None:
+        """Check this rank's installed routers against the driver's contiguous route shard."""
+        width = len(self.local_layer_indices)
+        if (
+            len(self.local_indices_for_module) > 1
+            or not width
+            or width * pp_size != self.num_moe_layers_total
+            or self.local_layer_indices != tuple(range(pp_rank * width, (pp_rank + 1) * width))
+        ):
+            raise ValueError(
+                "generator.r3_transport=pipeline requires one contiguous, equal-sized shard per stage. "
+                f"Stage {pp_rank} of {pp_size} owns indices {self.local_layer_indices} "
+                f"of {self.num_moe_layers_total} MoE layers. Use generator.r3_transport=decentral instead."
+            )
+
     @contextmanager
     def scoring_mode(self, mode: str, keep_fraction: float | None = None):
         """Scope a probe forward without changing subsequent training forwards."""

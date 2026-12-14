@@ -107,6 +107,22 @@ def test_pipeline_transport_preserves_global_replay_mask(megatron_wrapper, monke
     torch.testing.assert_close(batch.routed_experts_tensor(), full)
 
 
+def test_pipeline_transport_checks_resolved_router_ownership():
+    # The launcher may not have model metadata. Check actual capture indices
+    # at policy initialization, including equal counts with the wrong offset.
+    routes = RoutedExpertRows((np.ones((1, 28, 2), dtype=np.uint8),), 1, 128)
+    for rank, (layers, _) in enumerate(routes.split_by_pipeline_stage(4)):
+        controller = MegatronRouterReplay(layers, recompute_enabled=False)
+        controller.num_moe_layers_total = 28
+        controller.validate_pipeline_stage(rank, 4)
+
+    for indices in (range(6, 14), range(6, 13)):
+        controller = MegatronRouterReplay(indices, recompute_enabled=False)
+        controller.num_moe_layers_total = 28
+        with pytest.raises(ValueError, match="r3_transport=decentral"):
+            controller.validate_pipeline_stage(1, 4)
+
+
 def test_pipeline_transport_rejects_incomplete_partitions_and_corrupt_targets():
     row = np.ones((3, 4, 2), dtype=np.int32)
     routes = RoutedExpertRows((row,), 3, 256)

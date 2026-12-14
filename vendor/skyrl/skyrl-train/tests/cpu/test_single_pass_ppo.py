@@ -6,13 +6,13 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from omegaconf import OmegaConf
+from omegaconf import OmegaConf, open_dict
 
 from skyrl_train import trainer
 from skyrl_train.distributed.dispatch import MeshRank
 from skyrl_train.group_admission import resolve_group_advantage_invariant
 from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
-from skyrl_train.config.driver_validation import validate_batch_sizes
+from skyrl_train.config.driver_validation import validate_batch_sizes, validate_cfg
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.objective.losses import ppo_policy_loss
 from skyrl_train.objective.objective import build_objective_micro_batch, compute_policy_objective, megatron_loss_scale
@@ -41,6 +41,31 @@ def test_single_pass_rejects_updates_that_change_the_policy_inside_a_batch(confi
     OmegaConf.update(config.trainer, field, value)
     with pytest.raises(ValueError, match="single_pass_ppo"):
         validate_batch_sizes(config)
+
+
+def test_pipeline_transport_checks_stage_sizes_before_rollout(config, tmp_path):
+    config.trainer.placement.policy_num_gpus_per_node = 4
+    config.trainer.policy.model.path = str(tmp_path)
+    (tmp_path / "config.json").write_text('{"model_type": "grug_moe", "num_hidden_layers": 28}')
+    megatron = config.trainer.policy.megatron_config
+    megatron.pipeline_model_parallel_size = 4
+    config.generator.r3_transport = "pipeline"
+    with open_dict(config.generator.engine_init_kwargs):
+        config.generator.engine_init_kwargs.enable_return_routed_experts = True
+    with open_dict(megatron.transformer_config_kwargs) as overrides:
+        overrides.num_layers_in_first_pipeline_stage = 6
+        overrides.num_layers_in_last_pipeline_stage = 6
+
+    # Megatron assigns 6/8/8/6 layers. The driver sends seven to each stage.
+    with pytest.raises(ValueError, match="r3_transport=decentral"):
+        validate_cfg(config, check_runtime_resources=False)
+
+    config.generator.r3_transport = "decentral"
+    assert validate_cfg(config, check_runtime_resources=False) is None
+    config.generator.r3_transport = "pipeline"
+    overrides.num_layers_in_first_pipeline_stage = 7
+    overrides.num_layers_in_last_pipeline_stage = 7
+    assert validate_cfg(config, check_runtime_resources=False) is None
 
 
 def test_single_pass_scores_detach_only_the_targets_and_preserve_row_order(config):

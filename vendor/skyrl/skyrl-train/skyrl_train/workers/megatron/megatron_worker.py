@@ -46,7 +46,6 @@ from skyrl_train.mismatch_probe.modes import TRAINER_MODES
 from skyrl_train.models.grug_moe import GRUG_MOE_MODEL_TYPE, validate_grug_training_strategy
 from skyrl_train.objective.single_pass import SinglePassScores
 from skyrl_train.timing_observability import PhaseBreakdown
-from marinskyrl.runtime_options import PolicyLossType
 from skyrl_train.training_batch import (
     TrainingBatchIterator,
     TrainingInputBatch,
@@ -79,7 +78,7 @@ from torch import nn
 from transformers import AutoConfig, AutoTokenizer
 
 from marinskyrl.hugging_face_retry import load_hugging_face_with_retry
-from marinskyrl.runtime_options import WeightSyncTransport
+from marinskyrl.runtime_options import PolicyLossType, R3Transport, WeightSyncTransport
 from skyrl_train.dataset.routed_expert_batch import RoutedExpertRows
 
 
@@ -386,14 +385,7 @@ class MegatronWorker:
             )
 
     def _maybe_install_router_replay(self, role: str) -> None:
-        """Install the MoE router replay controller when the role requests it.
-
-        Called after ``self.model`` and ``self.actor_module`` exist. The knob
-        lives on ``trainer.<role>.megatron_config.moe_router_replay``; for
-        ``strategy=megatron`` the top-level config guard admits it only once
-        the replay plumbing is complete, so tests enable it after
-        ``validate_cfg``.
-        """
+        """Install replay on the built model and check route ownership before rollouts."""
         if not moe_router_replay_requested(self.cfg, role=role):
             return
         model_config = get_model_config(self.actor_module[0])
@@ -404,6 +396,8 @@ class MegatronWorker:
             self.actor_module,
             recompute_enabled=recompute_router,
         )
+        if role == "policy" and self.cfg.generator.r3_transport == R3Transport.PIPELINE:
+            self.model.router_replay.validate_pipeline_stage(self.mesh_rank.pp, self.mesh_rank.pp_size)
 
     def save_hf_model(self, export_dir: str, tokenizer):
         # Save model in HuggingFace safetensors format

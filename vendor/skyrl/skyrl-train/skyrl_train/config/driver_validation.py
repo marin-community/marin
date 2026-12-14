@@ -1,7 +1,9 @@
 """Validate the composed configuration shared by SkyRL plans and drivers."""
 
+import json
 import math
 import os
+from pathlib import Path
 
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
@@ -19,6 +21,7 @@ from marinskyrl.runtime_options import (
     OUTCOME_ADVANTAGE_ESTIMATORS,
     SINGLE_PASS_PPO_CORRECTION,
     PolicyLossType,
+    R3Transport,
     reference_model_required,
 )
 from skyrl_train.config.behavior_logprobs import configure_behavior_logprob_sampling
@@ -48,6 +51,46 @@ from skyrl_train.trajectory_runners.trajectory_retention_config import parse_tra
 
 def moe_router_replay_requested(cfg: DictConfig, role: str = "policy") -> bool:
     return bool(cfg.trainer[role].megatron_config.get("moe_router_replay", False))
+
+
+def _validate_pipeline_routes(policy: DictConfig) -> None:
+    """Check the standard all-MoE split without downloading a model on the launcher."""
+    megatron = policy.megatron_config
+    stages = megatron.pipeline_model_parallel_size
+    overrides = megatron.transformer_config_kwargs
+    # Custom layouts and sparse patterns need the actual capture indices.
+    # The policy worker checks those during model initialization in all cases.
+    if (
+        stages == 1
+        or overrides.get("pipeline_model_parallel_layout") is not None
+        or overrides.get("moe_layer_freq", 1) != 1
+    ):
+        return
+
+    layers = overrides.get("num_layers")
+    if layers is None:
+        metadata = Path(policy.model.path) / "config.json"
+        if metadata.is_file():
+            model = json.loads(metadata.read_text())
+            layers = model.get("num_hidden_layers") or model.get("num_layers")
+
+    # Megatron distributes the layers left over after fixing either endpoint.
+    # Explicit endpoints are valid when they match the equal split.
+    first = overrides.get("num_layers_in_first_pipeline_stage")
+    last = overrides.get("num_layers_in_last_pipeline_stage")
+    endpoints = {first, last} - {None}
+    if layers is None:
+        if len(endpoints) <= 1 and 0 not in endpoints:
+            return
+    else:
+        width, remainder = divmod(layers, stages)
+        if width > 0 and remainder == 0 and endpoints <= {width}:
+            return
+    raise ValueError(
+        "generator.r3_transport=pipeline requires the same number of MoE layers on every stage "
+        f"(layers={layers}, stages={stages}, first={first}, last={last}). "
+        "Use generator.r3_transport=decentral for uneven stages."
+    )
 
 
 def _validate_single_pass_ppo(cfg: DictConfig, policy_dp_size: int) -> None:
@@ -278,6 +321,8 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     )
 
     validate_batch_sizes(cfg)
+    if cfg.generator.r3_transport == R3Transport.PIPELINE:
+        _validate_pipeline_routes(cfg.trainer.policy)
 
     if cfg.trainer.max_ckpts_to_keep == 0:
         raise ValueError(

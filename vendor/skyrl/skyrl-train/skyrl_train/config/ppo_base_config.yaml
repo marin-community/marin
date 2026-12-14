@@ -371,7 +371,8 @@ generator:
     timeout_seconds: 600  # For creating the sync groups and for the broadcasts of each sync.
     verify: false  # If set, replay synchronization and verify it against the trainer values.
   fuse_weights: false
-  # With single_pass_ppo, pipeline sends each stage just its local expert targets.
+  # With single_pass_ppo, pipeline sends each stage its local expert targets.
+  # Stages must own equal, contiguous groups of MoE layers. Use decentral for uneven stages.
   # The driver object store must hold all the route shards alongside the rollout backlog.
   r3_transport: "decentral"
   r3_dispatch_put_timeout_seconds: 600
