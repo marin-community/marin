@@ -62,14 +62,10 @@ def _context_key(path: Path, archive_path: str) -> str:
 
 
 async def _context_hash(self: AsyncObjectStorage, path_str: str, archive_base_path: str | None = None) -> str:
-    """Key an uploaded build context by everything its tar records.
+    """Key a build context by names, bytes, file types, modes and link targets.
 
-    The SDK uploads ``{org}/{key}/context.tar`` only when no object has that key. Its
-    own key covers names and followed file bytes but not file type or mode, while the
-    tar stores symlinks as links. Any earlier upload with the same names and bytes
-    therefore stands in for our context, whatever entries its tar holds; such reuse
-    gave Harbor tasks empty input files. This key also covers type, mode and link
-    target, and the version keeps it apart from keys the stock SDK writes.
+    The SDK skips the upload when its key already exists, and its own key ignores type and mode,
+    so a different context could stand in for ours.
     """
     archive_path = archive_base_path if archive_base_path is not None else self.compute_archive_base_path(path_str)
     return await asyncio.to_thread(_context_key, Path(path_str), archive_path)
