@@ -32,6 +32,7 @@ _JSON_DEMAND = re.compile(
     r"answer (?:as|in|with) (?:a |an |one )?(?:json|json object|json value)"
     r"|respond with (?:a |an |one )?json|reply with (?:a |an |one )?json"
     r"|output (?:a |an |one )?json|valid json|a json object (?:with|containing)"
+    r"|wrapped in (?:a |an |one )?json format|wrap [^.\n]{0,32}in (?:a |an |one )?json format"
     r"|json schema specification|response format:|\"json_schema\""
     r"|according to (?:the |this )?(?:following |provided )(?:template|data structure|schema)"
     r"|(?:based on|fit .* to|format .* based on) the (?:given|provided|following) (?:format|schema)",
