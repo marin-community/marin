@@ -147,6 +147,14 @@ auth:
       - "*@openathena.ai"
 ```
 
+Smoke and CI clusters declared under `smokeClusters` in `infra/openbao-config`
+(such as `cw-us-west-04a`) are isolated from production secrets: their OpenBao
+JWT mount grants read access only to `secret/tasks/users/<email>/smoke/*` and
+the `smoke` team group (`secret/tasks/teams/smoke/*`), never production user
+secrets or `secret/tasks/teams/research/*`. Store smoke-test credentials under
+`secret/tasks/users/<your-email>/smoke/<name>` and reference them as
+`secret/tasks/users/me/smoke/<name>`.
+
 ## Source references
 
 OpenBao on the CoreWeave control plane (`openbao.oa.dev`) is Marin's canonical

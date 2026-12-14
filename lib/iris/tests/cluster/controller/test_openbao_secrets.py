@@ -25,6 +25,7 @@ from iris.cluster.config import (
     IapAuthConfig,
     IrisClusterConfig,
     StorageCredentialsBrokerConfig,
+    load_config,
     resolve_principal_references,
 )
 from iris.cluster.controller import ops, reads
@@ -1066,3 +1067,64 @@ def test_resolve_principal_references_resolves_secret_group_members() -> None:
         signing_key_pem=generate_ed25519_keypair().private_pem,
     )
     assert controller_auth.secret_group_members == {"research": ("alice@openathena.ai", "*@openathena.ai")}
+
+
+def test_cw_us_west_04a_smoke_config_admits_smoke_group_and_rejects_research(
+    tmp_path: Path,
+    log_client: LogClient,
+) -> None:
+    """Checked-in cw-us-west-04a config admits smoke-scoped refs and rejects production research refs."""
+    iris_root = Path(__file__).parents[3]
+    cfg = load_config(iris_root / "config" / "cw-us-west-04a.yaml")
+    assert cfg.auth is not None
+    assert cfg.auth.storage_credentials_broker is None
+
+    svc, _, db, public_pem = _make_service(
+        tmp_path,
+        log_client,
+        auth_config=cfg.auth,
+        cluster_name=cfg.name,
+    )
+    try:
+        tok = _verified_identity.set(VerifiedIdentity(user_id="alice@openathena.ai", role="user"))
+        try:
+            blocked_req = make_job_request("/alice@openathena.ai/blocked-research")
+            blocked_req.environment.secret_refs.append("secret/tasks/teams/research/wandb")
+            with pytest.raises(ConnectError) as exc_info:
+                svc.launch_job(blocked_req, None)  # type: ignore[arg-type]
+            assert exc_info.value.code == Code.PERMISSION_DENIED
+
+            smoke_req = make_job_request("/alice@openathena.ai/smoke-probe")
+            smoke_req.environment.secret_refs.extend(
+                ["secret/tasks/users/me/smoke/probe", "secret/tasks/teams/smoke/probe"]
+            )
+            svc.launch_job(smoke_req, None)  # type: ignore[arg-type]
+        finally:
+            _verified_identity.reset(tok)
+
+        job_id = JobName.from_wire("/alice@openathena.ai/smoke-probe")
+        attempt_uid = _start_attempt(db, job_id, worker_name="worker-smoke")
+        tok = _verified_identity.set(
+            VerifiedIdentity(
+                user_id="alice@openathena.ai",
+                role=TASK_ROLE,
+                job_id=job_id.to_wire(),
+                attempt_uid=attempt_uid,
+            )
+        )
+        try:
+            resp = svc.mint_open_bao_token(controller_pb2.Controller.MintOpenBaoTokenRequest(), None)  # type: ignore[arg-type]
+        finally:
+            _verified_identity.reset(tok)
+
+        assert list(resp.secret_refs) == [
+            "secret/tasks/users/alice@openathena.ai/smoke/probe",
+            "secret/tasks/teams/smoke/probe",
+        ]
+        claims = JwksVerifier(
+            issuers={"cw-us-west-04a": [public_pem]},
+            expected_audiences=frozenset({OPENBAO_AUDIENCE}),
+        ).verify(resp.openbao_jwt)
+        assert claims.claims["secret_groups"] == ["smoke"]
+    finally:
+        db.close()
