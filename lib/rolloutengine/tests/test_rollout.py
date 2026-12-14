@@ -89,6 +89,7 @@ from rolloutengine.harness.shell import ShellHarness, ToolCallResult, ToolContex
 from rolloutengine.harness.step import StepHarness
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
+    ATTEMPT_SECONDS_METRIC,
     LENGTH_STOP_REASON,
     AttemptEnded,
     AttemptStarted,
@@ -2988,9 +2989,10 @@ async def test_separate_verifyit_grader_uses_typed_submissions_and_task_resource
         )
     if expected_status == Outcome.INFRA_ERROR:
         assert record.grade.failure == GradingFailure.INVALID_REWARD
-    assert {key for key in record.rollout.metrics if key.startswith("timing/")} == (
-        {"timing/grading", "timing/setup"} if expected_reward is not None else set()
-    )
+    expected_timings = {"timing/grading", "timing/setup"} if expected_reward is not None else set()
+    assert {key for key in record.rollout.metrics if key.startswith("timing/")} == expected_timings | {
+        ATTEMPT_SECONDS_METRIC
+    }
     if answer_type == AnswerType.FILE:
         assert record.rollout.conversations[-1].loss_mask == (1, 0, 0, 1)
         assert json.loads(model.requests[1].messages[-1]["content"])["exit_code"] == 0
@@ -3087,7 +3089,8 @@ async def test_observer_receives_interrupted_operation_after_grading_completed_t
             rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
         )
     assert interrupted.value.operation == RolloutOperation.MODEL
-    assert not any(key.startswith("timing/") for key in interrupted.value.rollout.metrics)
+    timings = {key: value for key, value in interrupted.value.rollout.metrics.items() if key.startswith("timing/")}
+    assert timings == {ATTEMPT_SECONDS_METRIC: observer.events[-1].payload.duration}
     assert observer.payloads() == [
         *shell_turn_payloads(model),
         Graded(Outcome.GRADED, 1.0, None, None, 0.0),
@@ -4302,7 +4305,7 @@ async def test_a_model_failure_in_a_new_conversation_grades_the_earlier_one():
     assert (caught.value.grade.status, caught.value.grade.reward) == (Outcome.GRADED, 1.0)
     first, failed = caught.value.rollout.conversations
     assert (len(first.steps), failed.steps) == (1, ())
-    assert caught.value.rollout.metrics == {"score": 1.0}
+    assert caught.value.rollout.metrics["score"] == 1.0
 
 
 class RecordsAfterARefusal(Harness):
