@@ -370,7 +370,15 @@ def _starting_state(config: Benchmark, mesh: Mesh, snapshot: ReplayStart | None)
     return jax.block_until_ready(initialize_learner(model, config.learner))
 
 
-def _check_inputs(config: Benchmark, step: int, batch: PackedBatch) -> tuple[str, int, int, int]:
+@dataclass(frozen=True)
+class BatchSummary:
+    token_sha256: str
+    nonpadding: int
+    targets: int
+    longest_document: int
+
+
+def _check_inputs(config: Benchmark, step: int, batch: PackedBatch) -> BatchSummary:
     token_sha256 = hashlib.sha256(batch.tokens).hexdigest()
     if config.workload is Workload.HARRIER and token_sha256 != _HARRIER_BATCH_SHA256[step - 1]:
         raise ValueError(f"Harrier step {step} differs from the frozen full-context inputs")
@@ -383,7 +391,7 @@ def _check_inputs(config: Benchmark, step: int, batch: PackedBatch) -> tuple[str
         and width > config.learner.packed_document_length
     ):
         raise ValueError(f"DA7 document length {width} exceeds the requested packed FA4 bound")
-    return token_sha256, nonpadding, targets, width
+    return BatchSummary(token_sha256, nonpadding, targets, width)
 
 
 def _check_update(record: Update, index: int, loss_tokens: int, warmup: dict | None) -> None:
@@ -400,6 +408,56 @@ def _check_update(record: Update, index: int, loss_tokens: int, warmup: dict | N
         raise RuntimeError("First timed update differs from the discarded warm-up")
 
 
+def _compare_attention(
+    state: GrugTrainState, device_batch: PackedBatch, learner: LearnerConfig, step: int, targets: int
+) -> dict:
+    """Compare against full attention before starting the timed update."""
+    started = time.perf_counter()
+    reference = _full_attention_reference(state.params, device_batch, learner)
+    reference["wall_seconds"] = _rank_max(time.perf_counter() - started)
+    reference["input_step"] = step
+    reference["policy_step"] = int(state.step)
+    if reference["targets"] != targets:
+        raise RuntimeError("Reference attention used a different loss denominator")
+    if jax.process_index() == 0:
+        logger.info("Full attention on the same policy and input: %s", reference)
+    return reference
+
+
+def _update_record(
+    state: GrugTrainState,
+    metrics: dict,
+    summary: BatchSummary,
+    *,
+    input_step: int,
+    packed_shape: tuple[int, ...],
+    input_seconds: float,
+    compile_seconds: float,
+    update_seconds: float,
+) -> Update:
+    dropped = int(np.asarray(metrics["dropped"]).sum(dtype=np.int64))
+    grad_norm = float(metrics["grad_norm"])
+    loss = float(metrics["loss"])
+    peak = _rank_max(jax.local_devices()[0].memory_stats()["peak_bytes_in_use"] / 1024**3)
+    return Update(
+        step=int(state.step),
+        input_step=input_step,
+        token_sha256=summary.token_sha256,
+        loss=loss,
+        grad_norm=grad_norm,
+        dropped=dropped,
+        nonpadding=summary.nonpadding,
+        targets=summary.targets,
+        longest_document=summary.longest_document,
+        packed_shape=packed_shape,
+        input_seconds=input_seconds,
+        compile_seconds=compile_seconds,
+        update_seconds=update_seconds,
+        tokens_per_second=summary.nonpadding / update_seconds,
+        peak_gib=peak,
+    )
+
+
 def _run_objective(config: Benchmark, mesh: Mesh, snapshot: ReplayStart | None) -> ReplayStart | None:
     output = StoragePath(config.output_path)
     with jax.set_mesh(mesh):
@@ -411,22 +469,14 @@ def _run_objective(config: Benchmark, mesh: Mesh, snapshot: ReplayStart | None) 
         for index, step in enumerate(config.steps, 1):
             started = time.perf_counter()
             batch = _inputs(config, step)
-            token_sha256, nonpadding, targets, width = _check_inputs(config, step, batch)
+            summary = _check_inputs(config, step, batch)
             device_batch = jax.block_until_ready(put_batch(batch, mesh, microbatch_rows=config.microbatch_rows))
             del batch
             input_seconds = _rank_max(time.perf_counter() - started)
             if config.profile_batch_memory and index == 1:
                 _profile_batch_memory(update, state, device_batch, experts=mesh.shape["expert"], output=output)
             if config.compare_attention and index == len(config.steps):
-                started = time.perf_counter()
-                reference = _full_attention_reference(state.params, device_batch, config.learner)
-                reference["wall_seconds"] = _rank_max(time.perf_counter() - started)
-                reference["input_step"] = step
-                reference["policy_step"] = int(state.step)
-                if reference["targets"] != targets:
-                    raise RuntimeError("Reference attention used a different loss denominator")
-                if jax.process_index() == 0:
-                    logger.info("Full attention on the same policy and input: %s", reference)
+                reference = _compare_attention(state, device_batch, config.learner, step, summary.targets)
             started = time.perf_counter()
             executable = update.lower(state, device_batch).compile()
             compile_seconds = _rank_max(time.perf_counter() - started)
@@ -444,26 +494,15 @@ def _run_objective(config: Benchmark, mesh: Mesh, snapshot: ReplayStart | None) 
                 started = time.perf_counter()
                 state, metrics = jax.block_until_ready(executable(state, device_batch))
                 seconds = _rank_max(time.perf_counter() - started)
-            dropped = int(np.asarray(metrics["dropped"]).sum(dtype=np.int64))
-            grad_norm = float(metrics["grad_norm"])
-            loss = float(metrics["loss"])
-            peak = _rank_max(jax.local_devices()[0].memory_stats()["peak_bytes_in_use"] / 1024**3)
-            record = Update(
-                step=int(state.step),
+            record = _update_record(
+                state,
+                metrics,
+                summary,
                 input_step=step,
-                token_sha256=token_sha256,
-                loss=loss,
-                grad_norm=grad_norm,
-                dropped=dropped,
-                nonpadding=nonpadding,
-                targets=targets,
-                longest_document=width,
                 packed_shape=device_batch.tokens.shape,
                 input_seconds=input_seconds,
                 compile_seconds=compile_seconds,
                 update_seconds=seconds,
-                tokens_per_second=nonpadding / seconds,
-                peak_gib=peak,
             )
             if jax.process_index() == 0:
                 logger.info("Mochi learner result %s", record)
@@ -488,6 +527,31 @@ def _dispatch(config: Benchmark) -> None:
         max_task_failures=0,
         max_retries_preemption=0,
     )
+
+
+def _workload_steps(
+    source: Workload,
+    objective: Objective,
+    *,
+    replay_width: int | None,
+    archive: str | None,
+    sha256: str | None,
+    capture_updates: int | None,
+) -> tuple[int, ...]:
+    if replay_width is not None and source is not Workload.REPLAY:
+        raise click.UsageError("--replay-width applies only to the frozen replay workload")
+    steps = CONTROL_STEPS if source is Workload.REPLAY else tuple(range(1, len(_HARRIER_BATCH_SHA256) + 1))
+    if source is Workload.CAPTURE:
+        if not archive or not re.fullmatch("[a-f0-9]{64}", sha256 or ""):
+            raise click.UsageError("Pass --archive and its --sha256 from capture.json")
+        steps = tuple(range(1, (capture_updates or 3) + 1))
+    elif archive is not None or sha256 is not None or capture_updates is not None:
+        raise click.UsageError("Only --workload capture accepts a replay archive or --capture-updates")
+    elif objective is Objective.PPO:
+        if source is Workload.HARRIER:
+            raise click.UsageError("Harrier has no sampled continuations or behavior scores")
+        check_ppo_pins(steps)
+    return steps
 
 
 @click.command()
@@ -576,19 +640,14 @@ def main(
         raise click.UsageError("--compare-attention needs --packed-document-length")
     if top_k and (source is not Workload.CAPTURE or Objective(objective) is not Objective.PPO):
         raise click.UsageError("--top-k requires --workload capture --objective ppo")
-    if replay_width is not None and source is not Workload.REPLAY:
-        raise click.UsageError("--replay-width applies only to the frozen replay workload")
-    steps = CONTROL_STEPS if source is Workload.REPLAY else tuple(range(1, len(_HARRIER_BATCH_SHA256) + 1))
-    if source is Workload.CAPTURE:
-        if not archive or not re.fullmatch("[a-f0-9]{64}", sha256 or ""):
-            raise click.UsageError("Pass --archive and its --sha256 from capture.json")
-        steps = tuple(range(1, (capture_updates or 3) + 1))
-    elif archive is not None or sha256 is not None or capture_updates is not None:
-        raise click.UsageError("Only --workload capture accepts a replay archive or --capture-updates")
-    elif Objective(objective) is Objective.PPO:
-        if source is Workload.HARRIER:
-            raise click.UsageError("Harrier has no sampled continuations or behavior scores")
-        check_ppo_pins(steps)
+    steps = _workload_steps(
+        source,
+        Objective(objective),
+        replay_width=replay_width,
+        archive=archive,
+        sha256=sha256,
+        capture_updates=capture_updates,
+    )
     name = f"rl/mochi-levanter/{workload}/{objective}"
     if top_k:
         name += f"-centered-{top_k}"
