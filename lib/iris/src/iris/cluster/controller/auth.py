@@ -36,7 +36,14 @@ from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from urllib.parse import unquote
 
-from rigging.auth import RefreshingTokenProvider, TokenProvider
+from rigging.auth import (
+    FINELOG_JWT_AUDIENCE,
+    RefreshingTokenProvider,
+    TokenProvider,
+)
+from rigging.auth import (
+    finelog_token_provider as build_finelog_token_provider,
+)
 from rigging.server_auth import (
     ANONYMOUS_ADMIN,
     IAP_ISSUER,
@@ -155,7 +162,7 @@ FEDERATION_TOKEN_TTL_SECONDS = 300  # 5 minutes
 # Finelog plane: EdDSA JWT with aud="finelog" presented by the controller's LogClient
 # to an authenticated Finelog server. Kept distinct from CONTROL_PLANE_AUDIENCE so a
 # finelog token cannot authenticate against controller RPCs.
-FINELOG_AUDIENCE = "finelog"
+FINELOG_AUDIENCE = FINELOG_JWT_AUDIENCE
 FINELOG_TOKEN_TTL_SECONDS = 3600  # 1 hour
 FINELOG_TOKEN_REFRESH_MARGIN_SECONDS = 600  # 10 minutes
 
@@ -708,7 +715,12 @@ def create_controller_auth(
     worker_token_provider = RefreshingTokenProvider(
         mint_worker_token(jwt_mgr), lambda _token: mint_worker_token(jwt_mgr)
     )
-    finelog_token_provider = _finelog_token_provider(jwt_mgr, cluster_name=cluster_name)
+    finelog_token_provider = build_finelog_token_provider(
+        jwt_mgr.signer,
+        cluster_name,
+        ttl_seconds=FINELOG_TOKEN_TTL_SECONDS,
+        refresh_margin=FINELOG_TOKEN_REFRESH_MARGIN_SECONDS,
+    )
 
     # Inbound federation trust: a dedicated verifier over the configured peer keys.
     # When present, the request verifier accepts both control-plane tokens and (via
@@ -829,20 +841,3 @@ def mint_worker_token(jwt_mgr: JwtTokenManager) -> str:
     jwt_token = jwt_mgr.create_token(WORKER_USER, WORKER_ROLE, key_id, ttl_seconds=WORKER_TOKEN_TTL_SECONDS)
     logger.info("New worker JWT generated (key_id=%s)", key_id)
     return jwt_token
-
-
-def _finelog_token_provider(jwt_mgr: JwtTokenManager, *, cluster_name: str) -> RefreshingTokenProvider:
-    """Mint and refresh short-lived EdDSA JWTs (``aud="finelog"``) for Finelog RPCs."""
-
-    def _mint(_previous: str = "") -> str:
-        return jwt_mgr.signer.mint(
-            {"sub": cluster_name},
-            audience=FINELOG_AUDIENCE,
-            ttl_seconds=FINELOG_TOKEN_TTL_SECONDS,
-        )
-
-    return RefreshingTokenProvider(
-        _mint(),
-        _mint,
-        refresh_margin=FINELOG_TOKEN_REFRESH_MARGIN_SECONDS,
-    )

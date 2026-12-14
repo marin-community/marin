@@ -14,8 +14,8 @@ bounded cadence and atomically install a newer snapshot. The ``local`` store kee
 scan used for development and journeys, with no database at all.
 
 ``/status`` reports each prefix's durable last-probe health, the active store, and the ingest
-cadence. In PostgreSQL mode, ``POST /refresh`` reloads an already committed catalog generation and
-queues the ingest job; in local mode it runs one ingest pass immediately, serialised with the loop.
+cadence. In PostgreSQL mode, ``POST /refresh`` reloads an already committed catalog generation;
+in local mode it runs one ingest pass immediately, serialised with the loop.
 
 Per-run drill-in endpoints read beyond the record: ``/runs/{id}/jobs`` and ``.../logs`` fetch live
 iris job/attempt status and finelog log lines over Direct VPC egress, ``.../samples`` pages the
@@ -28,10 +28,8 @@ The caller is the kernel's: handlers read it with ``rigging.server_auth.get_veri
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 import os
-import re
 import sys
 import threading
 import time
@@ -83,7 +81,6 @@ from .catalog import (
     RunRow,
 )
 from .db_migrations import apply_migrations
-from .k8s_jobs import k8s_api_base_from_env, trigger_k8s_cronjob
 from .metrics import (
     ALL_COHORTS,
     RUN_FACETS,
@@ -148,10 +145,6 @@ STORE_ENV = "EVALDASH_STORE"
 INGEST_INTERVAL_ENV = "EVALDASH_INGEST_INTERVAL"
 REVALIDATE_AFTER_ENV = "EVALDASH_REVALIDATE_AFTER"
 REVIEW_MODEL_ENV = "EVALDASH_REVIEW_MODEL"
-K8S_CRONJOB_ENV = "EVALDASH_K8S_CRONJOB"
-K8S_NAMESPACE_ENV = "EVALDASH_K8S_NAMESPACE"
-K8S_DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-K8S_CRONJOB_PATTERN = re.compile(rf"^(?:{K8S_DNS_LABEL}/)?{K8S_DNS_LABEL}$")
 
 
 class PanelCellResponse(BaseModel):
@@ -316,8 +309,6 @@ class EvaldashConfig:
     ingest_interval: float
     revalidate_after: float
     review_model: str
-    k8s_cronjob: str | None = None
-    k8s_api_base: str | None = None
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str]) -> EvaldashConfig:
@@ -327,13 +318,6 @@ class EvaldashConfig:
         store = environ.get(STORE_ENV, StoreMode.POSTGRES).strip().lower()
         if store not in tuple(StoreMode):
             raise ValueError(f"unknown {STORE_ENV}={store!r}; expected one of {[mode.value for mode in StoreMode]}")
-        k8s_cronjob = (environ.get(K8S_CRONJOB_ENV) or "").strip() or None
-        if k8s_cronjob is not None and not K8S_CRONJOB_PATTERN.fullmatch(k8s_cronjob):
-            raise ValueError(f"invalid {K8S_CRONJOB_ENV}={k8s_cronjob!r}")
-        if k8s_cronjob is not None and "/" not in k8s_cronjob:
-            k8s_namespace = (environ.get(K8S_NAMESPACE_ENV) or "").strip()
-            if k8s_namespace:
-                k8s_cronjob = f"{k8s_namespace}/{k8s_cronjob}"
         mode = StoreMode(store)
         if mode is StoreMode.POSTGRES and INGEST_INTERVAL_ENV in environ:
             raise ValueError(f"{INGEST_INTERVAL_ENV} is only supported with {StoreMode.LOCAL.value!r} storage")
@@ -346,8 +330,6 @@ class EvaldashConfig:
             ingest_interval=float(environ.get(INGEST_INTERVAL_ENV, DEFAULT_INGEST_INTERVAL)),
             revalidate_after=float(environ.get(REVALIDATE_AFTER_ENV, DEFAULT_REVALIDATE_AFTER)),
             review_model=environ.get(REVIEW_MODEL_ENV, DEFAULT_REVIEW_MODEL),
-            k8s_cronjob=k8s_cronjob,
-            k8s_api_base=k8s_api_base_from_env(environ),
         )
 
 
@@ -1493,7 +1475,6 @@ def _analysis_router(store: RecordStore) -> APIRouter:
 def _control_router(
     store: RecordStore,
     ingestor: IngestorLike,
-    trigger_ingest: Callable[[], str] | None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -1513,10 +1494,7 @@ def _control_router(
     async def api_refresh() -> JSONResponse:
         if isinstance(store, PgRecordStore):
             await asyncio.to_thread(store.reload_if_changed)
-            if trigger_ingest is None:
-                return JSONResponse({"detail": "scheduled ingest job is not configured"}, status_code=503)
-            operation = await asyncio.to_thread(trigger_ingest)
-            return JSONResponse({"operation": operation, **_status_payload(store, ingestor)}, status_code=202)
+            return JSONResponse(_status_payload(store, ingestor))
         await ingestor.run_once()
         return JSONResponse(_status_payload(store, ingestor))
 
@@ -1550,7 +1528,6 @@ def build_api(
     store: RecordStore,
     gateway: ClusterGatewayLike,
     config: EvaldashConfig,
-    trigger_ingest: Callable[[], str] | None = None,
 ) -> RegisteredApi:
     """Build the JSON API over a store, the cluster gateway, and the resolved configuration.
 
@@ -1562,7 +1539,7 @@ def build_api(
     api.include_router(_catalog_router(store))
     api.include_router(_run_router(store, gateway, config))
     api.include_router(_analysis_router(store))
-    api.include_router(_control_router(store, ingestor, trigger_ingest))
+    api.include_router(_control_router(store, ingestor))
     api.include_router(_reports_router(store.engine if isinstance(store, PgRecordStore) else None))
     mounted_api: ASGIApp = api if local_loop is None else ApiWithBackgroundLoops(api, (local_loop,))
     return registered_api(api, mounted_app=mounted_api)
@@ -1587,12 +1564,7 @@ def create_api(services: Services) -> RegisteredApi:
 
         configure_coreweave_s3()
         gateway = ClusterGateway.from_env()
-    trigger_ingest = (
-        functools.partial(trigger_k8s_cronjob, config.k8s_cronjob, api_base=config.k8s_api_base)
-        if config.k8s_cronjob
-        else None
-    )
-    return build_api(create_store(services, config), gateway, config, trigger_ingest)
+    return build_api(create_store(services, config), gateway, config)
 
 
 def migrate(connection: Connection) -> None:

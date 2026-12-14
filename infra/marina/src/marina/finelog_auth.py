@@ -5,11 +5,9 @@
 
 import hashlib
 import os
-import threading
-import time
 from collections.abc import Mapping
 
-from rigging.auth import BearerTokenInjector
+from rigging.auth import FINELOG_JWT_AUDIENCE, BearerTokenInjector, finelog_token_provider
 from rigging.secrets import get_secret
 from rigging.token_authority import JwtSigner, signing_key_from_private_pem
 
@@ -17,37 +15,6 @@ MARINA_FINELOG_URL_ENV = "MARINA_FINELOG_URL"
 FINELOG_SIGNING_KEY_ENV = "FINELOG_SIGNING_KEY"
 FINELOG_SIGNING_ISSUER_ENV = "FINELOG_SIGNING_ISSUER"
 DEFAULT_FINELOG_ISSUER = "marina"
-FINELOG_JWT_AUDIENCE = "finelog"
-FINELOG_JWT_TTL = 300
-FINELOG_JWT_REFRESH_MARGIN = 60
-
-
-class Ed25519TokenProvider:
-    """Mint and cache short-lived EdDSA JWTs accepted by Finelog Hub's jwt auth layer."""
-
-    def __init__(self, private_key_pem: str, *, issuer: str = DEFAULT_FINELOG_ISSUER) -> None:
-        try:
-            signing_key = signing_key_from_private_pem(private_key_pem)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"{FINELOG_SIGNING_KEY_ENV} must be a valid Ed25519 private key PEM") from exc
-        self._signer = JwtSigner(signing_key, issuer=issuer)
-        self._lock = threading.Lock()
-        self._cached_token: str | None = None
-        self._usable_until = 0.0
-
-    def get_token(self) -> str:
-        with self._lock:
-            now_mono = time.monotonic()
-            if self._cached_token is not None and now_mono < self._usable_until:
-                return self._cached_token
-            token = self._signer.mint(
-                {"sub": self._signer.issuer},
-                audience=FINELOG_JWT_AUDIENCE,
-                ttl_seconds=FINELOG_JWT_TTL,
-            )
-            self._cached_token = token
-            self._usable_until = now_mono + FINELOG_JWT_TTL - FINELOG_JWT_REFRESH_MARGIN
-            return token
 
 
 def finelog_url_from_env(*app_env_names: str, environ: Mapping[str, str] | None = None) -> str | None:
@@ -82,4 +49,21 @@ def finelog_jwt_interceptors(environ: Mapping[str, str] | None = None) -> tuple:
     key_pem, issuer = _signing_key_and_issuer(environ)
     if not key_pem:
         return ()
-    return (BearerTokenInjector(Ed25519TokenProvider(key_pem, issuer=issuer), "authorization"),)
+    try:
+        signing_key = signing_key_from_private_pem(key_pem)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{FINELOG_SIGNING_KEY_ENV} must be a valid Ed25519 private key PEM") from exc
+    provider = finelog_token_provider(JwtSigner(signing_key, issuer=issuer), issuer)
+    return (BearerTokenInjector(provider, "authorization"),)
+
+
+__all__ = [
+    "DEFAULT_FINELOG_ISSUER",
+    "FINELOG_JWT_AUDIENCE",
+    "FINELOG_SIGNING_ISSUER_ENV",
+    "FINELOG_SIGNING_KEY_ENV",
+    "MARINA_FINELOG_URL_ENV",
+    "finelog_auth_cache_key",
+    "finelog_jwt_interceptors",
+    "finelog_url_from_env",
+]
