@@ -69,12 +69,16 @@ The ADMET families ask for wet-lab measurements within 0.1 to 0.3 log units. On 
 3 of 17 rollouts, below the 35% that answering each property's typical value scores (#13235).
 """
 
+TWO_DECIMAL_TOLERANCE = 0.005
+"""The smallest absolute window a correct answer rounded to two decimals always falls within."""
+
 
 def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
     """Convert computed-descriptor rows whose reward requires the property's value.
 
-    Yes/no rows reward a guess half the time, and float rows without a ``match`` rule fall back to
-    a 1e-6 tolerance, so a correct answer rounded to two decimals scores 0. Both are rejected.
+    Yes/no rows reward a guess half the time. Float rows without a ``match`` rule fall back to a 1e-6
+    tolerance, and ``FractionCSP3`` rows use an absolute window of 0.001, while their prompts state no
+    precision, so a correct answer rounded to two decimals can score 0. These rows are rejected.
     """
     if row.data["question_family"] not in COMPUTED_FAMILIES:
         return unsupported("unsupported_question_family", "Only RDKit-computed descriptor families are graded")
@@ -82,6 +86,9 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
         return unsupported("unsupported_bool_answer", "Yes/no rows reward a guess half the time")
     if row.data["answer_type"] == "float" and not row.data.get("match"):
         return unsupported("unsupported_float_tolerance", "Float rows without a match rule are graded to 1e-6")
+    match = row.data.get("match") or {}
+    if match.get("rule") == "abs_window" and match.get("abs_tol", 0.0) < TWO_DECIMAL_TOLERANCE:
+        return unsupported("unsupported_float_tolerance", "The absolute window is tighter than two decimals")
     result = contract_task(
         row, text_request(row.data, ("litmus_agent_agent",)), LitmusSpec(), required_grader_environment(context)
     )
