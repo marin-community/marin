@@ -32,7 +32,6 @@
   ],
   "family_limits": {
     "calibforge": 1283,
-    "goedel": 940,
     "if_calendar": 5582,
     "ifeval": 11143,
     "polaris": 48145,
@@ -52,16 +51,6 @@
       "rows": 1347,
       "sha256": "66d65427ee699f449204539177ce6f3b84bb0792c335dfd0bbd28e807e2cfaa8",
       "uri": "hf://datasets/open-athena/calibforge-v3-agent-machine-repair-20261207-v1@473d244ce76980bdab0fedc5d467f411858bccc8/tasks.parquet",
-      "version": "2026.12.07.1"
-    },
-    {
-      "agentic": false,
-      "family": "goedel",
-      "format": "task_spec",
-      "license": "cc-by-sa-4.0",
-      "rows": 964,
-      "sha256": "988961a34acf6c2116ba2326b5ce571b21c09f86090530e69485c83222a8f58a",
-      "uri": "hf://datasets/open-athena/goedel-prover-v3-train-iter12-dedup-20261207-v1@141193515e14c82faed88f3d30583ded85869209/tasks.parquet",
       "version": "2026.12.07.1"
     },
     {
@@ -105,5 +94,5 @@
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
   "validation_per_family": 1,
-  "version": "2026.12.14.4"
+  "version": "2026.12.14.5"
 }
