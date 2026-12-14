@@ -381,6 +381,7 @@ of the startup deadline while the provider applies the policy, that TCP connecti
 to public IPv4 and IPv6 addresses fail. If one connects, or the image lacks `bash` with `/dev/tcp` or
 `timeout` to run the check, it deletes the sandbox and raises. A policy that blocks
 access cannot satisfy a required `NETWORK` bit.
+A spec with `offline_after_setup=True` (from `MachineRequirements.offline_after_setup`) is created online and asks for the `NETWORK_CUTOFF` capability, which only Daytona advertises. Callers that run a task's setup commands call `finish_setup(machine, spec)` once they succeed. Daytona then switches the running sandbox to the same unroutable allow-list and runs the same in-sandbox check, raising instead of letting the agent, oracle or grader run online. A grader that needs to download something during grading then fails offline and the attempt is graded 0, not left ungraded: such tasks should prefetch what their tests need during setup.
 `MachineSpec.startup_timeout` bounds image preparation and sandbox creation. Without
 this value, the factory uses its `create_timeout` setting.
 Daytona gives stdout and stderr collection a shared 60-second deadline after a

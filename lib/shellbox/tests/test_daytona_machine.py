@@ -77,10 +77,12 @@ from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.image import DockerfileSource, InlineFile, RegistryImage, TaskResource
 from shellbox.machine import (
+    LINUX_PROCESS_CAPABILITIES,
     Command,
     CommandOutputLost,
     DockerImage,
     ExitReason,
+    Machine,
     MachineCapability,
     MachineDiskFull,
     MachineOperationFailed,
@@ -88,7 +90,10 @@ from shellbox.machine import (
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
+    Result,
     UnsupportedMachineSpec,
+    finish_setup,
+    matches_execution_requirements,
 )
 from yarl import URL
 
@@ -2689,3 +2694,102 @@ def test_repeatable_daytona_requests_stop_on_nontransient_failures(failure, no_r
         asyncio.run(retry_transient(request))
     assert caught.value is failure
     assert attempts == 1
+
+
+class NetworkSettingsSandbox(SimpleNamespace):
+    """A local sandbox that records provider network updates."""
+
+    async def update_network_settings(self, **settings):
+        self.network_updates.append(settings)
+
+
+def _cutoff_client() -> LocalDaytona:
+    client = LocalDaytona()
+    client.sandbox = NetworkSettingsSandbox(id="fixture", fs=LocalFiles(), process=LocalProcess(), network_updates=[])
+    return client
+
+
+def _cutoff_spec(tmp_path: Path) -> MachineSpec:
+    return MachineSpec(
+        source=RegistryImage("ubuntu:24.04"),
+        workdir=str(tmp_path),
+        network=NetworkPolicy.ALLOW,
+        capabilities=MachineCapability.NETWORK | MachineCapability.NETWORK_CUTOFF,
+        offline_after_setup=True,
+    )
+
+
+def test_daytona_matches_a_machine_that_goes_offline_after_setup(tmp_path):
+    spec = _cutoff_spec(tmp_path)
+    assert DaytonaMachineFactory(lambda: LocalDaytona()).matches(spec)
+    assert not matches_execution_requirements(spec, capabilities=LINUX_PROCESS_CAPABILITIES)
+
+
+def test_a_machine_that_cannot_cut_its_network_refuses_to_go_offline():
+    class Offline(Machine):
+        async def run(self, command: Command) -> Result:
+            raise AssertionError("not run")
+
+        async def upload(self, source: Path, target: str) -> None:
+            raise AssertionError("not run")
+
+        async def download(self, source: str, target: Path) -> None:
+            raise AssertionError("not run")
+
+        async def close(self) -> None:
+            pass
+
+    with pytest.raises(UnsupportedMachineSpec):
+        asyncio.run(Offline().block_network())
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_blocks_egress_and_proves_it_from_inside(tmp_path):
+    async def scenario():
+        client = _cutoff_client()
+        machine = await DaytonaMachineFactory(lambda: client).create(_cutoff_spec(tmp_path))
+        try:
+            await finish_setup(machine, machine.spec)
+        finally:
+            await machine.close()
+        return client.sandbox.network_updates
+
+    assert asyncio.run(scenario()) == [dict(daytona_machine.OFFLINE_NETWORK)]
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_cut_that_leaves_egress_open_fails_the_machine(tmp_path, monkeypatch):
+    async def scenario():
+        server = await asyncio.start_server(lambda _reader, writer: writer.close(), "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        monkeypatch.setattr(daytona_machine, "EGRESS_PROBE_TARGETS", (("127.0.0.1", port),))
+        monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+        client = _cutoff_client()
+        machine = await DaytonaMachineFactory(lambda: client).create(_cutoff_spec(tmp_path))
+        try:
+            with pytest.raises(MachineOperationFailed, match="has egress although"):
+                await machine.block_network()
+        finally:
+            await machine.close()
+            server.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_cut_whose_probe_cannot_run_fails_the_machine(tmp_path):
+    async def scenario():
+        client = _cutoff_client()
+        machine = await DaytonaMachineFactory(lambda: client).create(_cutoff_spec(tmp_path))
+
+        async def no_dev_tcp(_command, **_kwargs):
+            return SimpleNamespace(exit_code=0, result="NO_PROBE\n")
+
+        client.sandbox.process.exec = no_dev_tcp
+        try:
+            with pytest.raises(MachineOperationFailed, match="NO_PROBE"):
+                await machine.block_network()
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())

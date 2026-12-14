@@ -849,6 +849,18 @@ class DaytonaMachine(ProcessMachine):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
+    @machine_errors("block_network")
+    async def block_network(self) -> None:
+        """Switch the running sandbox to the offline allow-list, then prove from inside it that egress is closed."""
+        self._require_open()
+        await retry_transient(lambda: self.sandbox.update_network_settings(**OFFLINE_NETWORK))
+        try:
+            # The probes poll for CUTOFF_TIMEOUT; the last one may then run for one command timeout.
+            async with asyncio.timeout(CUTOFF_TIMEOUT + INTERRUPT_TIMEOUT):
+                await _require_no_egress(self.sandbox)
+        except TimeoutError as error:
+            raise MachineOperationFailed("The Daytona sandbox's egress probe did not answer") from error
+
     @machine_errors(DAYTONA_DELETE_OPERATION)
     async def close(self) -> None:
         await self._close_owned()
@@ -997,7 +1009,8 @@ class DaytonaMachineFactory(MachineFactory):
             spec,
             capabilities=LINUX_PROCESS_CAPABILITIES
             | MachineCapability.CUSTOM_USER
-            | MachineCapability.ISOLATED_LOOPBACK,
+            | MachineCapability.ISOLATED_LOOPBACK
+            | MachineCapability.NETWORK_CUTOFF,
             image_reference=reference,
             backend=self.backend,
         )
