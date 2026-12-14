@@ -32,9 +32,10 @@ SCORED_OUTCOMES = frozenset({"graded", "submission_failure"})
 # Bump only when earlier scores stop being comparable; it enters every benchmark's identity.
 SUMMARY_REVISION = "2026.11.08.1"
 # Bump when a stored root's summary changes but stays comparable; Evaldash then rescores every known root.
-SCORE_REVISION = "2026.12.04.1"
-# rolloutengine's stop reason for a rollout that reached a token limit.
+SCORE_REVISION = "2026.12.14.1"
+# rolloutengine's stop reasons for rollouts that hit a token limit or turn-time limit.
 LENGTH_STOP_REASON = "length"
+TIMEOUT_STOP_REASON = "total_turn_timeout"
 
 
 def upgraded_protocol(payload: Any) -> Any:
@@ -155,12 +156,19 @@ def _best_trials(observations: list[tuple[str, float, float]], trials: int) -> l
     return [(source, value, weight) for source, (value, weight, scored) in items.items() if scored == trials]
 
 
-def _length_stops(prefix: str, stop_reasons: list[str | None]) -> dict[str, float]:
-    """Count the scored attempts that stopped at a token limit, when every one of them recorded a stop reason."""
+def _stop_reason_summary(prefix: str, stop_reasons: list[str | None]) -> dict[str, float]:
+    """Count scored attempts that stopped at a token or turn-time limit when every attempt recorded a stop reason."""
     if not stop_reasons or None in stop_reasons:
         return {}
-    count = stop_reasons.count(LENGTH_STOP_REASON)
-    return {f"{prefix}length_stop_count": count, f"{prefix}length_stop_fraction": count / len(stop_reasons)}
+    total = len(stop_reasons)
+    length_count = stop_reasons.count(LENGTH_STOP_REASON)
+    timeout_count = stop_reasons.count(TIMEOUT_STOP_REASON)
+    return {
+        f"{prefix}length_stop_count": length_count,
+        f"{prefix}length_stop_fraction": length_count / total,
+        f"{prefix}timeout_stop_count": timeout_count,
+        f"{prefix}timeout_stop_fraction": timeout_count / total,
+    }
 
 
 def _benchmark_summary(
@@ -170,7 +178,7 @@ def _benchmark_summary(
     samples: dict[tuple[str, str], dict],
     results_path: str,
 ) -> dict[str, float]:
-    """Reduce one benchmark's declared metrics, with standard errors, per-group scores and length stops."""
+    """Reduce one benchmark's declared metrics, with standard errors, per-group scores, and stop-reason summaries."""
     log_likelihoods = {metric.name for metric in protocol.likelihood_metrics if metric.scoring == "log_likelihood"}
     if protocol.summary is SummaryKind.PERPLEXITY and not log_likelihoods:
         raise ValueError(f"Perplexity summary requires declared log-likelihood metrics for {protocol.benchmark}")
@@ -241,9 +249,9 @@ def _benchmark_summary(
     for group, group_metrics in group_values.items():
         for metric, observations in group_metrics.items():
             summary[f"{group}/{metric}"] = _reduce(observations, reductions[metric])[0]
-    summary.update(_length_stops("", stop_reasons))
+    summary.update(_stop_reason_summary("", stop_reasons))
     for group, reasons in group_stop_reasons.items():
-        summary.update(_length_stops(f"{group}/", reasons))
+        summary.update(_stop_reason_summary(f"{group}/", reasons))
     return summary
 
 
