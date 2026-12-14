@@ -306,6 +306,8 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
     cache, published = {}, {}
     path = root / "checkpoint-scores" / "live"
     path.mkdir(parents=True)
+    native_run_id = read_stored_skyrl_attempts(str(root))[1]["live"].run_id
+    (path / "0.json").write_text('{"scores": null}')
 
     def receipt(step, scored):
         scores = {}
@@ -318,7 +320,7 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
                     "created_at": "2026-12-01T00:00:00Z",
                     "user": "test",
                     "version": "panel",
-                    "rl_attempt": {"run_id": "tests/checkpoint-evals", "attempt_id": "live", "step": step},
+                    "rl_attempt": {"run_id": native_run_id, "attempt_id": "live", "step": step},
                     "eval": {
                         "name": name,
                         "mechanism": "evalchemy",
@@ -342,9 +344,10 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
     receipt(1, (4, 2))
     publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
     one = [point for point in marina.by_attempt("live").evals if point.suite == "panel"]
-    first = next(point for point in one if point.benchmark is None)
+    first = next(point for point in one if point.step == 1 and point.benchmark is None)
     assert (first.value, first.n_scored, first.n_expected, first.complete) == (0.25, 1, 2, False)
     assert any(point.record == "eval-1-0" and point.truncated == 0.1 for point in one)
+    assert any(point.step == 0 and point.value is None for point in one)
     receipt(2, (4, 4))
     publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
     assert len(marina.history) == 2

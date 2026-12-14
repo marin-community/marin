@@ -400,16 +400,9 @@ def build_record(
         except (InvalidComparison, FileNotFoundError):
             pass
     try:
-        evals.extend(record_points(attempt_eval_records(run_output, attempt_id, eval_cache), attempt_id))
+        evals.extend(record_points(attempt_eval_records(run_output, attempt_id, eval_cache), attempt_id, attempt.run_id))
     except OSError:
         evidence.append("Checkpoint evaluation records are unavailable.")
-    step_metrics = {
-        name: {step: own[key] for step, own in _own_metrics(metrics, attempt_id) if key in own}
-        for name, key in (
-            ("reward", "reward/avg_raw_reward"),
-            ("update_seconds", "async/performance/cycle_seconds"),
-        )
-    }
     failed = list(measured.failed_facts)
     if interrupted:
         failed.append("coordinator_interrupted")
@@ -427,6 +420,9 @@ def build_record(
         evidence.append("The base preset version is unavailable from the branch's main merge base.")
     grader_report = _read_grader_report(launch, attempt_id, evidence) if terminal else None
     evaluation_data = _evaluation_data_identity(launch, evidence)
+    optimizer_steps = measured.optimizer_steps
+    if not terminal and measured.compute is not None:
+        optimizer_steps = max(measured.compute.step_gpu_hours, default=None)
     return AttemptSummary(
         run_id=attempt.index_run_id,
         native_run_id=attempt.run_id,
@@ -475,13 +471,12 @@ def build_record(
         elapsed_excluding_eval_seconds=measured.elapsed_excluding_eval_seconds,
         compute=measured.compute,
         diagnostics=measured.diagnostics,
-        optimizer_steps=measured.optimizer_steps if terminal else max(step_metrics["update_seconds"], default=None),
+        optimizer_steps=optimizer_steps,
         evals=evals,
         result_step=preset.recipe.layout.workload.metric_step(preset.updates) if terminal else None,
         resumed_from=(
             ResumePoint(attempt_id=attempt.parent.attempt_id, step=attempt.parent.step) if attempt.parent else None
         ),
-        step_metrics={name: points for name, points in step_metrics.items() if points},
         grader_report=grader_report,
         engine=tracking.get("engine"),
     )
@@ -529,7 +524,7 @@ def publish_running(
     table: presets.ModelPresets,
     coordinator: str,
     service_url: str | None,
-    published: dict[tuple[str, str], list[EvalPoint]],
+    published: dict[tuple[str, str], AttemptSummary],
     eval_cache: dict[str, EvalRunRecord] | None = None,
 ) -> None:
     """Upsert the prepared attempt for this coordinator while native work runs."""
@@ -541,10 +536,10 @@ def publish_running(
                 continue
             record = build_record(path, preset, table=table, attempt=attempt, eval_cache=eval_cache)
             previous = published.get(key)
-            if previous is not None and (len(previous) > len(record.evals) or previous == record.evals):
+            if previous == record:
                 continue
             url = publish_result(record, service_url)
-            published[key] = record.evals
+            published[key] = record
             click.echo(f"RL progress {url}")
     except Exception as error:
         logger.warning("Running row publication will retry for %s (%s)", path, type(error).__name__)

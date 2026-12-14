@@ -189,7 +189,7 @@ function niceTicks(low, high) {
   return Array.from({ length: last - first + 1 }, (_, index) => (first + index) * step);
 }
 
-export function grid(chart, left, right, top, bottom, values, format, zero = false) {
+function grid(chart, left, right, top, bottom, values, format, zero = false) {
   const low = values.length ? Math.min(...values) : 0, high = values.length ? Math.max(...values) : 1;
   const pad = Math.max(.01, (high - low) * .08);
   const levels = niceTicks(zero ? 0 : low - pad, high + pad);

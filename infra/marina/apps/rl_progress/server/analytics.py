@@ -6,7 +6,7 @@
 import json
 import re
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 from typing import NotRequired, TypedDict
@@ -76,21 +76,25 @@ def _key(row: dict) -> _AttemptKey:
 
 
 def _coordinate(point: dict) -> str:
-    return "/".join(part for part in (point["suite"], point.get("benchmark"), point["metric"]) if part)
+    return "/".join(
+        part for part in (point["suite"], point.get("panel"), point.get("benchmark"), point["metric"]) if part
+    )
 
 
 def _scores(row: dict, final: bool) -> dict[str, tuple[float, str | None, int]]:
     results = {}
     step = row.get("result_step") if final else 0
     for point in row.get("evals", ()):
-        if (value := point["value"]) is None:
+        if (value := point.get("value")) is None:
             continue
         selected_step, benchmark = point["step"], point.get("benchmark")
         if not benchmark and point["metric"] not in ("mean", "family_mean", "benchmark_mean"):
             continue
+        scored, expected = point.get("n_scored"), point.get("n_expected")
+        if not benchmark and expected and scored is not None and scored < expected:
+            continue
         if step is None:
-            scored, expected = point.get("n_scored"), point.get("n_expected")
-            if row["status"] != "running" or benchmark or (expected and scored is not None and scored < expected):
+            if row["status"] != "running" or benchmark:
                 continue
         elif selected_step != step or (benchmark and not benchmark.startswith("family/")):
             continue
@@ -346,6 +350,9 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
     version = latest["preset_version"] if latest else None
     current = set(cohorts[version][:CONTROL_COUNT]) if version else set()
     attempts = {row["attempt_id"]: row for row in rows}
+    ambiguous = {key for key, count in Counter(row["attempt_id"] for row in rows).items() if count > 1}
+    for key in ambiguous:
+        attempts.pop(key)
     parents = {row["resumed_from"]["attempt_id"] for row in attempts.values() if row.get("resumed_from")}
     series = [
         [

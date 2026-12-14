@@ -104,7 +104,9 @@ const route = (run, state = hashParams()) => `#${attemptParams(run)}&` + changeR
   view: activeView === 'run' ? 'runs' : state.get('view') ?? activeView, run: null, attempt: null,
 }, new URLSearchParams(state));
 const runPageLink = (run) => '#' + new URLSearchParams({ view: 'run', run: run.run_id, attempt: run.attempt_id });
-const readEvals = (run, signal) => readView(`evals?${new URLSearchParams({ run_id: run.run_id, attempt_id: run.attempt_id })}`, { signal });
+const readEvals = (run, signal, ancestors = false) => readView(`evals?${new URLSearchParams({
+  run_id: run.run_id, attempt_id: run.attempt_id, ancestors,
+})}`, { signal });
 function updateRoute(values) {
   replaceHash(changeRoute(values));
   followHash();
@@ -190,6 +192,9 @@ function attemptLinks(run, { detail = false, config } = {}) {
     links.append(toggle);
   }
   if (detail && run.has_grader_report) links.append(element('a', 'Grader stats', { href: './graders.html?' + attemptParams(run) }));
+  if (detail && run.native_run_id) links.append(element('a', 'EvalDash', { href: '/evaldash/runs?' + new URLSearchParams({
+    view: 'runs', rl_run: run.native_run_id, rl_attempt: run.attempt_id,
+  }) }));
   if (detail) links.append(element('a', 'Link to this run', { href: route(run) }));
   return links;
 }
@@ -276,18 +281,20 @@ const scoreAxes = () => ({ axes: true, axis: hashParams().get('rx') ?? 'step', c
 
 function showRunPage(run) {
   const target = $('logical-run');
+  if (run && logicalRun?.run === run) return;
+  logicalRun?.request.abort();
+  logicalRun = null;
+  $('runs-panel').hidden = true;
   if (!run) {
     target.replaceChildren(element('p', 'Run not found.', { role: 'status' }));
     return;
   }
-  if (logicalRun?.run === run) return;
-  logicalRun?.request.abort();
   const request = new AbortController();
   logicalRun = { run, request };
   const config = run.has_launch_config ? configuration(run, request.signal) : null;
   target.replaceChildren(element('h2', run.label), runPreset(run), attemptLinks(run, { detail: true, config }),
     ...(config ? [config] : []), element('p', 'Loading evaluation series…', { role: 'status' }));
-  void Promise.all([readEvals(run, request.signal), import('./eval_series.js')]).then(([{ attempts }, { drawSeries }]) => {
+  void Promise.all([readEvals(run, request.signal, true), import('./eval_series.js')]).then(([{ attempts }, { drawSeries }]) => {
     if (request.signal.aborted) return;
     const head = attempts[0];
     const figure = element('div');
@@ -452,8 +459,9 @@ function renderPlots(history) {
   }
   const { controls, charts, trend, resources, series: chains } = plotted;
   const detailed = activeView === 'preset', showAll = params.get('all') === '1';
-  const defaultStep = chains?.some((chain) => chain.length > 1 || new Set(chain[0].evals.map(({ step }) => step)).size > 2);
-  const axis = params.get('axis') ?? (defaultStep ? 'step' : 'order'), hours = params.get('hours') === 'training' ? 'training' : 'reserved';
+  const defaultStep = !detailed && chains?.some((chain) => chain.length > 1 || new Set(chain[0].evals.map(({ step }) => step)).size > 2);
+  const axis = detailed && params.get('axis') === 'step' ? 'order' : params.get('axis') ?? (defaultStep ? 'step' : 'order');
+  const hours = params.get('hours') === 'training' ? 'training' : 'reserved';
   const family = detailed ? params.get('family') ?? '' : '', showBranches = $('show-branches').checked;
   const healthRow = health?.get(preset), heading = [detailed, healthRow, resources];
   if (!sameValues(plotted.heading, heading)) {
@@ -463,6 +471,7 @@ function renderPlots(history) {
   }
   for (const [key, value] of Object.entries({ axis, hours }))
     document.querySelectorAll(`[data-${key}]`).forEach((button) => { button.ariaPressed = String(button.dataset[key] === value); });
+  $('progress-panel').querySelector('[data-axis=step]').hidden = detailed;
   const selected = controls.get(branch.value) ?? [];
   const options = { family, trend: detailed ? trend : null, openVersion, controlBranch: branch.value, showAll, showBranches,
     route: (run) => route(run, params),
@@ -483,7 +492,7 @@ function renderPlots(history) {
     const plot = { key: cacheKey, container, ...(step ? { hasPlot: true, families: [], omitted: 0 }
       : showProgress(container, width, history, selected, coordinate === 'step' ? 'order' : coordinate, options)) };
     if (step) void import('./eval_series.js').then(({ drawSeries }) => {
-      if (container.isConnected) drawSeries(container, detailed ? chains : chains.slice(0, 1), { runLink: runPageLink });
+      if (container.isConnected) drawSeries(container, chains.slice(0, 2), { runLink: runPageLink });
     }).catch(showError);
     charts.set(id, plot);
     return plot;
@@ -710,12 +719,12 @@ function showError(error) {
   $('error').hidden = false;
 }
 
-function presetFacts(preset) {
+function presetFacts(preset, scores = false) {
   const [model, name] = presetParts(preset);
-  return fetchView('trend?' + new URLSearchParams({ model, preset: name }), ({ trend, resources, series }) => ({
+  return fetchView('trend?' + new URLSearchParams({ model, preset: name, scores }), ({ trend, resources, series }) => ({
     trend: new Map(trend.map(([run_id, attempt_id, points, marker]) => [attemptKey({ run_id, attempt_id }), { points, marker }])),
     resources: resources ?? {},
-    series,
+    series: scores ? series ?? [] : undefined,
   }));
 }
 
@@ -736,13 +745,14 @@ async function loadView() {
     }).catch(showError);
   }
   const preset = $('progress-preset').value, panel = $('progress-panel');
-  const chartView = activeView === 'preset' || (activeView === 'overview' && (preset === landingPreset || hashParams().get('axis') === 'step'));
-  const needsTrend = chartView && preset && (plotted?.preset !== preset || !plotted.trend);
+  const scores = activeView === 'overview' && (preset === landingPreset || hashParams().get('axis') === 'step');
+  const chartView = activeView === 'preset' || scores;
+  const needsTrend = chartView && preset && (plotted?.preset !== preset || !plotted.trend || scores && !plotted.series);
   panel.ariaBusy = String(Boolean(needsTrend));
   $('plot-options').inert = Boolean(needsTrend);
   if (!needsTrend) return;
 
-  const request = presetFacts(preset);
+  const request = presetFacts(preset, scores);
   if (request === trendRequest) return;
   trendRequest = request;
   try {
@@ -825,7 +835,7 @@ async function paintLanding() {
   setGb200H100Equivalent(ratio);
   renderPlots(initial);
   if (value === landingPreset) {
-    const facts = await presetFacts(value);
+    const facts = await presetFacts(value, true);
     if (!histories && plotted?.history === initial) {
       Object.assign(plotted, facts);
       renderPlots(initial);

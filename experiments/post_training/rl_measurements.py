@@ -18,7 +18,7 @@ from typing import NamedTuple
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from finestore.rl.rl_progress import EvalPoint, Invariant
+from finestore.rl.rl_progress import Comparison, EvalPoint, Invariant
 from finestore.rl.run_records import AttemptRecord, LineageEntry, attempt_lineage, read_attempt_metrics, read_evaluations
 from marin.rl.skyrl import read_skyrl_attempt
 from marin.rl.skyrl_records import (
@@ -449,6 +449,12 @@ class EvaluationStatus(BaseModel):
     evaluation_invariants: tuple[Invariant, ...] = ()
     evaluation_error: str | None = None
 
+    def cli_fields(self, comparisons: list[Comparison]) -> dict:
+        fields = self.model_dump(mode="json", exclude_unset=True, exclude_none=True, exclude={"evaluations"})
+        if "evaluations" in self.model_fields_set:
+            fields["evaluations"] = [row.model_dump(mode="json", exclude_none=True) for row in comparisons]
+        return fields
+
 
 def evaluation_status(
     path: str,
@@ -457,6 +463,7 @@ def evaluation_status(
     launch: RecordedLaunch,
     *,
     inputs: RunInputs | None = None,
+    status_rows: list[Comparison] | None = None,
 ) -> EvaluationStatus:
     """Read successful-attempt evaluation summaries and invariants for status and publication."""
     if not (launch.validation_data or launch.evaluation_data) or attempt.native.result.state != "succeeded":
@@ -468,7 +475,7 @@ def evaluation_status(
                 inputs = read_run_inputs(path)
             except FileNotFoundError:
                 inputs = RunInputs(preset_name=preset.name)
-        data = read_measurements(path, effective, inputs, attempt=attempt)
+        data = read_measurements(path, effective, inputs, attempt=attempt, status_rows=status_rows)
         names = tuple(profile.name + "/" for profile in _recorded_evaluations(effective, launch, inputs))
         return EvaluationStatus(
             evaluations=data.evaluations,
@@ -497,6 +504,7 @@ def read_measurements(
     gate_profiles: bool = False,
     running: bool = False,
     observed_metrics: Mapping[int, Mapping[str, float]] | None = None,
+    status_rows: list[Comparison] | None = None,
 ) -> RunMeasurements:
     if inputs is None:
         try:
@@ -590,6 +598,7 @@ def read_measurements(
                     tasks_match=frozenset(session["task_id"].to_pylist()) == frozenset(recorded_tasks),
                     truncated=truncated,
                     expected=len(recorded_tasks) * recorded_answers,
+                    status_rows=status_rows,
                 )
             )
             if running:

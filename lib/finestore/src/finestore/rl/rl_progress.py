@@ -322,7 +322,6 @@ class AttemptSummary(BaseModel):
     evals: list[EvalPoint] = Field(default_factory=list, exclude_if=lambda value: not value)
     result_step: Count | None = Field(default=None, exclude_if=lambda value: value is None)
     resumed_from: ResumePoint | None = Field(default=None, exclude_if=lambda value: value is None)
-    step_metrics: dict[str, dict[StepKey, FiniteFloat]] = Field(default_factory=dict, exclude_if=lambda value: not value)
     grader_report: GraderReport | None = None
     engine: dict[str, Any] | None = None
     gate_result: GateResult | None = None
@@ -354,9 +353,8 @@ class AttemptSummary(BaseModel):
         if not isinstance(value, dict):
             return value
         record = dict(value)
-        for field in ("evals", "step_metrics"):
-            if record.get(field) is None:
-                record.pop(field, None)
+        if record.get("evals") is None:
+            record.pop("evals", None)
         diagnostics = record.get("diagnostics")
         truncation = diagnostics.get("truncation", {}) if isinstance(diagnostics, dict) else {}
         if not isinstance(truncation, dict):
@@ -382,7 +380,7 @@ class AttemptSummary(BaseModel):
                 suite, statistic, step = score.get("profile"), score.get("statistic"), score.get("step")
                 if not isinstance(statistic, str):
                     raise ValueError("Stored evaluation requires a statistic")
-                if score.get("final") or step == record.get("optimizer_steps"):
+                if score.get("final") or ("final" not in score and step == record.get("optimizer_steps")):
                     record.setdefault("result_step", step)
                 benchmark, _, metric = statistic.rpartition("/")
                 points.append(

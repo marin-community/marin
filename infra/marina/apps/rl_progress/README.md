@@ -14,7 +14,7 @@ The weekly compute panel loads when it enters the viewport. Reservations are
 split across UTC weeks, and failures count in the week the attempt ended.
 
 **Presets** aligns result, speed, compute and measured inference idle on one timeline.
-Use **Step** for checkpoint series or **Run order** and **Date** for attempt history. Version marks open
+Use **Step** on Overview for checkpoint series, or **Run order** and **Date** for attempt history. Version marks open
 the settings difference. Score tooltips show step-0 gain, evaluation truncation and
 comparison with the latest five eligible controls when all five carry comparable
 measurements. The scatter uses recorded reserved or training H100-equivalent hours.
@@ -25,8 +25,8 @@ The tracker counts 2.5 H100-hours for each GB200-hour based on peak dense BF16 t
 (`#run=<run_id>`) opens the latest attempt. Add `&attempt=<attempt_id>` for an exact attempt.
 
 The drawer summarizes one attempt. **Open run page** follows checkpoint links across stops and
-resumes. Use **Step**, **Time** or **H100-h** to see evaluation scores with reward and update
-duration. Select a step to inspect its benchmark scores, coverage and truncation. A benchmark
+resumes. Use **Step**, **Training time** or **H100-h** to see evaluation scores. Select a step
+to inspect its benchmark scores, coverage and truncation. A benchmark
 score links to its EvalDash record when available. Open marks identify incomplete checkpoints,
 and a change in evaluation comparability starts a new line. Use **Compare** to read two attempts
 and their configuration differences.
@@ -69,7 +69,7 @@ record. `GET /api/runs` returns stored summaries. The tracker uses
 validation in `skipped_records`. The detail view opens a single attempt through
 `GET /api/attempt`, which validates the detailed record. The configuration link
 uses `GET /api/configuration` with the same run and attempt IDs. `GET /api/evals` loads
-checkpoint scores and update metrics for the attempt and its checkpoint ancestors. See the
+checkpoint scores for the attempt and its checkpoint ancestors. See the
 [Snowball publication rules](../../../../docs/recipes/rl-experiments.md#dashboard-publication)
 for record semantics and publication retries.
 

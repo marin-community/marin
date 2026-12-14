@@ -315,7 +315,7 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
     chart = logical.get_by_role("group", name="Evaluation scores across steps")
     expect(chart.locator("[data-eval-line]")).to_have_count(2)
     expect(chart.locator("[data-eval-marks=eval-hollow]")).to_have_count(1)
-    expect(chart.locator("[data-eval-marks=eval-faded]")).to_have_count(1)
+    assert chart.locator("[data-eval-marks=complete]").get_attribute("d").count("M") == 4
     expect(chart.locator(".resume-mark")).to_have_count(2)
     expect(chart.locator(".attempt-strip")).to_have_count(3)
     expect(logical.get_by_role("link", name="Evaluations for selected step")).to_have_attribute(

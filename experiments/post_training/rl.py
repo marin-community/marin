@@ -452,6 +452,11 @@ def _status(
                 best["best_checkpoint_step"] = (
                     json.loads(best_path.read_text())["step"] if best_path.exists() else "none eligible"
                 )
+        evaluation = {}
+        if receipt is not None and launch is not None:
+            status_rows = []
+            measured = evaluation_status(path, preset, receipt, launch, status_rows=status_rows)
+            evaluation = measured.cli_fields(status_rows)
         rows.append(
             {
                 "name": step.name,
@@ -472,13 +477,7 @@ def _status(
                     if tracking.get(key) is not None
                 },
                 **({"grafana_links": {"run": grafana}} if grafana else {}),
-                **(
-                    evaluation_status(path, preset, receipt, launch).model_dump(
-                        mode="json", exclude_unset=True, exclude_none=True
-                    )
-                    if receipt is not None and launch is not None
-                    else {}
-                ),
+                **evaluation,
                 **best,
                 "latest_completed_update": _completed_update(preset.recipe.layout.workload, launch),
                 "cluster": execution.cluster,

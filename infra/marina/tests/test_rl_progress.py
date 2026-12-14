@@ -413,7 +413,9 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
                 "run_id": f"test/chain-{index % 2}",
                 "attempt_id": f"chain-{index}",
                 "resumed_from": parent,
-                "evals": [normalized["evals"][0] | {"step": step} for step in (5, 10, 20)],
+                "evals": [
+                    normalized["evals"][0] | {"step": step, "value": None if step == 20 else 0.7} for step in (5, 10, 20)
+                ],
             }
         )
     lineage = client.get(evals_path, params={"run_id": "test/chain-0", "attempt_id": "chain-2"}).json()["attempts"]
@@ -423,6 +425,10 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         ("chain-0", 10),
     ]
     assert [point["step"] for point in lineage[-1]["evals"] if point["step"] <= lineage[-1]["through_step"]] == [5, 10]
+    head = {"run_id": "test/chain-0", "attempt_id": "chain-2"}
+    assert len(client.get(evals_path, params=head | {"ancestors": "false"}).json()["attempts"]) == 1
+    publish(rich | {"run_id": "test/other-run", "attempt_id": "chain-1"})
+    assert len(client.get(evals_path, params=head).json()["attempts"]) == 1
     assert all("evals" not in row for row in client.get(api_path, params=params).json()["runs"])
     skipped = {row["run_id"]: row["error"] for row in payload["skipped_records"]}
     assert "gate_result.comparisons" in skipped["test/bad-result"]

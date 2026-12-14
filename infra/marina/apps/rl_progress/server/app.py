@@ -48,7 +48,6 @@ _RETAINED_FIELDS = (
     "evals",
     "result_step",
     "resumed_from",
-    "step_metrics",
 )
 _TRACKER_FIELDS = (
     "run_id",
@@ -84,7 +83,7 @@ _TRACKER_FIELDS = (
 _PROJECTION_VERSION = 6
 _LANDING_PRESET = ("mochi", "big-mochi")
 _COMPACT_RECORD = """CASE WHEN jsonb_typeof(record) = 'object'
-    THEN record - ARRAY['grader_report', 'launch_config', 'comparison_config', 'evals', 'step_metrics']
+    THEN record - ARRAY['grader_report', 'launch_config', 'comparison_config', 'evals']
     ELSE record END AS record"""
 _RUNS = text(
     f"""SELECT run_id, attempt_id, {_COMPACT_RECORD},
@@ -103,10 +102,12 @@ _EVAL_CHAIN = text(
         WHERE run_id = :run_id AND attempt_id = :attempt_id
         UNION
         SELECT r.run_id, r.attempt_id, r.record #>> '{resumed_from,attempt_id}'
-        FROM rl_runs r JOIN lineage l ON r.attempt_id = l.parent
+        FROM rl_runs r JOIN lineage l ON :ancestors AND r.attempt_id = l.parent
+        WHERE NOT EXISTS (
+            SELECT 1 FROM rl_runs duplicate WHERE duplicate.attempt_id = r.attempt_id AND duplicate.run_id <> r.run_id
+        )
     )
     SELECT run_id, attempt_id, tracker, record -> 'evals' AS evals,
-        record -> 'step_metrics' AS step_metrics,
         record -> 'compute' AS compute, record -> 'optimizer_steps' AS optimizer_steps,
         CASE WHEN NOT (record ? 'evals') AND record ? 'evaluations' THEN record END AS legacy
     FROM rl_runs JOIN lineage USING (run_id, attempt_id)
@@ -578,9 +579,13 @@ def create_api(services):
         return row["config"]
 
     @api.get("/evals")
-    def evals(run_id: str, attempt_id: str):
+    def evals(request: Request, run_id: str, attempt_id: str, ancestors: bool = True):
         with engine.connect() as connection:
-            rows = list(connection.execute(_EVAL_CHAIN, {"run_id": run_id, "attempt_id": attempt_id}).mappings())
+            rows = (
+                connection.execute(_EVAL_CHAIN, {"run_id": run_id, "attempt_id": attempt_id, "ancestors": ancestors})
+                .mappings()
+                .all()
+            )
         attempts, head = {}, None
         for row in rows:
             item = {
@@ -588,13 +593,15 @@ def create_api(services):
                 "run_id": row["run_id"],
                 "attempt_id": row["attempt_id"],
                 "evals": row["evals"] or [],
-                "step_metrics": row["step_metrics"] or {},
                 "optimizer_steps": row["optimizer_steps"],
             }
             if row["compute"] is not None:
                 item["compute"] = row["compute"]
             if row["legacy"]:
-                legacy = AttemptSummary.model_validate_json(json.dumps(row["legacy"]), strict=True)
+                try:
+                    legacy = AttemptSummary.model_validate_json(json.dumps(row["legacy"]), strict=True)
+                except ValueError as error:
+                    raise HTTPException(422, detail="Stored evaluation failed validation") from error
                 item["evals"] = [point.model_dump(exclude_none=True) for point in legacy.evals]
                 item["result_step"] = legacy.result_step
             attempts[row["attempt_id"]] = item
@@ -603,7 +610,13 @@ def create_api(services):
         if head is None:
             raise HTTPException(404, detail="No record for this attempt")
         attempts[attempt_id] = head
-        return {"attempts": [{**row, "through_step": bound} for row, bound in chain(attempts, attempt_id)]}
+        payload = {"attempts": [{**row, "through_step": bound} for row, bound in chain(attempts, attempt_id)]}
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        headers = {"Vary": "Accept-Encoding"}
+        if len(body) > API_GZIP_MIN_BYTES and accepts_encoding(request.headers.get("accept-encoding", ""), "gzip"):
+            body = gzip.compress(body, compresslevel=1, mtime=0)
+            headers["Content-Encoding"] = "gzip"
+        return Response(body, media_type="application/json", headers=headers)
 
     @api.get("/graders")
     def graders(run_id: str, attempt_id: str):
@@ -616,14 +629,14 @@ def create_api(services):
         return dict(row)
 
     @api.get("/trend")
-    def trend(model: str, preset: str) -> Response:
+    def trend(model: str, preset: str, scores: bool = False) -> Response:
         with engine.connect() as connection:
             stored = connection.execute(
                 text(
-                    "SELECT CAST(projection - 'health' AS text) FROM rl_tracker_views "
+                    "SELECT CAST(projection - CAST(:omit AS text[]) AS text) FROM rl_tracker_views "
                     "WHERE model = :model AND preset = :preset"
                 ),
-                {"model": model, "preset": preset},
+                {"model": model, "preset": preset, "omit": ["health"] if scores else ["health", "series"]},
             ).scalar_one_or_none()
         return Response(stored or '{"trend":[]}', media_type="application/json")
 

@@ -12,7 +12,7 @@ from typing import NamedTuple
 import pyarrow as pa
 from evalrecords.eval_measurements import measurement_from_record
 from evalrecords.records import EvalRunRecord, RunStatus, evaluation_identity, read_record
-from finestore.rl.rl_progress import EvalPoint
+from finestore.rl.rl_progress import Comparison, ComparisonRole, EvalPoint
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.rl_scoring import score_answers, score_membership, score_slices
@@ -34,18 +34,30 @@ def answer_points(
     tasks_match: bool,
     truncated: float | None,
     expected: int,
+    status_rows: list[Comparison] | None = None,
 ) -> list[EvalPoint]:
     slices = score_slices(session)
     points = []
     n_scored = sum(session["scored"].to_pylist())
     for key, value in score_answers(session).items():
         statistic = key.removeprefix(suite + "/")
+        rows = slices.get(key, ())
+        if status_rows is not None:
+            status_rows.append(
+                Comparison(
+                    metric=f"{suite}@{step}/{statistic}",
+                    role=ComparisonRole.SLICE,
+                    run=value,
+                    n_run=1,
+                    n_control=0,
+                    tasks=len({row["task_id"] for row in rows}) if rows else None,
+                )
+            )
         if statistic in {"attempted", "scored", "scored_fraction", "aai_category_weight_coverage"} or statistic.endswith(
             "/weight"
         ):
             continue
         benchmark, _, metric = statistic.rpartition("/")
-        rows = slices.get(key, ())
         points.append(
             EvalPoint(
                 suite=suite,
@@ -67,7 +79,7 @@ def answer_points(
 class EvalRound(NamedTuple):
     step: int
     final: bool
-    records: tuple[EvalRunRecord, ...]
+    records: dict[str, EvalRunRecord | None]
 
 
 def attempt_eval_records(
@@ -85,10 +97,15 @@ def attempt_eval_records(
             if not step.isdecimal():
                 continue
             try:
-                scores = json.loads(path.read_text()).get("scores", {})
+                receipt = json.loads(path.read_text())
             except (FileNotFoundError, ValueError):
                 continue
-            rounds.append((int(step), final, [row["record_path"] for row in scores.values() if row.get("record_path")]))
+            scores = receipt.get("scores") if isinstance(receipt, dict) else None
+            rows = {
+                name: row.get("record_path") if isinstance(row, dict) else None
+                for name, row in (scores.items() if isinstance(scores, dict) else ())
+            }
+            rounds.append((int(step), final, rows))
 
     def load(path: str) -> tuple[str, EvalRunRecord | None]:
         try:
@@ -96,7 +113,7 @@ def attempt_eval_records(
         except (OSError, ValueError):
             return path, None
 
-    paths = {path for _, _, paths in rounds for path in paths}
+    paths = {path for _, _, rows in rounds for path in rows.values() if isinstance(path, str)}
     missing = paths - cached.keys()
     records = {path: cached[path] for path in paths - missing}
     if missing:
@@ -107,8 +124,10 @@ def attempt_eval_records(
                     if record.status is RunStatus.SUCCEEDED:
                         cached[path] = record
     return [
-        EvalRound(step, final, tuple(records[path] for path in paths if path in records))
-        for step, final, paths in rounds
+        EvalRound(
+            step, final, {name: records.get(path) if isinstance(path, str) else None for name, path in rows.items()}
+        )
+        for step, final, rows in rounds
     ]
 
 
@@ -135,31 +154,35 @@ def _record_point(record: EvalRunRecord, final: bool) -> EvalPoint:
     )
 
 
-def record_points(rounds: Iterable[EvalRound], attempt_id: str) -> list[EvalPoint]:
+def record_points(rounds: Iterable[EvalRound], attempt_id: str, native_run_id: str) -> list[EvalPoint]:
     """Project benchmark scores and pool the complete members of each checkpoint round."""
     groups: dict[tuple[str, bool], dict[int, dict[str, EvalPoint]]] = {}
-    empty = []
+    missing = {}
     for step, final, records in rounds:
-        suites = set()
-        for record in records:
-            ref = record.rl_attempt
-            if ref is None or ref.attempt_id != attempt_id or ref.step != step:
+        unplaced = set()
+        for name, record in records.items():
+            ref = record.rl_attempt if record else None
+            if ref is None or (ref.run_id, ref.attempt_id, ref.step) != (native_run_id, attempt_id, step):
+                unplaced.add(name)
                 continue
+            assert record is not None
             point = _record_point(record, final)
-            suites.add(point.suite)
             groups.setdefault((point.suite, final), {}).setdefault(step, {})[record.evaluation.name] = point
-        if not suites:
-            empty.append((step, final))
+        missing[step, final] = unplaced
 
     points = []
     for (suite, final), steps in groups.items():
-        for step, finished in empty:
+        for step, finished in missing:
             if finished == final:
                 steps.setdefault(step, {})
         # Carry each member's last observed protocol across incomplete steps.
         identities = {
             name: point.comparability for _, rows in sorted(steps.items(), reverse=True) for name, point in rows.items()
         }
+        for (_, finished), absent in missing.items():
+            if finished == final:
+                for name in absent:
+                    identities.setdefault(name, None)
         for step, rows in sorted(steps.items()):
             points.extend(rows.values())
             complete = [point.value for point in rows.values() if point.complete and point.value is not None]
@@ -177,5 +200,7 @@ def record_points(rounds: Iterable[EvalRound], attempt_id: str) -> list[EvalPoin
                 )
             )
     if not groups:
-        points.extend(EvalPoint(suite="Evaluation", metric="benchmark_mean", step=step, value=None) for step, _ in empty)
+        points.extend(
+            EvalPoint(suite="Evaluation", metric="benchmark_mean", step=step, value=None) for step, _ in missing
+        )
     return points
