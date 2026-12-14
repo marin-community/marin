@@ -307,6 +307,9 @@ class ExpertBlockSync:
                 )
         return {
             "verify_seconds": time.perf_counter() - started,
+            "expert_block_sync/verified_receivers": float(len(receivers)),
+            "expert_block_sync/verified_trainers": float(len(trainer_reports)),
+            "expert_block_sync/verified_version": float(version),
             "expert_block_sync/receiver_replay_seconds": max(report.seconds for report in receivers),
             "expert_block_sync/trainer_replica_seconds": max(report.seconds for report in trainer_reports),
         }

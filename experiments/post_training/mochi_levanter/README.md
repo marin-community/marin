@@ -311,7 +311,7 @@ for frozen sources, unsuccessful configurations and inference measurements.
 | Component | Review and tracking |
 | --- | --- |
 | Recorded expert routing | [#13368](https://github.com/marin-community/marin/pull/13368), merged |
-| Scheduler pause and shutdown | [#13316](https://github.com/marin-community/marin/pull/13316) |
+| Scheduler pause and shutdown | [#13316](https://github.com/marin-community/marin/pull/13316), merged |
 | Attention halos and deterministic backward | [#13277](https://github.com/marin-community/marin/pull/13277) and [#13407](https://github.com/marin-community/marin/pull/13407) |
 | Shared overflow candidate | [#13408](https://github.com/marin-community/marin/pull/13408) on [#12771](https://github.com/marin-community/marin/pull/12771) and [#13421](https://github.com/marin-community/marin/pull/13421) on #13408, tracked in [#13308](https://github.com/marin-community/marin/issues/13308) |
 | Packed replay, PPO and score centering | [#13401](https://github.com/marin-community/marin/pull/13401), [#13400](https://github.com/marin-community/marin/pull/13400) and [#13402](https://github.com/marin-community/marin/pull/13402) |
@@ -320,7 +320,7 @@ for frozen sources, unsuccessful configurations and inference measurements.
 | Megatron replay padding | [#13409](https://github.com/marin-community/marin/pull/13409) |
 | Optimizer settings | [#13404](https://github.com/marin-community/marin/pull/13404) |
 | Publication safety | [#13403](https://github.com/marin-community/marin/pull/13403) |
-| Publication and byte verification | [#13406](https://github.com/marin-community/marin/pull/13406) |
+| Publication and byte verification | [#13406](https://github.com/marin-community/marin/pull/13406) and verification metrics [#13439](https://github.com/marin-community/marin/pull/13439) (merged) |
 | SkyRL telemetry and Grafana | [#13405](https://github.com/marin-community/marin/pull/13405) and [#13399](https://github.com/marin-community/marin/pull/13399) |
 | Distributed trainer and native checkpoints | [#13412](https://github.com/marin-community/marin/pull/13412) |
 | Trainer comparison and local tool checks | [#13413](https://github.com/marin-community/marin/pull/13413) |
