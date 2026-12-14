@@ -3,9 +3,11 @@
 
 import json
 import math
+import types
 
 import pytest
 
+from experiments.data_belay import results
 from experiments.data_belay.__main__ import LAUNCH_VERSION, rung_tokens
 from experiments.data_belay.accuracy import TASKS, Question, accuracies
 from experiments.data_belay.judge import CHOICE_METRIC_PREFIX, GROUP_METRICS
@@ -58,3 +60,14 @@ def test_report_reads_the_share_cache_and_tokens_that_the_launcher_gives_a_run()
     control = build_h100_ladder_run(run_id="c", size="d512", dense=True, version=LAUNCH_VERSION)
     assert trained_mix(json.loads(treatment.fingerprint_payload())) == TrainedMix(0.2, root, rung_tokens("d512"))
     assert trained_mix(json.loads(control.fingerprint_payload())) is None
+
+
+def test_report_rejects_a_preempted_run_that_reads_finished_at_its_mid_run_eval(monkeypatch):
+    preempted = types.SimpleNamespace(
+        state="finished",
+        summary={"global_step": 344},
+        config={"stop_after_steps": None, "trainer": {"trainer": {"num_train_steps": 690}}},
+    )
+    monkeypatch.setattr(results, "_wandb_run", lambda run_id: preempted)
+    with pytest.raises(ValueError, match="not at its last step 689"):
+        results.run_metrics("s3://unused", "dbelay-main-d512-preempted-s0")
