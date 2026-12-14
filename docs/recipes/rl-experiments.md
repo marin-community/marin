@@ -102,25 +102,8 @@ The pilot lock `2026.12.14.2147225` has 2,000 training tasks. The full lock `202
 version-4 conversion is available. They exclude 106 STEM MCQA rows whose grader template requires
 doubled braces until the source is prepared again.
 
-The pinned `big-mochi-drops-ifeval-v3` parquet was built by a one-time extractor in an Iris CPU job. The
-extractor joined source rows at revision `47c03c73621c4aab2b824b7818681117d662770e` to the normalized
-TaskSpecs of the IFEval corpus pinned in the lock. It selected 614 rows with `verify_paragraph_count`
-and 604 with `validate_repeat_prompt` and wrote their TaskSpec JSON in source-row order into the
-`task_spec` column. The published parquet has SHA-256
-`baf1d6d615273263d091207180478bfc59546c00ab14be4580035187332fe289`.
-
-| Family | Pilot tasks | Full tasks |
-| --- | ---: | ---: |
-| CalibForge | 375 | 1,283 |
-| Goedel | 313 | 940 |
-| Calendar | 250 | 5,582 |
-| IFEval | 250 | 9,937 |
-| Polaris | 375 | 48,145 |
-| Reasoning Gym | 250 | 1,838 |
-| STEM MCQA | 187 | 1,955 |
-
-CalibForge tasks use `DAYTONA_RL_API_KEY`. Plan a fresh three-rack pilot for five updates and use an
-immutable `RUN_VERSION`.
+CalibForge uses `DAYTONA_RL_API_KEY` and limits turns to 45 minutes within a 60-minute attempt. Plan
+a fresh three-rack pilot for five updates and use an immutable `RUN_VERSION`.
 
 ```bash
 uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot \
@@ -139,10 +122,6 @@ run segment.
 ```bash
 uv run python -m experiments.post_training.mochi_rl --preset big-mochi --resume "$SOURCE_RUN:$STEP" \
   --version "$RUN_VERSION" --plan
-uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot \
-  --resume "$SOURCE_RUN:5" --set trainer.max_steps=10 --plan
-uv run python -m experiments.post_training.mochi_rl --preset big-mochi --racks 10 --resume "$SOURCE_RUN" \
-  --version "$RUN_VERSION" --plan
 ```
 
 Keep `--tasks big-mochi-pilot` when continuing the pilot in a new segment. For a planned data refresh,
@@ -156,23 +135,6 @@ The cluster writes durable output under
 native `checkpoints/`, HF `exports/`, resolved launch, and terminal receipt. Attempt scratch uses
 the configured scratch bucket. If east-08a is full, set `MARIN_TEMP_PREFIX=s3://marin-us-east-02a`
 to store attempt scratch under `s3://marin-us-east-02a/tmp/ttl=7d/skyrl/`.
-
-To export a retained step for evaluation,
-save the `config` mapping from the run’s `resolved-launch.yaml` as the local file `LAUNCH_CONFIG`.
-Use its `inputs.model.uri` for `MODEL_PATH` and the run’s output path for `RUN_OUTPUT`. Check the
-command with `--dry-run`.
-
-```bash
-uv run --isolated --frozen --project vendor/skyrl --extra cpu --no-group dev \
-  python -m cloud.iris.export_hf_checkpoint --launch-config "$LAUNCH_CONFIG" \
-  --ckpt_path "$RUN_OUTPUT/checkpoints" --step "$STEP" --model_path "$MODEL_PATH" \
-  --cluster cw-us-east-08a --target-cluster cw-us-east-08a \
-  --parent-cluster-config lib/iris/config/marin.yaml \
-  --gpu-variant GB200 --num-nodes 16 --gpus-per-node 4 --dry-run
-```
-
-With GPU approval, omit `--dry-run` and share
-`$RUN_OUTPUT/exports/global_step_$STEP/policy` after the export completes.
 
 `task_health rollout-families RUN_OUTPUT ATTEMPT_ID CONSUMED_UIDS` reports rows archived in one attempt.
 Export a JSON array of `uid` values from `rollout_group_disposition` events whose `disposition` is `consumed`.

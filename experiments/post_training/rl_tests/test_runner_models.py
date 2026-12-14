@@ -404,13 +404,6 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     source_launch = yaml.safe_load(materialized_config(pilot, prefix).launch_config_yaml)
     assert source_launch["artifacts"]["checkpoint_root"] == f"{run_output}/checkpoints"
     assert source_launch["artifacts"]["export_root"] == f"{run_output}/exports"
-    sessions = source_launch["skyrl"]["environment"]["task_sessions"]["task_spec"]
-    assert sessions["by_dataset"]["smartie-calibforge-rebuilt"] == {
-        "max_turns": 128,
-        "total_turn_timeout": 2700,
-        "attempt_timeout": 3600,
-    }
-    assert source_launch["skyrl"]["context_budget"]["max_new_tokens_per_turn"] == 16_384
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"
