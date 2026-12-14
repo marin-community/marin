@@ -329,9 +329,11 @@ def _failed_rollout(
         grade = fold_grades([step.transition.grade for step in rollout.steps if step.transition.grade is not None])
     grade = replace(grade, diagnostics={**interruption.grade.diagnostics, **grade.diagnostics})
     detail = exception_type
-    if isinstance(error, MachineOperationFailed) and error.__cause__ is not None:
-        cause = error.__cause__
-        detail = f"{exception_type} ({type(cause).__name__}: {redact_string(str(cause))})"
+    if isinstance(error, MachineOperationFailed):
+        reasons = [redact_string(str(error))]
+        if error.__cause__ is not None:
+            reasons.append(f"{type(error.__cause__).__name__}: {redact_string(str(error.__cause__))}")
+        detail = f"{exception_type} ({'; '.join(reasons)})"
     logger.warning("Task {} interrupted during {}: {}", task.id, interruption.operation, detail)
     return replace(
         rollout,

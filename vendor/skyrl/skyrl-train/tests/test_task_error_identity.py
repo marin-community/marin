@@ -11,7 +11,9 @@ import pytest
 from finestore.rl.run_records import iter_evaluation_traces
 from omegaconf import OmegaConf
 from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, RetryDisposition
+from loguru import logger
 from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
+from shellbox.machine import MachineOperationFailed
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.metric_names import MASKED_TIMEOUT_FRACTION_METRIC
 from skyrl_train.rollouts.task_projections import (
@@ -199,6 +201,31 @@ def test_failed_rollout_truncates_incomplete_advance_turn():
     assert recovered.loss_mask == (1, 1)
     assert recovered.logprobs == (-0.1, -0.2)
     assert recovered.steps == (step1,)
+
+
+def test_failed_start_log_names_the_machine_failure():
+    rollout = TrainingRollout(
+        task_id="fixture",
+        messages=(),
+        prompt_token_ids=(1,),
+        response_token_ids=(),
+        loss_mask=(),
+        logprobs=None,
+        grade=GradeResult(Outcome.UNAVAILABLE, None),
+        stop_reason="error",
+    )
+    interruption = GradedRolloutInterrupted(
+        Rollout("start-failure", (), "error"), RolloutOperation.START, GradeResult(Outcome.UNAVAILABLE, None)
+    )
+    interruption.__cause__ = MachineOperationFailed("The sandbox has egress although its network is blocked: 'OPEN'")
+    messages: list[str] = []
+    sink = logger.add(messages.append, format="{message}")
+    try:
+        _failed_rollout(interruption, lowered_task(text_task()), rollout)
+    finally:
+        logger.remove(sink)
+
+    assert any("egress although its network is blocked: 'OPEN'" in message for message in messages)
 
 
 def _timeout_rollout(stop_reason: str, reward: float | None) -> TrainingRollout:
