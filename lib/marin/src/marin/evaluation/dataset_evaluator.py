@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from evalrecords.policy_runs import reply_token_budget
 from evalrecords.records import CuratedAgentRef, CuratedSettings, RunStatus, TaskMachineSettings
 from iris.client.client import JobFailedError, iris_ctx
-from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
+from iris.cluster.types import Entrypoint, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from openai import OpenAI
 from rigging.timing import Duration
@@ -44,7 +44,7 @@ from marin.evaluation.task_worker import (
     execution_config,
     run_worker,
     worker_container_profile,
-    worker_setup_script,
+    worker_environment,
 )
 from marin.inference.iris import RemoteInferenceSession
 from marin.inference.types import InferenceBackendState
@@ -222,11 +222,7 @@ class DatasetEvaluator:
             entrypoint=Entrypoint.from_callable(run_worker, self.datasets, output_dir, config, DEFAULT_MAX_ATTEMPTS),
             name=f"curated-eval-{uuid.uuid4().hex[:8]}",
             resources=ResourceSpec(cpu=8, memory="12g", disk="64g"),
-            environment=EnvironmentSpec(
-                setup_scripts=(worker_setup_script(config),),
-                secrets=secrets,
-                env_vars={key: value for key, value in env_vars.items() if key not in secrets},
-            ),
+            environment=worker_environment(config, secrets, env_vars=env_vars),
             egress_allow=config.deployment.egress(),
             container_profile=worker_container_profile(config.deployment),
             timeout=Duration.from_seconds(WORKER_TIMEOUT),

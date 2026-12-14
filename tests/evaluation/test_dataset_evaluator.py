@@ -13,17 +13,24 @@ from evalrecords.records import (
     CuratedSettings,
     TaskMachineSettings,
 )
-from iris.rpc import job_pb2
+from iris.client.client import IrisClient, IrisContext, Job, iris_ctx_scope
+from iris.cluster.client import remote_client
+from iris.cluster.types import JobName
+from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation.dataset_evaluator import CURATED_IMAGE_BACKENDS, DatasetEvaluator, runtime_config
 from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.evaluation.hardware import Platform
 from marin.evaluation.model_config import AgentConfig, GenerationConfig, ModelConfig, ServeConfig, load_model_config
 from marin.evaluation.task_worker import (
+    HF_TOKEN_SECRET,
     JUDGE_API_KEY,
     JUDGE_ENDPOINT,
+    SOLVER_API_KEY,
+    SOLVER_ENDPOINT,
 )
 from marin.inference.types import InferenceBackendState
 from openai import OpenAI
+from rigging.secrets import COREWEAVE_SECRET_NAMES, SECRETS_DIR_ENV
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from shellbox.deployment import DAYTONA_EGRESS
 from shellbox.machine import Backend
@@ -215,3 +222,94 @@ def test_runs_carry_the_serving_chat_template_override_without_changing_runs_tha
 
     assert runtime_config(model, CuratedSettings(), SESSION).model.chat_template == template
     assert "chat_template" not in runtime_config(MODEL, CuratedSettings(), SESSION).model.model_dump(mode="json")
+
+
+@pytest.fixture
+def wire_requests(monkeypatch):
+    """Capture LaunchJobRequests serialized by a real IrisClient inside a parent job."""
+    requests: list[controller_pb2.Controller.LaunchJobRequest] = []
+
+    def launch(request, **_kwargs):
+        requests.append(request)
+        return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
+
+    monkeypatch.setattr(
+        remote_client,
+        "ControllerServiceClientSync",
+        lambda **_kwargs: SimpleNamespace(launch_job=launch, close=lambda: None),
+    )
+    monkeypatch.setattr(Job, "wait", lambda *_args, **_kwargs: None)
+    with IrisClient.remote("http://controller.invalid") as client:
+        with iris_ctx_scope(IrisContext(job_id=JobName.root("test-user", "eval-orchestrator"), client=client)):
+            yield requests
+
+
+def test_worker_isolates_parent_secrets_and_forwards_only_required_credentials(
+    created, wire_requests, tmp_path, monkeypatch
+):
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    for name, value in {
+        "CW_KEY_ID": "minted-cw-id",
+        "CW_KEY_SECRET": "minted-cw-secret",
+        HF_TOKEN_SECRET: "hf-token",
+        "WANDB_API_KEY": "parent-wandb",
+        DAYTONA_EVAL_API_KEY_ENV: "other-eval-daytona",
+        "OPENAI_API_KEY": "parent-openai",
+        "OTHER_BENCHMARK_SECRET": "other-eval-secret",
+    }.items():
+        (secrets_dir / name).write_text(value)
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(secrets_dir))
+    monkeypatch.setenv("WANDB_API_KEY", "env-wandb")
+
+    evaluator = DatasetEvaluator(("s3://corpora/ifbench",), MODEL, CuratedSettings())
+    evaluator(SESSION, "s3://results/ifbench", {}, backend_state=lambda: InferenceBackendState.READY)
+
+    (request,) = wire_requests
+    assert dict(request.environment.secrets) == {
+        SOLVER_ENDPOINT: "http://server/v1",
+        SOLVER_API_KEY: "local-endpoint",
+        "CW_KEY_ID": "minted-cw-id",
+        "CW_KEY_SECRET": "minted-cw-secret",
+        HF_TOKEN_SECRET: "hf-token",
+    }
+
+
+def test_worker_explicit_secrets_override_unreadable_ambient_files(created, wire_requests, tmp_path, monkeypatch):
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    (secrets_dir / HF_TOKEN_SECRET).write_bytes(b"\xff\xfe")
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(secrets_dir))
+
+    evaluator = DatasetEvaluator(("s3://corpora/ifbench",), MODEL, CuratedSettings(), task_secrets=(HF_TOKEN_SECRET,))
+    evaluator(
+        SESSION,
+        "s3://results/ifbench",
+        {HF_TOKEN_SECRET: "explicit-hf"},
+        backend_state=lambda: InferenceBackendState.READY,
+    )
+
+    (request,) = wire_requests
+    assert dict(request.environment.secrets) == {
+        SOLVER_ENDPOINT: "http://server/v1",
+        SOLVER_API_KEY: "local-endpoint",
+        HF_TOKEN_SECRET: "explicit-hf",
+    }
+
+
+def test_worker_does_not_forward_ambient_shell_coreweave_keys(created, wire_requests, tmp_path, monkeypatch):
+    secrets_dir = tmp_path / "empty-secrets"
+    secrets_dir.mkdir()
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(secrets_dir))
+    monkeypatch.delenv(HF_TOKEN_SECRET, raising=False)
+    for name in COREWEAVE_SECRET_NAMES:
+        monkeypatch.setenv(name, f"shell-{name}")
+
+    evaluator = DatasetEvaluator(("s3://corpora/ifbench",), MODEL, CuratedSettings())
+    evaluator(SESSION, "s3://results/ifbench", {}, backend_state=lambda: InferenceBackendState.READY)
+
+    (request,) = wire_requests
+    assert dict(request.environment.secrets) == {
+        SOLVER_ENDPOINT: "http://server/v1",
+        SOLVER_API_KEY: "local-endpoint",
+    }

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from iris.cli.connect import open_iris_client
 from iris.client.client import IrisClient, Job
-from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
+from iris.cluster.types import Entrypoint, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from marin.evaluation.task_worker import (
     DEFAULT_MAX_ATTEMPTS,
@@ -23,7 +23,7 @@ from marin.evaluation.task_worker import (
     execution_config,
     run_worker,
     worker_container_profile,
-    worker_setup_script,
+    worker_environment,
 )
 from marin.rollouts.evaluation import EvaluationRunConfig
 from rigging.config_discovery import find_project_root
@@ -56,11 +56,13 @@ def submit_evaluation(
             "use --local for local files"
         )
     config = execution_config(config)
+    declared = (*config.task_secrets, *config.deployment.credentials())
+    worker_secrets = {**{key: require_secret(key) for key in declared if key not in secrets}, **secrets}
     return client.submit(
         entrypoint=Entrypoint.from_callable(run_worker, datasets, output, config, max_attempts, responses_from),
         name=name,
         resources=resources,
-        environment=EnvironmentSpec(setup_scripts=(worker_setup_script(config),), secrets=secrets),
+        environment=worker_environment(config, worker_secrets),
         egress_allow=config.deployment.egress(),
         container_profile=worker_container_profile(config.deployment),
         timeout=Duration.from_seconds(timeout),
@@ -135,8 +137,6 @@ def main() -> None:
         )
         return
     secrets = {SOLVER_ENDPOINT: base_url, SOLVER_API_KEY: api_key}
-    secrets.update({name: require_secret(name) for name in config.task_secrets})
-    secrets.update({name: require_secret(name) for name in config.deployment.credentials()})
     if arguments.judge_endpoint:
         secrets[JUDGE_ENDPOINT] = arguments.judge_endpoint
         secrets[JUDGE_API_KEY] = require_secret(arguments.judge_api_key_env)
