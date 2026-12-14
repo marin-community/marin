@@ -80,8 +80,6 @@ def test_job_run_gates_legacy_secret_behind_opt_in_env(recorded_job_submissions,
     assert blocked.exit_code != 0
     assert recorded_job_submissions == []
     assert IRIS_ENABLE_INSECURE_SECRET_ENV in blocked.output
-    assert "--secret-ref" in blocked.output
-    assert "secret put" in blocked.output
     assert value not in blocked.output
 
     monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "0")

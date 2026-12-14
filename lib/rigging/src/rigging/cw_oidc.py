@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from rigging.openbao import OpenBaoError, jwt_login_openbao, openbao_request
+from rigging.openbao import OpenBaoError, jwt_login_openbao, openbao_request, read_local_openbao_token
 from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME, render_aws_credential_process_ini
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,6 @@ _REFRESH_RETRY_DELAY = 60
 CW_OIDC_EXCHANGE_PATH = "/v1/cwobject/temporary-credentials/oidc"
 DEFAULT_OPENBAO_ADDR = "https://openbao.oa.dev"
 DEFAULT_K8S_SA_TOKEN_PATH = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
-_OPENBAO_TOKEN_FILENAMES = (".vault-token", ".bao-token")
 _ERROR_BODY_PREVIEW_CHARS = 500
 _USER_AGENT = "marin-cw-oidc/1.0"
 
@@ -294,21 +293,12 @@ def _resolve_openbao_token(
             sa_token_path=sa_token_path,
         )
 
-    env_token = os.environ.get("BAO_TOKEN", "").strip()
-    if env_token:
-        return env_token
-
-    home = Path.home()
-    for filename in _OPENBAO_TOKEN_FILENAMES:
-        token_path = home / filename
-        try:
-            file_token = token_path.read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise RuntimeError(f"failed to read OpenBao token file {token_path}: {exc}") from exc
-        if file_token:
-            return file_token
+    try:
+        local_token = read_local_openbao_token()
+    except OpenBaoError as exc:
+        raise RuntimeError(str(exc)) from exc
+    if local_token:
+        return local_token
 
     raise RuntimeError(
         "No OpenBao token found. Run 'bao login -method=oidc' or set BAO_TOKEN "

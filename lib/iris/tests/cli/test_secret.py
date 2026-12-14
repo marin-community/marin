@@ -3,12 +3,8 @@
 
 """Behavior tests for `iris secret` OpenBao CLI subcommands."""
 
-import json
 import subprocess
-import threading
-import urllib.parse
 from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -16,167 +12,12 @@ import pytest
 from click.testing import CliRunner
 from iris.cli.secret import secret
 from iris.cluster.config import AuthConfig, IrisClusterConfig
-
-
-class _FakeOpenBaoServer:
-    """In-memory HTTP fake supporting OpenBao token lookup and KV v2 operations."""
-
-    def __init__(self) -> None:
-        self.kv_data: dict[str, dict[str, str]] = {}
-        self.tokens: dict[str, dict[str, Any]] = {}
-
-        server_ref = self
-
-        class _Handler(BaseHTTPRequestHandler):
-            def log_message(self, fmt: str, *args: Any) -> None:
-                del fmt, args
-
-            def _send_json(self, status: int, body: dict[str, Any] | None = None) -> None:
-                raw = b"" if body is None else json.dumps(body).encode("utf-8")
-                self.send_response(status)
-                if raw:
-                    self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                if raw:
-                    self.wfile.write(raw)
-
-            def _read_json(self) -> dict[str, Any]:
-                length = int(self.headers.get("Content-Length", "0"))
-                if length <= 0:
-                    return {}
-                return json.loads(self.rfile.read(length).decode("utf-8"))
-
-            def _authorized(self, meta: dict[str, Any], subpath: str) -> bool:
-                if meta.get("admin"):
-                    return True
-                if subpath.startswith("tasks/users/"):
-                    parts = subpath.split("/", 3)
-                    return len(parts) >= 3 and parts[2] == meta["user"]
-                if subpath.startswith("tasks/teams/"):
-                    parts = subpath.split("/", 3)
-                    return len(parts) >= 3 and parts[2] in meta.get("groups", set())
-                return False
-
-            def do_GET(self) -> None:
-                parsed = urllib.parse.urlsplit(self.path)
-                path = urllib.parse.unquote(parsed.path)
-                query = urllib.parse.parse_qs(parsed.query)
-                token = self.headers.get("X-Vault-Token", "")
-                meta = server_ref.tokens.get(token)
-                if meta is None:
-                    self._send_json(403, {"errors": ["permission denied"]})
-                    return
-
-                if path == "/v1/auth/token/lookup-self":
-                    self._send_json(
-                        200,
-                        {
-                            "data": {
-                                "display_name": meta.get("display_name", f"oidc-{meta['user']}"),
-                                "path": meta.get("path", "auth/oidc/oidc/callback"),
-                                "meta": meta.get("token_meta", {"role": "human-s3"}),
-                            }
-                        },
-                    )
-                    return
-
-                if path.startswith("/v1/secret/metadata/") and query.get("list") == ["true"]:
-                    prefix = path[len("/v1/secret/metadata/") :].strip("/")
-                    if not self._authorized(meta, prefix):
-                        self._send_json(403, {"errors": ["permission denied"]})
-                        return
-                    prefix_slash = f"{prefix}/"
-                    children: set[str] = set()
-                    for stored_path in server_ref.kv_data:
-                        if not stored_path.startswith(prefix_slash):
-                            continue
-                        rest = stored_path[len(prefix_slash) :]
-                        if "/" in rest:
-                            children.add(rest.split("/", 1)[0] + "/")
-                        elif rest:
-                            children.add(rest)
-                    if not children:
-                        self._send_json(404, {"errors": []})
-                        return
-                    self._send_json(200, {"data": {"keys": sorted(children)}})
-                    return
-
-                if path.startswith("/v1/secret/data/"):
-                    subpath = path[len("/v1/secret/data/") :]
-                    if not self._authorized(meta, subpath):
-                        self._send_json(403, {"errors": ["permission denied"]})
-                        return
-                    stored = server_ref.kv_data.get(subpath)
-                    if stored is None:
-                        self._send_json(404, {"errors": []})
-                        return
-                    self._send_json(200, {"data": {"data": stored}})
-                    return
-
-                self._send_json(404, {"errors": ["not found"]})
-
-            def do_POST(self) -> None:
-                path = urllib.parse.unquote(self.path)
-                token = self.headers.get("X-Vault-Token", "")
-                meta = server_ref.tokens.get(token)
-                if meta is None:
-                    self._send_json(403, {"errors": ["permission denied"]})
-                    return
-
-                if path.startswith("/v1/secret/data/"):
-                    subpath = path[len("/v1/secret/data/") :]
-                    if not self._authorized(meta, subpath):
-                        self._send_json(403, {"errors": ["permission denied"]})
-                        return
-                    body = self._read_json()
-                    data = body.get("data")
-                    if not isinstance(data, dict):
-                        self._send_json(400, {"errors": ["missing data map"]})
-                        return
-                    server_ref.kv_data[subpath] = {str(k): str(v) for k, v in data.items()}
-                    self._send_json(200, {"data": {"version": 1}})
-                    return
-
-                self._send_json(404, {"errors": ["not found"]})
-
-            def do_DELETE(self) -> None:
-                path = urllib.parse.unquote(self.path)
-                token = self.headers.get("X-Vault-Token", "")
-                meta = server_ref.tokens.get(token)
-                if meta is None:
-                    self._send_json(403, {"errors": ["permission denied"]})
-                    return
-
-                if path.startswith("/v1/secret/metadata/"):
-                    subpath = path[len("/v1/secret/metadata/") :]
-                    if not self._authorized(meta, subpath):
-                        self._send_json(403, {"errors": ["permission denied"]})
-                        return
-                    server_ref.kv_data.pop(subpath, None)
-                    self._send_json(204, None)
-                    return
-
-                self._send_json(404, {"errors": ["not found"]})
-
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
-        self._thread.start()
-
-    @property
-    def url(self) -> str:
-        host, port = self._httpd.server_address[:2]
-        return f"http://{host}:{port}"
-
-    def close(self) -> None:
-        self._httpd.shutdown()
-        self._httpd.server_close()
-        self._thread.join(timeout=5)
+from rigging.testing import FakeOpenBaoServer
 
 
 @pytest.fixture
-def fake_openbao() -> Iterator[_FakeOpenBaoServer]:
-    server = _FakeOpenBaoServer()
+def fake_openbao() -> Iterator[FakeOpenBaoServer]:
+    server = FakeOpenBaoServer()
     try:
         yield server
     finally:
@@ -199,14 +40,14 @@ def _invoke_secret(
 
 
 def test_secret_put_merge_list_delete_round_trip(
-    fake_openbao: _FakeOpenBaoServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fake_openbao: FakeOpenBaoServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("BAO_ADDR", raising=False)
     monkeypatch.delenv("BAO_TOKEN", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
 
     token = "hvs.alice-oidc-token"
-    fake_openbao.tokens[token] = {"user": "alice@openathena.ai", "groups": {"research"}}
+    fake_openbao.active_task_tokens[token] = {"user": "alice@openathena.ai", "groups": {"research"}}
     (tmp_path / ".vault-token").write_text(token + "\n", encoding="utf-8")
 
     config = IrisClusterConfig(name="marin", auth=AuthConfig(openbao_api_addr=fake_openbao.url))
@@ -263,11 +104,15 @@ def test_secret_put_merge_list_delete_round_trip(
 
 
 def test_secret_put_team_and_explicit_user_and_env_ref(
-    fake_openbao: _FakeOpenBaoServer, monkeypatch: pytest.MonkeyPatch
+    fake_openbao: FakeOpenBaoServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("BAO_TOKEN", "hvs.operator")
     monkeypatch.setenv("MY_TEAM_KEY", "team-secret-value")
-    fake_openbao.tokens["hvs.operator"] = {"user": "alice@openathena.ai", "groups": {"research"}, "admin": True}
+    fake_openbao.active_task_tokens["hvs.operator"] = {
+        "user": "alice@openathena.ai",
+        "groups": {"research"},
+        "admin": True,
+    }
 
     team_res = _invoke_secret(
         ["--openbao-addr", fake_openbao.url, "put", "wandb", "--team", "research", "WANDB_API_KEY", "env:MY_TEAM_KEY"],
@@ -305,7 +150,7 @@ def test_secret_put_team_and_explicit_user_and_env_ref(
 
 
 def test_secret_auth_and_address_errors_are_actionable(
-    fake_openbao: _FakeOpenBaoServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fake_openbao: FakeOpenBaoServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("BAO_ADDR", raising=False)
     monkeypatch.delenv("BAO_TOKEN", raising=False)

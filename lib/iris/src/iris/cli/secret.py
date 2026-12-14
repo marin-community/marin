@@ -20,6 +20,7 @@ from pathlib import Path
 
 import click
 from rigging.openbao import (
+    BAO_TOKEN_ENV,
     OpenBaoError,
     infer_openbao_token_user,
     kv_v2_delete_metadata,
@@ -27,6 +28,7 @@ from rigging.openbao import (
     kv_v2_read,
     kv_v2_write,
     lookup_self_token,
+    read_local_openbao_token,
     validate_openbao_addr,
 )
 from rigging.openbao_secrets import (
@@ -46,10 +48,10 @@ from rigging.secrets import (
 )
 from tabulate import tabulate
 
+from iris.cluster.secrets import format_cluster_flag
+
 BAO_ADDR_ENV = "BAO_ADDR"
-BAO_TOKEN_ENV = "BAO_TOKEN"
 DEFAULT_OPENBAO_HUMAN_ROLE = "human-s3"
-OPENBAO_TOKEN_FILE = Path("~/.vault-token")
 
 _MAX_LIST_DEPTH = 8
 _CMDLINE_SECRET_WARNING = (
@@ -58,16 +60,9 @@ _CMDLINE_SECRET_WARNING = (
 )
 
 
-def _cluster_flag(ctx: click.Context) -> str:
-    obj = ctx.obj or {}
-    cluster_name = obj.get("cluster_name")
-    if isinstance(cluster_name, str) and cluster_name and cluster_name != "default":
-        return f"--cluster={cluster_name}"
-    return "--cluster=<cluster>"
-
-
 def _login_command_hint(ctx: click.Context) -> str:
-    return f"iris {_cluster_flag(ctx)} secret login"
+    obj = ctx.obj or {}
+    return f"iris {format_cluster_flag(obj.get('cluster_name'))} secret login"
 
 
 def _resolve_openbao_addr(ctx: click.Context) -> str:
@@ -101,21 +96,15 @@ def _resolve_openbao_addr(ctx: click.Context) -> str:
 
 
 def _resolve_openbao_token(ctx: click.Context) -> str:
-    env_token = os.environ.get(BAO_TOKEN_ENV, "").strip()
-    if env_token:
-        return env_token
-
-    token_path = OPENBAO_TOKEN_FILE.expanduser()
-    if token_path.exists():
-        try:
-            file_token = token_path.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeError):
-            raise click.ClickException(f"Could not read OpenBao token file {token_path}.") from None
-        if file_token:
-            return file_token
+    try:
+        token = read_local_openbao_token()
+    except OpenBaoError as exc:
+        raise click.ClickException(str(exc)) from None
+    if token:
+        return token
 
     raise click.ClickException(
-        f"Not logged in to OpenBao (no {BAO_TOKEN_ENV} or {OPENBAO_TOKEN_FILE}). " f"Run `{_login_command_hint(ctx)}`."
+        f"Not logged in to OpenBao (no {BAO_TOKEN_ENV} or ~/.vault-token). Run `{_login_command_hint(ctx)}`."
     )
 
 

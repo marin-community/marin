@@ -14,11 +14,13 @@ Provides:
 
 import http.client
 import json
+import os
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
+from pathlib import Path
 
 from rigging.secrets import SecretResolutionError
 from rigging.timing import ExponentialBackoff, retry_with_backoff
@@ -26,6 +28,8 @@ from rigging.timing import ExponentialBackoff, retry_with_backoff
 DEFAULT_REQUEST_TIMEOUT = 15.0
 DEFAULT_MAX_ATTEMPTS = 4
 DEFAULT_RETRY_BACKOFF = ExponentialBackoff(initial=0.25, maximum=2.0, factor=2.0, jitter=0.25)
+BAO_TOKEN_ENV = "BAO_TOKEN"
+OPENBAO_TOKEN_FILENAMES: tuple[str, ...] = (".vault-token", ".bao-token")
 
 # Canonical Iris↔OpenBao workload-identity JWT contract.
 OPENBAO_AUDIENCE = "openbao"
@@ -343,8 +347,41 @@ def lookup_self_token(
     return data
 
 
+def read_local_openbao_token(*, home: Path | None = None) -> str | None:
+    """Read an OpenBao token from ``BAO_TOKEN`` or ``~/.vault-token`` / ``~/.bao-token``.
+
+    Returns:
+        The stripped token string, or ``None`` if neither the environment variable
+        nor any token file provides a non-empty token.
+
+    Raises:
+        OpenBaoError: If an existing token file cannot be read or decoded.
+    """
+    env_token = os.environ.get(BAO_TOKEN_ENV, "").strip()
+    if env_token:
+        return env_token
+
+    home_dir = home if home is not None else Path.home()
+    for filename in OPENBAO_TOKEN_FILENAMES:
+        token_path = home_dir / filename
+        try:
+            file_token = token_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeError):
+            raise OpenBaoError(f"failed to read OpenBao token file {token_path}") from None
+        if file_token:
+            return file_token
+    return None
+
+
 def infer_openbao_token_user(token_info: Mapping[str, object]) -> str | None:
-    """Infer the user identity (typically email) from ``auth/token/lookup-self`` data."""
+    """Infer the user identity (typically email) from ``auth/token/lookup-self`` data.
+
+    Returns:
+        The inferred user identifier, or ``None`` when the token metadata carries
+        no usable user identity (for example, root or generic service tokens).
+    """
     meta = token_info.get("meta")
     if isinstance(meta, Mapping):
         for key in ("email", "username"):
@@ -381,23 +418,47 @@ def infer_openbao_token_user(token_info: Mapping[str, object]) -> str | None:
     return None
 
 
-def _kv_v2_api_path(mount: str, kind: str, subpath: str, *, list_keys: bool = False) -> str:
+def _validate_kv_v2_mount(mount: str) -> str:
     clean_mount = mount.strip("/")
     if not _KV_MOUNT_RE.fullmatch(clean_mount):
         raise ValueError(f"invalid OpenBao KV mount {mount!r}")
+    return clean_mount
+
+
+def _quote_kv_v2_subpath(subpath: str) -> str:
     if has_control_or_whitespace(subpath) or "?" in subpath or "#" in subpath:
         raise ValueError(f"invalid OpenBao KV path {subpath!r}")
     clean_subpath = subpath.strip("/")
     if not clean_subpath:
-        if not list_keys:
-            raise ValueError("OpenBao KV subpath must be non-empty")
-        return f"/v1/{clean_mount}/{kind}?list=true"
+        return ""
     segments = clean_subpath.split("/")
     if any(seg in {"", ".", ".."} for seg in segments):
         raise ValueError(f"invalid OpenBao KV path {subpath!r}: empty or traversal segments are not permitted")
-    quoted = urllib.parse.quote(clean_subpath, safe="/@+")
-    suffix = "?list=true" if list_keys else ""
-    return f"/v1/{clean_mount}/{kind}/{quoted}{suffix}"
+    return urllib.parse.quote(clean_subpath, safe="/@+")
+
+
+def _kv_v2_data_path(mount: str, subpath: str) -> str:
+    clean_mount = _validate_kv_v2_mount(mount)
+    quoted = _quote_kv_v2_subpath(subpath)
+    if not quoted:
+        raise ValueError("OpenBao KV subpath must be non-empty")
+    return f"/v1/{clean_mount}/data/{quoted}"
+
+
+def _kv_v2_metadata_path(mount: str, subpath: str) -> str:
+    clean_mount = _validate_kv_v2_mount(mount)
+    quoted = _quote_kv_v2_subpath(subpath)
+    if not quoted:
+        raise ValueError("OpenBao KV subpath must be non-empty")
+    return f"/v1/{clean_mount}/metadata/{quoted}"
+
+
+def _kv_v2_list_path(mount: str, prefix: str) -> str:
+    clean_mount = _validate_kv_v2_mount(mount)
+    quoted = _quote_kv_v2_subpath(prefix)
+    if not quoted:
+        return f"/v1/{clean_mount}/metadata?list=true"
+    return f"/v1/{clean_mount}/metadata/{quoted}?list=true"
 
 
 def kv_v2_read(
@@ -412,7 +473,7 @@ def kv_v2_read(
     """Read the latest KV v2 secret data map at ``<mount>/<subpath>``."""
     response = openbao_request(
         bao_addr,
-        _kv_v2_api_path(mount, "data", subpath),
+        _kv_v2_data_path(mount, subpath),
         method="GET",
         token=token,
         timeout=timeout,
@@ -438,7 +499,7 @@ def kv_v2_write(
     """Write a KV v2 secret version at ``<mount>/<subpath>`` and return version metadata."""
     response = openbao_request(
         bao_addr,
-        _kv_v2_api_path(mount, "data", subpath),
+        _kv_v2_data_path(mount, subpath),
         method="POST",
         token=token,
         payload={"data": dict(data)},
@@ -462,7 +523,7 @@ def kv_v2_list(
     try:
         response = openbao_request(
             bao_addr,
-            _kv_v2_api_path(mount, "metadata", prefix, list_keys=True),
+            _kv_v2_list_path(mount, prefix),
             method="GET",
             token=token,
             timeout=timeout,
@@ -491,7 +552,7 @@ def kv_v2_delete_metadata(
     """Permanently delete a KV v2 secret's metadata and all versions at ``<mount>/<subpath>``."""
     openbao_request(
         bao_addr,
-        _kv_v2_api_path(mount, "metadata", subpath),
+        _kv_v2_metadata_path(mount, subpath),
         method="DELETE",
         token=token,
         timeout=timeout,

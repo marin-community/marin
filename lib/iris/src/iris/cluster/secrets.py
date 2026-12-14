@@ -33,9 +33,16 @@ def insecure_secret_enabled(env: Mapping[str, str] | None = None) -> bool:
     return raw.strip().lower() in _TRUTHY_ENV_VALUES
 
 
+def format_cluster_flag(cluster_name: str | None) -> str:
+    """Format a ``--cluster=<name>`` CLI hint flag, using a placeholder when unset or default."""
+    if isinstance(cluster_name, str) and cluster_name and cluster_name != "default":
+        return f"--cluster={cluster_name}"
+    return "--cluster=<cluster>"
+
+
 def format_insecure_secret_error(*, cluster_name: str | None = None) -> str:
     """Return a concise migration message when legacy plaintext ``--secret`` is blocked."""
-    cluster_flag = f"--cluster={cluster_name}" if cluster_name and cluster_name != "default" else "--cluster=<cluster>"
+    cluster_flag = format_cluster_flag(cluster_name)
     return (
         "Plaintext --secret is disabled by default because it persists secret values in Iris job state.\n"
         "Store secrets in OpenBao and reference them at task startup instead:\n"

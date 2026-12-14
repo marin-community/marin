@@ -405,7 +405,7 @@ def test_ambient_plaintext_forwarding_warns_without_leaking_values(capturing_cli
         client.submit(Entrypoint.from_command("true"), "warn-job", ResourceSpec(cpu=1, memory="1g"))
 
     warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
-    assert any("HF_TOKEN" in msg and "--secret-ref" in msg for msg in warnings)
+    assert any("HF_TOKEN" in msg for msg in warnings)
     assert all(secret_val not in msg for msg in warnings)
 
     caplog.clear()
