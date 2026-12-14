@@ -18,7 +18,7 @@ from taskcompendium.models import TaskSpec
 
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import repaired_bash_setup
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_warmup import (
-    native_test_command,
+    native_grader_test,
     warmed_bash_setup,
 )
 
@@ -42,7 +42,7 @@ def repaired_row(row: dict) -> dict:
     setup = config["environment"]["setup"]
     if setup["command"] != command:
         raise ValueError(f"Archived setup differs from the solver command at {row['path']}")
-    repaired = warmed_bash_setup(repaired_bash_setup(command), *native_test_command(task))
+    repaired = warmed_bash_setup(repaired_bash_setup(command), native_grader_test(task))
     setup["command"] = repaired
     source["content_base64"] = base64.b64encode(config.as_string().encode()).decode()
     task["environment_requirements"]["setup_commands"] = [repaired]

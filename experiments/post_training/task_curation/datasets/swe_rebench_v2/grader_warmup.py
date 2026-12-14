@@ -17,9 +17,11 @@ import json
 import re
 import shlex
 import zlib
+from dataclasses import dataclass
+
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import TESTBED
 
 GRADER_HOME = "/home/taskcompendium-grade"
-TESTBED = "/testbed"
 SOURCE_INPUT = "setup_files/taskcompendium-source-input.zlib"
 # The shared-source bootstrap begins here. The warm-up runs just before it, after
 # the task's dependencies are installed and before the workspace is snapshotted.
@@ -31,7 +33,13 @@ DELIMITER = "GRADER_WARMUP_TEST_CMD_EOF"
 WARMUP_TIMEOUT = 300
 
 
-def native_test_command(task: dict) -> tuple[str, int]:
+@dataclass(frozen=True)
+class GraderTest:
+    command: str
+    grader_uid: int
+
+
+def native_grader_test(task: dict) -> GraderTest:
     """Return the task's native test command and the grader's uid from its bootstrap input."""
     (resource,) = (r for r in task["resources"]["verifier"] if r["path"] == SOURCE_INPUT)
     payload = json.loads(zlib.decompress(base64.b64decode(resource["source"]["content_base64"], validate=True)))
@@ -42,29 +50,29 @@ def native_test_command(task: dict) -> tuple[str, int]:
     command = matches[0]["command"]
     if DELIMITER in command:
         raise ValueError("The native test command contains the warm-up heredoc delimiter")
-    return command, payload["contract"]["grader_uid"]
+    return GraderTest(command, payload["contract"]["grader_uid"])
 
 
-def warmup_script(test_command: str, grader_uid: int) -> str:
+def warmup_script(test: GraderTest) -> str:
     """Run the test command as the grader in a copy of the workspace, then discard the copy."""
     inner = shlex.quote(f'timeout -k 10 {WARMUP_TIMEOUT} bash -lc "$GRADER_WARMUP_TEST_CMD"')
     return (
         "grader_warmup=$(mktemp -d /tmp/grader-warmup.XXXXXX)\n"
         f'cp -a {TESTBED}/. "$grader_warmup" || true\n'
-        f'chown -R {grader_uid}:{grader_uid} "$grader_warmup" || true\n'
+        f'chown -R {test.grader_uid}:{test.grader_uid} "$grader_warmup" || true\n'
         f"IFS= read -r -d '' GRADER_WARMUP_TEST_CMD <<'{DELIMITER}' || true\n"
-        f"{test_command}\n"
+        f"{test.command}\n"
         f"{DELIMITER}\n"
         "export GRADER_WARMUP_TEST_CMD=\"${GRADER_WARMUP_TEST_CMD%$'\\n'}\"\n"
-        f'( cd "$grader_warmup" && setpriv --reuid={grader_uid} --regid={grader_uid} --clear-groups '
+        f'( cd "$grader_warmup" && setpriv --reuid={test.grader_uid} --regid={test.grader_uid} --clear-groups '
         f"env HOME={GRADER_HOME} bash -lc {inner} ) >/dev/null 2>&1 || true\n"
-        f"pkill -KILL -u {grader_uid} || true\n"
+        f"pkill -KILL -u {test.grader_uid} || true\n"
         'rm -rf "$grader_warmup"\n'
         "unset GRADER_WARMUP_TEST_CMD\n"
     )
 
 
-def warmed_bash_setup(command: str, test_command: str, grader_uid: int) -> str:
+def warmed_bash_setup(command: str, test: GraderTest) -> str:
     """Insert the grader warm-up before the shared-source bootstrap of a ``bash -c`` setup."""
     args = shlex.split(command)
     if len(args) != 3 or args[:2] != ["bash", "-c"] or shlex.join(args) != command:
@@ -72,5 +80,5 @@ def warmed_bash_setup(command: str, test_command: str, grader_uid: int) -> str:
     script = args[2]
     if script.count(BOOTSTRAP) != 1:
         raise ValueError("Expected exactly one shared-source bootstrap in the setup")
-    args[2] = script.replace(BOOTSTRAP, warmup_script(test_command, grader_uid) + BOOTSTRAP)
+    args[2] = script.replace(BOOTSTRAP, warmup_script(test) + BOOTSTRAP)
     return shlex.join(args)

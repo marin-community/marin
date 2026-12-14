@@ -147,7 +147,7 @@ def test_grader_warmup_runs_the_test_command_as_the_grader_in_a_workspace_copy(t
     monkeypatch.setattr(grader_warmup, "TESTBED", str(workspace))
     # setpriv needs root; the stub drops its options and runs the command as the current user.
     stub = 'setpriv() { while [ "${1#--}" != "$1" ]; do shift; done; "$@"; }\nexport -f setpriv\n'
-    script = stub + grader_warmup.warmup_script(test_command, 10002)
+    script = stub + grader_warmup.warmup_script(grader_warmup.GraderTest(test_command, 10002))
 
     subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], check=True, capture_output=True)
 
