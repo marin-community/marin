@@ -48,6 +48,7 @@ git status --short
 git rev-parse HEAD
 
 version="$(date -u +%Y.%m.%d).1"  # Pick an unused YYYY.MM.DD.N
+backend=levanter
 mochi_job() {
   local action=$1 racks=$2 module=$3
   shift 3
@@ -60,7 +61,7 @@ mochi_job() {
   esac
   local -a args=(--version "$version")
   if [[ $module == qualification ]]; then
-    args+=(--backend levanter --racks "$racks")
+    args+=(--backend "$backend" --racks "$racks")
   fi
   uv run --frozen iris --config lib/iris/config/marin.yaml job run \
     --no-wait --enable-extra-resources --target-cluster cw-us-east-08a "${capacity[@]}" \
@@ -101,6 +102,25 @@ mochi_job plan 1 qualification --updates 10 --rollouts synchronous
 mochi_job plan 3 qualification --updates 20 --rollouts pipelined
 mochi_job plan 3 qualification --updates 20 --rollouts pipelined --score-top-k 8
 ```
+
+### Compare training backends
+
+For a matched control, run the same qualification command with `backend=megatron`.
+Use separate run versions and keep the number of updates, rack count, rollout mode
+and sampling settings fixed. Omit DSpark and score centering for this comparison.
+
+```bash
+backend=megatron mochi_job plan 1 qualification --updates 10 --rollouts synchronous
+
+# Once both jobs have succeeded, pass their versioned output roots.
+uv run --frozen python -m experiments.post_training.mochi_levanter.learning_curves \
+  --megatron "$megatron_root" --levanter "$levanter_root"
+```
+
+The comparison checks the recorded protocol and matches held-out tasks across
+both starting and ending panels. It reports changes from each arm's own baseline.
+Check the number of matched tasks and the uncertainty interval before interpreting
+a difference in gain. The training reward series uses different prompts.
 
 ### Experimental inference configurations
 
@@ -190,6 +210,12 @@ tokens in 2,254.24 seconds under the same accounting. Its held-out macro score i
 11.65 percentage points versus 5.52 for the control. The paired task bootstrap interval for
 the difference in gains spans zero. See the [paired analysis](https://github.com/marin-community/marin-logbooks/blob/4dc385ea565787b813b2a417d52cf345051b6f06/logbooks/140-mochi-levanter/notebook.md#L328).
 
+In the [decode-only sweep](https://github.com/marin-community/marin-logbooks/issues/140#issuecomment-7693978059),
+two, four and eight proposals took 287.1, 318.6 and 459.4 seconds respectively to emit
+684,645 tokens on 16 GB200s. The replay forced recorded lengths and excluded router
+capture, action scores, learner work and weight sync. Use it to choose proposal counts
+for online tests. Measure trained tokens per GPU-hour separately.
+
 ## Check recovery separately
 
 Qualification disables checkpointing, resume and HF export. Use the dedicated
@@ -218,6 +244,21 @@ attempt ID to resume from the last committed step. Leave abandoned files alone.
 The restart probe covers interruption after commit. Interrupted writes have CPU
 coverage only. Start a new run when changing checkpoint layout.
 
+## Multi-turn checks
+
+The separate one-rack launcher runs two updates with checkpoints and no held-out evaluation.
+The local tool workload uses ShellSim with networking disabled. It reserves 16 prompt groups
+each for agentic and nonagentic tasks. Use a fresh version for each workload.
+
+```bash
+mochi_job plan 1 launch --mode smoke --workload local-tools
+```
+
+Use `agentic-balanced` for the mixed Daytona preset or `agentic-rolling` for rolling
+admission without per-update quotas. Both require the `DAYTONA_RL_API_KEY` job secret.
+Before interpreting rewards, check that tool observations are masked and the learner
+reports actions from later turns. Keep the single-turn baseline separate.
+
 ## Integration and review
 
 This branch combines the training and measurement paths for
@@ -233,9 +274,12 @@ for frozen sources, unsuccessful configurations and inference measurements.
 | Shared overflow candidate | [#13408](https://github.com/marin-community/marin/pull/13408) on [#12771](https://github.com/marin-community/marin/pull/12771), tracked in [#13308](https://github.com/marin-community/marin/issues/13308) |
 | Packed replay, PPO and score centering | [#13401](https://github.com/marin-community/marin/pull/13401), [#13400](https://github.com/marin-community/marin/pull/13400) and [#13402](https://github.com/marin-community/marin/pull/13402) |
 | Context-sharded learner | [#13410](https://github.com/marin-community/marin/pull/13410) |
+| RunAI checkpoint credentials | [#13411](https://github.com/marin-community/marin/pull/13411) |
 | Megatron replay padding | [#13409](https://github.com/marin-community/marin/pull/13409) |
 | Optimizer settings | [#13404](https://github.com/marin-community/marin/pull/13404) |
 | Publication safety | [#13403](https://github.com/marin-community/marin/pull/13403) |
 | Publication and byte verification | [#13406](https://github.com/marin-community/marin/pull/13406) |
 | SkyRL telemetry and Grafana | [#13405](https://github.com/marin-community/marin/pull/13405) and [#13399](https://github.com/marin-community/marin/pull/13399) |
-| Distributed trainer, recovery, monitoring and qualification | [#13311](https://github.com/marin-community/marin/issues/13311) |
+| Distributed trainer and native checkpoints | [#13412](https://github.com/marin-community/marin/pull/13412) |
+| Trainer comparison and local tool checks | [#13413](https://github.com/marin-community/marin/pull/13413) |
+| Recovery qualification | [#13311](https://github.com/marin-community/marin/issues/13311) |
