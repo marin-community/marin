@@ -172,7 +172,7 @@ and Home dashboards use the same shared-dataset contract. Each endpoint validate
 identity and time input, loads the source group needed by the requested view,
 and projects related panel views locally. Concurrent requests share the group
 cache and identical source queries share their Arrow inputs across groups.
-Runs separates metrics from power attribution; Jobs separates its five namespaces;
+Runs separates metrics from power attribution; Jobs separates its three namespaces;
 RL separates phase, Ray, engine, and execution-detail dependencies. Its GPU
 utilization chart has a narrow source; the other GPU views share detailed input.
 Training already separates metrics, attempts, task state, and retry events.
@@ -240,11 +240,10 @@ Deploy the updated Iris node agents along with Grafana. The existing NVMe
 [root-filesystem runbook](../../lib/iris/OPS.md#coreweave-root-filesystem-full).
 
 Iris: the bridge owns each query behind a fixed endpoint and returns flat rows, so the
-dashboard never sends raw admin SQL. `jobs` (root jobs by state — in-flight plus 24h
-terminal) and `query` use the controller's `ExecuteRawQuery`; `workers` aggregates
-`ListWorkers` (worker liveness is in-memory, not SQL); `health` is the controller
-`/health`. These rely on the marin controller's null-auth mode — `ExecuteRawQuery` is
-admin-only — so an authed controller would break `jobs` and the ad-hoc `query`.
+dashboard never sends raw admin SQL. `jobs` lists the recent jobs of one federation peer
+with `ListJobs`. `peers` reads federation reachability from the controller heartbeat, and
+`health` is the controller `/health`. The ad-hoc `query` uses `ExecuteRawQuery`, which
+needs the `admin` role. Grafana has the `dashboard` role, so the hub rejects `query`.
 
 GitHub: `ferries`, `builds`, and `nightlies` fan out over the Actions REST and GraphQL
 APIs with a server-side token (the rate-limit shield), cached, panel fields precomputed.
@@ -354,7 +353,7 @@ src/finelog_source.py  finelog query over its internal IP (LogClient)
 src/segment_backlog.py finelog hub table segment counts and the backlog alert projection
 src/hero_runs.py       hero-run enrollment from Iris state and Levanter telemetry
 src/hero_health.py     run-health signal scan and the telemetry/optimizer/health projections
-src/iris_source.py     live controller RPCs: jobs, workers, health, federation peers, ad-hoc query
+src/iris_source.py     live controller RPCs: jobs, health, federation peers, ad-hoc query
 src/github_source.py   ferry runs and CI build rollup, precomputed
 src/wandb_source.py    public W&B report runset, and whole-run history for one metric
 src/k8s_source.py      CW k8s API reads + the per-cluster fan-out and alert rows
@@ -726,10 +725,11 @@ allowlist of HTTPS names.
 Both contact points post to `#marin-alerts` with the native Grafana Slack
 integration and a bot token (`chat:write`) from `secret/grafana/slack-alerts`.
 `ops-critical` gets critical and hero-run alerts. `ops-slack` gets the selected
-warnings and the alerts that have no routing label. If the token is not set,
-Slack rejects each post and Grafana logs the error. After you change a contact
-point or its token, send a test notification to each contact point (Alerting →
-Contact points → Test).
+warnings and the alerts that have no routing label. Grafana does not start with
+an empty Slack token. If the token is not set, `entrypoint.sh` gives Grafana a
+placeholder token, Slack rejects each post, and Grafana logs the error. After you
+change a contact point or its token, send a test notification to each contact
+point (Alerting → Contact points → Test).
 
 There is no email receiver at this time. To add one, store SMTP credentials in
 OpenBao, sync them with VSO, and allow `smtp.gmail.com:587` in the egress
@@ -813,6 +813,11 @@ Each OpenBao key has the same name as its env var. Store a value from stdin, for
 example `bao kv put secret/grafana/cw-read-token CW_READ_TOKEN=-`. The pod does
 not start until `cw-read-token` and `coreweave-observe` exist.
 
+VSO updates each Kubernetes Secret within 5 minutes of a change in OpenBao. A
+running pod keeps its old environment, so restart Grafana after the sync:
+`kubectl --context marin-gpu_US-EAST-02A -n grafana rollout restart deploy/grafana`.
+A restart removes silences and notification state.
+
 `CW_READ_TOKEN` is an org-wide CoreWeave API token minted with only the `read`
 role (CKS binds it to the built-in `view` ClusterRole). Because the built-in
 role omits Nodes and the NodePool CRD, the CoreWeave Pulumi stacks bind each
@@ -834,9 +839,7 @@ docker run --rm -p 3000:8080 -e PORT=8080 marin-grafana
 # → http://localhost:3000 (without an IAP identity header, anonymous Viewer; panels need VPC access to finelog)
 ```
 
-No alerting credentials are needed to start. Without `SLACK_ALERTS_BOT_TOKEN`,
-`entrypoint.sh` gives Grafana a placeholder token, because Grafana does not start
-with an empty Slack token. Slack rejects each notification and Grafana logs the error.
+No alerting credentials are needed to start.
 
 Panels only render against the real VPC: querying needs credentials that list the
 finelog VMs and a network path to them. Locally you get Grafana, the provisioned
@@ -900,7 +903,7 @@ shared-dataset endpoint instead. Put the bounded source query and fixed local vi
 in a domain module, use `DashboardDataset` for its caps and cache key, and have each
 panel pass the same query-affecting parameters plus its `view`. Do not accept SQL or
 metric names from the request. Keep separate sources when namespaces or cardinality
-profiles differ; Jobs deliberately uses five sources, while Node uses one. Add a
+profiles differ; Jobs deliberately uses three sources, while Node uses one. Add a
 page-level test that requests every view and asserts the cold Finelog call count.
 
 Set the same explicit `maxDataPoints` on panels sharing a dataset (360 for

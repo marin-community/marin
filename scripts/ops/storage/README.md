@@ -82,9 +82,10 @@ queries.
 
 The trend is the faster positive slope (`deriv`) of the zone usage over the
 last 24 hours and over the last 72 hours, with one point each hour. If the
-history is not sufficient, or the slope is not positive, the forecast is the
-current usage. Forecasts assume that recent growth continues. New writes and
-cleanup make them less accurate.
+slope is not positive, the forecast is the current usage. The slope needs at
+least 2 of these hourly points. Until a new zone has them, it has no forecast,
+and the 2 forecast rules do not evaluate it. Forecasts assume that recent growth
+continues. New writes and cleanup make them less accurate.
 
 The `storage-afternoon` interval and the `storage-daily` policy in
 `infra/grafana/provisioning/alerting/` own the daily schedule. The 23-hour

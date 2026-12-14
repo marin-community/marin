@@ -96,6 +96,9 @@ def _relay_state(sender: RelaySenderStatus | None, namespace: str, now_ms: int) 
     # A legacy local table publishes no object HEAD, so its sender always reports
     # published_high_water 0. For that table, the forwarder sends rows from local
     # durable segments, and the visible high-water mark is the forwarding target.
+    # The report does not give the table format. An object-backed table that has
+    # not published its first HEAD also reports 0, so this check does not find
+    # that publication failure.
     forwarding_target = status.published_high_water
     if forwarding_target == 0:
         forwarding_target = status.visible_high_water
