@@ -985,7 +985,8 @@ def test_real_gpu_fa4_cute_sm100_gradients_with_changing_packed_segments(
     if jax.default_backend() != "gpu" or fa4_cute.gpu_compute_capability() != 100:
         pytest.skip("Native SM100 backward correctness requires an SM100 GPU.")
     pytest.importorskip("cutlass.cute")
-    pytest.importorskip("flash_attn.cute.flash_bwd_sm100")
+    native = pytest.importorskip("flash_attn.cute.flash_bwd_sm100")
+    native_scheduler = native.SingleTileLPTBwdScheduler
 
     def output_and_gradients(q, k, v, cotangent, ids, *, implementation):
         mask = AttentionMask.causal(sliding_window=sliding_window).with_segment_ids(ids)
@@ -1024,6 +1025,7 @@ def test_real_gpu_fa4_cute_sm100_gradients_with_changing_packed_segments(
         args = (q, k, v, cotangent, jnp.asarray(ids, dtype=jnp.int32))
         actual = actual_call(*args)
         if implementation == "gpu_fa4_cute_sm100_deterministic":
+            assert native.SingleTileLPTBwdScheduler is native_scheduler
             repeated = actual_call(*args)
             for first, second in zip(actual, repeated, strict=True):
                 np.testing.assert_array_equal(np.asarray(first).view(np.uint16), np.asarray(second).view(np.uint16))
