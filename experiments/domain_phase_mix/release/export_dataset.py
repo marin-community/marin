@@ -284,9 +284,8 @@ NOTES = {
         "bpb__<objective> over the runs of that exposure_id within 1.6e-7, since the held-out registry averages each "
         "run's recorded Uncheatable aggregate.",
         "The below-swarm set holds the held-out mixtures whose measured_bpb is lower than the lowest of the swarm's "
-        "out-of-fold rows. The figures' grey bands are plus and minus 0.000804 BPB on Uncheatable and 0.00458 on "
-        "OlmoBaseEval Easy: the root mean square of 25 standard deviations, those of the runs of each of the 24 "
-        "frozen held-out mixtures trained more than once and that of the ten proportional repeats.",
+        "out-of-fold rows. The figures' grey bands are plus and minus 0.000913 BPB on Uncheatable and 0.00377 on "
+        "OlmoBaseEval Easy, the sample standard deviation of the ten proportional repeats in swarm_qwen3_360m_1p6b.",
         "The out-of-fold predictions reproduce fits_surrogate_benchmark's RMSE within 1e-7 (it scores each run's "
         "recorded Uncheatable aggregate) and its Spearman correlation within 1e-12, or 2e-4 for the two RegMix "
         "models, whose many tied tree predictions reorder when their aggregates change by one ulp.",

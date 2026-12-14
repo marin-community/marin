@@ -457,13 +457,12 @@ def test_model_predictions_measure_the_run_tables_values(ctx, out, heldout_table
     for objective, rows in mixtures.groupby("objective"):
         means = frozen.groupby("exposure_id")[f"bpb__{objective}"].mean()
         assert np.allclose(rows.measured_bpb, rows.exposure_id.map(means), rtol=0, atol=2e-7)
-    # The figures' bands: the root mean square of the repeat standard deviations of the frozen mixtures trained more
-    # than once and of the ten proportional repeats.
+    # The figures' bands, as the table notes state them: the standard deviation of the ten proportional repeats.
     repeats = swarm[swarm.design_kind == "repeat"]
-    for objective, band in (("uncheatable", 0.000804), ("obe_easy", 0.00458)):
-        deviations = frozen.groupby("exposure_id")[f"bpb__{objective}"].std(ddof=1).dropna()
-        sd = np.sqrt(np.mean([*deviations**2, repeats[f"bpb__{objective}"].std(ddof=1) ** 2]))
-        assert len(deviations) == 24 and round(sd, 6 if objective == "uncheatable" else 5) == band
+    assert len(repeats) == 10
+    for objective, band in (("uncheatable", 0.000913), ("obe_easy", 0.00377)):
+        sd = repeats[f"bpb__{objective}"].std(ddof=1)
+        assert round(sd, 6 if objective == "uncheatable" else 5) == band
 
 
 def test_no_internal_strings(out):
