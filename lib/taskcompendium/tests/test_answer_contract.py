@@ -29,16 +29,20 @@ from taskcompendium.submission import submission_instruction
 ROW = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
 
 
-def task_with(prompt: str, answer_format=PlainText()) -> TaskSpec:
+def multi_turn_task(*prompts: str, answer_format=PlainText()) -> TaskSpec:
     return TaskSpec(
         id="format-probe",
-        context=ConversationInput(events=(TextMessage(role="user", content=prompt),)),
+        context=ConversationInput(events=tuple(TextMessage(role="user", content=prompt) for prompt in prompts)),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=answer_format,
         grader=verifyit_package(ExactSpec(expected=("answer",))).grader,
         source=ROW,
     )
+
+
+def task_with(prompt: str, answer_format=PlainText()) -> TaskSpec:
+    return multi_turn_task(prompt, answer_format=answer_format)
 
 
 @pytest.mark.parametrize(
@@ -72,6 +76,11 @@ def task_with(prompt: str, answer_format=PlainText()) -> TaskSpec:
         ("answer: M. Roshdy (Égypte) was the minister.", ()),
         ("of the form Answer: $Answer ... where $Answer is the answer", ()),
         ("The answer is an integer between 6 and 9.", ()),
+        ("Is the sky blue?\nResponse format: yes or no.", ()),
+        ('Is {"a": 1} valid JSON? Answer yes or no.', ()),
+        ("Explain why this is not valid JSON: {a:1}", ()),
+        ("Rewrite the paragraph based on the given format: title, then summary.", ()),
+        ("Fit the data to the following format: Name - Age", ()),
     ],
 )
 def test_demanded_formats_name_the_families_the_prompt_states(prompt, demands):
@@ -124,11 +133,27 @@ def test_a_native_action_task_passes_beside_a_tool_calling_system_prompt():
         ("Put your answer inside \\boxed{}.", Boxed(), CheckStatus.PASS),
         ("Answer as a JSON object.", JsonAnswer(), CheckStatus.PASS),
         ("Answer as a JSON object.", PlainText(), CheckStatus.FAIL),
+        ("Name the primary colors as a comma-separated list.", PlainText(), CheckStatus.PASS),
+        ("Put your answer inside \\boxed{} as a comma-separated list.", PlainText(), CheckStatus.FAIL),
         ("What is the capital of France?", PlainText(), CheckStatus.PASS),
     ],
 )
 def test_the_declared_format_must_agree_with_the_stated_demand(prompt, answer_format, status):
     assert answer_contract_check(task_with(prompt, answer_format)).status is status
+
+
+def test_a_demand_in_an_earlier_turn_is_not_beside_the_appended_instruction():
+    """The runtime appends its instruction beside the final user turn, so an earlier turn's
+    demand cannot contradict it."""
+    task = multi_turn_task("Put your answer inside \\boxed{}.", "What is the capital of France?")
+    assert demanded_formats(task) == ()
+    assert answer_contract_check(task).status is CheckStatus.PASS
+
+
+def test_a_demand_in_the_final_turn_still_contradicts_plain_text():
+    task = multi_turn_task("What is the capital of France?", "Put your answer inside \\boxed{}.")
+    assert demanded_formats(task) == ("boxed",)
+    assert answer_contract_check(task).status is CheckStatus.FAIL
 
 
 def test_a_converter_written_plain_text_instruction_owns_the_contract():
@@ -145,7 +170,8 @@ def test_a_converter_written_plain_text_instruction_owns_the_contract():
         "Omit explanations, answer labels, and Markdown fences."
     )
     assert answer_contract_check(task_with(prompt, converter_written)).status is CheckStatus.PASS
-    assert answer_contract_check(task_with(prompt, PlainText())).status is CheckStatus.FAIL
+    # A plain reply can be a comma-separated list, so the bare declaration passes the same way.
+    assert answer_contract_check(task_with(prompt, PlainText())).status is CheckStatus.PASS
 
 
 def test_verify_task_reports_a_failed_contract_alongside_the_grader_controls():

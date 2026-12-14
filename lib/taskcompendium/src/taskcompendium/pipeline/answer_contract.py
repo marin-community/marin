@@ -31,13 +31,13 @@ _BOXED_DEMAND = re.compile(r"\\boxed|\\box\{")
 _JSON_DEMAND = re.compile(
     r"answer (?:as|in|with) (?:a |an |one )?(?:json|json object|json value)"
     r"|respond with (?:a |an |one )?json|reply with (?:a |an |one )?json"
-    r"|output (?:a |an |one )?json|valid json|a json object (?:with|containing)"
-    r"|wrapped in (?:a |an |one )?json format|wrap [^.\n]{0,32}in (?:a |an |one )?json format"
-    r"|json schema specification|response format:|\"json_schema\""
-    r"|according to (?:the |this )?(?:following |provided )(?:template|data structure|schema)"
-    r"|(?:based on|fit .* to|format .* based on) the (?:given|provided|following) (?:format|schema)",
+    r"|a(?: valid)? json object (?:with|containing)"
+    r"|wrapped in (?:a |an |one )?json format|wrap [^.\n]{0,32}in (?:a |an |one )?json format",
     re.IGNORECASE,
 )
+"""Phrasings that make JSON the reply. A generic formatting heading ("Response format: yes
+or no") or a mention of JSON in another role ("is this valid JSON?") does not demand a JSON
+answer, so no heading or bare "json" token matches: a false demand rejects a good row."""
 _LETTER_END = r"(?=\s*(?:$|\r?\n|[)\]}>*`_%+/]|\.\s*(?:[0-9]|$)))"
 """What may follow a demanded option letter: the reply's end, a line break, a closing or
 punctuating delimiter, or a period before a numeral or the end. A period before a word is a
@@ -102,10 +102,20 @@ missed demand leaves a convertible row for the source's next recipe revision to 
 
 
 def demanded_formats(task: TaskSpec) -> tuple[str, ...]:
-    """The format families the task's own conversation text asks the solver to use."""
-    text = "\n".join(
-        event.content for event in task.context.events if isinstance(event, TextMessage) and event.role != "assistant"
+    """The format families the task's own conversation text asks the solver to use.
+
+    The runtime appends its instruction beside the final user turn, so the scan reads the
+    system prompt and that turn. A demand in an earlier turn is not beside the appended
+    text and cannot contradict it.
+    """
+    parts = [event.content for event in task.context.events if isinstance(event, TextMessage) and event.role == "system"]
+    final_user = next(
+        (event for event in reversed(task.context.events) if isinstance(event, TextMessage) and event.role == "user"),
+        None,
     )
+    if final_user is not None:
+        parts.append(final_user.content)
+    text = "\n".join(parts)
     return tuple(name for name, pattern in _DEMAND_PATTERNS if pattern.search(text))
 
 
@@ -125,7 +135,8 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
     passes the same way: the converter wrote that instruction to agree with the source text. A
     concrete format passes when the text demands that family, even beside other families, or
     demands nothing. ``PlainText`` without an instruction fails when the text names another
-    family, because the runtime would append "Give your answer as plain text." beside the
+    family — a list excepted, since a plain reply can be a list — because the runtime would
+    append "Give your answer as plain text." beside the
     source's requirement. A format whose ``submission_instruction`` is empty — ``FinalAction``
     for native-action tasks beside a tool-calling system prompt — appends nothing either, so
     no demand can contradict it.
@@ -144,6 +155,14 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
     demands = demanded_formats(task)
     if not demands:
         return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="No format demand in the task text")
+    if isinstance(answer_format, PlainText):
+        # A plain reply can be a comma-separated list, so the appended plain-text
+        # instruction cannot contradict a list demand.
+        demands = tuple(demand for demand in demands if demand != "list")
+        if not demands:
+            return CheckResult(
+                check=CHECK_NAME, status=CheckStatus.PASS, detail="A plain reply can satisfy the demanded list"
+            )
     accepted = _AGREEING_FORMATS.get(type(answer_format), ())
     if any(demand in accepted for demand in demands):
         return CheckResult(
