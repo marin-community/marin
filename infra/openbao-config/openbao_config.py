@@ -47,9 +47,12 @@ OPERATOR_ADMIN_POLICY = "operator-admin"
 CW_HUMAN_S3_POLICY = "cw-human-s3"
 USER_SELF_POLICY = "user-self"
 TASK_TEAM_RESEARCH_POLICY = "task-team-research"
+TASK_TEAM_SMOKE_POLICY = "task-team-smoke"
 IRIS_TASK_USER_POLICY_TEMPLATE = "iris-task-user"
+IRIS_SMOKE_TASK_USER_POLICY_TEMPLATE = "iris-task-user-smoke"
 IRIS_JWT_TASK_ROLE = IRIS_TASK_OPENBAO_ROLE
 IRIS_TASK_TEAM_GROUPS: tuple[tuple[str, str], ...] = (("research", TASK_TEAM_RESEARCH_POLICY),)
+IRIS_SMOKE_TASK_TEAM_GROUPS: tuple[tuple[str, str], ...] = (("smoke", TASK_TEAM_SMOKE_POLICY),)
 IRIS_TASK_TOKEN_TTL = OPENBAO_TASK_JWT_TTL_SECONDS
 IRIS_TASK_TOKEN_MAX_TTL = OPENBAO_TASK_JWT_TTL_SECONDS
 IRIS_TASK_TOKEN_TYPE = "service"
@@ -113,6 +116,24 @@ class SpokeClusterSpec:
 
 
 @dataclass(frozen=True)
+class SmokeClusterSpec:
+    """One isolated smoke/CI Iris cluster limited to smoke-scoped task secrets."""
+
+    name: str
+
+    def __post_init__(self) -> None:
+        iris_jwt_auth_path(self.name)
+
+
+@dataclass(frozen=True)
+class _IrisJwtClusterMountSpec:
+    cluster: str
+    user_policy_name: str
+    user_policy_template: str
+    team_groups: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
 class CwOidcRoleSpec:
     """One OpenBao Identity OIDC role for CoreWeave Object Storage WIF."""
 
@@ -162,6 +183,7 @@ STATIC_POLICY_NAMES: tuple[str, ...] = (
     "snapshot-backup",
     CW_HUMAN_S3_POLICY,
     TASK_TEAM_RESEARCH_POLICY,
+    TASK_TEAM_SMOKE_POLICY,
 )
 
 STATIC_PRIMARY_K8S_ROLES: tuple[K8sAuthRoleSpec, ...] = (
@@ -201,6 +223,7 @@ class OpenBaoConfigStackArgs:
     openbao_public_url: str
     operator_emails: tuple[str, ...]
     spokes: tuple[SpokeClusterSpec, ...]
+    smoke_clusters: tuple[SmokeClusterSpec, ...] = ()
     primary_cluster: str = PRIMARY_CLUSTER
     human_allowed_email_domain: str = DEFAULT_HUMAN_EMAIL_DOMAIN
 
@@ -213,11 +236,24 @@ class OpenBaoConfigStackArgs:
             raise ValueError(
                 f"human_allowed_email_domain must be a concrete domain, got {self.human_allowed_email_domain!r}"
             )
+        iris_jwt_auth_path(self.primary_cluster)
+        seen: set[str] = {self.primary_cluster}
+        for cluster in (*(spoke.name for spoke in self.spokes), *(smoke.name for smoke in self.smoke_clusters)):
+            if cluster in seen:
+                raise ValueError(
+                    f"duplicate cluster name across primary_cluster, spokes, and smoke_clusters: {cluster!r}"
+                )
+            seen.add(cluster)
 
 
 def iris_task_user_policy_name(cluster: str) -> str:
     """Return the per-cluster entity-templated user task secret policy name."""
     return f"{IRIS_TASK_USER_POLICY_TEMPLATE}-{cluster}"
+
+
+def iris_smoke_task_user_policy_name(cluster: str) -> str:
+    """Return the per-cluster entity-templated smoke user task secret policy name."""
+    return f"{IRIS_SMOKE_TASK_USER_POLICY_TEMPLATE}-{cluster}"
 
 
 def iris_jwks_url(cluster: str) -> str:
@@ -249,10 +285,15 @@ def render_user_self_policy(oidc_accessor: str, *, policies_dir: Path = POLICIES
     return template.replace("{{oidc_accessor}}", cleaned)
 
 
-def render_iris_task_user_policy(iris_jwt_accessor: str, *, policies_dir: Path = POLICIES_DIR) -> str:
-    """Render the entity-templated `iris-task-user` policy with a cluster's Iris JWT accessor."""
+def render_iris_task_user_policy(
+    iris_jwt_accessor: str,
+    *,
+    template_name: str = IRIS_TASK_USER_POLICY_TEMPLATE,
+    policies_dir: Path = POLICIES_DIR,
+) -> str:
+    """Render an entity-templated Iris task user policy with a cluster's Iris JWT accessor."""
     cleaned = _validate_auth_accessor(iris_jwt_accessor, label="Iris JWT")
-    template = (policies_dir / f"{IRIS_TASK_USER_POLICY_TEMPLATE}.hcl").read_text(encoding="utf-8")
+    template = (policies_dir / f"{template_name}.hcl").read_text(encoding="utf-8")
     return template.replace("{{iris_jwt_accessor}}", cleaned)
 
 
@@ -335,6 +376,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
                 "primaryK8sRoles": sorted(self.primary_k8s_roles.keys()),
                 "spokeAuthPaths": sorted(self.spoke_auth_backends.keys()),
                 "irisJwtAuthPaths": sorted(self.iris_jwt_backends.keys()),
+                "smokeIrisJwtAuthPaths": sorted(iris_jwt_auth_path(smoke.name) for smoke in args.smoke_clusters),
                 "cwOidcRoles": sorted(self.cw_oidc_roles.keys()),
                 "pkiRoles": sorted(self.pki_roles.keys()),
             }
@@ -446,34 +488,57 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
 
     def _create_iris_jwt_auth(self, args: OpenBaoConfigStackArgs) -> _IrisJwtAuthResources:
         """Provision per-cluster Iris workload-identity JWT mounts, policies, task role, and external team groups."""
-        clusters = (args.primary_cluster, *(spoke.name for spoke in args.spokes))
+        mount_specs = [
+            *(
+                _IrisJwtClusterMountSpec(
+                    cluster=cluster,
+                    user_policy_name=iris_task_user_policy_name(cluster),
+                    user_policy_template=IRIS_TASK_USER_POLICY_TEMPLATE,
+                    team_groups=IRIS_TASK_TEAM_GROUPS,
+                )
+                for cluster in (args.primary_cluster, *(spoke.name for spoke in args.spokes))
+            ),
+            *(
+                _IrisJwtClusterMountSpec(
+                    cluster=smoke.name,
+                    user_policy_name=iris_smoke_task_user_policy_name(smoke.name),
+                    user_policy_template=IRIS_SMOKE_TASK_USER_POLICY_TEMPLATE,
+                    team_groups=IRIS_SMOKE_TASK_TEAM_GROUPS,
+                )
+                for smoke in args.smoke_clusters
+            ),
+        ]
         backends: dict[str, vault.jwt.AuthBackend] = {}
         policies: dict[str, vault.Policy] = {}
         roles: dict[str, vault.jwt.AuthBackendRole] = {}
         groups: dict[str, vault.identity.Group] = {}
         group_aliases: dict[str, vault.identity.GroupAlias] = {}
 
-        for cluster in clusters:
-            auth_path = iris_jwt_auth_path(cluster)
+        for spec in mount_specs:
+            auth_path = iris_jwt_auth_path(spec.cluster)
             backend = vault.jwt.AuthBackend(
                 f"jwt-backend-{auth_path}",
                 path=auth_path,
                 type="jwt",
-                jwks_url=iris_jwks_url(cluster),
-                bound_issuer=cluster,
+                jwks_url=iris_jwks_url(spec.cluster),
+                bound_issuer=spec.cluster,
                 jwt_supported_algs=list(IRIS_JWT_SUPPORTED_ALGS),
                 opts=self._child_opts(),
             )
             backends[auth_path] = backend
 
-            user_policy_name = iris_task_user_policy_name(cluster)
             user_policy = vault.Policy(
-                f"policy-{user_policy_name}",
-                name=user_policy_name,
-                policy=backend.accessor.apply(render_iris_task_user_policy),
+                f"policy-{spec.user_policy_name}",
+                name=spec.user_policy_name,
+                policy=backend.accessor.apply(
+                    lambda accessor, tmpl=spec.user_policy_template: render_iris_task_user_policy(
+                        accessor,
+                        template_name=tmpl,
+                    )
+                ),
                 opts=self._child_opts(depends_on=[backend]),
             )
-            policies[user_policy_name] = user_policy
+            policies[spec.user_policy_name] = user_policy
 
             task_role_key = f"{auth_path}/{IRIS_JWT_TASK_ROLE}"
             roles[task_role_key] = vault.jwt.AuthBackendRole(
@@ -486,7 +551,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
                 bound_audiences=[IRIS_TASK_JWT_AUDIENCE],
                 bound_claims_type=BOUND_CLAIMS_TYPE_STRING,
                 bound_claims={"role": IRIS_TASK_JWT_ROLE_CLAIM},
-                token_policies=[user_policy_name],
+                token_policies=[spec.user_policy_name],
                 token_ttl=IRIS_TASK_TOKEN_TTL,
                 token_max_ttl=IRIS_TASK_TOKEN_MAX_TTL,
                 token_type=IRIS_TASK_TOKEN_TYPE,
@@ -495,8 +560,8 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
 
             # OpenBao external identity groups accept at most one GroupAlias, so each
             # cluster JWT mount gets its own external group carrying the team policy.
-            for group_name, policy_name in IRIS_TASK_TEAM_GROUPS:
-                group_resource_name = f"{policy_name}-{cluster}"
+            for group_name, policy_name in spec.team_groups:
+                group_resource_name = f"{policy_name}-{spec.cluster}"
                 group = vault.identity.Group(
                     f"identity-group-{group_resource_name}",
                     name=group_resource_name,
@@ -529,6 +594,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             CW_HUMAN_S3_POLICY,
             USER_SELF_POLICY,
             TASK_TEAM_RESEARCH_POLICY,
+            TASK_TEAM_SMOKE_POLICY,
         ]
         operator_role = vault.jwt.AuthBackendRole(
             "oidc-role-operator",
@@ -546,7 +612,12 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             token_max_ttl=HUMAN_TOKEN_MAX_TTL,
             opts=self._child_opts(depends_on=[self.policies[p] for p in operator_policies]),
         )
-        human_s3_policies = [CW_HUMAN_S3_POLICY, USER_SELF_POLICY, TASK_TEAM_RESEARCH_POLICY]
+        human_s3_policies = [
+            CW_HUMAN_S3_POLICY,
+            USER_SELF_POLICY,
+            TASK_TEAM_RESEARCH_POLICY,
+            TASK_TEAM_SMOKE_POLICY,
+        ]
         human_s3_role = vault.jwt.AuthBackendRole(
             "oidc-role-human-s3",
             backend=OIDC_AUTH_BACKEND,
@@ -628,4 +699,23 @@ def parse_spokes_config(raw_spokes: list[dict[str, Any]]) -> tuple[SpokeClusterS
                 enable_finelog=enable_finelog,
             )
         )
+    return tuple(parsed)
+
+
+def parse_smoke_clusters_config(raw_smoke_clusters: list[dict[str, Any]]) -> tuple[SmokeClusterSpec, ...]:
+    """Validate and convert stack YAML `smokeClusters` entries into typed `SmokeClusterSpec` values."""
+    parsed: list[SmokeClusterSpec] = []
+    for entry in raw_smoke_clusters:
+        if not isinstance(entry, dict):
+            raise ValueError(f"smoke cluster entry must be a mapping, got {entry!r}")
+        unknown_keys = set(entry.keys()) - {"name"}
+        if unknown_keys:
+            raise ValueError(
+                f"smoke cluster entry has unsupported keys {sorted(unknown_keys)!r}; "
+                "smoke clusters only support 'name' and never receive spoke CKS OIDC settings"
+            )
+        name = entry.get("name")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"smoke cluster entry requires a non-empty string 'name', got {name!r}")
+        parsed.append(SmokeClusterSpec(name=name))
     return tuple(parsed)
