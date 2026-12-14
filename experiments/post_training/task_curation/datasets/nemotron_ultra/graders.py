@@ -151,8 +151,8 @@ MATH_VERIFIER = "math_with_judge"
 JUDGE_REQUEST_TIMEOUT = 120.0
 LEAN_SCORER_TIMEOUT = 120.0
 DECORATED_CHOICE = re.compile(
-    r"(?P<label>.+\\s\*)(?P<opening>\\[*[(|]|\\?\{|<)(?P<letter>(?:\\s\*)?\(\[A-Za-z(?:0-9)?\]\))"
-    r"(?P<space>(?:\\s\*)?)(?P<closing>\\[*\])|]|\\?\}|>)"
+    r"(?P<label>.+\\s\*)(?P<opening>\\[*[(|]|\\?\{|<)(?P<opening_space>(?:\\s\*)?)"
+    r"(?P<letter>\(\[A-Za-z(?:0-9)?\]\))(?P<closing_space>(?:\\s\*)?)(?P<closing>\\[*\])|]|\\?\}|>)"
 )
 """Matches the 13 labeled answer regexes of the two Ultra MCQA sources, such as ``Answer:\\s*\\*([A-Za-z])\\*``."""
 STANDALONE_LETTER = r"(?![ \t]*[\w'\u2019])"
@@ -452,8 +452,11 @@ def _optional_choice_decoration(request: BlendRequest) -> BlendRequest:
     match = DECORATED_CHOICE.fullmatch(pattern) if isinstance(pattern, str) else None
     if match is None:
         return request
+    # The opening and the whitespace inside it are optional together. An optional opening alone between the label's
+    # \s* and the letter's \s* would let the scorer try every split of a long whitespace run before the letter.
     relaxed = (
-        f"{match['label']}{match['opening']}?{match['letter']}{STANDALONE_LETTER}{match['space']}{match['closing']}?"
+        f"{match['label']}(?:{match['opening']}{match['opening_space']})?{match['letter']}{STANDALONE_LETTER}"
+        f"{match['closing_space']}{match['closing']}?"
     )
     change = NormalizationChange(
         field="template_metadata.output_regex",

@@ -463,6 +463,13 @@ def test_mcqa_decoration_without_a_label_stays_required(answer, reward, tmp_path
     assert grade_script_reward(task, f"Plants take in carbon dioxide.\n\n{answer}", tmp_path) == reward
 
 
+def test_mcqa_long_space_run_after_the_label_grades_zero(tmp_path):
+    # The scorer has 60 seconds; the relaxed regex must not try every split of this run between two \s*.
+    task = letter_choice_task("ultra_sft_step3200_stem_mcqa", r"Correct Option:\s*\[\s*([A-Za-z0-9])\s*\]")
+    answer = "Correct Option: " + " " * 200_000 + "I think it is G"
+    assert grade_script_reward(task, answer, tmp_path) == 0.0
+
+
 @pytest.mark.parametrize(("box", "golden"), [(False, "((1))"), (True, "\\boxed{1}")])
 def test_chemistry_golden_uses_the_rows_answer_wrapper(staged, box, golden):
     task = task_for("ultra_sft_step3200_rdkit", staged, use_box_format=box)
