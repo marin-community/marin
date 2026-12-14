@@ -9,24 +9,26 @@ import json
 import os
 import shutil
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import Any
+from tempfile import TemporaryDirectory, TemporaryFile
+from typing import Any, BinaryIO
 
 from shellbox.http_service import MAX_BODY, HttpRequest
-from shellbox.machine import Command, Machine
+from shellbox.machine import Command, GuestPathError, Machine
 
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer
 from rolloutengine.agents.pi.agent import (
     API_KEY,
     API_KEY_ENV,
     PROVIDER,
-    RELAY_PORT,
     PiOptions,
     task_instruction,
 )
 from rolloutengine.harness.core import HarnessContext
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 
+WORKER_PI_HARNESS = "worker-pi"
+WORKER_PI_VERSION = "0.87.0"
+STDERR_TAIL_BYTES = 4096
 WORKER = Path(__file__).with_name("worker.mjs")
 API_BASE = "http://relay.invalid/v1"
 
@@ -35,6 +37,15 @@ async def _request(machine: Machine, relay: ModelRelay, request: dict[str, Any])
     if "path" in request:
         response = await relay.handle(HttpRequest("POST", request["path"], request["body"].encode()))
         return {"status": response.status, "type": response.content_type, "body": response.body.decode()}
+
+    if "readFile" in request:
+        with TemporaryDirectory() as directory:
+            target = Path(directory) / "file"
+            try:
+                await machine.download_file(request["readFile"], target)
+            except GuestPathError as error:
+                return {"error": str(error)}
+            return {"output": base64.b64encode(target.read_bytes()).decode()}
 
     result = await machine.run(
         Command(tuple(request["argv"]), stdin=request.get("input", "").encode(), timeout=request.get("timeout"))
@@ -47,7 +58,7 @@ async def _request(machine: Machine, relay: ModelRelay, request: dict[str, Any])
     }
 
 
-def _pi_package(options: PiOptions) -> Path:
+def _pi_package() -> Path:
     executable = shutil.which("pi")
     if not executable:
         raise FileNotFoundError("Install Pi on the worker and add it to PATH")
@@ -55,8 +66,8 @@ def _pi_package(options: PiOptions) -> Path:
     if package.parent.name != "@earendil-works" or package.name != "pi-coding-agent":
         raise ValueError("Expected npm-installed @earendil-works/pi-coding-agent")
     version = json.loads((package / "package.json").read_text())["version"]
-    if options.version and version != options.version:
-        raise ValueError(f"Expected Pi {options.version}, found {version}")
+    if version != WORKER_PI_VERSION:
+        raise ValueError(f"Expected Pi {WORKER_PI_VERSION}, found {version}")
     return package
 
 
@@ -82,7 +93,7 @@ async def _setup(machine: Machine, options: PiOptions, instruction: str, directo
     return json.dumps(config).encode() + b"\n"
 
 
-async def _start_worker(package: Path, directory: Path) -> asyncio.subprocess.Process:
+async def _start_worker(package: Path, directory: Path, stderr: BinaryIO) -> asyncio.subprocess.Process:
     return await asyncio.create_subprocess_exec(
         "node",
         "--permission",
@@ -96,8 +107,15 @@ async def _start_worker(package: Path, directory: Path) -> asyncio.subprocess.Pr
         env={"PATH": os.environ["PATH"], "HOME": str(directory), "TMPDIR": str(directory), API_KEY_ENV: API_KEY},
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
+        stderr=stderr,
         limit=2 * MAX_BODY,
     )
+
+
+def _worker_error(message: str, stderr: BinaryIO) -> RuntimeError:
+    size = stderr.seek(0, os.SEEK_END)
+    stderr.seek(max(0, size - STDERR_TAIL_BYTES))
+    return RuntimeError(f"{message}: {stderr.read().decode(errors='replace').strip()}")
 
 
 async def _session(context: HarnessContext, relay: ModelRelay, options: PiOptions, directory: Path) -> None:
@@ -105,37 +123,38 @@ async def _session(context: HarnessContext, relay: ModelRelay, options: PiOption
     if machine is None:
         raise ValueError("Pi requires a task machine")
     async with asyncio.timeout(options.setup_timeout) as deadline:
-        package = _pi_package(options)
+        package = _pi_package()
         config = await _setup(machine, options, task_instruction(context.task), directory)
-        process = await _start_worker(package, directory)
-        try:
-            assert process.stdin and process.stdout
-            process.stdin.write(config)
-            if await process.stdout.readline() != b"ready\n":
-                raise RuntimeError("Pi failed to initialize")
-            deadline.reschedule(None)
-            if options.setup_timeout is not None:
-                context.begin_turn_budget()
-            while line := await process.stdout.readline():
-                response = await _request(machine, relay, json.loads(line))
-                process.stdin.write(json.dumps(response).encode() + b"\n")
-                await process.stdin.drain()
-            status = await process.wait()
-            if relay.upstream_failure:
-                raise relay.upstream_failure
-            if status:
-                raise RuntimeError(f"Pi worker exited with status {status}")
-        finally:
-            if process.returncode is None:
-                process.kill()
-            await process.wait()
+        with TemporaryFile() as stderr:
+            process = await _start_worker(package, directory, stderr)
+            try:
+                assert process.stdin and process.stdout
+                process.stdin.write(config)
+                if await process.stdout.readline() != b"ready\n":
+                    raise _worker_error("Pi failed to initialize", stderr)
+                deadline.reschedule(None)
+                if options.setup_timeout is not None:
+                    context.begin_turn_budget()
+                while line := await process.stdout.readline():
+                    response = await _request(machine, relay, json.loads(line))
+                    process.stdin.write(json.dumps(response).encode() + b"\n")
+                    await process.stdin.drain()
+                status = await process.wait()
+                if relay.upstream_failure:
+                    raise relay.upstream_failure
+                if status:
+                    raise _worker_error(f"Pi worker exited with status {status}", stderr)
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                await process.wait()
 
 
 def worker_pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> AgentHarness:
     """Use worker-installed Pi for a task with a Shellbox machine and no MCP servers."""
 
-    if options.mcp_excluded_tools or options.relay_port != RELAY_PORT:
-        raise ValueError("MCP and TCP relay options require in-machine Pi")
+    if options.version is not None and options.version != WORKER_PI_VERSION:
+        raise ValueError(f"Worker Pi requires version {WORKER_PI_VERSION}")
 
     async def run(context: HarnessContext, complete: AgentCompletion) -> None:
         with TemporaryDirectory(prefix="pi-worker-") as directory:
