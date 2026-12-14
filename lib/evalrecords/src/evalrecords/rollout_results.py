@@ -6,7 +6,7 @@
 import json
 import math
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +16,7 @@ from taskcompendium.evaluation.selection import SELECTIONS_TABLE, SelectionStatu
 from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind, TrialAggregation
 from taskcompendium.identity import canonical_sha256
 
+from evalrecords.policy_runs import infra_error_limit_exceeded
 from evalrecords.records import (
     BenchmarkMetadataRef,
     BenchmarkMetricRef,
@@ -55,10 +56,10 @@ def upgraded_protocol(payload: Any) -> Any:
     return payload
 
 
-def terminal_attempts(reader: ReadView) -> dict[tuple[str, str, int], dict]:
+def terminal_attempts(reader: ReadView, *, columns: Sequence[str] | None = None) -> dict[tuple[str, str, int], dict]:
     """Choose the latest finished attempt for each logical trial, including failed grades."""
     latest = {}
-    for row in reader.iter_rows(ATTEMPTS_TABLE):
+    for row in reader.iter_rows(ATTEMPTS_TABLE, columns=columns):
         if row["phase"] != "finished":
             continue
         key = (row["dataset"], row["source_row"], row["trial"])
@@ -67,13 +68,18 @@ def terminal_attempts(reader: ReadView) -> dict[tuple[str, str, int], dict]:
     return latest
 
 
-def logical_samples(reader: ReadView, *, task: str | None = None) -> Iterator[dict]:
+def logical_samples(
+    reader: ReadView, *, task: str | None = None, columns: Sequence[str] | None = None
+) -> Iterator[dict]:
     """Yield the sample from the latest finished attempt of each logical trial."""
     trials = {
-        (f"{row['dataset']}/{row['trial']}/{row['retry']}", row["task_id"]) for row in terminal_attempts(reader).values()
+        (f"{row['dataset']}/{row['trial']}/{row['retry']}", row["task_id"])
+        for row in terminal_attempts(
+            reader, columns=("dataset", "source_row", "task_id", "trial", "retry", "phase")
+        ).values()
     }
     where = [("task", "==", task)] if task is not None else None
-    for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE, where=where):
+    for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE, columns=columns, where=where):
         if (row["trial_id"], row["doc_id"]) in trials:
             yield row
 
@@ -366,6 +372,78 @@ def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
             coverage[name],
         )
     return scores
+
+
+def partial_scores_acceptable(reader: ReadView, max_infra_failure_fraction: float) -> bool:
+    """Return whether every benchmark in ``reader`` has a primary metric and infra errors within budget."""
+    if max_infra_failure_fraction <= 0.0:
+        return False
+    payload = reader.read_blob(RUN_OBJECT)
+    if payload is None:
+        return False
+    run = json.loads(payload)
+    groups: dict[str, list[tuple[dict, EvaluationProtocol]]] = defaultdict(list)
+    for entry in run["datasets"]:
+        protocol = EvaluationProtocol.model_validate(upgraded_protocol(entry["protocol"]))
+        groups[protocol.benchmark].append((entry, protocol))
+    if not groups:
+        return False
+
+    latest = terminal_attempts(
+        reader, columns=("dataset", "source_row", "task_id", "trial", "retry", "phase", "outcome")
+    )
+    selected: dict[str, set[str]] = defaultdict(set)
+    for row in reader.iter_rows(SELECTIONS_TABLE, columns=("dataset", "source_row", "status")):
+        if row["status"] == SelectionStatus.SELECTED:
+            selected[row["dataset"]].add(row["source_row"])
+    sample_metrics = {
+        (row["trial_id"], row["doc_id"]): (dict(row["metrics"] or {}), (row["grading"] or {}).get("score"))
+        for row in logical_samples(reader, columns=("trial_id", "doc_id", "metrics", "grading"))
+    }
+
+    for entries in groups.values():
+        protocol = entries[0][1]
+        datasets = {entry["dataset"] for entry, _ in entries}
+        rows = [row for row in latest.values() if row["dataset"] in datasets]
+        attempted = sum(
+            len(selected[entry["dataset"]]) * entry_protocol.trials.count for entry, entry_protocol in entries
+        )
+        if attempted <= 0 or len(rows) < attempted:
+            return False
+        primary_metric = next(metric for metric in protocol.metrics if metric.name == protocol.primary_metric)
+        infra_errors = 0
+        scored_trials_per_item: dict[tuple[str, str], int] = defaultdict(int)
+        scored_total = 0
+        for attempt in rows:
+            outcome = attempt["outcome"]
+            if outcome not in SCORED_OUTCOMES:
+                infra_errors += outcome == "infra_error"
+                continue
+            sample_key = (f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])
+            if sample_key not in sample_metrics:
+                continue
+            observed, grade_score = sample_metrics[sample_key]
+            value = observed.get(primary_metric.name, grade_score)
+            if value is None or not math.isfinite(value):
+                continue
+            scored_total += 1
+            scored_trials_per_item[(attempt["dataset"], attempt["source_row"])] += 1
+        has_primary = (
+            any(count == protocol.trials.count for count in scored_trials_per_item.values())
+            if primary_metric.trial_aggregation is TrialAggregation.MAX
+            else scored_total > 0
+        )
+        if not has_primary:
+            return False
+        coverage = TaskCoverage(
+            n_benchmark=attempted,
+            n_attempted=attempted,
+            n_scored=scored_total,
+            errors={"infra_error": infra_errors} if infra_errors else {},
+        )
+        if infra_error_limit_exceeded(coverage, max_infra_failure_fraction):
+            return False
+    return True
 
 
 def _archive_context_window(run: dict[str, Any]) -> int | None:

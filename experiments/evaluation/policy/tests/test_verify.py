@@ -176,14 +176,14 @@ def test_policy_thresholds_control_length_stop_and_scored_warnings(qwen, tmp_pat
     records = str(tmp_path / "records")
     planned = plan_for(qwen, {"math500"}, records_prefix=records)["math500"]
     record = write_policy_record(planned)
-    # 1 of 4 length stops (25%), 3 of 4 scored (75%).
+    # 1 of 3 scored replies stopped at length (33%), 3 of 4 selected scored (75%, 1 invalid_task).
     write_archive(
         record.results_path,
         EVALUATIONS["math500"],
         context_window=qwen.serve.max_model_len,
         items=4,
         stop_reasons=("length", "stop", "stop", "stop"),
-        outcomes=("graded", "graded", "graded", "infra_error"),
+        outcomes=("graded", "graded", "graded", "invalid_task"),
     )
     strict = check_record(record, planned, POLICY, step_succeeded=True)
     assert strict.verdict is Verdict.VALID
@@ -228,6 +228,56 @@ def test_policy_thresholds_flag_timeout_stops_and_unlock_rerun(qwen, tmp_path):
     relaxed = check_record(record, planned, relaxed_policy, step_succeeded=True)
     assert relaxed.verdict is Verdict.VALID
     assert relaxed.warnings == ()
+
+
+def test_infra_failure_limits_enforce_chat_and_agent_caps_independently_and_warn_on_partial_coverage(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    planned = plan_for(qwen, {"math500", "ds-1000-local"}, records_prefix=records)
+    chat_record = write_policy_record(planned["math500"])
+    agent_record = write_policy_record(planned["ds-1000-local"])
+    for record, name in ((chat_record, "math500"), (agent_record, "ds-1000-local")):
+        write_archive(
+            record.results_path,
+            EVALUATIONS[name],
+            context_window=qwen.serve.max_model_len,
+            items=4,
+            outcomes=("graded", "graded", "graded", "infra_error"),
+        )
+
+    # Default policy (0% chat / 0% agent) rejects both.
+    assert check_record(chat_record, planned["math500"], POLICY, step_succeeded=True).verdict is Verdict.INVALID
+    assert check_record(agent_record, planned["ds-1000-local"], POLICY, step_succeeded=True).verdict is Verdict.INVALID
+
+    # Raising chat tolerance admits math500 with a coverage warning while keeping ds-1000-local invalid.
+    chat_tolerant = replace(
+        POLICY,
+        thresholds=ComplianceThresholds(
+            min_scored_fraction=0.70,
+            max_chat_infra_failure_fraction=0.25,
+            max_agent_infra_failure_fraction=0.0,
+        ),
+    )
+    chat_check = check_record(chat_record, planned["math500"], chat_tolerant, step_succeeded=True)
+    assert chat_check.verdict is Verdict.VALID
+    assert len(chat_check.warnings) == 1
+    assert (
+        check_record(agent_record, planned["ds-1000-local"], chat_tolerant, step_succeeded=True).verdict
+        is Verdict.INVALID
+    )
+
+    # Raising agent tolerance admits ds-1000-local with a coverage warning while keeping math500 invalid.
+    agent_tolerant = replace(
+        POLICY,
+        thresholds=ComplianceThresholds(
+            min_scored_fraction=0.70,
+            max_chat_infra_failure_fraction=0.0,
+            max_agent_infra_failure_fraction=0.25,
+        ),
+    )
+    agent_check = check_record(agent_record, planned["ds-1000-local"], agent_tolerant, step_succeeded=True)
+    assert agent_check.verdict is Verdict.VALID
+    assert len(agent_check.warnings) == 1
+    assert check_record(chat_record, planned["math500"], agent_tolerant, step_succeeded=True).verdict is Verdict.INVALID
 
 
 def test_json_differences_distinguishes_booleans_from_ints_and_missing_from_none():

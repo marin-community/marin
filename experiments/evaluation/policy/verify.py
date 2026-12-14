@@ -95,9 +95,21 @@ def _record_problems(
             expected_results_path=prefix_join(planned.records_prefix, f"{record.run_id}/results"),
             step_succeeded=step_succeeded,
             require_archive_window=True,
+            max_infra_failure_fraction=policy.thresholds.max_infra_failure_fraction(
+                agent=planned_curated.agent is not None
+            ),
         )
     )
     return tuple(problems)
+
+
+def partial_coverage_warnings(record: EvalRunRecord) -> tuple[str, ...]:
+    """Return coverage-qualification warnings for any task with residual ``infra_error`` attempts."""
+    return tuple(
+        f"{task}: partial coverage ({infra_errors} of {coverage.n_attempted} attempts ended in infra_error)"
+        for task, coverage in sorted(record.coverage.items())
+        if (infra_errors := coverage.errors.get("infra_error", 0))
+    )
 
 
 def _record_warnings(record: EvalRunRecord, policy: Policy) -> tuple[str, ...]:
@@ -112,6 +124,7 @@ def _record_warnings(record: EvalRunRecord, policy: Policy) -> tuple[str, ...]:
         if timeout_fraction is not None and timeout_fraction > thresholds.max_timeout_stop_fraction:
             count = int(task_metrics.get("timeout_stop_count", 0))
             warnings.append(f"{task}: {timeout_fraction:.1%} ({count}) attempts hit total turn timeout")
+    warnings.extend(partial_coverage_warnings(record))
     for task, coverage in sorted(record.coverage.items()):
         if (
             coverage.n_attempted is not None
