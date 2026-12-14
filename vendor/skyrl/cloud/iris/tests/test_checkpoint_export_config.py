@@ -26,7 +26,12 @@ from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, Runtime
 from skyrl_train.callbacks.base import CallbackHandler, TrainerControl, TrainerState
 from skyrl_train.callbacks.builtin import HFModelSaveCallback
 from skyrl_train.config.utils import get_default_config
-from skyrl_train.hf_export import protected_hf_export_steps, read_hf_export_request, write_hf_export_request
+from skyrl_train.hf_export import (
+    protected_hf_export_steps,
+    read_hf_export_request,
+    score_export_lease_path,
+    write_hf_export_request,
+)
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.hf_export_schema import HFExportRequest, HFExportStatus
 from marinskyrl.checkpoint_paths import policy_export_path, selected_export_checkpoint
@@ -370,8 +375,7 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         _write_verified_policy(Path(policy_export_path(str(stock), 17)))
     stock_request = export_hf_checkpoint._training_export_request(load_launch_config(training), 17)
     if outcome == "success":
-        previous = str(root.parent / "abandoned-attempt" / "exports")
-        write_hf_export_request(replace(stock_request, export_path=previous, status=HFExportStatus.FAILED))
+        Path(score_export_lease_path(checkpoint)).write_text('{"worker_id":"abandoned","timestamp":0}')
 
     def child_export(command, *, stdout):
         assert outcome != "terminal-export"
@@ -380,6 +384,7 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         assert config.artifacts.export_root == output
         assert Path(config.ray.rendezvous_dir) == root / "export-attempts/export-17/rendezvous"
         assert protected_hf_export_steps(str(checkpoints)) == {17}
+        assert read_hf_export_request(checkpoint) is None
         if outcome == "success":
             with pytest.raises(export_hf_checkpoint.ExportFailed, match="already in progress"):
                 export_hf_checkpoint.export_checkpoint_step(training, 17, output)
@@ -410,9 +415,12 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     elif outcome == "terminal-request":
         assert request.export_path == str(stock) and request.status is HFExportStatus.PENDING
     else:
-        assert request.status is (HFExportStatus.COMPLETE if outcome == "success" else HFExportStatus.FAILED)
+        assert request is None
         assert policy.exists() is (outcome == "success")
         assert not protected_hf_export_steps(str(checkpoints))
+    if outcome == "success":
+        (Path(checkpoint) / "trainer_state.pt").unlink()
+        assert export_hf_checkpoint.export_checkpoint_step(training, 17, output) == str(policy)
 
 
 @pytest.mark.parametrize(("selection", "expected_step", "private"), [("best", 15, False), ("latest", 20, True)])

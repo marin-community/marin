@@ -33,10 +33,11 @@ import os
 import subprocess
 import sys
 import tempfile
-from contextlib import redirect_stdout, suppress
+from contextlib import redirect_stdout
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from connectrpc.errors import ConnectError
 from iris.cli.connect import IRIS_CLUSTER_CONFIG_DIRS
@@ -48,17 +49,16 @@ from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from rigging.config_discovery import find_project_root, resolve_cluster_config
 from rigging.filesystem.cluster_config import get_bucket_location
-from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
+from rigging.filesystem.distributed_lock import create_lock, lease_refresh
 from rigging.timing import Duration
 
-from cloud.iris.launch_config import RunMode, SubmissionMode, load_launch_config, run_output_path, validate_launch_config
+from cloud.iris.launch_config import RunMode, SubmissionMode, load_launch_config, validate_launch_config
 from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, IRIS_TASK_IMAGE
 from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_profile_for_strategy, task_setup_command
 from cloud.iris.submission import submission_client
 from marinskyrl.checkpoint_paths import (
     GLOBAL_STEP_PREFIX,
-    checkpoint_scores_path,
     policy_export_path,
     selected_export_checkpoint,
 )
@@ -583,11 +583,7 @@ def export_terminal_policy(
 
 def export_checkpoint_step(training_config_path: Path, step: int, output: str) -> str:
     """Export one retained checkpoint using its saved training geometry."""
-    from skyrl_train.hf_export import (  # noqa: PLC0415 - keep launcher imports Torch-free
-        decode_hf_export_request,
-        encode_hf_export_request,
-        hf_export_request_path,
-    )
+    from skyrl_train.hf_export import score_export_lease_path  # noqa: PLC0415 - keep launcher imports Torch-free
 
     training = load_launch_config(training_config_path)
     stock_root = str(training.artifacts.export_root)
@@ -597,11 +593,10 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
     request = replace(_training_export_request(training, step), export_path=output, hf_hub_repo_id=None)
     export = policy_export_path(output, step)
     committed = StoragePath(request.checkpoint_path) / TRAINER_STATE_FILENAME
-    completed = _has_completed_hf_model_export(export)
-    if not committed.exists():
-        if not completed:
-            raise ValueError(f"No committed checkpoint at {request.checkpoint_path}")
+    if _has_completed_hf_model_export(export):
         return export
+    if not committed.exists():
+        raise ValueError(f"No committed checkpoint at {request.checkpoint_path}")
     spec = replace(
         _export_job_spec(training, request),
         priority="batch",
@@ -610,33 +605,17 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
     )
     resolved = _with_checkpoint_export_config(training_config_path, spec)
     command = build_command(resolved)
-    marker = conditional_object(hf_export_request_path(request.checkpoint_path))
-    previous = marker.read()
-    if previous is not None:
-        stored = decode_hf_export_request(previous.data, marker.path)
-        abandoned = (
-            stored.status == HFExportStatus.FAILED
-            and StoragePath(stored.export_path).parent.parent == checkpoint_scores_path(run_output_path(training))
-        )
-        if stored.export_path != output and not abandoned:
-            if completed:
-                return export
-            raise ExportFailed(f"Checkpoint export at step {step} already has another destination")
-        if stored.status == HFExportStatus.IN_PROGRESS and not completed:
-            raise ExportFailed(f"Checkpoint export for step {step} is already in progress")
-    request = request.with_status(HFExportStatus.IN_PROGRESS, timeout=spec.timeout, increment_attempts=True)
-    version = marker.write(encode_hf_export_request(request), expected_version=previous.version if previous else None)
-    result = request.with_status(HFExportStatus.FAILED, last_exit_code=1)
+    lease = create_lock(score_export_lease_path(request.checkpoint_path), worker_id=uuid4().hex)
+    if not lease.try_acquire():
+        raise ExportFailed(f"Checkpoint score export for step {step} is already in progress")
     try:
-        if not completed:
+        with lease_refresh(lease):
             if not committed.exists():
                 raise ValueError(f"Checkpoint {request.checkpoint_path} was pruned before export started")
             _run_export(resolved, command)
             _verify_hf_model_export(export)
-        result = request.with_status(HFExportStatus.COMPLETE, last_exit_code=0)
     finally:
-        with suppress(ConditionalWriteError):
-            marker.write(encode_hf_export_request(result), expected_version=version)
+        lease.release()
     return export
 
 

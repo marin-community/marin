@@ -566,7 +566,7 @@ or provider outages. Eligible checkpoints under the same settings key are compar
 candidates in each benchmark. `checkpoint-scores/best.json` records the winning export, the mean of its matched
 benchmark scores and the number of shared trials per benchmark.
 The key covers the benchmark selections, Marin revision, judge identities, and the export's sampling defaults.
-If the coordinator is killed during a scoring export, the checkpoint can stay protected until another attempt starts.
+An active scoring export holds a checkpoint lease. The lease expires when its owner stops refreshing it.
 
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation
 job. Pass a `SkyRLPolicyModel` for an exported RL policy or an `ArtifactHfModel` for an SFT export,

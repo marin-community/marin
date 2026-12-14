@@ -12,6 +12,7 @@ LATEST_CHECKPOINT_FILE = "latest_ckpt_global_step.txt"
 HF_EXPORT_REQUEST_FILENAME = "hf_export_request.json"
 BEST_CHECKPOINT_FILENAME = "best_checkpoint.json"
 POLICY_CHECKPOINT_SUBDIRECTORY = "policy"
+CHECKPOINT_SCORES_DIRECTORY = "checkpoint-scores"
 
 
 def read_latest_checkpoint_step(checkpoint_root: str | StoragePath) -> int:
@@ -26,7 +27,7 @@ def policy_export_path(export_root: str, global_step: int) -> str:
 
 def checkpoint_scores_path(run_output: str | StoragePath) -> StoragePath:
     """Return the checkpoint scoring directory within the training run."""
-    return StoragePath(run_output) / "checkpoint-scores"
+    return StoragePath(run_output) / CHECKPOINT_SCORES_DIRECTORY
 
 
 @dataclass(frozen=True)
