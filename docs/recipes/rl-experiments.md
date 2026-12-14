@@ -563,7 +563,8 @@ full mini runs again when you relaunch. During-training scores go to `checkpoint
 These paths are relative to the RL run's output directory. Benchmark entries carry `run_id` and `record_path`.
 Each benchmark needs at least 80% of its trials graded. The remaining trials need recorded machine-start failures
 or provider outages. Eligible checkpoints under the same settings key are compared on the trials graded by all
-candidates in each benchmark. `checkpoint-scores/best.json` records the winning export, the mean of its matched
+candidates in each benchmark, using that benchmark's trial aggregation and summary rules.
+`checkpoint-scores/best.json` records the winning export, the mean of its matched
 benchmark scores and the number of shared trials per benchmark.
 The key covers the benchmark selections, Marin revision, judge identities, and the export's sampling defaults.
 An active scoring export holds a checkpoint lease. The lease expires when its owner stops refreshing it.

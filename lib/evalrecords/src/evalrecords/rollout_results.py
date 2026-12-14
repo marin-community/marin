@@ -155,6 +155,26 @@ def _best_trials(observations: list[tuple[str, float, float]], trials: int) -> l
     return [(source, value, weight) for source, (value, weight, scored) in items.items() if scored == trials]
 
 
+def metric_trial_reduction(protocol: EvaluationProtocol, name: str) -> tuple[SummaryKind, int | None]:
+    """Return the metric summary and the required trial count when selecting the best trial per row."""
+    metric = next(metric for metric in protocol.metrics if metric.name == name)
+    summary = protocol.summary
+    if summary is SummaryKind.PERPLEXITY and not any(
+        item.name == name and item.scoring == "log_likelihood" for item in protocol.likelihood_metrics
+    ):
+        summary = SummaryKind.MEAN
+    return summary, protocol.trials.count if metric.trial_aggregation is TrialAggregation.MAX else None
+
+
+def summarize_trials(
+    observations: list[tuple[str, float, float]], summary: SummaryKind, best_of: int | None
+) -> tuple[float, float | None] | None:
+    """Apply the metric's trial and summary rules to the available observations."""
+    if best_of is not None:
+        observations = _best_trials(observations, best_of)
+    return _reduce(observations, summary) if observations else None
+
+
 def _length_stops(prefix: str, stop_reasons: list[str | None]) -> dict[str, float]:
     """Count the scored attempts that stopped at a token limit, when every one of them recorded a stop reason."""
     if not stop_reasons or None in stop_reasons:
@@ -175,14 +195,7 @@ def _benchmark_summary(
     log_likelihoods = {metric.name for metric in protocol.likelihood_metrics if metric.scoring == "log_likelihood"}
     if protocol.summary is SummaryKind.PERPLEXITY and not log_likelihoods:
         raise ValueError(f"Perplexity summary requires declared log-likelihood metrics for {protocol.benchmark}")
-    reductions = {
-        metric.name: (
-            SummaryKind.MEAN
-            if protocol.summary is SummaryKind.PERPLEXITY and metric.name not in log_likelihoods
-            else protocol.summary
-        )
-        for metric in protocol.metrics
-    }
+    reductions = {metric.name: metric_trial_reduction(protocol, metric.name) for metric in protocol.metrics}
     values = defaultdict(list)
     group_values = defaultdict(lambda: defaultdict(list))
     stop_reasons: list[str | None] = []
@@ -222,25 +235,23 @@ def _benchmark_summary(
             values[metric.name].append(datum)
             for group, label in sample_groups.items():
                 group_values[f"{group}={label}"][metric.name].append(datum)
-    for metric in protocol.metrics:
-        if metric.trial_aggregation is not TrialAggregation.MAX:
-            continue
-        for metrics in (values, *group_values.values()):
-            if metric.name in metrics:
-                metrics[metric.name] = _best_trials(metrics[metric.name], protocol.trials.count)
     summary = {}
     for metric, observations in values.items():
-        summary[metric], stderr = _reduce(observations, reductions[metric])
+        reduced = summarize_trials(observations, *reductions[metric])
+        if reduced is None:
+            continue
+        summary[metric], stderr = reduced
         if stderr is not None:
             summary[metric + "_stderr"] = stderr
-    if protocol.summary is SummaryKind.CLASSIFICATION and values:
+    if protocol.summary is SummaryKind.CLASSIFICATION and summary:
         attempted = summary.get("accuracy", 0) + summary.get("incorrect", 0)
         accuracy = summary.get("accuracy", 0)
         summary["accuracy_given_attempted"] = accuracy / attempted if attempted else 0
         summary["f1"] = 2 * accuracy / (1 + attempted)
     for group, group_metrics in group_values.items():
         for metric, observations in group_metrics.items():
-            summary[f"{group}/{metric}"] = _reduce(observations, reductions[metric])[0]
+            if (reduced := summarize_trials(observations, *reductions[metric])) is not None:
+                summary[f"{group}/{metric}"] = reduced[0]
     summary.update(_length_stops("", stop_reasons))
     for group, reasons in group_stop_reasons.items():
         summary.update(_length_stops(f"{group}/", reasons))

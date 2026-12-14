@@ -17,6 +17,7 @@ from iris.rpc import job_pb2
 from marin.execution.lazy import ArtifactStep, materialized_config
 from marin.execution.step_status import StatusFile
 from rigging.filesystem.step_status import STATUS_SUCCESS
+from taskcompendium.evaluation.spec import Metrics, SummaryKind
 
 from experiments.evaluation.pipeline import EVALUATION_SUBMISSION_FILE, EvaluationResult
 from experiments.post_training import rl_mini_scoring
@@ -119,7 +120,12 @@ def test_final_mini_lite_score_ranks_covered_results(
         )
         benchmarks[name] = {
             name: SimpleNamespace(
-                protocol=SimpleNamespace(primary_metric="accuracy", trials=SimpleNamespace(count=declared)),
+                protocol=SimpleNamespace(
+                    primary_metric="accuracy",
+                    trials=SimpleNamespace(count=declared),
+                    metrics=(Metrics.ACCURACY,),
+                    summary=SummaryKind.MEAN,
+                ),
                 metrics={"accuracy": value, "length_stop_fraction": 0.25} if scored else {},
                 coverage=TaskCoverage(
                     n_scored=scored, n_attempted=declared, errors={"infra_error": infra_errors if name == "long" else 0}
@@ -222,6 +228,37 @@ def test_best_checkpoint_compares_only_shared_trials(tmp_path, monkeypatch):
     rl_mini_scoring._write_best(root, rl_mini_scoring._read_scores(root))
     best = json.loads((root / "best.json").read_text())
     assert (best["step"], best["pooled_score"], best["common_trials"]) == (5, 0.5, {"benchmark": 4})
+
+
+def test_best_checkpoint_uses_the_benchmark_best_of_trial_summary(monkeypatch):
+    monkeypatch.setattr(rl_mini_scoring, "MINI_LITE_EVALUATIONS", ("benchmark",))
+    receipts = []
+    for step, value, trials in ((5, 1.0, (0.0, 1.0)), (10, 0.75, (0.75, 0.75))):
+        benchmark = {
+            "trial_reduction": ["weighted_mean", 2],
+            "trial_scores": {
+                json.dumps(["dataset", "row", index]): [reward, 1.0] for index, reward in enumerate(trials)
+            },
+            "value": value,
+        }
+        receipts.append(
+            dict(
+                step=step,
+                attempt_id="fixture",
+                settings_key="fixture",
+                export_path=f"fixture/{step}",
+                pooled_score=value,
+                scores={"benchmark": benchmark},
+            )
+        )
+
+    best = rl_mini_scoring._best_score(receipts, "fixture")
+    assert best is not None
+    assert (best["step"], best["pooled_score"], best["common_trials"]) == (
+        5,
+        receipts[0]["pooled_score"],
+        {"benchmark": 2},
+    )
 
 
 def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_path, monkeypatch):

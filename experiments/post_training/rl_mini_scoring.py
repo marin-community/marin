@@ -19,7 +19,7 @@ from time import monotonic
 from connectrpc.errors import ConnectError
 from evalrecords.records import RLAttemptRef, RunStatus, read_record, record_path
 from evalrecords.rollout_attempts import RUN_OBJECT
-from evalrecords.rollout_results import benchmark_scores, terminal_attempts
+from evalrecords.rollout_results import benchmark_scores, metric_trial_reduction, summarize_trials, terminal_attempts
 from finestore.reader import ReadView
 from finestore.rl.run_records import AttemptRecord, LaunchState
 from iris.client.client import iris_ctx
@@ -28,6 +28,7 @@ from marin.rl.skyrl import ArtifactHfModel, run_skyrl_cpu, skyrl_cpu_command
 from marin.rl.skyrl_records import attempt_owned_by, read_stored_skyrl_attempt
 from rigging.filesystem.step_status import STATUS_SUCCESS, read_step_status
 from rigging.filesystem.storage_path import StoragePath
+from taskcompendium.evaluation.spec import SummaryKind
 from taskcompendium.grading_result import Outcome, judge_provider_unavailable
 
 from experiments.evaluation.pipeline import EVALUATION_SUBMISSION_FILE, EvaluationResult
@@ -75,7 +76,7 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str | Non
     """Read mini-lite primary metrics and their scoring provenance."""
     generation = _read_json(StoragePath(export_path) / "generation_config.json") if export_path else {}
     defaults = {name: generation.get(name) for name in ("temperature", "top_p")}
-    scores, eligible, settings = {}, {}, {}
+    scores, eligible, settings, reductions = {}, {}, {}, {}
     for result in results:
         for run_id in result.run_ids:
             path = record_path(result.records_prefix, run_id)
@@ -119,6 +120,9 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str | Non
             )
             if lite:
                 assert benchmark.primary_trials is not None
+                reductions[name] = benchmark_score["trial_reduction"] = metric_trial_reduction(
+                    benchmark.protocol, metric
+                )
                 benchmark_score["trial_scores"] = {
                     json.dumps(key): observation for key, observation in benchmark.primary_trials.items()
                 }
@@ -129,7 +133,7 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str | Non
                 ):
                     eligible[name] = value
     pooled = mean(eligible.values()) if len(eligible) == len(MINI_LITE_EVALUATIONS) else None
-    identity = (settings, defaults)
+    identity = (settings, defaults, reductions)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest() if settings else None
     return dict(
         scores=scores,
@@ -206,17 +210,25 @@ def _best_score(scores: list[dict], settings_key: str | None) -> dict | None:
     if not all(common.values()):
         return None
 
-    def matched_score(candidate: dict) -> float:
+    def matched_score(candidate: dict) -> float | None:
         metrics = []
         for name, keys in common.items():
-            observations = [candidate["scores"][name]["trial_scores"][key] for key in keys]
-            metrics.append(
-                math.fsum(value * weight for value, weight in observations)
-                / math.fsum(weight for _, weight in observations)
-            )
+            benchmark = candidate["scores"][name]
+            summary, best_of = benchmark.get("trial_reduction", (SummaryKind.MEAN, None))
+            trials = benchmark["trial_scores"]
+            observations = [(key if best_of is None else ":".join(json.loads(key)[:2]), *trials[key]) for key in keys]
+            reduced = summarize_trials(observations, SummaryKind(summary), best_of)
+            if reduced is None:
+                return None
+            metrics.append(reduced[0])
         return mean(metrics)
 
-    score, best = max(((matched_score(row), row) for row in candidates), key=lambda pair: (pair[0], -pair[1]["step"]))
+    ranked = []
+    for row in candidates:
+        if (score := matched_score(row)) is None:
+            return None
+        ranked.append((score, row))
+    score, best = max(ranked, key=lambda pair: (pair[0], -pair[1]["step"]))
     choice = {name: best[name] for name in ("step", "attempt_id", "export_path", "settings_key")}
     return dict(choice, pooled_score=score, common_trials={name: len(keys) for name, keys in common.items()})
 
