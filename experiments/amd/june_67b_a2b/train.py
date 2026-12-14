@@ -50,7 +50,7 @@ from levanter.grug.sharding import compact_grug_mesh
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.schedule import IntSchedule
 from levanter.trainer import TrainerConfig
-from levanter.utils.jax_utils import parameter_count
+from levanter.utils.jax_utils import leaf_key_paths, parameter_count
 from levanter.utils.logging import LoadingTimeTrackerIterator
 
 from experiments.amd.june_67b_a2b.model import LossTerms, Transformer, summarize_loss_metrics
@@ -116,6 +116,10 @@ class GrugTrainerConfig:
     sft_weights_only_init: bool = False
     """June's SFT/RL init (marin #650): without a checkpoint of its own, load only the weights from
     ``TrainerConfig.initialize_from``."""
+
+    log_group_norms: bool = False
+    """Log the L2 norms of the gradients, updates and parameters of each optimizer group (``create_mask``) and each
+    parameter kind (``norm_category``) every step, as ``norms/<grad|update|param>/<group>``."""
 
     microbatches: int = 1
     """Split each step's batch into this many microbatches and run forward and backward on one at a time, so the
@@ -253,6 +257,44 @@ def _model_mask(mask: AttentionMask | None) -> AttentionMask | None:
     return dataclasses.replace(mask, segment_ids=(q_seg, q_seg))
 
 
+NORMS_PREFIX = "norms/"
+# Parameter kinds by path substring; the first match wins.
+_NORM_CATEGORIES = (
+    ("expert_mlp", "experts"),
+    ("router_bias", "router_bias"),
+    (".router", "router"),
+    ("attn_gate", "attn_gate"),
+    ("gated_norm", "gated_norm"),
+    ("rms_", "rmsnorm"),
+    ("_norm", "rmsnorm"),
+    ("token_embed", "token_embed"),
+    ("output_proj", "output_proj"),
+    ("shared", "shared"),
+    (".attn.", "attn"),
+)
+
+
+def norm_category(path: str) -> str:
+    """The parameter kind a leaf's dotted path belongs to, for ``norms/`` metrics."""
+    for needle, category in _NORM_CATEGORIES:
+        if needle in path:
+            return category
+    return "other"
+
+
+def _group_norms(kind: str, tree, groups: list[tuple[str, ...]]) -> dict[str, jax.Array]:
+    """L2 norm of ``tree``'s leaves summed within each group name; ``groups[i]`` names leaf ``i``'s groups."""
+    leaves = jax.tree.leaves(tree)
+    if len(leaves) != len(groups):
+        raise ValueError(f"{len(leaves)} leaves but {len(groups)} group labels")
+    squares: dict[str, jax.Array] = {}
+    for leaf, names in zip(leaves, groups, strict=True):
+        square = jnp.sum(jnp.square(leaf.astype(jnp.float32)))
+        for name in (*names, "total"):
+            squares[name] = squares.get(name, 0.0) + square
+    return {f"{NORMS_PREFIX}{kind}/{name}": jnp.sqrt(value) for name, value in squares.items()}
+
+
 def _make_train_step(
     optimizer: optax.GradientTransformation,
     mp: jmp.Policy,
@@ -264,7 +306,10 @@ def _make_train_step(
     zero1: bool,
     watch_config: WatchConfig | None = None,
     diagnose_numerics: bool = False,
+    optimizer_groups: Callable | None = None,
 ):
+    """``optimizer_groups`` maps the parameters to their optimizer group names (an ``OptimizerConfig.create_mask``);
+    when given, each step logs ``norms/`` metrics per group and per ``norm_category``."""
     if microbatches < 1:
         raise ValueError(f"microbatches must be at least 1, got {microbatches}")
     if zero1 and microbatches < 2:
@@ -331,6 +376,13 @@ def _make_train_step(
         if diagnose_numerics:
             metrics["train/supervised_tokens"] = jnp.sum(batch.loss_weight)
             metrics["train/grads_finite"] = _tree_all_finite(grads)
+        norm_groups = None
+        if optimizer_groups is not None:
+            labels = jax.tree.leaves(optimizer_groups(qb_params))
+            paths = jax.tree.leaves(leaf_key_paths(qb_params))
+            norm_groups = [(label, norm_category(path)) for label, path in zip(labels, paths, strict=True)]
+            metrics.update(_group_norms("grad", grads, norm_groups))
+            metrics.update(_group_norms("param", qb_params, norm_groups))
 
         def updated_state(_):
             updates, opt_state = optimizer.update(grads, state.opt_state, qb_params)
@@ -360,18 +412,26 @@ def _make_train_step(
                 resharded_like(compute_params, state.compute_params),
             )
             updates_finite = _tree_all_finite(updates) if diagnose_numerics else jnp.array(True)
-            return new_state, updates_finite, updates if compute_watch else None
+            update_norms = {} if norm_groups is None else _group_norms("update", updates, norm_groups)
+            return new_state, updates_finite, updates if compute_watch else None, update_norms
 
         def kept_state(_):
             kept = (state.params, state.opt_state, state.ema_params, state.pending_qb_betas, state.compute_params)
             no_updates = jax.tree.map(jnp.zeros_like, qb_params) if compute_watch else None
-            return kept, jnp.array(True), no_updates
+            no_update_norms = (
+                {} if norm_groups is None else _group_norms("update", jax.tree.map(jnp.zeros_like, qb_params), norm_groups)
+            )
+            return kept, jnp.array(True), no_updates, no_update_norms
 
         # A step whose inputs were damaged leaves the state as it was, apart from the step count: its batch is skipped.
         # A conditional, not a select, so a normal step makes no extra pass over the state.
-        (params, opt_state, ema_params, pending_qb_betas, compute_params), updates_finite, updates = jax.lax.cond(
-            inputs_valid, updated_state, kept_state, None
-        )
+        (
+            (params, opt_state, ema_params, pending_qb_betas, compute_params),
+            updates_finite,
+            updates,
+            update_norms,
+        ) = jax.lax.cond(inputs_valid, updated_state, kept_state, None)
+        metrics.update(update_norms)
         if diagnose_numerics:
             metrics["train/updates_finite"] = updates_finite
 
@@ -748,7 +808,7 @@ def _fetch_step_metrics(metrics: dict, diagnose_numerics: bool) -> dict:
     ]
     if diagnose_numerics:
         keys += [*_NUMERIC_DIAGNOSTIC_KEYS, "train/supervised_tokens"]
-    keys += [key for key in metrics if _is_router_metric(key)]
+    keys += [key for key in metrics if _is_router_metric(key) or key.startswith(NORMS_PREFIX)]
     return jax.device_get({key: metrics[key] for key in keys})
 
 
@@ -864,7 +924,9 @@ def _train_loop(
                 levanter.tracker.log({"throughput/wall_step_s": hook_start - last_hook_start}, step=record.step)
             levanter.tracker.log({"throughput/hook_time": time.perf_counter() - hook_start}, step=record.step)
             levanter.tracker.log({"throughput/loading_time": record.load_time}, step=record.step)
-            router_metrics = {key: value for key, value in host.items() if _is_router_metric(key)}
+            router_metrics = {
+                key: value for key, value in host.items() if _is_router_metric(key) or key.startswith(NORMS_PREFIX)
+            }
             if router_metrics:
                 levanter.tracker.log(router_metrics, step=record.step)
             levanter.tracker.log({"train/cross_entropy_loss": host["train/cross_entropy_loss"]}, step=record.step)
@@ -949,6 +1011,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         diagnose_numerics=config.trainer.diagnose_numerics,
         microbatches=config.trainer.microbatches,
         zero1=config.trainer.zero1,
+        optimizer_groups=config.optimizer.create_mask if config.trainer.log_group_norms else None,
     )
 
     data_key, model_key = jax.random.split(jax.random.PRNGKey(trainer.seed), 2)

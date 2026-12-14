@@ -65,6 +65,9 @@ WANDB_PROJECT = "marin_moe"
 WANDB_GROUP = "amd-snowball-soak"
 
 _HEURISTIC = MoeMuonHHeuristic(min_lr_ratio=MIN_LR_RATIO)
+# June 67B phase A's beta2 and Adam epsilon.
+JUNE_BETA2 = 0.95
+JUNE_EPSILON = 5.30e-15
 
 
 def batch_size(nodes: int) -> int:
@@ -88,6 +91,22 @@ def build_model(capacity_factor: float, transport_capacity_factor: float) -> tup
 def build_optimizer(batch: int, horizon_steps: int) -> GrugMoeMuonHConfig:
     base = _HEURISTIC.build_muonh_config(batch, float(horizon_steps * batch * SEQ_LEN), SNOWBALL_HIDDEN_DIM, SEQ_LEN)
     return dataclasses.replace(base, schedule_num_train_steps_override=horizon_steps)
+
+
+def june_optimizer(args: argparse.Namespace) -> GrugMoeMuonHConfig:
+    """June phase A's MuonH (beta2 0.95, epsilon 5.30e-15, no clipping, RMSNorm scales to Adam) at the given peak
+    LRs, warming up over ``--warmup-steps`` and decaying linearly to 5% over ``--horizon-steps``."""
+    base = build_optimizer(batch_size(args.nodes), args.horizon_steps)
+    return dataclasses.replace(
+        base,
+        learning_rate=args.muonh_lr,
+        adam_lr=args.adam_lr,
+        warmup=args.warmup_steps,
+        beta2=JUNE_BETA2,
+        epsilon=JUNE_EPSILON,
+        max_grad_norm=None,
+        rmsnorm_to_adam=True,
+    )
 
 
 def soak_config(args: argparse.Namespace) -> GrugRunConfig:
@@ -140,7 +159,7 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
         model=model,
         data=build_data(train_cache=PHASE_0_CACHE, data_root=args.data_root, validation_root=args.validation_root),
         resources=ResourceConfig(),
-        optimizer=build_optimizer(batch, args.horizon_steps),
+        optimizer=build_optimizer(batch, args.horizon_steps) if args.muonh_lr is None else june_optimizer(args),
         trainer=GrugTrainerConfig(
             trainer=trainer,
             expert_axis_size=EXPERT_AXIS,
@@ -151,6 +170,7 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
             diagnose_numerics=True,
             step_timeout=STEP_TIMEOUT,
             save_checkpoints=not args.benchmark,
+            log_group_norms=args.log_group_norms,
         ),
         eval=(
             None
@@ -195,7 +215,13 @@ def main() -> None:
         help="Per-destination send capacity, a multiple of the expected hit rows.",
     )
     parser.add_argument("--benchmark", action="store_true", help="No checkpoint saves and no evals, for step timing.")
+    parser.add_argument("--muonh-lr", type=float, help="June's optimizer at this MuonH/AdamH peak (see june_optimizer).")
+    parser.add_argument("--adam-lr", type=float, help="Adam peak LR, with --muonh-lr.")
+    parser.add_argument("--warmup-steps", type=int, help="Warmup steps, with --muonh-lr.")
+    parser.add_argument("--log-group-norms", action="store_true", help="Log norms/ metrics per optimizer group.")
     args = parser.parse_args()
+    if args.muonh_lr is not None and (args.adam_lr is None or args.warmup_steps is None):
+        parser.error("--muonh-lr needs --adam-lr and --warmup-steps")
 
     configure_logging(logging.INFO)
     # Before any JAX call that starts the backend; without explicit ids JAX gives each process one GPU.
