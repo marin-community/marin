@@ -103,7 +103,7 @@ def test_propositional_logic_scores_a_conclusion_that_combines_the_premises():
 
 
 def test_propositional_logic_scores_equivalent_spellings_of_one_conclusion():
-    # Round 12 of the issue: a reply equivalent to the stored example in a different text form is
+    # Round 12 of #11653: a reply equivalent to the stored example in a different text form is
     # still correct, and the same conclusion may commute or use a different but equivalent operator.
     entry = propositional_entry(["(P \u2228 (Q ∧ R))"], ["P", "Q", "R"], "(R \u2228 P)")
     score = grade_reasoning_gym.score_reasoning_gym_answer
@@ -118,8 +118,8 @@ def test_propositional_logic_scores_equivalent_spellings_of_one_conclusion():
 
 
 def test_propositional_logic_rejects_the_disjunction_exploit():
-    # The issue's original exploit: a disjunction naming an atom the premises entail. Row 0 of the
-    # generator's seed-42 data has the premises R and Q and the example (Q ↔ R).
+    # The original exploit reported in #11653: a disjunction naming an atom the premises entail.
+    # Row 0 of the generator's seed-42 data has the premises R and Q and the example (Q ↔ R).
     entry = propositional_entry(["R", "Q"], ["P", "Q", "R"], "(Q ↔ R)")
     score = grade_reasoning_gym.score_reasoning_gym_answer
     for reply in ["P \u2228 Q", "Q \u2228 R", "R \u2228 P"]:
@@ -128,17 +128,17 @@ def test_propositional_logic_rejects_the_disjunction_exploit():
 
 def test_propositional_logic_rejects_premise_restatements_and_subset_conclusions():
     score = grade_reasoning_gym.score_reasoning_gym_answer
-    # Round 9 of the issue: the premises carry one atom, so every valid conclusion follows from a
+    # Round 9 of #11653: the premises carry one atom, so every valid conclusion follows from a
     # single premise and no reply carries inference signal.
     entry = propositional_entry(["P", "P", "P", "((P → Q) \u2228 (Q → P))"], ["P", "Q"], "(Q \u2228 P)")
     for reply in ["P", "(P \u2228 Q)", "(Q → P)"]:
         assert score("propositional_logic", entry, reply) == 0.0
-    # Round 7 of the issue: the stored example restates the premise S, while the model's reply
+    # Round 7 of #11653: the stored example restates the premise S, while the model's reply
     # combines both premises.
     entry = propositional_entry(["(Q ↔ P)", "S"], ["P", "Q", "R", "S"], "(S \u2228 S)")
     assert score("propositional_logic", entry, "(S \u2228 S)") == 0.0
     assert score("propositional_logic", entry, "(Q ↔ P) ∧ S") == 1.0
-    # The second round-7 row: the stored example restates the premise (Q → P).
+    # The second round-7 row from #11653: the stored example restates the premise (Q → P).
     entry = propositional_entry(["(Q → P)", "P", "(P \u2228 P)", "Q"], ["P", "Q"], "(¬Q \u2228 P)")
     for reply in ["P", "(¬Q \u2228 P)", "P \u2228 Q"]:
         assert score("propositional_logic", entry, reply) == 0.0

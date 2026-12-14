@@ -191,16 +191,13 @@ def _score_game_of_life(answer: str, entry: dict) -> float:
     return matches / cells
 
 
-REPAIRED_SCORERS = types.MappingProxyType(
-    {
-        "caesar_cipher": _score_caesar_cipher,
-        "coin_flip": _score_coin_flip,
-        GAME_OF_LIFE: _score_game_of_life,
-        "puzzle24": _score_puzzle24,
-        "word_sorting": _score_word_sorting,
-    }
-)
-
+# The generator's propositional notation; only these characters and single uppercase letters form a formula.
+AND = "∧"
+OR = "\u2228"
+IMPLIES = "→"
+IFF = "↔"
+NOT = "¬"
+FORMULA_CHARACTERS = frozenset({AND, OR, IMPLIES, IFF, NOT, "(", ")"})
 
 type Formula = FormulaAtom | FormulaTree
 
@@ -231,7 +228,7 @@ def _parse_formula(text: str) -> Formula:
     for character in text:
         if character.isspace():
             continue
-        if "A" <= character <= "Z" or character in "∧\u2228→↔¬()":
+        if "A" <= character <= "Z" or character in FORMULA_CHARACTERS:
             tokens.append(character)
         else:
             raise ValueError(f"a propositional formula cannot contain {character!r}")
@@ -254,36 +251,36 @@ class _FormulaParser:
 
     def iff(self) -> Formula:
         left = self.implication()
-        if self.peek() == "↔":
+        if self.peek() == IFF:
             self.position += 1
-            return FormulaTree("↔", left, self.iff())
+            return FormulaTree(IFF, left, self.iff())
         return left
 
     def implication(self) -> Formula:
         left = self.disjunction()
-        if self.peek() == "→":
+        if self.peek() == IMPLIES:
             self.position += 1
-            return FormulaTree("→", left, self.implication())
+            return FormulaTree(IMPLIES, left, self.implication())
         return left
 
     def disjunction(self) -> Formula:
         left = self.conjunction()
-        if self.peek() == "\u2228":
+        if self.peek() == OR:
             self.position += 1
-            return FormulaTree("\u2228", left, self.disjunction())
+            return FormulaTree(OR, left, self.disjunction())
         return left
 
     def conjunction(self) -> Formula:
         left = self.negation()
-        if self.peek() == "∧":
+        if self.peek() == AND:
             self.position += 1
-            return FormulaTree("∧", left, self.conjunction())
+            return FormulaTree(AND, left, self.conjunction())
         return left
 
     def negation(self) -> Formula:
-        if self.peek() == "¬":
+        if self.peek() == NOT:
             self.position += 1
-            return FormulaTree("¬", self.negation())
+            return FormulaTree(NOT, self.negation())
         return self.primary()
 
     def primary(self) -> Formula:
@@ -314,18 +311,18 @@ def _evaluate_formula(formula: Formula, assignment: Mapping[str, bool]) -> bool:
     if isinstance(formula, FormulaAtom):
         return assignment[formula.name]
     left = _evaluate_formula(formula.left, assignment)
-    if formula.operator == "¬":
+    if formula.operator == NOT:
         return not left
     right = formula.right
     assert right is not None
     right_value = _evaluate_formula(right, assignment)
-    if formula.operator == "∧":
+    if formula.operator == AND:
         return left and right_value
-    if formula.operator == "\u2228":
+    if formula.operator == OR:
         return left or right_value
-    if formula.operator == "→":
+    if formula.operator == IMPLIES:
         return not left or right_value
-    assert formula.operator == "↔", formula.operator
+    assert formula.operator == IFF, formula.operator
     return left == right_value
 
 
@@ -367,9 +364,7 @@ def _is_trivial_conclusion(deduplicated: Sequence[Formula], reply: Formula) -> b
 
     A conclusion that restates one premise, or that a proper subset of the premises already entails,
     takes no inference over what the reply's writer already had. A constant reply of either shape
-    would earn full reward on every entry whose premises entail it, so neither scores. Measured over
-    the released rows this also rejects the family's original exploit, a disjunction naming a premise
-    the premises entail.
+    earns full reward on every entry whose premises entail it, so neither scores.
     """
     if any(_entails((premise,), reply) and _entails((reply,), premise) for premise in deduplicated):
         return True
@@ -379,7 +374,13 @@ def _is_trivial_conclusion(deduplicated: Sequence[Formula], reply: Formula) -> b
     )
 
 
-def _score_propositional_logic(answer: str, entry: dict) -> float:
+def _propositional_entry_formulas(entry: dict) -> tuple[list[Formula], list[str]]:
+    """The parsed premises and atom list of a propositional_logic entry, or ``InvalidTask``.
+
+    The entry also records one correct conclusion as its example answer; the conversion contract and
+    the golden control both require it, so an entry without one is malformed even though grading by
+    entailment does not read it.
+    """
     metadata = entry["metadata"]
     example = metadata.get("example_answer")
     if not isinstance(example, str) or not example.strip():
@@ -396,6 +397,18 @@ def _score_propositional_logic(answer: str, entry: dict) -> float:
         isinstance(atom, str) and len(atom) == 1 and "A" <= atom <= "Z" for atom in atoms
     ):
         raise InvalidTask("propositional_logic entry requires its atom list")
+    try:
+        premises = [_parse_formula(text) for text in premise_texts]
+    except (ValueError, RecursionError) as error:
+        raise InvalidTask("propositional_logic premise is not a propositional formula") from error
+    if not set().union(*(_formula_atoms(premise) for premise in premises)) <= set(atoms):
+        raise InvalidTask("propositional_logic premise names an atom outside the entry's atom list")
+    return premises, atoms
+
+
+def _score_propositional_logic(answer: str, entry: dict) -> float:
+    """Score a reply to "infer a correct conclusion from the premises", failing closed."""
+    premises, atoms = _propositional_entry_formulas(entry)
     if len(answer) > MAX_EXPRESSION_LENGTH:
         return 0.0
     try:
@@ -404,15 +417,9 @@ def _score_propositional_logic(answer: str, entry: dict) -> float:
         return 0.0
     if not _formula_atoms(reply) <= set(atoms):
         return 0.0
-    try:
-        premises = [_parse_formula(text) for text in premise_texts]
-    except (ValueError, RecursionError) as error:
-        raise InvalidTask("propositional_logic premise is not a propositional formula") from error
     premise_atoms: set[str] = set()
     for premise in premises:
         premise_atoms |= _formula_atoms(premise)
-    if not premise_atoms <= set(atoms):
-        raise InvalidTask("propositional_logic premise names an atom outside the entry's atom list")
     # From premises that no assignment satisfies, every formula follows, so no reply carries signal.
     if not any(
         all(_evaluate_formula(premise, assignment) for premise in premises) for assignment in _assignments(premise_atoms)
