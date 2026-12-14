@@ -35,11 +35,11 @@ def replicas(size):
     return [SimpleNamespace(rank=rank, handle=handle) for rank in ranks]
 
 
-def scoring_model(size, scale):
+def scoring_model(size, scale, micro):
     def run(_dispatch, method, data=None):
         if method == "empty_cache":
             return []
-        assert method == "forward" and len(data) % size == 0
+        assert method == "forward" and len(data) % (size * micro) == 0
         # Encode row IDs in each model's scores, including its temporary padding.
         assert torch.equal(data.routed_experts_tensor()[:, 0, 0, 0], data["sequences"][:, 0])
         scores = -scale * (data["sequences"] + 1).double().expand(-1, data.metadata["response_length"])
@@ -54,6 +54,7 @@ def batch_config(prompts, samples, mini, dp, ref_dp, micro):
     cfg.trainer.train_batch_size = prompts
     cfg.trainer.policy_mini_batch_size = mini
     cfg.trainer.micro_train_batch_size_per_gpu = micro
+    cfg.trainer.micro_forward_batch_size_per_gpu = micro
     cfg.trainer.placement.policy_num_gpus_per_node = dp
     cfg.trainer.algorithm.use_kl_loss = ref_dp is not None
     if ref_dp:
@@ -71,6 +72,7 @@ TWO_TEN_ROW_UPDATES = ((*range(5), *range(10, 15)), (*range(5, 10), *range(15, 2
     [
         (128, 8, 128, 3, None, 1, None, [range(1024)]),
         (10, 2, 10, 3, None, 1, None, [range(20)]),
+        (10, 1, 10, 3, 2, 4, None, [range(10)]),  # Only the reference needs extra scoring rows.
         (11, 2, 11, 4, None, 2, None, [range(22)]),
         (14, 1, 14, 2, 3, 1, None, [range(14)]),
         (12, 2, 12, 3, None, 2, None, [range(24)]),
@@ -136,8 +138,8 @@ def test_policy_updates_use_each_real_row_once(monkeypatch, prompts, samples, mi
     batch.metadata = {"uids": (ids // samples).tolist(), "response_length": width}
     trainer = SimpleNamespace(
         cfg=cfg,
-        policy_model=scoring_model(dp, 1),
-        ref_model=scoring_model(ref_dp, 2) if ref_dp else None,
+        policy_model=scoring_model(dp, 1, micro),
+        ref_model=scoring_model(ref_dp, 2, micro) if ref_dp else None,
         colocate_all=False,
         global_step=1,
         all_metrics={},

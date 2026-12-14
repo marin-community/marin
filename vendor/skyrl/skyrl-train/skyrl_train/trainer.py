@@ -2380,11 +2380,7 @@ class RayPPOTrainer:
         elif ftpo is not None:
             training_input.metadata["avg_response_length"] = sum(map(len, response_ids)) / len(response_ids)
 
-        logger.info(f"Number of sequences before padding: {len(training_input['sequences'])}")
-        training_input = self.pad_batch(training_input)
-        logger.info(f"Number of sequences after padding: {len(training_input['sequences'])}")
-
-        return training_input
+        return self.pad_batch(training_input)
 
     @torch.no_grad()
     def postprocess_trajectory_batch(
@@ -2574,6 +2570,7 @@ class RayPPOTrainer:
         ref_dp_size = self.ref_model.actor_infos[0].rank.dp_size if self.ref_model is not None else None
         rows = training_input.batch_size
         _, pad_size = data_parallel_batch_alignment(rows, policy_dp_size, ref_dp_size)
+        logger.info("Policy batch has {} responses and {} rows after padding", rows, rows + pad_size)
         new_tensors = {}
         training_input.metadata["pad_size"] = pad_size
         if pad_size == 0:
@@ -2648,9 +2645,10 @@ class RayPPOTrainer:
         data_fwd_pass.metadata["global_step"] = self.global_step
 
         def forward(model, data):
-            # Step-wise batches need equal shards only during scoring. The
-            # scores below are sliced back to the real turns before computing credit.
-            padding = -len(data) % model.actor_infos[0].rank.dp_size
+            # Megatron uses one microbatch size for the whole scoring pass.
+            # Extra scores are sliced off before computing advantages.
+            multiple = model.actor_infos[0].rank.dp_size * self.cfg.trainer.micro_forward_batch_size_per_gpu
+            padding = -len(data) % multiple
             if padding:
                 data = TrainingInputBatch.cat([data, data[:1].repeat(padding)])
             return model.async_run_ray_method("mesh", "forward", data=data)
@@ -2820,12 +2818,19 @@ class RayPPOTrainer:
         # Only real turns can fill another configured global mini-batch.
         mini_rows = self.cfg.trainer.policy_mini_batch_size * optimization_samples_per_prompt(self.cfg)
         updates = max(1, len(data) // mini_rows)
-        return pad_policy_updates(
+        batch = pad_policy_updates(
             data,
             updates=updates,
             dp_size=self.policy_model.actor_infos[0].rank.dp_size,
             micro_batch_size=self.cfg.trainer.micro_train_batch_size_per_gpu,
         )
+        logger.info(
+            "Step-wise policy batch has {} turns, {} rows after padding and {} updates per epoch",
+            len(data),
+            len(batch),
+            updates,
+        )
+        return batch
 
     def train_policy(self, data: TrainingInputBatch):
         """
