@@ -22,6 +22,7 @@ from marin.evaluation.harbor.driver_config import (
     HarborRuntimeOverlay,
     ValidatedHarborConfig,
 )
+from marin.evaluation.harbor.failures import NONZERO_AGENT_EXIT_CODE_ERROR
 from marin.evaluation.harbor.runner import (
     HarborExecutor,
     _read_trial,
@@ -37,7 +38,7 @@ from rigging.provenance import launch_provenance
 
 _ERROR_TAXONOMY = HarborErrorTaxonomy(
     infrastructure=frozenset({"InfrastructureError", "InternalServerError", "APIConnectionError"}),
-    agent=frozenset({"AgentError", "AgentTimeoutError", "NonZeroAgentExitCodeError"}),
+    agent=frozenset({"AgentError", "AgentTimeoutError", NONZERO_AGENT_EXIT_CODE_ERROR}),
     passthrough=frozenset({"PassthroughError"}),
     undecided=frozenset({"VerifierTimeoutError"}),
 )
@@ -203,26 +204,41 @@ def test_read_trials_reads_every_result(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("exception_type", "verifier_result", "expected_scored", "expected_error_type"),
+    ("exception_type", "message", "verifier_result", "expected_scored", "expected_error_type"),
     [
-        (None, {"rewards": {"reward": 1.0}}, True, None),
-        ("InfrastructureError", {"rewards": {"reward": 1.0}}, False, "InfrastructureError"),
-        ("AgentError", None, True, "AgentError"),
-        ("PassthroughError", {"rewards": {"reward": 0.5}}, True, "PassthroughError"),
-        ("PassthroughError", None, False, "PassthroughError"),
-        ("VerifierTimeoutError", {"rewards": {"reward": 0.5}}, False, "VerifierTimeoutError"),
-        ("VerifierTimeoutError", None, False, "VerifierTimeoutError"),
-        ("NewHarborError", {"rewards": {"reward": 1.0}}, False, "unknown:NewHarborError"),
+        (None, None, {"rewards": {"reward": 1.0}}, True, None),
+        ("InfrastructureError", None, {"rewards": {"reward": 1.0}}, False, "InfrastructureError"),
+        ("AgentError", None, None, True, "AgentError"),
+        ("PassthroughError", None, {"rewards": {"reward": 0.5}}, True, "PassthroughError"),
+        ("PassthroughError", None, None, False, "PassthroughError"),
+        ("VerifierTimeoutError", None, {"rewards": {"reward": 0.5}}, False, "VerifierTimeoutError"),
+        ("VerifierTimeoutError", None, None, False, "VerifierTimeoutError"),
+        ("NewHarborError", None, {"rewards": {"reward": 1.0}}, False, "unknown:NewHarborError"),
+        (
+            NONZERO_AGENT_EXIT_CODE_ERROR,
+            "HTTPStatusError: Server error '502 Bad Gateway' for url 'http://127.0.0.1:8788/v1/chat/completions'",
+            {"rewards": {"reward": 0.0}},
+            False,
+            "APIConnectionError",
+        ),
+        (NONZERO_AGENT_EXIT_CODE_ERROR, "httpx.ReadTimeout: timed out", None, False, "APIConnectionError"),
+        (
+            NONZERO_AGENT_EXIT_CODE_ERROR,
+            "Agent exited after rejecting an invalid action.",
+            {"rewards": {"reward": 0.0}},
+            True,
+            NONZERO_AGENT_EXIT_CODE_ERROR,
+        ),
     ],
 )
 def test_read_trial_applies_harbor_error_taxonomy(
-    tmp_path, exception_type, verifier_result, expected_scored, expected_error_type
+    tmp_path, exception_type, message, verifier_result, expected_scored, expected_error_type
 ):
     trial_dir = tmp_path / "trial"
     trial_dir.mkdir()
     result = {"task_name": "task", "verifier_result": verifier_result}
     if exception_type is not None:
-        result["exception_info"] = {"exception_type": exception_type, "exception_message": "failed"}
+        result["exception_info"] = {"exception_type": exception_type, "exception_message": message}
     result_file = trial_dir / "result.json"
     result_file.write_text(json.dumps(result))
 
@@ -230,33 +246,6 @@ def test_read_trial_applies_harbor_error_taxonomy(
 
     assert trial.scored is expected_scored
     assert (trial.error or {}).get("type") == expected_error_type
-
-
-@pytest.mark.parametrize(
-    ("message", "scored", "error_type"),
-    [
-        (
-            "HTTPStatusError: Server error '502 Bad Gateway' for url 'http://127.0.0.1:8080/v1/chat/completions'",
-            False,
-            "APIConnectionError",
-        ),
-        ("httpx.ReadTimeout: timed out", False, "APIConnectionError"),
-        ("The agent exited after rejecting an invalid action.", True, "NonZeroAgentExitCodeError"),
-    ],
-)
-def test_harbor_trial_distinguishes_agent_exit_from_transport_failure(tmp_path, message, scored, error_type):
-    result_file = tmp_path / "result.json"
-    result_file.write_text(
-        json.dumps(
-            {
-                "verifier_result": {"rewards": {"reward": 0.0}},
-                "exception_info": {"exception_type": "NonZeroAgentExitCodeError", "exception_message": message},
-            }
-        )
-    )
-    trial = _read_trial(StoragePath(str(result_file)), _ERROR_TAXONOMY)
-    assert trial.scored is scored
-    assert trial.error["type"] == error_type
 
 
 def _memory_remote(protocol: str, monkeypatch) -> None:
