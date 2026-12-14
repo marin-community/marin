@@ -33,6 +33,21 @@ _RETRY_DELAYS = (1, 2, 4, 8, 15, 30)
 _RETRYABLE_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 
 
+def credential_process_payload(
+    access_key_id: str, secret_access_key: str, *, expiration: str = "", session_token: str = ""
+) -> dict[str, object]:
+    """Return an AWS ``credential_process`` version 1 payload.
+
+    An empty expiration or session token is left out, because SDKs cannot parse an empty ``Expiration``.
+    """
+    payload: dict[str, object] = {"Version": 1, "AccessKeyId": access_key_id, "SecretAccessKey": secret_access_key}
+    if expiration:
+        payload["Expiration"] = expiration
+    if session_token:
+        payload["SessionToken"] = session_token
+    return payload
+
+
 def key_expires_within(payload: dict[str, object], margin: timedelta, now: datetime) -> bool:
     """Return True when the payload's key expires within ``margin`` of ``now``.
 
@@ -86,16 +101,12 @@ def _post_json(url: str, body: dict[str, object], token: str) -> dict[str, objec
 def mint_from_controller(controller_address: str, task_token: str) -> dict[str, object]:
     """Ask the Iris controller for a CoreWeave S3 key and return it as a ``credential_process`` payload."""
     response = _post_json(controller_address.rstrip("/") + MINT_STORAGE_CREDENTIALS_PATH, {}, task_token)
-    payload: dict[str, object] = {
-        "Version": 1,
-        "AccessKeyId": response["accessKeyId"],
-        "SecretAccessKey": response["secretAccessKey"],
-    }
-    if response.get("expiration"):
-        payload["Expiration"] = response["expiration"]
-    if response.get("sessionToken"):
-        payload["SessionToken"] = response["sessionToken"]
-    return payload
+    return credential_process_payload(
+        str(response["accessKeyId"]),
+        str(response["secretAccessKey"]),
+        expiration=str(response.get("expiration", "")),
+        session_token=str(response.get("sessionToken", "")),
+    )
 
 
 def main(argv: list[str]) -> int:

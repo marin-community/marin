@@ -198,15 +198,13 @@ def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS
         validate_secret_name(name)
     files = dict(values)
     if has_coreweave_secret_pair(values):
-        payload = {
-            "Version": 1,
-            "AccessKeyId": values[COREWEAVE_KEY_ID_SECRET_NAME],
-            "SecretAccessKey": values[COREWEAVE_KEY_SECRET_SECRET_NAME],
-        }
+        expiration = values.get(COREWEAVE_KEY_EXPIRATION_SECRET_NAME, "")
+        payload = cw_credential_process.credential_process_payload(
+            values[COREWEAVE_KEY_ID_SECRET_NAME], values[COREWEAVE_KEY_SECRET_SECRET_NAME], expiration=expiration
+        )
         payload_path = directory / AWS_CREDENTIAL_PROCESS_FILENAME
         command = ["cat", str(payload_path)]
-        if expiration := values.get(COREWEAVE_KEY_EXPIRATION_SECRET_NAME):
-            payload["Expiration"] = expiration
+        if expiration:
             files[AWS_CREDENTIAL_REFRESH_FILENAME] = Path(cw_credential_process.__file__).read_text(encoding="utf-8")
             # Isolated mode keeps the task's working directory and PYTHON* variables out of the helper's imports.
             command = ["python3", "-I", str(directory / AWS_CREDENTIAL_REFRESH_FILENAME), str(payload_path)]

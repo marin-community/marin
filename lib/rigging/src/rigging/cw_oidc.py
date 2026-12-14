@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from rigging.cw_credential_process import credential_process_payload
 from rigging.openbao import OpenBaoError, jwt_login_openbao, openbao_request
 from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME, render_aws_credential_process_ini
 
@@ -59,15 +60,12 @@ class TemporaryS3Credentials:
 
     def to_credential_process_dict(self) -> dict[str, object]:
         """Return an AWS SDK ``credential_process`` v1 JSON payload."""
-        payload: dict[str, object] = {
-            "Version": 1,
-            "AccessKeyId": self.access_key_id,
-            "SecretAccessKey": self.secret_access_key,
-            "Expiration": self.expiration,
-        }
-        if self.session_token is not None:
-            payload["SessionToken"] = self.session_token
-        return payload
+        return credential_process_payload(
+            self.access_key_id,
+            self.secret_access_key,
+            expiration=self.expiration,
+            session_token=self.session_token or "",
+        )
 
 
 def _request_json(
