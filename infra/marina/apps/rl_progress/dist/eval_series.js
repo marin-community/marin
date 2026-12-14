@@ -3,7 +3,6 @@ import { element, fmt, grid, h100Hours, plotFrame, reservedH100Hours, showToolti
 const LABELS = { step: 'Step', time: 'Training time', h100: 'H100-h' };
 const EDASH = '/evaldash/runs';
 const rawScore = (value) => value < 0 || value > 1;
-const score = (value) => rawScore(value) ? fmt.score(value) : fmt.pct(value);
 const signedPoints = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: 'exceptZero' });
 const change = (value) => Number.isFinite(value) ? `${signedPoints.format(100 * value)} pp` : '—';
 const pooled = (point) => !point.benchmark;
@@ -18,7 +17,7 @@ function miniName(point) {
   const pool = pooled(point) ? point : point.attempt?.evals.find((row) => pooled(row) && row.suite === point.suite && row.panel === point.panel);
   const count = final(point) ? 23 : 16;
   const name = final(point) ? 'Full mini' : 'Mini-lite';
-  return pool?.suite_name === name || point.suite === '2026.11.30' && pool?.n_expected === count ? `${name} (${count})` : null;
+  return pool?.suite_name === name ? `${name} (${count})` : null;
 }
 const suiteName = (point) => miniName(point)
   ?? (point.suite === 'eval_lite_100' ? 'EvalLite 100' : version(point) ? 'Checkpoint evaluation' : point.suite);
@@ -157,6 +156,7 @@ function runTiles(segments, summary) {
   const finished = main?.filter(complete), latest = finished?.at(-1);
   const comparable = finished?.filter((point) => point.comparability === latest?.comparability) ?? [];
   const best = comparable.reduce((a, b) => a == null || b.value > a.value ? b : a, null);
+  const raw = main?.some(({ value }) => rawScore(value)), format = raw ? fmt.score : fmt.pct;
   const fullLatest = full?.filter(complete).at(-1);
   const step = (point) => point ? `Step ${point.step}` : 'No complete round';
   const reservations = segments.map(({ attempt }) => reservedH100Hours(attempt));
@@ -164,10 +164,10 @@ function runTiles(segments, summary) {
   const running = segments.some(({ attempt }, index) => attempt.status === 'running' && Number.isFinite(reservations[index]));
   const count = (points) => new Set(points.map((point) => point.step)).size;
   return [
-    ...(hasMini || main ? [tile(`Latest ${mainLabel}`, score(latest?.value), latest
-      ? `${step(latest)} · ${(rawScore(latest.value) ? fmt.score : change)(latest.value - comparable[0].value)}` : step(latest)),
-    tile(`Best ${mainLabel}`, score(best?.value), step(best))] : []),
-    ...(hasMini ? [tile('Latest full mini', score(fullLatest?.value), step(fullLatest))] : []),
+    ...(hasMini || main ? [tile(`Latest ${mainLabel}`, format(latest?.value), latest
+      ? `${step(latest)} · ${(raw ? fmt.score : change)(latest.value - comparable[0].value)}` : step(latest)),
+    tile(`Best ${mainLabel}`, format(best?.value), step(best))] : []),
+    ...(hasMini ? [tile('Latest full mini', fmt.pct(fullLatest?.value), step(fullLatest))] : []),
     tile('Compute', fmt.number(reserved.length ? reserved.reduce((a, b) => a + b) : null),
       `Reserved H100-h${running ? ' · includes elapsed' : ''}`),
     tile('Evaluated steps', String(count(rounds.flat())), `${count(rounds.flat().filter((point) => !complete(point)))} incomplete`),
@@ -246,6 +246,7 @@ export function drawSeries(container, chains, options = {}) {
     }
     if (options.expanded && displayed.length && !benchmarkView.isConnected) panel.append(element('h3', 'Benchmarks'), benchmarkView);
     const primaryDrawn = [...groupBy(displayed.filter((point) => pooled(point) && !point.chainIndex), seriesKey).values()].flatMap(lastPerStep);
+    const rawSeries = new Set(displayed.filter(({ value }) => rawScore(value)).map(seriesKey));
     const marks = [...displayed, ...updates].map(({ x }) => x);
     const lo = Math.min(...marks), hi = Math.max(...marks);
     const ticks = [...new Set([lo, hi])].map((value) => [value, axis === 'time' ? `${fmt.oneDecimal(value)} min` : `${LABELS[axis]} ${fmt.oneDecimal(value)}`]);
@@ -255,7 +256,7 @@ export function drawSeries(container, chains, options = {}) {
     })) : [];
     const end = panels.at(-1)?.bottom ?? bottom;
     const { chart, x, y, left, right, top } = plotFrame(width, 'Evaluation scores across steps', marks,
-      displayed.map(({ value }) => value).filter(Number.isFinite), score, null, ticks, false, [22, bottom, end + 52]);
+      displayed.map(({ value }) => value).filter(Number.isFinite), rawSeries.size ? fmt.score : fmt.pct, null, ticks, false, [22, bottom, end + 52]);
     const overlay = svg('rect', { x: left, y: top, width: right - left, height: bottom - top, class: 'plot-target' });
     const legend = element('div', null, { class: 'actions note eval-legend' });
     for (const [index, group] of groupBy(displayed, (point) => point.chainIndex)) {
@@ -336,10 +337,11 @@ export function drawSeries(container, chains, options = {}) {
       move(point.x);
       const first = summary.find((row) => seriesKey(row) === seriesKey(point) && row.comparability === point.comparability
         && !row.abandoned && complete(row));
-      const gain = first && complete(point) ? ` · Change ${(rawScore(point.value) ? fmt.score : change)(point.value - first.value)}` : '';
+      const raw = rawSeries.has(seriesKey(point)), format = raw ? fmt.score : fmt.pct;
+      const gain = first && complete(point) ? ` · Change ${(raw ? fmt.score : change)(point.value - first.value)}` : '';
       const units = point.n_expected != null ? `\n${point.n_scored ?? '—'} of ${point.n_expected} ${point.metric === 'benchmark_mean' ? 'benchmarks' : 'graded'}` : '';
       const detail = suiteDetail(point);
-      showTooltip(chart, `Step ${point.step} · ${chartLabel(point)} · ${score(point.value)}${gain}${units}${complete(point) ? '' : ' · Incomplete'}${detail ? `\n${detail}` : ''}`,
+      showTooltip(chart, `Step ${point.step} · ${chartLabel(point)} · ${format(point.value)}${gain}${units}${complete(point) ? '' : ' · Incomplete'}${detail ? `\n${detail}` : ''}`,
         event.clientX, event.clientY);
       if (event.type === 'click' || event.type === 'keydown') select(point);
     }
