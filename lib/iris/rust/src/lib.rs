@@ -1111,12 +1111,9 @@ fn local_proxy_decision(
 }
 
 fn is_log_server_read_only_allowed(method: &Method, sub_path: &str) -> bool {
-    let Ok(decoded) = percent_decode_str(sub_path).decode_utf8() else {
+    let Ok(decoded) = decode_request_path(sub_path) else {
         return false;
     };
-    if decoded.contains('\0') {
-        return false;
-    }
     let normalized = decoded.trim_start_matches('/');
     if normalized == "debug"
         || normalized.starts_with("debug/")
