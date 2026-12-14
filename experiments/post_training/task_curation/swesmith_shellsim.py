@@ -64,13 +64,21 @@ nodes = json.loads(open("/tests/nodes.json").read())
 outcomes = {}
 
 class Results:
+    diagnostic_budget = 8192
+
     def pytest_runtest_logreport(self, report):
+        if report.failed and report.when == "call" and self.diagnostic_budget:
+            detail = report.longreprtext[-self.diagnostic_budget:]
+            print(detail, file=sys.stderr)
+            self.diagnostic_budget -= len(detail)
         if report.when == "call" or report.skipped:
             outcomes[report.nodeid] = report.outcome
         elif report.failed:
             raise RuntimeError(report.longreprtext)
 
-status = pytest.main(["-q", "--tb=no", "--disable-warnings", "-o", "addopts=", "--", *nodes], plugins=[Results()])
+# Python-level capture leaves native WASI trap diagnostics on stderr if the interpreter exits abruptly.
+args = ["-q", "--capture=sys", "--tb=no", "--disable-warnings", "-o", "addopts=", "--", *nodes]
+status = pytest.main(args, plugins=[Results()])
 expected = {node for node in nodes if "::" in node}
 if status not in (0, 1) or not outcomes or not expected.issubset(outcomes) or "skipped" in outcomes.values():
     sys.exit("Incomplete pytest control")

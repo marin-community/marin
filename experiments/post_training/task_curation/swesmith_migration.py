@@ -10,6 +10,10 @@ dataset_revision and incorrect (a path to a patch against the broken checkout).
 Paths are resolved from the invocation directory. Optional packages and wheels
 describe offline dependencies. Only use reviewed inputs and trusted Docker images.
 
+compatibility.json ranks possible ShellSim gaps by affected tasks and repositories.
+Rerun an example with the same plan, a new output directory and --task-id ID.
+Examples may reflect task bugs or missing packages. They never determine admission.
+
 OUTPUT contains a control-only tasks.parquet, a per-task report.jsonl and a
 summary.json grouped by repository and environment. Keep this separate from
 training until the verifier can protect tests from arbitrary worker edits.
@@ -26,7 +30,7 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.image import TaskResource
@@ -42,6 +46,12 @@ from experiments.post_training.task_curation.prebuilt import (
     TASK_SPEC_COLUMN,
     TASK_SPEC_SHA256_COLUMN,
     canonical_cohort,
+)
+from experiments.post_training.task_curation.swesmith_compatibility import (
+    Impact,
+    compatibility_report,
+    compatibility_signals,
+    record_gaps,
 )
 from experiments.post_training.task_curation.swesmith_shellsim import (
     WORKSPACE,
@@ -77,6 +87,7 @@ class Replay(BaseModel):
     elapsed: float
     error: str | None
     edit_sha256: str
+    signals: dict[str, str] = Field(default_factory=dict)
 
 
 class Assessment(BaseModel):
@@ -116,6 +127,7 @@ async def _replay(
         reward=grade.reward,
         elapsed=elapsed,
         error=grade.error,
+        signals=compatibility_signals(grade),
         edit_sha256=canonical_sha256([edit.model_dump(mode="json") for edit in edits]),
     )
 
@@ -183,6 +195,22 @@ async def _migrate_task(
     return Assessment(verdict=decision, results=results, error=error)
 
 
+def record_compatibility(impacts: dict[str, Impact], task_id: str, repository: str, results: list[Replay]) -> None:
+    """Compare each failing ShellSim control to its successful reference replay."""
+    references = {
+        r.control: r.signals
+        for r in results
+        if r.backend == Backend.DOCKER and r.status == Outcome.GRADED and r.reward == EXPECTED[r.control]
+    }
+    for result in results:
+        if result.backend != Backend.SHELLSIM or result.control not in references:
+            continue
+        if result.status == Outcome.GRADED and result.reward == 1:
+            continue
+        signals = {key: line for key, line in result.signals.items() if key not in references[result.control]}
+        record_gaps(impacts, task_id, repository, result.control, signals)
+
+
 def _summary(counts: dict[tuple[str, str], Counter[Verdict]], unmapped: int) -> dict:
     return dict(
         release=SWESMITH_REPAIRED.repo,
@@ -198,6 +226,7 @@ def _summary(counts: dict[tuple[str, str], Counter[Verdict]], unmapped: int) -> 
 async def migrate(cohort: Path, plan: dict[str, Inputs], output: Path) -> None:
     """Stream a validated cohort and write a new selection only after paired replays."""
     remaining = set(plan)
+    impacts: dict[str, Impact] = {}
     counts: dict[tuple[str, str], Counter[Verdict]] = defaultdict(Counter)
     output.mkdir(parents=True)
     pending = output / "pending.parquet"
@@ -222,6 +251,7 @@ async def migrate(cohort: Path, plan: dict[str, Inputs], output: Path) -> None:
                     group = (inputs.row.repo, canonical_sha256(source.environment_requirements.model_dump(mode="json")))
                     assessment = await _migrate_task(source, inputs, machines, writer)
                     counts[group][assessment.verdict] += 1
+                    record_compatibility(impacts, source.id, inputs.row.repo, assessment.results)
                     record = dict(
                         task_id=source.id,
                         source_sha256=row[TASK_SPEC_SHA256_COLUMN],
@@ -235,6 +265,7 @@ async def migrate(cohort: Path, plan: dict[str, Inputs], output: Path) -> None:
                     print(json.dumps(record), file=report, flush=True)
     if remaining:
         raise ValueError(f"Unknown task IDs: {sorted(remaining)}")
+    (output / "compatibility.json").write_text(json.dumps(compatibility_report(impacts), indent=2) + "\n")
     pending.rename(output / TASKS_FILENAME)
     summary = _summary(counts, total - len(plan))
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -244,8 +275,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plan", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--task-id", help="Replay one mapped task from the compatibility report")
     args = parser.parse_args()
     plan = TypeAdapter(dict[str, Inputs]).validate_json(args.plan.read_bytes())
+    if args.task_id is not None:
+        if args.task_id not in plan:
+            parser.error(f"Unknown task ID: {args.task_id}")
+        plan = {args.task_id: plan[args.task_id]}
     if not plan:
         parser.error("Provide at least one mapping")
     asyncio.run(migrate(Path(canonical_cohort(SWESMITH_REPAIRED)), plan, args.output))
