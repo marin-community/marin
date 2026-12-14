@@ -4,7 +4,7 @@
 """Identify possible ShellSim compatibility gaps in SWE-smith control output."""
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from taskcompendium.grading_result import GradeResult
 
@@ -46,7 +46,7 @@ def _signature(line: str) -> str | None:
 
 
 def compatibility_signals(grade: GradeResult) -> dict[str, str]:
-    """Keep one bounded diagnostic line per signature, without storing entire logs."""
+    """Keep one bounded diagnostic line per signature."""
     signals = {}
     for output in (grade.error, grade.diagnostics.get("stderr"), grade.diagnostics.get("stdout")):
         for line in ANSI_COLOR.sub("", output or "").splitlines():
@@ -55,11 +55,19 @@ def compatibility_signals(grade: GradeResult) -> dict[str, str]:
     return signals
 
 
+@dataclass(frozen=True)
+class Example:
+    task_id: str
+    repository: str
+    control: Control
+    message: str
+
+
 @dataclass
 class Impact:
+    example: Example
     tasks: set[str] = field(default_factory=set)
     repositories: set[str] = field(default_factory=set)
-    example: dict[str, str] = field(default_factory=dict)
 
 
 def record_gaps(
@@ -67,17 +75,25 @@ def record_gaps(
 ) -> None:
     """Count a task once across repeated controls and prefer an oracle reproducer."""
     for signature, message in signals.items():
-        impact = impacts.setdefault(signature, Impact())
+        example = Example(task_id, repository, control, message)
+        if signature not in impacts:
+            impacts[signature] = Impact(example)
+        impact = impacts[signature]
         impact.tasks.add(task_id)
         impact.repositories.add(repository)
-        if not impact.example or (control == Control.ORACLE and impact.example["control"] != Control.ORACLE):
-            impact.example = dict(task_id=task_id, repository=repository, control=control, message=message)
+        if control == Control.ORACLE and impact.example.control != Control.ORACLE:
+            impact.example = example
 
 
 def compatibility_report(impacts: dict[str, Impact]) -> list[dict]:
     """Rank candidate gaps by distinct tasks, then repositories."""
     return [
-        dict(signature=signature, tasks=len(impact.tasks), repositories=len(impact.repositories), example=impact.example)
+        dict(
+            signature=signature,
+            tasks=len(impact.tasks),
+            repositories=len(impact.repositories),
+            example=asdict(impact.example),
+        )
         for signature, impact in sorted(
             impacts.items(), key=lambda pair: (-len(pair[1].tasks), -len(pair[1].repositories), pair[0])
         )

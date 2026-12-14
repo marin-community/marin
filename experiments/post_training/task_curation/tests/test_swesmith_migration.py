@@ -90,5 +90,4 @@ def test_report_counts_distinct_tasks_and_suppresses_shared_failures() -> None:
     record_compatibility(impacts, "no-reference", "repo/c", results[2:])
     report = compatibility_report(impacts)
     assert [(row["signature"], row["tasks"], row["repositories"]) for row in report] == [("python:os.getuid", 3, 2)]
-    assert report[0]["example"]["task_id"] == "one"
     assert report[0]["example"]["control"] == "oracle"

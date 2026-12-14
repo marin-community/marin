@@ -54,13 +54,14 @@ RUNTIME = MachineRuntimeSpec(
     startup_timeout=180,
     cleanup_timeout=CLEANUP_TIMEOUT,
 )
+NODES_FILE = "nodes.json"
 # A missing, skipped or uncollectable node makes the comparison inconclusive.
 PYTEST_CONTROL = """
 import json
 import sys
 import pytest
 
-nodes = json.loads(open("/tests/nodes.json").read())
+nodes = json.loads(open("/tests/" + sys.argv[1]).read())
 outcomes = {}
 
 class Results:
@@ -213,17 +214,24 @@ def shellsim_task(inputs: SnapshotInputs, *, test_file: str | None = None) -> Ta
         resources=ResourceGroups(
             worker=tuple(worker),
             oracle=tuple(snapshot[name].resource(name) for name, data in clean.items() if broken[name] != data),
-            verifier=(inline_resource("nodes.json", json.dumps(nodes).encode()),),
+            verifier=(inline_resource(NODES_FILE, json.dumps(nodes).encode()),),
         ),
         grader=ScriptGrader(
-            placement=AgentMachine(), cwd=WORKSPACE, answer_path=None, argv=("python", "-c", PYTEST_CONTROL)
+            placement=AgentMachine(), cwd=WORKSPACE, answer_path=None, argv=("python", "-c", PYTEST_CONTROL, NODES_FILE)
         ),
     )
 
 
-def control_edits(task: TaskSpec, incorrect: Path | None) -> dict[Control, tuple[TaskResource, ...]]:
+@dataclass(frozen=True)
+class Controls:
+    edits: dict[Control, tuple[TaskResource, ...]]
+    originals: dict[str, bytes]
+
+
+def control_edits(task: TaskSpec, incorrect: Path | None) -> Controls:
     """Build the same workspace edits for every backend."""
     controls: dict[Control, tuple[TaskResource, ...]] = {Control.EMPTY: (), Control.ORACLE: task.resources.oracle}
+    originals = {}
     if incorrect:
         broken = {
             file.path.removeprefix(ROOT_PREFIX): resource_bytes(file)
@@ -232,17 +240,18 @@ def control_edits(task: TaskSpec, incorrect: Path | None) -> dict[Control, tuple
         }
         wrong = _apply(broken, incorrect.read_text())
         targets = {resource.path for resource in task.resources.oracle}
+        originals = {path: broken[path.removeprefix(ROOT_PREFIX)] for path in targets}
         edits = tuple(inline_resource(ROOT_PREFIX + name, data) for name, data in wrong.items() if data != broken[name])
         if any(edit.path not in targets for edit in edits):
             raise ValueError("Negative controls must edit only the mutated files")
         controls[Control.INCORRECT] = edits
-    return controls
+    return Controls(controls, originals)
 
 
 async def replay_control(
     task: TaskSpec, machines: ShellboxContext, edits: tuple[TaskResource, ...], originals: dict[str, bytes]
 ) -> tuple[GradeResult, float]:
-    """Check any required starting files, apply one control and run the task's own grader."""
+    """Return the control grade and elapsed seconds including setup and cleanup."""
     start = time.monotonic()
     environment = task.environment_requirements
     runtime = RUNTIME.model_copy(update={"network": environment.network or RUNTIME.network})
@@ -282,7 +291,7 @@ async def replay(task: TaskSpec, *, image: str | None, incorrect: Path | None) -
         resources = task.resources.model_copy(update={"worker": worker})
         target = task.model_copy(update={"environment_requirements": environment, "resources": resources})
         async with ShellboxConfig(order=(backend,)).context() as machines:
-            for control, edits in controls.items():
+            for control, edits in controls.edits.items():
                 result, elapsed = await replay_control(target, machines, edits, {})
                 print(
                     json.dumps(

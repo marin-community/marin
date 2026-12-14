@@ -25,6 +25,7 @@ import hashlib
 import json
 import subprocess
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from enum import StrEnum
 from pathlib import Path
 
@@ -38,7 +39,6 @@ from shellbox.machine import Backend, GuestPathError, MachineStartupRefused, Uns
 from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import AgentMachine, ScriptGrader, TaskSpec
-from taskcompendium.runtime.resources import resource_bytes
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
 from experiments.post_training.task_curation.datasets.campaign_releases import SWESMITH_REPAIRED
@@ -149,11 +149,9 @@ async def qualify(
         controls = control_edits(candidate, inputs.incorrect)
     except (ValueError, subprocess.CalledProcessError) as error:
         raise UnsupportedMachineSpec(str(error)) from error
-    targets = {file.path for file in controls[Control.ORACLE]}
-    originals = {file.path: resource_bytes(file) for file in candidate.resources.worker if file.path in targets}
     for backend, task in ((Backend.DOCKER, source), (Backend.SHELLSIM, candidate)):
-        for control, edits in controls.items():
-            results.append(await _replay(task, machines[backend], backend, control, edits, originals))
+        for control, edits in controls.edits.items():
+            results.append(await _replay(task, machines[backend], backend, control, edits, controls.originals))
     decision = verdict(results)
     if decision != Verdict.MATCH:
         return decision, None
@@ -196,7 +194,7 @@ async def _migrate_task(
 
 
 def record_compatibility(impacts: dict[str, Impact], task_id: str, repository: str, results: list[Replay]) -> None:
-    """Compare each failing ShellSim control to its successful reference replay."""
+    """Count ShellSim errors and zero rewards when Docker returned the expected score."""
     references = {
         r.control: r.signals
         for r in results
@@ -223,9 +221,20 @@ def _summary(counts: dict[tuple[str, str], Counter[Verdict]], unmapped: int) -> 
     )
 
 
+def _mapped_tasks(parquet: pq.ParquetFile, plan: dict[str, Inputs]) -> Iterator[tuple[TaskSpec, Inputs, str]]:
+    remaining = set(plan)
+    for batch in parquet.iter_batches(batch_size=BATCH_ROWS, columns=SCHEMA.names):
+        for row in batch.to_pylist():
+            source = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
+            if source.id in remaining:
+                remaining.remove(source.id)
+                yield source, plan[source.id], row[TASK_SPEC_SHA256_COLUMN]
+    if remaining:
+        raise ValueError(f"Unknown task IDs: {sorted(remaining)}")
+
+
 async def migrate(cohort: Path, plan: dict[str, Inputs], output: Path) -> None:
     """Stream a validated cohort and write a new selection only after paired replays."""
-    remaining = set(plan)
     impacts: dict[str, Impact] = {}
     counts: dict[tuple[str, str], Counter[Verdict]] = defaultdict(Counter)
     output.mkdir(parents=True)
@@ -241,30 +250,22 @@ async def migrate(cohort: Path, plan: dict[str, Inputs], output: Path) -> None:
         ):
             total = parquet.metadata.num_rows
             machines = {Backend.DOCKER: docker, Backend.SHELLSIM: shellsim}
-            for batch in parquet.iter_batches(batch_size=BATCH_ROWS, columns=SCHEMA.names):
-                for row in batch.to_pylist():
-                    source = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
-                    if source.id not in remaining:
-                        continue
-                    remaining.remove(source.id)
-                    inputs = plan[source.id]
-                    group = (inputs.row.repo, canonical_sha256(source.environment_requirements.model_dump(mode="json")))
-                    assessment = await _migrate_task(source, inputs, machines, writer)
-                    counts[group][assessment.verdict] += 1
-                    record_compatibility(impacts, source.id, inputs.row.repo, assessment.results)
-                    record = dict(
-                        task_id=source.id,
-                        source_sha256=row[TASK_SPEC_SHA256_COLUMN],
-                        instance=inputs.row.instance_id,
-                        repository=group[0],
-                        environment=group[1],
-                        commit=inputs.commit,
-                        dataset_revision=inputs.dataset_revision,
-                        **assessment.model_dump(mode="json"),
-                    )
-                    print(json.dumps(record), file=report, flush=True)
-    if remaining:
-        raise ValueError(f"Unknown task IDs: {sorted(remaining)}")
+            for source, inputs, source_sha256 in _mapped_tasks(parquet, plan):
+                group = (inputs.row.repo, canonical_sha256(source.environment_requirements.model_dump(mode="json")))
+                assessment = await _migrate_task(source, inputs, machines, writer)
+                counts[group][assessment.verdict] += 1
+                record_compatibility(impacts, source.id, inputs.row.repo, assessment.results)
+                record = dict(
+                    task_id=source.id,
+                    source_sha256=source_sha256,
+                    instance=inputs.row.instance_id,
+                    repository=group[0],
+                    environment=group[1],
+                    commit=inputs.commit,
+                    dataset_revision=inputs.dataset_revision,
+                    **assessment.model_dump(mode="json"),
+                )
+                print(json.dumps(record), file=report, flush=True)
     (output / "compatibility.json").write_text(json.dumps(compatibility_report(impacts), indent=2) + "\n")
     pending.rename(output / TASKS_FILENAME)
     summary = _summary(counts, total - len(plan))
