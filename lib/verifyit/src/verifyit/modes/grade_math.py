@@ -54,6 +54,9 @@ SET_TYPES = frozenset({MathType.SET, MathType.INTERVAL})
 
 CLOSERS = {"(": ")", "[": "]", "{": "}"}
 SIZE_COMMANDS = ("\\left", "\\right", "\\big", "\\Big", "\\bigg", "\\Bigg")
+DELIMITER_SIZE = re.compile(r"\\(?:big|Big|bigg|Bigg)[lrm]?(?![A-Za-z])")
+"""A fixed delimiter size such as ``\\Big(`` or ``\\bigl[``. The size is presentation only, and the
+LaTeX parser rejects it, so a parse removes it first. Operators such as ``\\bigcup`` keep their name."""
 MATH_VERIFIER_DEADLINE = "math_verifier_deadline"
 MATH_DEADLINE_REFERENCE_PARSE = "reference_parse"
 MATH_DEADLINE_CANDIDATE_PARSE = "candidate_parse"
@@ -181,6 +184,7 @@ def _parse(text: str, strip_units: bool) -> list:
     if not strip_units:
         latex = replace(latex, normalization_config=replace(latex.normalization_config, units=False))
     extraction_config = [latex, ExprExtractionConfig()]
+    text = DELIMITER_SIZE.sub("", text)
     return _math_verify_parse(
         f"${strip_math_delimiters(text)}$",
         extraction_config=extraction_config,
@@ -216,7 +220,7 @@ def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, b
     from math_verify.parser import LatexExtractionConfig  # noqa: PLC0415
 
     # Normalization would otherwise leave a dangling exponent before an ordinal text group.
-    value = ORDINAL_SUFFIX.sub(r"\1", strip_math_delimiters(text))
+    value = ORDINAL_SUFFIX.sub(r"\1", DELIMITER_SIZE.sub("", strip_math_delimiters(text)))
     text_groups = list(NON_CONNECTOR_TEXT_GROUP.finditer(value))
     symbolic_text_group = False
     if re.search(r"(?<!\\)\$", value) or any(delimiter in value for delimiter in (r"\(", r"\)", r"\[", r"\]")):
