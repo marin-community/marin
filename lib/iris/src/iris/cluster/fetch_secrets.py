@@ -21,6 +21,7 @@ from rigging.openbao_secrets import (
 )
 from rigging.secrets import SECRETS_DIR
 
+from iris.cluster.secrets import task_credential_helper
 from iris.rpc import controller_pb2
 from iris.rpc.controller_connect import ControllerServiceClientSync
 from iris.rpc.errors import call_with_retry
@@ -81,6 +82,7 @@ def fetch_and_materialize_task_secrets(
         base_secrets=base_secrets,
         file_mode=file_mode,
         timeout=timeout,
+        credential_helper=task_credential_helper(),
     )
 
 

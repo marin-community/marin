@@ -7,20 +7,21 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from rigging.cw_credential_process import REFRESH_MARGIN
 from rigging.cw_oidc import TemporaryS3Credentials, mint_cw_s3_via_openbao
 from rigging.server_auth import VerifiedIdentity
+from rigging.timing import Duration, Timestamp
 
 from iris.cluster.config import StorageCredentialsBrokerConfig
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import TASK_ROLE
 from iris.cluster.controller.db import ControllerDB
+from iris.cluster.s3_credential_refresh import REFRESH_MARGIN
 from iris.cluster.types import JobName, is_task_finished
 from iris.rpc import controller_pb2
 from iris.rpc.auth import AuthzAction, authorize
@@ -28,7 +29,7 @@ from iris.rpc.auth import AuthzAction, authorize
 logger = logging.getLogger(__name__)
 
 # A cached key goes to a task only with more time left than the task's own refresh margin.
-TASK_KEY_REUSE_MARGIN = REFRESH_MARGIN + timedelta(minutes=10)
+TASK_KEY_REUSE_MARGIN = Duration.from_seconds(REFRESH_MARGIN.total_seconds()) + Duration.from_minutes(10)
 
 
 class StorageCredentialMinter(Protocol):
@@ -72,9 +73,9 @@ class TaskKeyCache:
         with self._lock:
             entry = self._jobs.setdefault(job_id, _JobKey())
         with entry.lock:
-            now = datetime.now(UTC)
+            now = Timestamp.now()
             cached = entry.credentials
-            if cached is not None and datetime.fromisoformat(cached.expiration) - now > TASK_KEY_REUSE_MARGIN:
+            if cached is not None and now.add(TASK_KEY_REUSE_MARGIN) < _expires_at(cached):
                 return cached
             minted = mint()
             # A key without an expiration cannot be checked for reuse, so it is not kept.
@@ -83,16 +84,20 @@ class TaskKeyCache:
             self._remove_unusable(now)
         return minted
 
-    def _remove_unusable(self, now: datetime) -> None:
+    def _remove_unusable(self, now: Timestamp) -> None:
         """Remove jobs that have no key or an expired key and no request in progress."""
         unusable = [
             job_id
             for job_id, entry in self._jobs.items()
-            if not entry.lock.locked()
-            and (entry.credentials is None or datetime.fromisoformat(entry.credentials.expiration) <= now)
+            if not entry.lock.locked() and (entry.credentials is None or _expires_at(entry.credentials) <= now)
         ]
         for job_id in unusable:
             del self._jobs[job_id]
+
+
+def _expires_at(credentials: TemporaryS3Credentials) -> Timestamp:
+    """Parse the RFC 3339 expiration that CoreWeave returns."""
+    return Timestamp.from_seconds(datetime.fromisoformat(credentials.expiration).timestamp())
 
 
 @dataclass(frozen=True, slots=True)

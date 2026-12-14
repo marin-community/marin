@@ -35,6 +35,7 @@ from rigging.openbao import (
 from rigging.secrets import (
     OPENBAO_MANAGED_SECRET_NAMES_FILENAME,
     SECRETS_DIR,
+    CredentialProcessHelper,
     list_secret_names,
     secret_file_contents,
     secret_file_environment,
@@ -206,9 +207,11 @@ def materialize_secrets_to_dir(
     output_dir: Path = SECRETS_DIR,
     base_secrets: Mapping[str, str] | None = None,
     file_mode: int = 0o400,
+    credential_helper: CredentialProcessHelper | None = None,
 ) -> dict[str, str]:
     """Write ``secrets_map`` (merged over optional ``base_secrets``) atomically to ``output_dir``.
 
+    ``credential_helper`` is passed to :func:`rigging.secrets.secret_file_contents`.
     Returns native credential environment variables from
     :func:`rigging.secrets.secret_file_environment` for the materialized keys.
     """
@@ -218,7 +221,7 @@ def materialize_secrets_to_dir(
         validate_secret_name(name)
 
     output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    files = secret_file_contents(merged)
+    files = secret_file_contents(merged, credential_helper=credential_helper)
     for filename, value in files.items():
         _atomic_write_secret_file(output_dir / filename, value, mode=file_mode)
 
@@ -246,6 +249,7 @@ def fetch_and_materialize_with_jwt(
     base_secrets: Mapping[str, str] | None = None,
     file_mode: int = 0o400,
     timeout: float = DEFAULT_REQUEST_TIMEOUT,
+    credential_helper: CredentialProcessHelper | None = None,
 ) -> dict[str, str]:
     """Exchange ``jwt_token``, fetch ``secret_refs``, materialize files, and revoke the 5m token."""
     client_token = jwt_login_openbao(
@@ -262,6 +266,7 @@ def fetch_and_materialize_with_jwt(
             output_dir=output_dir,
             base_secrets=base_secrets,
             file_mode=file_mode,
+            credential_helper=credential_helper,
         )
         logger.info("Materialized %d secret key(s) from %d OpenBao ref(s)", len(fetched), len(secret_refs))
         return env

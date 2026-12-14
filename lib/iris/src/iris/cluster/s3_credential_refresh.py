@@ -10,8 +10,10 @@ again shortly before the key they hold expires. The helper prints the delivered
 key while it has more than ``REFRESH_MARGIN`` left. After that, it asks the Iris
 controller for a current key with the task's own token.
 
-Rigging copies this file into the task's secret directory and the AWS profile
-runs it with the task's ``python3``. Thus it imports only the standard library.
+Iris copies this file into the task's secret directory, and the AWS profile
+runs it with the task's ``python3``. That interpreter can lack Iris and rigging,
+so this file imports only the standard library and repeats the few Iris names it
+needs.
 """
 
 import json
@@ -30,22 +32,8 @@ MINT_STORAGE_CREDENTIALS_PATH = "/iris.cluster.ControllerService/MintStorageCred
 _REQUEST_TIMEOUT = 30
 # About one minute in total, which is longer than a controller restart.
 _RETRY_DELAYS = (1, 2, 4, 8, 15, 30)
-_RETRYABLE_HTTP_STATUSES = frozenset({429, 502, 503, 504})
-
-
-def credential_process_payload(
-    access_key_id: str, secret_access_key: str, *, expiration: str = "", session_token: str = ""
-) -> dict[str, object]:
-    """Return an AWS ``credential_process`` version 1 payload.
-
-    An empty expiration or session token is left out, because SDKs cannot parse an empty ``Expiration``.
-    """
-    payload: dict[str, object] = {"Version": 1, "AccessKeyId": access_key_id, "SecretAccessKey": secret_access_key}
-    if expiration:
-        payload["Expiration"] = expiration
-    if session_token:
-        payload["SessionToken"] = session_token
-    return payload
+# The controller sends a failed OpenBao or CoreWeave mint as INTERNAL (HTTP 500), which is often temporary.
+_RETRYABLE_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 
 def key_expires_within(payload: dict[str, object], margin: timedelta, now: datetime) -> bool:
@@ -101,12 +89,16 @@ def _post_json(url: str, body: dict[str, object], token: str) -> dict[str, objec
 def mint_from_controller(controller_address: str, task_token: str) -> dict[str, object]:
     """Ask the Iris controller for a CoreWeave S3 key and return it as a ``credential_process`` payload."""
     response = _post_json(controller_address.rstrip("/") + MINT_STORAGE_CREDENTIALS_PATH, {}, task_token)
-    return credential_process_payload(
-        str(response["accessKeyId"]),
-        str(response["secretAccessKey"]),
-        expiration=str(response.get("expiration", "")),
-        session_token=str(response.get("sessionToken", "")),
-    )
+    payload: dict[str, object] = {
+        "Version": 1,
+        "AccessKeyId": response["accessKeyId"],
+        "SecretAccessKey": response["secretAccessKey"],
+    }
+    # Connect JSON leaves out empty fields, and SDKs cannot parse an empty Expiration.
+    for field, name in (("Expiration", "expiration"), ("SessionToken", "sessionToken")):
+        if response.get(name):
+            payload[field] = response[name]
+    return payload
 
 
 def main(argv: list[str]) -> int:

@@ -215,8 +215,9 @@ storage Secret.
 A key that a broker mints expires after the broker's `ttl_seconds`, so the
 controller also stores its expiration as `CW_KEY_EXPIRATION`. The payload
 then includes `Expiration`, and the profile runs the
-`rigging.cw_credential_process` helper (`.aws-credential-refresh.py`) with the
-task's `python3`. The helper prints the delivered key until shortly before it
+`iris.cluster.s3_credential_refresh` helper (`.aws-credential-refresh.py`) with
+the task's `python3`. Iris adds the helper on each delivery path: the attempt
+Secret, VM worker files, and the OpenBao `fetch-secrets` init container. The helper prints the delivered key until shortly before it
 expires. After that, it calls `MintStorageCredentials` with the task's
 `IRIS_TASK_TOKEN`. The controller mints one new key for each job and gives it
 to all tasks of that job. Thus a task keeps S3 access for as long as its

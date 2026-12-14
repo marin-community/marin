@@ -23,9 +23,12 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from rigging.cw_credential_process import credential_process_payload
 from rigging.openbao import OpenBaoError, jwt_login_openbao, openbao_request
-from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME, render_aws_credential_process_ini
+from rigging.secrets import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
+    credential_process_payload,
+    render_aws_credential_process_ini,
+)
 
 logger = logging.getLogger(__name__)
 

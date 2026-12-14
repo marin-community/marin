@@ -32,8 +32,6 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from rigging import cw_credential_process
-
 logger = logging.getLogger(__name__)
 
 NAMED_SCHEME = "secret:"
@@ -45,11 +43,10 @@ SECRETS_DIR_ENV = "RIGGING_SECRETS_DIR"
 COREWEAVE_KEY_ID_SECRET_NAME = "CW_KEY_ID"
 COREWEAVE_KEY_SECRET_SECRET_NAME = "CW_KEY_SECRET"
 COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
-# Set only for a key that a storage credentials broker minted. Tasks then get a new key before it expires.
+# Set only for a key that a storage credentials broker minted.
 COREWEAVE_KEY_EXPIRATION_SECRET_NAME = "CW_KEY_EXPIRATION"
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
 AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
-AWS_CREDENTIAL_REFRESH_FILENAME = ".aws-credential-refresh.py"
 OPENBAO_MANAGED_SECRET_NAMES_FILENAME = ".openbao-secret-names"
 AWS_SHARED_CREDENTIALS_FILE_ENV = "AWS_SHARED_CREDENTIALS_FILE"
 AWS_CONFIG_FILE_ENV = "AWS_CONFIG_FILE"
@@ -75,6 +72,24 @@ class SecretBehavior(StrEnum):
 
     INHERIT = "inherit"
     ISOLATE = "isolate"
+
+
+@dataclass(frozen=True)
+class CredentialProcessHelper:
+    """A Python script that the AWS profile runs for a CoreWeave key with an expiration.
+
+    The profile runs ``python3 -I <script> <payload>``. The script prints a
+    ``credential_process`` payload, so it can supply a new key before the
+    delivered key expires. ``filename`` must start with a dot, so that named
+    secret discovery and forwarding skip the script.
+    """
+
+    filename: str
+    source: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if not self.filename.startswith(".") or "/" in self.filename:
+            raise ValueError(f"credential helper filename must be a dotfile name, got {self.filename!r}")
 
 
 @dataclass(frozen=True)
@@ -181,7 +196,27 @@ def _credential_process_ini(command: Sequence[str], *, profile: str = "default")
     return f"[{profile}]\ncredential_process = {shlex.join(command)}\n"
 
 
-def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS_DIR) -> dict[str, str]:
+def credential_process_payload(
+    access_key_id: str, secret_access_key: str, *, expiration: str = "", session_token: str = ""
+) -> dict[str, object]:
+    """Return an AWS ``credential_process`` version 1 payload.
+
+    An empty expiration or session token is left out, because SDKs cannot parse an empty ``Expiration``.
+    """
+    payload: dict[str, object] = {"Version": 1, "AccessKeyId": access_key_id, "SecretAccessKey": secret_access_key}
+    if expiration:
+        payload["Expiration"] = expiration
+    if session_token:
+        payload["SessionToken"] = session_token
+    return payload
+
+
+def secret_file_contents(
+    values: Mapping[str, str],
+    *,
+    directory: Path = SECRETS_DIR,
+    credential_helper: CredentialProcessHelper | None = None,
+) -> dict[str, str]:
     """Prepare named files and native credential formats for a delivered bundle.
 
     Derived dotfiles are excluded from named-secret discovery and inheritance.
@@ -190,24 +225,24 @@ def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS
     ``s3fs``/``aiobotocore``, TensorStore, and rigging clients all exercise the
     same refreshable credential interface regardless of how the backing key
     material is delivered or rotated. When the bundle includes
-    ``CW_KEY_EXPIRATION``, the profile runs the ``cw_credential_process``
-    helper, which gets a new key from the Iris controller before that time.
-    The profile also sets virtual-hosted S3 addressing, which CoreWeave requires.
+    ``CW_KEY_EXPIRATION``, the payload includes ``Expiration``, and the profile
+    runs ``credential_helper`` when the caller supplies one. The profile also
+    sets virtual-hosted S3 addressing, which CoreWeave requires.
     """
     for name in values:
         validate_secret_name(name)
     files = dict(values)
     if has_coreweave_secret_pair(values):
         expiration = values.get(COREWEAVE_KEY_EXPIRATION_SECRET_NAME, "")
-        payload = cw_credential_process.credential_process_payload(
+        payload = credential_process_payload(
             values[COREWEAVE_KEY_ID_SECRET_NAME], values[COREWEAVE_KEY_SECRET_SECRET_NAME], expiration=expiration
         )
         payload_path = directory / AWS_CREDENTIAL_PROCESS_FILENAME
         command = ["cat", str(payload_path)]
-        if expiration:
-            files[AWS_CREDENTIAL_REFRESH_FILENAME] = Path(cw_credential_process.__file__).read_text(encoding="utf-8")
+        if expiration and credential_helper is not None:
+            files[credential_helper.filename] = credential_helper.source
             # Isolated mode keeps the task's working directory and PYTHON* variables out of the helper's imports.
-            command = ["python3", "-I", str(directory / AWS_CREDENTIAL_REFRESH_FILENAME), str(payload_path)]
+            command = ["python3", "-I", str(directory / credential_helper.filename), str(payload_path)]
         files[AWS_CREDENTIAL_PROCESS_FILENAME] = json.dumps(payload) + "\n"
         files[AWS_CREDENTIALS_FILENAME] = _credential_process_ini(command) + _VIRTUAL_HOSTED_S3_PROFILE_LINES
     return files

@@ -973,6 +973,7 @@ def test_fetch_secrets_entrypoint_mints_jwt_fetches_merges_and_revokes(
         merge_dir.mkdir()
         (merge_dir / "CW_KEY_ID").write_text("broker-cw-key", encoding="utf-8")
         (merge_dir / "CW_KEY_SECRET").write_text("broker-cw-secret", encoding="utf-8")
+        (merge_dir / "CW_KEY_EXPIRATION").write_text("2099-01-01T00:00:00Z", encoding="utf-8")
         out_dir = tmp_path / "secrets"
 
         env = fetch_and_materialize_task_secrets(
@@ -989,6 +990,9 @@ def test_fetch_secrets_entrypoint_mints_jwt_fetches_merges_and_revokes(
         assert env["HF_TOKEN_PATH"] == str(out_dir / "HF_TOKEN")
         assert env["AWS_SHARED_CREDENTIALS_FILE"] == str(out_dir / ".aws-credentials")
         assert env["AWS_CONFIG_FILE"] == str(out_dir / ".aws-credentials")
+        # The broker key expires, so the profile runs the refresh helper that fetch-secrets wrote.
+        assert "credential_process = python3 -I" in (out_dir / ".aws-credentials").read_text(encoding="utf-8")
+        assert (out_dir / ".aws-credential-refresh.py").exists()
         assert fake_bao.revoked == ["hvs.ephemeral-task-token"]
     finally:
         fake_bao.close()

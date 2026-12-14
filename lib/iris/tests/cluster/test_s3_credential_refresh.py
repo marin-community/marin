@@ -14,7 +14,8 @@ from pathlib import Path
 
 import botocore.session
 import pytest
-from rigging import cw_credential_process
+from iris.cluster import s3_credential_refresh
+from iris.cluster.secrets import task_credential_helper
 from rigging.secrets import secret_file_contents, secret_file_environment
 
 
@@ -86,7 +87,8 @@ def _write_payload(tmp_path: Path, expires_in: timedelta) -> Path:
 
 def test_aws_profile_serves_the_delivered_broker_key_while_it_has_time_left(tmp_path, monkeypatch):
     bundle = {"CW_KEY_ID": "AKIA_DELIVERED", "CW_KEY_SECRET": "s", "CW_KEY_EXPIRATION": _expiring_in(timedelta(hours=2))}
-    for name, content in secret_file_contents(bundle, directory=tmp_path).items():
+    helper = task_credential_helper()
+    for name, content in secret_file_contents(bundle, directory=tmp_path, credential_helper=helper).items():
         (tmp_path / name).write_text(content)
     for name in [name for name in os.environ if name.startswith(("AWS_", "IRIS_"))]:
         monkeypatch.delenv(name)
@@ -99,13 +101,16 @@ def test_aws_profile_serves_the_delivered_broker_key_while_it_has_time_left(tmp_
     assert credentials.get_frozen_credentials().access_key == "AKIA_DELIVERED"
 
 
-def test_helper_replaces_a_key_near_expiry_after_the_controller_restarts(tmp_path, monkeypatch, capsys, controller_stub):
-    controller_stub.failures = [503]
-    monkeypatch.setattr(cw_credential_process.time, "sleep", lambda _: None)
+def test_helper_replaces_a_key_near_expiry_after_temporary_controller_failures(
+    tmp_path, monkeypatch, capsys, controller_stub
+):
+    # 500 is a failed broker mint, and 503 is a controller restart.
+    controller_stub.failures = [500, 503]
+    monkeypatch.setattr(s3_credential_refresh.time, "sleep", lambda _: None)
     monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", controller_stub.address)
     monkeypatch.setenv("IRIS_TASK_TOKEN", "task-token")
 
-    assert cw_credential_process.main(["helper", str(_write_payload(tmp_path, timedelta(minutes=5)))]) == 0
+    assert s3_credential_refresh.main(["helper", str(_write_payload(tmp_path, timedelta(minutes=5)))]) == 0
 
     assert json.loads(capsys.readouterr().out) == {
         "Version": 1,
@@ -113,7 +118,7 @@ def test_helper_replaces_a_key_near_expiry_after_the_controller_restarts(tmp_pat
         "SecretAccessKey": "fresh-secret",
         "Expiration": "2099-01-01T00:00:00Z",
     }
-    assert controller_stub.requests == [(cw_credential_process.MINT_STORAGE_CREDENTIALS_PATH, "Bearer task-token")] * 2
+    assert controller_stub.requests == [(s3_credential_refresh.MINT_STORAGE_CREDENTIALS_PATH, "Bearer task-token")] * 3
 
 
 def test_helper_does_not_repeat_a_request_that_the_controller_refused(tmp_path, monkeypatch, controller_stub):
@@ -121,7 +126,7 @@ def test_helper_does_not_repeat_a_request_that_the_controller_refused(tmp_path, 
     monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", controller_stub.address)
     monkeypatch.setenv("IRIS_TASK_TOKEN", "finished-attempt-token")
 
-    with pytest.raises(cw_credential_process.ControllerRequestError, match="HTTP 403"):
-        cw_credential_process.main(["helper", str(_write_payload(tmp_path, timedelta(minutes=5)))])
+    with pytest.raises(s3_credential_refresh.ControllerRequestError, match="HTTP 403"):
+        s3_credential_refresh.main(["helper", str(_write_payload(tmp_path, timedelta(minutes=5)))])
 
     assert len(controller_stub.requests) == 1

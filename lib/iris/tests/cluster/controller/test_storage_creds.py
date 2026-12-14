@@ -41,6 +41,7 @@ from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.controller.storage_creds import StorageCredentialMinter
+from iris.cluster.secrets import task_credential_helper
 from iris.cluster.types import JobName, WorkerId
 from iris.managed_thread import ThreadContainer
 from iris.rpc import controller_pb2, job_pb2
@@ -693,7 +694,9 @@ def test_task_aws_profile_gets_a_new_key_from_the_controller_before_the_delivere
     delivered = dict(reconstruct_launch_job_request(job_row, workdir_files={}).environment.secrets)
     secrets_dir = tmp_path / "secrets"
     secrets_dir.mkdir()
-    for name, content in secret_file_contents(delivered, directory=secrets_dir).items():
+    for name, content in secret_file_contents(
+        delivered, directory=secrets_dir, credential_helper=task_credential_helper()
+    ).items():
         (secrets_dir / name).write_text(content)
     for name in [name for name in os.environ if name.startswith("AWS_")]:
         monkeypatch.delenv(name)
