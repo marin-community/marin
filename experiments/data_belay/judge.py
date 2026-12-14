@@ -67,23 +67,20 @@ def _task_metric(task: AnswerTask) -> str:
     return f"eval/{task_component_name(task)}/bpb"
 
 
+# Each Eval Policy group's tasks in the verdict, keyed by group.
+GROUP_TASKS = {
+    str(group): tuple(task for task in TASKS if task.group is group and task.name not in EXCLUDED_TASKS)
+    for group in TaskGroup
+}
 # Each group's metrics: W&B summary keys, and ``choice/<task>`` for the tasks in CHOICE_TASKS.
 GROUP_METRICS = {
     "paloma": ("eval/paloma/macro_bpb",),
     "uncheatable": ("eval/uncheatable_eval/macro_bpb",),
-    **{
-        str(group): tuple(
-            _task_metric(task) for task in TASKS if task.group is group and task.name not in EXCLUDED_TASKS
-        )
-        for group in TaskGroup
-    },
+    **{group: tuple(_task_metric(task) for task in tasks) for group, tasks in GROUP_TASKS.items()},
 }
 # Each Eval Policy group's tasks, keyed by task name in a run's alt-layout values (results.LAYOUT_DIR): choice loss for
-# the tasks in CHOICE_TASKS, answer BPB for the rest. In GROUP_METRICS order.
-LAYOUT_METRICS = {
-    str(group): tuple(task.name for task in TASKS if task.group is group and task.name not in EXCLUDED_TASKS)
-    for group in TaskGroup
-}
+# the tasks in CHOICE_TASKS, answer BPB for the rest.
+LAYOUT_METRICS = {group: tuple(task.name for task in tasks) for group, tasks in GROUP_TASKS.items()}
 # Groups whose metrics mix units: knowledge's choice loss is in bits per question, TriviaQA's answer BPB in bits per
 # byte. Their value averages each metric over its mean on the rung's control seeds; the other groups average BPB.
 SCALED_GROUPS = frozenset({"knowledge"})
@@ -212,11 +209,7 @@ def group_values(metrics: Mapping[str, float], control_means: Mapping[str, float
 
 def main_task_values(metrics: Mapping[str, float]) -> dict[str, float]:
     """A run's main-layout value of each Eval Policy task, keyed by task name, from its GROUP_METRICS metrics."""
-    return {
-        task: metrics[key]
-        for group, tasks in LAYOUT_METRICS.items()
-        for task, key in zip(tasks, GROUP_METRICS[group], strict=True)
-    }
+    return {task.name: metrics[_task_metric(task)] for tasks in GROUP_TASKS.values() for task in tasks}
 
 
 def layout_group_values(values: Mapping[str, float], control_means: Mapping[str, float]) -> dict[str, float]:

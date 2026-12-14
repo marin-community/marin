@@ -7,7 +7,7 @@ import dataclasses
 import functools
 import json
 import statistics
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import wandb
@@ -208,9 +208,19 @@ def run_metrics(choice_root: str, run_id: str) -> dict[str, float]:
 def arm_metrics(choice_root: str, rung: str, accelerator: Accelerator, run_ids: list[str]) -> dict[str, list[float]]:
     """Per-group value of each run of one arm on ``accelerator`` at ``rung``, in ``run_ids`` order."""
     controls = [run_metrics(choice_root, run_id) for run_id in control_run_ids(rung, accelerator)]
+    return _arm_group_values([run_metrics(choice_root, run_id) for run_id in run_ids], controls, group_values)
+
+
+def _arm_group_values(
+    runs: Sequence[Mapping[str, float]],
+    controls: Sequence[Mapping[str, float]],
+    run_group_values: Callable[[Mapping[str, float], Mapping[str, float]], dict[str, float]],
+) -> dict[str, list[float]]:
+    """``run_group_values(run, control_means)`` of each of ``runs``, transposed to one list per group in ``runs``
+    order; ``control_means`` holds each key's mean over ``controls``."""
     control_means = {key: statistics.fmean(c[key] for c in controls) for key in controls[0]}
-    per_run = [group_values(run_metrics(choice_root, run_id), control_means) for run_id in run_ids]
-    return {group: [values[group] for values in per_run] for group in GROUP_METRICS}
+    per_run = [run_group_values(run, control_means) for run in runs]
+    return {group: [values[group] for values in per_run] for group in per_run[0]}
 
 
 def run_layout(layout_root: str, run_id: str) -> dict[str, float] | None:
@@ -246,13 +256,10 @@ def arm_layout(
         return None
     control_main = [main_task_values(run_metrics(choice_root, run_id)) for run_id in control_ids]
     main = [main_task_values(run_metrics(choice_root, run_id)) for run_id in run_ids]
-    return LayoutArm(_layout_values(main, control_main), _layout_values(alt, control_alt))
-
-
-def _layout_values(runs: list[dict[str, float]], controls: list[dict[str, float]]) -> dict[str, list[float]]:
-    control_means = {task: statistics.fmean(c[task] for c in controls) for task in controls[0]}
-    per_run = [layout_group_values(values, control_means) for values in runs]
-    return {group: [values[group] for values in per_run] for group in LAYOUT_METRICS}
+    return LayoutArm(
+        _arm_group_values(main, control_main, layout_group_values),
+        _arm_group_values(alt, control_alt, layout_group_values),
+    )
 
 
 def dilution_references(candidate: str, share: float) -> tuple[str, ...]:
