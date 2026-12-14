@@ -120,7 +120,7 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.12.05"
+EVALUATION_EXECUTION_REVISION = "2026.12.13"
 
 
 # Time for a judge-graded attempt's grading beyond the time its grader declares.
@@ -630,8 +630,16 @@ def grader_runtime(
 
 
 def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
-    """Task limits over the protocol's; the run supplies only tool-turn and cleanup deadlines."""
-    return run.model_copy(update=operation.limits_for(inputs).model_dump())
+    """Task limits over the protocol's, extending finite model-turn deadlines with the run's."""
+    task = operation.limits_for(inputs)
+    update = task.model_dump()
+    if (
+        task.model_turn_timeout is not None
+        and run.model_turn_timeout is not None
+        and run.model_turn_timeout > task.model_turn_timeout
+    ):
+        update["model_turn_timeout"] = run.model_turn_timeout
+    return run.model_copy(update=update)
 
 
 @dataclasses.dataclass(frozen=True)
