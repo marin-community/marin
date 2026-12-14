@@ -35,6 +35,7 @@ from experiments.evaluation.benchmarks.agentic import (
     SWEBENCH_ENVIRONMENT,
     SWEBENCH_MULTILINGUAL,
     SWEBENCH_WORKSPACE,
+    TERMINAL_BENCH_2_1,
     sources,
 )
 from experiments.evaluation.benchmarks.harbor import (
@@ -46,6 +47,7 @@ from experiments.evaluation.benchmarks.harbor import (
     HarborConversion,
     HarborDataset,
     PackageEdit,
+    PackageEdits,
     edit_package,
     harbor_source,
     huggingface_packages,
@@ -359,6 +361,68 @@ def test_a_package_keeps_separate_agent_and_verifier_resources(tmp_path):
     verifier = machine_spec(task.grader.placement.environment)
     assert (agent.cpus, agent.memory_mb, agent.storage_mb) == (2, 4096, None)
     assert (verifier.cpus, verifier.memory_mb, verifier.storage_mb) == (4, 8192, 20480)
+
+
+@pytest.mark.parametrize("pipeline_parallelism", [True, False])
+def test_tb2_pipeline_parallelism_grades_the_submission_in_a_fresh_image(tmp_path, pipeline_parallelism):
+    package = (
+        "69e2d3b09a267356049da82f9eef649637da81b96bde2673fa3ec5cb126d9a39" if pipeline_parallelism else "other-task"
+    )
+    directory = tmp_path / package
+    write_package(
+        directory,
+        "artifacts = []\n[verifier]\ntimeout_sec = 900.0\n"
+        f'[environment]\ndocker_image = "{IMAGE}"\nworkdir = "/app"\nallow_internet = true\n',
+    )
+    row = RawRow(
+        id="row",
+        data={"name": package, "archive": package_archive(directory)},
+        source=Source(dataset="fixture", revision=REVISION, row=package, importer_revision="1"),
+    )
+
+    task = HarborConversion(TERMINAL_BENCH_2_1.rule, {IMAGE: DIGEST})(
+        row, ConversionContext({}, None), edits=TERMINAL_BENCH_2_1.edits
+    )
+
+    assert isinstance(task, TaskSpec) and isinstance(task.grader, ScriptGrader)
+    if pipeline_parallelism:
+        verifier = task.grader.placement
+        assert isinstance(verifier, GraderMachine)
+        assert verifier.environment.docker_image == task.environment_requirements.docker_image
+        assert task.grader.cwd == "/app"
+        assert [(artifact.source, artifact.target) for artifact in verifier.artifacts] == [
+            ("/logs/artifacts", "/logs/artifacts"),
+            ("/app/pipeline_parallel.py", "/app/pipeline_parallel.py"),
+        ]
+    else:
+        assert isinstance(task.grader.placement, AgentMachine)
+
+
+def test_image_lock_applies_scoped_edits_to_an_archive_named_staged(tmp_path, monkeypatch):
+    package = tmp_path / "staged"
+    write_package(package, f'[environment]\ndocker_image = "{IMAGE}"\n')
+
+    def stage(request, *, campaign):
+        archives = Path(request.output_path) / "tasks"
+        archives.mkdir(parents=True)
+        archive = package_archive(package)
+        (archives / "staged.tar.gz").write_bytes(archive)
+        (archives / "other.tar.gz").write_bytes(archive)
+
+    verifier_image = "fixture/verifier:1"
+    monkeypatch.setattr(harbor_module, "download_source", stage)
+    monkeypatch.setattr(harbor_module, "resolve_image_digests", lambda refs: {ref: DIGEST for ref in refs})
+    dataset = replace(
+        TERMINAL_BENCH_2_1,
+        edits=(
+            PackageEdits(
+                "staged",
+                (PackageEdit("task.toml", IMAGE, verifier_image),),
+            ),
+        ),
+    )
+
+    assert harbor_module.lock_images(dataset) == {IMAGE: DIGEST, verifier_image: DIGEST}
 
 
 def test_a_judged_answer_file_ignores_the_size_of_the_verifier_it_replaces(tmp_path):
