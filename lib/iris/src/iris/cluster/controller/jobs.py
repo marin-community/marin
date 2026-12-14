@@ -55,7 +55,7 @@ from iris.cluster.controller.storage_creds import (
     StorageCredsDependencies,
     broker_configured,
     mint_storage_credentials_for_user,
-    require_active_attempt_uid,
+    parse_task_job_id,
     require_active_task_attempt,
 )
 from iris.cluster.egress import MAX_EGRESS_RULES, format_egress_rule, parse_egress_rules, validate_egress_rules
@@ -643,45 +643,27 @@ def _authorize_task_launch(
     identity: VerifiedIdentity,
     requested_job_id: JobName,
 ) -> None:
-    """Restrict a task token's LaunchJob calls to descendants of its active job and attempt.
-
-    Task tokens stay valid for 30 days and cannot be revoked, and a finished job's
-    name can be reused. Requiring subtree containment, a non-terminal caller job,
-    and an active attempt_uid (when present, or unconditionally on Kubernetes and
-    broker-configured clusters) prevents a finished task from launching root or
-    unrelated jobs or triggering fresh storage credential mints.
-    """
-    if not identity.job_id:
-        raise ConnectError(Code.PERMISSION_DENIED, "task token does not name a job")
-    try:
-        caller_job_id = JobName.from_wire(identity.job_id)
-    except ValueError as exc:
-        raise ConnectError(Code.PERMISSION_DENIED, f"task token has invalid job_id {identity.job_id!r}") from exc
-
+    """Restrict a task token's LaunchJob calls to descendants of its active job and attempt."""
+    caller_job_id = parse_task_job_id(identity)
     if not caller_job_id.is_ancestor_of(requested_job_id, include_self=False):
         raise ConnectError(
             Code.PERMISSION_DENIED,
             f"task token for {caller_job_id} may only launch descendant jobs, not {requested_job_id}",
         )
 
-    attempt_uid = identity.attempt_uid
     require_attempt_uid = dependencies.runtime.backend.descriptor.kind == BackendKind.KUBERNETES or broker_configured(
         dependencies.storage_creds
     )
-    if attempt_uid is None and require_attempt_uid:
-        raise ConnectError(Code.PERMISSION_DENIED, "task token does not name an attempt")
-
     with dependencies.db.read_snapshot() as snapshot:
         caller_state = reads.get_job_state(snapshot, caller_job_id)
         if caller_state is None or caller_state in TERMINAL_JOB_STATES:
             raise ConnectError(Code.PERMISSION_DENIED, f"task token job {caller_job_id} is not active")
-        if attempt_uid is not None:
-            require_active_attempt_uid(
-                snapshot,
-                attempt_uid,
-                expected_job_id=caller_job_id,
-                expected_user_id=identity.user_id,
-            )
+        require_active_task_attempt(
+            snapshot,
+            identity,
+            require_attempt_uid=require_attempt_uid,
+            caller_job_id=caller_job_id,
+        )
 
 
 def _authorize_launch(
@@ -1270,7 +1252,8 @@ def mint_openbao_token(
     """Mint a fresh 5-minute OpenBao workload-identity JWT for the calling task's job."""
     del request, ctx
     identity = require_identity()
-    job_id = require_active_task_attempt(dependencies.db, identity)
+    with dependencies.db.read_snapshot() as snapshot:
+        job_id = require_active_task_attempt(snapshot, identity)
     if (
         dependencies.auth.jwt_manager is None
         or not dependencies.auth.openbao_api_addr
