@@ -8,8 +8,11 @@ import re
 from pathlib import Path
 from typing import Literal
 
+import pyarrow.parquet as pq
+from finestore.rl.strata import SELECTION_MANIFEST_FILENAME
 from marin.execution.artifact import CALVER_RE
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt
+from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 
 TASK_SETS_DIRECTORY = Path(__file__).parent
@@ -31,6 +34,7 @@ class TaskSetLock(BaseModel):
     kind: Literal["selection", "eval_lite", "harbor_cohort"]
     version: str = Field(pattern=CALVER_RE.pattern)
     definition_sha256: str | None = Field(default=None, pattern=_SHA256)
+    content_sha256: str | None = Field(default=None, pattern=_SHA256)
     sources: dict[str, SourcePin] = {}
     held_out: dict[str, str] = {}
     skip_lists: tuple[str, ...] = ()
@@ -56,6 +60,23 @@ def read_lock(name: str, directory: Path | None = None) -> TaskSetLock:
     if digest != lock.definition_sha256:
         raise ValueError(f"{name} definition differs from its lock. Run `lock {name}`.")
     return lock
+
+
+def content_sha256(panel: StoragePath) -> str:
+    """Hash a published manifest's rows: each task's ID, digest, membership state and strata.
+
+    The trainer's manifest reader checks the task files against these rows when it loads the set.
+    """
+    with (panel / SELECTION_MANIFEST_FILENAME).open("rb") as stream:
+        rows = pq.ParquetFile(stream).read().to_pylist()
+    return canonical_sha256({"tasks": sorted(rows, key=lambda row: row["task_id"])})
+
+
+def check_content(name: str, version: str, panel: StoragePath) -> None:
+    """Verify matching full locks, skipping version-only locks, other versions, and unlocked names."""
+    if (TASK_SETS_DIRECTORY / f"{name}.lock.json").is_file() and (lock := read_lock(name)).version == version:
+        if lock.definition_sha256 and (not (expected := lock.content_sha256) or content_sha256(panel) != expected):
+            raise ValueError(f"{name}@{version} in storage differs from its lock")
 
 
 def task_set_ref(name: str, kind: str = "selection") -> str:

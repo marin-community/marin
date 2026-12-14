@@ -4,18 +4,13 @@
     "in_process",
     "package"
   ],
-  "exclusions": [
-    {
-      "format": "task_spec",
-      "rows": 1500,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/eval-lite/2026.11.17.1/full_validation.parquet",
-      "version": "2026.11.17.1"
-    }
-  ],
   "family_limits": {
     "agentic": 5608,
     "nonagentic": 100000
   },
+  "held_out_sets": [
+    "eval-lite"
+  ],
   "heldout": [
     {
       "format": "historical",
@@ -24,7 +19,7 @@
       "version": "2026.10.23.1"
     }
   ],
-  "name": "snowball-100k-agentic",
+  "kind": "selection",
   "released": [
     {
       "agentic": true,
@@ -67,6 +62,5 @@
     "Task Trove:laion__nemotron-gym-instruction-following-calendar-v3": "nonagentic",
     "Task Trove:laion__nemotron-gym-instruction-following-structured-v3": "nonagentic"
   },
-  "validation_per_family": 20,
-  "version": "2026.11.19.2"
+  "validation_per_family": 20
 }

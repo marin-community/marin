@@ -22,6 +22,7 @@ from experiments.post_training import rl as snowball
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
 from experiments.post_training import snowball_rl as snowball_model
+from experiments.post_training import task_sets
 from experiments.post_training.rl_measurements import (
     RUN_INPUTS_FILENAME,
     RunOptions,
@@ -308,6 +309,9 @@ def test_python_run_saves_typed_inputs_for_comparison(
         newer.mkdir()
         for filename in ("config.json", "tokenizer_config.json"):
             (newer / filename).write_text("{}")
+    if tasks is not None:
+        name = tasks.name.rsplit("/", 1)[-1]
+        (task_sets.TASK_SETS_DIRECTORY / f"{name}.lock.json").unlink()
     report = compare(preset_name, "--candidate", built.runs[0].name)
     assert report["verdict"] == "pass", report
     assert report["run"]["requirements"] == list(recorded.requirements)
