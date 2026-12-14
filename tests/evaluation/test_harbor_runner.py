@@ -36,8 +36,8 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import launch_provenance
 
 _ERROR_TAXONOMY = HarborErrorTaxonomy(
-    infrastructure=frozenset({"InfrastructureError", "InternalServerError"}),
-    agent=frozenset({"AgentError", "AgentTimeoutError"}),
+    infrastructure=frozenset({"InfrastructureError", "InternalServerError", "APIConnectionError"}),
+    agent=frozenset({"AgentError", "AgentTimeoutError", "NonZeroAgentExitCodeError"}),
     passthrough=frozenset({"PassthroughError"}),
     undecided=frozenset({"VerifierTimeoutError"}),
 )
@@ -230,6 +230,33 @@ def test_read_trial_applies_harbor_error_taxonomy(
 
     assert trial.scored is expected_scored
     assert (trial.error or {}).get("type") == expected_error_type
+
+
+@pytest.mark.parametrize(
+    ("message", "scored", "error_type"),
+    [
+        (
+            "HTTPStatusError: Server error '502 Bad Gateway' for url 'http://127.0.0.1:8080/v1/chat/completions'",
+            False,
+            "APIConnectionError",
+        ),
+        ("httpx.ReadTimeout: timed out", False, "APIConnectionError"),
+        ("The agent exited after rejecting an invalid action.", True, "NonZeroAgentExitCodeError"),
+    ],
+)
+def test_harbor_trial_distinguishes_agent_exit_from_transport_failure(tmp_path, message, scored, error_type):
+    result_file = tmp_path / "result.json"
+    result_file.write_text(
+        json.dumps(
+            {
+                "verifier_result": {"rewards": {"reward": 0.0}},
+                "exception_info": {"exception_type": "NonZeroAgentExitCodeError", "exception_message": message},
+            }
+        )
+    )
+    trial = _read_trial(StoragePath(str(result_file)), _ERROR_TAXONOMY)
+    assert trial.scored is scored
+    assert trial.error["type"] == error_type
 
 
 def _memory_remote(protocol: str, monkeypatch) -> None:
