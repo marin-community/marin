@@ -1125,15 +1125,19 @@ def _provision_storage_credentials(
     Static ``CW_KEY_ID`` / ``CW_KEY_SECRET`` values submitted by callers are
     always stripped when the storage credential broker is configured; non-sandbox
     jobs receive freshly minted temporary CoreWeave S3 credentials for the
-    submitting user via OpenBao OIDC -> CoreWeave WIF. ``CW_KEY_EXPIRATION``
-    records when that key expires, so the task gets a new key before then.
-    """
-    if not broker_configured(dependencies.storage_creds):
-        return request
-    assert dependencies.storage_creds is not None
+    submitting user via OpenBao OIDC -> CoreWeave WIF.
 
+    ``CW_KEY_EXPIRATION`` makes the task's AWS profile ask this controller for a
+    new key before the key expires. Thus it goes only to tasks that can reach
+    this controller, and a controller without a broker removes it.
+    """
     updated = controller_pb2.Controller.LaunchJobRequest()
     updated.CopyFrom(request)
+    if not broker_configured(dependencies.storage_creds):
+        updated.environment.secrets.pop(COREWEAVE_KEY_EXPIRATION_SECRET_NAME, None)
+        return updated
+    assert dependencies.storage_creds is not None
+
     for name in (*COREWEAVE_SECRET_NAMES, COREWEAVE_KEY_EXPIRATION_SECRET_NAME):
         updated.environment.secrets.pop(name, None)
         updated.environment.env_vars.pop(name, None)
@@ -1148,7 +1152,7 @@ def _provision_storage_credentials(
     key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
     updated.environment.secrets[key_id_name] = creds.access_key_id
     updated.environment.secrets[key_secret_name] = creds.secret_access_key
-    if creds.expiration:
+    if creds.expiration and task_isolation(updated.container_profile, updated.egress_policy).supports_openbao_secrets:
         updated.environment.secrets[COREWEAVE_KEY_EXPIRATION_SECRET_NAME] = creds.expiration
     return updated
 

@@ -162,8 +162,10 @@ def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
     Secret names fetched from OpenBao (recorded in ``.openbao-secret-names``)
     are excluded so child jobs do not copy fetched OpenBao values back into
     Iris plaintext job state; the controller inherits ``secret_refs`` instead.
+    ``CW_KEY_EXPIRATION`` is also excluded: the controller that runs a child
+    job sets it only for a key that it minted.
     """
-    excluded = set(exclude) | openbao_managed_secret_names()
+    excluded = set(exclude) | openbao_managed_secret_names() | {COREWEAVE_KEY_EXPIRATION_SECRET_NAME}
     return {
         name: value
         for name in dict.fromkeys((*list_secret_names(), *_FORWARDED_SECRET_NAMES))
@@ -196,21 +198,6 @@ def _credential_process_ini(command: Sequence[str], *, profile: str = "default")
     return f"[{profile}]\ncredential_process = {shlex.join(command)}\n"
 
 
-def credential_process_payload(
-    access_key_id: str, secret_access_key: str, *, expiration: str = "", session_token: str = ""
-) -> dict[str, object]:
-    """Return an AWS ``credential_process`` version 1 payload.
-
-    An empty expiration or session token is left out, because SDKs cannot parse an empty ``Expiration``.
-    """
-    payload: dict[str, object] = {"Version": 1, "AccessKeyId": access_key_id, "SecretAccessKey": secret_access_key}
-    if expiration:
-        payload["Expiration"] = expiration
-    if session_token:
-        payload["SessionToken"] = session_token
-    return payload
-
-
 def secret_file_contents(
     values: Mapping[str, str],
     *,
@@ -233,10 +220,14 @@ def secret_file_contents(
         validate_secret_name(name)
     files = dict(values)
     if has_coreweave_secret_pair(values):
-        expiration = values.get(COREWEAVE_KEY_EXPIRATION_SECRET_NAME, "")
-        payload = credential_process_payload(
-            values[COREWEAVE_KEY_ID_SECRET_NAME], values[COREWEAVE_KEY_SECRET_SECRET_NAME], expiration=expiration
-        )
+        payload: dict[str, object] = {
+            "Version": 1,
+            "AccessKeyId": values[COREWEAVE_KEY_ID_SECRET_NAME],
+            "SecretAccessKey": values[COREWEAVE_KEY_SECRET_SECRET_NAME],
+        }
+        expiration = values.get(COREWEAVE_KEY_EXPIRATION_SECRET_NAME)
+        if expiration:
+            payload["Expiration"] = expiration
         payload_path = directory / AWS_CREDENTIAL_PROCESS_FILENAME
         command = ["cat", str(payload_path)]
         if expiration and credential_helper is not None:

@@ -13,7 +13,7 @@ controller for a current key with the task's own token.
 Iris copies this file into the task's secret directory, and the AWS profile
 runs it with the task's ``python3``. That interpreter can lack Iris and rigging,
 so this file imports only the standard library and repeats the few Iris names it
-needs.
+needs. It also runs on Python versions before 3.11.
 """
 
 import json
@@ -22,7 +22,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 # More than botocore's 15-minute advisory refresh window, so the SDK's refresh gets a new key.
 REFRESH_MARGIN = timedelta(minutes=20)
@@ -30,8 +30,10 @@ CONTROLLER_ADDRESS_ENV = "IRIS_CONTROLLER_ADDRESS"
 TASK_TOKEN_ENV = "IRIS_TASK_TOKEN"
 MINT_STORAGE_CREDENTIALS_PATH = "/iris.cluster.ControllerService/MintStorageCredentials"
 _REQUEST_TIMEOUT = 30
-# About one minute in total, which is longer than a controller restart.
-_RETRY_DELAYS = (1, 2, 4, 8, 15, 30)
+# Temporary failures are retried for 10 minutes, so that a controller restart or a short
+# broker outage makes the SDK wait instead of failing the S3 request.
+_RETRY_BUDGET = 600
+_MAX_RETRY_DELAY = 30
 # The controller sends a failed OpenBao or CoreWeave mint as INTERNAL (HTTP 500), which is often temporary.
 _RETRYABLE_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 
@@ -44,7 +46,14 @@ def key_expires_within(payload: dict[str, object], margin: timedelta, now: datet
     expiration = payload.get("Expiration")
     if not expiration:
         return False
-    return datetime.fromisoformat(str(expiration)) - now < margin
+    return _parse_expiration(str(expiration)) - now < margin
+
+
+def _parse_expiration(text: str) -> datetime:
+    # datetime.fromisoformat accepts the "Z" suffix only from Python 3.11.
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    return datetime.fromisoformat(text)
 
 
 class ControllerRequestError(RuntimeError):
@@ -76,14 +85,17 @@ def _post_json(url: str, body: dict[str, object], token: str) -> dict[str, objec
         method="POST",
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
     )
-    for delay in _RETRY_DELAYS:
+    deadline = time.monotonic() + _RETRY_BUDGET
+    delay = 1
+    while True:
         try:
             return _send(request)
         except ControllerRequestError as error:
-            if not error.retryable:
+            remaining = deadline - time.monotonic()
+            if not error.retryable or remaining <= 0:
                 raise
-        time.sleep(delay)
-    return _send(request)
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, _MAX_RETRY_DELAY)
 
 
 def mint_from_controller(controller_address: str, task_token: str) -> dict[str, object]:
@@ -107,7 +119,8 @@ def main(argv: list[str]) -> int:
         return 2
     with open(argv[1], encoding="utf-8") as handle:
         payload = json.load(handle)
-    if key_expires_within(payload, REFRESH_MARGIN, datetime.now(UTC)):
+    # datetime.UTC exists only from Python 3.11.
+    if key_expires_within(payload, REFRESH_MARGIN, datetime.now(timezone.utc)):  # noqa: UP017
         address = os.environ.get(CONTROLLER_ADDRESS_ENV)
         token = os.environ.get(TASK_TOKEN_ENV)
         if not address or not token:

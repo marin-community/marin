@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 # A cached key goes to a task only with more time left than the task's own refresh margin.
 TASK_KEY_REUSE_MARGIN = Duration.from_seconds(REFRESH_MARGIN.total_seconds()) + Duration.from_minutes(10)
+# After a failed mint, the job's requests get the same error for this long, and do not mint again.
+MINT_FAILURE_HOLD = Duration.from_seconds(30)
 
 
 class StorageCredentialMinter(Protocol):
@@ -50,19 +52,42 @@ class StorageCredentialMinter(Protocol):
     ) -> TemporaryS3Credentials: ...
 
 
+@dataclass(frozen=True)
+class _CachedKey:
+    credentials: TemporaryS3Credentials
+    expires_at: Timestamp
+
+
+@dataclass(frozen=True)
+class _MintFailure:
+    code: Code
+    message: str
+    until: Timestamp
+
+
 @dataclass
 class _JobKey:
     lock: threading.Lock = field(default_factory=threading.Lock)
-    credentials: TemporaryS3Credentials | None = None
+    key: _CachedKey | None = None
+    failure: _MintFailure | None = None
+
+    def unused(self, now: Timestamp) -> bool:
+        """Return True when no request is in progress and the entry holds no live key or failure."""
+        if self.lock.locked():
+            return False
+        key_expired = self.key is None or self.key.expires_at <= now
+        failure_expired = self.failure is None or self.failure.until <= now
+        return key_expired and failure_expired
 
 
 class TaskKeyCache:
     """Share one minted CoreWeave S3 key among the tasks of a job.
 
     The tasks of a job start with the same key, so they all ask for a new key at
-    about the same time. The first request mints the key. The other requests wait
-    for it and then use it, until it is within ``TASK_KEY_REUSE_MARGIN`` of
-    expiry.
+    about the same time. The first request mints the key, and the other requests
+    wait for it. They use that key until it is within ``TASK_KEY_REUSE_MARGIN``
+    of expiry. When the mint fails, the waiting requests and the requests of the
+    next ``MINT_FAILURE_HOLD`` get the same error, without a new mint.
     """
 
     def __init__(self) -> None:
@@ -74,30 +99,27 @@ class TaskKeyCache:
             entry = self._jobs.setdefault(job_id, _JobKey())
         with entry.lock:
             now = Timestamp.now()
-            cached = entry.credentials
-            if cached is not None and now.add(TASK_KEY_REUSE_MARGIN) < _expires_at(cached):
-                return cached
-            minted = mint()
+            if entry.key is not None and now.add(TASK_KEY_REUSE_MARGIN) < entry.key.expires_at:
+                return entry.key.credentials
+            if entry.failure is not None and now < entry.failure.until:
+                raise ConnectError(entry.failure.code, entry.failure.message)
+            try:
+                minted = mint()
+            except ConnectError as error:
+                entry.failure = _MintFailure(error.code, error.message, now.add(MINT_FAILURE_HOLD))
+                raise
+            entry.failure = None
             # A key without an expiration cannot be checked for reuse, so it is not kept.
-            entry.credentials = minted if minted.expiration else None
+            entry.key = _CachedKey(minted, _expires_at(minted.expiration)) if minted.expiration else None
         with self._lock:
-            self._remove_unusable(now)
+            for unused_job in [job for job, other in self._jobs.items() if other.unused(now)]:
+                del self._jobs[unused_job]
         return minted
 
-    def _remove_unusable(self, now: Timestamp) -> None:
-        """Remove jobs that have no key or an expired key and no request in progress."""
-        unusable = [
-            job_id
-            for job_id, entry in self._jobs.items()
-            if not entry.lock.locked() and (entry.credentials is None or _expires_at(entry.credentials) <= now)
-        ]
-        for job_id in unusable:
-            del self._jobs[job_id]
 
-
-def _expires_at(credentials: TemporaryS3Credentials) -> Timestamp:
+def _expires_at(expiration: str) -> Timestamp:
     """Parse the RFC 3339 expiration that CoreWeave returns."""
-    return Timestamp.from_seconds(datetime.fromisoformat(credentials.expiration).timestamp())
+    return Timestamp.from_seconds(datetime.fromisoformat(expiration).timestamp())
 
 
 @dataclass(frozen=True, slots=True)
