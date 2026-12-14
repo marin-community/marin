@@ -50,6 +50,7 @@ from marin.evaluation.runner import (
     HostedJudge,
     InferenceBackendFinished,
     LaunchProvenance,
+    SubmittedEvaluation,
     run_with_inference_recovery,
 )
 from marin.evaluation.serving_config import inference_config_for_model
@@ -881,7 +882,10 @@ def test_speculative_pipeline_launch_selects_gpu(tmp_path, monkeypatch):
         return SimpleNamespace(
             group_id=batch.group_id,
             records_prefix=batch.records_prefix,
-            evaluations=tuple(SimpleNamespace(run_id=evaluation.identity.run_id) for evaluation in batch.evaluations),
+            evaluations=tuple(
+                SubmittedEvaluation(evaluation.identity.run_id, evaluation.identity.eval_ref.name)
+                for evaluation in batch.evaluations
+            ),
             job=SimpleNamespace(wait=lambda *, timeout: None),
         )
 
@@ -940,7 +944,10 @@ def test_pipeline_retry_preserves_completed_evaluations(tmp_path, monkeypatch, v
         return SimpleNamespace(
             group_id=batch.group_id,
             records_prefix=batch.records_prefix,
-            evaluations=tuple(SimpleNamespace(run_id=evaluation.identity.run_id) for evaluation in evaluations),
+            evaluations=tuple(
+                SubmittedEvaluation(evaluation.identity.run_id, evaluation.identity.eval_ref.name)
+                for evaluation in evaluations
+            ),
             job=SimpleNamespace(wait=wait, cancel=lambda: cancelled.append(batch.group_id)),
         )
 
@@ -975,6 +982,7 @@ def test_pipeline_retry_preserves_completed_evaluations(tmp_path, monkeypatch, v
 
     if submitted is not None:
         assert submitted["run_ids"] == list(result.run_ids)
+        assert submitted["eval_names"] == result.eval_names
         assert cancelled == [submitted["group_id"]]
     assert len(completed) == (1 if reuse_completed else 2)
     assert (attempts[0] == attempts[1]) == reuse_completed
