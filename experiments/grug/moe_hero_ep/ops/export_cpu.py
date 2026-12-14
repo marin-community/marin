@@ -179,33 +179,29 @@ class CpuCheckpointWeights:
         assert shape is not None
         return int(shape[0])
 
-    def _read_bf16(self, store: ts.TensorStore) -> np.ndarray:
+    def _read_weights(self, store: ts.TensorStore, dtype: ts.dtype = ts.bfloat16) -> np.ndarray:
         size = math.prod(store.shape) * np.dtype(store.dtype.numpy_dtype).itemsize
         record_transfer(size, self.config.checkpoint)
         self.read_bytes += size
-        return ts.cast(store, ts.bfloat16).read().result()
+        return ts.cast(store, dtype).read().result()
 
     def _load_ordinary(self) -> dict[str, np.ndarray]:
         if self._ordinary is None:
-            self._ordinary = {
-                path: self._read_bf16(store)
-                for path, store in self.stores.items()
-                if EXPERT_PATH not in path and path != ROUTER_BIAS_PATH
-            }
             pending = self.pending
-            store = self.stores[ROUTER_BIAS_PATH] if pending is None else pending
-            size = math.prod(store.shape) * np.dtype(store.dtype.numpy_dtype).itemsize
-            record_transfer(size, self.config.checkpoint)
-            self.read_bytes += size
-            if pending is None:
-                self._ordinary[ROUTER_BIAS_PATH] = ts.cast(store, ts.float32).read().result()
-                return self._ordinary
-            # Match apply_qb_betas: use float32 centering before the BF16 cast.
-            pending_bias = pending.read().result()
-            with jax.default_device(jax.devices("cpu")[0]):
-                bias = -jnp.asarray(pending_bias, dtype=jnp.float32)
-                bias = bias - jnp.mean(bias, axis=-1, keepdims=True)
-                self._ordinary[ROUTER_BIAS_PATH] = np.asarray(bias.astype(jnp.bfloat16))
+            self._ordinary = {
+                path: self._read_weights(
+                    store, ts.float32 if pending is None and path == ROUTER_BIAS_PATH else ts.bfloat16
+                )
+                for path, store in self.stores.items()
+                if EXPERT_PATH not in path
+            }
+            if pending is not None:
+                # Match apply_qb_betas: use float32 centering before the BF16 cast.
+                pending_bias = self._read_weights(pending, ts.float32)
+                with jax.default_device(jax.devices("cpu")[0]):
+                    bias = -jnp.asarray(pending_bias, dtype=jnp.float32)
+                    bias = bias - jnp.mean(bias, axis=-1, keepdims=True)
+                    self._ordinary[ROUTER_BIAS_PATH] = np.asarray(bias.astype(jnp.bfloat16))
         return self._ordinary
 
     def _weight(self, spec: InferenceWeightSpec) -> np.ndarray:
@@ -221,7 +217,7 @@ class CpuCheckpointWeights:
                 store = self.stores[spec.path]
                 stop = min(start + self.layer_chunk(spec.path), store.shape[0])
                 logger.info("Read expert block %s layers [%d, %d)", spec.path, start, stop)
-                self._expert_block = self._read_bf16(store[start:stop])
+                self._expert_block = self._read_weights(store[start:stop])
                 self._expert_key = key
                 self.expert_blocks_read += 1
             assert self._expert_block is not None
