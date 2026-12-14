@@ -348,6 +348,9 @@ def _big_mochi_preset() -> Preset:
     config = base.recipe.config.merge(
         RecipePatch(
             environment=environment,
+            trainer=sections.Trainer(
+                policy=sections.Policy(megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024))
+            ),
             generator=sections.Generator(
                 gpu_memory_utilization=0.80,
                 error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),

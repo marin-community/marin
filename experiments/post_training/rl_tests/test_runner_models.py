@@ -404,7 +404,9 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     source_launch = yaml.safe_load(materialized_config(pilot, prefix).launch_config_yaml)
     assert source_launch["artifacts"]["checkpoint_root"] == f"{run_output}/checkpoints"
     assert source_launch["artifacts"]["export_root"] == f"{run_output}/exports"
-    assert source_launch["skyrl"]["trainer"]["rollout_buffer"]["groups_per_family"] == {
+    source_trainer = source_launch["skyrl"]["trainer"]
+    assert source_trainer["policy"]["megatron_config"]["output_projection_chunk_size"] == 1024
+    assert source_trainer["rollout_buffer"]["groups_per_family"] == {
         "calibforge": 6,
         "if_calendar": 5,
         "ifeval": 5,
@@ -440,7 +442,7 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     assert relocked_launch["inputs"]["starting_checkpoint"]["uri"] == str(checkpoint)
     assert scaled_launch["inputs"]["train_data"] == source_launch["inputs"]["train_data"]
     assert relocked_launch["inputs"]["train_data"] != source_launch["inputs"]["train_data"]
-    source_trainer, scaled_trainer = (launch["skyrl"]["trainer"] for launch in (source_launch, scaled_launch))
+    scaled_trainer = scaled_launch["skyrl"]["trainer"]
     assert scaled_trainer["placement"] == source_trainer["placement"]
     assert scaled_trainer["policy"]["megatron_config"] == source_trainer["policy"]["megatron_config"]
 

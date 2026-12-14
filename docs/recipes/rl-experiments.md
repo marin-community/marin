@@ -102,8 +102,9 @@ The six-family pilot lock `2026.12.14.1406668` has 2,000 training tasks. The ful
 the version-3 IFEval paragraph-count and repeat-prompt tasks, and the 106 STEM MCQA tasks with a
 grader template that requires doubled braces.
 
-CalibForge uses `DAYTONA_RL_API_KEY` and limits turns to 45 minutes within a 60-minute attempt. Plan
-a fresh three-rack pilot for five updates and use an immutable `RUN_VERSION`.
+The Megatron learner projects logits in 1,024-token chunks. CalibForge uses `DAYTONA_RL_API_KEY` and
+limits turns to 45 minutes within a 60-minute attempt. Plan a fresh three-rack pilot for five updates
+and use an immutable `RUN_VERSION`.
 
 ```bash
 uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot \
