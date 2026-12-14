@@ -88,14 +88,17 @@ ONE_RACK = Layout(
 )
 
 
+_INFERENCE_ENGINE_GPUS = 16
+
+
 def _multi_rack_layout(name: str, *, racks: int, batch_size: int) -> Layout:
     # One rack trains the policy. Each remaining rack hosts four 16-GPU engines.
     plan = replace(
         _ONE_RACK_PLAN,
         policy_num_nodes=16,
         num_inference_engines=4 * (racks - 1),
-        inference_engine_data_parallel_size=16,
-        inference_engine_expert_parallel_size=16,
+        inference_engine_data_parallel_size=_INFERENCE_ENGINE_GPUS,
+        inference_engine_expert_parallel_size=_INFERENCE_ENGINE_GPUS,
         train_batch_size=batch_size,
         policy_mini_batch_size=batch_size,
     )
@@ -308,8 +311,8 @@ def long_context_preset(layout: Layout, entrypoint: RLEntrypoint) -> Preset:
     assert isinstance(layout.workload, Training)
     plan = replace(
         layout.workload.plan,
-        inference_engine_expert_parallel_size=16,
-        inference_engine_data_parallel_size=16,
+        inference_engine_expert_parallel_size=_INFERENCE_ENGINE_GPUS,
+        inference_engine_data_parallel_size=_INFERENCE_ENGINE_GPUS,
         entrypoint=entrypoint.value,
     )
     layout = replace(layout, workload=Training(plan, policy_strict_spread_pg=True), priority="batch")
