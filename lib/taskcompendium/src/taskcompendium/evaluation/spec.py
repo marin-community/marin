@@ -118,7 +118,7 @@ class EpisodeInputs(EvaluationModel):
     memory_mb: int | None = Field(default=None, gt=0)
     storage_mb: int | None = Field(default=None, gt=0)
     gpus: int = Field(default=0, ge=0)
-    network: NetworkPolicy
+    network: NetworkPolicy | None = None
 
 
 class ShellAgent(EvaluationModel):

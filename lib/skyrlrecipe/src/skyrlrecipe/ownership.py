@@ -30,6 +30,7 @@ LAUNCH_PATHS = frozenset(
         "trainer.ref.model.tokenizer_revision",
         "generator.engine_init_kwargs.served_model_name",
         "generator.trajectory_retention.output_path",
+        "generator.loop_judge.trace_root",
     }
 )
 

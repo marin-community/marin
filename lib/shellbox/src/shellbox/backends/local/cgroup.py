@@ -38,8 +38,13 @@ def check_cgroup_parent(parent: Path) -> None:
         raise UnsupportedMachineSpec("Local process containment requires a delegated cgroup v2 directory")
     if parent.stat().st_dev != CGROUP_ROOT.stat().st_dev:
         raise UnsupportedMachineSpec("The delegated parent must be on the cgroup v2 filesystem")
-    if not os.access(parent / CGROUP_KILL_FILE, os.W_OK):
-        raise UnsupportedMachineSpec("Local cgroup cleanup requires writable kernel cgroup.kill support")
+    # User-namespaced containers (e.g. Kubernetes hostUsers: false) keep the
+    # container root's cgroup.kill owned by unmapped host root so the container
+    # cannot kill its own root group, while child groups created by mkdir get
+    # writable cgroup.kill. Check kernel support here and writability on each
+    # child group in LocalCgroupPool.acquire.
+    if not (parent / CGROUP_KILL_FILE).is_file():
+        raise UnsupportedMachineSpec("Local cgroup cleanup requires kernel cgroup.kill support")
     current = _current_cgroup()
     if not current.is_relative_to(CGROUP_ROOT):
         raise UnsupportedMachineSpec("The worker's cgroup is outside its mounted cgroup hierarchy")
@@ -58,25 +63,6 @@ def cgroup_limits_applied(path: Path, *, cpus: int, memory_mb: int) -> bool:
     except (OSError, ValueError) as error:
         logger.warning("Cannot read back limits in %s: %s", path, error)
         return False
-
-
-def probe_cgroup_limits(parent: Path, *, cpus: int = 1, memory_mb: int = 1024) -> bool:
-    """Create a throwaway machine cgroup and verify the kernel applied its limits.
-
-    Container scopes cannot enable domain controllers while the worker's own
-    process stays inside them (cgroup v2's no-internal-process rule), and some
-    runtimes also refuse the memory controller outright. Readback catches
-    limit writes that only logged a warning.
-    """
-    try:
-        cgroup = LocalCgroupPool(parent, max_idle=0).acquire(cpus=cpus, memory_mb=memory_mb)
-    except (OSError, UnsupportedMachineSpec) as error:
-        logger.warning("Cannot probe cgroup limits under %s: %s", parent, error)
-        return False
-    try:
-        return cgroup_limits_applied(cgroup.path, cpus=cpus, memory_mb=memory_mb)
-    finally:
-        cgroup.close_if_empty()
 
 
 def _delegation_target(current: Path) -> tuple[Path, Path | None]:
@@ -140,9 +126,6 @@ def delegated_cgroup_parent() -> Path | None:
         return None
     if leaf is not None:
         _move_worker_processes(current, leaf)
-    if probe_cgroup_limits(parent):
-        return parent
-    logger.warning("Cgroup delegation %s cannot enforce cpu/memory limits; using it for containment only", parent)
     return parent
 
 
@@ -241,8 +224,8 @@ class LocalCgroupPool:
             path = self.parent / f"shellbox-{uuid4().hex}"
             path.mkdir()
             try:
-                if not (path / CGROUP_KILL_FILE).is_file():
-                    raise UnsupportedMachineSpec("Local cgroup cleanup requires kernel cgroup.kill support")
+                if not os.access(path / CGROUP_KILL_FILE, os.W_OK):
+                    raise UnsupportedMachineSpec("Local cgroup cleanup requires writable kernel cgroup.kill support")
                 _apply_resource_limits(self.parent, path, cpus=cpus, memory_mb=memory_mb)
             except BaseException:
                 path.rmdir()

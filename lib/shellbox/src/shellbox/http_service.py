@@ -4,18 +4,19 @@
 """Expose a bounded host HTTP capability inside a machine without network egress."""
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from shellbox import http_service_guest
-from shellbox.machine import Command, Machine, ProcessMachine, ProcessSession, UnsupportedMachineSpec
+from shellbox.machine import Command, Machine, MachineCapability, ProcessMachine, ProcessSession, UnsupportedMachineSpec
 from shellbox.process_session import finish_owned, own_cleanup
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,10 @@ WIRE_LIMIT = http_service_guest.WIRE_LIMIT
 TRANSPORT_TIMEOUT = 30
 CLEANUP_TIMEOUT = 5
 ENDED_STDERR_BYTES = 2048
+HTTP_SERVICE_CAPABILITIES = (
+    MachineCapability.PERSISTENT_PROCESS | MachineCapability.PYTHON | MachineCapability.ISOLATED_LOOPBACK
+)
+"""Requirements for exposing a host capability only in the requesting guest's network namespace."""
 
 
 class HttpServiceEnded(ConnectionError):
@@ -217,15 +222,19 @@ async def forward_http_posts(
     routes: Mapping[str, str],
     headers: Mapping[str, str],
     timeout: float,
+    rewrite_body: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
 ) -> AsyncIterator[None]:
-    """Forward only the declared POST routes using host-supplied headers."""
+    """Forward only the declared POST routes using host-supplied headers, optionally rewriting each JSON body."""
     async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=headers) as client:
 
         async def forward(request: HttpRequest) -> HttpResponse:
             target = routes.get(request.path)
             if request.method != "POST" or target is None:
                 return HttpResponse(404, b"{}")
-            async with client.stream("POST", upstream.rstrip("/") + target, content=request.body) as response:
+            content = request.body
+            if rewrite_body is not None:
+                content = json.dumps(rewrite_body(request.path, json.loads(content))).encode()
+            async with client.stream("POST", upstream.rstrip("/") + target, content=content) as response:
                 if not response.is_success:
                     return HttpResponse(response.status_code, b'{"error":"upstream request failed"}')
                 body = bytearray()

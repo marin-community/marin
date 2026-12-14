@@ -42,6 +42,7 @@ from marin.inference.backend import OPENAI_API_SUFFIX, ModelSpec
 from marin.inference.broker import InferenceBroker
 from marin.inference.chat_template_protocol import protocol_for_chat_template
 from marin.inference.config import (
+    INFERENCE_JOB_TAGS,
     VLLM_DATA_PARALLEL_SIZE_FLAGS,
     BrokerConfig,
     EffectiveServing,
@@ -862,6 +863,7 @@ def _start_direct_inference(
             max_retries_preemption=iris.max_retries_preemption,
             max_task_failures=iris.max_retries_failure,
             priority=iris.priority,
+            tags=INFERENCE_JOB_TAGS,
         )
     )
     try:
@@ -1004,6 +1006,7 @@ def _submit_broker_workers(
                     max_retries_preemption=broker.max_retries_preemption,
                     max_task_failures=broker.max_retries_failure,
                     priority=iris.priority,
+                    tags=INFERENCE_JOB_TAGS,
                 )
             )
             cleanup.callback(_terminate_job, job)
@@ -1120,6 +1123,7 @@ def _start_brokered_inference(
                 max_concurrency=_BROKER_ACTOR_MAX_CONCURRENCY,
                 max_task_retries=0,
                 priority=iris.priority,
+                tags=INFERENCE_JOB_TAGS,
             ),
         )
         broker_handle = broker_group.wait_ready(count=1, timeout=broker.broker_ready_timeout_seconds)[0]

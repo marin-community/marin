@@ -30,12 +30,12 @@ cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 
 | Preset | What it measures | Default work and estimated cost | Evaluation and gate | When to use it | Ran on GPU |
 |---|---|---|---|---| --- |
-| Snowball `train-long` | Full training and checkpoint quality | 40 H100s, 100 updates by default, hours to days. Check the plan and use the reported GPU-hours for cost. | EvalLite at step 0 and every 10 updates. Evaluation coverage invariants, without a calibrated control comparison. | Train a release candidate with checkpoint recovery and durable HF export. | Ran with a five-step SFT initializer and two RL updates |
-| Snowball `train-long-checkpoint-eval` | Full training with agentic checkpoint evaluation | 40 H100s, 100 updates by default, hours to days plus Daytona sandbox costs. | EvalLite and agentic cohorts at each checkpoint evaluation. Coverage invariants without a calibrated control comparison. | Qualify training weights on the [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts). Requires the [Daytona evaluation account and sandbox capacity](#agentic-checkpoint-evaluation). | CPU plan only |
+| Snowball `train-long` | Full training and checkpoint quality | 40 H100s, 100 updates by default, about 6 hours in a 12-hour job; continue a longer run with `--resume`. Check the plan and use the reported GPU-hours for cost. | EvalLite at step 0 and every 10 updates. Evaluation coverage invariants, without a calibrated control comparison. | Train a release candidate with checkpoint recovery and durable HF export. | Ran with a five-step SFT initializer and two RL updates |
+| Snowball `train-long-checkpoint-eval` | Full training with agentic checkpoint evaluation | 40 H100s, 100 updates by default, about 14 hours in a 24-hour job, plus Daytona sandbox costs. | EvalLite and agentic cohorts at each checkpoint evaluation. Coverage invariants without a calibrated control comparison. | Qualify training weights on the [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts). Requires [Daytona training and evaluation credentials and sandbox capacity](#agentic-checkpoint-evaluation). | CPU plan only |
 
 Mochi RL starts from the production SFT step-400407 export and its pinned Hugging Face tokenizer.
 Use `--sft PRESET` to build a starting model or `--init NAME@VERSION` to use a published model.
-Mochi’s medium presets run two updates and its long presets run up to 10,000 updates.
+Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn long presets run 120 and the agentic long presets run 30, each inside a 48-hour job.
 A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-checkpoint-eval` adds agent episodes to checkpoint evaluation.
 
 | Mochi preset | When to use it | Layout | Ran on GPU |
@@ -68,22 +68,25 @@ Detached launches use the trainer’s rolling checkpoint window.
 The 40-H100 `train-long` preset packs samples across two Megatron context ranks. The agentic
 campaign layout splits a 102,400-token request into 20,480 packed token positions per context rank.
 
-`train-medium-tools` runs Linux tasks and image graders on Daytona sandboxes in the RL organization, so set
-`DAYTONA_RL_API_KEY`.
+`train-medium-tools` runs Linux tasks and image graders in the Daytona RL organization.
+Save the RL organization's key as `DAYTONA_RL_API_KEY` in the
+[job secrets directory](../tutorials/installation.md#credentials-for-iris-jobs)
+on the machine that submits the run.
 
 ### Task selection and native resume
 
-Pass `--tasks NAME@VERSION` for a mixed preset. Both task families must be present,
+Pass `--tasks NAME` for a mixed preset. Both task families must be present,
 and training rows must be disjoint from the held-out evaluation. The
 [selection README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections)
-records the composition of the published mixed selection.
+links to the mixed selection recipe and release record; the published manifest
+records its exact composition.
 
 Use `--resume NAME@VERSION` with checkpointing enabled to restore the newest retained recovery
 checkpoint and its original model identity from a run that has stopped. A running source's
 rolling cleanup can remove the checkpoint after you pin it. The source needs an immutable
 version and a retained native checkpoint. `--init` starts from published weights and is mutually
 exclusive with `--resume`. Set `SOURCE_RUN` to the source run's artifact name and version from its plan,
-and `TASK_SELECTION` to a published mixed selection's `NAME@VERSION`.
+and `TASK_SELECTION` to a mixed selection with a checked-in lock.
 
 ```bash
 uv run python -m experiments.post_training.mochi_rl \
@@ -103,6 +106,33 @@ MARIN_PREFIX=s3://marin-us-east-02a/marin \
   --preset train-long --sft openthoughts-32k-4node --version 2026.11.19.1 --plan
 uv run python -m experiments.post_training.mochi_rl \
   --preset train-medium --sft mixture-262k-176node --version 2026.11.19.1 --plan
+```
+
+### Validate on held-out curriculum prompts
+
+`train-long-agentic-curriculum` runs the agentic RL stage of the long loop for a fixed update
+count: 72 updates for Mochi at 32 × 8 and 36 for Snowball at 64 × 8, the same 2,304 prompt groups
+as the [Experiment 4 RL reference](https://github.com/marin-community/marin/issues/11337#issuecomment-7056588184).
+It samples 200 prompts uniformly from the `--tasks` training selection with the preset seed and
+removes every task that shares a task or prompt identity with them. The derived selection records
+its parent, seed, population and held-out task IDs, and both training and validation read it.
+
+The preset evaluates the held-out prompts every 3 updates with one answer per prompt and saves a
+checkpoint at each evaluation. The best checkpoint maximizes the arithmetic mean of the last three
+evaluations; every evaluation in the window must meet the 99% coverage requirement, the earlier
+checkpoint wins ties, and the window survives a restart. If a restart skips an evaluation, the window
+starts over, so it never spans a gap. The run keeps the best checkpoint and the
+rolling resume checkpoints, and exports the best one.
+
+Because the holdout comes from each run's own selection, scores are comparable only between runs
+on the same `--tasks` selection. Training also drops the agentic family-balanced batch mix: the
+remainder's per-family counts cannot guarantee the full mix's rollout pools. The preset owns its
+checkpoint and export policy, so it refuses `--checkpoints`, `--checkpoint-every` and `--export`.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl \
+  --preset train-long-agentic-curriculum --sft mixture-262k-176node \
+  --tasks "$TASK_SELECTION" --version 2026.12.01.1 --plan
 ```
 
 ### Convert released agent tasks
@@ -126,23 +156,26 @@ The agentic preset's graph writes an `attempts.json` receipt with the snapshot's
 The extractor snapshots the run's full attempt store, including trial records from earlier retries
 at that location. The key identifies the run location and the stopped native attempt.
 
-From a clean commit, run `skip --selection NAME@VERSION --attempts ADDRESS... --version YYYY.MM.DD.N`
-to publish a skip list. A task qualifies after two attempts with a failed setup command or verifier
-reward or result error with test output, provided the task has no graded attempt. When two distinct
-qualifying tasks share an image and setup, the list includes the other tasks in that environment.
-`--release FILE` clears entries for tasks whose content has changed.
-Pin the resulting `skip.parquet` under the selection recipe's `exclusions` with format `task_digest`.
-Selection matches the exact task revision and counts these exclusions separately from held-out overlap.
-Released inputs also pin an attempts record. The probe selection must use the same input digest,
-and at least 90% of 50 or more distinct probed tasks must have a graded attempt.
+Run `skip --selection NAME --attempts ADDRESS...` from a clean commit. Two attempts
+with a task-attributed setup failure or a recognized verifier error with test output
+qualify a task with no graded attempt. Two qualifying
+tasks with the same image and setup include the other tasks in that environment.
+Identical inputs reuse the published version.
+
+A bare name uses the version in base or native attempts. Curriculum holdouts use the
+checkout lock. Pass `NAME@VERSION` for an older holdout's parent. Lists store the
+matching base rows. `--release FILE` compares repaired content for the current list.
+Earlier lists still apply to their stored digests. Refresh the repaired source pin and
+[lock the task set](../references/task-curation.md#define-and-lock-a-task-set)
+to apply the lists after sampling and record the skipped IDs in the summary.
 
 ## The loop
 
 1. [Curate tasks](../references/task-curation.md#run-a-campaign) into an admitted corpus.
-2. [Publish a selection](../references/task-curation.md#rebuild-a-snowball-training-selection)
+2. [Publish a selection](../references/task-curation.md#define-and-lock-a-task-set)
    at an immutable version with the required evaluation exclusions.
 3. [Run a preset](#which-experiment-to-run): use `data-short` then `data-medium` with
-   `--tasks NAME@VERSION`, or choose the preset for the change.
+   `--tasks NAME`, or choose the preset for the change.
 4. Read the [verdict](#compare-with-controls) for a gated run. For `learning-medium`,
    `data-medium`, `train-long` and `train-long-checkpoint-eval`, open the dashboard row in `rl_progress_url`.
 
@@ -184,7 +217,7 @@ The run's artifact version identifies its storage format.
 Submission without `--wait` returns 0 when accepted. A terminal invocation returns 0 for PASS
 or successful ungated completion, 1 for FAIL, 2 for INVALID, 3 for an unexpected error, failed
 coordinator or unavailable required verdict, and 4 for refusal before execution.
-Set `WANDB_API_KEY` before submission. `WANDB_ENTITY` selects the team and defaults to
+Provide the [W&B secret file](../tutorials/installation.md#credentials-for-iris-jobs) before submission. `WANDB_ENTITY` selects the team and defaults to
 `marin-community`. The `marin-rl` project uses the run-index ID as the run name and group, and the
 native attempt ID as the W&B ID.
 
@@ -285,9 +318,11 @@ about 119,400 KV tokens per inference GPU in the five-update trial. Use `--set g
 to run plain decoding. Also set `--set generator.gpu_memory_utilization=0.75` to
 reproduce the previous one-rack serving budget. Three-rack presets use plain decoding.
 
-Set `TASK_SELECTION` to a published `NAME@VERSION`. Custom selections must use the default development panel (`recipe.heldout`)
-and record the complete frozen EvalLite in their recipe's `exclusions`. The builder checks those recorded inputs.
-Create an immutable candidate through [task curation](../references/task-curation.md#final-task-selection).
+Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published version of that locked set.
+Custom selections must use the default development panel (`recipe.heldout`) or record the default selection's
+`full_validation.parquet` in their recipe's `exclusions`, and must record the complete frozen EvalLite in `exclusions`.
+The builder checks those recorded inputs. Create an immutable candidate through
+[task curation](../references/task-curation.md#define-and-lock-a-task-set).
 Selections with AI-judged tasks are refused before submission.
 
 `--init NAME@VERSION` on `learning-medium` or either train-long preset starts from a published initializer
@@ -419,9 +454,10 @@ The dashboards are available through the [RL Grafana dashboard](https://grafana.
 
 `train-long-checkpoint-eval` uses the pinned
 [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts).
-Set `DAYTONA_EVAL_API_KEY` before submitting. The cohorts share SkyRL's
-evaluation pool with EvalLite. Daytona builds their task environments in
-declarative mode, and Terminus-2 evaluates the same frozen policy as EvalLite.
+Use separate credential files for training (`DAYTONA_RL_API_KEY`) and checkpoint evaluation (`DAYTONA_EVAL_API_KEY`).
+Both phases use the same backend order. The cohorts share SkyRL's evaluation pool with EvalLite.
+Daytona builds their task environments in declarative mode, and Terminus-2 evaluates the same
+frozen policy as EvalLite.
 
 A checkpoint is eligible when it attempts every task and scores at least 99% of the EvalLite
 active set and 90% of each agentic cohort. `eval/all` weights verifier scores by the number

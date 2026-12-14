@@ -48,15 +48,17 @@ import click
 import requests
 from click.core import ParameterSource
 from fray.iris_backend import FrayIrisClient, convert_constraints, convert_resources, resolve_coscheduling
-from fray.types import ANY_REGION, GpuConfig, ResourceConfig, create_environment
+from fray.types import ANY_REGION, GpuConfig, JobTags, ResourceConfig, create_environment
 from iris.cli.connect import connect_controller
 from iris.cli.job import build_tpu_alternatives, parse_gpu_spec
+from iris.cli.tracking import description_option, tracking_options
 from iris.client.client import IrisClient, Job
 from iris.cluster.controller.auth import MAX_ENDPOINT_TOKEN_TTL_SECONDS
 from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
     Entrypoint,
     EnvironmentSpec,
+    JobCategory,
     is_job_finished,
 )
 from iris.rpc import job_pb2
@@ -83,6 +85,7 @@ from marin.inference.config import (
     VllmSource,
     load_vllm_metric_family_additions,
     normalize_vllm_option,
+    parse_tokenizer_spec,
 )
 from marin.inference.iris import IrisServiceConfig, run_iris_service
 from marin.inference.iris_tpu_vllm import RAY_PORTS
@@ -101,6 +104,15 @@ _ENDPOINT_READY_POLL_SECONDS = 5.0
 _BROKER_WORKER_TIMEOUT_FRACTION = 0.9
 _BROKER_LEASE_TIMEOUT_FRACTION = 0.95
 _MAX_CAPABILITY_TTL_HOURS = MAX_ENDPOINT_TOKEN_TTL_SECONDS / 3600
+
+# vLLM flags whose values belong to a top-level serving option. Passing one through
+# --vllm-arg leaves the matching ServedModelConfig field unset, so vLLM and the serving
+# worker disagree about the model name or tokenizer.
+_VLLM_ARG_OWNED_OPTIONS = {
+    "--served-model-name": "Use --served-model-name, not --vllm-arg=--served-model-name.",
+    "--tokenizer": "Use --tokenizer, not --vllm-arg=--tokenizer.",
+    "--tokenizer-revision": "Use --tokenizer, not --vllm-arg=--tokenizer-revision.",
+}
 
 # Options that only mean something to one backend, by Click parameter name. Passing one to the
 # other backend is a mistake worth failing on, but several carry non-None defaults, so only a
@@ -128,6 +140,14 @@ def reject_backend_options(backend: str, options: dict[str, str]) -> None:
     typed = [flag for name, flag in options.items() if ctx.get_parameter_source(name) == ParameterSource.COMMANDLINE]
     if typed:
         raise click.ClickException(f"{', '.join(typed)} cannot be used with --backend {backend}.")
+
+
+def parse_tokenizer_option(spec: str | None) -> tuple[str | None, str | None]:
+    """Parse a ``--tokenizer`` value, reporting an invalid spec as a CLI error."""
+    try:
+        return parse_tokenizer_spec(spec)
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
 
 
 @dataclass(frozen=True)
@@ -288,6 +308,7 @@ def _prepared_direct_service(
     workspace_dir: Path | None,
     client: IrisClient,
     secrets: dict[str, str],
+    tags: JobTags,
 ) -> IrisServiceConfig:
     regions = placement.regions
     if not placement.target_cluster and (
@@ -315,6 +336,7 @@ def _prepared_direct_service(
             replace(service.iris, worker_resources=placement),
             client=FrayIrisClient.from_iris_client(client),
             environment=environment,
+            tags=tags,
         )
     except ModelPreparationError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -449,6 +471,14 @@ def _wait_and_report_endpoint(
 @click.option("--name", default=None, help="Iris job name (default: derived from the model).")
 @click.option("--endpoint-name", default=None, help="Endpoint name to register (default: /serve/<job-name>).")
 @click.option("--chat-template", default=None, help="Jinja chat template: local file path or http(s) URL.")
+@click.option(
+    "--tokenizer",
+    default=None,
+    metavar="ORG/TOKENIZER[@REVISION]",
+    help="Tokenizer to load instead of the weights directory: an HF repo id or workspace-relative directory, "
+    "optionally pinned with @revision. Use for exports that ship without tokenizer files; it also supplies "
+    "the tool chat template.",
+)
 @click.option(
     "--max-model-len",
     type=int,
@@ -586,6 +616,8 @@ def _wait_and_report_endpoint(
     help="Seconds the client waits for the endpoint to register; on --backend vllm it also bounds "
     "the in-job server boot.",
 )
+@tracking_options
+@description_option
 def main(
     model: str,
     backend: str,
@@ -597,6 +629,7 @@ def main(
     name: str | None,
     endpoint_name: str | None,
     chat_template: str | None,
+    tokenizer: str | None,
     max_model_len: int | None,
     max_num_batched_tokens: int,
     max_seqs: int,
@@ -632,6 +665,9 @@ def main(
     dry_run: bool,
     wait: bool,
     wait_timeout: float,
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
+    description: str | None,
 ) -> None:
     """Serve MODEL (an HF id or gs:// path) on an Iris TPU or GPU slice."""
     logging.basicConfig(level=logging.INFO, format="[marin-serve] %(message)s")
@@ -660,11 +696,13 @@ def main(
     if not no_timeout and timeout_hours <= 0:
         raise click.ClickException("--timeout-hours must be positive; use --no-timeout for a persistent endpoint.")
     server_timeout_hours = None if no_timeout else timeout_hours
-    if any(normalize_vllm_option(arg.partition("=")[0]) == "--served-model-name" for arg in vllm_args):
-        # vLLM would answer to the new name while the dashboard kept sending the old one.
-        raise click.ClickException("Use --served-model-name, not --vllm-arg=--served-model-name.")
+    for arg in vllm_args:
+        guidance = _VLLM_ARG_OWNED_OPTIONS.get(normalize_vllm_option(arg.partition("=")[0]))
+        if guidance is not None:
+            raise click.ClickException(guidance)
 
     extra_metric_families = load_vllm_metric_family_additions(vllm_metrics_config)
+    tokenizer_source, tokenizer_revision = parse_tokenizer_option(tokenizer)
 
     vllm_source_enum = VllmSource.MARIN_FORK if vllm_source == "marin-fork" else VllmSource.UPSTREAM
     plan = _resolve_serving_plan(
@@ -759,6 +797,8 @@ def main(
     model_config = ServedModelConfig(
         weights=model,
         api_model=served_model_name,
+        tokenizer=tokenizer_source,
+        tokenizer_revision=tokenizer_revision,
         dtype=dtype,
         max_model_len=max_model_len,
         tensor_parallel_size=tensor_parallel_size,
@@ -824,6 +864,8 @@ def main(
         click.echo(f"ports (Iris allocates values per host): {ports}")
         return
 
+    # The preparation jobs and the service job are all root jobs, so each is given the launch's tags.
+    tags = JobTags(category=tracking_category or JobCategory.INFERENCE, gh_issue=tracking_gh_issue)
     endpoint_cluster = cluster if controller is None else None
     with connect_controller(cluster_name=endpoint_cluster, controller_url=controller) as endpoint_info:
         controller_url = endpoint_info.url
@@ -831,7 +873,7 @@ def main(
         click.echo(f"Using controller {controller_url}")
         with IrisClient.remote(controller_url, workspace=workspace_dir, credentials=endpoint_info.credentials) as client:
             if not brokered:
-                service = _prepared_direct_service(service, submission_resources, workspace_dir, client, secrets)
+                service = _prepared_direct_service(service, submission_resources, workspace_dir, client, secrets, tags)
             job = client.submit(
                 entrypoint=Entrypoint.from_callable(run_iris_service, service),
                 name=job_name,
@@ -845,6 +887,8 @@ def main(
                 max_retries_preemption=max_retries_preemption,
                 task_image=None if brokered else task_image,
                 priority_band=iris_config.priority,
+                tags=job_pb2.JobTags(category=tags.category, gh_issue=tags.gh_issue),
+                description=description,
             )
             proxy_url = client.resolve_endpoint(endpoint)
             click.echo("")

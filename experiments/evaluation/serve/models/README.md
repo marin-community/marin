@@ -51,7 +51,8 @@ serve:                          # ServeConfig -> model-server behavior
   vllm_use_flashinfer_sampler: null # VLLM_USE_FLASHINFER_SAMPLER; false uses the built-in sampler
   vllm_use_nccl_symm_mem: null  # VLLM_USE_NCCL_SYMM_MEM; all-reduce, all-gather and reduce-scatter
   vllm_source: null             # GPU default is marin_fork; upstream requires vllm_version
-  vllm_version: null            # exact upstream PyPI version, e.g. "0.29.0"
+  vllm_version: null            # exact upstream version, e.g. "0.29.0"
+  vllm_nightly: null            # {commit, torch_backend, cuda_toolchain_version} for an unreleased vllm_version
   vllm_plugin_requirements: []  # pinned packages installed with GPU vLLM in its isolated environment
   vllm_extra_args: ["--enable-prefix-caching"]   # escape hatch for flags without a typed field
   chat_template: null           # jinja served in place of the tokenizer's own
@@ -78,6 +79,24 @@ For a GPU model whose architecture is supplied by a vLLM plugin, set `vllm_sourc
 an exact `vllm_version`, and a plugin requirement pinned to a release or commit. These fields are
 part of the model catalog and the recorded effective serving configuration. The plugin is installed
 in the same isolated environment as vLLM; TPU serving does not accept these GPU-specific settings.
+
+Workspace tool-call parsers live in `experiments/evaluation/serve/vllm_plugins/`. Pass the parser's
+repository-relative path with `--tool-parser-plugin` in `vllm_extra_args` and select its registered
+name with `tool_call_parser`. Iris starts vLLM at the workspace root. vLLM fails to start if the file
+is missing or the parser name is unregistered.
+
+The configuration digest hashes the parser path and name, leaving the file contents outside the
+digest. Give behavior changes a new file path and registered parser name so evaluations record a
+new configuration digest.
+
+A GPU model that needs upstream support not yet in a vLLM release can pin a nightly build. Set
+`vllm_source: upstream`, `vllm_nightly.commit` to the full upstream `main` commit,
+`vllm_nightly.torch_backend` to the CUDA build its wheels target (for example `cu132`),
+`vllm_nightly.cuda_toolchain_version` to the CUDA toolkit that PyTorch build pins (for example
+`13.2.78` for `torch==2.14.0+cu132`), and
+`vllm_version` to the exact version that commit's index at `https://wheels.vllm.ai/<commit>/vllm/`
+publishes, for example `0.34.1rc1.dev13+g12eb1d4ee`. Not every `main` commit has published wheels;
+pick one whose index exists. Replace the pin with a release once one includes the support.
 
 ## vLLM eager execution
 
@@ -171,6 +190,20 @@ and reports resolved settings under `serving` after endpoint startup; `serving.e
 when startup did not produce an endpoint. Multi-node support and context capacity depend on the
 pinned vLLM version and model architecture and must be checked on the target hardware.
 
+## Serve a checkpoint without tokenizer files
+
+For an export without tokenizer files, pass a Hugging Face tokenizer to
+`marin-serve iris`. Append `@revision` to pin the tokenizer.
+
+```bash
+uv run marin-serve iris s3://my-bucket/export --gpu H100x8 \
+  --tokenizer 'org/tokenizer@<commit-sha>'
+```
+
+The tokenizer supplies the tool chat template unless `--chat-template` overrides it. Both backends
+accept it: `--backend levanter` converts the weights with the named tokenizer instead of expecting
+tokenizer files beside the checkpoint.
+
 ## Session routing for native vLLM DP
 
 `marin-serve local` and `marin-serve iris` accept `--session-router`. With prefix caching enabled,
@@ -208,9 +241,9 @@ TPU data parallelism:
   `vllm-router` as on GPU.
 - Large models (such as Snowball 67B on `v5p-8`) need `--memory 400g` and `--wait-timeout 3600`.
   With the `64g` default, the ranks can run out of memory while they load weights at the same time.
-- Pass an HF repo ID, not a `gs://` or `s3://` URI. With a URI, the ranks race to rewrite the same
-  `tokenizer.json`. If you need a URI, also pass
-  `--vllm-arg=--tokenizer=<HF repo>` and `--vllm-arg=--tokenizer-revision=<sha>`.
+- Prefer an HF repo ID for weights. For `gs://` or `s3://` weights,
+  [pass a separate tokenizer](#serve-a-checkpoint-without-tokenizer-files) to avoid ranks
+  racing to rewrite the same `tokenizer.json`.
 - `LMCache` does not work on TPU. Use `TPUOffloadConnector` for host-RAM prefix caching.
 
 Capability URLs (`https://iris.oa.dev/proxy/t/<token>/serve.<name>/...`) pass `X-Session-ID`

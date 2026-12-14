@@ -1,11 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Resolve a finelog VM's internal IP and query it over Direct VPC egress.
+"""Query a cluster's finelog instance over a direct HTTP(S) URL or GCE internal IP.
 
-finelog's cidr auth layer admits the RFC1918 ranges, so the query carries no
-token. Discovery is a GCE instance lookup, so it holds while the monitored
-cluster's controller is down.
+When ``target.finelog_url`` is configured, requests connect directly to that base
+URL (optionally authenticated with a static bearer token or short-lived Ed25519
+JWTs). Otherwise GCE instance discovery resolves the VM's internal IP, which holds
+while the monitored cluster's controller is down.
 """
 
 import logging
@@ -15,8 +16,11 @@ from collections.abc import Callable
 from typing import Protocol
 
 import httpx
+import jwt
 import pyarrow as pa
-from config import FINELOG_PORT, ClusterTarget
+from config import FINELOG_PORT, ClusterTarget, FinelogAuth, StaticFinelogAuth
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from discovery import InstanceResolutionError, resolve_internal_ip
 from errors import FinelogUnavailableError
 from finelog.client.log_client import LogClient
@@ -26,12 +30,59 @@ from finelog_health import FinelogHealth, FinelogRole
 from google.api_core.exceptions import GoogleAPIError
 from google.api_core.retry import if_transient_error
 from relay_health import RelaySenderStatus, relay_sender_statuses
+from rigging.auth import BearerTokenInjector, StaticTokenProvider, TokenProvider
 from segment_backlog import TableStorageStats
 
 logger = logging.getLogger(__name__)
 
 _LIST_RELAY_STATUS_PATH = "/finelog.stats.StatsService/ListRelayStatus"
 _CONNECT_HEADERS = (("Connect-Protocol-Version", "1"), ("Content-Type", "application/json"))
+_FINELOG_JWT_AUDIENCE = "finelog"
+_FINELOG_JWT_TTL = 300
+_FINELOG_JWT_REFRESH_MARGIN = 60
+
+
+class Ed25519TokenProvider:
+    """Mint and cache short-lived EdDSA JWTs accepted by Finelog Hub's jwt auth layer."""
+
+    def __init__(self, private_key_pem: str, *, issuer: str = "grafana") -> None:
+        try:
+            key = load_pem_private_key(private_key_pem.encode("utf-8"), password=None)
+        except (TypeError, ValueError) as err:
+            raise ValueError("FINELOG_SIGNING_KEY must be a valid Ed25519 private key PEM") from err
+        if not isinstance(key, Ed25519PrivateKey):
+            raise ValueError("FINELOG_SIGNING_KEY must be an Ed25519 private key PEM")
+        self._key = key
+        self._issuer = issuer
+        self._lock = threading.Lock()
+        self._cached_token: str | None = None
+        self._usable_until = 0.0
+
+    def get_token(self) -> str:
+        with self._lock:
+            now_mono = time.monotonic()
+            if self._cached_token is not None and now_mono < self._usable_until:
+                return self._cached_token
+            now_wall = int(time.time())
+            claims = {
+                "iss": self._issuer,
+                "sub": self._issuer,
+                "aud": _FINELOG_JWT_AUDIENCE,
+                "iat": now_wall,
+                "exp": now_wall + _FINELOG_JWT_TTL,
+            }
+            token = jwt.encode(claims, self._key, algorithm="EdDSA")
+            self._cached_token = token
+            self._usable_until = now_mono + _FINELOG_JWT_TTL - _FINELOG_JWT_REFRESH_MARGIN
+            return token
+
+
+def _token_provider_for(auth: FinelogAuth | None) -> TokenProvider | None:
+    if auth is None:
+        return None
+    if isinstance(auth, StaticFinelogAuth):
+        return StaticTokenProvider(auth.token)
+    return Ed25519TokenProvider(auth.private_key_pem, issuer=auth.issuer)
 
 
 class MetricSource(Protocol):
@@ -52,21 +103,34 @@ class MetricSource(Protocol):
 
 
 class FinelogSource:
-    """A query handle for one cluster's finelog, addressed by the VM's internal IP.
+    """A query handle for one cluster's finelog.
 
-    The address is resolved lazily and refreshed after a connection failure, so a
+    Connects directly to ``target.finelog_url`` when set; otherwise resolves the
+    GCE VM's internal IP lazily and refreshes after a connection failure so a
     rebuilt VM's new IP is picked up without a restart.
     """
 
-    def __init__(self, target: ClusterTarget, *, timeout_ms: int) -> None:
+    def __init__(
+        self,
+        target: ClusterTarget,
+        *,
+        timeout_ms: int,
+        auth: FinelogAuth | None = None,
+    ) -> None:
         self._target = target
+        self._static_url: str | None = target.finelog_url.rstrip("/") if target.finelog_url else None
+        self._token_provider = _token_provider_for(auth)
+        interceptors = (
+            (BearerTokenInjector(self._token_provider, "authorization"),) if self._token_provider is not None else ()
+        )
         self._client = LogClient.connect(
-            f"finelog-{target.name}",  # logical label; the resolver supplies the address
+            self._static_url or f"finelog-{target.name}",
             resolver=self._resolve_address,
             timeout_ms=timeout_ms,
+            interceptors=interceptors,
         )
         self._relay_http = httpx.Client(timeout=timeout_ms / 1000)
-        self._relay_address: str | None = None
+        self._relay_address: str | None = self._static_url
         self._relay_address_lock = threading.Lock()
 
     @property
@@ -74,7 +138,9 @@ class FinelogSource:
         return self._target
 
     def _resolve_address(self, _label: str) -> str:
-        """Return http://<internal-ip>:<port> for the VM matching this cluster's filter."""
+        """Return the configured direct URL or http://<internal-ip>:<port> via GCE discovery."""
+        if self._static_url is not None:
+            return self._static_url
         ip = resolve_internal_ip(self._target.project, self._target.zone, self._target.instance_filter)
         logger.info("resolved finelog for %s to %s", self._target.name, ip)
         return f"http://{ip}:{FINELOG_PORT}"
@@ -152,16 +218,24 @@ class FinelogSource:
         # Grafana is deployed from an independent lockfile, so this wire call cannot
         # depend on a LogClient method released from the same repository revision.
         address = self._relay_server_address()
+        headers = dict(_CONNECT_HEADERS)
+        if self._token_provider is not None:
+            token = self._token_provider.get_token()
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
         try:
-            response = self._relay_http.post(f"{address}{_LIST_RELAY_STATUS_PATH}", headers=_CONNECT_HEADERS, json={})
+            response = self._relay_http.post(f"{address}{_LIST_RELAY_STATUS_PATH}", headers=headers, json={})
             response.raise_for_status()
         except httpx.TransportError:
-            with self._relay_address_lock:
-                self._relay_address = None
+            if self._static_url is None:
+                with self._relay_address_lock:
+                    self._relay_address = None
             raise
         return relay_sender_statuses(response.json())
 
     def _relay_server_address(self) -> str:
+        if self._static_url is not None:
+            return self._static_url
         with self._relay_address_lock:
             if self._relay_address is None:
                 self._relay_address = self._resolve_address(self._target.name)

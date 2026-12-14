@@ -42,13 +42,13 @@ from enum import StrEnum
 from typing import Protocol
 
 import google.auth
-from evalrecords.eval_policy import record_policy_violations
 from evalrecords.eval_stats import (
     DEFAULT_MIN_COVERAGE,
     Completeness,
     MissingPolicy,
     SelectionRequest,
 )
+from evalrecords.policy_release import NO_RELEASES, RELEASES_PREFIX, RecordOrigin, ReleaseAdmission, load_releases
 from evalrecords.records import (
     DEFAULT_SCAN_PREFIXES,
     EvalRunRecord,
@@ -107,11 +107,14 @@ from .results_db import (
     fetch_archived_models,
     fetch_snapshot,
     mark_prefix_failed,
+    mark_releases_failed,
     prefix_statuses,
     prune_untracked_records,
     reconcile_prefix,
+    releases_status,
     set_model_archived,
     source_states,
+    store_releases,
     verify_schema,
 )
 
@@ -139,6 +142,7 @@ DEFAULT_REVIEW_MODEL = "claude-haiku-4-5-20251001"
 
 PREFIXES_ENV = "RECORDS_PREFIXES"
 REPORT_PREFIXES_ENV = "PLAYGROUND_REPORT_PREFIXES"
+RELEASES_PREFIX_ENV = "POLICY_RELEASES_PREFIX"
 STORE_ENV = "EVALDASH_STORE"
 INGEST_INTERVAL_ENV = "EVALDASH_INGEST_INTERVAL"
 REVALIDATE_AFTER_ENV = "EVALDASH_REVALIDATE_AFTER"
@@ -305,6 +309,7 @@ class EvaldashConfig:
 
     prefixes: tuple[str, ...]
     report_prefixes: tuple[str, ...]
+    releases_prefix: str | None
     store: StoreMode
     ingest_interval: float
     revalidate_after: float
@@ -325,9 +330,11 @@ class EvaldashConfig:
         mode = StoreMode(store)
         if mode is StoreMode.POSTGRES and INGEST_INTERVAL_ENV in environ:
             raise ValueError(f"{INGEST_INTERVAL_ENV} is only supported with {StoreMode.LOCAL.value!r} storage")
+        releases_prefix = environ.get(RELEASES_PREFIX_ENV) or (RELEASES_PREFIX if mode is StoreMode.POSTGRES else None)
         return cls(
             prefixes=tuple(part.strip() for part in raw_prefixes.split(",") if part.strip()),
             report_prefixes=tuple(part.strip() for part in raw_report_prefixes.split(",") if part.strip()),
+            releases_prefix=releases_prefix,
             store=mode,
             ingest_interval=float(environ.get(INGEST_INTERVAL_ENV, DEFAULT_INGEST_INTERVAL)),
             revalidate_after=float(environ.get(REVALIDATE_AFTER_ENV, DEFAULT_REVALIDATE_AFTER)),
@@ -387,8 +394,9 @@ def _group_sibling_row(record: EvalRunRecord) -> dict:
 
 
 class _RecordSnapshot:
-    def __init__(self, records: list[EvalRunRecord]) -> None:
+    def __init__(self, records: list[EvalRunRecord], admission: ReleaseAdmission = NO_RELEASES) -> None:
         self.records = records
+        self.admission = admission
         self.by_id = {record.run_id: record for record in records}
         self.catalog = RunCatalog(records)
         self._metadata: PanelMetadata | None = None
@@ -407,7 +415,7 @@ class _RecordSnapshot:
     def scored(self, excluded_models: frozenset[str] = frozenset()) -> ScoredRecords:
         with self._scored_lock:
             if self._scored is None:
-                self._scored = ScoredRecords(self.records)
+                self._scored = ScoredRecords(self.records, admission=self.admission)
             if not excluded_models:
                 return self._scored
             filtered = self._scored_without_archived
@@ -427,8 +435,8 @@ class RecordStore:
         self._archived: set[str] = set()
         self._lock = threading.Lock()
 
-    def _set_snapshot(self, records: list[EvalRunRecord]) -> None:
-        snapshot = _RecordSnapshot(records)
+    def _set_snapshot(self, records: list[EvalRunRecord], admission: ReleaseAdmission = NO_RELEASES) -> None:
+        snapshot = _RecordSnapshot(records, admission)
         with self._lock:
             self._current = snapshot
 
@@ -447,10 +455,14 @@ class RecordStore:
             catalog_error=None,
         )
 
-    def refresh(self, records: list[EvalRunRecord]) -> None:
+    def admission(self) -> ReleaseAdmission:
+        """Return the released policy admission rules active on the current snapshot."""
+        return self._snapshot().admission
+
+    def refresh(self, records: list[EvalRunRecord], admission: ReleaseAdmission = NO_RELEASES) -> None:
         """Replace the direct-scan snapshot used by the local store."""
         records = [normalize_repeat_record(record) for record in _deduplicate_records(records)]
-        self._set_snapshot(records)
+        self._set_snapshot(records, admission)
         logger.info("memory store refreshed: %d records", len(records))
 
     def archived_models(self) -> set[str]:
@@ -483,9 +495,13 @@ class RecordStore:
 
     def launches_with_members(self, filters: CatalogFilters, limit: int) -> list[LaunchWithMembers]:
         """Return matching launches newest first, with eval members oldest first and available headline scores."""
-        launches = self._snapshot().catalog.matching_launches(filters)
+        snapshot = self._snapshot()
+        launches = snapshot.catalog.matching_launches(filters)
         return [
-            {**launch.row(), "evals": [_group_member(run.record) for run in reversed(launch.members)]}
+            {
+                **launch.row(),
+                "evals": [_group_member(run.record, snapshot.admission) for run in reversed(launch.members)],
+            }
             for launch in launches[:limit]
         ]
 
@@ -495,8 +511,15 @@ class RecordStore:
     def catalog_models(
         self, query: str, cohort: str, *, include_archived: bool, offset: int, limit: int
     ) -> CatalogPage[ModelCatalogRow]:
-        return self._snapshot().catalog.model_page(
-            query, cohort, self.archived_models(), include_archived=include_archived, offset=offset, limit=limit
+        snapshot = self._snapshot()
+        return snapshot.catalog.model_page(
+            query,
+            cohort,
+            self.archived_models(),
+            include_archived=include_archived,
+            offset=offset,
+            limit=limit,
+            admission=snapshot.admission,
         )
 
     def panel(self, request: SelectionRequest, aggregate: MissingPolicy | None, include_archived: bool) -> dict:
@@ -580,7 +603,7 @@ class PgRecordStore(RecordStore):
         self._catalog_generation = snapshot.generation
         self._snapshot_updated_at = snapshot.updated_at
         self._catalog_error: str | None = None
-        self._set_snapshot(snapshot.records)
+        self._set_snapshot(snapshot.records, snapshot.admission)
 
     def store_info(self) -> StoreInfo:
         self.refresh_if_due()
@@ -602,7 +625,7 @@ class PgRecordStore(RecordStore):
         if generation <= current_generation:
             return
         snapshot = fetch_snapshot(self._engine)
-        current = _RecordSnapshot(snapshot.records)
+        current = _RecordSnapshot(snapshot.records, snapshot.admission)
         with self._lock:
             if snapshot.generation <= self._catalog_generation:
                 return
@@ -735,17 +758,29 @@ class Ingestor:
     concurrently — whichever arrives second waits for the first to finish, then runs its own pass.
     """
 
-    def __init__(self, store: RecordStore, prefixes: tuple[str, ...], interval: float) -> None:
+    def __init__(
+        self,
+        store: RecordStore,
+        prefixes: tuple[str, ...],
+        interval: float,
+        releases_prefix: str | None = None,
+    ) -> None:
         """Create an ingestor whose prefixes are ordered from highest to lowest precedence."""
         self._store = store
         self._prefixes = prefixes
+        self._releases_prefix = releases_prefix
         self.interval = interval
         self._lock = asyncio.Lock()
         self._probes = {prefix: PrefixProbe(prefix=prefix) for prefix in prefixes}
         self._last_good: dict[str, list[EvalRunRecord]] = {prefix: [] for prefix in prefixes}
+        self._last_good_origins: dict[str, dict[str, RecordOrigin]] = {prefix: {} for prefix in prefixes}
         self._record_cache: dict[str, dict[str, EvalRunRecord]] = {prefix: {} for prefix in prefixes}
+        self._sha256_cache: dict[str, dict[str, str]] = {prefix: {} for prefix in prefixes}
         self.last_pass_time: str | None = None
         self.cycle_error: str | None = None
+        self.releases_last_probe_time: str | None = None
+        self.releases_last_success_time: str | None = None
+        self.releases_error: str | None = None
 
     async def run_once(self) -> tuple[str, ...]:
         """Run one ingest pass and return the prefixes whose listings failed."""
@@ -755,16 +790,26 @@ class Ingestor:
             return ()
         async with self._lock:
             records: list[EvalRunRecord] = []
+            origins: dict[str, RecordOrigin] = {}
             failed_prefixes: list[str] = []
             for prefix in self._prefixes:
                 probe = self._probes[prefix]
                 probe.last_probe_time = _utcnow_iso()
                 try:
-                    scan = await asyncio.to_thread(scan_records, prefix, self._record_cache[prefix])
-                    found = [
-                        score_curated_record(record.model_copy(update={"step_status": step_status_for_record(path)}))
-                        for path, record in scan.records_by_path.items()
-                    ]
+                    scan = await asyncio.to_thread(
+                        scan_records, prefix, self._record_cache[prefix], self._sha256_cache[prefix]
+                    )
+                    found: list[EvalRunRecord] = []
+                    prefix_origins: dict[str, RecordOrigin] = {}
+                    for path, record in scan.records_by_path.items():
+                        scored = score_curated_record(
+                            record.model_copy(update={"step_status": step_status_for_record(path)})
+                        )
+                        found.append(scored)
+                        prefix_origins.setdefault(
+                            scored.run_id,
+                            RecordOrigin(records_prefix=prefix, record_sha256=scan.sha256_by_path.get(path)),
+                        )
                     failures = list(scan.failures)
                 except Exception as exc:
                     # One unreachable store (missing CW keys, transient outage) must not hide the
@@ -774,6 +819,8 @@ class Ingestor:
                     failed_prefixes.append(prefix)
                     logger.exception("ingest: listing %s failed; keeping last-good records this pass", prefix)
                     records.extend(self._last_good[prefix])
+                    for run_id, origin in self._last_good_origins[prefix].items():
+                        origins.setdefault(run_id, origin)
                     continue
                 probe.last_success_time = probe.last_probe_time
                 probe.record_count = len(found)
@@ -781,9 +828,28 @@ class Ingestor:
                 probe.error = None
                 logger.info("ingest: %d records (%d unparseable) from %s", len(found), len(failures), prefix)
                 self._last_good[prefix] = found
+                self._last_good_origins[prefix] = prefix_origins
                 self._record_cache[prefix] = scan.records_by_path
+                self._sha256_cache[prefix] = scan.sha256_by_path
                 records.extend(found)
-            await asyncio.to_thread(self._store.refresh, records)
+                for run_id, origin in prefix_origins.items():
+                    origins.setdefault(run_id, origin)
+            if self._releases_prefix is None:
+                admission = ReleaseAdmission(releases=self._store.admission().releases, origins=origins)
+                self.releases_error = None
+            else:
+                self.releases_last_probe_time = _utcnow_iso()
+                try:
+                    releases = await asyncio.to_thread(load_releases, self._releases_prefix)
+                    admission = ReleaseAdmission(releases=releases, origins=origins)
+                    self.releases_last_success_time = self.releases_last_probe_time
+                    self.releases_error = None
+                except Exception as exc:
+                    self.releases_error = f"{type(exc).__name__}: {exc}"
+                    failed_prefixes.append("policy releases")
+                    logger.exception("ingest: reading policy releases failed; keeping previous releases")
+                    admission = ReleaseAdmission(releases=self._store.admission().releases, origins=origins)
+            await asyncio.to_thread(self._store.refresh, records, admission)
             self.last_pass_time = _utcnow_iso()
             return tuple(failed_prefixes)
 
@@ -802,6 +868,9 @@ class Ingestor:
             "revalidate_after_seconds": None,
             "last_pass_time": self.last_pass_time,
             "cycle_error": self.cycle_error,
+            "releases_last_probe_time": self.releases_last_probe_time,
+            "releases_last_success_time": self.releases_last_success_time,
+            "releases_error": self.releases_error,
             "prefixes": [asdict(self._probes[prefix]) for prefix in self._prefixes],
         }
 
@@ -816,18 +885,22 @@ class PostgresIngestor:
         interval: float,
         revalidate_after: float,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        *,
+        releases_prefix: str | None = None,
     ) -> None:
         self._engine = engine
         self._prefixes = prefixes
+        self._releases_prefix = releases_prefix
         self.interval = interval
         self.revalidate_after = revalidate_after
         self._now = now
 
     async def run_once(self) -> tuple[str, ...]:
         """Run one reconciliation pass and return the prefixes whose listings failed."""
-        if not self._prefixes:
+        if not self._prefixes and self._releases_prefix is None:
             return ()
-        await asyncio.to_thread(configure_prefixes, self._engine, self._prefixes)
+        if self._prefixes:
+            await asyncio.to_thread(configure_prefixes, self._engine, self._prefixes)
         failed_prefixes: list[str] = []
         for prefix in self._prefixes:
             probe_at = self._now()
@@ -865,7 +938,21 @@ class PostgresIngestor:
                 len(observations),
                 prefix,
             )
-        await asyncio.to_thread(prune_untracked_records, self._engine, self._prefixes)
+        if self._prefixes:
+            await asyncio.to_thread(prune_untracked_records, self._engine, self._prefixes)
+        if self._releases_prefix is not None:
+            probe_at = self._now()
+            try:
+                releases = await asyncio.to_thread(load_releases, self._releases_prefix)
+                if await asyncio.to_thread(store_releases, self._engine, releases, probed_at=probe_at):
+                    logger.info("policy releases: published %d released versions", len(releases))
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+                logger.exception(
+                    "policy releases: reading manifests from %s failed; keeping stored releases", self._releases_prefix
+                )
+                await asyncio.to_thread(mark_releases_failed, self._engine, probe_at, error)
+                failed_prefixes.append("policy releases")
         return tuple(failed_prefixes)
 
     def status(self) -> dict:
@@ -886,11 +973,15 @@ class PostgresIngestor:
             ]
             probes.append(probe)
         last_pass_time = max((probe.last_probe_time for probe in probes if probe.last_probe_time), default=None)
+        releases = releases_status(self._engine)
         return {
             "interval_seconds": self.interval,
             "revalidate_after_seconds": self.revalidate_after,
             "last_pass_time": last_pass_time,
             "cycle_error": None,
+            "releases_last_probe_time": releases.last_probe_at.isoformat() if releases.last_probe_at else None,
+            "releases_last_success_time": releases.last_success_at.isoformat() if releases.last_success_at else None,
+            "releases_error": releases.error,
             "prefixes": [asdict(probe) for probe in probes],
         }
 
@@ -1011,14 +1102,15 @@ def _status_payload(store: RecordStore, ingestor: IngestorLike) -> dict:
     return {"store": asdict(store.store_info()), "ingest": ingestor.status()}
 
 
-def _run_headline(record: EvalRunRecord) -> dict | None:
-    """Return an admitted run's primary grade, or None when it scored nothing or violates policy."""
-    if record_policy_violations(record):
+def _run_headline(record: EvalRunRecord, admission: ReleaseAdmission) -> dict | None:
+    """Return an admitted run's primary grade, or None if excluded from its cohort."""
+    view = admission.cohort_record(record, record.version)
+    if view is None:
         return None
-    return record_headline(record)
+    return record_headline(view)
 
 
-def _group_member(record: EvalRunRecord) -> LaunchMember:
+def _group_member(record: EvalRunRecord, admission: ReleaseAdmission) -> LaunchMember:
     """One eval within a launch: its identity, status, and headline score for the expanded group row."""
     return {
         "run_id": record.run_id,
@@ -1026,7 +1118,7 @@ def _group_member(record: EvalRunRecord) -> LaunchMember:
         "status": display_status(record),
         "step_status": record.step_status,
         "created_at": record.created_at,
-        "headline": _run_headline(record),
+        "headline": _run_headline(record, admission),
     }
 
 
@@ -1054,9 +1146,15 @@ def _ingestor_and_loop(
 ) -> tuple[IngestorLike, Callable[[], Awaitable[None]] | None]:
     ingestor: IngestorLike
     if isinstance(store, PgRecordStore):
-        ingestor = PostgresIngestor(store.engine, config.prefixes, config.ingest_interval, config.revalidate_after)
+        ingestor = PostgresIngestor(
+            store.engine,
+            config.prefixes,
+            config.ingest_interval,
+            config.revalidate_after,
+            releases_prefix=config.releases_prefix,
+        )
         return ingestor, None
-    local_ingestor = Ingestor(store, config.prefixes, config.ingest_interval)
+    local_ingestor = Ingestor(store, config.prefixes, config.ingest_interval, config.releases_prefix)
     return local_ingestor, local_ingestor.run_loop
 
 
@@ -1124,11 +1222,12 @@ def _run_router(store: RecordStore, gateway: ClusterGatewayLike, config: Evaldas
         if record is None:
             return JSONResponse({"error": "unknown run_id"}, status_code=404)
         parsed = EvalRunRecord.model_validate(record)
+        admission = store.admission()
         return RunDetailResponse.model_validate(
             {
                 **record,
-                "headline": _run_headline(parsed),
-                "policy_violations": list(record_policy_violations(parsed)),
+                "headline": _run_headline(parsed, admission),
+                "policy_violations": list(admission.violations(parsed)),
                 "metric_rows": run_metric_rows(parsed),
             }
         )

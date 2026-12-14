@@ -10,9 +10,9 @@ The harness does not grade: the engine grades the rollout with the task's grader
 
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol
 
-from shellbox.machine import Machine
+from shellbox.machine import Machine, MachineCapability
 from taskcompendium.models import TaskSpec
 
 from rolloutengine.models import ContextRecovery, EventSink, ModelTurn, Prompt, RolloutLimits
@@ -25,6 +25,10 @@ def reply_options_match(previous: dict[str, Any], current: dict[str, Any]) -> bo
     return {key: value for key, value in previous.items() if key not in OUTPUT_LIMIT_OPTION_KEYS} == {
         key: value for key, value in current.items() if key not in OUTPUT_LIMIT_OPTION_KEYS
     }
+
+
+class UnsupportedTask(ValueError):
+    """The harness cannot run this task, such as a task whose context or tools it does not accept."""
 
 
 class HarnessCleanup(Protocol):
@@ -123,13 +127,18 @@ class ModelSession(Protocol):
 class Harness(Protocol):
     """The agent loop for a task: what the model sees, which tools run, and when the attempt ends."""
 
+    required_machine_capabilities: ClassVar[MachineCapability] = MachineCapability.NONE
+
     @property
     def context_recovery(self) -> ContextRecovery:
         """When the session lets this harness recover from a context rejection during an attempt."""
         ...
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
-        """Raise an error if this harness cannot run ``task`` under ``limits``, before any machine starts."""
+        """Raise an error if this harness cannot run ``task`` under ``limits``, before any machine starts.
+
+        ``UnsupportedTask`` reports a task that the harness cannot run under any limits.
+        """
         ...
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:

@@ -4,6 +4,7 @@
 import dataclasses
 import math
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -11,6 +12,7 @@ import pytest
 from jax.sharding import AxisType, Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 from levanter.grug.attention import AttentionMask
+from levanter.grug.grug_moe import MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC, MOE_VALID_ASSIGNMENTS_METRIC
 from levanter.testing.devices import use_test_devices
 
 from experiments.grug.moe_hero_ep import model
@@ -102,6 +104,89 @@ def test_log_scaling_context_parallel_logits_match_unsharded_sequence():
 
     np.testing.assert_allclose(cp4, cp1, rtol=1e-5, atol=1e-5)
     assert np.max(np.abs(cp4 - off)) > 1e-3
+
+
+@pytest.mark.multidevice
+def test_captured_routes_match_native_expert_selection_and_live_gate_gradients():
+    # Make each token its own document so we can assemble an independent reference from
+    # two native forwards. Biases force the choices but never enter the combine weights.
+    cfg = _tiny_config(latent_dim=16, report_capacity_overflow=True)
+    rng = np.random.default_rng(72)
+    ids = rng.integers(0, cfg.vocab_size, size=(4, 8), dtype=np.int32)
+    complete = rng.random(ids.shape) > 0.5
+    routes = np.zeros((*ids.shape, cfg.num_layers, cfg.num_experts_per_token), dtype=np.uint16)
+    routes[complete] = [[2, 3], [0, 1]]
+    # A missing capture in just one layer disables replay in *every* layer at that token.
+    routes[~complete, 0, :] = [2, 3]
+    routes[:, 0] = 0
+    complete[:, 0] = False
+    model.validate_replay_experts(routes, cfg)
+
+    with use_test_devices(4) as devices, jax.set_mesh(_mesh(devices, context=2, expert=2)):
+        tokens = jnp.asarray(ids)
+        mask = AttentionMask.causal().with_segment_ids(jnp.broadcast_to(jnp.arange(ids.shape[1]), ids.shape))
+        cotangent = jnp.asarray(rng.normal(size=(*ids.shape, cfg.hidden_dim)), dtype=jnp.float32)
+        transformer = model.Transformer.init(cfg, key=jax.random.key(0))
+        bias = jnp.asarray([[40, 20, 0, -20], [0, -20, 40, 20]], dtype=jnp.float32)
+        native = model.apply_qb_betas(transformer, -bias)
+        forced = model.apply_qb_betas(transformer, -jnp.flip(bias, axis=0))
+
+        def project(transformer, weight, replay):
+            hidden, metrics = transformer(tokens, mask=mask, replay_experts=replay)
+            return jnp.sum(hidden * cotangent * weight[..., None]), (hidden, metrics["capacity_overflow_per_layer"])
+
+        evaluate = eqx.filter_jit(eqx.filter_value_and_grad(project, has_aux=True))
+        (_, (base_hidden, _)), base_grad = evaluate(native, jnp.asarray(~complete), None)
+        (_, (forced_hidden, _)), forced_grad = evaluate(forced, jnp.asarray(complete), None)
+        (_, (hidden, dropped)), grad = evaluate(native, jnp.ones_like(tokens, dtype=bool), jnp.asarray(routes))
+        np.testing.assert_array_equal(dropped, 0)
+        expected = np.where(complete[..., None], np.asarray(forced_hidden), np.asarray(base_hidden))
+        np.testing.assert_allclose(hidden, expected, rtol=1e-5, atol=1e-5)
+        actual = grad.stacked_blocks.stacked.mlp
+        base = base_grad.stacked_blocks.stacked.mlp
+        chosen = forced_grad.stacked_blocks.stacked.mlp
+        assert np.linalg.norm(chosen.router) > 1e-4
+        np.testing.assert_allclose(actual.router, base.router + chosen.router, rtol=1e-5, atol=1e-5)
+        np.testing.assert_array_equal(actual.router_bias, 0)
+
+
+def test_replay_experts_apply_at_predictors_across_turns_and_packed_documents():
+    # With one layer, attention precedes the router. Each position's loss can
+    # therefore be compared directly to a native run biased toward its experts.
+    cfg = _tiny_config(num_layers=1, report_capacity_overflow=True)
+    ids = np.array([[0, 0, 0, 0, 1, 1, 1, -1]], dtype=np.int32)
+    recorded = np.array([[True, False, True, False, False, True, False, False]])
+    routes = np.zeros((*ids.shape, 1, 2), dtype=np.uint16)
+    routes[recorded | (ids < 0)] = [2, 3]
+    with use_test_devices(1) as devices, jax.set_mesh(_mesh(devices, context=1, expert=1)):
+        tokens = jnp.arange(8, dtype=jnp.int32)[None, :]
+        mask = AttentionMask.causal().with_segment_ids(jnp.asarray(ids))
+        weight = jnp.asarray([[1, 1, 1, 0, 1, 1, 0, 0]], dtype=jnp.float32)
+        transformer = model.Transformer.init(cfg, key=jax.random.key(2))
+        bias = jnp.asarray([[40, 20, 0, -20]], dtype=jnp.float32)
+        native = model.apply_qb_betas(transformer, -bias)
+        forced = model.apply_qb_betas(transformer, jnp.roll(-bias, 2, axis=-1))
+
+        @eqx.filter_jit
+        def losses(network, replay):
+            return network.next_token_loss(
+                tokens, weight, mask=mask, replay_experts=replay, reduction="none", return_router_metrics=True
+            )
+
+        base, _ = losses(native, None)
+        chosen, _ = losses(forced, None)
+        actual, metrics = losses(native, jnp.asarray(routes))
+        np.testing.assert_allclose(actual, np.where(recorded, chosen, base), rtol=1e-5, atol=1e-5)
+        np.testing.assert_array_equal(metrics[MOE_VALID_ASSIGNMENTS_METRIC], [14])
+        np.testing.assert_array_equal(metrics[MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC], [2])
+
+
+@pytest.mark.parametrize("route", [[-1, 1], [0, 4], [3, 3]])
+def test_replay_experts_reject_invalid_capture_before_narrowing(route):
+    cfg = _tiny_config(num_layers=1)
+    routes = np.array([[[0, 1]], [route]], dtype=np.int32)
+    with pytest.raises(ValueError):
+        model.validate_replay_experts(routes, cfg)
 
 
 @pytest.mark.multidevice
