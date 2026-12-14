@@ -1,5 +1,4 @@
 {
-  "exclusions": [],
   "family_limits": {
     "calendar": 9115,
     "competitive_coding": 22722,
@@ -7,6 +6,7 @@
     "stem": 22721,
     "structural": 22721
   },
+  "held_out_sets": [],
   "heldout": [
     {
       "format": "historical",
@@ -15,7 +15,7 @@
       "version": "2026.10.23.1"
     }
   ],
-  "name": "snowball-100k",
+  "kind": "selection",
   "seed": 20261019,
   "source_limits": {
     "MarinSkyRL:eurus2_code": 16970,
@@ -45,6 +45,5 @@
     "Task Trove:laion__nemotron-gym-instruction-following-calendar-v3": "calendar",
     "Task Trove:laion__nemotron-gym-instruction-following-structured-v3": "structural"
   },
-  "validation_per_family": 20,
-  "version": "2026.11.19.1"
+  "validation_per_family": 20
 }

@@ -238,8 +238,8 @@ function ChartReadout({ time, showContext, origin, range, series, phases, events
 export function MetricsProgress({ label, percent, onRetry }) {
   return <footer className="metrics-progress" data-testid="metrics-progress">
     <span role="status">{label}</span>
-    <progress className="load-progress" aria-label="Dashboard data loaded" max={100} value={percent} />
-    <strong className="metrics-percent">{percent}%</strong>
+    <progress className="load-progress" aria-label={label} max={100} value={percent} />
+    {percent != null && <strong className="metrics-percent">{percent}%</strong>}
     {onRetry && <button type="button" className="related-card" aria-label="Retry incomplete charts" onClick={onRetry}>
       Retry
     </button>}

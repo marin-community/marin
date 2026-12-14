@@ -65,13 +65,6 @@ from experiments.post_training.task_curation.embedding import (
 )
 from experiments.post_training.task_curation.local import artifact_prefix, run_local_steps
 from experiments.post_training.task_curation.pipeline import RlDataArtifact
-from experiments.post_training.task_curation.selection import (
-    SELECTION_INPUT_PREFIX,
-    EvalLiteRecipe,
-    SelectionRecipe,
-    eval_lite_step,
-    task_selection_step,
-)
 from experiments.post_training.task_curation.source import CurationPipeline, RlDataSource
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 from experiments.post_training.task_curriculum.catalog_artifact import TASK_CURRICULUM
@@ -82,7 +75,6 @@ LOCAL_NORMALIZED_SHARDS = 4
 WORKER_CONTAINER_PROFILE = "CONTAINER_PROFILE_PRIVILEGED"
 IRIS_JOB_TTL = 1800
 CORPUS_CONVERSION_VERSION = "2026.10.14.1"
-TASK_SELECTION_KEY = "task_selection"
 EMBEDDING_STAGES = (
     "inputs",
     "descriptions",
@@ -262,35 +254,6 @@ def corpus_sources(corpus: str) -> CorpusSources:
     return CorpusSources(roots, inventory, document["population"], keys)
 
 
-def _corpus_inputs(corpus: CorpusSources, population: str, name: str, version: str) -> dict[str, ArtifactStep]:
-    if corpus.population != population:
-        raise click.UsageError("EvalLite requires a converted corpus; training selection requires an admitted corpus")
-    return {
-        canonical_source_id(source_id): ArtifactStep.adopt(f"{SELECTION_INPUT_PREFIX}/{name}/{source_id}", version, root)
-        for source_id, root in sorted(corpus.roots.items())
-    }
-
-
-def _selection_pass(step: ArtifactStep, *, cache_dir: Path | None, do_run: bool) -> None:
-    with ExitStack() as scope:
-        if cache_dir is not None:
-            scope.enter_context(artifact_prefix(str(cache_dir)))
-        if do_run:
-            result = run(step, max_concurrent=1)[0]
-            click.echo(json.dumps({TASK_SELECTION_KEY: result.path}, indent=2))
-        else:
-            click.echo(json.dumps({TASK_SELECTION_KEY: _selection_plan(step)}, indent=2))
-
-
-def _selection_plan(step: ArtifactStep) -> dict[str, object]:
-    return {
-        "name": step.name,
-        "version": step.version,
-        "path": step.path(),
-        "dependencies": [dep.name for dep in step.deps],
-    }
-
-
 def _embedding_pass(
     roots: dict[str, str],
     *,
@@ -390,10 +353,8 @@ def _embedding_pass(
 @click.option(
     "--mode", type=click.Choice([mode.value for mode in SourceProcessingMode]), help="Required without --corpus."
 )
-@click.option("--corpus", help="Run embedding or selection from a completed corpus.json without rerunning curation.")
+@click.option("--corpus", help="Run embedding from a completed corpus.json.")
 @click.option("--embed", type=click.Choice(EMBEDDING_STAGES), help="Run this embedding stage after curation.")
-@click.option("--selection", help="Selection recipe JSON: append task-selection after FULL or an admitted --corpus.")
-@click.option("--eval-lite", help="EvalLite recipe JSON: select from a completed converted --corpus.")
 @click.option("--representation", type=click.Choice(["direct", "rewrite"]), default="direct", show_default=True)
 @click.option("--embedding-sample-size", type=click.IntRange(min=1), help="Seeded embedding sample per source.")
 @click.option("--catalog-root", help="Immutable directory containing curriculum.json; defaults to TASK_CURRICULUM.")
@@ -500,8 +461,6 @@ def main(
     mode: str | None,
     corpus: str | None,
     embed: str | None,
-    selection: str | None,
-    eval_lite: str | None,
     representation: str,
     embedding_sample_size: int | None,
     catalog_root: str | None,
@@ -542,20 +501,13 @@ def main(
         )
     if mode is None and corpus is None:
         raise click.UsageError("Supply --mode or --corpus")
-    if corpus is not None and embed is None and selection is None and eval_lite is None:
-        raise click.UsageError("--corpus requires --embed, --selection or --eval-lite")
-    if eval_lite is not None and (corpus is None or selection is not None or embed is not None):
-        raise click.UsageError("--eval-lite requires --corpus and cannot combine with --selection or --embed")
+    if corpus is not None and embed is None:
+        raise click.UsageError("--corpus requires --embed")
     if corpus is not None and (input_root is not None or local_files or auxiliary):
         raise click.UsageError("--corpus uses completed conversions; omit local input overrides")
     configure_coreweave_s3()
     click.get_current_context().with_resource(artifact_prefix(artifact_root))
     processing_mode = SourceProcessingMode(mode) if mode else SourceProcessingMode.QUICK
-    if selection is not None and corpus is None and processing_mode != SourceProcessingMode.FULL:
-        raise click.UsageError("--selection requires --mode full or an admitted --corpus")
-    selection_recipe = (
-        SelectionRecipe.model_validate_json(StoragePath(selection).read_text()) if selection is not None else None
-    )
     selected = _selected_sources(sources)
     if processing_mode != SourceProcessingMode.QUICK and any(
         source.declaration.type == "eval" for source in selected.values()
@@ -575,17 +527,6 @@ def main(
         cache_dir = Path.home() / ".cache/marin"
     if cache_dir is None and (input_root is not None or local_files or auxiliary):
         raise click.UsageError("Local input options require local execution")
-    if corpus is not None and embed is None:
-        if eval_lite is not None:
-            panel = EvalLiteRecipe.model_validate_json(StoragePath(eval_lite).read_text())
-            inputs = _corpus_inputs(corpus_sources(corpus), "converted", panel.name, panel.version)
-            step = eval_lite_step(inputs, panel)
-        else:
-            assert selection_recipe is not None
-            inputs = _corpus_inputs(corpus_sources(corpus), "admitted", selection_recipe.name, selection_recipe.version)
-            step = task_selection_step(inputs, selection_recipe)
-        _selection_pass(step, cache_dir=cache_dir, do_run=do_run)
-        return
     if embed is not None:
         review_cache = review_cache or (str(cache_dir / "review-cache") if cache_dir else None)
         if review_cache is None:
@@ -668,9 +609,6 @@ def main(
             population=restored.population,
             do_run=do_run,
         )
-        if selection_recipe is not None:
-            inputs = _corpus_inputs(restored, "admitted", selection_recipe.name, selection_recipe.version)
-            _selection_pass(task_selection_step(inputs, selection_recipe), cache_dir=cache_dir, do_run=do_run)
         return
     if input_root is not None and local_files:
         raise click.UsageError("Choose either --input-root or --input-file")
@@ -778,14 +716,6 @@ def main(
         publication_root = publication_catalog or str(StoragePath(report_path).parent / CATALOG_DIRECTORY)
         steps = [cast(CurationPipeline, source.pipeline)(source, options) for source in selected.values()]
         curation_steps = steps
-        selection_step = (
-            task_selection_step(
-                {source.info.id: step for source, step in zip(selected.values(), curation_steps, strict=True)},
-                selection_recipe,
-            )
-            if selection_recipe is not None
-            else None
-        )
         assessments = {}
         if assessment is not None:
             stages = [
@@ -807,7 +737,6 @@ def main(
             plan["publication_catalog"] = publication_root
             plan["quality_policy"] = {"sample_size": quality_sample_size, "seed": seed}
             plan["embedding_stage"] = embed
-            plan[TASK_SELECTION_KEY] = _selection_plan(selection_step) if selection_step is not None else None
             click.echo(json.dumps(plan, indent=2))
             return
         if cache_dir is not None:
@@ -841,9 +770,6 @@ def main(
             }
             if roots:
                 _write_corpus(roots, inventory, report_path, "admitted")
-        if selection_step is not None:
-            result = run(selection_step, max_concurrent=1)[0]
-            click.echo(json.dumps({TASK_SELECTION_KEY: result.path}, indent=2))
         if embedding is not None:
             embedding(roots, inventory=inventory, population="admitted", do_run=True)
 
