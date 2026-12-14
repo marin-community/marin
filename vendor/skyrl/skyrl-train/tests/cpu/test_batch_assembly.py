@@ -558,7 +558,7 @@ def test_student_selected_teacher_preserves_tool_gaps_and_rejects_broadcast_cand
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [0, 2])
 async def test_resume_only_regenerates_prompts_missing_requested_candidates(tmp_path, width):
-    config = RolloutBufferConfig(3, 3, 1, BatchPolicy.FULL_BATCH, None, None)
+    config = RolloutBufferConfig(5, 5, 1, BatchPolicy.FULL_BATCH, None, None)
     payloads = ObjectStorePayloads(str(tmp_path))
     original, restored = RolloutBuffer(config), RolloutBuffer(config)
 
@@ -574,7 +574,8 @@ async def test_resume_only_regenerates_prompts_missing_requested_candidates(tmp_
 
     writer = payloads.writer(SimpleNamespace(commit=SimpleNamespace(remote=original.commit)), policy(None))
     await original.publish(1)
-    for uid in ("missing", "narrow", "matching"):
+    uids = ["missing", "narrow", "duplicate", "mismatched", "matching"]
+    for uid in uids:
         batch = {
             "prompt_token_ids": [[1]],
             "response_ids": [[2]],
@@ -584,6 +585,10 @@ async def test_resume_only_regenerates_prompts_missing_requested_candidates(tmp_
         }
         if uid == "narrow":
             batch.update(student_topk_indices=[np.array([[2]])], behavior_topk_logprobs=[np.array([[-0.7]])])
+        if uid == "duplicate":
+            batch.update(student_topk_indices=[np.array([[2, 2]])], behavior_topk_logprobs=[np.array([[-0.7, -0.7]])])
+        if uid == "mismatched":
+            batch.update(student_topk_indices=[np.array([[2, 3]])], behavior_topk_logprobs=[np.array([[-1.0, -0.7]])])
         if uid == "matching":
             batch.update(student_topk_indices=[np.array([[2, 3]])], behavior_topk_logprobs=[np.array([[-0.7, -1.0]])])
         await writer.write_rollout(await original.acquire_lease(), RolloutGroup(batch, uid, 1, {"uid": uid}))
@@ -608,8 +613,8 @@ async def test_resume_only_regenerates_prompts_missing_requested_candidates(tmp_
     await context.load_state_dict(saved)
     retained = [group.verdict.uid for group in restored.snapshot().ready]
     retried = [prompt["uid"] for prompt in states[0].retries]
-    assert retained == (["matching"] if width else ["missing", "narrow", "matching"])
-    assert retried == (["missing", "narrow", "in-flight"] if width else ["in-flight"])
+    assert retained == (["matching"] if width else uids)
+    assert retried == ([*uids[:-1], "in-flight"] if width else ["in-flight"])
     for item in restored.snapshot().ready:
         fields = item.verdict.row_facts.fields.present
         assert ("student_topk_indices" in fields) == bool(width)

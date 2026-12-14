@@ -232,13 +232,9 @@ def build_teacher_scoring_work(
     per_trajectory_weights = torch.tensor(route_weights, dtype=torch.float32).unsqueeze(1)
     loss_weights = per_trajectory_weights.expand_as(padded_responses).masked_fill(~response_mask, 0)
 
-    selected_indices = None
-    behavior_logprobs = None
-    selected_mask = None
+    selected = None
     if evidence is TeacherEvidenceKind.STUDENT_SELECTED_TOPK:
-        selected_indices, behavior_logprobs, selected_mask = collate_response_topk(
-            trajectory_batch, response_mask, top_k
-        )
+        selected = collate_response_topk(trajectory_batch, response_mask, top_k)
 
     request = TeacherScoreRequest(
         trajectory_ids=tuple(trajectory_id.to_string() for trajectory_id in trajectory_ids),
@@ -252,9 +248,9 @@ def build_teacher_scoring_work(
         response_mask=response_mask,
         evidence=evidence,
         top_k=top_k,
-        student_topk_indices=selected_indices,
-        behavior_topk_logprobs=behavior_logprobs,
-        student_selected_mask=selected_mask,
+        student_topk_indices=selected.indices if selected is not None else None,
+        behavior_topk_logprobs=selected.logprobs if selected is not None else None,
+        student_selected_mask=selected.mask if selected is not None else None,
     )
     return TeacherScoringWork(request=request, coefficient=coefficient, route_weights=loss_weights)
 

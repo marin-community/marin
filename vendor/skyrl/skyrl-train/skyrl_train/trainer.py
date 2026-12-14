@@ -2162,9 +2162,10 @@ class RayPPOTrainer:
         rewards = trajectory_batch["rewards"]
         logprobs = trajectory_batch.get("rollout_logprobs")
         if ftpo is not None:
-            candidates, scores, _ = collate_response_topk(
+            selected = collate_response_topk(
                 trajectory_batch, response_masks_tensor, self.rollout_request_spec.candidate_width
             )
+            candidates, scores = selected.indices, selected.logprobs
             excluded = trajectory_batch.get("exclude_from_baseline")
             final = trajectory_batch.get("is_last_step")
             if excluded is None:
