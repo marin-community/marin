@@ -944,7 +944,7 @@ def sources() -> list[RlDataSource]:
                     "grade 0) plus a GLM-5.3 rollout sample on Daytona with every graded zero read; "
                     "the task text is unchanged apart from the appended boxed-only instruction",
                     reviewed=MATHTIR_DEDUP_ROWS,
-                    admitted=1412,
+                    admitted=mathtir_slim.expected_rows,
                     evidence_url=_pinned_blob(mathtir_slim.dataset, "manifest.json"),
                 ),
             ),
