@@ -70,8 +70,8 @@ def validate_learner(cfg: DictConfig) -> None:
     trainer = cfg.trainer
     if trainer.placement.policy_num_nodes == 16:
         engines = cfg.generator.num_inference_engines
-        if engines not in (8, 12):
-            raise ValueError("Expected eight or twelve inference engines with 16 learner hosts")
+        if engines not in (8, 12, 36):
+            raise ValueError("Expected 8, 12 or 36 inference engines with 16 learner hosts")
         _validate_layout(cfg, policy_hosts=16, engines=engines)
     else:
         _validate_layout(cfg, policy_hosts=12, engines=1)

@@ -86,20 +86,29 @@ ONE_RACK = Layout(
     job_timeout_seconds=48 * 3600,
     role_topology=RoleTopologyMode.NVLINK_DOMAIN,
 )
-THREE_RACK = replace(
-    ONE_RACK,
-    name="mochi-three-rack",
-    megatron=replace(ONE_RACK.megatron, pipeline_model_parallel_size=16),
-    workload=Training(
-        replace(
-            _ONE_RACK_PLAN,
-            policy_num_nodes=16,
-            num_inference_engines=8,
-            inference_engine_data_parallel_size=16,
-            inference_engine_expert_parallel_size=16,
-        ),
-    ),
-)
+
+
+def _multi_rack_layout(name: str, *, racks: int, batch_size: int) -> Layout:
+    # One rack trains the policy. Each remaining rack hosts four 16-GPU engines.
+    plan = replace(
+        _ONE_RACK_PLAN,
+        policy_num_nodes=16,
+        num_inference_engines=4 * (racks - 1),
+        inference_engine_data_parallel_size=16,
+        inference_engine_expert_parallel_size=16,
+        train_batch_size=batch_size,
+        policy_mini_batch_size=batch_size,
+    )
+    return replace(
+        ONE_RACK,
+        name=name,
+        megatron=replace(ONE_RACK.megatron, pipeline_model_parallel_size=16),
+        workload=Training(plan),
+    )
+
+
+THREE_RACK = _multi_rack_layout("mochi-three-rack", racks=3, batch_size=32)
+TEN_RACK = _multi_rack_layout("mochi-ten-rack", racks=10, batch_size=128)
 
 # FULL_AND_PIECEWISE replays one full graph for capturable uniform decode batches and runs prefill and mixed
 # batches piecewise. The pinned vLLM wheel keeps CUDA graphs for ShortConv models only when
@@ -337,8 +346,12 @@ def _levanter_preset(name: str, layout: Layout) -> Preset:
     mixed = agentic_preset(base, name=name, limits=_AGENTIC_LIMITS)
     config = mixed.recipe.config
     assert config.context_budget is not None
+    assert isinstance(layout.workload, Training)
     config = config.merge(
         RecipePatch(
+            trainer=sections.Trainer(
+                rollout_buffer=sections.RolloutBuffer(max_in_flight=4 * layout.workload.plan.train_batch_size)
+            ),
             environment=sections.Environment(
                 task_sessions={
                     "task_spec": {
@@ -372,6 +385,7 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         _levanter_preset("train-long-levanter", ONE_RACK),
         _levanter_preset("train-long-levanter-3rack", THREE_RACK),
+        _levanter_preset("train-long-levanter-10rack", TEN_RACK),
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
         replace(_TRAIN_LONG_AGENTIC, name="train-long-agentic-big-mochi", batch_mix=_BIG_MOCHI_BATCH_MIX),

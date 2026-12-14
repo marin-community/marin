@@ -36,14 +36,17 @@ Both paths use seed `20261020` and the held-out `eval-lite` panel.
 ```bash
 uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long-levanter --version dev --plan
 uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long-levanter-3rack --version dev --plan
+uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long-levanter-10rack --version dev --plan
 ```
 
-Both presets use the [Big Mochi lock](../task_sets/big-mochi.lock.json).
+All three presets use the [Big Mochi lock](../task_sets/big-mochi.lock.json).
 The locked selection excludes Goedel and held-out Polaris tasks.
-Each update takes seven groups each from CalibForge and Polaris, five each from calendar,
-IFEval and Reasoning Gym, and three from STEM MCQA. The presets run 120 updates with
-EvalLite before training and every ten updates. A run samples from the pool and covers
-3,840 prompt groups at that schedule.
+The one- and three-rack presets train on 32 prompt groups per update. CalibForge and
+Polaris contribute seven each, calendar, IFEval and Reasoning Gym five each, and STEM MCQA three.
+
+The ten-rack preset uses one learner rack and nine inference racks. It quadruples
+each family count for 128 groups of eight responses per update. All three presets
+run 120 updates with EvalLite before training and every ten updates.
 
 Set `DAYTONA_RL_API_KEY` for CalibForge and `WANDB_API_KEY` for logging in the
 [job secrets directory](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).

@@ -594,9 +594,16 @@ def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "name,learner_hosts,engines", [("train-long-levanter", 12, 1), ("train-long-levanter-3rack", 16, 8)]
+    "name,learner_hosts,engines,batch_size",
+    [
+        ("train-long-levanter", 12, 1, 32),
+        ("train-long-levanter-3rack", 16, 8, 32),
+        ("train-long-levanter-10rack", 16, 36, 128),
+    ],
 )
-def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenance, name, learner_hosts, engines):
+def test_levanter_plans_use_big_mochi_without_goedel(
+    selection, source_provenance, name, learner_hosts, engines, batch_size
+):
     preset = MOCHI.by_name[name]
     panel = StoragePath(rl_compose.selection_artifact(task_sets.task_set_ref("big-mochi")).path())
     counts = json.loads((task_sets.TASK_SETS_DIRECTORY / "big-mochi.json").read_text())["family_limits"]
@@ -614,6 +621,9 @@ def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenanc
     generator = recipe["generator"]
     assert trainer["strategy"] == "levanter"
     assert trainer["placement"]["policy_num_nodes"] == learner_hosts
+    assert trainer["placement"]["policy_num_gpus_per_node"] == 4
+    assert trainer["placement"]["policy_strict_spread_pg"]
+    assert generator["inference_engine_data_parallel_size"] == 16
     assert generator["num_inference_engines"] == engines
     assert generator["inference_engine_expert_parallel_size"] == 16
     assert generator["engine_init_kwargs"]["max_model_len"] == 262_144
@@ -623,7 +633,8 @@ def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenanc
     groups = buffer["groups_per_family"]
     assert set(groups) == counts.keys()
     assert "goedel" not in groups
-    assert sum(groups.values()) == trainer["train_batch_size"] == 32
+    assert sum(groups.values()) == trainer["train_batch_size"] == trainer["policy_mini_batch_size"] == batch_size
+    assert buffer["max_in_flight"] == 4 * batch_size
     assert generator["n_samples_per_prompt"] == 8
     (step,) = experiment.runs
     execution = skyrl_execution(step)
