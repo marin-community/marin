@@ -19,6 +19,7 @@ import s3fs
 from botocore.exceptions import ClientError
 from fsspec.implementations.local import LocalFileSystem
 from rigging.cw_oidc import TemporaryS3Credentials, write_aws_credentials_file
+from rigging.filesystem import s3_refresh
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.cluster_config import StoreType, load_cluster_config, use_data_config
 from rigging.filesystem.conditional_object import ConditionalWriteError, S3ConditionalObject
@@ -26,6 +27,7 @@ from rigging.filesystem.factory import filesystem
 from rigging.filesystem.s3_compat import configure_coreweave_s3, polars_s3_storage_options, s3_credentials
 from rigging.filesystem.storage_path import prefix_join
 from rigging.secrets import AWS_CREDENTIALS_FILENAME, secret_file_contents, secret_file_environment
+from rigging.timing import ExponentialBackoff
 
 CLUSTER_YAML = """
 data:
@@ -439,6 +441,7 @@ def rotating_s3(request, tmp_path, monkeypatch):
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
     monkeypatch.setenv("AWS_PROFILE", "default")
     monkeypatch.setitem(fsspec.config.conf, "s3", {})
+    monkeypatch.setattr(s3_refresh, "_BACKOFF", ExponentialBackoff(initial=0.001, maximum=0.001, jitter=0))
     writes = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -464,6 +467,19 @@ def rotating_s3(request, tmp_path, monkeypatch):
             self.end_headers()
             self.wfile.write(response)
 
+        def do_HEAD(self):
+            key = self.headers["Authorization"].split("Credential=")[1].split("/")[0]
+            writes.append((key, None, None, None))
+            if key == "old" or self.path.endswith("/denied"):
+                rotate("new")
+                status = 403
+            else:
+                status = 200
+            self.send_response(status)
+            self.send_header("ETag", '"v2"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         endpoint = f"http://127.0.0.1:{server.server_port}"
@@ -481,6 +497,40 @@ def test_s3fs_replays_trace_and_keeps_rotated_key(rotating_s3):
         with fs.open("test_bucket/trace", "wb") as stream:
             stream.write(payload)
     assert writes == [("old", b"trace", None, None), ("new", b"trace", None, None), ("new", b"result", None, None)]
+
+
+def test_s3fs_reloads_profile_from_fsspec_config(rotating_s3, monkeypatch):
+    endpoint, writes = rotating_s3
+    monkeypatch.setenv("AWS_PROFILE", "missing")
+    monkeypatch.setitem(fsspec.config.conf, "s3", {"profile": "default"})
+    fs = filesystem("s3", endpoint_url=endpoint, skip_instance_cache=True)
+    fs.pipe_file("test_bucket/trace", b"trace")
+    assert [key for key, *_ in writes] == ["old", "new"]
+
+
+def test_s3fs_retries_rejected_head_with_rotated_key(rotating_s3):
+    endpoint, writes = rotating_s3
+    fs = filesystem("s3", endpoint_url=endpoint, skip_instance_cache=True)
+    assert fs.info("test_bucket/trace")["ETag"] == '"v2"'
+    assert writes == [("old", None, None, None), ("new", None, None, None)]
+
+
+def test_s3fs_denied_head_propagates_after_reloads(rotating_s3):
+    endpoint, writes = rotating_s3
+    fs = filesystem("s3", endpoint_url=endpoint, skip_instance_cache=True)
+    with pytest.raises(PermissionError):
+        fs.info("test_bucket/denied")
+    assert [key for key, *_ in writes] == ["old", "new", "new"]
+
+
+def test_s3fs_session_refresh_keeps_single_builtin_handlers(rotating_s3):
+    endpoint, _ = rotating_s3
+    fs = filesystem("s3", endpoint_url=endpoint, skip_instance_cache=True)
+    fs.connect()
+    hooks = fs.storage_options["event_hooks"]
+    before = list(hooks._handlers.prefix_search("after-call.s3.ListObjectsV2"))
+    fs.connect(refresh=True)
+    assert list(hooks._handlers.prefix_search("after-call.s3.ListObjectsV2")) == before
 
 
 def test_s3_replays_conditional_update_after_expired_token(rotating_s3):

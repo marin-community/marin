@@ -51,8 +51,8 @@ def _s3_filesystem_options(kwargs: dict[str, Any]) -> dict[str, Any]:
     ``{"s3": {"addressing_style": "virtual"}}`` that S3-compatible endpoints
     (CoreWeave object storage) require, which then hangs/path-style-rejects.
     """
-    conf_config_kwargs = (fsspec.config.conf.get("s3") or {}).get("config_kwargs") or {}
-    config_kwargs = {**conf_config_kwargs, **dict(kwargs.get("config_kwargs") or {})}
+    conf = fsspec.config.conf.get("s3") or {}
+    config_kwargs = {**(conf.get("config_kwargs") or {}), **dict(kwargs.get("config_kwargs") or {})}
     for key, value in s3_python_config_kwargs().items():
         config_kwargs.setdefault(key, value)
     result = {**kwargs, "config_kwargs": config_kwargs}
@@ -61,7 +61,8 @@ def _s3_filesystem_options(kwargs: dict[str, Any]) -> dict[str, Any]:
     if "profile" not in kwargs:
         result.update(s3_credential_options())
     if "key" not in result and "event_hooks" not in result:
-        result["event_hooks"] = S3RefreshHooks(result.get("profile"))
+        # fsspec merges the FSSPEC_S3 block into these options when it builds the session.
+        result["event_hooks"] = S3RefreshHooks(result.get("profile", conf.get("profile")))
     return result
 
 
