@@ -30,7 +30,7 @@ EXECUTION_CONFIG_KEYS = frozenset(
 # Model fields added after exports were pinned that do not change the exported weights or HF config. Export
 # identity omits them, so exports pinned before a field existed stay valid. Older fields that only affect
 # training, such as `capacity_factor`, stay in the identity.
-POST_PIN_MODEL_KEYS = frozenset({"shadow_experts"})
+POST_PIN_MODEL_KEYS = frozenset({"shadow_experts", "overflow_rounds"})
 EXPERT_BANK = re.compile(r"^(.*\.mlp\.experts)\.(gate_proj|up_proj|down_proj)\.weight$")
 
 
