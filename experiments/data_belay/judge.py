@@ -17,6 +17,12 @@ Against another candidate (``report --against``), both are against that candidat
 Each group gets a call:
 
 * ``better``: the gain's upper end is below 0, and its ``Δ`` is at least MIN_GAIN in size.
+* ``layout only``: better, but the same tasks asked in a second prompt layout (``PromptFormat.ALT``) keep less than
+  LAYOUT_KEEP of the gain, or less than MIN_GAIN. The gain is in the eval's prompt layout, not in the skill, and the
+  verdict counts the group as neutral. Only the Eval Policy groups have the second layout; the guard is off when a run
+  has no scores in it. The guard compares the two layouts with each task over its control mean, so that each task of a
+  group counts the same: CRUXEval-O's BPB is about half of the code group's BPB sum in the main layout, and more in
+  the alt one.
 * ``worse``: the harm's lower end is above the group's harm limit.
 * ``neutral``: not better, and the harm's upper end is below the harm limit.
 * ``unresolved``: not better or worse, and the harm's upper end is at or above the harm limit; more seeds narrow it.
@@ -24,7 +30,7 @@ Each group gets a call:
 The verdict:
 
 * ``hurts``: some group is worse.
-* ``helps``: some group is better, and every other group is better or neutral.
+* ``helps``: some group is better, and every other group is better, neutral or layout only.
 * ``trade-off``: some group is better, and some other group is unresolved.
 * ``no gain``: no group is better and none is worse.
 
@@ -72,6 +78,12 @@ GROUP_METRICS = {
         for group in TaskGroup
     },
 }
+# Each Eval Policy group's tasks, keyed by task name in a run's alt-layout values (results.LAYOUT_DIR): choice loss for
+# the tasks in CHOICE_TASKS, answer BPB for the rest. In GROUP_METRICS order.
+LAYOUT_METRICS = {
+    str(group): tuple(task.name for task in TASKS if task.group is group and task.name not in EXCLUDED_TASKS)
+    for group in TaskGroup
+}
 # Groups whose metrics mix units: knowledge's choice loss is in bits per question, TriviaQA's answer BPB in bits per
 # byte. Their value averages each metric over its mean on the rung's control seeds; the other groups average BPB.
 SCALED_GROUPS = frozenset({"knowledge"})
@@ -84,10 +96,18 @@ MIN_GAIN = 0.01
 # A group's harm limit, the relative increase past which it counts as harmed, is this many seed SDs of the control
 # over its mean, or MIN_GAIN where the seeds vary less, so that 3 seeds per arm can call a group neutral.
 HARM_LIMIT_SDS = 2.5
+# The layout guard: a better Eval Policy group must keep this share of its gain, and MIN_GAIN, in the second prompt
+# layout. 0.6M tokens of the eval tasks' own prompts and answers (0.17% of a d512 run) gave clean items math -9.5% and
+# code -7.5% in the main layout but -4.7% and -1.3% in the alt one (0.49 and 0.18 of the gain; d768: 0.38 and 0.20).
+# FineMath, Nemotron SFT general and Data Provenance kept 0.73 to 1.03 of their math gains at d512 and d768. A
+# significance test on the alt gain is not used: CRUXEval-O's alt answer varies too much between seeds.
+LAYOUT_KEEP = 0.5
 
 
 class GroupCall(StrEnum):
     BETTER = "better"
+    LAYOUT_ONLY = "layout only"
+    """Better in the main prompt layout, but not in the second one: the gain is in the eval's layout."""
     WORSE = "worse"
     NEUTRAL = "neutral"
     UNRESOLVED = "unresolved"
@@ -121,6 +141,19 @@ class Change:
 
 
 @dataclasses.dataclass(frozen=True)
+class LayoutGain:
+    """A group's gain in the main and the alt prompt layout, each task over its control mean."""
+
+    main: Change
+    alt: Change
+
+    @property
+    def kept(self) -> bool:
+        """Whether the alt layout keeps LAYOUT_KEEP of the main gain, and MIN_GAIN."""
+        return self.alt.delta <= -MIN_GAIN and self.alt.delta <= LAYOUT_KEEP * self.main.delta
+
+
+@dataclasses.dataclass(frozen=True)
 class GroupDelta:
     group: str
     gain: Change
@@ -128,10 +161,14 @@ class GroupDelta:
     harm: Change
     """Against the dilution references, or the gain's baseline when there are none."""
     harm_limit: float
+    layout: LayoutGain | None
+    """The layout guard's gains, for an Eval Policy group whose runs have alt-layout values; else None."""
 
     @property
     def call(self) -> GroupCall:
         if self.gain.high < 0 and self.gain.delta <= -MIN_GAIN:
+            if self.layout is not None and not self.layout.kept:
+                return GroupCall.LAYOUT_ONLY
             return GroupCall.BETTER
         if self.harm.low > self.harm_limit:
             return GroupCall.WORSE
@@ -173,6 +210,24 @@ def group_values(metrics: Mapping[str, float], control_means: Mapping[str, float
     }
 
 
+def main_task_values(metrics: Mapping[str, float]) -> dict[str, float]:
+    """A run's main-layout value of each Eval Policy task, keyed by task name, from its GROUP_METRICS metrics."""
+    return {
+        task: metrics[key]
+        for group, tasks in LAYOUT_METRICS.items()
+        for task, key in zip(tasks, GROUP_METRICS[group], strict=True)
+    }
+
+
+def layout_group_values(values: Mapping[str, float], control_means: Mapping[str, float]) -> dict[str, float]:
+    """One run's value of each Eval Policy group for the layout guard, from its task values keyed by task name: the
+    mean over the group's tasks of each task's value over its mean on the rung's control seeds."""
+    return {
+        group: statistics.fmean(values[task] / control_means[task] for task in tasks)
+        for group, tasks in LAYOUT_METRICS.items()
+    }
+
+
 def harm_limits(control: Mapping[str, Sequence[float]]) -> dict[str, float]:
     """Each group's harm limit from the control seeds' group values, keyed by group."""
     return {
@@ -192,21 +247,50 @@ def verdict(deltas: Sequence[GroupDelta]) -> Verdict:
     return Verdict.HELPS
 
 
+@dataclasses.dataclass(frozen=True)
+class LayoutArm:
+    """One arm's `layout_group_values` in the main and the alt prompt layout, one per seed, keyed by group."""
+
+    main: Mapping[str, Sequence[float]]
+    alt: Mapping[str, Sequence[float]]
+
+
+@dataclasses.dataclass(frozen=True)
+class LayoutArms:
+    control: LayoutArm
+    treatment: LayoutArm
+
+
+def layout_gain(group: str, layout: LayoutArms) -> LayoutGain:
+    return LayoutGain(
+        change(group, layout.control.main[group], layout.treatment.main[group]),
+        change(group, layout.control.alt[group], layout.treatment.alt[group]),
+    )
+
+
 def judge(
     control: Mapping[str, Sequence[float]],
     treatment: Mapping[str, Sequence[float]],
     harm_limits: Mapping[str, float],
     dilution: Mapping[str, Sequence[float]] | None,
+    layout: LayoutArms | None,
 ) -> RungResult:
     """Verdict and group deltas from each arm's group values, keyed by group.
 
     ``control`` and ``treatment`` hold one value per seed; ``control`` may be another candidate's runs. ``dilution``
     holds one value per dilution reference at the treatment's share (results.dilution_arm), or is None, and the harm
-    is then against ``control`` too.
+    is then against ``control`` too. ``layout`` holds the two arms' values for the layout guard, or is None when some
+    run has no alt-layout values, and the guard is then off.
     """
     harm_baseline = control if dilution is None else dilution
     groups = tuple(
-        GroupDelta(g, change(g, control[g], treatment[g]), change(g, harm_baseline[g], treatment[g]), harm_limits[g])
+        GroupDelta(
+            g,
+            change(g, control[g], treatment[g]),
+            change(g, harm_baseline[g], treatment[g]),
+            harm_limits[g],
+            layout_gain(g, layout) if layout is not None and g in LAYOUT_METRICS else None,
+        )
         for g in GROUP_METRICS
     )
     return RungResult(verdict(groups), groups)

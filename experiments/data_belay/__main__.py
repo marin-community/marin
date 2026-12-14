@@ -24,7 +24,7 @@ from rigging.filesystem.storage_path import prefix_join
 
 from experiments.data_belay.datakit import MIN_TOP_RUNG, datakit_intake
 from experiments.data_belay.intake import MAX_EPOCHS, DatasetRequest, IntakeReport, run_intake
-from experiments.data_belay.judge import RungResult, harm_limits, judge, ladder_step
+from experiments.data_belay.judge import LayoutArms, RungResult, harm_limits, judge, ladder_step
 from experiments.data_belay.prepare import (
     CACHE_PATH,
     CachePlan,
@@ -39,9 +39,11 @@ from experiments.data_belay.prepare import drop_records as drop_planned_records
 from experiments.data_belay.results import (
     CHOICE_DIR,
     DILUTION_REFERENCE_SOURCES,
+    LAYOUT_DIR,
     REFERENCE_SEEDS,
     WANDB_PROJECT,
     arm_label,
+    arm_layout,
     arm_metrics,
     arm_mix,
     arm_share,
@@ -186,6 +188,10 @@ def _training_prefix() -> str:
 
 def _choice_root() -> str:
     return prefix_join(_training_prefix(), CHOICE_DIR)
+
+
+def _layout_root() -> str:
+    return prefix_join(_training_prefix(), LAYOUT_DIR)
 
 
 def _intake(repo, config_name, split, text_field, share, license_id) -> IntakeReport:
@@ -404,11 +410,12 @@ def train(
 def score(
     rung: str, submit: bool, run_ids: tuple[str, ...], tracking_category: str | None, tracking_gh_issue: str | None
 ) -> None:
-    """Choice loss and accuracy of finished runs at ``rung``, which `report` reads for the knowledge group."""
+    """Choice loss and accuracy of finished runs at ``rung``, which `report` reads for the knowledge group, and the
+    Eval Policy tasks' values in the second prompt layout, which its layout guard reads."""
     runs_root = prefix_join(_training_prefix(), RUNS_ROOT)
     module_args = [
-        *("experiments.data_belay.accuracy", "--rung", rung),
-        *("--runs-root", runs_root, "--choice-root", _choice_root(), *run_ids),
+        *("experiments.data_belay.accuracy", "--rung", rung, "--runs-root", runs_root),
+        *("--choice-root", _choice_root(), "--layout-root", _layout_root(), *run_ids),
     ]
     tracking_flags = _tracking_flags(tracking_category or JobCategory.EVALUATION.value, tracking_gh_issue)
     cmd = _iris_job(f"data-belay-score-{run_ids[0]}", SCORE_RESOURCES, module_args, tracking_flags)
@@ -443,14 +450,18 @@ def report(rung: str, candidate: str, seeds: str, against: str | None) -> None:
     for name in arms:
         click.echo(_data_line(rung, name, seed_list))
     click.echo(
-        f"| group | Δ against {baseline_name} | interval | Δ against {harm_name} | interval | harm limit | call |"
+        f"| group | Δ against {baseline_name} | interval | Δ against {harm_name} | interval | harm limit "
+        "| layout guard: main / alt | call |"
     )
-    click.echo("|---|---:|---|---:|---|---:|---|")
+    click.echo("|---|---:|---|---:|---|---:|---:|---|")
     for d in result.groups:
+        layout = "-" if d.layout is None else f"{d.layout.main.delta:+.2%} / {d.layout.alt.delta:+.2%}"
         click.echo(
             f"| {d.group} | {d.gain.delta:+.2%} | [{d.gain.low:+.2%}, {d.gain.high:+.2%}] | {d.harm.delta:+.2%} | "
-            f"[{d.harm.low:+.2%}, {d.harm.high:+.2%}] | {d.harm_limit:.2%} | {d.call} |"
+            f"[{d.harm.low:+.2%}, {d.harm.high:+.2%}] | {d.harm_limit:.2%} | {layout} | {d.call} |"
         )
+    if all(d.layout is None for d in result.groups):
+        click.echo("layout guard off: some run has no alt-layout scores; `data-belay score` writes them")
     results = []
     for lower in DATA_BELAY_RUNGS[: DATA_BELAY_RUNGS.index(rung)]:
         lower_baseline, lower_treatment = _arm_run_ids(lower, candidate, seed_list, against)
@@ -529,7 +540,12 @@ def _rung_result(
     dilution = dilution_arm(choice_root, rung, candidate, share) if against is None else None
     baseline = arm_metrics(choice_root, rung, accelerator, baseline_ids)
     treatment = arm_metrics(choice_root, rung, accelerator, treatment_ids)
-    return judge(baseline, treatment, limits, dilution), dilution is not None
+    baseline_layout = arm_layout(choice_root, _layout_root(), rung, accelerator, baseline_ids)
+    treatment_layout = arm_layout(choice_root, _layout_root(), rung, accelerator, treatment_ids)
+    layout = (
+        None if baseline_layout is None or treatment_layout is None else LayoutArms(baseline_layout, treatment_layout)
+    )
+    return judge(baseline, treatment, limits, dilution, layout), dilution is not None
 
 
 def require_dilution_references(candidate: str, share: float, rung: str) -> None:

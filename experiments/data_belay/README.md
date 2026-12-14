@@ -34,7 +34,7 @@ uv run data-belay prepare-datakit --label dk-<name> --source <registry source> -
 uv run data-belay train --rung d512 --seed 0 \
     --mix-cache s3://marin-us-east-02a/marin/data_belay/caches/<...> --submit
 
-# 4. Once the runs finish, score their final checkpoints' choice loss (an Iris job on one H100).
+# 4. Once the runs finish, score their final checkpoints' choice loss and alt-layout values (an Iris job on one H100).
 uv run data-belay score --rung d512 --submit dbelay-main-d512-<label>-s0 dbelay-main-d512-<label>-s1 \
     dbelay-main-d512-<label>-s2
 
@@ -54,9 +54,8 @@ New runs log to the W&B project
 `marin-community/belay-data`; `report` also reads the Datakit sweep's runs in `marin_moe`. `train` refuses a run id
 that W&B already has. Runs write under `tmp/ttl=30d/data_belay/runs/` in the cluster's
 `MARIN_PREFIX`. `score` refuses a run that has not finished training, and must run before the 30-day TTL deletes the
-checkpoints. It writes one JSON per run under `data_belay/choice/` in
-the training cluster's `MARIN_PREFIX` (`s3://marin-us-east-02a/marin/data_belay/choice/`), outside the TTL root, and
-`report` reads it from there.
+checkpoints. It writes two JSONs per run, under `data_belay/choice/` and `data_belay/layout/` in the training cluster's
+`MARIN_PREFIX` (`s3://marin-us-east-02a/marin/data_belay/`), outside the TTL root, and `report` reads them from there.
 
 Under the verdict, `report` prints how much of each arm's data its runs read: the tokens, the epochs of its cache, and
 the fraction of the dataset seen. It takes the share, the cache and the tokens trained from the runs' W&B config, and
@@ -133,9 +132,23 @@ with the floor, 1.2% at this model's seed spread and 5.7% at the vanilla Track's
 −0.56% [−1.09%, −0.03%] at d512, `helps` without the floor. On the vanilla Track the floor changed one of the Datakit
 sweep's 183 answers (Nemotron's wiki rewrite, from mixed to stop) and none of the validation arms' verdicts.
 
+A better Eval Policy group must also be better when its items are asked in a second prompt layout
+(`PromptFormat.ALT`): the same question and answer in other words, for example `Trivia question: ...` and `Reply:`
+instead of `Question: ...` and `Answer:`. The group stays `better` only if that layout keeps at least half of the gain
+(`LAYOUT_KEEP`), and at least 1%. Otherwise it is `layout only`, and the verdict counts it as neutral. Text in the eval's
+own layout lowers the main layout's loss more than the skill. 0.6M tokens of the eval items' prompts and answers
+gave the items that were not copied math −9.5% and code −7.5% at d512, but −4.7% and −1.3% in the alt layout (0.49 and
+0.18 of the gain kept). FineMath, Nemotron SFT general and Data Provenance kept 0.73 to 1.03 of their math gains at d512
+and d768. The guard compares the two layouts with each task over its control mean, so each task of a group counts the
+same. With the BPB mean that the gain uses, CRUXEval-O is half of the code group in the main layout and 58% in the alt
+one, and its two layouts disagree in the two directions: StackExchange is −3% and −15% on it, agent traces −11% and
++2%. HumanEval+ and MBPP+ agree within 1% between the layouts on every sweep source with a code gain. `report` prints
+the guard's main and alt `Δ` of each group. When a run has no alt-layout values, the guard is off and `report` says
+so. On the Datakit sweep (#11582), the guard changes 5 of 141 answers: 1 yes becomes mixed, and 4 mixed become stop.
+
 | Verdict | Rule |
 |---|---|
-| `helps` | a group is better, and every other group is better or neutral |
+| `helps` | a group is better, and every other group is better, neutral or layout only |
 | `trade-off` | a group is better, and another group may be past its harm limit |
 | `hurts` | a group is worse |
 | `no gain` | no group is better and none is worse |
@@ -175,7 +188,10 @@ and accuracy checks behind the metric choices.
 
 ## Limits
 
-- No contamination scan yet: a gain on one eval set alone needs a check for leakage.
+- No contamination scan: a gain on one eval set alone needs a check for leakage. The layout guard catches a gain in
+  the eval's layout, not copies of its answers in other text.
+- The alt layout is noisier than the main one on CRUXEval-O, so the guard compares the alt gain's size, not its
+  interval.
 - A verdict says whether a candidate helps at one share, not how much compute it saves. For a source under serious
   consideration, run a second share (as FineMath's dose response did) and read the compute saved at equal loss off the
   control's loss curve, by hand for now.

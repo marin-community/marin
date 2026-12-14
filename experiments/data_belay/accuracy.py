@@ -8,12 +8,18 @@ over the choice's tokens. ``acc`` picks the most likely choice; ``acc_norm`` div
 first. ``choice_bits`` is the gold choice's loss relative to the alternatives, ``-log2 softmax(ll)[gold]``, averaged
 over questions: the verdict's metric for MMLU-Pro and TruthfulQA, which use the Eval Policy answer tasks' datasets,
 prompts and question samples. The other tasks are an accuracy check.
+
+It also scores every Eval Policy task again with the tasks' second prompt layout (``PromptFormat.ALT``): the answer BPB
+of each answer task and the choice bits of MMLU-Pro and TruthfulQA. The judge's layout guard compares a group's gain in
+that layout with its gain in the main one.
 """
 
 import dataclasses
+import json
 import logging
 import math
 from collections.abc import Callable, Sequence
+from enum import StrEnum
 
 import click
 import equinox as eqx
@@ -30,7 +36,10 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.step_status import STATUS_SUCCESS
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-from experiments.data_belay.results import TaskScore, choice_path, scores_json
+from experiments.data_belay.results import TaskScore, choice_path, layout_path, scores_json
+from experiments.datasets.eval_policy_answer_bpb import (
+    TASKS as ANSWER_TASKS,
+)
 from experiments.datasets.eval_policy_answer_bpb import (
     TASKS_BY_NAME,
     AnswerExample,
@@ -38,6 +47,7 @@ from experiments.datasets.eval_policy_answer_bpb import (
     encode_example,
     mmlu_pro_prompt,
     sampled_rows,
+    task_examples,
     truthful_qa_prompt,
 )
 from experiments.grug.fast_track.launch import (
@@ -204,6 +214,63 @@ def score_rows(model: Transformer, rows: Sequence[tuple[list[int], list[float]]]
     return out
 
 
+class ItemMetric(StrEnum):
+    ANSWER_BITS = "answer_bits"
+    """Bits of the gold answer after the prompt."""
+    CHOICE_BITS = "choice_bits"
+    """``-log2`` of the gold choice's softmax probability over the choices."""
+
+
+@dataclasses.dataclass(frozen=True)
+class ItemScore:
+    task: str
+    index: int
+    """The item's position in the task's sampled rows."""
+    metric: ItemMetric
+    value: float
+    answer_bytes: int
+    """UTF-8 bytes of the gold answer, for ANSWER_BITS; 0 for CHOICE_BITS."""
+
+
+def item_scores(model: Transformer, tokenizer: MarinTokenizer, prompt_format: PromptFormat) -> list[ItemScore]:
+    """The answer bits of every Eval Policy answer task's items, and the choice bits of every MMLU-Pro and TruthfulQA
+    question, with the prompts in *prompt_format*. Items longer than the context are left out, as in-run eval does."""
+    out = []
+    for task in ANSWER_TASKS:
+        examples = task_examples(task, prompt_format)
+        encoded = [encode_example(tokenizer, e) for e in examples]
+        kept = [i for i, (tokens, _) in enumerate(encoded) if len(tokens) <= SEQ_LEN]
+        logprobs = score_rows(model, [encoded[i] for i in kept], tokenizer.eos_token_id)
+        for i, logprob in zip(kept, logprobs, strict=True):
+            answer_bytes = len(examples[i].answer.encode())
+            out.append(ItemScore(task.name, i, ItemMetric.ANSWER_BITS, -logprob / math.log(2), answer_bytes))
+    for task in eval_policy_choice_tasks(prompt_format):
+        questions = task_questions(task)
+        logprobs = score_rows(model, choice_rows(tokenizer, questions), tokenizer.eos_token_id)
+        start = 0
+        for i, q in enumerate(questions):
+            scores = np.asarray(logprobs[start : start + len(q.choices)])
+            start += len(q.choices)
+            out.append(ItemScore(task.name, i, ItemMetric.CHOICE_BITS, gold_choice_bits(scores, q.gold), 0))
+    return out
+
+
+def layout_values(items: Sequence[ItemScore]) -> dict[str, float]:
+    """Each task's value from its item scores, keyed by task name: the choice bits of a choice task, averaged over
+    questions (MMLU-Pro and TruthfulQA, which the verdict judges by choice loss), and the answer BPB of the others."""
+    choice: dict[str, list[float]] = {}
+    bits: dict[str, float] = {}
+    answer_bytes: dict[str, int] = {}
+    for item in items:
+        if item.metric == ItemMetric.CHOICE_BITS:
+            choice.setdefault(item.task, []).append(item.value)
+        else:
+            bits[item.task] = bits.get(item.task, 0.0) + item.value
+            answer_bytes[item.task] = answer_bytes.get(item.task, 0) + item.answer_bytes
+    values = {task: bits[task] / answer_bytes[task] for task in bits if task not in choice}
+    return values | {task: float(np.mean(v)) for task, v in choice.items()}
+
+
 def final_checkpoint_path(run_output: str) -> str:
     """The latest checkpoint of a finished run, which training saves after its final eval."""
     if StatusFile(run_output, worker_id="data-belay-score").status != STATUS_SUCCESS:
@@ -222,9 +289,11 @@ def load_model(step_dir: str, config: GrugModelConfig, mesh: jax.sharding.Mesh) 
 @click.option("--rung", required=True, help="The runs' rung, e.g. d768.")
 @click.option("--runs-root", required=True, help="The directory that holds each run's output, named by run id.")
 @click.option("--choice-root", required=True, help="The directory to write each run's scores to.")
+@click.option("--layout-root", required=True, help="The directory to write each run's alt-layout task values to.")
 @click.argument("run_ids", nargs=-1, required=True)
-def main(rung: str, runs_root: str, choice_root: str, run_ids: tuple[str, ...]) -> None:
-    """Score each finished run's final checkpoint on every task, into ``results.choice_path(choice_root, run_id)``."""
+def main(rung: str, runs_root: str, choice_root: str, layout_root: str, run_ids: tuple[str, ...]) -> None:
+    """Score each finished run's final checkpoint on every task, into ``results.choice_path(choice_root, run_id)``,
+    and on the Eval Policy tasks in the alt prompt layout, into ``results.layout_path(layout_root, run_id)``."""
     logging.basicConfig(level=logging.INFO)
     configure_coreweave_s3()
     checkpoints = {run_id: final_checkpoint_path(prefix_join(runs_root, run_id)) for run_id in run_ids}
@@ -242,6 +311,9 @@ def main(rung: str, runs_root: str, choice_root: str, run_ids: tuple[str, ...]) 
             }
             logger.info("%s: %s", run_id, result)
             StoragePath(choice_path(choice_root, run_id)).write_text(scores_json(result))
+            layout = layout_values(item_scores(model, tokenizer, PromptFormat.ALT))
+            logger.info("%s alt layout: %s", run_id, layout)
+            StoragePath(layout_path(layout_root, run_id)).write_text(json.dumps(layout, indent=2))
 
 
 if __name__ == "__main__":
