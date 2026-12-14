@@ -102,6 +102,23 @@ mochi_job plan 3 qualification --updates 20 --rollouts pipelined
 mochi_job plan 3 qualification --updates 20 --rollouts pipelined --score-top-k 8
 ```
 
+### Experimental inference configurations
+
+Use separate versions for these Levanter probes. The one-rack draft test keeps
+the policy and batch fixed. It uses the frozen two-layer DSpark draft from the
+[Mochi preset](../mochi_rl.py) with four proposed tokens per round. Check that
+the resolved draft manifest matches the preset, the draft stays frozen and the
+target policy still publishes and verifies after each update. Check routed
+experts and rollout scores on accepted and corrected tokens before comparing
+learning. The four-rack plan uses 64 learner and 192 inference GPUs with the
+same full-batch admission window as three racks. Neither probe is a throughput
+recommendation.
+
+```bash
+mochi_job plan 1 qualification --updates 2 --rollouts synchronous --dspark
+mochi_job plan 4 qualification --updates 20 --rollouts pipelined
+```
+
 ## Monitor and verify
 
 ```bash
@@ -135,6 +152,22 @@ and 0/10/20 for twenty. Small score differences can come from sampling.
   145,000 input tokens/s learner target only on a matched 64-GPU full-context replay.
   For online training, include rollout waits and sync. Inspect `timing/wait_for_generation_buffer`
   alongside `vllm/median_running_reqs`, `vllm/median_waiting_reqs` and `policy/compile_seconds`.
+
+## Check the full-context learner target
+
+Run the checker on a downloaded [benchmark](benchmark.py) `results.json` from the
+[pinned capture](check_throughput.py). For older results without `gpu_variant`,
+verify the launch requested GB200s and add `--gpu-variant GB200`.
+
+```bash
+uv run --frozen python -m experiments.post_training.mochi_levanter.check_throughput results.json
+```
+
+The checker verifies every update, then divides total nonpadding input tokens
+by total synchronized update seconds starting at update 2. It excludes a profiled
+final update, input staging and compilation. Compare runs with the same `top_k`.
+Exit code 0 means at least 145,000 input tokens/s, 1 means below target and 2
+means the receipt cannot qualify.
 
 ## Reference measurements
 
@@ -193,6 +226,9 @@ for frozen sources, unsuccessful configurations and inference measurements.
 | Scheduler pause and shutdown | [#13316](https://github.com/marin-community/marin/pull/13316) |
 | Attention halos and deterministic backward | [#13277](https://github.com/marin-community/marin/pull/13277) and [#13307](https://github.com/marin-community/marin/issues/13307) |
 | Dropless expert routing | [#13308](https://github.com/marin-community/marin/issues/13308) |
-| Packed PPO, score centering and optimizer settings | [#13309](https://github.com/marin-community/marin/issues/13309) |
+| Packed replay, PPO and score centering | [#13401](https://github.com/marin-community/marin/pull/13401), [#13400](https://github.com/marin-community/marin/pull/13400) and [#13402](https://github.com/marin-community/marin/pull/13402) |
+| Optimizer settings | [#13309](https://github.com/marin-community/marin/issues/13309) |
+| Publication safety | [#13403](https://github.com/marin-community/marin/pull/13403) |
 | Publication and byte verification | [#13310](https://github.com/marin-community/marin/issues/13310) |
+| Grafana | [#13399](https://github.com/marin-community/marin/pull/13399) |
 | Distributed trainer, recovery, monitoring and qualification | [#13311](https://github.com/marin-community/marin/issues/13311) |

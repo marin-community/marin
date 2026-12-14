@@ -15,7 +15,7 @@ from marin.rl.skyrl import SkyRLRun, SkyRLSpec, skyrl_step
 from skyrlrecipe import RecipePatch, RLEntrypoint, sections
 
 from experiments.post_training.mochi_levanter.launch import Mode, Workload, execution
-from experiments.post_training.mochi_rl import _MODEL, _TRAIN_LONG_3RACK, ONE_RACK, THREE_RACK
+from experiments.post_training.mochi_rl import _DSPARK, _MODEL, _TRAIN_LONG_3RACK, ONE_RACK, THREE_RACK
 from experiments.post_training.rl_compose import run_spec
 from experiments.post_training.rl_presets import Preset, Training
 
@@ -30,7 +30,13 @@ class Rollouts(StrEnum):
     PIPELINED = "pipelined"
 
 
-_LAYOUTS = {1: ONE_RACK, 3: THREE_RACK}
+assert isinstance(THREE_RACK.workload, Training)
+_FOUR_RACK = replace(
+    THREE_RACK,
+    name="mochi-four-rack",
+    workload=Training(replace(THREE_RACK.workload.plan, num_inference_engines=12)),
+)
+_LAYOUTS = {1: ONE_RACK, 3: THREE_RACK, 4: _FOUR_RACK}
 
 
 def matched_preset(
@@ -40,8 +46,11 @@ def matched_preset(
     racks: int = 1,
     rollouts: Rollouts = Rollouts.SYNCHRONOUS,
     score_top_k: int = 0,
+    dspark: bool = False,
 ) -> Preset:
     """Hold serving, optimizer, rollout admission and evaluation fixed across trainers."""
+    if (dspark or racks == 4) and backend is not Backend.LEVANTER:
+        raise ValueError("The DSpark and four-rack probes require the Levanter learner")
     if score_top_k and backend is not Backend.LEVANTER:
         raise ValueError("Score centering requires the Levanter learner")
     source = _TRAIN_LONG_3RACK.with_updates(updates)
@@ -91,7 +100,7 @@ def matched_preset(
         source,
         recipe=replace(source.recipe, layout=layout, config=config),
         model=replace(_MODEL, step=replace(_MODEL.step, read_only=True)),
-        speculative_decoding_model=None,
+        speculative_decoding_model=_DSPARK if dspark else None,
         evaluations=(replace(evaluation, at_start=True, every=interval),),
     )
 
@@ -105,9 +114,10 @@ def matched_spec(
     racks: int = 1,
     rollouts: Rollouts = Rollouts.SYNCHRONOUS,
     score_top_k: int = 0,
+    dspark: bool = False,
 ) -> SkyRLSpec:
     """Reserve a four-GPU bundle per learner host before starting vLLM."""
-    preset = matched_preset(backend, updates, racks=racks, rollouts=rollouts, score_top_k=score_top_k)
+    preset = matched_preset(backend, updates, racks=racks, rollouts=rollouts, score_top_k=score_top_k, dspark=dspark)
     spec = run_spec(preset, name=name)
     # Placement is owned by the runner and cannot be set in the source preset.
     config = RecipePatch.from_document(yaml.safe_load(spec.config_yaml)).merge(
@@ -128,17 +138,24 @@ def matched_spec(
     help="Use pipelined to overlap Mochi rollout generation with training on earlier batches.",
 )
 @click.option("--score-top-k", type=click.IntRange(0, 128), default=0, help="Behavior candidates for score centering.")
+@click.option("--dspark", is_flag=True, help="Test the frozen Mochi draft with four speculative tokens.")
 @rl_build_options
-def main(backend: str, updates: int, racks: int, rollouts: str, score_top_k: int) -> ArtifactStep[SkyRLRun]:
+def main(
+    backend: str, updates: int, racks: int, rollouts: str, score_top_k: int, dspark: bool
+) -> ArtifactStep[SkyRLRun]:
     suffix = "" if racks == 1 else f"-{racks}rack"
     mode = Rollouts(rollouts)
     if mode is Rollouts.PIPELINED:
         suffix += f"-{mode}"
     if score_top_k:
         suffix += f"-sc{score_top_k}"
+    if dspark:
+        suffix += "-dspark"
     name = f"rl/mochi-levanter/qualification-{backend}{suffix}-{updates}"
     version = resolve_version(name, None)
-    spec = matched_spec(name, version, Backend(backend), updates, racks=racks, rollouts=mode, score_top_k=score_top_k)
+    spec = matched_spec(
+        name, version, Backend(backend), updates, racks=racks, rollouts=mode, score_top_k=score_top_k, dspark=dspark
+    )
     base = execution(Mode.SMOKE if updates == 2 else Mode.TRAIN, Workload.SINGLE_TURN)
     return skyrl_step(spec, base, export_hf=False)
 

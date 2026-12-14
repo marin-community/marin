@@ -119,3 +119,42 @@ def test_local_tools_bind_both_turn_limits_and_keep_balanced_batches(selection, 
     buffer = recipe["trainer"]["rollout_buffer"]
     assert buffer["batch_policy"] == "full_batch"
     assert buffer["groups_per_family"] == {"agentic": 16, "nonagentic": 16}
+
+
+def test_frozen_draft_keeps_the_target_and_online_replay(selection, tmp_path):
+    recipes = []
+    for enabled in (False, True):
+        spec = matched_spec("rl/qualification-levanter", "2026.12.14.1", Backend.LEVANTER, 2, dspark=enabled)
+        run = skyrl_step(spec, execution(Mode.SMOKE, Workload.SINGLE_TURN), export_hf=False)
+        config = yaml.safe_load(materialized_config(run, str(tmp_path)).launch_config_yaml)
+        recipe = config["skyrl"]
+        generator = recipe["generator"]
+        assert generator["engine_init_kwargs"]["enable_return_routed_experts"]
+        draft = generator.pop("speculative_decoding", None)
+        if enabled:
+            assert draft["method"] == "dspark" and draft["num_speculative_tokens"] == 4
+            assert (
+                draft["model"]["source_identity"]
+                == "sha256:e163ef4fb50cbdfd578f1d26a27adf35b7c22e5a597a8da63b4591a2190aa468"
+            )
+            assert not draft.get("training")
+        else:
+            assert draft is None
+        recipes.append(recipe)
+    assert recipes[0] == recipes[1]
+
+
+def test_extra_inference_rack_keeps_learner_and_admission_fixed(selection, tmp_path):
+    recipes = []
+    for racks, engines in [(3, 8), (4, 12)]:
+        spec = matched_spec(
+            "rl/qualification-levanter", "2026.12.14.1", Backend.LEVANTER, 20, racks=racks, rollouts=Rollouts.PIPELINED
+        )
+        run = skyrl_step(spec, execution(Mode.TRAIN, Workload.SINGLE_TURN), export_hf=False)
+        config = yaml.safe_load(materialized_config(run, str(tmp_path)).launch_config_yaml)
+        recipe = config["skyrl"]
+        assert config["iris"]["allocation"]["num_nodes"] == 16 * racks
+        assert recipe["trainer"]["placement"]["policy_num_nodes"] == 16
+        assert recipe["generator"].pop("num_inference_engines") == engines
+        recipes.append(recipe)
+    assert recipes[0] == recipes[1]

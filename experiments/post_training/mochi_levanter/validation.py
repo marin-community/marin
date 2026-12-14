@@ -83,7 +83,10 @@ def validate_learner(cfg: DictConfig) -> None:
     """Reject objectives whose semantics cannot be reproduced by the single-forward learner."""
     trainer = cfg.trainer
     if trainer.placement.policy_num_nodes == 16:
-        _validate_layout(cfg, policy_hosts=16, engines=8)
+        engines = cfg.generator.num_inference_engines
+        if engines not in (8, 12):
+            raise ValueError("Expected eight or twelve inference engines with 16 learner hosts")
+        _validate_layout(cfg, policy_hosts=16, engines=engines)
     else:
         _validate_layout(cfg, policy_hosts=12, engines=1)
     algorithm = trainer.algorithm

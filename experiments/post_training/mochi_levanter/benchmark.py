@@ -343,6 +343,7 @@ def _write_results(
                     "bank_sha256": config.bank_sha256,
                     "tokens_per_second": tokens / elapsed,
                     "gpu_count": HERO_RACK_GPUS,
+                    "gpu_variant": sft_resources(1).device.variant,
                     "context_parallel": config.context_parallel,
                     "profile_last_update": config.profile_last_update,
                     "warmup": warmup,
