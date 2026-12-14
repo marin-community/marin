@@ -71,6 +71,13 @@ async def test_family_leases_fill_batches_reject_wrong_family_and_reopen_slots(a
             )
 
 
+async def commit_group(buffer: RolloutBuffer, lease: RolloutLease) -> None:
+    verdict = RolloutVerdict(
+        lease.lease_id, (), GroupSelectionResult.KEEP, GroupRewards((0.0, 1.0), (0.0, 1.0), True), GeneratedWork(2, 2, 20)
+    )
+    await buffer.commit(lease.lease_id, {"uid": lease.lease_id}, verdict, PayloadReference(lease.lease_id))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("age", [1, 2])
 async def test_rolling_dispatch_window_does_not_expire_slow_group(age):
@@ -87,19 +94,13 @@ async def test_rolling_dispatch_window_does_not_expire_slow_group(age):
         )
     )
 
-    async def commit(lease: RolloutLease) -> None:
-        verdict = RolloutVerdict(
-            lease.lease_id, (), GroupSelectionResult.KEEP, GroupRewards((0.0, 1.0), (0.0, 1.0), True), GeneratedWork(2, 2, 20)
-        )
-        await buffer.commit(lease.lease_id, {"uid": lease.lease_id}, verdict, PayloadReference(lease.lease_id))
-
     async with asyncio.timeout(5):
         await buffer.publish(1)
         slow = await buffer.acquire_lease()
         fast = await buffer.acquire_lease()
         for step in (1, 2):
             pending = asyncio.create_task(buffer.acquire_lease())
-            await commit(fast)
+            await commit_group(buffer, fast)
             assert (await buffer.admit(1)).selection is not None
             await asyncio.sleep(0)
             assert not pending.done()
@@ -107,7 +108,7 @@ async def test_rolling_dispatch_window_does_not_expire_slow_group(age):
             fast = await pending
             assert fast.policy_step == step + 1
 
-        await commit(slow)
+        await commit_group(buffer, slow)
         result = await buffer.admit(1)
         if age == 1:
             assert result.selection is None
@@ -133,10 +134,7 @@ async def test_resume_requires_space_for_saved_groups_and_their_full_batch_ids()
         await buffer.publish(1)
         for _ in range(3):
             lease = await buffer.acquire_lease()
-            verdict = RolloutVerdict(
-                lease.lease_id, (), GroupSelectionResult.KEEP, GroupRewards((0.0, 1.0), (0.0, 1.0), True), GeneratedWork(2, 2, 20)
-            )
-            await buffer.commit(lease.lease_id, {"uid": lease.lease_id}, verdict, PayloadReference(lease.lease_id))
+            await commit_group(buffer, lease)
         assert (await buffer.admit(1)).selection is not None
         saved = buffer.snapshot()
 

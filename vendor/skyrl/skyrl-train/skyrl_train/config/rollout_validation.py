@@ -29,7 +29,11 @@ def dispatch_window(max_staleness_steps: int, dispatch_batches: int | None) -> i
     """How many batches can have outstanding groups, counting the batch being trained."""
     if dispatch_batches is None:
         return max_staleness_steps + 1
-    if type(dispatch_batches) is not int or not 1 <= dispatch_batches <= max_staleness_steps + 1:
+    if (
+        isinstance(dispatch_batches, bool)
+        or not isinstance(dispatch_batches, int)
+        or not 1 <= dispatch_batches <= max_staleness_steps + 1
+    ):
         raise ValueError("trainer.rollout_buffer.dispatch_batches must be between 1 and max_staleness_steps + 1")
     return dispatch_batches
 
