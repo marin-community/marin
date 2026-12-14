@@ -32,6 +32,12 @@ def _ctx(vocab, ids, j, before=6, after=2):
     }
 
 
+def _key_positions(seg: np.ndarray, tail_exclude: int) -> np.ndarray:
+    """Positions followed by at least ``tail_exclude`` tokens of their own document (``seg`` is non-decreasing)."""
+    seg_end = np.searchsorted(seg, seg, side="right")
+    return np.where(seg_end - np.arange(len(seg)) >= tail_exclude)[0]
+
+
 def _pool_max(p: np.ndarray, bins: int) -> np.ndarray:
     n = p.shape[-1]
     b = n // bins
@@ -47,7 +53,7 @@ def run(
     cfg,
     final_logits,
     attn_parts,
-    allowed,
+    segs,
     categorize,
     k,
     rotary_cache,
@@ -196,6 +202,9 @@ def run(
 
     # ---- key usage downstream ----
     tail = S - k["TAIL_EXCLUDE"]
+    # A key counts only if TAIL_EXCLUDE tokens of its own document follow it in the row: later documents cannot
+    # attend to it (training blocks attention at document boundaries), so it would read as dormant by construction.
+    key_idx = [_key_positions(segs[di], k["TAIL_EXCLUDE"]) for di in range(len(docs))]
     usage = {}  # (li, h) -> arrays over docs*keys
     for li in range(L):
         for h in range(H):
@@ -204,9 +213,9 @@ def run(
                 p = per_doc[di][2][li][h].astype(np.float32)
                 strict = np.tril(p, -1)  # queries strictly after the key
                 far = np.tril(p, -k["FAR"])
-                umax.append(strict.max(0)[:tail])
-                ufar.append(far.max(0)[:tail])
-                usum.append(strict.sum(0)[:tail])
+                umax.append(strict.max(0)[key_idx[di]])
+                ufar.append(far.max(0)[key_idx[di]])
+                usum.append(strict.sum(0)[key_idx[di]])
             usage[(li, h)] = tuple(np.concatenate(x) for x in (umax, ufar, usum))
     edges = np.linspace(-5, 0, 51)
     key_usage = {"edges": edges.tolist(), "heads": []}
@@ -233,9 +242,9 @@ def run(
     tau = 0.01
     layer_far = np.stack([np.max(np.stack([usage[(li, h)][1] for h in range(H)]), 0) for li in range(L)])  # [L, N]
     layer_max = np.stack([np.max(np.stack([usage[(li, h)][0] for h in range(H)]), 0) for li in range(L)])
-    key_ids = np.concatenate([docs[di][:tail] for di in range(len(docs))])
-    key_doc = np.concatenate([np.full(tail, di) for di in range(len(docs))])
-    key_pos = np.concatenate([np.arange(tail) for _ in range(len(docs))])
+    key_ids = np.concatenate([docs[di][key_idx[di]] for di in range(len(docs))])
+    key_doc = np.concatenate([np.full(len(key_idx[di]), di) for di in range(len(docs))])
+    key_pos = np.concatenate(key_idx)
     cats = np.array([categorize(vocab[i]) for i in key_ids])
     dormant_far = layer_far < tau  # [L, N]
     key_usage["layer_frac_dormant_far"] = [
@@ -319,7 +328,7 @@ def run(
         rms_norm,
         embedding_gather,
         is_long_layer,
-        allowed,
+        segs,
         k["CAND_CHUNK"],
     )
     hyp = {"layers": long_layers, "docs": []}
@@ -327,14 +336,16 @@ def run(
         best_w, best_tok, real_w = act[di]  # [L, H, S-1]
         p = S - 1
         rows = []
+        # The hypothetical query at p sees only its own document's keys.
+        same = segs[di][key_idx[di]] == segs[di][p]
+        kp = key_idx[di][same]
         for li in long_layers:
-            bw = best_w[li].max(0)[:tail]
-            bt = best_tok[li][best_w[li].argmax(0), np.arange(p)][:tail]
-            bh = best_w[li].argmax(0)[:tail]
-            rw = real_w[li].max(0)[:tail]
-            m = key_doc == di
-            far_use = layer_far[li][m]
-            rows.append({"layer": li, "best": bw, "tok": bt, "head": bh, "real": rw, "far_use": far_use})
+            bw = best_w[li].max(0)[kp]
+            bt = best_tok[li][best_w[li].argmax(0), np.arange(p)][kp]
+            bh = best_w[li].argmax(0)[kp]
+            rw = real_w[li].max(0)[kp]
+            far_use = layer_far[li][key_doc == di][same]
+            rows.append({"layer": li, "pos": kp, "best": bw, "tok": bt, "head": bh, "real": rw, "far_use": far_use})
         hyp["docs"].append(rows)
     summary = []
     examples = []
@@ -364,13 +375,13 @@ def run(
                     {
                         "layer": li,
                         "doc": di,
-                        "pos": int(j),
+                        "pos": int(r["pos"][j]),
                         "head": int(r["head"][j]),
                         "far_use": round(float(r["far_use"][j]), 5),
                         "best": round(float(r["best"][j]), 4),
                         "real": round(float(r["real"][j]), 5),
                         "act_tok": vocab[int(r["tok"][j])],
-                        **_ctx(vocab, docs[di], int(j), before=10, after=3),
+                        **_ctx(vocab, docs[di], int(r["pos"][j]), before=10, after=3),
                     }
                 )
             never = dm_idx[np.argsort(r["best"][dm_idx])[:3]]
@@ -379,14 +390,14 @@ def run(
                     {
                         "layer": li,
                         "doc": di,
-                        "pos": int(j),
+                        "pos": int(r["pos"][j]),
                         "head": int(r["head"][j]),
                         "kind": "unreachable",
                         "far_use": round(float(r["far_use"][j]), 5),
                         "best": round(float(r["best"][j]), 6),
                         "real": round(float(r["real"][j]), 6),
                         "act_tok": vocab[int(r["tok"][j])],
-                        **_ctx(vocab, docs[di], int(j), before=10, after=3),
+                        **_ctx(vocab, docs[di], int(r["pos"][j]), before=10, after=3),
                     }
                 )
     out["hypothetical"] = {
@@ -483,7 +494,7 @@ def hypothetical(
     rms_norm,
     embedding_gather,
     is_long_layer,
-    allowed,
+    segs,
     chunk,
 ):
     """Put every vocab token at the last position (S-1) after the real context 0..S-2; return per layer/head/key the
@@ -501,7 +512,7 @@ def hypothetical(
         r = jnp.concatenate([a * cos_p - b * sin_p, b * cos_p + a * sin_p], axis=-1)
         return jnp.concatenate([r.astype(x.dtype), x[..., half:]], axis=-1)
 
-    def step(cand, kctx, vctx):
+    def step(cand, kctx, vctx, same_doc):
         h = embedding_gather(model.token_embed, cand[:, None])
         h = model.embed_norm(h)
         if model.embed_gated_norm is not None:
@@ -519,6 +530,7 @@ def hypothetical(
             q32 = q[:, 0].astype(jnp.float32)  # [V, H, D]
             kc = kctx[li].astype(jnp.float32)  # [p, D]
             sc = jnp.einsum("vhd,kd->vhk", q32, kc) / math.sqrt(D)
+            sc = jnp.where(same_doc[None, None, :], sc, -jnp.inf)
             if not is_long:
                 sc = jnp.where(jnp.arange(p)[None, None, :] >= p - (W - 1), sc, -jnp.inf)
             ss = jnp.einsum("vhd,vd->vh", q32, kk[:, 0, 0].astype(jnp.float32)) / math.sqrt(D)
@@ -546,7 +558,8 @@ def hypothetical(
         kctx = jnp.stack([kv[li][0][:p] for li in range(L)])
         vctx = jnp.stack([kv[li][1][:p] for li in range(L)])
         # Check: the real last token reproduces the full forward's final residual and attention.
-        w_real, h_real = step(jnp.asarray(docs[di][p : p + 1]), kctx, vctx)
+        same_doc = jnp.asarray(segs[di][:p] == segs[di][p])
+        w_real, h_real = step(jnp.asarray(docs[di][p : p + 1]), kctx, vctx, same_doc)
         err = float(jnp.max(jnp.abs(h_real[0] - stages[-1][p])) / jnp.max(jnp.abs(stages[-1][p])))
         aerr = float(
             np.max(np.abs(np.asarray(w_real[:, 0]) - np.stack([pr[:, p, :p].astype(np.float32) for pr in probs])))
@@ -557,7 +570,7 @@ def hypothetical(
         best_tok = np.zeros((L, H, p), np.int32)
         for c0 in range(0, cfg.vocab_size, chunk):
             cand = jnp.arange(c0, min(c0 + chunk, cfg.vocab_size))
-            ws, _ = step(cand, kctx, vctx)  # [L, V, H, p]
+            ws, _ = step(cand, kctx, vctx, same_doc)  # [L, V, H, p]
             ws = np.asarray(ws)
             cmax = ws.max(1)
             carg = ws.argmax(1) + c0

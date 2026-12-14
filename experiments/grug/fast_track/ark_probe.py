@@ -35,6 +35,7 @@ TAIL_EXCLUDE = 512  # keys this close to the end have too few downstream queries
 THRESHOLDS = (0.005, 0.01, 0.02, 0.05, 0.1)
 MAP_BINS = 128
 CAND_CHUNK = 1024
+EOS_ID = 1  # <|end_of_text|>; training starts a new attention segment after it
 
 jax.config.update("jax_default_matmul_precision", "highest")
 cfg = dataclasses.replace(_h100_ladder_model(_h100_ladder_rung(sys.argv[4]), dense=True), vocab_size=V16384_VOCAB)
@@ -47,6 +48,7 @@ mesh = Mesh(
 )
 with open(f"{DATA}/vocab_strings.json") as f:
     vocab = json.load(f)
+assert vocab[EOS_ID] == "<|end_of_text|>", vocab[EOS_ID]
 docs_npz = np.load(f"{DATA}/docs.npz")
 cand_rows = list(docs_npz["candidate_rows"])
 docs = np.stack([docs_npz["candidates"][cand_rows.index(r)] for r in DOC_ROWS])
@@ -74,13 +76,11 @@ def layer_mask(i: int, seg) -> AttentionMask:
     return AttentionMask(is_causal=True, sliding_window=None if long else cfg.sliding_window, segment_ids=(seg, seg))
 
 
-def allowed(i: int, n: int) -> np.ndarray:
-    q = np.arange(n)[:, None]
-    k = np.arange(n)[None, :]
-    ok = k <= q
-    if not _is_long_layer(i, L, cfg.global_every):
-        ok &= k >= q - (cfg.sliding_window - 1)
-    return ok
+def segment_ids(tokens: np.ndarray) -> np.ndarray:
+    """Document ids as training builds them: a new segment starts after every end-of-text token."""
+    starts = np.zeros(len(tokens), np.int32)
+    starts[1:] = tokens[:-1] == EOS_ID
+    return np.cumsum(starts, dtype=np.int32)
 
 
 def final_logits(model, r):
@@ -91,7 +91,7 @@ def final_logits(model, r):
 
 
 @eqx.filter_jit
-def attn_parts(block, h, is_long):
+def attn_parts(block, h, is_long, seg):
     """Explicit attention of one block on ``h [1,S,D]``: probabilities ``[H,S,S]``, the branch output, and the
     post-transform q/k/v (for the hypothetical-query decode)."""
     attn = block.attn
@@ -102,7 +102,7 @@ def attn_parts(block, h, is_long):
     scores = jnp.einsum("bqhd,bkd->bhqk", q.astype(jnp.float32), k[:, :, 0].astype(jnp.float32)) / math.sqrt(D)
     qi = jnp.arange(n)[:, None]
     ki = jnp.arange(n)[None, :]
-    ok = (ki <= qi) & jnp.where(is_long, True, ki >= qi - (cfg.sliding_window - 1))
+    ok = (ki <= qi) & jnp.where(is_long, True, ki >= qi - (cfg.sliding_window - 1)) & (seg[None, :] == seg[:, None])
     scores = jnp.where(ok, scores, -jnp.inf)
     p = jax.nn.softmax(scores, axis=-1)
     o = jnp.einsum("bhqk,bkd->bqhd", p, v[:, :, 0].astype(jnp.float32))
@@ -119,7 +119,7 @@ def attn_parts(block, h, is_long):
 def forward(model, tokens):
     """Residual stream after every component, per-layer attention probabilities and post-transform k/v."""
     tok = jnp.asarray(tokens)[None]
-    seg = jnp.zeros_like(tok)
+    seg = jnp.asarray(segment_ids(np.asarray(tokens)))[None]
     h = _embedding_gather(model.token_embed, tok)
     h = model.embed_norm(h)
     if model.embed_gated_norm is not None:
@@ -127,7 +127,7 @@ def forward(model, tokens):
     stages, names, probs, kv, deltas = [h[0]], ["embed"], [], [], []
     for i, block in enumerate(model.layers()):
         is_long = _is_long_layer(i, L, cfg.global_every)
-        p, attn_out, _, k, v, _ = attn_parts(block, h, jnp.asarray(is_long))
+        p, attn_out, _, k, v, _ = attn_parts(block, h, jnp.asarray(is_long), seg[0])
         ref, _ = block.attn_branch(h, layer_mask(i, seg), is_long, is_long)
         err = float(jnp.max(jnp.abs(ref - attn_out)) / (jnp.max(jnp.abs(ref)) + 1e-9))
         assert err < 2e-2, (i, err)
@@ -152,15 +152,26 @@ def token_loss(model, final_h, tokens):
     return np.asarray(-jnp.take_along_axis(lp[:-1], tgt[:, None], -1)[:, 0])
 
 
-def model_loss_check(model, tokens):
-    """The model's own next_token_loss with explicit per-layer windows is not available (its CPU path drops the
-    window from the scan mask), so compare against the full-attention reading for positions < sliding_window,
-    where both masks agree."""
-    tok = jnp.asarray(tokens)[None]
-    w = jnp.ones_like(tok, jnp.float32).at[:, cfg.sliding_window - 1 :].set(0.0)
-    return float(
-        eqx.filter_jit(lambda m, t, ww: m.next_token_loss(t, ww, mask=AttentionMask(is_causal=True)))(model, tok, w)
-    )
+def model_loss_check(model, tokens) -> list[tuple[int, int, float]]:
+    """The model's own loss on each document of the row, run alone with a plain causal mask: ``(start, n, mean
+    loss of the document's first n predictions)``.
+
+    RoPE and the window depend only on relative position, so a document run alone sees exactly what it sees inside
+    the row under training's document masking. The CPU path drops the sliding window from the scan mask, so only
+    predictions inside the first window are compared."""
+    seg = segment_ids(np.asarray(tokens))
+    loss_fn = eqx.filter_jit(lambda m, t, ww: m.next_token_loss(t, ww, mask=AttentionMask(is_causal=True)))
+    out = []
+    for s_id in np.unique(seg):
+        pos = np.where(seg == s_id)[0]
+        a, m = int(pos[0]), len(pos)
+        n = min(m - 1, cfg.sliding_window - 1)
+        if n < 1:
+            continue
+        tok = jnp.asarray(tokens[a : a + m])[None]
+        w = jnp.zeros_like(tok, jnp.float32).at[:, :n].set(1.0)
+        out.append((a, n, float(loss_fn(model, tok, w))))
+    return out
 
 
 def categorize(s: str) -> str:
@@ -193,16 +204,16 @@ def main():
             "docs": [],
         }
         check = [model_loss_check(model, d) for d in docs]
-        print("model next_token_loss (first window):", check, time.time() - t0)
+        print("model loss per document (start, n, loss):", check, time.time() - t0)
         per_doc = []
         for di, tokens in enumerate(docs):
             stages, names, probs, kv = forward(model, tokens)
             loss = token_loss(model, stages[-1], tokens)
-            mine = float(np.mean(loss[: cfg.sliding_window - 1]))
-            print(
-                f"doc {di}: instrumented first-window loss {mine:.4f} vs model {check[di]:.4f}; full {loss.mean():.4f}"
-            )
-            assert abs(mine - check[di]) < 2e-3
+            for a, n, ref in check[di]:
+                mine = float(np.mean(loss[a : a + n]))
+                print(f"doc {di} document at {a}: instrumented loss {mine:.4f} vs model alone {ref:.4f} ({n} tokens)")
+                assert abs(mine - ref) < 2e-3
+            print(f"doc {di}: full-row loss {loss.mean():.4f}")
             per_doc.append((stages, names, probs, kv, loss))
             out["docs"].append(
                 {
@@ -228,7 +239,7 @@ def analyses(model, per_doc, out):
         cfg,
         final_logits,
         attn_parts,
-        allowed,
+        [segment_ids(d) for d in docs],
         categorize,
         dict(FAR=FAR, TAIL_EXCLUDE=TAIL_EXCLUDE, THRESHOLDS=THRESHOLDS, MAP_BINS=MAP_BINS, CAND_CHUNK=CAND_CHUNK),
         _rotary_cache,
