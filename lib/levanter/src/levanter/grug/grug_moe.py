@@ -53,7 +53,7 @@ from levanter.grug._moe.ep_common import (
 from levanter.grug._moe.ep_deepep import _moe_mlp_ep_deepep_local
 from levanter.grug._moe.ep_fixed_all_to_all import _moe_mlp_ep_fixed_a2a_local
 from levanter.grug._moe.ep_fixed_pooled_wave_all_to_all import _moe_mlp_ep_fixed_pooled_wave_a2a_local
-from levanter.grug._moe.ep_ragged_all_to_all import ShadowExperts, _moe_mlp_ep_ragged_a2a_local
+from levanter.grug._moe.ep_ragged_all_to_all import OverflowRounds, ShadowExperts, _moe_mlp_ep_ragged_a2a_local
 from levanter.grug._moe.ep_ring import (
     _gather_dispatch_combine,
     _moe_mlp_ep_ring_local,
@@ -370,10 +370,13 @@ class QBRoutedMoE(eqx.Module):
 
 
 def validate_ragged_transport_options(
-    implementation: MoeImplementation | None, *, shadow_experts: ShadowExperts | None, overflow_rounds: bool
+    implementation: MoeImplementation | None,
+    *,
+    shadow_experts: ShadowExperts | None,
+    overflow_rounds: OverflowRounds | None,
 ) -> None:
     """Validate ragged transport settings that are independent of the mesh."""
-    if overflow_rounds and implementation != "ragged_all_to_all":
+    if overflow_rounds is not None and implementation != "ragged_all_to_all":
         raise ValueError(f"overflow_rounds requires ragged_all_to_all, got {implementation!r}")
     if shadow_experts is not None and implementation != "ragged_all_to_all":
         raise ValueError(f"shadow_experts requires ragged_all_to_all, got {implementation!r}")
@@ -393,7 +396,7 @@ class MoEExpertMlp(eqx.Module):
     num_expert_waves: int = eqx.field(static=True, default=1)
     combine_in_fp32: bool = eqx.field(static=True, default=False)
     shadow_experts: ShadowExperts | None = eqx.field(static=True, default=None)
-    overflow_rounds: bool = eqx.field(static=True, default=False)
+    overflow_rounds: OverflowRounds | None = eqx.field(static=True, default=None)
 
     @staticmethod
     def init(
@@ -412,7 +415,7 @@ class MoEExpertMlp(eqx.Module):
         num_expert_waves: int = 1,
         combine_in_fp32: bool = False,
         shadow_experts: ShadowExperts | None = None,
-        overflow_rounds: bool = False,
+        overflow_rounds: OverflowRounds | None = None,
         pspecs: MoEExpertMlpPspecs = MoEExpertMlpPspecs(),
     ) -> "MoEExpertMlp":
         resolved_implementation = resolve_moe_implementation(implementation)
@@ -487,7 +490,7 @@ def moe_mlp(
     num_expert_waves: int = 1,
     combine_in_fp32: bool = False,
     shadow_experts: ShadowExperts | None = None,
-    overflow_rounds: bool = False,
+    overflow_rounds: OverflowRounds | None = None,
 ) -> Float[Array, "T D"] | tuple[Float[Array, "T D"], MoeDispatchCounts]:
     """Functional routed MoE MLP core used by Grug modules and benchmarks.
 
@@ -534,9 +537,9 @@ def moe_mlp(
     expert axis of size two or more; callers that leave expert parallelism must clear it.
 
     `overflow_rounds` requires `ragged_all_to_all` and transports all remaining assignments in
-    additional rounds. Each shard sends and receives up to `max(local_experts, tokens_per_shard)`
-    rows per round. When reporting dispatch counts, `overflow_round_count` is shared by all
-    expert-parallel groups.
+    additional rounds. `OverflowRounds()` reserves one row per token, with a minimum of one
+    row per local expert. `OverflowRounds(rows_per_token=4)` reserves four rows per token.
+    When reporting dispatch counts, `overflow_round_count` is shared by all expert-parallel groups.
     """
     resolved_implementation = resolve_moe_implementation(implementation)
 
@@ -715,7 +718,9 @@ def moe_mlp(
             out_specs=(
                 token_spec,
                 CapacityDrops(
-                    sender_dropped=P(), receiver_dropped=P(), overflow_round_count=P() if overflow_rounds else None
+                    sender_dropped=P(),
+                    receiver_dropped=P(),
+                    overflow_round_count=P() if overflow_rounds is not None else None,
                 ),
             ),
             check_vma=False,
@@ -812,6 +817,7 @@ __all__ = [
     "MoeImplementation",
     "PspecAxis",
     "QBRoutedMoE",
+    "OverflowRounds",
     "ShadowExperts",
     "moe_mlp",
     "moe_routing_stats",

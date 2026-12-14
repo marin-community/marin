@@ -737,9 +737,12 @@ gains `router_bias_mode`, `special_tokens` (`SpecialTokenInit`), and `expert_pla
 their defaults leave pretraining unchanged.
 
 Pass `--overflow-rounds` to carry every assignment that exceeds the ragged receiver capacity, with or
-without shadow experts. Each shard sends and receives up to `max(local_experts, tokens_per_shard)`
-additional assignments per round. The backward pass replays each round to keep workspace bounded as the number of
-rounds grows. `train/router/overflow_rounds_max` records the largest round count across layers for each step.
+without shadow experts. The flag uses `OverflowRounds()`, which budgets one row per token.
+In a Python recipe, set `overflow_rounds=OverflowRounds(rows_per_token=4)` for a larger buffer.
+Each shard sends and receives up to `max(local_experts, rows_per_token * tokens_per_shard)`
+assignments per round. Larger buffers can reduce the number of collectives but need more workspace.
+The first pass still uses `--capacity-factor`. The backward pass replays each round.
+`train/router/overflow_rounds_max` records the largest round count across layers for each step.
 
 #### Expert placement
 

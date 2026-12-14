@@ -16,7 +16,7 @@ import pytest
 from huggingface_hub import RepoFile
 from huggingface_hub.errors import HfHubHTTPError
 from levanter.compat.hf_export import HFShardRecord
-from levanter.grug.grug_moe import ShadowExperts
+from levanter.grug.grug_moe import OverflowRounds, ShadowExperts
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from safetensors.numpy import save_file
 
@@ -401,7 +401,9 @@ def test_upload_accepts_exports_pinned_before_shadow_and_overflow(upload_fixture
     build, hub = upload_fixture
     config = build(version=version)
     model = dataclasses.replace(
-        config.export.model, shadow_experts=ShadowExperts(count=2, rows_per_token=1.0), overflow_rounds=True
+        config.export.model,
+        shadow_experts=ShadowExperts(count=2, rows_per_token=1.0),
+        overflow_rounds=OverflowRounds(rows_per_token=4),
     )
     config = dataclasses.replace(config, export=dataclasses.replace(config.export, model=model))
     result = upload_hf.upload(config, clock=hub.clock.time, wait=hub.clock.wait)

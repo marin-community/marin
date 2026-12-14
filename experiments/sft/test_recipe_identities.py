@@ -4,6 +4,7 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
+from levanter.grug.grug_moe import OverflowRounds
 from levanter.models.snowball import SnowballConfig
 from levanter.utils.mesh import MeshConfig
 from marin.execution.lazy import StepContext
@@ -45,10 +46,13 @@ def test_sft_recipe_identities(monkeypatch):
 
     shadowed = replace(production.recipe, shadow_experts=launch_hero_sft.SFT_SHADOW_EXPERTS)
     shadowed_artifact = shadowed.train_artifact(production.resources, prefix="/tmp/mochi-production")
-    overflow = replace(shadowed, overflow_rounds=True).train_artifact(
+    overflow = replace(shadowed, overflow_rounds=OverflowRounds()).train_artifact(
         production.resources, prefix="/tmp/mochi-production"
     )
-    assert overflow.fingerprint() != shadowed_artifact.fingerprint()
+    larger = replace(shadowed, overflow_rounds=OverflowRounds(rows_per_token=4)).train_artifact(
+        production.resources, prefix="/tmp/mochi-production"
+    )
+    assert len({shadowed_artifact.fingerprint(), overflow.fingerprint(), larger.fingerprint()}) == 3
 
     old_mesh = MeshConfig(
         axes={"data": 1, "replica": 1, "model": 1, "context": 4, "expert": -1},

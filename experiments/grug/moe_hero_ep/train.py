@@ -648,7 +648,7 @@ def _to_dropless_local(
     """
     expert_mlp = model.stacked_blocks.stacked.mlp.expert_mlp
     dropless = dataclasses.replace(
-        expert_mlp, implementation=implementation, expert_chunks=1, shadow_experts=None, overflow_rounds=False
+        expert_mlp, implementation=implementation, expert_chunks=1, shadow_experts=None, overflow_rounds=None
     )
     return eqx.tree_at(lambda m: m.stacked_blocks.stacked.mlp.expert_mlp, model, dropless)
 

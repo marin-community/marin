@@ -27,7 +27,7 @@ from levanter.data.text.datasets import (
     LmDataConfig,
 )
 from levanter.data.text.formats import TextLmDatasetFormat
-from levanter.grug.grug_moe import ShadowExperts
+from levanter.grug.grug_moe import OverflowRounds, ShadowExperts
 from levanter.tracker.wandb import WandbConfig
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
@@ -329,7 +329,7 @@ def sft_resources(dp_racks: int) -> ResourceConfig:
 
 
 def sft_model_config(
-    capacity_factor: float, shadow_experts: ShadowExperts | None, *, overflow_rounds: bool = False
+    capacity_factor: float, shadow_experts: ShadowExperts | None, *, overflow_rounds: OverflowRounds | None = None
 ) -> GrugModelConfig:
     model = dataclasses.replace(
         HERO_MODEL_CONFIG,
@@ -353,7 +353,7 @@ def build_sft_run(
     router_bias_mode: RouterBiasMode,
     capacity_factor: float,
     shadow_experts: ShadowExperts | None,
-    overflow_rounds: bool = False,
+    overflow_rounds: OverflowRounds | None = None,
     stop_after_steps: int | None = None,
     eval_every: int = 0,
     checkpoint_root: str | None = None,
@@ -688,7 +688,7 @@ def main(
         router_bias_mode=RouterBiasMode(router_bias),
         capacity_factor=capacity_factor,
         shadow_experts=(dataclasses.replace(SFT_SHADOW_EXPERTS, count=shadow_count) if shadow_count > 0 else None),
-        overflow_rounds=overflow_rounds,
+        overflow_rounds=OverflowRounds() if overflow_rounds else None,
         stop_after_steps=stop_after_steps,
         eval_every=eval_every,
         checkpoint_root=checkpoint_root,

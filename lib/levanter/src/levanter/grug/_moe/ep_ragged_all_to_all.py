@@ -72,6 +72,25 @@ def capacity_block_experts(local_experts: int) -> int:
 
 
 @dataclasses.dataclass(frozen=True)
+class OverflowRounds:
+    """Carry excess assignments in rounds with bounded send and receive buffers.
+
+    More rows per token can reduce collective rounds at the cost of more workspace.
+    The first pass keeps its own capacity.
+    """
+
+    rows_per_token: int = 1
+
+    def __post_init__(self):
+        if type(self.rows_per_token) is not int or self.rows_per_token < 1:
+            raise ValueError("OverflowRounds.rows_per_token must be a positive integer")
+
+    def capacity(self, *, local_experts: int, tokens_per_shard: int) -> int:
+        """Maximum rows sent or received by one shard per round."""
+        return max(local_experts, self.rows_per_token * tokens_per_shard)
+
+
+@dataclasses.dataclass(frozen=True)
 class ShadowExperts:
     """Compute each expert-parallel group's most-loaded experts on every shard of the group.
 
@@ -1262,7 +1281,7 @@ def _moe_mlp_ep_ragged_a2a_local(
     capacity_factor: float,
     token_sharding_axes: tuple[str, ...],
     shadow_experts: ShadowExperts | None = None,
-    overflow_rounds: bool = False,
+    overflow_rounds: OverflowRounds | None = None,
 ) -> tuple[Float[Array, "Tlocal H"], CapacityDrops]:
     local_experts = moe_w13_local.shape[0]
     if num_experts % local_experts != 0:
@@ -1286,7 +1305,6 @@ def _moe_mlp_ep_ragged_a2a_local(
     chunk_experts = capacity_block_experts(local_experts)
     chunks = local_experts // chunk_experts
     chunk_capacity = max(chunk_experts, int(math.ceil(physical_capacity / chunks)))
-    overflow_capacity = max(local_experts, tokens_per_shard)
 
     with jax.named_scope("dispatch"):
         assignment_valid = _assignment_validity(token_valid_local, tokens=tokens_per_shard, topk=topk)
@@ -1335,7 +1353,11 @@ def _moe_mlp_ep_ragged_a2a_local(
         accepted = accepted.reshape(tokens_per_shard, topk)
         overflow = None
         overflow_weights = None
-        if overflow_rounds:
+        overflow_capacity = 0
+        if overflow_rounds is not None:
+            overflow_capacity = overflow_rounds.capacity(
+                local_experts=local_experts, tokens_per_shard=tokens_per_shard
+            )
             overflow = _overflow_schedule(
                 transport_group_sizes,
                 chunk_clipped_group_sizes,

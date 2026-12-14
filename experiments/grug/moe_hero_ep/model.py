@@ -59,6 +59,7 @@ from levanter.grug.grug_moe import (
     MoEExpertMlp,
     MoEExpertMlpPspecs,
     MoeImplementation,
+    OverflowRounds,
     ShadowExperts,
     moe_routing_stats_local,
     qb_beta_topk_shard,
@@ -363,7 +364,7 @@ class GrugModelConfig:
     num_expert_waves: int = 1
     shadow_experts: ShadowExperts | None = None
     """Compute each expert-parallel group's most-loaded experts outside the ragged transport (`ShadowExperts`)."""
-    overflow_rounds: bool = dataclasses.field(default=False, metadata={"fingerprint_omit_value": False})
+    overflow_rounds: OverflowRounds | None = dataclasses.field(default=None, metadata={"fingerprint_omit_value": None})
     """Carry assignments above ragged receiver capacity in additional rounds."""
     report_capacity_overflow: bool = False
     remat_mode: RematMode = "recompute_all"
