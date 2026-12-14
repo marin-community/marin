@@ -144,7 +144,7 @@ def segmented_flash_attention_forward(
             use_static_tensors=True,
             softmax_scale=softmax_scale,
         )
-        return call(
+        output, lse = call(
             q,
             k,
             v,
@@ -156,6 +156,11 @@ def segmented_flash_attention_forward(
             sparse.full_block_cnt,
             sparse.full_block_idx,
         )
+        if kernel_config.sm100_backward is not None and kernel_config.sm100_backward.deterministic:
+            # An empty sparse tile can produce either sign of zero on padded
+            # queries. Canonicalize those rows for bitwise replay.
+            output = jnp.where(valid[..., None, None], output, jnp.zeros((), output.dtype))
+        return output, lse
 
     forward_tile = kernel_config.forward_tile
     num_threads = kernel_config.num_threads
