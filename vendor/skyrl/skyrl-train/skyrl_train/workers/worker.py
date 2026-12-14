@@ -54,7 +54,6 @@ from skyrl_train.training_batch import (
     TrainingBatchIterator,
     TrainingInputBatch,
     TrainingOutputBatch,
-    gradient_accumulation_steps,
 )
 from skyrl_train.config.driver_validation import policy_mini_batch_size_per_gpu
 from skyrl_train.utils.metrics import policy_progress_metrics, policy_training_metrics
@@ -1013,12 +1012,7 @@ class PolicyWorkerBase(Worker):
         # Clear fragmented GPU memory before training to avoid OOM at step boundaries
         torch.cuda.empty_cache()
 
-        micro_batches_per_mini_batch = gradient_accumulation_steps(
-            self.policy_mini_batch_size_per_gpu,
-            self.cfg.trainer.micro_train_batch_size_per_gpu,
-        )
-        # The number of steps (over micro batches) to accumulate gradients before taking an optimizer step.
-        accumulation_steps = micro_batches_per_mini_batch
+        accumulation_steps = dataloader.accumulation_steps(self.policy_mini_batch_size_per_gpu)
 
         status_list = []
         all_metrics = defaultdict(list)

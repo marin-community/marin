@@ -30,19 +30,6 @@ class RouterReplayPayload(Protocol):
     def shape(self) -> Sequence[int]: ...
 
 
-def gradient_accumulation_steps(per_rank_mini_batch_size: int, micro_batch_size: int) -> int:
-    """Return the number of microbatches in one optimizer update."""
-    if micro_batch_size < 1:
-        raise ValueError(f"micro_batch_size must be positive, got {micro_batch_size}")
-    steps, remainder = divmod(per_rank_mini_batch_size, micro_batch_size)
-    if steps < 1 or remainder:
-        raise ValueError(
-            f"per-rank mini-batch size {per_rank_mini_batch_size} must be a positive multiple "
-            f"of micro-batch size {micro_batch_size}"
-        )
-    return steps
-
-
 # NOTE (sumanthrh): This is inspired by `TensorDict` but is much simpler.
 class TensorBatch(dict, Generic[DictType]):
     """Base class for training batches
@@ -491,14 +478,24 @@ class TrainingBatchIterator(Iterator[Experience]):
         """Return the source microbatches in an accumulation window."""
         return self._chunks[start:stop]
 
-    def mini_batches(self, per_rank_mini_batch_size: int) -> Iterator[Iterator[Experience]]:
-        """Yield complete optimizer windows, rejecting a partial shard before the first update."""
-        steps = gradient_accumulation_steps(per_rank_mini_batch_size, self._micro_batch_size)
+    def accumulation_steps(self, per_rank_mini_batch_size: int) -> int:
+        """Check the actual shard before training and return the microbatches per update."""
+        steps, remainder = divmod(per_rank_mini_batch_size, self._micro_batch_size)
+        if steps < 1 or remainder:
+            raise ValueError(
+                f"Per-rank mini-batch size {per_rank_mini_batch_size} must be a positive multiple "
+                f"of micro-batch size {self._micro_batch_size}"
+            )
         if not self._batch_size or self._batch_size % per_rank_mini_batch_size:
             raise ValueError(
                 f"Received {self._batch_size} rows on a policy replica, expected complete "
                 f"mini-batches of {per_rank_mini_batch_size} rows. Check DP padding and step-wise training."
             )
+        return steps
+
+    def mini_batches(self, per_rank_mini_batch_size: int) -> Iterator[Iterator[Experience]]:
+        """Yield complete optimizer windows with one experience per microbatch."""
+        steps = self.accumulation_steps(per_rank_mini_batch_size)
         for start in range(0, len(self), steps):
             yield map(self._experience, self.chunks(start, start + steps))
 

@@ -231,11 +231,12 @@ replica accumulates its full padded shard. For example, 1,024 responses on three
 replicas give 342 rows per replica. Choose a `trainer.micro_train_batch_size_per_gpu`
 that divides the per-replica row count for each update.
 
-For multiple updates or step-wise training, choose sizes that avoid DP padding.
+For multiple configured mini-batches, choose sizes that avoid DP padding.
 After trajectory selection, the training rows must divide evenly across both
 sets of replicas and the rows per mini-batch must divide evenly across policy
-replicas. Step-wise training also checks that the actual rows fill complete
-mini-batches before the first optimizer step.
+replicas. Step-wise training can produce more rows than responses. The worker
+checks that the actual rows fill complete mini-batches before the first
+optimizer step.
 
 Outcome estimators and SFT/uniform support scalar and per-turn token rewards. Unexpected loop, teacher or route metadata reports its group uid. Worker mismatch metrics omit p95/p99/p999, ESS, KL/chi-square and collapse-tail statistics, plus rollout/train probability-difference standard deviation. Two-phase payload sharing precedes rank reads and assembly (`timing/load_worker_batch`). Resume rebuilds per-row summaries with bounded parallel reads for either builder. Checkpoints work in either mode.
 

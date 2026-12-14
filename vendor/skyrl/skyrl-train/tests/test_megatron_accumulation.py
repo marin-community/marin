@@ -135,6 +135,17 @@ def test_preflight_rejects_incomplete_optimizer_windows(prompts, mini, dp, ref_d
         validate_batch_sizes(cfg)
 
 
+def test_step_wise_training_can_repeat_complete_windows():
+    # The number of model turns becomes known only after rollout.
+    cfg = batch_config(prompts=5, samples=2, mini=5, dp=3, ref_dp=None, micro=1)
+    cfg.trainer.step_wise_training = True
+    validate_batch_sizes(cfg)
+    local_rows = policy_mini_batch_size_per_gpu(cfg, 3)
+    shard = TrainingInputBatch(sequences=torch.arange(8)[:, None])
+    loader = TrainingBatchIterator(shard, sample_batch_size=1)
+    assert len(list(loader.mini_batches(local_rows))) == 2
+
+
 def test_partial_shard_fails_before_the_first_optimizer_step():
     # Four microbatches would appear to fill two steps, but the last has only one row.
     shard = TrainingInputBatch(sequences=torch.arange(7)[:, None])

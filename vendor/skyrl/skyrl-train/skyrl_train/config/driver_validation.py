@@ -82,6 +82,12 @@ def validate_batch_sizes(cfg: DictConfig):
     policy_mini_batch_size_per_gpu(cfg, policy_dp_size)
 
 
+def data_parallel_batch_alignment(rows: int, policy_dp_size: int, ref_dp_size: int | None) -> tuple[int, int]:
+    """Return the common replica multiple and the number of masked rows needed to reach it."""
+    multiple = policy_dp_size if ref_dp_size is None else math.lcm(policy_dp_size, ref_dp_size)
+    return multiple, -rows % multiple
+
+
 def policy_mini_batch_size_per_gpu(cfg: DictConfig, policy_dp_size: int) -> int:
     """Return the physical rows each policy replica accumulates per optimizer step."""
     trainer = cfg.trainer
@@ -93,7 +99,6 @@ def policy_mini_batch_size_per_gpu(cfg: DictConfig, policy_dp_size: int) -> int:
     if trainer.batch_builder == BatchBuilder.WORKER and train_rows % policy_dp_size:
         raise ValueError("trainer.batch_builder=worker does not support rows requiring DP padding")
 
-    lcm_dp_size = policy_dp_size
     ref_dp_size = None
     if reference_model_required(trainer.algorithm):
         ref_world_size = trainer.placement.ref_num_nodes * trainer.placement.ref_num_gpus_per_node
@@ -105,17 +110,18 @@ def policy_mini_batch_size_per_gpu(cfg: DictConfig, policy_dp_size: int) -> int:
             "This ensures that the data parallel size is an integer."
         )
         ref_dp_size = ref_world_size // (pp * cp * tp)
-        lcm_dp_size = math.lcm(lcm_dp_size, ref_dp_size)
 
-    assert trainer.train_batch_size >= lcm_dp_size, (
-        f"train_batch_size ({trainer.train_batch_size}) must be at least the least common multiple "
-        f"of policy_dp_size={policy_dp_size} and ref_dp_size={ref_dp_size} ({lcm_dp_size})"
+    lcm_dp_size, padding = data_parallel_batch_alignment(train_rows, policy_dp_size, ref_dp_size)
+    assert cfg.trainer.train_batch_size >= lcm_dp_size, (
+        f"train_batch_size ({cfg.trainer.train_batch_size}) should be larger than or equal to the least common multiple of the data parallel sizes of the enabled models: "
+        f"policy_dp_size={policy_dp_size}, "
+        f"ref_dp_size={ref_dp_size}, "
+        f"lcm_dp_size={lcm_dp_size}"
     )
 
     # RayPPOTrainer.pad_batch appends masked rows once, before contiguous DP sharding.
     # With multiple steps that tail cannot pad each mini-batch independently.
-    padding = -train_rows % lcm_dp_size
-    if trainer.policy_mini_batch_size == trainer.train_batch_size and not trainer.step_wise_training:
+    if trainer.policy_mini_batch_size == trainer.train_batch_size:
         mini_rows += padding
     elif padding or mini_rows % policy_dp_size:
         raise ValueError(
@@ -123,7 +129,7 @@ def policy_mini_batch_size_per_gpu(cfg: DictConfig, policy_dp_size: int) -> int:
             f"on {policy_dp_size} policy replicas with {padding} padding rows. "
             f"Choose train_batch_size giving a multiple of {lcm_dp_size} rows and "
             f"policy_mini_batch_size giving a multiple of {policy_dp_size} rows, "
-            "or use a single full-batch update without step-wise training."
+            "or set policy_mini_batch_size equal to train_batch_size."
         )
 
     local_rows = mini_rows // policy_dp_size
