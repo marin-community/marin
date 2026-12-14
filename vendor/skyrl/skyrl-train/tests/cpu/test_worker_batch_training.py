@@ -130,6 +130,33 @@ def test_worker_batches_match_two_driver_updates(
     assert all(row["generate/avg_num_tokens"] > 0 for row in steps)
 
 
+def test_step_wise_update_count_in_worker_checkpoints(forkserver_context, tmp_path, tiny_policy):
+    cfg = experiment.tiny_training_config(
+        tmp_path,
+        tiny_policy,
+        TrainingMode.SYNC,
+        RolloutShape.STEP_WISE,
+        max_steps=1,
+        checkpoint_interval=1,
+        dp_size=2,
+        micro_batch_size=2,
+    )
+    cfg.trainer.train_batch_size = 4
+    cfg.trainer.policy_mini_batch_size = 2
+    cfg.generator.n_samples_per_prompt = 3
+    cfg.trainer.update_epochs_per_batch = 2
+    _run_worker_batch_case(forkserver_context, cfg)
+
+    # Two prompts times three samples give a target of six turns before padding.
+    [step] = _trained_steps(tmp_path)
+    expected = 2 * (int(step["consumed/sequences"]) // 6)
+    assert step["policy/policy_update_steps"] == expected
+    for rank in range(2):
+        checkpoint = torch.load(tmp_path / f"ckpts/global_step_1/policy/rank_{rank}.pt", weights_only=False)
+        assert {state["step"].item() for state in checkpoint["optimizer"]["state"].values()} == {expected}
+        assert checkpoint["scheduler"]["last_epoch"] == expected
+
+
 def test_worker_reads_shared_object_payloads_and_trains_after_resume(forkserver_context, tmp_path, tiny_policy):
     cfg = experiment.tiny_training_config(
         tmp_path,

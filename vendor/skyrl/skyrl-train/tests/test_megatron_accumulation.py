@@ -36,7 +36,7 @@ def replicas(size):
 
 
 def scoring_model(size, scale):
-    def run(dispatch, method, data=None):
+    def run(_dispatch, method, data=None):
         if method == "empty_cache":
             return []
         assert method == "forward" and len(data) % size == 0
@@ -62,8 +62,8 @@ def batch_config(prompts, samples, mini, dp, ref_dp, micro):
 
 
 # Real row IDs in each optimizer step, in rank order, before inserting any padding.
-FIVE_TWO_ROW_UPDATES = [[0, 5], [1, 6], [2, 7], [3, 8], [4, 9]]
-TWO_TEN_ROW_UPDATES = [[*range(5), *range(10, 15)], [*range(5, 10), *range(15, 20)]]
+FIVE_TWO_ROW_UPDATES = ((0, 5), (1, 6), (2, 7), (3, 8), (4, 9))
+TWO_TEN_ROW_UPDATES = ((*range(5), *range(10, 15)), (*range(5, 10), *range(15, 20)))
 
 
 @pytest.mark.parametrize(
@@ -112,7 +112,7 @@ TWO_TEN_ROW_UPDATES = [[*range(5), *range(10, 15)], [*range(5, 10), *range(15, 2
         ),
     ],
 )
-def test_optimizer_uses_each_real_row_once(monkeypatch, prompts, samples, mini, dp, ref_dp, micro, turns, groups):
+def test_policy_updates_use_each_real_row_once(monkeypatch, prompts, samples, mini, dp, ref_dp, micro, turns, groups):
     monkeypatch.setattr("skyrl_train.trainer.ray.get", lambda refs: refs)
     cfg = batch_config(prompts, samples, mini, dp, ref_dp, micro)
     cfg.trainer.step_wise_training = turns is not None
@@ -167,20 +167,19 @@ def test_optimizer_uses_each_real_row_once(monkeypatch, prompts, samples, mini, 
     windows = [TrainingBatchIterator(shard, micro).mini_batches(local_rows) for shard in shards]
 
     parameter = torch.nn.Parameter(torch.zeros(len(padded), width, dtype=torch.float64))
-    optimizer = torch.optim.AdamW([parameter], lr=0.01)
-    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1)
-    tokens = []
-    gradients = []
     contributions = []
-    for window in zip(*windows, strict=True):
+    for group, *window in zip(groups, *windows, strict=True):
         micros = list(chain.from_iterable(window))
-        contributions.append(torch.cat([m.sequences[m.loss_mask.any(dim=1), 0] for m in micros]).tolist())
+        real = torch.cat([m.sequences[m.loss_mask.any(dim=1), 0] for m in micros]).tolist()
+        assert real == list(group)
+        contributions.extend(real)
         accumulation = len(micros) // dp
         masks = [m.loss_mask for m in micros]
         # Count all replicas together in place of the data-parallel collective.
         counts = step_counts(masks, masks, [], [m.advantages for m in micros], width, lambda value: value)
-        tokens.append(counts.policy.tokens)
-        optimizer.zero_grad()
+        weights = mask[real]
+        assert counts.policy.tokens == weights.sum().item() > 0
+        parameter.grad = None
         for m in micros:
             loss = reduce_to_step(
                 parameter[m.sequences[:, 0]],
@@ -192,22 +191,11 @@ def test_optimizer_uses_each_real_row_once(monkeypatch, prompts, samples, mini, 
             )
             # Megatron divides by the microbatch count and averages replica gradients.
             (loss * megatron_loss_scale(accumulation, dp) / accumulation / dp).backward()
-        optimizer.step()
-        scheduler.step()
-        gradients.append(parameter.grad.clone())
-
-    assert optimizer.state[parameter]["step"].item() == scheduler.last_epoch == len(groups)
-    assert all(tokens), (tokens, contributions)
-    assert contributions == [list(group) for group in groups]
-    for gradient, count, group in zip(gradients, tokens, contributions, strict=True):
-        weights = mask[group]
-        assert count == weights.sum().item()
         expected = torch.zeros_like(parameter)
-        expected[group] = weights / weights.sum()
-        torch.testing.assert_close(gradient, expected, atol=1e-14, rtol=1e-14)
+        expected[real] = weights / weights.sum()
+        torch.testing.assert_close(parameter.grad, expected, atol=1e-14, rtol=1e-14)
 
-    assert sorted(chain.from_iterable(contributions)) == list(range(rows))
-    assert parameter[rows:].count_nonzero() == 0
+    assert sorted(contributions) == list(range(rows))
 
 
 @pytest.mark.parametrize(
