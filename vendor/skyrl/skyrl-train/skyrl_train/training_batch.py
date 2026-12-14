@@ -1,7 +1,6 @@
 """Training batch containers and iteration."""
 
 import io
-import math
 import pickle
 from typing import Any, Dict, Generic, Iterator, List, Optional, Protocol, Sequence, TypeVar, TypedDict
 
@@ -29,13 +28,6 @@ class RouterReplayPayload(Protocol):
 
     @property
     def shape(self) -> Sequence[int]: ...
-
-
-def per_data_parallel_batch_size(mini_batch_size: int, samples_per_prompt: int, data_parallel_size: int) -> int:
-    """Return a role's per-data-parallel-rank mini-batch size."""
-    if data_parallel_size < 1:
-        raise ValueError(f"data_parallel_size must be positive, got {data_parallel_size}")
-    return mini_batch_size * samples_per_prompt // data_parallel_size
 
 
 def gradient_accumulation_steps(per_rank_mini_batch_size: int, micro_batch_size: int) -> int:
@@ -487,16 +479,28 @@ class TrainingBatchIterator(Iterator[Experience]):
     def __init__(self, data: TrainingInputBatch, sample_batch_size: int):
         if sample_batch_size < 1:
             raise ValueError(f"sample_batch_size must be positive, got {sample_batch_size}")
+        self._batch_size = data.batch_size
+        self._micro_batch_size = sample_batch_size
         self._chunks = data.chunk(sample_batch_size)
         self._iterator = iter(self._chunks)
-        self._length = math.ceil(data.batch_size / sample_batch_size)
 
     def __len__(self) -> int:
-        return self._length
+        return len(self._chunks)
 
     def chunks(self, start: int, stop: int) -> list[TrainingInputBatch]:
         """Return the source microbatches in an accumulation window."""
         return self._chunks[start:stop]
+
+    def mini_batches(self, per_rank_mini_batch_size: int) -> Iterator[Iterator[Experience]]:
+        """Yield complete optimizer windows, rejecting a partial shard before the first update."""
+        steps = gradient_accumulation_steps(per_rank_mini_batch_size, self._micro_batch_size)
+        if not self._batch_size or self._batch_size % per_rank_mini_batch_size:
+            raise ValueError(
+                f"Received {self._batch_size} rows on a policy replica, expected complete "
+                f"mini-batches of {per_rank_mini_batch_size} rows. Check DP padding and step-wise training."
+            )
+        for start in range(0, len(self), steps):
+            yield map(self._experience, self.chunks(start, start + steps))
 
     def __iter__(self) -> "TrainingBatchIterator":
         return self

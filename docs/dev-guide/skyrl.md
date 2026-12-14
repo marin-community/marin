@@ -224,6 +224,19 @@ The driver builds batches by default. Recipes that support policy-worker slicing
 | Objectives and credit | Reference objectives, DPO/FTPO, distillation, unsupported estimators, trajectory selection, step-wise training, advantage normalization, loop advantage credit or marker-target penalties |
 | Placement and output | Colocation, MoE ETP (or its TP fallback) greater than one, rows requiring DP padding, dense batch dumps |
 
+The driver pads the whole batch with zero-weight rows to divide it evenly across
+both policy and reference replicas. For one update per epoch, set
+`trainer.policy_mini_batch_size` equal to `trainer.train_batch_size`. Each policy
+replica accumulates its full padded shard. For example, 1,024 responses on three
+replicas give 342 rows per replica. Choose a `trainer.micro_train_batch_size_per_gpu`
+that divides the per-replica row count for each update.
+
+For multiple updates or step-wise training, choose sizes that avoid DP padding.
+After trajectory selection, the training rows must divide evenly across both
+sets of replicas and the rows per mini-batch must divide evenly across policy
+replicas. Step-wise training also checks that the actual rows fill complete
+mini-batches before the first optimizer step.
+
 Outcome estimators and SFT/uniform support scalar and per-turn token rewards. Unexpected loop, teacher or route metadata reports its group uid. Worker mismatch metrics omit p95/p99/p999, ESS, KL/chi-square and collapse-tail statistics, plus rollout/train probability-difference standard deviation. Two-phase payload sharing precedes rank reads and assembly (`timing/load_worker_batch`). Resume rebuilds per-row summaries with bounded parallel reads for either builder. Checkpoints work in either mode.
 
 ## S3 checkpoint staging

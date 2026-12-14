@@ -55,9 +55,8 @@ from skyrl_train.training_batch import (
     TrainingInputBatch,
     TrainingOutputBatch,
     gradient_accumulation_steps,
-    per_data_parallel_batch_size,
 )
-from skyrl_train.config.trajectory_selection import optimization_samples_per_prompt
+from skyrl_train.config.driver_validation import policy_mini_batch_size_per_gpu
 from skyrl_train.utils.metrics import policy_progress_metrics, policy_training_metrics
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.models.grug_query_bias import (
@@ -945,11 +944,7 @@ class PolicyWorkerBase(Worker):
         if not hasattr(self, "mesh_rank") or self.mesh_rank is None:
             raise RuntimeError("mesh_rank must be initialized before calling _normalize_mini_batch_size()")
 
-        self.policy_mini_batch_size_per_gpu = per_data_parallel_batch_size(
-            self.cfg.trainer.policy_mini_batch_size,
-            optimization_samples_per_prompt(self.cfg),
-            self.mesh_rank.dp_size,
-        )
+        self.policy_mini_batch_size_per_gpu = policy_mini_batch_size_per_gpu(self.cfg, self.mesh_rank.dp_size)
 
     def _grug_causal_lm(self) -> GrugMoeForCausalLM | None:
         """Return the local Grug CausalLM through the HF wrapper, if present."""
