@@ -19,7 +19,7 @@ from rigging.openbao_secrets import (
     user_owner_for_secret_ref,
     validate_openbao_user_segment,
 )
-from rigging.secrets import COREWEAVE_SECRET_NAMES, validate_secret_name
+from rigging.secrets import COREWEAVE_KEY_EXPIRATION_SECRET_NAME, COREWEAVE_SECRET_NAMES, validate_secret_name
 from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity, require_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from sqlalchemy import Row, bindparam, func, select
@@ -1125,7 +1125,8 @@ def _provision_storage_credentials(
     Static ``CW_KEY_ID`` / ``CW_KEY_SECRET`` values submitted by callers are
     always stripped when the storage credential broker is configured; non-sandbox
     jobs receive freshly minted temporary CoreWeave S3 credentials for the
-    submitting user via OpenBao OIDC -> CoreWeave WIF.
+    submitting user via OpenBao OIDC -> CoreWeave WIF. ``CW_KEY_EXPIRATION``
+    records when that key expires, so the task gets a new key before then.
     """
     if not broker_configured(dependencies.storage_creds):
         return request
@@ -1133,7 +1134,7 @@ def _provision_storage_credentials(
 
     updated = controller_pb2.Controller.LaunchJobRequest()
     updated.CopyFrom(request)
-    for name in COREWEAVE_SECRET_NAMES:
+    for name in (*COREWEAVE_SECRET_NAMES, COREWEAVE_KEY_EXPIRATION_SECRET_NAME):
         updated.environment.secrets.pop(name, None)
         updated.environment.env_vars.pop(name, None)
 
@@ -1147,6 +1148,8 @@ def _provision_storage_credentials(
     key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
     updated.environment.secrets[key_id_name] = creds.access_key_id
     updated.environment.secrets[key_secret_name] = creds.secret_access_key
+    if creds.expiration:
+        updated.environment.secrets[COREWEAVE_KEY_EXPIRATION_SECRET_NAME] = creds.expiration
     return updated
 
 

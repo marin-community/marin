@@ -4,12 +4,16 @@
 """Controller storage credential brokering via OpenBao OIDC -> CoreWeave WIF."""
 
 import logging
-from dataclasses import dataclass
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from rigging.cw_credential_process import REFRESH_MARGIN
 from rigging.cw_oidc import TemporaryS3Credentials, mint_cw_s3_via_openbao
 from rigging.server_auth import VerifiedIdentity
 
@@ -22,6 +26,9 @@ from iris.rpc import controller_pb2
 from iris.rpc.auth import AuthzAction, authorize
 
 logger = logging.getLogger(__name__)
+
+# A cached key goes to a task only with more time left than the task's own refresh margin.
+TASK_KEY_REUSE_MARGIN = REFRESH_MARGIN + timedelta(minutes=10)
 
 
 class StorageCredentialMinter(Protocol):
@@ -42,11 +49,58 @@ class StorageCredentialMinter(Protocol):
     ) -> TemporaryS3Credentials: ...
 
 
+@dataclass
+class _JobKey:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    credentials: TemporaryS3Credentials | None = None
+
+
+class TaskKeyCache:
+    """Share one minted CoreWeave S3 key among the tasks of a job.
+
+    The tasks of a job start with the same key, so they all ask for a new key at
+    about the same time. The first request mints the key. The other requests wait
+    for it and then use it, until it is within ``TASK_KEY_REUSE_MARGIN`` of
+    expiry.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[JobName, _JobKey] = {}
+
+    def get_or_mint(self, job_id: JobName, mint: Callable[[], TemporaryS3Credentials]) -> TemporaryS3Credentials:
+        with self._lock:
+            entry = self._jobs.setdefault(job_id, _JobKey())
+        with entry.lock:
+            now = datetime.now(UTC)
+            cached = entry.credentials
+            if cached is not None and datetime.fromisoformat(cached.expiration) - now > TASK_KEY_REUSE_MARGIN:
+                return cached
+            minted = mint()
+            # A key without an expiration cannot be checked for reuse, so it is not kept.
+            entry.credentials = minted if minted.expiration else None
+        with self._lock:
+            self._remove_unusable(now)
+        return minted
+
+    def _remove_unusable(self, now: datetime) -> None:
+        """Remove jobs that have no key or an expired key and no request in progress."""
+        unusable = [
+            job_id
+            for job_id, entry in self._jobs.items()
+            if not entry.lock.locked()
+            and (entry.credentials is None or datetime.fromisoformat(entry.credentials.expiration) <= now)
+        ]
+        for job_id in unusable:
+            del self._jobs[job_id]
+
+
 @dataclass(frozen=True, slots=True)
 class StorageCredsDependencies:
     db: ControllerDB
     broker: StorageCredentialsBrokerConfig | None
     minter: StorageCredentialMinter = mint_cw_s3_via_openbao
+    task_keys: TaskKeyCache = field(default_factory=TaskKeyCache)
 
 
 def broker_configured(dependencies: StorageCredsDependencies | None) -> bool:
@@ -126,18 +180,27 @@ def mint_storage_credentials(
     dependencies: StorageCredsDependencies,
     request: controller_pb2.Controller.MintStorageCredentialsRequest,
 ) -> controller_pb2.Controller.MintStorageCredentialsResponse:
-    """Mint short-lived CoreWeave S3 credentials for the verified caller."""
+    """Mint short-lived CoreWeave S3 credentials for the verified caller.
+
+    A task that asks for the default lifetime gets its job's shared key from
+    ``TaskKeyCache``.
+    """
     identity = authorize(AuthzAction.MINT_STORAGE_CREDENTIALS)
     if identity.audience is not None:
         raise ConnectError(Code.PERMISSION_DENIED, "endpoint-scoped token cannot mint storage credentials")
-    if identity.role == TASK_ROLE:
-        require_active_task_attempt(dependencies.db, identity)
 
-    creds = mint_storage_credentials_for_user(
-        dependencies,
-        user_id=identity.user_id,
-        duration_seconds=request.duration_seconds,
-    )
+    def mint() -> TemporaryS3Credentials:
+        return mint_storage_credentials_for_user(
+            dependencies,
+            user_id=identity.user_id,
+            duration_seconds=request.duration_seconds,
+        )
+
+    if identity.role == TASK_ROLE:
+        job_id = require_active_task_attempt(dependencies.db, identity)
+        creds = dependencies.task_keys.get_or_mint(job_id, mint) if request.duration_seconds == 0 else mint()
+    else:
+        creds = mint()
     return controller_pb2.Controller.MintStorageCredentialsResponse(
         access_key_id=creds.access_key_id,
         secret_access_key=creds.secret_access_key,

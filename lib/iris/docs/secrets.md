@@ -212,6 +212,18 @@ output uploader receives only that storage profile and payload, through a
 separate projection of the attempt Secret. Tasks never mount the operator's
 storage Secret.
 
+A key that a broker mints expires (after 12 hours on the CoreWeave spokes), so
+the controller also stores its expiration as `CW_KEY_EXPIRATION`. The payload
+then includes `Expiration`, and the profile runs the
+`rigging.cw_credential_process` helper (`.aws-credential-refresh.py`) with the
+task's `python3`. The helper prints the delivered key until 20 minutes before
+it expires. After that, it calls `MintStorageCredentials` with the task's
+`IRIS_TASK_TOKEN`. The controller mints one new key for each job and gives it
+to all tasks of that job. Thus a task keeps S3 access for as long as its
+attempt runs. The output uploader does not have a task token, so it uses only
+the delivered key. Clients that read `CW_KEY_ID` and `CW_KEY_SECRET` directly,
+such as Polars scans, also use only the delivered key.
+
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;
 native boto3 clients continue using `AWS_SHARED_CREDENTIALS_FILE` unless the

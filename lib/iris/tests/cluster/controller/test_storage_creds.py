@@ -5,12 +5,16 @@
 
 import asyncio
 import json
+import os
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import botocore.session
 import httpx
 import jwt as pyjwt
 import pytest
+import uvicorn
 import yaml
 from click.testing import CliRunner
 from connectrpc.code import Code
@@ -36,7 +40,9 @@ from iris.cluster.controller.codec import reconstruct_launch_job_request
 from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.service import ControllerServiceImpl
+from iris.cluster.controller.storage_creds import StorageCredentialMinter
 from iris.cluster.types import JobName, WorkerId
+from iris.managed_thread import ThreadContainer
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.auth import DASHBOARD_ROLE, FEDERATION_PEER_ROLE
 from iris.testing.controller import (
@@ -51,7 +57,9 @@ from iris.testing.controller import (
 )
 from rigging.credentials import ClientCredentials
 from rigging.cw_oidc import DEFAULT_K8S_SA_TOKEN_PATH, TemporaryS3Credentials
+from rigging.secrets import secret_file_contents, secret_file_environment
 from rigging.server_auth import VerifiedIdentity, identity_scope
+from rigging.timing import Duration, ExponentialBackoff
 from rigging.token_authority import generate_ed25519_keypair
 
 
@@ -108,6 +116,35 @@ class _RecordingMinter:
         )
 
 
+class _ExpiringMinter:
+    """Fake minter whose n-th key is ``AKIA-n`` and expires ``lifetimes[n]`` after it is minted."""
+
+    def __init__(self, *lifetimes: timedelta) -> None:
+        self._lifetimes = lifetimes
+        self.minted = 0
+
+    def __call__(
+        self,
+        oidc_role: str,
+        *,
+        bao_addr: str = "",
+        bao_token: str | None = None,
+        k8s_role: str | None = None,
+        k8s_mount: str = "kubernetes",
+        cw_endpoint: str = "https://api.coreweave.com",
+        cw_org_id: str = "208261",
+        duration_seconds: int = 3600,
+        sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH,
+    ) -> TemporaryS3Credentials:
+        index = self.minted
+        self.minted += 1
+        return TemporaryS3Credentials(
+            access_key_id=f"AKIA-{index}",
+            secret_access_key=f"secret-{index}",
+            expiration=(datetime.now(UTC) + self._lifetimes[index]).isoformat(),
+        )
+
+
 def _broker_config(**overrides: object) -> StorageCredentialsBrokerConfig:
     defaults: dict[str, object] = {
         "openbao_addr": "http://openbao-active.openbao.svc.cluster.local:8200",
@@ -130,7 +167,7 @@ def _make_service(
     tmp_path: Path,
     *,
     broker: StorageCredentialsBrokerConfig | None,
-    minter: _RecordingMinter | None = None,
+    minter: StorageCredentialMinter | None = None,
 ):
     auth = create_controller_auth(
         AuthConfig(
@@ -549,7 +586,12 @@ def test_launch_job_auto_mints_storage_creds_and_strips_caller_cw_keys(
         ),
         resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
         environment=job_pb2.EnvironmentConfig(
-            secrets={"CW_KEY_ID": "static-caller-key", "CW_KEY_SECRET": "static-caller-secret", "HF_TOKEN": "hf-1"},
+            secrets={
+                "CW_KEY_ID": "static-caller-key",
+                "CW_KEY_SECRET": "static-caller-secret",
+                "CW_KEY_EXPIRATION": "2030-01-01T00:00:00Z",
+                "HF_TOKEN": "hf-1",
+            },
             env_vars={"KEEP": "yes"},
         ),
         replicas=1,
@@ -569,6 +611,7 @@ def test_launch_job_auto_mints_storage_creds_and_strips_caller_cw_keys(
     stored = reconstruct_launch_job_request(job_row, workdir_files={})
     assert stored.environment.secrets["CW_KEY_ID"] == "AKIA-cw-task-user"
     assert stored.environment.secrets["CW_KEY_SECRET"] == "secret-cw-task-user-43200"
+    assert stored.environment.secrets["CW_KEY_EXPIRATION"] == "2026-12-07T22:00:00Z"
     assert stored.environment.secrets["HF_TOKEN"] == "hf-1"
     assert dict(stored.environment.env_vars) == {"KEEP": "yes"}
 
@@ -604,6 +647,77 @@ def test_launch_job_sandbox_strips_cw_keys_without_minting(
     stored = reconstruct_launch_job_request(job_row, workdir_files={})
     assert "CW_KEY_ID" not in stored.environment.secrets
     assert "CW_KEY_SECRET" not in stored.environment.secrets
+
+
+def test_tasks_of_a_job_share_a_new_key_until_it_nears_expiry(
+    state,
+    mock_controller,
+    log_client,
+    tmp_path: Path,
+) -> None:
+    # Keys 0 and 3 are minted at launch. Key 1 expires too soon to be shared.
+    minter = _ExpiringMinter(
+        timedelta(hours=12), timedelta(minutes=25), timedelta(hours=12), timedelta(hours=12), timedelta(hours=12)
+    )
+    service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
+    request = controller_pb2.Controller.MintStorageCredentialsRequest()
+
+    def refresh(job_id: JobName, attempt_uid: str) -> str:
+        identity = VerifiedIdentity(
+            user_id=job_id.user, role=TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=attempt_uid
+        )
+        with identity_scope(identity):
+            return service.mint_storage_credentials(request, None).access_key_id
+
+    first_job = _start_attempt(state, service, "/alice/first")
+    assert [refresh(*first_job) for _ in range(3)] == ["AKIA-1", "AKIA-2", "AKIA-2"]
+    second_job = _start_attempt(state, service, "/alice/second")
+    assert refresh(*second_job) == "AKIA-4"
+
+
+def test_task_aws_profile_gets_a_new_key_from_the_controller_before_the_delivered_key_expires(
+    state,
+    mock_controller,
+    log_client,
+    tmp_path: Path,
+    unused_tcp_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minter = _ExpiringMinter(timedelta(minutes=5), timedelta(hours=12))
+    service, auth = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
+    assert auth.jwt_manager is not None
+    job_id, attempt_uid = _start_attempt(state, service, "/alice/long-run")
+    with state._db.read_snapshot() as q:
+        job_row = reads.get_job_detail(q, job_id)
+    assert job_row is not None
+    delivered = dict(reconstruct_launch_job_request(job_row, workdir_files={}).environment.secrets)
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    for name, content in secret_file_contents(delivered, directory=secrets_dir).items():
+        (secrets_dir / name).write_text(content)
+    for name in [name for name in os.environ if name.startswith("AWS_")]:
+        monkeypatch.delenv(name)
+    for name, value in secret_file_environment(delivered, directory=secrets_dir).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", f"http://127.0.0.1:{unused_tcp_port}")
+    monkeypatch.setenv("IRIS_TASK_TOKEN", auth.jwt_manager.create_task_token(job_id, attempt_uid))
+
+    dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
+    server = uvicorn.Server(
+        uvicorn.Config(dashboard.app, host="127.0.0.1", port=unused_tcp_port, log_level="error", log_config=None)
+    )
+    threads = ThreadContainer(name="storage-creds-controller")
+    threads.spawn_server(server, name="storage-creds-rpc")
+    try:
+        ExponentialBackoff(initial=0.01, maximum=0.1).wait_until(
+            lambda: server.started, timeout=Duration.from_seconds(5)
+        )
+        credentials = botocore.session.Session().get_credentials().get_frozen_credentials()
+    finally:
+        threads.stop()
+
+    assert delivered["CW_KEY_ID"] == "AKIA-0"
+    assert (credentials.access_key, credentials.secret_key) == ("AKIA-1", "secret-1")
 
 
 def test_finelog_token_provider_mints_finelog_audience_jwt() -> None:
