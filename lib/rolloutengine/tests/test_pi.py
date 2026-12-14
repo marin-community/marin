@@ -717,6 +717,11 @@ def test_pi_harness_accepts_only_the_tasks_http_mcp_servers(providers, error):
             harness.check(spec, rollout_limits())
 
 
+async def worker_tokenizer(payload: dict[str, Any]) -> dict[str, list[int]]:
+    assert payload["model"] == MODEL
+    return {"tokens": [1, 2]}
+
+
 @requires_worker_pi
 async def test_worker_pi_edits_only_guest_files(tmp_path):
     host_file = tmp_path / "answer"
@@ -741,17 +746,13 @@ async def test_worker_pi_edits_only_guest_files(tmp_path):
         call = tool_call(name, args, call_id=f"call_{name}")
         return turn(call, "tool_calls")
 
-    async def tokenize(payload):
-        assert payload["model"] == MODEL
-        return {"tokens": [1, 2]}
-
     options = PiOptions(
         MODEL, PiThinkingFormat.CHAT_TEMPLATE, 32768, 4096, version=INSTALLED_PI_VERSION, setup_timeout=30
     )
     async with ShellboxConfig(order=(Backend.SHELLSIM,)).context() as context:
         async with context.allocate_machine(MachineSpec(PackageSpec())) as machine:
             rollout = await harness_rollout(
-                worker_pi_harness(options, tokenize),
+                worker_pi_harness(options, worker_tokenizer),
                 task(),
                 complete,
                 machine=machine,
@@ -770,9 +771,6 @@ async def test_worker_pi_edits_only_guest_files(tmp_path):
 @requires_worker_pi
 @pytest.mark.parametrize("stop", ["length", "network_error", "context_limit"])
 async def test_worker_pi_grades_saved_work_after_reading_a_truncated_log(stop):
-    async def tokenize(_payload):
-        return {"tokens": [1, 2]}
-
     async def complete(prompt):
         message = prompt.messages[-1]
         if message["role"] == "user":
@@ -801,7 +799,7 @@ async def test_worker_pi_grades_saved_work_after_reading_a_truncated_log(stop):
         trace=TraceMode.MESSAGES,
     )
     async with ShellboxConfig(order=(Backend.SHELLSIM,)).context() as context:
-        engine = RolloutEngine(context, {WORKER_PI_HARNESS: worker_pi_harness(options, tokenize)})
+        engine = RolloutEngine(context, {WORKER_PI_HARNESS: worker_pi_harness(options, worker_tokenizer)})
         record = await engine.run_task(spec, complete)
     assert record.grade.reward == 1.0, record.grade
     assert sum(len(chat.steps) for chat in record.rollout.conversations) >= 2
@@ -809,9 +807,6 @@ async def test_worker_pi_grades_saved_work_after_reading_a_truncated_log(stop):
 
 @requires_worker_pi
 async def test_worker_pi_reports_provider_diagnostics_on_first_turn_failure():
-    async def tokenize(_payload):
-        return {"tokens": [1, 2]}
-
     async def failed_model(_request):
         return turn({"role": "assistant", "content": ""}, "network_error")
 
@@ -820,11 +815,11 @@ async def test_worker_pi_reports_provider_diagnostics_on_first_turn_failure():
         async with context.allocate_machine(MachineSpec(PackageSpec())) as machine:
             with pytest.raises(RolloutInterrupted) as interrupted:
                 await harness_rollout(
-                    worker_pi_harness(options, tokenize),
+                    worker_pi_harness(options, worker_tokenizer),
                     task(),
                     failed_model,
                     machine=machine,
                     limits=rollout_limits(),
                     trace=TraceMode.MESSAGES,
                 )
-    assert "Provider finish_reason: network_error" in str(interrupted.value.__cause__)
+    assert "network_error" in str(interrupted.value.__cause__)

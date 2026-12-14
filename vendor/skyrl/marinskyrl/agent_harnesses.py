@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, PositiveInt
 from rolloutengine.agents.model_relay import PromptTokenizer
 from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, PiThinkingFormat, pi_harness
-from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, worker_pi_harness
+from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS, WORKER_PI_VERSION, worker_pi_harness
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS, TerminusOptions, TerminusParser, terminus_harness
 from rolloutengine.harness.core import Harness
 
@@ -16,6 +16,10 @@ class PiSettings(BaseModel):
     thinking: PiThinking
     thinking_format: PiThinkingFormat
     setup_timeout: PositiveFloat
+
+
+class WorkerPiSettings(PiSettings):
+    version: str = WORKER_PI_VERSION
 
 
 class TerminusSettings(BaseModel):
@@ -29,7 +33,7 @@ class AgentHarnessSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     pi: PiSettings | None = None
-    worker_pi: PiSettings | None = Field(default=None, alias=WORKER_PI_HARNESS)
+    worker_pi: WorkerPiSettings | None = Field(default=None, alias=WORKER_PI_HARNESS)
     terminus: TerminusSettings | None = Field(default=None, alias=TERMINUS_HARNESS)
 
 

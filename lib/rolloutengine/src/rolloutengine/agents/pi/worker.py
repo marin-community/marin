@@ -19,6 +19,8 @@ from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer
 from rolloutengine.agents.pi.agent import (
     API_KEY,
     API_KEY_ENV,
+    AUTHENTICATION_PATTERN,
+    CONTEXT_LENGTH_PATTERN,
     PROVIDER,
     PiOptions,
     task_instruction,
@@ -79,10 +81,16 @@ async def _setup(machine: Machine, options: PiOptions, instruction: str, directo
     (directory / ".git").mkdir()
     providers = options.provider_document()
     providers["providers"][PROVIDER]["baseUrl"] = API_BASE
-    (directory / "models.json").write_text(json.dumps(providers))
-    (directory / "budget.mjs").write_text(options.context_budget_extension(API_BASE))
+    models = directory / "models.json"
+    models.write_text(json.dumps(providers))
+    budget = directory / "budget.mjs"
+    budget.write_text(options.context_budget_extension(API_BASE))
     config = {
         "apiBase": API_BASE,
+        "modelsPath": str(models),
+        "budgetPath": str(budget),
+        "authenticationPattern": AUTHENTICATION_PATTERN,
+        "contextLengthPattern": CONTEXT_LENGTH_PATTERN,
         "cwd": pwd.stdout.decode().removesuffix("\n"),
         "instruction": instruction,
         "model": options.model,

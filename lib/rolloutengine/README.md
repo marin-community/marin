@@ -31,7 +31,7 @@ result = await engine.run_task(spec, model)
   `rolloutengine.agents.pi` runs Harbor's installed Pi agent in the task machine, with its model requests
   relayed to the harness.
   For ShellSim, select `worker-pi` in SkyRL's `task_spec.harness_by_dataset` and configure
-  `agent_harnesses.worker-pi` with the same fields as `pi`, using version `0.87.0`.
+  `agent_harnesses.worker-pi` with the same fields as `pi`. The worker defaults to its pinned version `0.87.0`.
   Direct RolloutEngine callers register `rolloutengine.agents.pi.worker.worker_pi_harness(options, tokenize)`.
   Install Node 26 and `npm install --prefix ./tools @earendil-works/pi-coding-agent@0.87.0`
   on the worker and put `$PWD/tools/node_modules/.bin` on `PATH`. The worker checks the installed version on every launch.

@@ -66,6 +66,8 @@ deadline bounds Pi's requests instead."""
 AUTHENTICATION_FAILURE_MARKER = "HARBOR_PI_MODEL_AUTHENTICATION_ERROR"
 CONTEXT_LENGTH_FAILURE_MARKER = "HARBOR_PI_CONTEXT_LENGTH_EXCEEDED"
 CONNECTION_FAILURE_MARKER = "HARBOR_PI_MODEL_CONNECTION_ERROR"
+AUTHENTICATION_PATTERN = "authentication required|authenticationerror"
+CONTEXT_LENGTH_PATTERN = "maximum context length|context_length_exceeded"
 OUTPUT_PREVIEW_CHARACTERS = 1000
 VALIDATE_OUTPUT_SCRIPT = (
     """
@@ -89,9 +91,9 @@ lines.on("line", (line) => {
 });
 lines.on("close", () => {
   if (lastAssistantStopReason !== "error") return;
-  if (/authentication required|authenticationerror/i.test(lastAssistantErrorMessage ?? "")) {
+  if (/__AUTHENTICATION_PATTERN__/i.test(lastAssistantErrorMessage ?? "")) {
     process.stderr.write("__AUTHENTICATION_FAILURE_MARKER__\\n");
-  } else if (/maximum context length|context_length_exceeded/i.test(lastAssistantErrorMessage ?? "")) {
+  } else if (/__CONTEXT_LENGTH_PATTERN__/i.test(lastAssistantErrorMessage ?? "")) {
     process.stderr.write("__CONTEXT_LENGTH_FAILURE_MARKER__\\n");
   } else if (["Connection error.", "Request timed out."].includes(lastAssistantErrorMessage)) {
     process.stderr.write("__CONNECTION_FAILURE_MARKER__\\n");
@@ -101,6 +103,8 @@ lines.on("close", () => {
 """.replace(
         "__AUTHENTICATION_FAILURE_MARKER__", AUTHENTICATION_FAILURE_MARKER
     )
+    .replace("__AUTHENTICATION_PATTERN__", AUTHENTICATION_PATTERN)
+    .replace("__CONTEXT_LENGTH_PATTERN__", CONTEXT_LENGTH_PATTERN)
     .replace("__CONTEXT_LENGTH_FAILURE_MARKER__", CONTEXT_LENGTH_FAILURE_MARKER)
     .replace("__CONNECTION_FAILURE_MARKER__", CONNECTION_FAILURE_MARKER)
     .strip()
