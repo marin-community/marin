@@ -76,7 +76,10 @@ def _timeout() -> int:
 
 
 _DANGLING_OPERATOR = re.compile(r"(?:[<>=+\-*/^]|\\(?:leq?|geq?|lt|gt|neq?|cdot|times))\s*$")
-UNBRACED_LOG_INTEGER = re.compile(r"(\\log\s*_\s*\{\s*\d+\s*\})\s*(\d{2,})(?=\s*(?:=|$))")
+UNBRACED_LOG_INTEGER = re.compile(
+    r"(\\log\s*_\s*\{\s*\d+\s*\})\s*(\d{2,})"
+    r"(?=\s*(?:[=+\-*/^),;\]]|\\(?:cdot|times|div|pm|mp|right|leq?|geq?|neq?)\b|$))"
+)
 BRACED_LOG_INTEGER = r"\1{\2}"
 PERCENT_SUFFIX = re.compile(r"(?:\\?%|\s+percent)$", re.IGNORECASE)
 CURRENCY_AMOUNT = re.compile(rf"\$\s*({LITERAL.pattern})")
@@ -341,50 +344,70 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
     )
 
 
+def _scalar_equation_sides_match(sides: tuple[Any, Any, Any, Any]) -> bool:
+    from sympy import Add, Dummy, Expr, Float, Limit, Rational, acos, pi, simplify  # noqa: PLC0415
+
+    if not all(isinstance(side, Expr) for side in sides):
+        return False
+    # Preserve each distinct limit as a symbolic quantity through simplification.
+    # Convert finite decimals exactly before removing a common rational factor.
+    atoms = {atom for side in sides for atom in side.atoms(Limit, Float)}
+    replacements = {}
+    for atom in atoms:
+        if isinstance(atom, Limit):
+            replacements[atom] = Dummy()
+        elif atom.is_finite:
+            try:
+                value = numeric_literal(str(atom))
+            except ValueError:
+                return False
+            replacements[atom] = Rational(value.numerator, value.denominator)
+    if replacements:
+        sides = tuple(side.xreplace(replacements) for side in sides)
+    if not all(side.is_commutative for side in sides):
+        return False
+    gold_left, gold_right, target_left, target_right = sides
+    gold_gap = Add(gold_left, -gold_right)
+    target_gap = Add(target_left, -target_right)
+    if gold_gap.free_symbols and target_gap.free_symbols:
+        # A nonzero rational factor in front of a symbolic residual leaves its zeros unchanged.
+        gold_gap = gold_gap.as_content_primitive()[1]
+        target_gap = target_gap.as_content_primitive()[1]
+    for difference in (Add(gold_gap, -target_gap), Add(gold_gap, target_gap)):
+        reduced = simplify(difference, doit=False)
+        if reduced.is_zero is True:
+            return True
+        # Principal arccos reflects across pi/2 on its real domain [-1, 1].
+        reflections = {
+            term: pi - acos(-argument)
+            for term in reduced.atoms(acos)
+            if isinstance(argument := term.args[0], Rational)
+            and argument.is_negative
+            and Add(argument, 1).is_nonnegative
+        }
+        if reflections and simplify(reduced.xreplace(reflections), doit=False).is_zero is True:
+            return True
+    return False
+
+
 def _compare_equations(gold: object, target: object) -> bool | None:
     """Compare a pair of equations, returning None for other pairs."""
     from math_verify.utils import timeout  # noqa: PLC0415
-    from sympy import Add, Eq, Expr, Rational, acos, pi, simplify  # noqa: PLC0415
+    from sympy import Eq, MatrixBase  # noqa: PLC0415
 
     if not isinstance(gold, Eq) or not isinstance(target, Eq):
         return None
     if gold == target or gold == target.reversed:
         return True
-    gold_left, gold_right = gold.lhs, gold.rhs
-    target_left, target_right = target.lhs, target.rhs
-    if not (
-        isinstance(gold_left, Expr)
-        and isinstance(gold_right, Expr)
-        and isinstance(target_left, Expr)
-        and isinstance(target_right, Expr)
-        and all(side.is_commutative for side in (gold_left, gold_right, target_left, target_right))
-    ):
-        return False
 
     @timeout(_timeout())
     def compare() -> bool:
-        gold_gap = Add(gold_left, -gold_right)
-        target_gap = Add(target_left, -target_right)
-        if gold_gap.free_symbols and target_gap.free_symbols:
-            # A nonzero rational factor in front of a symbolic residual leaves its zeros unchanged.
-            gold_gap = gold_gap.as_content_primitive()[1]
-            target_gap = target_gap.as_content_primitive()[1]
-        differences = (Add(gold_gap, -target_gap), Add(gold_gap, target_gap))
-        for difference in differences:
-            reduced = simplify(difference, doit=False)
-            if reduced.is_zero is True:
-                return True
-            # Principal arccos reflects across pi/2 on its real domain [-1, 1].
-            reflections = {
-                term: pi - acos(-argument)
-                for term in reduced.atoms(acos)
-                if isinstance(argument := term.args[0], Rational)
-                and argument.is_negative
-                and Add(argument, 1).is_nonnegative
-            }
-            if reflections and simplify(reduced.xreplace(reflections), doit=False).is_zero is True:
-                return True
-        return False
+        sides = (gold.lhs, gold.rhs, target.lhs, target.rhs)
+        if all(isinstance(side, MatrixBase) for side in sides):
+            if len({side.shape for side in sides}) != 1:
+                return False
+            return all(_scalar_equation_sides_match(entries) for entries in zip(*sides, strict=True))
+        return _scalar_equation_sides_match(sides)
 
     return compare()
 
