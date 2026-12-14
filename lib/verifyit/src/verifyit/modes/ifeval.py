@@ -20,9 +20,8 @@ each such letter is one word, and where a number with separators, such as ``1,00
 and single letters joined by dots, such as ``U.S.``, are one word each. A sentence ends at a line
 break, at ``.``, ``!``, ``?`` or an ellipsis before whitespace, after any closing quotes or
 brackets, and at a Chinese, Japanese, Devanagari, Arabic, Armenian or Ethiopic sentence-final mark
-wherever it stands, after any closing quotes or brackets that follow it. Only
-``detectable_format:sentence_hyphens`` reads the dot of an abbreviation, such as ``Dr.`` or
-``e.g.``, as no sentence end.
+wherever it stands, after any closing quotes or brackets that follow it. The dot of an
+abbreviation, such as ``Dr.``, ``e.g.`` or the ``al.`` of ``et al.``, ends no sentence.
 """
 
 import json
@@ -221,8 +220,7 @@ def sentences(text: str) -> list[str]:
     for line in text.splitlines():
         start = 0
         for end in SENTENCE_END.finditer(line):
-            following = line[end.end() :].lstrip()[:1]
-            if end.group(1) == "." and abbreviation_dot(token_before(line, end.start()), following):
+            if abbreviation_end(line, end):
                 continue
             found.append(line[start : end.end()])
             start = end.end()
@@ -265,6 +263,13 @@ def abbreviation_dot(token: str, following: str) -> bool:
     if word in NUMBER_ABBREVIATIONS:
         return following.isdigit()
     return bool(DOTTED_TOKEN.fullmatch(word)) or word in ABBREVIATIONS
+
+
+def abbreviation_end(text: str, end: re.Match[str]) -> bool:
+    """Whether the sentence-end match ``end`` in ``text``, whose first group is its final marks, is the dot of an
+    abbreviation."""
+    following = text[end.end() :].lstrip()[:1]
+    return end.group(1) == "." and abbreviation_dot(token_before(text, end.start()), following)
 
 
 def starts_line_or_sentence(text: str, start: int) -> bool:
@@ -741,8 +746,7 @@ def sentence_hyphens(text: str, params: dict) -> tuple[bool, str]:
             if not starts_unspaced_sentence(stripped, match):
                 continue
         else:
-            following = stripped[match.end() : match.end() + 1]
-            if match.group(1) == "." and abbreviation_dot(token_before(stripped, match.start()), following):
+            if abbreviation_end(stripped, match):
                 continue
         before = stripped[max(0, match.start() - 20) : match.start() + 1].strip()
         return False, f"sentence end without a hyphen at {before!r}"
