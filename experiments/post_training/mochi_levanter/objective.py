@@ -1,0 +1,183 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Mochi token-mean PPO with truncated importance sampling."""
+
+import math
+from dataclasses import dataclass
+
+import jax
+import jax.numpy as jnp
+from jax import lax
+from jax.sharding import PartitionSpec as P
+from levanter.grug.sharding import _current_mesh, _reshard_for_shard_map, keep_reduced
+from levanter.sharding import partition_spec_of
+
+_LOG_RATIO_BOUND = 20.0
+_PROJECTION_ROWS = 1024
+
+
+@dataclass(frozen=True)
+class PolicyConfig:
+    temperature: float
+    eps_clip_low: float = 0.2
+    eps_clip_high: float = 0.2
+    tis_cap: float = 2.0
+
+    def __post_init__(self):
+        if not all(math.isfinite(v) for v in (self.temperature, self.eps_clip_low, self.eps_clip_high, self.tis_cap)):
+            raise ValueError("Policy parameters must be finite")
+        if self.temperature <= 0 or not 0 <= self.eps_clip_low < 1 or self.eps_clip_high < 0 or self.tis_cap <= 0:
+            raise ValueError("Invalid PPO/TIS parameters")
+
+
+def _bounded(value, low, high):
+    # Match torch.clamp's unit derivative exactly at the bounds.
+    return jnp.where(value < low, low, jnp.where(value > high, high, value))
+
+
+def policy_loss_sum(
+    current: jax.Array,
+    *,
+    advantages: jax.Array,
+    loss_mask: jax.Array,
+    rollout_logprobs: jax.Array,
+    old_logprobs: jax.Array | None,
+    correction_weights: jax.Array | None,
+    config: PolicyConfig,
+) -> jax.Array:
+    """Sum one partition's numerator. Divide once by global mask weight across the whole optimizer batch.
+
+    A single forward can supply the detached old scores when one optimizer update sees the entire
+    batch with frozen routes. With separate scoring, SkyRL supplies the old scores and TIS weights.
+    """
+    valid = loss_mask > 0
+    current = jnp.where(valid, current, 0)
+    advantages = lax.stop_gradient(jnp.where(valid, advantages, 0))
+    old = lax.stop_gradient(current if old_logprobs is None else jnp.where(valid, old_logprobs, 0))
+    if correction_weights is None:
+        behavior = jnp.where(valid, rollout_logprobs, 0)
+        correction_weights = jnp.exp(jnp.minimum(old - behavior, math.log(config.tis_cap)))
+    weights = lax.stop_gradient(jnp.where(valid, correction_weights, 0))
+    ratio = jnp.exp(_bounded(current - old, -_LOG_RATIO_BOUND, _LOG_RATIO_BOUND))
+    clipped = _bounded(ratio, 1 - config.eps_clip_low, 1 + config.eps_clip_high)
+    values = jnp.maximum(-advantages * ratio, -advantages * clipped) * weights
+    return jnp.sum(values * lax.stop_gradient(loss_mask))
+
+
+def selected_logprobs(
+    hidden: jax.Array, projection: jax.Array, ids: jax.Array, *, loss_mask: jax.Array, temperature: float
+) -> jax.Array:
+    """Return scores for the sampled action and any requested candidates."""
+    scores, _ = projection_statistics(
+        hidden, projection, ids, loss_mask=loss_mask, temperature=temperature, report_entropy=False
+    )
+    return scores
+
+
+def projection_statistics(
+    hidden: jax.Array,
+    projection: jax.Array,
+    ids: jax.Array,
+    *,
+    loss_mask: jax.Array,
+    temperature: float,
+    report_entropy: bool,
+) -> tuple[jax.Array, jax.Array | None]:
+    """Score chosen and candidate IDs together using a full softmax in bounded token blocks.
+
+    Optional entropy is detached and reuses the same softmax reduction as the scores.
+    IDs are [batch, position, candidates]. Only requested scores leave the local context shard.
+    Skip blocks containing only prompt, tool or padding positions, which have no PPO gradient.
+    Rematerialize block logits on the backward pass so a 262k row never retains full logits.
+    """
+
+    def local(x, w, indices, mask):
+        rows = math.prod(x.shape[:-1])
+        block = min(_PROJECTION_ROWS, rows)
+        padding = -rows % block
+
+        def blocked(array):
+            flat = array.reshape((rows, -1))
+            return jnp.pad(flat, ((0, padding), (0, 0))).reshape((-1, block, flat.shape[-1]))
+
+        def project(activations, weights, candidates, *, entropy=False):
+            logits = (activations @ weights).astype(jnp.float32) / temperature
+            selected = jnp.take_along_axis(logits, candidates, axis=-1)
+            if not entropy:
+                return selected - jax.nn.logsumexp(logits, axis=-1, keepdims=True), None
+            # Compute H = log Z - E[logit] with shifted logits, before the
+            # forward releases this block. Backward only needs selected scores.
+            maximum = jnp.max(logits, axis=-1, keepdims=True)
+            shifted = logits - maximum
+            unnormalized = jnp.exp(shifted)
+            total = unnormalized.sum(axis=-1, keepdims=True)
+            log_total = jnp.log(total)
+            mean = (unnormalized * shifted).sum(axis=-1, keepdims=True) / total
+            return selected - (maximum + log_total), (log_total - mean)[..., 0]
+
+        # The head has already been gathered, so each shard can run a different
+        # number of blocks. Dynamic loop bounds require an explicit transpose.
+        @jax.custom_vjp
+        def score(activations, weights, candidates, active, count):
+            def forward(i, output):
+                index = active[i]
+                scores, entropies = output
+                selected, entropy = project(activations[index], weights, candidates[index], entropy=report_entropy)
+                if entropies is not None:
+                    entropies = entropies.at[index].set(entropy)
+                return scores.at[index].set(selected), entropies
+
+            entropies = jnp.zeros(candidates.shape[:-1], jnp.float32) if report_entropy else None
+            return lax.fori_loop(0, count, forward, (jnp.zeros(candidates.shape, jnp.float32), entropies))
+
+        def score_forward(activations, weights, candidates, active, count):
+            inputs = (activations, weights, candidates, active, count)
+            return score(*inputs), inputs
+
+        def score_backward(saved, grad):
+            activations, weights, candidates, active, count = saved
+
+            def backward(i, carry):
+                dx, dw = carry
+                index = active[count - 1 - i]
+                _, pullback = jax.vjp(project, activations[index], weights, candidates[index])
+                da, d_proj, _ = pullback((grad[0][index], None))
+                return dx.at[index].set(da), dw + d_proj.astype(jnp.float32)
+
+            # A BF16 sum over 64 blocks can lose entire blocks. Round only after
+            # accumulating all projection gradients in reverse order.
+            init = jnp.zeros_like(activations), jnp.zeros(weights.shape, jnp.float32)
+            dx, dw = lax.fori_loop(0, count, backward, init)
+            return dx, dw.astype(weights.dtype), None, None, None
+
+        score.defvjp(score_forward, score_backward)
+        selected = jnp.any(blocked(mask) > 0, axis=(1, 2))
+        active = jnp.nonzero(selected, size=selected.size)[0]
+        scores, entropy = score(blocked(x), w, blocked(indices), active, selected.sum())
+        scores = scores.reshape((-1, indices.shape[-1]))[:rows].reshape(indices.shape)
+        if entropy is not None:
+            entropy = lax.stop_gradient(entropy.reshape(-1)[:rows].reshape(mask.shape))
+        return scores, entropy
+
+    mesh = _current_mesh()
+    if mesh is None or mesh.empty:
+        return local(hidden, projection, ids, loss_mask)
+    spec = partition_spec_of(hidden)
+    if spec is None or spec[-1] is not None:
+        raise ValueError("The output projection requires token-sharded hidden states with replicated channels")
+    token_spec = P(spec[0], spec[1], None)
+    mask_spec = P(spec[0], spec[1])
+    head_spec = keep_reduced(P(None, None), projection)
+    return jax.shard_map(
+        local,
+        mesh=mesh,
+        in_specs=(token_spec, head_spec, token_spec, mask_spec),
+        out_specs=(token_spec, mask_spec if report_entropy else None),
+        check_vma=False,
+    )(
+        _reshard_for_shard_map(hidden, mesh, token_spec),
+        _reshard_for_shard_map(projection, mesh, head_spec),
+        _reshard_for_shard_map(ids, mesh, token_spec),
+        _reshard_for_shard_map(loss_mask, mesh, mask_spec),
+    )
