@@ -33,11 +33,30 @@ from . import instructions_util
 
 
 def _word_tokens_without_punctuation(text):
-	"""Tokenize text while excluding standalone punctuation tokens."""
-	return [
+	"""Tokenize text into words, excluding standalone punctuation tokens.
+
+	NLTK splits a contraction or possessive into tokens that touch ("Do" + "n't", "building" + "'s") and
+	reads the apostrophe U+2019 as a quote; tokens with no space or punctuation between them are one word.
+	"""
+	text = text.replace('\u2019', "'")
+	tokens = [
 		token for token in instructions_util.nltk.word_tokenize(text)
 		if any(ch.isalnum() for ch in token)
 	]
+	words = []
+	end = None
+	for token, (start, stop) in zip(tokens, nltk.tokenize.util.align_tokens(tokens, text)):
+		if start == end:
+			words[-1] += token
+		else:
+			words.append(token)
+		end = stop
+	return words
+
+
+def _whitespace_tokens_without_punctuation(text):
+	"""Split text on whitespace while excluding standalone punctuation tokens, such as a spaced dash."""
+	return [token for token in text.split() if any(ch.isalnum() for ch in token)]
 
 
 def _split_words(text):
@@ -497,7 +516,7 @@ class AlphabetLoopChecker(Instruction):
 	def check_following(self, value):
 		"""Checks if each word of the response starts with the next letter of the alphabet."""
 		value = value.translate(str.maketrans('', '', string.punctuation))
-		words = value.strip(''.join(string.punctuation) + ' ').split()
+		words = _whitespace_tokens_without_punctuation(value)
 		if not words:
 			return False
 		alphabet = string.ascii_lowercase
@@ -560,7 +579,7 @@ class ConsonantClusterChecker(Instruction):
 
 	def check_following(self, value):
 		"""Checks if each word in the response includes at least one consonant cluster."""
-		words = value.lower().strip().split()
+		words = _whitespace_tokens_without_punctuation(value.lower())
 		consonants = set('bcdfghjklmnpqrstvwxyz')
 		for word in words:
 			cluster = False
@@ -774,7 +793,7 @@ class PrimeLengthsChecker(Instruction):
 	def check_following(self, value):
 		"""Checks if the response only includes words with prime length."""
 		value = value.translate(str.maketrans('', '', string.punctuation))
-		words = value.split()
+		words = _whitespace_tokens_without_punctuation(value)
 		primes = set([2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97])
 		for word in words:
 			if len(word) not in primes:
@@ -2234,7 +2253,7 @@ class TitleCaseChecker(Instruction):
 		  True if the response is in title case;
 		  otherwise, False.
 		"""
-		words = instructions_util.nltk.word_tokenize(value)
+		words = _word_tokens_without_punctuation(value)
 		for word in words:
 			if not word or not word[0].isalpha():
 				continue

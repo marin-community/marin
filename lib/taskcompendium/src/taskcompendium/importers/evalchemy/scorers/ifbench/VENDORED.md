@@ -2,7 +2,7 @@
 
 Source: Marin 623134de90723e7f189036da005067f36817b6e7, vendor/evalchemy/eval/chat_benchmarks/IFBench (Allen Institute for AI, 2025). Original Apache-2.0 notices are retained.
 
-Changes: package imports are relative; import-time NLTK downloads and package-directory writes are removed. The checkers otherwise match allenai/IFBench 36e538d, except that `custom:csv_quotes` fails an empty field instead of raising, `format:no_bullets_bullets` skips blank lines, `format:emoji` ignores list numbers that start a line of text, and `custom:mcq_count_length` accepts a `Question` label without a number at a line start and ignores leading whitespace. The dataset declares pinned checker packages and NLTK data in its grading environment. Missing data raises an error; grading never downloads it.
+Changes: package imports are relative; import-time NLTK downloads and package-directory writes are removed. The checkers otherwise match allenai/IFBench 36e538d, except that `custom:csv_quotes` fails an empty field instead of raising, `format:no_bullets_bullets` skips blank lines, `format:emoji` ignores list numbers that start a line of text, `custom:mcq_count_length` accepts a `Question` label without a number at a line start and ignores leading whitespace, `words:alphabet`, `words:consonants` and `words:prime_lengths` do not count a token without a letter or digit, such as a spaced dash, as a word, and `format:title_case`, `words:keywords_specific_position` and `words:words_position` count a contraction or possessive as one word. The dataset declares pinned checker packages and NLTK data in its grading environment. Missing data raises an error; grading never downloads it.
 
 Original source SHA-256:
 
