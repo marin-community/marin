@@ -155,6 +155,7 @@ class AdmissionDecision:
     """Pure admission result; queue routing is owned by the caller."""
 
     rejections: tuple[AdmissionRejection, ...] = ()
+    validation_error: str | None = None
 
     @property
     def accepted(self) -> bool:
@@ -197,6 +198,8 @@ class TrainingGroupInvariantError(ValueError):
         self.expected_physical_count = expected_physical_count
         self.row_indices = tuple(row_indices)
         reasons = ", ".join(rejection.value for rejection in decision.rejections)
+        if decision.validation_error:
+            reasons += f": {decision.validation_error}"
         super().__init__(
             f"training group {uid!r} violates the resolved group invariant: {reasons} "
             f"(physical_count={physical_count}, expected={expected_physical_count}, "
@@ -400,13 +403,15 @@ class GroupAdmissionPolicy:
             rejections.append(AdmissionRejection.BELOW_MINIMUM_GROUP_SIZE)
         if self.rollout_logprobs_required and facts.trainable_count > 0 and not facts.has_rollout_logprobs:
             rejections.append(AdmissionRejection.MISSING_ROLLOUT_LOGPROBS)
+        validation_error = None
         if self.student_topk_width is not None and facts.trainable_count > 0:
             try:
                 validate_response_topk(group.trajectory_batch, self.student_topk_width)
             except ValueError as error:
-                logger.warning("Rejected rollout candidates: {}", error)
+                validation_error = str(error)
+                logger.warning("Rejected rollout candidates: {}", validation_error)
                 rejections.append(AdmissionRejection.MISSING_BEHAVIOR_TOPK)
-        return AdmissionDecision(tuple(rejections))
+        return AdmissionDecision(tuple(rejections), validation_error=validation_error)
 
     def evaluate_batch(
         self,

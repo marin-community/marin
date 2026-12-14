@@ -33,7 +33,13 @@ from skyrl_train.batch_assembly import (
     plan_worker_batch,
 )
 from skyrl_train.config.utils import get_default_config
-from skyrl_train.group_admission import GroupAdmissionPolicy, GroupAdvantageInvariant, resolve_group_advantage_invariant
+from skyrl_train.group_admission import (
+    AdmissionRejection,
+    GroupAdmissionPolicy,
+    GroupAdvantageInvariant,
+    TrainingGroupInvariantError,
+    resolve_group_advantage_invariant,
+)
 from skyrl_train.rollouts.buffer import (
     AdmittedRollout,
     BatchPolicy,
@@ -559,6 +565,36 @@ def test_student_selected_teacher_preserves_tool_gaps_and_rejects_broadcast_cand
     assert request(TeacherEvidenceKind.CHOSEN_TOKEN, None).student_topk_indices is None
 
 
+def rollout_policy(width: int | None) -> RolloutContentPolicy:
+    return RolloutContentPolicy(
+        GroupAdmissionPolicy(
+            GroupAdvantageInvariant.exact_physical(physical_group_size=1),
+            rollout_logprobs_required=True,
+            student_topk_width=width,
+        ),
+        GroupSelectionPolicy(None),
+    )
+
+
+@pytest.mark.parametrize(
+    "scores, reason",
+    [([-1.0, -0.7], "sampled scores disagree"), ([-0.7, -0.1], "exceed unit mass")],
+)
+def test_fresh_rollout_reports_candidate_validation_failure(scores, reason):
+    batch = {
+        "prompt_token_ids": [[1]],
+        "response_ids": [[2]],
+        "loss_masks": [[1]],
+        "rollout_logprobs": [np.array([-0.7])],
+        "student_topk_indices": [np.array([[2, 3]])],
+        "behavior_topk_logprobs": [np.array([scores])],
+        "rewards": [1.0],
+    }
+    with pytest.raises(TrainingGroupInvariantError, match=reason) as exc:
+        rollout_policy(2).verdict(RolloutGroup(batch, "fresh", 1, {}))
+    assert exc.value.rejections == (AdmissionRejection.MISSING_BEHAVIOR_TOPK,)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [0, 2])
 async def test_resume_only_regenerates_prompts_missing_requested_candidates(tmp_path, width):
@@ -566,17 +602,7 @@ async def test_resume_only_regenerates_prompts_missing_requested_candidates(tmp_
     payloads = ObjectStorePayloads(str(tmp_path))
     original, restored = RolloutBuffer(config), RolloutBuffer(config)
 
-    def policy(width):
-        return RolloutContentPolicy(
-            GroupAdmissionPolicy(
-                GroupAdvantageInvariant.exact_physical(physical_group_size=1),
-                rollout_logprobs_required=True,
-                student_topk_width=width,
-            ),
-            GroupSelectionPolicy(None),
-        )
-
-    writer = payloads.writer(SimpleNamespace(commit=SimpleNamespace(remote=original.commit)), policy(None))
+    writer = payloads.writer(SimpleNamespace(commit=SimpleNamespace(remote=original.commit)), rollout_policy(None))
     await original.publish(1)
     uids = ["missing", "narrow", "duplicate", "mismatched", "matching"]
     for uid in uids:
@@ -615,7 +641,7 @@ async def test_resume_only_regenerates_prompts_missing_requested_candidates(tmp_
             admit=SimpleNamespace(remote=restored.admit),
             payload_refs=SimpleNamespace(remote=AsyncMock(side_effect=restored.payload_refs)),
         ),
-        policy(spec.candidate_width),
+        rollout_policy(spec.candidate_width),
         spec,
         None,
         payloads,
