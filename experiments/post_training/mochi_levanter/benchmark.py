@@ -220,11 +220,13 @@ def _full_attention_reference(params: Transformer, batch: PackedBatch, config: L
         # Transformer constructs the attention mask before the layer scan.
         # Change only the halo on that mask, preserving the exact parameter leaves.
         full = replace(config, packed_document_length=None)
-        _, norm, loss, dropped, count = batch_gradients(weights, data, full)
-        return norm, loss, dropped, count
+        _, metrics = batch_gradients(weights, data, full)
+        return metrics
 
     run = jax.jit(reference, compiler_options={"xla_gpu_exclude_nondeterministic_ops": True})
-    norm, loss, dropped, count = jax.block_until_ready(run(params, batch))
+    metrics = jax.block_until_ready(run(params, batch))
+    norm, loss = metrics["grad_norm"], metrics["loss"]
+    dropped, count = metrics["dropped"], metrics["loss_tokens"]
     if np.asarray(dropped).any() or not np.isfinite([float(norm), float(loss)]).all() or float(norm) <= 0:
         raise RuntimeError("Invalid full-attention gradient on the candidate's policy")
     return {"grad_norm": float(norm), "loss": float(loss), "targets": int(count)}

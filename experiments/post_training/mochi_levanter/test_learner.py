@@ -20,6 +20,7 @@ from experiments.post_training.mochi_levanter.learner import (
     LearnerConfig,
     Objective,
     _compute_model,
+    batch_gradients,
     initialize_learner,
     make_update,
     put_batch,
@@ -137,6 +138,9 @@ def test_one_update_across_context_shards_and_uneven_microbatches(objective, con
             bias = np.array(model.stacked_blocks.stacked.mlp.router_bias)
             state = initialize_learner(model, learner)
             placed = put_batch(batch, mesh, microbatch_rows=2)
+            unchecked = Transformer.init(replace(config, report_capacity_overflow=False), key=jax.random.key(42))
+            with pytest.raises(ValueError, match="report_capacity_overflow"):
+                batch_gradients(unchecked, placed, learner)
             # The diagnostic must leave both donated inputs usable for the real update.
             reference = _full_attention_reference(state.params, placed, learner)
             update = make_update(learner).lower(state, placed).compile()

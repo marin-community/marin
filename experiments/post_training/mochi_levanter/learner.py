@@ -91,7 +91,7 @@ def policy_scores(model: Transformer, batch: PackedBatch, config: LearnerConfig,
         temperature=config.policy.temperature,
         report_entropy=monitor,
     )
-    return scores, entropy, router["capacity_overflow_per_layer"], router["replayed_tokens"]
+    return scores, entropy, router
 
 
 @jax.custom_jvp
@@ -111,7 +111,7 @@ def _run_layer(master: Block, target: Block, *args):
 
 
 def _compute_model(params: Transformer) -> Transformer:
-    # Adapt Marin #12809 to the learner. The scan checkpoints this callable, so
+    # The scan checkpoints this callable, so
     # the forward reads and casts just one layer of FP32 weights at a time.
     # The BF16 target receives the scan's gradients, exactly as for a whole-model
     # cast. Its primal values are unused and XLA can drop the full BF16 stack.
@@ -136,7 +136,7 @@ def _numerator(params: Transformer, batch: PackedBatch, config: LearnerConfig, *
 
     if batch.advantages is None or batch.rollout_logprobs is None or batch.replay_experts is None:
         raise ValueError("Mochi PPO requires finalized advantages, behavior logprobs and replay routes")
-    scores, entropy, drops, replayed = policy_scores(model, batch, config, monitor=monitor)
+    scores, entropy, router = policy_scores(model, batch, config, monitor=monitor)
     head = None
     if batch.score_topk_indices is not None:
         if batch.score_behavior_logprobs is None:
@@ -155,8 +155,8 @@ def _numerator(params: Transformer, batch: PackedBatch, config: LearnerConfig, *
     statistics = None
     if entropy is not None:
         entropy_sum = jnp.sum(jnp.where(batch.loss_mask > 0, entropy * batch.loss_mask, 0.0))
-        statistics = (scores[..., 0], entropy_sum, replayed)
-    return loss, (drops, statistics)
+        statistics = (scores[..., 0], entropy_sum, router["replayed_tokens"])
+    return loss, (router["capacity_overflow_per_layer"], statistics)
 
 
 def initialize_learner(model: Transformer, config: LearnerConfig) -> GrugTrainState:
@@ -181,19 +181,16 @@ def initialize_learner(model: Transformer, config: LearnerConfig) -> GrugTrainSt
 
 
 def _reload_after_backward(host_tree, grad_norm: jax.Array):
-    # Like Marin #12932, make the copy depend on a scalar that reads the full
+    # Make the copy depend on a scalar that reads the full
     # gradient. Otherwise XLA can keep the reload live throughout the layer scan.
     _, ready = jax.lax.optimization_barrier((grad_norm, host_tree))
     return _tree_to_memory_kind(ready, "device")
 
 
-def batch_gradients(weights: Transformer, batch: PackedBatch, config: LearnerConfig):
-    """Compute the same token-mean gradient for diagnostics and for the donated update."""
-    grads, metrics = _batch_gradients(weights, batch, config, monitor=False)
-    return grads, metrics["grad_norm"], metrics["loss"], metrics["dropped"], metrics["loss_tokens"]
-
-
-def _batch_gradients(weights: Transformer, batch: PackedBatch, config: LearnerConfig, *, monitor: bool):
+def batch_gradients(weights: Transformer, batch: PackedBatch, config: LearnerConfig, *, monitor: bool = False):
+    """Return token-mean gradients and named metrics for diagnostics and the donated update."""
+    if not weights.config.report_capacity_overflow:
+        raise ValueError("The Mochi learner requires report_capacity_overflow to detect dropped assignments")
     denominator = jnp.sum(batch.loss_mask, dtype=jnp.float32)
 
     def gradients(microbatch):
@@ -265,7 +262,7 @@ def make_update(config: LearnerConfig, *, monitor: bool = False):
     # reductions for XLA-generated operations as well as the attention kernel.
     @partial(jax.jit, donate_argnums=(0,), compiler_options={"xla_gpu_exclude_nondeterministic_ops": True})
     def update(state: GrugTrainState, batch: PackedBatch):
-        grads, metrics = _batch_gradients(state.params, batch, config, monitor=monitor)
+        grads, metrics = batch_gradients(state.params, batch, config, monitor=monitor)
         opt_state = (
             _reload_after_backward(state.opt_state, metrics["grad_norm"])
             if config.offload_optimizer
