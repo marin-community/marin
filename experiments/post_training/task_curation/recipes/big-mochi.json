@@ -19,9 +19,9 @@
     },
     {
       "format": "task_spec",
-      "rows": 4362,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops/2026.12.14.1/drops.parquet",
-      "version": "2026.12.14.1"
+      "rows": 4450,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops/2026.12.14.2/drops.parquet",
+      "version": "2026.12.14.2"
     },
     {
       "format": "task_spec",
@@ -38,7 +38,7 @@
     "polaris": 48145,
     "reasoning_gym": 1838,
     "stem_mcqa_rima": 2061,
-    "taco": 4715,
+    "taco": 4627,
     "taskforge": 3706
   },
   "heldout": [],
@@ -105,5 +105,5 @@
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
   "validation_per_family": 1,
-  "version": "2026.12.14.1"
+  "version": "2026.12.14.2"
 }
