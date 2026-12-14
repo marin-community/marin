@@ -119,7 +119,6 @@ _DERIVED_RECIPE_KEYS = frozenset(
         "trainer.hf_save_interval",
         "trainer.hf_export_checkpoint",
         "trainer.rollout_buffer.groups_per_family",
-        "trainer.rollout_buffer.excluded_families",
         "generator.enable_http_endpoint",
         "generator.num_inference_engines",
         "generator.inference_engine_tensor_parallel_size",
@@ -567,10 +566,9 @@ def training_panel(preset: Preset, selection: ArtifactStep, config: RecipePatch)
             )
         except ValueError as error:
             raise click.BadParameter(str(error)) from error
-        buffer = sections.RolloutBuffer(groups_per_family=groups)
-        if preset.batch_mix.excluded_families:
-            buffer = buffer.replace(excluded_families=tuple(sorted(preset.batch_mix.excluded_families)))
-        config = config.merge(RecipePatch(trainer=sections.Trainer(rollout_buffer=buffer)))
+        config = config.merge(
+            RecipePatch(trainer=sections.Trainer(rollout_buffer=sections.RolloutBuffer(groups_per_family=groups)))
+        )
     return training_selection, config
 
 

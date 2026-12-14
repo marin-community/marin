@@ -1012,11 +1012,6 @@ def test_composed_launch_rejects_tis_selectors(tmp_path: Path, key: str, value) 
             "requires batch_policy=full_batch",
         ),
         ({"rollout_buffer.groups_per_family": {"math": 7}}, "sums to 7, expected train_batch_size=8"),
-        ({"rollout_buffer.excluded_families": ["code"]}, "excluded_families requires .*groups_per_family"),
-        (
-            {"rollout_buffer.groups_per_family": {"math": 8}, "rollout_buffer.excluded_families": ["math"]},
-            "excluded_families overlaps .*groups_per_family.*math",
-        ),
         (
             {"rollout_buffer.groups_per_family": {"math": 8}, "data.sampling.kind": "domain-weighted"},
             r"requires data\.sampling\.kind to be null",
@@ -1065,7 +1060,7 @@ def test_source_launch_preserves_nested_open_mappings(tmp_path):
 )
 def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error):
     data_path = tmp_path / "tasks.parquet"
-    pq.write_table(pa.table({"family": ["math"] * 9 + ["held-out"] + remaining_families}), data_path)
+    pq.write_table(pa.table({"family": ["math"] * 9 + remaining_families}), data_path)
     raw = raw_launch_config()
     raw["inputs"]["data_kind"] = "parquet"
     raw["inputs"]["train_data"] = [
@@ -1076,7 +1071,6 @@ def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error
     trainer = raw["skyrl"]["trainer"]
     trainer["rollout_buffer"] = {
         "groups_per_family": {"math": 4, "code": 4},
-        "excluded_families": ["held-out"],
         "max_staleness_steps": 1,
     }
     trainer["placement"]["colocate_all"] = False

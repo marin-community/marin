@@ -185,6 +185,34 @@ async def test_provider_response_preserves_failures_without_executing_tools(fini
     assert turn.metadata["evaluation_raw_message"] == message
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation,graded",
+    [
+        (ChatGeneration(response_selection="final_only"), "Answer"),
+        # Text completions have no reasoning separator; a leading newline is the model's own output.
+        (TextGeneration(), "\n\nAnswer"),
+    ],
+)
+async def test_generation_turn_drops_reasoning_separator_only_for_chat(operation, graded):
+    async def model(request):
+        return ModelTurn(
+            {"role": "assistant", "content": "\n\nAnswer"},
+            prompt_token_ids=(),
+            response_token_ids=(),
+            logprobs=None,
+            stop_reason="stop",
+            text="\n\nAnswer",
+            metadata={},
+            usage=TokenUsage(1, 1),
+        )
+
+    prompt = ({"role": "user", "content": "question"},)
+    turn = await generation_turn(ModelRequest(prompt, {}), model=model, operation=operation)
+    assert turn.text == graded
+    assert turn.metadata["evaluation_raw_message"]["content"] == "\n\nAnswer"
+
+
 @pytest.fixture
 def published_corpora(tmp_path):
     client = LocalClient()
@@ -2066,10 +2094,13 @@ async def test_a_broken_machine_is_retried_only_when_it_broke_before_the_agent_r
     assert [row["outcome"] for row in finished] == outcomes
 
 
-def rejecting_model(rejected_request, status, command="echo", calls=None):
+def rejecting_model(rejected_request, status, command="echo", calls=None, *, message=None):
     """Answer each episode with a call that runs ``command`` and then a reply; reject the ``rejected_request``-th
     request, counting from 0, with ``status``. Also return the provider's error body."""
-    provider_error = {"message": "Assistant message must have a string or a list of tool calls", "code": status}
+    provider_error = {
+        "message": message or "Assistant message must have a string or a list of tool calls",
+        "code": status,
+    }
 
     async def model(request):
         observations = sum(message["role"] == "tool" for message in request.messages)
@@ -2114,6 +2145,31 @@ async def test_an_episode_whose_later_request_is_rejected_ends_and_is_graded(tmp
     result = json.loads(reader.read_blob(finished["result_blob"]))
     assert (finished["outcome"], result["grade"]["reward"]) == ("graded", score)
     assert result["failure_evidence"] == {"provider_error": provider_error}
+
+
+@pytest.mark.asyncio
+async def test_vllm_serialization_error_disregards_the_grade_of_partial_agent_work(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/rejected",), ShellAgent(), convert=convert_score_file_episode_row)
+    model, provider_error = rejecting_model(
+        1,
+        400,
+        f"echo 1 > {SCORE_PATH}",
+        message="cannot pickle 'pydantic_core._pydantic_core.ValidatorIterator' object",
+    )
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation(
+            (corpus,), output, config, model, factory=ShellSimMachineFactory(), **SHELL_EPISODE_ARGUMENTS
+        )
+
+    reader = ReadView(output)
+    (finished,) = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    raw = json.loads(reader.read_blob(finished["result_blob"]))
+    assert finished["outcome"] == "infra_error"
+    assert raw["grade"]["reward"] is None
+    assert raw["failure_evidence"] == {"provider_error": provider_error}
 
 
 @pytest.mark.asyncio
@@ -2689,6 +2745,43 @@ async def test_reuse_reads_a_source_saved_before_attempts_recorded_stop_reasons(
     assert {(attempt["outcome"], attempt["stop_reason"], raw["grade"]["reward"]) for attempt, raw in evidence} == {
         ("graded", "stop", 1)
     }
+
+
+def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimited():
+    base_run = RolloutLimits(
+        max_turns=1,
+        max_total_tokens=None,
+        model_turn_timeout=7200,
+        tool_turn_timeout=30,
+        total_turn_timeout=7200,
+        attempt_timeout=7500,
+        verifier_timeout=300,
+        cleanup_timeout=60,
+    )
+    operation = AgentEpisode(
+        harness=ShellAgent(),
+        limits=EpisodeLimits(
+            max_turns=None,
+            max_total_tokens=None,
+            model_turn_timeout=600,
+            total_turn_timeout=None,
+            verifier_timeout=None,
+            attempt_timeout=14400,
+        ),
+    )
+    inputs = EpisodeInputs(agent_timeout=3600, verifier_timeout=600)
+
+    resolved = evaluation.episode_limits(base_run, operation, inputs)
+    assert resolved.model_turn_timeout == 7200
+    assert resolved.total_turn_timeout == 3600
+    assert resolved.verifier_timeout == 600
+    assert resolved.tool_turn_timeout == 30
+
+    unlimited_task = AgentEpisode(
+        harness=ShellAgent(),
+        limits=operation.limits.model_copy(update={"model_turn_timeout": None}),
+    )
+    assert evaluation.episode_limits(base_run, unlimited_task, inputs).model_turn_timeout is None
 
 
 class UserTurnTokenizer(CharacterTokenizer):

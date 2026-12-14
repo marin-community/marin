@@ -30,10 +30,7 @@ from skyrl_train.config.driver_validation import validate_driver_config
 from skyrl_train.evaluation_profiles import EvaluationProfile, resolve_evaluation_profiles
 from skyrl_train.inference_engines.chat_template import get_custom_chat_template
 from skyrl_train.config.rollout_validation import (
-    FAMILY_COLUMN,
-    GROUPS_PER_FAMILY_KEY,
     EntrypointOperation,
-    excluded_training_families,
 )
 from marinskyrl.speculative_decoding import (
     STANDARD_TRAINING_ENTRYPOINT,
@@ -410,12 +407,6 @@ class BasePPOExp:
                 max_completion_length=self.cfg.generator.sampling_params.max_generate_length,
             )
         prompts_dataset = self.task_dataset(self.cfg.data.train_data)
-        if excluded := excluded_training_families(self.cfg):
-            rows = prompts_dataset.dataframe
-            if FAMILY_COLUMN not in rows.column_names:
-                raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires a {FAMILY_COLUMN} column in the training rows")
-            families = rows.with_format(None)[FAMILY_COLUMN]
-            prompts_dataset.dataframe = rows.select([i for i, family in enumerate(families) if family not in excluded])
         batch_size = self.cfg.trainer.train_batch_size
         if len(prompts_dataset) < batch_size:
             raise ValueError(f"Training has {len(prompts_dataset)} prompts but needs {batch_size} for one batch")

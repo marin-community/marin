@@ -13,7 +13,7 @@ import pytest
 from marinskyrl.task_sources import PreparedTaskCacheSource
 from omegaconf import OmegaConf
 from skyrl_train import task_inputs
-from skyrl_train.config.rollout_validation import EXCLUDED_FAMILIES_KEY, FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY
+from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.dataset import read_prompt_files
 from skyrl_train.dataset.prepared_tasks import PROMPT_LENGTH_COLUMN
@@ -189,43 +189,11 @@ def prepared_selection(tmp_path):
         text_task(f"fixture:{index}", prompt=prompt).model_copy(update={"grader": grader})
         for index, prompt in ((4, "start!?"), (1, "middle " * 200), (3, "end!?"))
     ]
-    families = {"fixture:4": "held-out", "fixture:1": "math", "fixture:3": "math"}
-    write_selection_panel(selection, tasks, "fixture", "2026.11.19.1", lambda task: {"family": families[task.id]})
-    rows = pq.read_table(path).append_column(FAMILY_COLUMN, pa.array([families[task.id] for task in tasks]))
+    write_selection_panel(selection, tasks, "fixture", "2026.11.19.1", lambda _: {"family": "math"})
+    rows = pq.read_table(path).append_column(FAMILY_COLUMN, pa.array(["math"] * len(tasks)))
     pq.write_table(rows, path)
     cache = PreparedTaskCacheSource(str(path), "fixture@2026.11.19.1", str(tmp_path / "prepared"))
     return cache, configs
-
-
-@pytest.mark.parametrize("prepared", [False, True])
-def test_training_family_exclusions_preserve_eval_and_source_indices(prepared_selection, prepared):
-    cache, _ = prepared_selection
-    config = get_default_config()
-    config.trainer.max_prompt_length = 100
-    config.trainer.train_batch_size = 1
-    config.trainer.eval_interval = 1
-    config.data.train_data = [cache.path]
-    config.data.val_data = [cache.path]
-    OmegaConf.update(config, GROUPS_PER_FAMILY_KEY, {"math": 1}, force_add=True)
-    OmegaConf.update(config, EXCLUDED_FAMILIES_KEY, ["held-out"], force_add=True)
-    if prepared:
-        OmegaConf.update(config, "runtime.prepared_task_cache", OmegaConf.structured(cache), force_add=True)
-    experiment = BasePPOExp.__new__(BasePPOExp)
-    experiment.cfg = config
-    experiment.tokenizer = _selection_tokenizer()
-    experiment.evaluation_profiles = {}
-
-    train = experiment.get_train_dataset()
-    evaluation = experiment.get_eval_dataset()
-    assert [train.label(i) for i in range(len(train))] == ["fixture:3"]
-    assert [evaluation.label(i) for i in range(len(evaluation))] == ["fixture:4", "fixture:3"]
-    retained = train.collate_fn([train[0]])[0]["input"]
-    assert retained.spec == evaluation.collate_fn([evaluation[1]])[0]["input"].spec
-    assert retained.input_row.index == 2
-
-    config.trainer.train_batch_size = 2
-    with pytest.raises(ValueError, match="Training has 1 prompts but needs 2"):
-        experiment.get_train_dataset()
 
 
 @pytest.mark.parametrize("cache_location", ["local", "object"])

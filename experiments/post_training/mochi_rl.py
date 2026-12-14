@@ -282,21 +282,6 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
 
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
 _BIG_MOCHI_GROUPS = {
-    "calibforge": 6,
-    "goedel": 5,
-    "if_calendar": 4,
-    "ifeval": 4,
-    "polaris": 6,
-    "reasoning_gym": 4,
-    "stem_mcqa_rima": 3,
-}
-_BIG_MOCHI_BATCH_MIX = BatchMix(
-    {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
-)
-
-
-# Redistribute Goedel's five slots proportionally, rounding by largest remainder.
-_LEVANTER_GROUPS = {
     "calibforge": 7,
     "if_calendar": 5,
     "ifeval": 5,
@@ -304,9 +289,8 @@ _LEVANTER_GROUPS = {
     "reasoning_gym": 5,
     "stem_mcqa_rima": 3,
 }
-_LEVANTER_BATCH_MIX = BatchMix(
-    {family: Fraction(groups, sum(_LEVANTER_GROUPS.values())) for family, groups in _LEVANTER_GROUPS.items()},
-    excluded_families=frozenset({"goedel"}),
+_BIG_MOCHI_BATCH_MIX = BatchMix(
+    {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
 )
 
 
@@ -372,7 +356,7 @@ def _levanter_preset(name: str, layout: Layout) -> Preset:
         mixed,
         tasks=task_set_ref("big-mochi"),
         tasks_input="optional",
-        batch_mix=_LEVANTER_BATCH_MIX,
+        batch_mix=_BIG_MOCHI_BATCH_MIX,
         recipe=replace(mixed.recipe, config=config),
         checkpoint_evaluation=(),
     )

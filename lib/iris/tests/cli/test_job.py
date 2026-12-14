@@ -16,7 +16,7 @@ from iris.cli.job import (
 )
 from iris.client.client import IrisClient
 from iris.cluster.client.bundle import collect_workspace_files
-from iris.cluster.config import IrisClusterConfig, ScaleGroupConfig, WorkerSettings
+from iris.cluster.config import AuthConfig, IrisClusterConfig, ScaleGroupConfig, WorkerSettings
 from iris.cluster.constraints import (
     CLUSTER_CONSTRAINT_KEY,
     Constraint,
@@ -67,6 +67,27 @@ def test_job_run_resolves_secret_reference_and_isolation(recorded_job_submission
     assert environment.secret_behavior == SecretBehavior.ISOLATE
     assert "arbitrary" not in environment.env_vars
     assert value not in result.output
+
+
+def test_job_run_secret_refs_are_explicit_opt_in(recorded_job_submissions):
+    config = IrisClusterConfig(auth=AuthConfig(openbao_api_addr="https://openbao.oa.dev"))
+
+    result = _run_cli([], config=config)
+    assert result.exit_code == 0, result.output
+    assert recorded_job_submissions[0]["environment"].secret_refs == ()
+
+    explicit = _run_cli(
+        [
+            "--secret-ref",
+            "secret/tasks/users/me/hf",
+            "--secret-ref",
+            "secret/tasks/teams/research/wandb",
+        ],
+        config=config,
+    )
+    assert explicit.exit_code == 0, explicit.output
+    env = recorded_job_submissions[1]["environment"]
+    assert env.secret_refs == ("secret/tasks/users/me/hf", "secret/tasks/teams/research/wandb")
 
 
 @pytest.mark.parametrize(

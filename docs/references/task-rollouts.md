@@ -900,6 +900,9 @@ sends no output limit. Its `context_window`, when set, turns a `tool_calls` resp
 `length` stop. It sets `model`, `messages`, `stream`, and `n` itself. A response without `usage` is a model failure.
 A 400 response that reports an exceeded context length raises `ContextRejected`, so a harness that recovers from
 context rejections receives `ContextWindowExceeded`; other harnesses fail with the original `BadRequestError`.
+Marin evaluations also inspect HTTP 400 error bodies when deciding how to score a failed generation.
+The evaluator records the known vLLM request serialization error as an unscored infrastructure failure eligible
+for a fresh attempt. See [Attempt Termination and Scoring](../evaluations/runtime.md#attempt-termination-and-scoring).
 
 ```python
 engine = RolloutEngine({}, {"agent": ShellHarness(command_timeout=None, tools={"lookup/v1": lookup})})

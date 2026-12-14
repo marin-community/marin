@@ -461,7 +461,6 @@ class RolloutBuffer(Section):
     URIs instead of copying groups. Nothing deletes the objects, so use an expiring prefix. null keeps payloads
     only in Ray's object store."""
     groups_per_family: CountMap = unset_field()
-    excluded_families: tuple[str, ...] = unset_field()
 
 
 class TeacherScoring(Section):

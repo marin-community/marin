@@ -87,6 +87,74 @@ inherit neither parent `env_vars` nor secrets. A sandbox always receives only
 its own explicit secrets, even with `INHERIT`, and no cluster credentials. See
 [container profiles](container-profiles.md).
 
+## OpenBao secret references
+
+On Kubernetes clusters configured with OpenBao workload identity, tasks can fetch
+secrets directly from OpenBao at startup without storing plaintext secret values
+in Iris job state.
+
+Store personal credentials under `secret/tasks/users/<email>/<name>` using the
+OpenBao CLI:
+
+```bash
+export BAO_ADDR=https://openbao.oa.dev
+bao login -method=oidc -role=human-s3
+bao kv put secret/tasks/users/<your-email>/hf HF_TOKEN=hf_...
+```
+
+Reference personal or shared team secrets when submitting a job:
+
+```bash
+iris job run \
+  --secret-behavior isolate \
+  --secret-ref secret/tasks/users/me/hf \
+  --secret-ref secret/tasks/teams/research/wandb \
+  -- python app.py
+```
+
+Pass `--secret-behavior isolate` on root jobs if you do not want local
+`HF_TOKEN`/`WANDB_API_KEY` environment variables or mounted files forwarded as
+plaintext alongside your OpenBao refs.
+
+In Python, pass `EnvironmentSpec(secret_refs=("secret/tasks/users/me/hf",))`.
+The controller expands `secret/tasks/users/me/...` to the submitting user's
+namespace, checks ownership and team membership, and inherits parent references
+onto non-sandbox children unless `SecretBehavior.ISOLATE` is set. Fetched keys
+are recorded in `.openbao-secret-names` so `INHERIT` children never copy fetched
+OpenBao values back into plaintext `environment.secrets`; children re-fetch from
+OpenBao via their inherited `secret_refs`. Fetched keys are merged with any
+inline or brokered storage credentials and delivered as read-only files under
+`/run/rigging/secrets`. OpenBao secret references require the Kubernetes
+backend, a non-sandbox profile, and `CLUSTER` or `ALLOWLIST` egress.
+
+The OpenBao access boundary for a non-sandbox task is **the submitting user**
+(`secret/tasks/users/<email>/*` plus the user's admitted team groups), not the
+individual `secret_refs` listed on one job: the main container holds the same
+`IRIS_TASK_TOKEN` as `fetch-secrets` and can call `MintOpenBaoToken` or launch a
+child job naming other paths under `secret/tasks/users/me/*`. Inference serving
+jobs isolate child workers from ambient parent secrets; pass explicit
+`--secret-ref` (or `EnvironmentConfig(secret_refs=...)`) for credentials such as
+`HF_TOKEN` that inference workers need.
+
+To enable OpenBao task secrets on a Kubernetes cluster, set `auth.openbao_api_addr`
+and explicit team membership patterns in `auth.secret_group_members`:
+
+```yaml
+auth:
+  openbao_api_addr: https://openbao.oa.dev
+  secret_group_members:
+    research:
+      - "*@openathena.ai"
+```
+
+Smoke and CI clusters declared under `smokeClusters` in `infra/openbao-config`
+(such as `cw-us-west-04a`) are isolated from production secrets: their OpenBao
+JWT mount grants read access only to `secret/tasks/users/<email>/smoke/*` and
+the `smoke` team group (`secret/tasks/teams/smoke/*`), never production user
+secrets or `secret/tasks/teams/research/*`. Store smoke-test credentials under
+`secret/tasks/users/<your-email>/smoke/<name>` and reference them as
+`secret/tasks/users/me/smoke/<name>`.
+
 ## Source references
 
 OpenBao on the CoreWeave control plane (`openbao.oa.dev`) is Marin's canonical

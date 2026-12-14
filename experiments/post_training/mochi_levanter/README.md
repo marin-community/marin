@@ -39,7 +39,7 @@ uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long
 ```
 
 Both presets use the [Big Mochi lock](../task_sets/big-mochi.lock.json).
-The source contains Goedel. The training loader excludes it before sampling.
+The locked selection excludes Goedel and held-out Polaris tasks.
 Each update takes seven groups each from CalibForge and Polaris, five each from calendar,
 IFEval and Reasoning Gym, and three from STEM MCQA. The presets run 120 updates with
 EvalLite before training and every ten updates. A run samples from the pool and covers
@@ -310,6 +310,7 @@ for frozen sources, unsuccessful configurations and inference measurements.
 
 | Component | Review and tracking |
 | --- | --- |
+| Six-family selection and mix | [#13199](https://github.com/marin-community/marin/pull/13199) and [#13450](https://github.com/marin-community/marin/pull/13450) (merged) |
 | Recorded expert routing | [#13368](https://github.com/marin-community/marin/pull/13368), merged |
 | Scheduler pause and shutdown | [#13316](https://github.com/marin-community/marin/pull/13316), merged |
 | Attention halos and deterministic backward | [#13277](https://github.com/marin-community/marin/pull/13277) and [#13407](https://github.com/marin-community/marin/pull/13407) |

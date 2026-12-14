@@ -12,8 +12,15 @@ from typing import Protocol
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from connectrpc.request import RequestContext
+from rigging.openbao import iris_jwt_auth_path
+from rigging.openbao_secrets import (
+    expand_user_secret_ref,
+    secret_groups_for_refs,
+    user_owner_for_secret_ref,
+    validate_openbao_user_segment,
+)
 from rigging.secrets import COREWEAVE_SECRET_NAMES, validate_secret_name
-from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity
+from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity, require_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from sqlalchemy import Row, bindparam, func, select
 
@@ -37,7 +44,7 @@ from iris.cluster.controller.backend import (
     JobFeasibilityRequest,
     TaskBackend,
 )
-from iris.cluster.controller.codec import reconstruct_launch_job_request, resource_spec_from_job_row
+from iris.cluster.controller.codec import proto_from_json, reconstruct_launch_job_request, resource_spec_from_job_row
 from iris.cluster.controller.db import ControllerDB, Tx
 from iris.cluster.controller.federation_budget import FederationBudgets
 from iris.cluster.controller.projections.attempt_counts import AttemptCountsProjection
@@ -48,13 +55,14 @@ from iris.cluster.controller.storage_creds import (
     StorageCredsDependencies,
     broker_configured,
     mint_storage_credentials_for_user,
+    require_active_task_attempt,
 )
 from iris.cluster.egress import MAX_EGRESS_RULES, format_egress_rule, parse_egress_rules, validate_egress_rules
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, SubmitPlan
 from iris.cluster.federation.store import HandoffState
 from iris.cluster.redaction import redact_request_env_vars
-from iris.cluster.runtime.sandbox import resolve_egress_policy
+from iris.cluster.runtime.sandbox import resolve_egress_policy, task_isolation
 from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.types import (
     GH_ISSUE_URL,
@@ -494,7 +502,99 @@ class LaunchIdentity:
     budget_user: str
 
 
-def _validate_launch_request(request: controller_pb2.Controller.LaunchJobRequest) -> JobName:
+def _validate_openbao_submitting_user(submitting_user: str) -> str:
+    """Require an authenticated, ACL-safe submitting user identity for OpenBao secret refs."""
+    if not submitting_user or submitting_user == LOCAL_ADMIN_SUBMITTER:
+        raise ConnectError(
+            Code.PERMISSION_DENIED,
+            "OpenBao secret_refs require an authenticated user identity (local_admin is not permitted)",
+        )
+    try:
+        return validate_openbao_user_segment(submitting_user)
+    except ValueError as error:
+        raise ConnectError(Code.PERMISSION_DENIED, str(error)) from None
+
+
+def _validate_secret_ref_access(
+    dependencies: JobDependencies,
+    secret_refs: Sequence[str],
+    submitting_user: str,
+) -> tuple[str, ...]:
+    """Validate ownership and team membership for validated ``secret_refs``.
+
+    Returns all secret groups that ``submitting_user`` is admitted to under
+    ``auth.secret_group_members`` so concurrent logins for the same user on one
+    OpenBao mount never strip each other's external group memberships.
+    """
+    validated_user = _validate_openbao_submitting_user(submitting_user)
+    try:
+        required_groups = secret_groups_for_refs(secret_refs)
+    except ValueError as error:
+        raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
+
+    for ref in secret_refs:
+        owner = user_owner_for_secret_ref(ref)
+        if owner is not None and owner != validated_user:
+            raise ConnectError(
+                Code.PERMISSION_DENIED,
+                f"OpenBao secret ref {ref!r} belongs to {owner!r}, not submitting user {validated_user!r}",
+            )
+
+    admitted_groups = tuple(
+        sorted(
+            group
+            for group, allowed_members in dependencies.auth.secret_group_members.items()
+            if allowed_members and user_admitted(allowed_members, validated_user)
+        )
+    )
+    admitted_set = frozenset(admitted_groups)
+    for group in required_groups:
+        if group not in admitted_set:
+            raise ConnectError(
+                Code.PERMISSION_DENIED,
+                f"User {validated_user!r} is not authorized for OpenBao secret group {group!r}",
+            )
+    return admitted_groups
+
+
+def _resolve_launch_secret_refs(
+    dependencies: JobDependencies,
+    request: controller_pb2.Controller.LaunchJobRequest,
+    launch: LaunchIdentity,
+) -> None:
+    """Inherit parent ``secret_refs`` for non-isolated children, expand ``users/me/``, and enforce access."""
+    if (
+        launch.job_id.parent is not None
+        and request.container_profile != job_pb2.CONTAINER_PROFILE_SANDBOX
+        and request.environment.secret_behavior != job_pb2.SECRET_BEHAVIOR_ISOLATE
+    ):
+        with dependencies.db.read_snapshot() as snapshot:
+            parent = reads.get_job_detail(snapshot, launch.job_id.parent)
+        if parent is not None and parent.environment_json:
+            parent_env = proto_from_json(parent.environment_json, job_pb2.EnvironmentConfig)
+            if parent_env.secret_refs:
+                merged = list(dict.fromkeys((*parent_env.secret_refs, *request.environment.secret_refs)))
+                del request.environment.secret_refs[:]
+                request.environment.secret_refs.extend(merged)
+
+    if not request.environment.secret_refs:
+        return
+
+    validated_user = _validate_openbao_submitting_user(launch.submitting_user)
+    try:
+        expanded = list(
+            dict.fromkeys(expand_user_secret_ref(ref, validated_user) for ref in request.environment.secret_refs)
+        )
+    except ValueError as error:
+        raise ConnectError(Code.INVALID_ARGUMENT, str(error)) from None
+    del request.environment.secret_refs[:]
+    request.environment.secret_refs.extend(expanded)
+    _validate_secret_ref_access(dependencies, request.environment.secret_refs, validated_user)
+
+
+def _validate_launch_request(
+    request: controller_pb2.Controller.LaunchJobRequest,
+) -> JobName:
     if TERMINATION_GRACE_ENV in request.environment.env_vars:
         raise ConnectError(Code.INVALID_ARGUMENT, f"{TERMINATION_GRACE_ENV} is reserved for Iris runtime metadata")
     try:
@@ -1062,6 +1162,7 @@ def launch_job(
     """
     requested_job_id = _validate_launch_request(request)
     launch = _launch_identity(dependencies, request, ctx, requested_job_id)
+    _resolve_launch_secret_refs(dependencies, request, launch)
     band = _resolve_launch_priority(dependencies, request, launch)
     _validate_launch_profile(dependencies, request, launch)
     _validate_launch_capacity(dependencies, request, launch)
@@ -1076,6 +1177,22 @@ def launch_job(
         error = dependencies.runtime.backend.validate_job(request)
         if error:
             raise ConnectError(Code.INVALID_ARGUMENT, error)
+    if request.environment.secret_refs:
+        if not task_isolation(request.container_profile, request.egress_policy).supports_openbao_secrets:
+            raise ConnectError(
+                Code.INVALID_ARGUMENT,
+                "OpenBao secret_refs require a non-SANDBOX profile with CLUSTER or ALLOWLIST egress "
+                "(set SecretBehavior.ISOLATE to drop inherited secrets)",
+            )
+        if plan.disposition == SubmitDisposition.LOCAL:
+            if dependencies.runtime.backend.descriptor.kind != BackendKind.KUBERNETES:
+                raise ConnectError(Code.INVALID_ARGUMENT, "OpenBao secret_refs require the Kubernetes backend")
+            if not dependencies.auth.openbao_api_addr or not dependencies.auth.cluster_name:
+                raise ConnectError(
+                    Code.INVALID_ARGUMENT,
+                    "OpenBao task secrets are not configured on this cluster "
+                    "(auth.openbao_api_addr or cluster name is unset)",
+                )
 
     existing = _prepare_job_slot(dependencies, request, launch)
     if existing is not None:
@@ -1094,6 +1211,63 @@ def launch_job(
             launch.submitting_user,
         )
     return _insert_local_job(dependencies, request, launch, band)
+
+
+def mint_openbao_token(
+    dependencies: JobDependencies,
+    request: controller_pb2.Controller.MintOpenBaoTokenRequest,
+    ctx: RequestContext | None,
+) -> controller_pb2.Controller.MintOpenBaoTokenResponse:
+    """Mint a fresh 5-minute OpenBao workload-identity JWT for the calling task's job."""
+    del request, ctx
+    identity = require_identity()
+    job_id = require_active_task_attempt(dependencies.db, identity)
+    if (
+        dependencies.auth.jwt_manager is None
+        or not dependencies.auth.openbao_api_addr
+        or not dependencies.auth.cluster_name
+    ):
+        raise ConnectError(
+            Code.FAILED_PRECONDITION,
+            "OpenBao task secrets are not configured on this controller",
+        )
+
+    with dependencies.db.read_snapshot() as snapshot:
+        job = reads.get_job_detail(snapshot, job_id)
+    if job is None:
+        raise ConnectError(Code.NOT_FOUND, f"Job {job_id} not found")
+    if job.state in TERMINAL_JOB_STATES:
+        raise ConnectError(
+            Code.FAILED_PRECONDITION,
+            f"Cannot mint OpenBao token for terminal job {job_id} (state={job_pb2.JobState.Name(job.state)})",
+        )
+    env = (
+        proto_from_json(job.environment_json, job_pb2.EnvironmentConfig)
+        if job.environment_json
+        else job_pb2.EnvironmentConfig()
+    )
+    secret_refs = list(env.secret_refs)
+    if not secret_refs:
+        raise ConnectError(Code.FAILED_PRECONDITION, f"Job {job_id} has no OpenBao secret_refs")
+    if not task_isolation(job.container_profile, job.egress_policy).supports_openbao_secrets:
+        raise ConnectError(
+            Code.FAILED_PRECONDITION,
+            f"Job {job_id} isolation policy does not permit OpenBao secret fetching",
+        )
+
+    submitting_user = str(job.submitting_user or "")
+    groups = _validate_secret_ref_access(dependencies, secret_refs, submitting_user)
+    openbao_jwt = dependencies.auth.jwt_manager.create_openbao_task_token(
+        submitting_user,
+        job_id,
+        secret_groups=groups,
+    )
+    return controller_pb2.Controller.MintOpenBaoTokenResponse(
+        openbao_jwt=openbao_jwt,
+        openbao_addr=dependencies.auth.openbao_api_addr,
+        auth_path=iris_jwt_auth_path(dependencies.auth.cluster_name),
+        secret_refs=secret_refs,
+    )
 
 
 def get_job_status(

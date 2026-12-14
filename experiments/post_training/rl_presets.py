@@ -366,19 +366,15 @@ class BatchMix:
     """Exact shares of prompt groups per training update."""
 
     shares: Mapping[str, Fraction]
-    excluded_families: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if any(not family or share <= 0 for family, share in self.shares.items()) or sum(self.shares.values()) != 1:
             raise ValueError("batch mix needs named families with positive shares that sum to 1")
 
     def groups(self, batch_size: int, selection_families: set[str]) -> dict[str, int]:
-        if self.shares.keys() & self.excluded_families:
-            raise ValueError("excluded families cannot have a batch share")
-        if self.shares.keys() | self.excluded_families != selection_families:
+        if self.shares.keys() != selection_families:
             raise ValueError(
-                f"batch mix names {sorted(self.shares)} and excludes {sorted(self.excluded_families)}, "
-                f"but the training selection has {sorted(selection_families)}"
+                f"batch mix names {sorted(self.shares)}, but the training selection has {sorted(selection_families)}"
             )
         counts = {family: share * batch_size for family, share in sorted(self.shares.items())}
         if any(count.denominator != 1 for count in counts.values()):
