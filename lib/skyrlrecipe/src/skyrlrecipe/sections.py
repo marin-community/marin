@@ -537,7 +537,7 @@ class Trainer(Section):
     model_load_retry: ModelLoadRetry = Field(default_factory=ModelLoadRetry)
     progress: Progress = Field(default_factory=Progress)
     placement: Placement = Field(default_factory=Placement)
-    strategy: Literal["megatron"] = field("megatron")
+    strategy: Literal["megatron", "levanter"] = field("megatron")
     policy: Policy = Field(default_factory=Policy)
     ref: Ref = Field(default_factory=Ref)
     algorithm: Algorithm = Field(default_factory=Algorithm)

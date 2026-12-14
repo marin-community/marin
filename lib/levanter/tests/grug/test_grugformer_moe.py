@@ -1710,6 +1710,46 @@ def _simulate_ragged_a2a(operands, outputs, params):
             outputs[dst][out_off[i] : out_off[i] + n] = operands[sender][in_off[i] : in_off[i] + n]
 
 
+def test_ragged_waves_cover_every_row_across_sender_and_expert_boundaries():
+    # Receiver 0 gets 21 rows. Sender 0 alone crosses the first two windows.
+    # Simulate a shadowed suffix on sender 1 and leave the last receiver empty.
+    counts = np.array([[11, 1, 2, 0, 0, 0], [4, 4, 0, 1, 0, 0], [1, 2, 2, 3, 0, 0]], np.int32)
+    routed = counts.copy()
+    routed[1, 0] -= 2
+    capacity = 5
+    ranks = range(len(counts))
+    plans = []
+    for rank in ranks:
+        params = _expert_granular_a2a_params(
+            jnp.asarray(counts), jnp.asarray(routed), jnp.asarray(rank), local_expert_size=2
+        )
+        active = jnp.asarray(routed[:, 2 * rank : 2 * rank + 2].sum(axis=0))
+        plans.append(ep_ragged_all_to_all._ChunkPlan(*params, active, active))
+    payload = np.arange(len(counts) * 16).reshape(len(counts), 16)
+    returned = np.full_like(payload, -1)
+    for wave in range(5):
+        windows = [ep_ragged_all_to_all._wave_plan(plan, jnp.asarray(wave), capacity) for plan in plans]
+        received = np.full((len(counts), capacity), -1)
+        _simulate_ragged_a2a(payload, received, [window.dispatch_params for window in windows])
+        for rank, window in enumerate(windows):
+            assert window.physical_group_sizes.sum() == capacity
+            n = int(window.active_group_sizes.sum())
+            assert np.all(received[rank, :n] >= 0)
+            assert np.all(received[rank, n:] == -1)
+            # Apply a distinct transform to each expert to catch incorrect
+            # receiver grouping even when the two permutations cancel.
+            received[rank, :n] += 100 * np.repeat(np.arange(2) + 2 * rank, window.active_group_sizes)
+        _simulate_ragged_a2a(received, returned, [window.return_params for window in windows])
+    expected = np.full_like(payload, -1)
+    for sender in ranks:
+        offset = 0
+        for expert, size in enumerate(counts[sender]):
+            rows = slice(offset, offset + routed[sender, expert])
+            expected[sender, rows] = payload[sender, rows] + 100 * expert
+            offset += size
+    np.testing.assert_array_equal(returned, expected)
+
+
 def test_expert_granular_a2a_params_roundtrip_with_drops():
     """Dispatch packs receivers expert-major with sender order inside each expert, and the
     return direction restores each accepted row to its unclipped sorted position, leaving
@@ -1881,18 +1921,21 @@ def _force_routing_weight_gradient(
 
 @pytest.mark.tpu
 @pytest.mark.parametrize(
-    ("implementation", "routing_weight_gradient"),
+    ("implementation", "routing_weight_gradient", "receiver_factor"),
     [
-        ("ring", _RoutingWeightGradient.EXACT),
-        ("ragged_all_to_all", _RoutingWeightGradient.EXACT),
-        ("ragged_all_to_all", _RoutingWeightGradient.EXPERT_SIDE),
+        ("ring", _RoutingWeightGradient.EXACT, None),
+        ("ragged_all_to_all", _RoutingWeightGradient.EXACT, None),
+        ("ragged_all_to_all", _RoutingWeightGradient.EXPERT_SIDE, None),
+        ("ragged_all_to_all", _RoutingWeightGradient.EXACT, 0.5),
+        ("ragged_all_to_all", _RoutingWeightGradient.EXPERT_SIDE, 0.5),
     ],
-    ids=["ring", "ragged", "ragged_expert_side"],
+    ids=["ring", "ragged", "ragged_expert_side", "waves", "waves_expert_side"],
 )
 @pytest.mark.parametrize("padded", [False, True], ids=["all_valid", "padded"])
 def test_moe_mlp_ep_backends_match_dense_value_and_gradients_when_available(
     implementation: MoeImplementation,
     routing_weight_gradient: _RoutingWeightGradient,
+    receiver_factor: float | None,
     padded: bool,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1993,7 +2036,8 @@ def test_moe_mlp_ep_backends_match_dense_value_and_gradients_when_available(
             implementation=implementation,
             mesh=mesh,
             report_capacity_overflow=True,
-            capacity_factor=2.0,
+            capacity_factor=2.0 if receiver_factor is None else None,
+            pooled_transport_capacity_factor=receiver_factor,
         )
 
     with jax.set_mesh(mesh):
@@ -2035,14 +2079,21 @@ def test_moe_mlp_ep_backends_match_dense_value_and_gradients_when_available(
 
 
 @pytest.mark.parametrize(
-    ("routing_weight_gradient", "row_dot_transports"),
-    [(_RoutingWeightGradient.EXACT, 0), (_RoutingWeightGradient.EXPERT_SIDE, 2)],
+    ("routing_weight_gradient", "capacity_factor", "row_dot_transports"),
+    [
+        (_RoutingWeightGradient.EXACT, 2.0, 0),
+        (_RoutingWeightGradient.EXPERT_SIDE, 2.0, 2),
+        (_RoutingWeightGradient.EXPERT_SIDE, None, 1),
+    ],
 )
 def test_ragged_backward_takes_the_routing_weight_gradient_of_its_expert_mlp(
-    routing_weight_gradient: _RoutingWeightGradient, row_dot_transports: int, monkeypatch: pytest.MonkeyPatch
+    routing_weight_gradient: _RoutingWeightGradient,
+    capacity_factor: float | None,
+    row_dot_transports: int,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     # EXPERT_SIDE sends each expert row's <h, dh> back in a [rows, 1] float32 transport, one per expert
-    # chunk (two here); EXACT differentiates the combine over the kept expert outputs instead.
+    # chunk (one pooled receiver for dropless routing, two for capped routing).
     _force_routing_weight_gradient(monkeypatch, routing_weight_gradient)
     mesh = _make_abstract_moe_mesh(data=2, expert=2, model=1)
     tokens, hidden_dim, intermediate_dim, num_experts, topk = 16, 32, 64, 4, 2
@@ -2058,6 +2109,7 @@ def test_ragged_backward_takes_the_routing_weight_gradient_of_its_expert_mlp(
             w_up_gate,
             w_down,
             implementation="ragged_all_to_all",
+            capacity_factor=capacity_factor,
             mesh=mesh,
         )
         return jnp.sum(out)
@@ -2076,6 +2128,15 @@ def test_ragged_backward_takes_the_routing_weight_gradient_of_its_expert_mlp(
         return eqn.invars[0].aval.shape[-1:] == (1,) and eqn.invars[0].aval.dtype == jnp.float32
 
     assert _count_jaxpr_primitives(jaxpr, "ragged_all_to_all", is_row_dot) == row_dot_transports
+    if capacity_factor is None:
+        # All senders in one EP group may choose experts on the same receiver.
+        rows = tokens * topk // mesh.shape["data"]
+
+        def full_dispatch(eqn):
+            return eqn.outvars[0].aval.shape == (rows, hidden_dim)
+
+        # One dispatch each for activations and their output cotangents.
+        assert _count_jaxpr_primitives(jaxpr, "ragged_all_to_all", full_dispatch) == 2
 
 
 def _filled_transport_buffer(fill: float):

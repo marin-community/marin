@@ -654,7 +654,7 @@ def build_config_task_command(args: SimpleNamespace) -> list[str]:
         "bash",
         f"{MARINSKYRL_TASK_ROOT}/cloud/iris/node_entrypoint.sh",
         launch_config.task_path,
-        *(["--pynccl-init"] if args.runtime_profile is RuntimeProfile.MEGATRON else []),
+        *(["--pynccl-init"] if args.runtime_profile in (RuntimeProfile.MEGATRON, RuntimeProfile.LEVANTER) else []),
         *(["--gate-single-nvlink-domain"] if single_domain else []),
     ]
 

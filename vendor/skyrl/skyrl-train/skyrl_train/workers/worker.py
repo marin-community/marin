@@ -6,6 +6,7 @@ import socket
 from typing import Dict, Optional, Type, List, Any, Callable
 from skyrl_train.utils.progress import configure_progress, tqdm
 from marinskyrl.runtime_options import R3Transport
+from rigging import telemetry
 from rigging.port_lease import lease_tcp_port
 from collections import defaultdict
 from contextlib import ExitStack
@@ -1002,6 +1003,7 @@ class PolicyWorkerBase(Worker):
                     },
                 )
         self._model_version_step = step
+        telemetry.record_runtime_health()
         return output
 
     async def broadcast_to_inference_engines(self, inference_engine_client):

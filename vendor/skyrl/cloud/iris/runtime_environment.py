@@ -19,6 +19,7 @@ class RuntimeProfile(StrEnum):
     """Locked dependency set installed for training or checkpoint conversion."""
 
     MEGATRON = "megatron"
+    LEVANTER = "levanter"
     MEGATRON_EXPORT = "megatron-export"
     HUB_PUBLISH = "hub-publish"
 
@@ -34,6 +35,8 @@ def runtime_profile_for_strategy(
 ) -> RuntimeProfile:
     """Return the locked dependency profile for a trainer strategy."""
     checkpoint_export = mode is RuntimeMode.CHECKPOINT_EXPORT
+    if strategy == "levanter" and not checkpoint_export:
+        return RuntimeProfile.LEVANTER
     if strategy in (None, "megatron"):
         return RuntimeProfile.MEGATRON_EXPORT if checkpoint_export else RuntimeProfile.MEGATRON
     raise ValueError(f"Unsupported training strategy: {strategy}")

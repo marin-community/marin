@@ -25,6 +25,15 @@ class RLEntrypoint(StrEnum):
     GENERATE = "generate"
     STANDARD = "standard"
     TASKCOMPENDIUM = "taskcompendium"
+    LEVANTER_SYNC = "levanter_sync"
+    LEVANTER_CAPTURE = "levanter_capture"
+    LEVANTER_TRAIN = "levanter_train"
+
+    @property
+    def strategy(self) -> str:
+        if self in (self.LEVANTER_SYNC, self.LEVANTER_CAPTURE, self.LEVANTER_TRAIN):
+            return "levanter"
+        return "megatron"
 
 
 def sampled_trajectory_storage_requested(config: Mapping[str, Any]) -> bool:

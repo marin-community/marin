@@ -545,6 +545,30 @@ def _checkpoint_session_patch(config: RecipePatch) -> RecipePatch:
     )
 
 
+def training_panel(preset: Preset, selection: ArtifactStep, config: RecipePatch) -> tuple[ArtifactStep, RecipePatch]:
+    """Validate the task selection and derive its training rows and family quotas."""
+    summary = selection_summary(selection)
+    _refuse_judged(summary, "train")
+    training_selection = _training_selection(selection, summary, config.to_skyrl())
+    holdout = preset.training_holdout
+    if holdout is not None:
+        training_selection = curriculum_holdout_step(training_selection, holdout)
+    if preset.batch_mix is not None:
+        workload = preset.recipe.layout.workload
+        assert isinstance(workload, presets.Training)
+        try:
+            groups = preset.batch_mix.groups(
+                workload.plan.train_batch_size,
+                {family for family, rows in summary.get("training_family_counts", {}).items() if rows > 0},
+            )
+        except ValueError as error:
+            raise click.BadParameter(str(error)) from error
+        config = config.merge(
+            RecipePatch(trainer=sections.Trainer(rollout_buffer=sections.RolloutBuffer(groups_per_family=groups)))
+        )
+    return training_selection, config
+
+
 def run_spec(
     preset: presets.Preset,
     *,
@@ -585,25 +609,9 @@ def run_spec(
         derived["rollout_buffer"] = {"max_in_flight": in_flight}
     config = config.merge(RecipePatch.from_document({"trainer": derived}))
     default, selection = task_selections(preset, tasks)
-    summary = selection_summary(selection)
-    _refuse_judged(summary, "train")
-    training_selection = _training_selection(selection, summary, authored)
+    training_selection, config = training_panel(preset, selection, config)
     holdout = preset.training_holdout
-    if holdout is not None:
-        training_selection = curriculum_holdout_step(training_selection, holdout)
     chosen = preset.evaluations
-    if preset.batch_mix is not None:
-        assert isinstance(workload, presets.Training)
-        try:
-            groups = preset.batch_mix.groups(
-                workload.plan.train_batch_size,
-                {family for family, rows in summary.get("training_family_counts", {}).items() if rows > 0},
-            )
-        except ValueError as error:
-            raise click.BadParameter(str(error)) from error
-        config = config.merge(
-            RecipePatch(trainer=sections.Trainer(rollout_buffer=sections.RolloutBuffer(groups_per_family=groups)))
-        )
     preset = preset.with_updates(config.trainer.max_steps)
     initial_model_uri = None
     if preset.checkpoints == "best":

@@ -1,0 +1,160 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.sharding import AxisType, Mesh, NamedSharding
+from jax.sharding import PartitionSpec as P
+from levanter.testing.devices import use_test_devices
+
+from experiments.post_training.mochi_levanter.objective import (
+    HeadScores,
+    PolicyConfig,
+    policy_loss_sum,
+    selected_logprobs,
+)
+
+
+def test_tis_uses_global_token_count_and_detaches_old_policy():
+    mask = jnp.array([[1.0, 0, 1], [1, 1, 1]])
+    current = jnp.log(jnp.array([[0.6, jnp.nan, 0.1], [0.28, 0.2, 0.2]]))
+    behavior = jnp.log(jnp.array([[0.2, jnp.nan, 0.2], [0.4, 0.2, 0.4]]))
+    advantages = jnp.array([[2.0, jnp.nan, -1.0], [-1, 2, 1]])
+    config = PolicyConfig(temperature=0.7)
+
+    def loss(scores, old, correction):
+        return (
+            policy_loss_sum(
+                scores,
+                advantages=advantages,
+                loss_mask=mask,
+                rollout_logprobs=behavior,
+                old_logprobs=old,
+                correction_weights=correction,
+                config=config,
+            )
+            / mask.sum()
+        )
+
+    expected = np.array([[-4, 0, 0.5], [0.7, -2, -0.5]]) / 5
+    value, grad = jax.value_and_grad(loss)(current, None, None)
+    np.testing.assert_allclose(value, expected.sum(), atol=1e-6)
+    np.testing.assert_allclose(grad, expected, atol=1e-6)
+    explicit = jnp.array([[2.0, jnp.nan, 0.5], [0.7, 1, 0.5]])
+    # Change the first weight to exercise the supplied correction path independently.
+    explicit = explicit.at[0, 0].set(0.3)
+    grads = jax.grad(loss, argnums=(0, 1, 2))(current, current, explicit)
+    expected[0, 0] = -0.6 / 5
+    np.testing.assert_allclose(grads[0], expected, atol=1e-6)
+    np.testing.assert_array_equal(grads[1], 0)
+    np.testing.assert_array_equal(grads[2], 0)
+
+
+@pytest.mark.parametrize("advantage", [-1.5, 0.75])
+def test_centering_cancels_expected_gradient_with_exact_tail(advantage):
+    # Enumerate all sampled actions. With one omitted token, reconstructed tail mass
+    # is exact, even with active TIS truncation and directional PPO clipping.
+    logits = jnp.log(jnp.array([0.5, 0.18, 0.16, 0.16]))
+    old = jnp.log(jnp.array([0.35, 0.2, 0.3, 0.15]))
+    behavior = jnp.log(jnp.array([0.1, 0.45, 0.4, 0.05]))
+
+    def expected_loss(x, centered):
+        lp = jax.nn.log_softmax(x)
+
+        def sampled(i):
+            head = HeadScores(lp[None, None, :3], behavior[None, None, :3], old[None, None, :3])
+            return policy_loss_sum(
+                lp[i, None, None],
+                advantages=jnp.full((1, 1), advantage),
+                loss_mask=jnp.ones((1, 1)),
+                rollout_logprobs=behavior[i, None, None],
+                old_logprobs=old[i, None, None],
+                correction_weights=None,
+                config=PolicyConfig(temperature=1),
+                head=head if centered else None,
+            )
+
+        return jnp.dot(jnp.exp(behavior), jax.vmap(sampled)(jnp.arange(4)))
+
+    assert jnp.linalg.norm(jax.grad(expected_loss)(logits, False)) > 0.01
+    np.testing.assert_allclose(jax.grad(expected_loss)(logits, True), 0, atol=1e-6)
+
+
+def test_centering_preserves_negative_advantage_beyond_log_ratio_bound():
+    # At the old policy the sampled head token was very unlikely. The opposite
+    # log-ratio bounds cancel in its detached coefficient. The modeled tail
+    # has a ratio of 1/2 and clips out for a negative advantage.
+    behavior = jnp.log(jnp.array([[0.5]]))
+    old = jnp.array([[-30.0]])
+
+    def loss(current):
+        return policy_loss_sum(
+            current,
+            advantages=-jnp.ones_like(current),
+            loss_mask=jnp.ones_like(current),
+            rollout_logprobs=behavior,
+            old_logprobs=old,
+            correction_weights=jnp.exp(jnp.full_like(current, -20.0)),
+            config=PolicyConfig(temperature=1),
+            head=HeadScores(current[..., None], behavior[..., None], old[..., None]),
+        )
+
+    # The sampled ratio itself saturates, so only the centering term contributes.
+    np.testing.assert_allclose(jax.grad(loss)(behavior), [[-0.5]], atol=1e-6)
+
+
+def test_bf16_projection_preserves_small_blocks_at_262k_context():
+    # One CP4 shard. Reverse-mode visits the strong final block first, then 63
+    # blocks whose individual gradients fall below one BF16 ulp of that block.
+    rows = 262_144 // 4
+    hidden = jnp.ones((1, rows, 2), jnp.bfloat16)
+    ids = jnp.zeros((1, rows, 1), jnp.int32)
+    weights = jnp.full(ids.shape, 1 / 1024).at[:, -1024:].set(1)
+
+    def score(projection):
+        return jnp.sum(selected_logprobs(hidden, projection, ids, loss_mask=weights[..., 0], temperature=1.0) * weights)
+
+    gradient = jax.grad(score)(jnp.zeros((2, 2), jnp.bfloat16))
+    # At zero logits each class has probability 1/2.
+    total = (1024 + (rows - 1024) / 1024) / 2
+    expected = jnp.asarray([[total, -total]] * 2, jnp.bfloat16)
+    np.testing.assert_array_equal(gradient, expected)
+
+
+@pytest.mark.multidevice
+def test_context_sharded_candidate_scores_and_gradients():
+    rng = np.random.default_rng(12)
+    x = rng.normal(size=(2, 2050, 4)).astype(np.float32)
+    w = rng.normal(size=(4, 11)).astype(np.float32)
+    ids = rng.integers(0, 11, size=(2, 2050, 3), dtype=np.int32)
+    # One empty rank, one empty block on an active rank, and a partial block.
+    mask = np.ones(x.shape[:2], np.float32)
+    mask[0, :1025] = 0
+    mask[1, :1024] = 0
+    mask[1, 1400:1600] = 0
+    weights = rng.normal(size=ids.shape).astype(np.float32) * mask[..., None]
+
+    def reference(x, w):
+        lp = jax.nn.log_softmax((x @ w) / 0.7, axis=-1)
+        return (jnp.take_along_axis(lp, ids, axis=-1) * weights).mean()
+
+    expected = jax.value_and_grad(reference, argnums=(0, 1))(jnp.asarray(x), jnp.asarray(w))
+    with use_test_devices(4) as devices:
+        mesh = Mesh(np.array(devices).reshape(2, 2), ("expert", "context"), axis_types=(AxisType.Explicit,) * 2)
+        shard = NamedSharding(mesh, P("expert", "context", None))
+        with jax.set_mesh(mesh):
+
+            def projected(a, b, targets, coeff, valid):
+                return (selected_logprobs(a, b, targets, loss_mask=valid, temperature=0.7) * coeff).mean()
+
+            actual = jax.jit(jax.value_and_grad(projected, argnums=(0, 1)))(
+                jax.device_put(x, shard),
+                jax.device_put(w, NamedSharding(mesh, P("expert", None))),
+                jax.device_put(ids, shard),
+                jax.device_put(weights, shard),
+                jax.device_put(mask, NamedSharding(mesh, P("expert", "context"))),
+            )
+            for got, want in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
+                np.testing.assert_allclose(got, want, atol=1e-6, rtol=1e-5)

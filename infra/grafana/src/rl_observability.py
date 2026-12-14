@@ -34,6 +34,7 @@ RL_GPU_ZOOM_MESSAGE = "Zoom to 7h or less for GPU detail."
 
 _CORE_NAMES = (
     "phase_duration_seconds",
+    "prometheus_source_available",
     "ray_object_store_available_memory",
     "ray_object_store_used_memory",
     "ray_spill_manager_objects_bytes",
@@ -283,7 +284,10 @@ SELECT t,
            / NULLIF(SUM(CASE WHEN name IN ('ray_object_store_used_memory',
                                            'ray_object_store_available_memory')
                              THEN sum_value END), 0)
-           AS object_store_used_fraction
+           AS object_store_used_fraction,
+       SUM(CASE WHEN name = 'prometheus_source_available' THEN sum_value END)
+           / NULLIF(SUM(CASE WHEN name = 'prometheus_source_available' THEN sample_count END), 0)
+           AS ray_scrape_success_fraction
 FROM core WHERE metric_source = 'ray' AND source_temporality = 'current_snapshot'
 GROUP BY 1 ORDER BY 1
 """.strip()

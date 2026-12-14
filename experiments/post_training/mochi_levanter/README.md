@@ -1,0 +1,193 @@
+# Mochi on Levanter and vLLM
+
+Start with the two-update, one-rack job below. [Qualification](qualification.py) runs
+single-turn Snowball training and held-out Eval Lite through SkyRL. Levanter trains the
+policy and publishes weights to separate compiled vLLM engines. See the
+[migration tracker](https://github.com/marin-community/marin/issues/13305) for the comparison with Megatron.
+
+| Racks | GB200 hosts × 4 GPUs | Levanter | vLLM |
+| --- | --- | --- | --- |
+| 1 | 16 | 48 GPUs, CP16, EP3 | 1 × 16 GPUs |
+| 3 | 48 | 64 GPUs, CP16, EP4 | 8 × 16 GPUs |
+
+Each engine uses TP1, PP1 and DP16 with EP16. Keep CUDA graphs and compilation enabled.
+These runs use FlashInfer with prefix caching and speculative decoding off.
+Each update takes 32 complete prompt groups of eight samples. The 262,144-token window
+includes the prompt and up to 16,384 generated tokens. Check `rollout/full_context_rows`
+before interpreting a run as a long-context benchmark. Packing several shorter trajectories
+into a row changes the attention workload.
+
+## Inputs and runtime
+
+Run from a clean checkout of `codex/mochi-levanter-integration`. Record the commit before
+submitting. Iris bundles the working tree. Use Python 3.12 and uv 0.13.5.
+The [worker bootstrap](../../../vendor/skyrl/cloud/iris/setup_task_runtime.sh) syncs two frozen environments.
+
+- [Root lock](../../../uv.lock) in `.levanter` with the `marin-core` GPU and dedup extras,
+  JAX 0.11.1 and the GB200 CUDA 13 PJRT build `0.11.1+marin.708c3a4ec79c`.
+- [SkyRL lock](../../../vendor/skyrl/uv.lock) with the megatron, vllm and telemetry extras,
+  including vLLM `0.0.0.dev20261124+marin.36cef9c0caf3.cu132`. Both environments pin NCCL 2.32.6.
+
+[Levanter](initialization.py) reads the native Hero SFT step 400407 checkpoint in
+`marin-us-east-02a`. [vLLM](../mochi_assets.py) loads the corresponding BF16 export
+`step-400407/2af3f828aa-cpu-a1` in `marin-us-east-08a`. The tokenizer is
+`marin-community/marin-tokenizer-tools@3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09`.
+Check that the plan resolves `snowball-100k` and `eval-lite` at `2026.11.25.1`, seed `20261020`.
+
+## Plan and submit
+
+Use Bash, [Iris hub access](../../../lib/iris/OPS.md), permission for privileged sandbox
+graders and a job identity that can read and list the inputs in both buckets and write
+the temporary run in 08a. The single-turn preset needs no Daytona key. The helper runs
+the plan on a regional CPU coordinator so the data checks use the job's credentials.
+`plan` stops there. `run` repeats preflight before requesting GPUs.
+
+```bash
+uv run --frozen iris --cluster=marin login
+git status --short
+git rev-parse HEAD
+
+version="$(date -u +%Y.%m.%d).1"  # Pick an unused YYYY.MM.DD.N
+mochi_job() {
+  local action=$1 racks=$2 module=$3
+  shift 3
+  local name="mochi-${module}-${action}-$(date -u +%m%d-%H%M%S)-$RANDOM"
+  local -a capacity=()
+  case "$action" in
+    plan) ;;
+    run) capacity=(--reserve "$((16 * racks)):GB200x4") ;;
+    *) return 2 ;;
+  esac
+  local -a args=(--version "$version")
+  if [[ $module == qualification ]]; then
+    args+=(--backend levanter --racks "$racks")
+  fi
+  uv run --frozen iris --config lib/iris/config/marin.yaml job run \
+    --no-wait --enable-extra-resources --target-cluster cw-us-east-08a "${capacity[@]}" \
+    --priority batch --max-retries 0 --timeout 25200 --job-name "$name" \
+    --container-profile CONTAINER_PROFILE_PRIVILEGED --cpu 4 --memory 16GB --disk 64GB --extra cpu \
+    --tracking-category rl --tracking-gh-issue https://github.com/marin-community/marin/issues/13305 \
+    --description "Mochi Levanter $module $action on $racks rack(s) $*" \
+    -e MARIN_PREFIX s3://marin-us-east-08a/marin/tmp/ttl=7d -e GIT_COMMIT "$(git rev-parse HEAD)" \
+    -- bash -ec '
+      action=$1
+      shift
+      python -m "$@"
+      if [[ $action == run ]]; then exec python -m "$@" --run; fi
+    ' bash "$action" "experiments.post_training.mochi_levanter.$module" "${args[@]}" "$@"
+}
+
+mochi_job plan 1 qualification --updates 2 --rollouts synchronous
+```
+
+Check the coordinator logs for the resolved inputs and run version. Confirm the layout and output prefix.
+Use an unused version for each new experiment and keep it unchanged from plan to run.
+`--reserve` filters placement by availability. It does not hold GPUs.
+The GPU child has a two-hour limit for two updates and six hours for longer runs.
+`--max-retries 0` disables coordinator failure retries. Iris handles preemption separately.
+
+```bash
+mochi_job run 1 qualification --updates 2 --rollouts synchronous
+```
+
+Synchronous runs admit up to 32 prompt groups in flight with zero policy lag.
+Pipelined runs admit up to 128 groups while training and allow three updates of lag.
+`--score-top-k 8` requests behavior candidates for score centering. It leaves the
+sampling distribution unchanged. Omit it for the control. Choose one configuration,
+plan it, then repeat with `run` in place of `plan` after checking the output.
+
+```bash
+mochi_job plan 1 qualification --updates 10 --rollouts synchronous
+mochi_job plan 3 qualification --updates 20 --rollouts pipelined
+mochi_job plan 3 qualification --updates 20 --rollouts pipelined --score-top-k 8
+```
+
+## Monitor and verify
+
+```bash
+root=/USER/COORDINATOR  # From the Iris submission
+uv run --frozen iris --cluster=marin job logs "$root"
+uv run --frozen iris --cluster=marin job list --prefix "$root"
+child="$root/GPU_CHILD"  # From the job list
+uv run --frozen iris --cluster=marin job describe "$child"
+uv run --frozen iris --cluster=marin job logs "$child" -f
+```
+
+Save the coordinator and child IDs, `resolved-launch.yaml`, attempt ID and `terminal.json`.
+The run uses the console and SkyRL records under the resolved export root. Check both
+jobs succeeded and the records cover the final update and evaluation. Eval Lite samples
+one answer per held-out prompt at steps 0 and 2 for the smoke, 0/5/10 for ten updates
+and 0/10/20 for twenty. Small score differences can come from sampling.
+
+- **Placement and startup.** Check that all hosts join and each role group fits its NVLink
+  domain. On a storage 403, check both input buckets and directory metadata access.
+  For a collective failure, find the first failing rank and check its loaded NCCL version
+  and the patched PJRT wheel before retrying.
+- **Training.** Require advancing `policy/step`, positive `policy/trained_tokens`, finite
+  loss and gradient norm, zero `policy/dropped` and `policy/router_replay/hit_fraction`
+  of 1 for captured routes. Check `rollout/token_age_max` against the selected lag.
+  Inspect `async/rejected_count/stale` and `async/rejected_count/missing_behavior_topk`.
+- **Publication.** SkyRL pauses generation, installs expert blocks, replays the transfer
+  to compare installed bytes and resumes generation. Check `timing/sync_weights` for
+  the full operation, `timing/expert_block_sync/install_seconds` for installation and
+  `timing/verify_seconds` for verification. A failed comparison invalidates the update.
+- **Throughput.** Compare `policy/nonpadding` over `policy/update_seconds` with the
+  145,000 input tokens/s learner target only on a matched 64-GPU full-context replay.
+  For online training, include rollout waits and sync. Inspect `timing/wait_for_generation_buffer`
+  alongside `vllm/median_running_reqs`, `vllm/median_waiting_reqs` and `policy/compile_seconds`.
+
+The [historical 64+128 pipelined control](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-levanter-3rack-pipelined-20-1213-01)
+trained 25,971,596 loss tokens over 2,139.79 seconds on updates 2–20, or 12,137 loss tokens/s.
+The denominator sums `timing/step` minus `timing/step_wall/evaluation`. It includes later
+compilation and excludes startup and gaps between steps. Generation waits took 78.8%
+of this time. Full sync took 5.14 s median and 5.57 s p95 across 19 updates.
+This control predates the integration branch and ran with score centering disabled.
+
+The [historical top-8 run](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-levanter-3rack-sc8-20-1213-01)
+used the same dependency locks and an additional receiver fingerprint after initial sync.
+The integration path retains the installed-byte comparison and omits that extra receipt.
+Its worker telemetry and multi-turn credit metrics also differ. Use the integration
+commit and attempt ID when reporting fresh results.
+
+## Check recovery separately
+
+Qualification disables checkpointing, resume and HF export. Use the dedicated
+[restart probe](restart.py) on one rack with a fresh version. It uses rolling admission
+and no held-out evaluation.
+
+```bash
+mochi_job plan 1 launch --mode restart
+# After checking the plan
+mochi_job run 1 launch --mode restart
+```
+
+Wait for the first attempt to terminate with `RestartInjected`. Require
+`restart-1.json` and `latest_ckpt_global_step.txt` at 1 under the resolved checkpoint
+root. For any other failure, diagnose it before proceeding. Run
+`mochi_job run 1 launch --mode restart` once more with the **same version, prefix,
+source and runtime** and a new coordinator ID. The fresh driver checks the saved
+state digest and rollout ledger, republishes step 1 and commits step 2.
+Require success, `restart-2.json` referencing the first attempt and the marker at 2.
+In-flight prompts may regenerate. Preserve the receipts before temporary storage expires.
+
+An interruption between the learner write and SkyRL's latest marker can leave an
+uncommitted directory at the next step. Stop if the marker and learner disagree.
+Preserve the prior checkpoint and inspect the attempt records before continuing.
+The restart probe covers interruption after a committed save.
+
+## Integration and review
+
+This branch combines the training and measurement paths for
+[#13305](https://github.com/marin-community/marin/issues/13305). Review changes in
+the linked contributions. Use the [research logbook](https://github.com/marin-community/marin-logbooks/issues/140)
+for frozen sources, unsuccessful configurations and inference measurements.
+
+| Component | Review and tracking |
+| --- | --- |
+| Recorded expert routing | [#13368](https://github.com/marin-community/marin/pull/13368), merged |
+| Scheduler pause and shutdown | [#13316](https://github.com/marin-community/marin/pull/13316) |
+| Attention halos and deterministic backward | [#13277](https://github.com/marin-community/marin/pull/13277) and [#13307](https://github.com/marin-community/marin/issues/13307) |
+| Dropless expert routing | [#13308](https://github.com/marin-community/marin/issues/13308) |
+| Packed PPO, score centering and optimizer settings | [#13309](https://github.com/marin-community/marin/issues/13309) |
+| Publication and byte verification | [#13310](https://github.com/marin-community/marin/issues/13310) |
+| Distributed trainer, recovery, monitoring and qualification | [#13311](https://github.com/marin-community/marin/issues/13311) |

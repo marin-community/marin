@@ -59,7 +59,7 @@ from marinskyrl.distillation import (
     compile_distillation_plan_from_config,
     validate_generation_logprobs,
 )
-from cloud.iris.rl_config_translation import RL_ENTRYPOINTS
+from cloud.iris.rl_config_translation import RL_ENTRYPOINTS, RL_ENTRYPOINTS_BY_MODULE
 from skyrlrecipe.model_staging import HuggingFaceModelCache
 from marinskyrl.remote_io import filesystem_and_path
 from marinskyrl.resource_locator import is_cloud_uri, is_hugging_face_repo_id, join_resource_path
@@ -333,7 +333,8 @@ def load_launch_config(path: Path) -> DictConfig:
         if config.runtime.entrypoint != RL_ENTRYPOINTS[RLEntrypoint.GENERATE]:
             validate_training_settings(config.skyrl)
             validate_batch_invariant_config(config.skyrl)
-        validate_megatron_config(config.skyrl)
+        if config.skyrl.trainer.strategy == "megatron":
+            validate_megatron_config(config.skyrl)
         validate_evaluation_schedule(
             config.skyrl, profiles, generation=config.runtime.entrypoint == RL_ENTRYPOINTS[RLEntrypoint.GENERATE]
         )
@@ -359,6 +360,16 @@ def validate_launch_driver_config(config: DictConfig) -> None:
         validate_generation_driver_config(config.skyrl, check_runtime_resources=False)
     else:
         validate_driver_config(config.skyrl, EntrypointOperation.TRAIN, check_runtime_resources=False)
+    if config.skyrl.trainer.strategy == "levanter":
+        # Only the Marin workspace supplies these experiment-specific drivers.
+        from experiments.post_training.mochi_levanter import validation  # noqa: PLC0415
+
+        validators = {
+            RL_ENTRYPOINTS[RLEntrypoint.LEVANTER_SYNC]: validation.validate_publication,
+            RL_ENTRYPOINTS[RLEntrypoint.LEVANTER_CAPTURE]: validation.validate_capture,
+            RL_ENTRYPOINTS[RLEntrypoint.LEVANTER_TRAIN]: validation.validate_learner,
+        }
+        validators[entrypoint](config.skyrl)
 
 
 def hugging_face_models(config: DictConfig) -> tuple[TeacherModelSpec, ...]:
@@ -526,6 +537,12 @@ def validate_launch_config(config: DictConfig) -> LaunchTopology:
         skyrl.get("trainer", {}).get("strategy"),
         mode=RuntimeMode.CHECKPOINT_EXPORT if run["mode"] == RunMode.CHECKPOINT_EXPORT else RuntimeMode.TRAINING,
     )
+    if run["mode"] == RunMode.TRAIN:
+        if entrypoint not in RL_ENTRYPOINTS_BY_MODULE:
+            raise ValueError("Train mode requires a training or generation entrypoint")
+        mode = RL_ENTRYPOINTS_BY_MODULE[entrypoint]
+        if expected_profile.value != mode.strategy:
+            raise ValueError(f"{mode} requires trainer.strategy={mode.strategy}")
     if runtime["profile"] != expected_profile.value:
         raise ValueError(
             f"runtime.profile={runtime['profile']!r} does not match SkyRL trainer strategy ({expected_profile.value!r})"

@@ -519,6 +519,10 @@ jobs:
             skyrl-train/tests/cpu/test_remote_safetensors.py \
             skyrl-train/tests/cpu/test_rollout_masking_diagnostics.py \
             skyrl-train/tests/cpu/test_dataset.py \
+            skyrl-train/tests/cpu/test_levanter_scores.py \
+            skyrl-train/tests/cpu/inf_engines/test_expert_block_interruption.py \
+            skyrl-train/tests/cpu/inf_engines/test_expert_block_teardown.py \
+            skyrl-train/tests/cpu/inf_engines/test_inference_observability.py \
             skyrl-train/tests/cpu/test_megatron_router_replay_plumbing.py \
             skyrl-train/tests/cpu/test_compact_distillation.py \
             skyrl-train/tests/cpu/test_evaluation_score_order.py \

@@ -117,7 +117,16 @@ def _iter_config_kwargs(node):
 
 
 def validate_training_settings(cfg: DictConfig) -> None:
-    if cfg.trainer.strategy != "megatron":
+    if cfg.trainer.strategy == "levanter":
+        if (
+            cfg.trainer.placement.colocate_all
+            or reference_model_required(cfg.trainer.algorithm)
+            or cfg.generator.weight_sync_transport != "expert_block"
+            or not cfg.generator.expert_block_sync.verify
+            or cfg.generator.enforce_eager
+        ):
+            raise ValueError("Levanter needs disaggregated, compiled vLLM with verified expert blocks and no reference")
+    elif cfg.trainer.strategy != "megatron":
         raise ValueError(f"Unsupported training strategy: {cfg.trainer.strategy}")
     runtime_values = {
         "trainer.distributed.placement_group_timeout_seconds": cfg.trainer.distributed.placement_group_timeout_seconds,
