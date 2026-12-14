@@ -19,3 +19,9 @@ from taskcompendium.evaluation.response import completion_text
 def test_final_only_never_returns_reasoning(reasoning_field, content, stop_reason, expected):
     message = {"role": "assistant", "content": content, reasoning_field: "The capital of France is Paris."}
     assert completion_text(message, stop_reason, "final_only") == expected
+
+
+@pytest.mark.parametrize("selection", ["final_only", "final_or_complete_reasoning", "combine"])
+def test_separator_newlines_after_reasoning_are_not_graded(selection):
+    message = {"role": "assistant", "content": "\n\ncity,population\nParis,2", "reasoning": ""}
+    assert completion_text(message, "stop", selection) == "city,population\nParis,2"
