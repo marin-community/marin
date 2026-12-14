@@ -349,7 +349,7 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
 def _scalar_equation_residuals_match(sides: tuple[object, object, object, object]) -> bool:
     from sympy import Add, Dummy, Expr, Float, Limit, Rational, acos, pi, simplify  # noqa: PLC0415
 
-    def exact_atoms(expressions: tuple[Expr, ...]) -> tuple[Expr, ...]:
+    def normalize_scalar_sides(expressions: tuple[Expr, ...]) -> tuple[Expr, ...]:
         # Keep distinct limits opaque and convert finite decimals before removing rational content.
         atoms = {atom for expression in expressions for atom in expression.atoms(Limit, Float)}
         replacements = {}
@@ -380,7 +380,7 @@ def _scalar_equation_residuals_match(sides: tuple[object, object, object, object
 
     match sides:
         case (Expr() as reference_left, Expr() as reference_right, Expr() as candidate_left, Expr() as candidate_right):
-            normalized = exact_atoms((reference_left, reference_right, candidate_left, candidate_right))
+            normalized = normalize_scalar_sides((reference_left, reference_right, candidate_left, candidate_right))
         case _:
             return False
     if not all(side.is_commutative for side in normalized):
