@@ -39,6 +39,7 @@ from rigging.secrets import (
 from rigging.timing import Deadline, Duration
 
 from iris.cluster.config import (
+    OPENBAO_SA_TOKEN_PATH,
     AuthConfig,
     ControllerVmConfig,
     CoreweavePlatformConfig,
@@ -140,6 +141,9 @@ _CONTROLLER_STATE_PVC_NAME = "iris-controller-state"
 # process falls back to when storage.local_state_dir is unset.
 _DEFAULT_STATE_MOUNT_PATH = "/var/cache/iris/controller"
 _CONTROLLER_STATE_PVC_SIZE = "50Gi"
+_OPENBAO_TOKEN_VOLUME_NAME = "openbao-sa-token"
+# Kubernetes accepts no shorter projected token lifetime.
+_OPENBAO_TOKEN_EXPIRATION_SECONDS = 600
 
 
 def configure_client_s3(config: IrisClusterConfig) -> None:
@@ -251,10 +255,13 @@ def _build_controller_deployment(
     state_mount_path: str = _DEFAULT_STATE_MOUNT_PATH,
     local_state_hostpath: bool = False,
     checkpoint_interval_seconds: float = 0,
+    openbao_token_audience: str = "",
 ) -> dict:
     """Build the controller Deployment manifest as a dict.
 
-    Controller credentials are mounted separately from task credentials.
+    Controller credentials are mounted separately from task credentials. A
+    non-empty ``openbao_token_audience`` mounts a service account token for that
+    audience at ``OPENBAO_SA_TOKEN_PATH``. Kubelet renews the token.
     """
     mounts = [
         {
@@ -264,6 +271,27 @@ def _build_controller_deployment(
         }
         for volume in secret_volumes
     ]
+    token_volumes = []
+    if openbao_token_audience:
+        token_volumes.append(
+            {
+                "name": _OPENBAO_TOKEN_VOLUME_NAME,
+                "projected": {
+                    "sources": [
+                        {
+                            "serviceAccountToken": {
+                                "audience": openbao_token_audience,
+                                "expirationSeconds": _OPENBAO_TOKEN_EXPIRATION_SECONDS,
+                                "path": OPENBAO_SA_TOKEN_PATH.name,
+                            }
+                        }
+                    ]
+                },
+            }
+        )
+        mounts.append(
+            {"name": _OPENBAO_TOKEN_VOLUME_NAME, "mountPath": str(OPENBAO_SA_TOKEN_PATH.parent), "readOnly": True}
+        )
     # Reserve controller CPU/memory so Kubernetes doesn't classify this Pod as
     # BestEffort. Only memory has a limit, so the Pod is Burstable (not
     # Guaranteed): the controller can burst onto spare node CPU during reconcile
@@ -349,6 +377,7 @@ def _build_controller_deployment(
                 ],
                 "volumes": [
                     *secret_volumes,
+                    *token_volumes,
                     {"name": "config", "configMap": {"name": "iris-cluster-config"}},
                     (
                         {"name": "local-state", "hostPath": {"path": state_mount_path, "type": "DirectoryOrCreate"}}
@@ -1021,6 +1050,7 @@ class K8sControllerProvider:
             self._kubectl.apply_json(_build_controller_state_pvc(namespace=self._namespace))
             logger.info("PersistentVolumeClaim %s applied", _CONTROLLER_STATE_PVC_NAME)
 
+        broker = config.auth.storage_credentials_broker if config.auth is not None else None
         secret_volumes = [
             volume
             for volume, projected in (
@@ -1045,6 +1075,7 @@ class K8sControllerProvider:
             state_mount_path=state_mount_path,
             local_state_hostpath=local_state_hostpath,
             checkpoint_interval_seconds=config.controller.checkpoint_interval_seconds,
+            openbao_token_audience=broker.k8s_auth_audience if broker is not None else "",
         )
         deploy_manifest = _build_controller_deployment(**deploy_kwargs, fresh=fresh)
         # Always stop the old controller before starting the new one. The
