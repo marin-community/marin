@@ -107,6 +107,7 @@ def test_final_mini_lite_score_ranks_covered_results(
         ("short", 1.0, 1, 1),
         ("long", 0.0, second_scored, 5),
         ("full-only", 1.0, 1, 1),
+        ("ungraded-full-only", 0.0, 0, 1),
     ):
         settings = SimpleNamespace(source_rows=("fixture:0",), judge=None)
         evaluation = SimpleNamespace(name=name, source_digest="selection-a", curated=SimpleNamespace(settings=settings))
@@ -164,19 +165,24 @@ def test_final_mini_lite_score_ranks_covered_results(
         timeout = pytest.raises(TimeoutError) if interrupted else nullcontext()
         with (
             timeout,
-            rl_mini_scoring.record_mini_round(root, "a123", step, str(policy), (evaluation,), rank=rank),
+            rl_mini_scoring.record_mini_round(root, "a123", step, str(policy), (evaluation,)),
         ):
             if interrupted:
                 assert json.loads(path.read_text())["status"] == "incomplete"
                 raise TimeoutError("evaluation worker timed out")
-        return json.loads(path.read_text())
+        receipt = json.loads(path.read_text())
+        if rank and receipt["pooled_score"] is not None:
+            rl_mini_scoring._write_best(root, rl_mini_scoring._read_scores(root), receipt["settings_key"])
+        return receipt
 
     final = score(25)
     scores = final["scores"]
     assert scores["short"]["value"] == 1
     assert scores["short"]["length_stop_fraction"] == 0.25
     assert final["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
-    assert set(scores) == {"short", "long"}
+    assert set(scores) == {"short", "long", "full-only", "ungraded-full-only"}
+    assert scores["full-only"]["value"] == 1
+    assert "value" not in scores["ungraded-full-only"]
     assert {name: (row["run_id"], row["record_path"]) for name, row in scores.items()} == {
         name: (name, name) for name in scores
     }
@@ -279,6 +285,7 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
     def export(command, *, stream_stderr: bool):
         assert stream_stderr
         step = int(command[command.index("--checkpoint-step") + 1])
+        assert json.loads((score_dir / f"{step}.json").read_text())["status"] == "incomplete"
         destination = command[command.index("--export_path") + 1]
         assert destination == str(score_dir / "exports")
         attempted.append(step)
@@ -293,11 +300,12 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
             scored.append(job.rl_attempt.step)
             _publish_result(step, (str(job.rl_attempt.step),))
 
-    def score(launches, _export_path, *, rank):
-        assert rank
+    def score(launches, _export_path):
         pooled = {"20": 0.8, "25": 0.4}[launches[0].run_ids[0]] if launches else None
         scores = {"fixture": {"trial_scores": {"row": [pooled, 1]}}} if pooled is not None else {}
-        return dict(scores=scores, pooled_score=pooled, settings_key="fixture")
+        return dict(
+            scores=scores, pooled_score=pooled, settings_key="fixture", status="complete" if launches else "incomplete"
+        )
 
     monkeypatch.setattr(rl_mini_scoring, "run_skyrl_cpu", export)
     monkeypatch.setattr(rl_mini_scoring, "run", evaluate)
@@ -308,6 +316,7 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
 
     assert attempted == [10, 20, 25]
     assert scored == [20, 20, 25, 25]
+    assert json.loads((score_dir / "10.json").read_text())["error"] == "CalledProcessError"
     result = json.loads((score_dir / "25.json").read_text())
     assert result["pooled_score"] == 0.4
     assert result["export_path"] == policy_export_path(str(score_dir / "exports"), 25)

@@ -71,9 +71,9 @@ def _excused_outages(reader: ReadView) -> int:
     return excused
 
 
-def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str, *, rank: bool = False) -> dict:
+def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str | None) -> dict:
     """Read mini-lite primary metrics and their scoring provenance."""
-    generation = _read_json(StoragePath(export_path) / "generation_config.json")
+    generation = _read_json(StoragePath(export_path) / "generation_config.json") if export_path else {}
     defaults = {name: generation.get(name) for name in ("temperature", "top_p")}
     scores, eligible, settings = {}, {}, {}
     for result in results:
@@ -84,21 +84,21 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str, *, r
             except FileNotFoundError:
                 continue
             name = record.evaluation.name
-            if name not in MINI_LITE_EVALUATIONS:
-                continue
+            benchmark_score = scores[name] = dict(run_id=run_id, record_path=path)
             curated = record.evaluation.curated
             if curated is None:
                 raise ValueError(f"Mini evaluation {run_id} has no curated record")
-            judge = curated.settings.judge
-            settings[name] = (
-                record.provenance.git_sha,
-                record.evaluation.source_digest,
-                judge.model_dump(mode="json") if judge else None,
-            )
+            if lite := name in MINI_LITE_EVALUATIONS:
+                judge = curated.settings.judge
+                settings[name] = (
+                    record.provenance.git_sha,
+                    record.evaluation.source_digest,
+                    judge.model_dump(mode="json") if judge else None,
+                )
             reader = ReadView(record.results_path)
             if record.status is not RunStatus.SUCCEEDED and reader.read_blob(RUN_OBJECT) is None:
                 continue
-            (benchmark,) = benchmark_scores(reader, include_trials=rank).values()
+            (benchmark,) = benchmark_scores(reader, include_trials=lite).values()
             metric = benchmark.protocol.primary_metric
             value = benchmark.metrics.get(metric)
             if value is None or not math.isfinite(value):
@@ -108,9 +108,7 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str, *, r
             counts = benchmark.coverage.model_dump(include={"n_scored", "n_attempted"})
             infra_errors = benchmark.coverage.errors.get(Outcome.INFRA_ERROR, 0)
             excused = _excused_outages(reader) if infra_errors else 0
-            scores[name] = dict(
-                run_id=run_id,
-                record_path=path,
+            benchmark_score.update(
                 metric=metric,
                 value=value,
                 n_expected=expected,
@@ -119,13 +117,17 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str, *, r
                 length_stop_fraction=benchmark.metrics.get("length_stop_fraction"),
                 **counts,
             )
-            if rank:
+            if lite:
                 assert benchmark.primary_trials is not None
-                scores[name]["trial_scores"] = {
+                benchmark_score["trial_scores"] = {
                     json.dumps(key): observation for key, observation in benchmark.primary_trials.items()
                 }
-            if attempted == expected > 0 and scored >= _MIN_TRIAL_COVERAGE * expected and scored + excused == expected:
-                eligible[name] = value
+                if (
+                    attempted == expected > 0
+                    and scored >= _MIN_TRIAL_COVERAGE * expected
+                    and scored + excused == expected
+                ):
+                    eligible[name] = value
     pooled = mean(eligible.values()) if len(eligible) == len(MINI_LITE_EVALUATIONS) else None
     identity = (settings, defaults)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest() if settings else None
@@ -184,7 +186,7 @@ def _read_scores(root: StoragePath) -> list[dict]:
     return [_read_json(path) for path in (root / "*" / "[0-9]*.json").glob()]
 
 
-def _write_best(root: StoragePath, scores: list[dict], settings_key: str | None = None) -> None:
+def _best_score(scores: list[dict], settings_key: str | None) -> dict | None:
     scored = [
         row
         for row in scores
@@ -192,35 +194,38 @@ def _write_best(root: StoragePath, scores: list[dict], settings_key: str | None 
         and row.get("pooled_score") is not None
         and all(row.get("scores", {}).get(name, {}).get("trial_scores") for name in MINI_LITE_EVALUATIONS)
     ]
-    if settings_key is None:
-        latest = max(scored, key=lambda row: row["step"], default={})
-        previous = _read_json(root / "best.json").get("settings_key")
-        settings_key = previous if any(row["settings_key"] == previous for row in scored) else latest.get("settings_key")
+    if not any(row["settings_key"] == settings_key for row in scored):
+        settings_key = max(scored, key=lambda row: row["step"], default={}).get("settings_key")
     candidates = [row for row in scored if row["settings_key"] == settings_key]
     if not candidates:
-        return
-    means = [[] for _ in candidates]
-    common_counts = {}
-    for name in MINI_LITE_EVALUATIONS:
-        trials = [row["scores"][name]["trial_scores"] for row in candidates]
-        common = sorted(set.intersection(*(set(row) for row in trials)))
-        if not common:
-            return
-        common_counts[name] = len(common)
-        for metrics, row in zip(means, trials, strict=True):
-            observations = [row[key] for key in common]
+        return None
+    common = {
+        name: sorted(set.intersection(*(set(row["scores"][name]["trial_scores"]) for row in candidates)))
+        for name in MINI_LITE_EVALUATIONS
+    }
+    if not all(common.values()):
+        return None
+
+    def matched_score(candidate: dict) -> float:
+        metrics = []
+        for name, keys in common.items():
+            observations = [candidate["scores"][name]["trial_scores"][key] for key in keys]
             metrics.append(
                 math.fsum(value * weight for value, weight in observations)
                 / math.fsum(weight for _, weight in observations)
             )
-    best, score = max(zip(candidates, map(mean, means), strict=True), key=lambda pair: (pair[1], -pair[0]["step"]))
+        return mean(metrics)
+
+    score, best = max(((matched_score(row), row) for row in candidates), key=lambda pair: (pair[0], -pair[1]["step"]))
     choice = {name: best[name] for name in ("step", "attempt_id", "export_path", "settings_key")}
-    choice.update(
-        pooled_score=score,
-        common_trials=common_counts,
-        score_path=str(root / best["attempt_id"] / f"{best['step']}.json"),
-    )
-    (root / "best.json").write_text(json.dumps(choice))
+    return dict(choice, pooled_score=score, common_trials={name: len(keys) for name, keys in common.items()})
+
+
+def _write_best(root: StoragePath, scores: list[dict], settings_key: str | None = None) -> None:
+    path = root / "best.json"
+    if best := _best_score(scores, settings_key or _read_json(path).get("settings_key")):
+        best["score_path"] = str(root / best["attempt_id"] / f"{best['step']}.json")
+        path.write_text(json.dumps(best))
 
 
 def _record_step(root: StoragePath, candidate: dict) -> None:
@@ -254,17 +259,18 @@ def record_mini_round(
     root: StoragePath,
     attempt_id: str,
     step: int,
-    export_path: str,
-    evaluations: Sequence[ArtifactStep[EvaluationResult]],
-    *,
-    rank: bool = False,
-) -> Iterator[None]:
-    """Persist an incomplete score before evaluation and collect finished artifacts on exit."""
-    candidate = dict(attempt_id=attempt_id, step=step, export_path=export_path)
+    export_path: str | None = None,
+    evaluations: Sequence[ArtifactStep[EvaluationResult]] = (),
+) -> Iterator[dict]:
+    """Write a pending receipt and collect the available scores when the round ends."""
+    receipt: dict = dict(attempt_id=attempt_id, step=step, export_path=export_path)
     started = monotonic()
-    _record_step(root, dict(candidate, seconds=0, **mini_lite_scores((), export_path, rank=rank)))
+    _record_step(root, dict(receipt, seconds=0, **mini_lite_scores((), export_path)))
     try:
-        yield
+        yield receipt
+    except Exception as error:
+        receipt["error"] = type(error).__name__
+        raise
     finally:
         results = []
         for evaluation in evaluations:
@@ -275,35 +281,36 @@ def record_mini_round(
                 with suppress(FileNotFoundError):
                     submitted = (StoragePath(path) / EVALUATION_SUBMISSION_FILE).read_text()
                     results.append(EvaluationResult.model_validate_json(submitted))
-        score = mini_lite_scores(results, export_path, rank=rank)
-        _record_step(root, dict(candidate, seconds=monotonic() - started, **score))
-        if rank and score["pooled_score"] is not None:
-            _write_best(root, _read_scores(root), score["settings_key"])
+        score = mini_lite_scores(results, receipt["export_path"])
+        _record_step(root, dict(receipt, seconds=monotonic() - started, **score))
 
 
 def _score_checkpoint(
     attempt: AttemptRecord, score_dir: StoragePath, serving_key: str, step: int, cancelled: Event
 ) -> None:
     config = attempt.native.config
-    export_path = _run_native(
-        attempt, "export_hf_checkpoint", "--checkpoint-step", str(step), "--export_path", str(score_dir / "exports")
-    )
-    policy = ArtifactStep.adopt(
-        f"{score_dir.parent.name}/{attempt.attempt_id}/{step}", MINI_VERSION, export_path, read_only=True
-    )
-    model = config["inputs"]["model"]
-    source = ArtifactHfModel(
-        policy,
-        tokenizer_uri=model.get("tokenizer_uri"),
-        tokenizer_revision=model.get("tokenizer_revision"),
-        relative_path="",
-    )
-    reference = RLAttemptRef(run_id=attempt.run_id, attempt_id=attempt.attempt_id, step=step)
-    steps = mini_steps(
-        source, serving_key, "checkpoint", federated_cluster=config["iris"]["cluster"], rl_attempt=reference
-    )
-    evaluations = [replace(evaluation, output_path_prefix=str(score_dir)) for evaluation in steps]
-    with record_mini_round(score_dir.parent, attempt.attempt_id, step, export_path, evaluations, rank=True):
+    root = score_dir.parent
+    evaluations: list[ArtifactStep[EvaluationResult]] = []
+    with record_mini_round(root, attempt.attempt_id, step, evaluations=evaluations) as receipt:
+        export_path = _run_native(
+            attempt, "export_hf_checkpoint", "--checkpoint-step", str(step), "--export_path", str(score_dir / "exports")
+        )
+        receipt["export_path"] = export_path
+        policy = ArtifactStep.adopt(
+            f"{root.name}/{attempt.attempt_id}/{step}", MINI_VERSION, export_path, read_only=True
+        )
+        model = config["inputs"]["model"]
+        source = ArtifactHfModel(
+            policy,
+            tokenizer_uri=model.get("tokenizer_uri"),
+            tokenizer_revision=model.get("tokenizer_revision"),
+            relative_path="",
+        )
+        reference = RLAttemptRef(run_id=attempt.run_id, attempt_id=attempt.attempt_id, step=step)
+        steps = mini_steps(
+            source, serving_key, "checkpoint", federated_cluster=config["iris"]["cluster"], rl_attempt=reference
+        )
+        evaluations.extend(replace(step, output_path_prefix=str(score_dir)) for step in steps)
         if not cancelled.is_set():
             run(*evaluations, max_concurrent=len(evaluations))
 
@@ -340,15 +347,14 @@ def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished:
                     latest_attempted = step
                     try:
                         _score_checkpoint(attempt, score_dir, serving_key, step, cancelled)
-                    except Exception as error:
+                    except Exception:
                         if cancelled.is_set():
                             return
                         logger.exception("Checkpoint evaluation failed at step %s", step)
-                        if not (score_dir / f"{step}.json").exists():
-                            _record_step(
-                                root,
-                                dict(step=step, attempt_id=attempt_id, status="incomplete", error=type(error).__name__),
-                            )
+                    finally:
+                        score = _read_json(score_dir / f"{step}.json")
+                        if score.get("pooled_score") is not None:
+                            _write_best(root, _read_scores(root), score["settings_key"])
                     continue
         except Exception:
             logger.exception("Checkpoint scoring could not read or write %s", output)

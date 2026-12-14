@@ -557,9 +557,10 @@ Lite keeps the original rows and settings for its selected evaluations. Both use
 evaluation, bounded by each agent evaluation's trial concurrency. It allows up to 32,768 tokens per reply,
 uses a single pass and caps the agent budget at 15 minutes. Each score records the fraction of graded trials
 that stopped at the token limit when the archive has stop reasons.
-The final checkpoint's full mini writes its lite score to `checkpoint-scores/final/<attempt>/<step>.json`. A failed
-full mini runs again when you relaunch. During-training scores go to `checkpoint-scores/<attempt>/<step>.json`
-beside the export directory.
+The final checkpoint's full mini writes all recorded benchmarks and its pooled lite score to
+`checkpoint-scores/final/<attempt>/<step>.json`. A failed
+full mini runs again when you relaunch. During-training scores go to `checkpoint-scores/<attempt>/<step>.json`.
+These paths are relative to the RL run's output directory. Benchmark entries carry `run_id` and `record_path`.
 Each benchmark needs at least 80% of its trials graded. The remaining trials need recorded machine-start failures
 or provider outages. Eligible checkpoints under the same settings key are compared on the trials graded by all
 candidates in each benchmark. `checkpoint-scores/best.json` records the winning export, the mean of its matched
