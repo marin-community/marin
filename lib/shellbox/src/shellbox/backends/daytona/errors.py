@@ -3,6 +3,7 @@
 
 """Daytona provider causes expressed through the shared task error schema."""
 
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import NotRequired, TypedDict
@@ -70,14 +71,26 @@ DAYTONA_RATE_LIMIT_HEADERS = frozenset(
 ) | {"retry-after"}
 
 
+_ERROR_CODE_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
 class DaytonaErrorDiagnostics(TypedDict):
     provider_sdk_call: str
+    provider_status_code: NotRequired[int]
+    provider_error_code: NotRequired[str]
     provider_rate_limits: NotRequired[dict[str, int]]
 
 
 def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
-    """Return allowlisted SDK call and rate-limit metadata without response text."""
+    """Return the SDK call, status, error code and rate-limit metadata without response text.
+
+    The message is left out because it can contain credential-bearing URLs; the error code is kept only when it
+    looks like a machine-readable identifier."""
     diagnostics: DaytonaErrorDiagnostics = {"provider_sdk_call": "unknown"}
+    if isinstance(error.status_code, int):
+        diagnostics["provider_status_code"] = int(error.status_code)
+    if isinstance(error.error_code, str) and _ERROR_CODE_PATTERN.fullmatch(error.error_code):
+        diagnostics["provider_error_code"] = error.error_code
     rate_limits = {
         name.lower(): int(value)
         for name, value in (error.headers or {}).items()

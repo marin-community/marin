@@ -52,7 +52,7 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from rigging.task_errors import RetryDisposition
 from shellbox.backends.daytona import machine as daytona_machine
 from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.backends.daytona.errors import daytona_error_identity
+from shellbox.backends.daytona.errors import daytona_error_identity, daytona_operation_failure
 from shellbox.backends.daytona.machine import (
     PROVIDER_DIAGNOSTIC_CHAR_LIMIT,
     DaytonaImageBuild,
@@ -2752,6 +2752,24 @@ def test_daytona_connection_and_delete_conflict_use_shared_retry_identity(status
     assert daytona_error_identity(conflict, operation="delete").retry_disposition is RetryDisposition.TRANSIENT
     expected = RetryDisposition.UNKNOWN if status_code is None else RetryDisposition.TRANSIENT
     assert daytona_error_identity(conflict, operation="create").retry_disposition is expected
+
+
+@pytest.mark.parametrize(("error_code", "kept"), [("SANDBOX_LIMIT_EXCEEDED", True), ("see https://x/?t=1", False)])
+def test_daytona_failure_keeps_status_and_error_code_but_not_the_message(error_code, kept):
+    error = DaytonaError(
+        "Failed: https://user:token@proxy.example/sandbox",
+        status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+        headers={"Retry-After": "7"},
+        error_code=error_code,
+    )
+    diagnostics = daytona_operation_failure(error, operation="create").diagnostics
+    assert diagnostics == {
+        "provider_sdk_call": "unknown",
+        "provider_status_code": 503,
+        **({"provider_error_code": error_code} if kept else {}),
+        "provider_rate_limits": {"retry-after": 7},
+    }
+    assert "token" not in str(diagnostics)
 
 
 @pytest.mark.parametrize(
