@@ -184,6 +184,50 @@ VERIFIER_FAILURES = {
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""
 
+HEAVY_RECIPE_APT_PACKAGES = frozenset(
+    {
+        "postgresql",
+        "postgresql-16",
+        "prometheus",
+        "prometheus-alertmanager",
+        "prometheus-node-exporter",
+        "nodejs",
+        "openbabel",
+        "default-jdk",
+        "qemu-user",
+        "dovecot-core",
+        "dovecot-imapd",
+        "dovecot-lmtpd",
+        "php-cli",
+        "netpbm",
+        "emboss",
+        "gnugo",
+        "valgrind",
+        "gdb",
+        "csvkit",
+        "postfix",
+        "slapd",
+        "bind9",
+        "bind9-utils",
+        "bind9-dnsutils",
+        "squid",
+        "atftp",
+        "tftpd-hpa",
+        "spawn-fcgi",
+        "fcgiwrap",
+    }
+)
+"""Recipe apt packages too heavy to fold into a shared base image beside the other bakes.
+A task whose folded recipe installs one of these cannot ride its base's shared bake."""
+
+HEAVY_DEFERRAL = "requires_heavy_recipe_apt:"
+
+
+def _heavy_recipe_packages(dependency_commands: tuple[str, ...]) -> frozenset[str]:
+    """The heavy system packages one folded recipe's apt RUN segments install."""
+    return frozenset(_apt_packages_of(dependency_commands) & HEAVY_RECIPE_APT_PACKAGES)
+
+
 PRE_SOLVED = {
     "multi_solver/software-engineering_20260416_020953_009": "pre_solved: the untouched workspace already grades 1.0",
 }
@@ -1425,6 +1469,11 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             if drops:
                 probe = rebuild_task(raw, bake_dependencies=True)
                 pip_packages_of(probe.dependency_commands)
+                heavy = _heavy_recipe_packages(probe.dependency_commands)
+                if heavy:
+                    raise DeferredRebuild(
+                        HEAVY_DEFERRAL + ",".join(sorted(heavy)) + " (the base bake cannot carry them)"
+                    )
                 _apt_packages_of(probe.dependency_commands)
                 dependency_commands = probe.dependency_commands
             else:
