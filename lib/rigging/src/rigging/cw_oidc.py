@@ -13,7 +13,6 @@ import argparse
 import json
 import logging
 import shlex
-import sys
 import time
 import urllib.error
 import urllib.parse
@@ -31,8 +30,6 @@ from rigging.openbao import (
 )
 from rigging.secrets import (
     AWS_CREDENTIAL_PROCESS_FILENAME,
-    COREWEAVE_KEY_ID_SECRET_NAME,
-    COREWEAVE_KEY_SECRET_SECRET_NAME,
     atomic_write_secret_file,
     render_aws_credential_process_ini,
 )
@@ -292,8 +289,8 @@ def _format_env_exports(creds: TemporaryS3Credentials) -> str:
     pairs = [
         ("AWS_ACCESS_KEY_ID", creds.access_key_id),
         ("AWS_SECRET_ACCESS_KEY", creds.secret_access_key),
-        (COREWEAVE_KEY_ID_SECRET_NAME, creds.access_key_id),
-        (COREWEAVE_KEY_SECRET_SECRET_NAME, creds.secret_access_key),
+        ("CW_KEY_ID", creds.access_key_id),
+        ("CW_KEY_SECRET", creds.secret_access_key),
     ]
     if creds.session_token is not None:
         pairs.append(("AWS_SESSION_TOKEN", creds.session_token))
@@ -411,12 +408,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     creds = mint_once()
     output_format = OutputFormat(args.format)
-    payload = (
-        json.dumps(creds.to_credential_process_dict())
-        if output_format is OutputFormat.CREDENTIAL_PROCESS
-        else _format_env_exports(creds)
-    )
-    sys.stdout.write(f"{payload}\n")
+    if output_format is OutputFormat.CREDENTIAL_PROCESS:
+        print(json.dumps(creds.to_credential_process_dict()))
+    else:
+        print(_format_env_exports(creds))
     return 0
 
 

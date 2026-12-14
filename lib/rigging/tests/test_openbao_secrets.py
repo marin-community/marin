@@ -256,6 +256,14 @@ def test_forwarded_secrets_excludes_openbao_managed_names_while_preserving_base_
     assert forwarded_secrets() == {"CW_KEY_ID": "broker-id", "CW_KEY_SECRET": "broker-secret"}
 
 
+def test_forwarded_secrets_skips_empty_env_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "empty"))
+    monkeypatch.setenv("WANDB_API_KEY", "")
+    monkeypatch.setenv("HF_TOKEN", "   ")
+
+    assert forwarded_secrets() == {}
+
+
 def test_openbao_client_kv_write_read_list_delete_round_trip(fake_openbao: FakeOpenBaoServer) -> None:
     token = "hvs.human-alice"
     fake_openbao.active_task_tokens[token] = {"user": "alice@openathena.ai", "groups": {"research"}}

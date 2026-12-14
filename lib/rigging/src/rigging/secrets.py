@@ -148,7 +148,7 @@ def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
     return {
         name: value
         for name in dict.fromkeys((*list_secret_names(), *_FORWARDED_SECRET_NAMES))
-        if name not in excluded and (value := get_secret(name)) is not None
+        if name not in excluded and (value := get_secret(name))
     }
 
 
