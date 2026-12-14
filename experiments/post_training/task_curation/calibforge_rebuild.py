@@ -96,7 +96,7 @@ EXCLUDED_PRE_SOLVED = "excluded_pre_solved"
 NORMALIZED_CPUS = 2
 NORMALIZED_MEMORY_MB = 4096
 NORMALIZED_STORAGE_MB = 10240
-UVX_BATCH_WARMS = 30
+UVX_BATCH_WARMS = 24
 """Warm tool environments per batch image; one chained RUN stores the interpreter once."""
 SHARED_UVX_WARMS = 24
 """Warm tool environments a shared bake may carry before they split into batch images."""

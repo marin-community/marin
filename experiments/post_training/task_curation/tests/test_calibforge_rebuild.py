@@ -667,7 +667,7 @@ def test_uvx_warms_split_into_batch_images_when_the_shared_bake_would_bloat():
     """A base with many warm environments splits them; each task rides its batch."""
     ubuntu = "ubuntu:24.04@x"
     inputs = []
-    for index in range(30):
+    for index in range(24):
         spec = f"-p 3.13 -w pytest==8.4.1 -w tool{index}==1.0.0 -w pytest-json-ctrf==0.3.5"
         warm = f'"$HOME/.local/bin/uvx" {spec} pytest --version'
         inputs.append(VerifierBakeInput(f"task{index}", ubuntu, grade_time_needs(_UVX_TEST_SH), uvx_warm_batch=(warm,)))
@@ -680,16 +680,16 @@ def test_uvx_warms_split_into_batch_images_when_the_shared_bake_would_bloat():
     bakes = cohort_offline_bakes(inputs)
     bake = bakes[ubuntu]
     assert not any("uvx" in command for command in bake.commands)
-    # The torch batch rides alone; the remaining 30 warms pack into one batch.
+    # The torch batch rides alone; the remaining 24 warms pack into one batch.
     assert len(bake.uvx_batches) == 2
     torch_key = next(key for key in bake.uvx_batches if any("torch" in warm for warm in key))
     light_key = next(key for key in bake.uvx_batches if not any("torch" in warm for warm in key))
     torch_commands = bake.uvx_batches[torch_key]
     light_commands = bake.uvx_batches[light_key]
-    assert light_commands[2].count("uvx") == 30 and "torch" not in light_commands[2]
+    assert light_commands[2].count("uvx") == 24 and "torch" not in light_commands[2]
     assert torch_commands[2] == torch_warm
     assert bake.task_batches["torch_task"] == torch_key
-    for index in range(30):
+    for index in range(24):
         assert bake.task_batches[f"task{index}"] == light_key
     # Every batch image carries its riders' grade-time apt plus the uv bootstrap.
     assert "apt-get install" in light_commands[0] and UV_INSTALL_COMMAND in light_commands[1]
