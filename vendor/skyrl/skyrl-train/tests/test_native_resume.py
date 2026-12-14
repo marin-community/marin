@@ -120,7 +120,7 @@ def test_imported_checkpoint_restores_only_a_compatible_cursor(
     continuation = trainer_factory(tmp_path / "continuation", checkpoint)
     stage_selection(continuation, "/continuation/train.parquet", current_selection)
     for key, value in changes.items():
-        OmegaConf.update(continuation.cfg, key, value)
+        OmegaConf.update(continuation.cfg, key, value, merge=False)
     assert continuation.load_checkpoints() == (2, str(checkpoint))
     assert next_prompt_index(continuation) == next_prompt
 
