@@ -2778,7 +2778,6 @@ async def run_rotated(corpus, output, run_config, tokenizer, scorer, chat_templa
             output,
             config,
             ChatModel(unused, "fixture", 16),
-            machine_factories={},
             tokenizer=tokenizer,
             likelihood=scorer,
         )
