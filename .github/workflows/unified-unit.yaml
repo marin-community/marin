@@ -539,6 +539,15 @@ jobs:
             skyrl-train/tests/cpu/test_rloo_all_fail_clamp.py \
             skyrl-train/tests/cpu/test_rollout_phase_breakdown.py
 
+      - name: Check Mochi rollout replay and checkpoint continuation
+        working-directory: vendor/skyrl
+        run: |
+          export PYTHONPATH="$PWD/skyrl-train:$PWD:$PWD/skyrl-gym:$PWD/../.."
+          uv run --isolated --frozen --extra cpu --no-group dev --with pytest==8.4.2 --with pytest-asyncio==1.4.0 \
+            pytest --import-mode=importlib -c pyproject.toml -q \
+            ../../experiments/post_training/mochi_levanter/test_replay_skyrl.py \
+            ../../experiments/post_training/mochi_levanter/test_restart.py
+
   unit_tests:
     name: unit-tests
     needs: [select, unit, levanter_torch, harbor, shellbox, taskcompendium, rolloutengine, taskforge, iris_e2e_smoke, skyrl, rl_progress]

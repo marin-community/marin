@@ -5,6 +5,7 @@
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,14 +13,16 @@ from typing import cast
 
 import pytest
 
-try:
+if importlib.util.find_spec("skyrl_train") is not None:
     import torch
     from finestore.rl.run_records import METRIC_ATTEMPT_IDS, read_attempt_metrics
+    from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
     from omegaconf import open_dict
     from skyrl_train.callbacks.builtin import CheckpointCallback, LoggingCallback
     from skyrl_train.config.utils import get_default_config
     from skyrl_train.dynamic_sampling import GroupSelectionPolicy
     from skyrl_train.group_admission import GroupAdmissionPolicy, GroupAdvantageInvariant
+    from skyrl_train.io import io
     from skyrl_train.rollouts.buffer import (
         BatchPolicy,
         RolloutBuffer,
@@ -38,9 +41,7 @@ try:
     from skyrl_train.workers.worker import PPORayActorGroup
 
     from experiments.post_training.mochi_levanter.restart import RestartInjected, RestartTrainer
-except ModuleNotFoundError as exc:
-    if exc.name not in ("torch", "skyrl_train"):
-        raise
+else:
     pytest.skip("Requires the SkyRL CPU environment", allow_module_level=True)
 
 
@@ -264,10 +265,38 @@ def test_restart_rejects_changed_retry_queue_before_republishing(tmp_path):
     assert not (tmp_path / "global_step_2").exists()
 
 
+def test_restart_saves_again_after_losing_the_latest_marker_write(tmp_path, monkeypatch):
+    with pytest.raises(RestartInjected):
+        asyncio.run(_attempt(tmp_path, "first"))
+    marker = tmp_path / LATEST_CHECKPOINT_FILE
+    write = io.write_bytes_atomic
+
+    def interrupt_marker(path, payload):
+        if Path(path) == marker:
+            raise RuntimeError("Interrupted before checkpoint commit")
+        write(path, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(io, "write_bytes_atomic", interrupt_marker)
+        with pytest.raises(RuntimeError, match="Interrupted before checkpoint commit"):
+            asyncio.run(_attempt(tmp_path, "interrupted"))
+    assert marker.read_text() == "1"
+    policy_dir = tmp_path / "global_step_2" / "policy"
+    (orphan,) = policy_dir.rglob("state")
+    orphan.write_bytes(b"uncommitted")
+
+    policy, _ = asyncio.run(_attempt(tmp_path, "retry"))
+    assert policy.steps == ["task-0", "task-1"]
+    assert marker.read_text() == "2"
+    assert orphan.read_bytes() == b"uncommitted"
+    (committed,) = set(policy_dir.rglob("state")) - {orphan}
+    assert json.loads(committed.read_bytes()) == policy.steps
+
+
 def test_restart_rejects_substituted_learner_checkpoint(tmp_path):
     with pytest.raises(RestartInjected):
         asyncio.run(_attempt(tmp_path, "first"))
-    directory = tmp_path / "global_step_1" / "policy" / "step-1"
+    directory = tmp_path / "global_step_1" / "policy" / "attempt-first" / "step-1"
     data = json.dumps(["other-task"]).encode()
     (directory / "state").write_bytes(data)
     (directory / "metadata.json").write_text(json.dumps({"step": 1, "state_sha256": hashlib.sha256(data).hexdigest()}))

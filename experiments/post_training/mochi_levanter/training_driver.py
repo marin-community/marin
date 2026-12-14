@@ -7,14 +7,17 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+from urllib.parse import quote
 
 import numpy as np
 import ray
+from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import RayTeardownOwner
 from omegaconf import DictConfig, OmegaConf
 from skyrl_train.checkpoint_listing import cleanup_old_checkpoints
 from skyrl_train.entrypoints.main_base import TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT, BasePPOExp, run_ray_driver
+from skyrl_train.io import io
 from skyrl_train.telemetry import critical_phase
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.utils import Timer
@@ -28,6 +31,13 @@ from experiments.post_training.mochi_levanter.replay_online import (
 )
 from experiments.post_training.mochi_levanter.training_group import LevanterPolicyGroup
 from experiments.post_training.mochi_levanter.validation import validate_learner
+
+
+def learner_attempt_root(policy_dir: str, attempt_id: str) -> str:
+    """Isolate writes abandoned before SkyRL commits its marker from the next attempt."""
+    if not attempt_id:
+        raise ValueError("Native checkpoints require a SkyRL attempt ID")
+    return join_resource_path(policy_dir, f"attempt-{quote(attempt_id, safe='')}")
 
 
 def _identity(section: DictConfig) -> str:
@@ -195,8 +205,12 @@ class MochiTrainer(RayPPOTrainer):
         return status
 
     def _stage_policy_checkpoint(self, policy_save_dir: str) -> None:
-        checkpoint = self.policy_model.save(policy_save_dir)
-        if checkpoint != join_resource_path(policy_save_dir, f"step-{self.global_step}"):
+        marker = join_resource_path(self.cfg.trainer.ckpt_path, LATEST_CHECKPOINT_FILE)
+        if io.exists(marker) and int(io.read_bytes(marker)) >= self.global_step:
+            raise RuntimeError(f"Refusing to replace a committed checkpoint at step {self.global_step}")
+        root = learner_attempt_root(policy_save_dir, self.cfg.runtime.attempt_id)
+        checkpoint = self.policy_model.save(root)
+        if checkpoint != join_resource_path(root, f"step-{self.global_step}"):
             raise RuntimeError(f"Checkpoint version mismatch at {checkpoint}")
 
     def _finish_policy_checkpoint(self) -> None:
@@ -206,7 +220,11 @@ class MochiTrainer(RayPPOTrainer):
     def _restore_policy_checkpoint(self, policy_ckpt_dir: str, global_step: int) -> None:
         if self._restored_rollout_state is None or self.cfg.trainer.reset_global_step_on_resume:
             raise RuntimeError("Mochi continuation requires the recorded rollout state and policy version")
-        path = join_resource_path(policy_ckpt_dir, f"step-{global_step}")
+        # SkyRL restores the writer's identity from the saved trainer state before this hook.
+        if self._resume_checkpoint is None:
+            raise RuntimeError("Missing writer attempt for the native checkpoint")
+        root = learner_attempt_root(policy_ckpt_dir, self._resume_checkpoint.attempt_id)
+        path = join_resource_path(root, f"step-{global_step}")
         if self.policy_model.restore(path) != global_step:
             raise RuntimeError(f"Restored version mismatch at {path}")
 

@@ -583,6 +583,12 @@ def _forward_without_residuals(expert_mlp: _ExpertMlp) -> _ChunkMlpCall:
     return call
 
 
+class _RoutedOutput(NamedTuple):
+    combined: Float[Array, "Tlocal H"]
+    residuals: tuple[_ChunkResiduals, ...] | _WaveInputs
+    returned: Float[Array, "TK H"]
+
+
 def _routed_experts_forward(
     sorted_x: Float[Array, "TK H"],
     weights: Float[Array, "Tlocal K"],
@@ -591,7 +597,7 @@ def _routed_experts_forward(
     routing: _ExpertRouting,
     layout: _ExpertLayout,
     chunk_mlp: _ChunkMlpCall,
-) -> tuple[Float[Array, "Tlocal H"], tuple[_ChunkResiduals, ...] | _WaveInputs, Float[Array, "TK H"]]:
+) -> _RoutedOutput:
     assignments, hidden_dim = sorted_x.shape
     plans = _chunk_plans(routing, layout)
     # Rows no chunk writes are the dropped assignments, which the combine skips.
@@ -624,7 +630,7 @@ def _routed_experts_forward(
             tokens_per_shard=layout.tokens_per_shard,
             topk=layout.topk,
         ).astype(sorted_x.dtype)
-    return out, residuals, returned
+    return _RoutedOutput(out, residuals, returned)
 
 
 def _transfer_chunks(sorted_x, moe_w13_local, moe_w2_local, layout, plans, chunk_mlp, returned):
@@ -686,7 +692,7 @@ def _routed_experts(
     primal instead of the fwd rule (``optimize_remat``), so it skips the residuals' stores, such
     as the gate/up pre-activations.
     """
-    out, _residuals, _returned = _routed_experts_forward(
+    result = _routed_experts_forward(
         sorted_x,
         weights,
         moe_w13_local,
@@ -695,11 +701,11 @@ def _routed_experts(
         layout,
         _forward_without_residuals(layout.expert_mlp),
     )
-    return out
+    return result.combined
 
 
 def _routed_experts_fwd(sorted_x, weights, moe_w13_local, moe_w2_local, routing, layout):
-    out, chunk_residuals, returned = _routed_experts_forward(
+    result = _routed_experts_forward(
         sorted_x,
         weights,
         moe_w13_local,
@@ -708,9 +714,8 @@ def _routed_experts_fwd(sorted_x, weights, moe_w13_local, moe_w2_local, routing,
         layout,
         _forward_with_residuals(layout.expert_mlp),
     )
-    if layout.expert_mlp.routing_weight_gradient == _RoutingWeightGradient.EXPERT_SIDE:
-        returned = None
-    return out, (weights, routing, chunk_residuals, returned)
+    expert_side = layout.expert_mlp.routing_weight_gradient == _RoutingWeightGradient.EXPERT_SIDE
+    return result.combined, (weights, routing, result.residuals, None if expert_side else result.returned)
 
 
 def _routed_experts_bwd(layout, residuals, out_cotangent):

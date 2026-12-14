@@ -4,6 +4,7 @@
 """Run with the vendor SkyRL CPU environment."""
 
 import asyncio
+import importlib.util
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,7 @@ from experiments.post_training.mochi_levanter.replay_online import (
     split_online,
 )
 
-try:
+if importlib.util.find_spec("skyrl_train") is not None:
     import torch
     from omegaconf import open_dict
     from rolloutengine.models import ModelTurn
@@ -47,9 +48,7 @@ try:
     from experiments.post_training.mochi_levanter.training_driver import MochiTrainer
     from experiments.post_training.mochi_levanter.training_group import ordered_actions
     from experiments.post_training.mochi_levanter.validation import learner_optimizer
-except ModuleNotFoundError as exc:
-    if exc.name not in ("torch", "skyrl_train"):
-        raise
+else:
     pytest.skip("Requires the SkyRL CPU environment", allow_module_level=True)
 
 
@@ -452,6 +451,8 @@ def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path
     cfg = get_default_config()
     with open_dict(cfg):
         cfg.trainer.strategy = "levanter"
+        cfg.runtime = {"run_id": "rl/mochi-levanter/checkpoint", "attempt_id": "writer"}
+        cfg.trainer.export_path = str(tmp_path / "exports")
         cfg.trainer.ckpt_path = str(tmp_path)
         cfg.trainer.train_batch_size = cfg.trainer.policy_mini_batch_size = 1
         cfg.trainer.resume_mode = "latest"
@@ -487,6 +488,7 @@ def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path
     staged = writer._snapshot_checkpoint(rollout)
     assert fresh().load_checkpoints() == (0, None)
     writer._finish_checkpoint_upload_blocking(staged)
+    cfg.runtime.attempt_id = "reader"
     reader = fresh()
     assert reader.load_checkpoints()[0] == 3
     assert reader._restored_rollout_state == rollout

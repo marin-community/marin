@@ -307,24 +307,70 @@ def run_worker(config: Benchmark) -> None:
             config,
             learner=replace(config.learner, objective=Objective.NEXT_TOKEN),
             run_id=f"{config.run_id}-control",
-            output_path=f"{config.output_path.rstrip('/')}/control",
+            output_path=str(StoragePath(config.output_path) / "control"),
         )
         _run_objective(control, mesh, snapshot)
+
+
+def _write_results(
+    config: Benchmark, output: StoragePath, records: list[Update], warmup: dict | None, reference: dict | None
+) -> None:
+    """Reconcile the token ledger on all ranks before publishing results on rank zero."""
+    tokens = sum(row.nonpadding for row in records)
+    targets = sum(row.targets for row in records)
+    if config.workload is Workload.REPLAY:
+        if tokens != _EXPECTED_TOKENS or (
+            config.learner.objective is Objective.NEXT_TOKEN and targets != _EXPECTED_TARGETS
+        ):
+            raise RuntimeError("The processed workload differs from the #13252 token ledger")
+    else:
+        rows = len(config.steps) * _FULL_BATCH_ROWS
+        expected = rows * RESPONSE_LENGTH if config.learner.objective is Objective.PPO else tokens - rows
+        if tokens != rows * CONTEXT_LENGTH or targets != expected:
+            raise RuntimeError("Long inputs must yield only unpadded full-context rows")
+    elapsed = sum(row.update_seconds for row in records)
+    if jax.process_index() == 0:
+        (output / "results.json").write_text(
+            json.dumps(
+                {
+                    "run": config.run_id,
+                    "objective": config.learner.objective,
+                    "top_k": config.top_k,
+                    "updates": [asdict(row) for row in records],
+                    "workload": config.workload,
+                    "archive": config.archive,
+                    "export_id": config.export_id,
+                    "bank_sha256": config.bank_sha256,
+                    "tokens_per_second": tokens / elapsed,
+                    "gpu_count": HERO_RACK_GPUS,
+                    "context_parallel": config.context_parallel,
+                    "profile_last_update": config.profile_last_update,
+                    "warmup": warmup,
+                    "microbatch_rows": config.microbatch_rows,
+                    "shadow_experts": asdict(config.shadow_experts) if config.shadow_experts else None,
+                    "pooled_transport_capacity_factor": config.pooled_transport_capacity_factor,
+                    "packed_document_length": config.learner.packed_document_length,
+                    "full_attention_reference": reference,
+                }
+            )
+        )
+
+
+def _starting_state(config: Benchmark, mesh: Mesh, snapshot: ReplayStart | None) -> GrugTrainState:
+    if snapshot is not None:
+        return snapshot.restore(config.learner)
+    model = load_mochi(
+        mesh,
+        shadow_experts=config.shadow_experts,
+        pooled_transport_capacity_factor=config.pooled_transport_capacity_factor,
+    )
+    return jax.block_until_ready(initialize_learner(model, config.learner))
 
 
 def _run_objective(config: Benchmark, mesh: Mesh, snapshot: ReplayStart | None) -> ReplayStart | None:
     output = StoragePath(config.output_path)
     with jax.set_mesh(mesh):
-        if snapshot is None:
-            model = load_mochi(
-                mesh,
-                shadow_experts=config.shadow_experts,
-                pooled_transport_capacity_factor=config.pooled_transport_capacity_factor,
-            )
-            state = jax.block_until_ready(initialize_learner(model, config.learner))
-            del model
-        else:
-            state = snapshot.restore(config.learner)
+        state = _starting_state(config, mesh, snapshot)
         update = make_update(config.learner)
         records: list[Update] = []
         reference = None
@@ -408,44 +454,7 @@ def _run_objective(config: Benchmark, mesh: Mesh, snapshot: ReplayStart | None) 
                 raise RuntimeError("First timed update differs from the discarded warm-up")
             records.append(record)
             del device_batch
-        tokens = sum(row.nonpadding for row in records)
-        targets = sum(row.targets for row in records)
-        if config.workload is Workload.REPLAY:
-            if tokens != _EXPECTED_TOKENS or (
-                config.learner.objective is Objective.NEXT_TOKEN and targets != _EXPECTED_TARGETS
-            ):
-                raise RuntimeError("The processed workload differs from the #13252 token ledger")
-        else:
-            rows = len(config.steps) * _FULL_BATCH_ROWS
-            expected = rows * RESPONSE_LENGTH if config.learner.objective is Objective.PPO else tokens - rows
-            if tokens != rows * CONTEXT_LENGTH or targets != expected:
-                raise RuntimeError("Long inputs must yield only unpadded full-context rows")
-        elapsed = sum(row.update_seconds for row in records)
-        if jax.process_index() == 0:
-            (output / "results.json").write_text(
-                json.dumps(
-                    {
-                        "run": config.run_id,
-                        "objective": config.learner.objective,
-                        "top_k": config.top_k,
-                        "updates": [asdict(row) for row in records],
-                        "workload": config.workload,
-                        "archive": config.archive,
-                        "export_id": config.export_id,
-                        "bank_sha256": config.bank_sha256,
-                        "tokens_per_second": tokens / elapsed,
-                        "gpu_count": mesh.size,
-                        "context_parallel": config.context_parallel,
-                        "profile_last_update": config.profile_last_update,
-                        "warmup": warmup,
-                        "microbatch_rows": config.microbatch_rows,
-                        "shadow_experts": asdict(config.shadow_experts) if config.shadow_experts else None,
-                        "pooled_transport_capacity_factor": config.pooled_transport_capacity_factor,
-                        "packed_document_length": config.learner.packed_document_length,
-                        "full_attention_reference": reference,
-                    }
-                )
-            )
+        _write_results(config, output, records, warmup, reference)
         multihost_utils.sync_global_devices("benchmark-complete")
         return snapshot
 

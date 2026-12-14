@@ -61,41 +61,11 @@ def panel_scores(rows: list[dict], tasks: tuple[str, ...], steps: set[int]) -> d
     return scores
 
 
-def read_curve(output: str, backend: Backend) -> Curve:
-    """Read the successful terminal attempt and its native recorded evidence."""
-    attempt = read_stored_skyrl_attempt(output)
-    if not attempt or not attempt.result or attempt.result.state != LaunchState.SUCCEEDED or not attempt.config:
-        raise ValueError(f"Expected a successful recorded run at {output}")
-    launch = read_recorded_launch(attempt)
-    # Compare resolved inputs and sampling settings after accounting for per-attempt
-    # run names, checkpoint destinations and local staging paths.
-    document = _comparison_document(attempt.config, launch)
-    recipe = document["skyrl"]
-    trainer = recipe["trainer"]
-    if trainer["strategy"] != backend.value or not launch.max_steps or launch.eval_n_samples_per_prompt != 1:
-        raise ValueError(f"Expected single-answer {backend} qualification at {output}")
-    preset = matched_preset(backend, launch.max_steps)
-    (evaluation,) = preset.evaluations
-    assert evaluation.every
-    steps = set(range(0, launch.max_steps, evaluation.every)) | {launch.max_steps}
-    panel = read_recorded_task_set(launch, evaluation.name)
-    answers = read_answers(evaluation, output, launch=launch, attempt=attempt)
-    rows = answers.to_pylist()
-    scores = panel_scores(rows, panel.task_ids, steps)
-    families = {}
-    for row in rows:
-        task, family = row["task_id"], row["family"]
-        if not family or families.setdefault(task, family) != family:
-            raise ValueError(f"Inconsistent held-out family for {task}")
-    if len(families) != len(panel.task_ids):
-        raise ValueError("Cannot determine family membership for every held-out task")
-    metrics = read_attempt_metrics(launch.export_root, attempt.attempt_id)
-    failures = [test.name for test in training_invariants(preset, metrics) if not test.holds]
-    if failures:
-        raise ValueError(f"{backend} failed training invariants {failures}")
+def _training_curve(metrics: dict[int, dict], updates: int) -> list[dict]:
+    """Accumulate exposure after each successful update, including rollout and sync time."""
     training = []
     exposure: dict[str, float] = defaultdict(float)
-    for step in range(1, launch.max_steps + 1):
+    for step in range(1, updates + 1):
         row = metrics[step]
         if row["trainer/global_step"] != step or row["policy/policy_update_steps"] != 1:
             raise ValueError(f"Expected one successful optimizer update at step {step}")
@@ -128,6 +98,47 @@ def read_curve(output: str, backend: Backend) -> Curve:
                 **exposure,
             )
         )
+    return training
+
+
+def _task_families(rows: list[dict], tasks: tuple[str, ...]) -> dict[str, str]:
+    families = {}
+    for row in rows:
+        task, family = row["task_id"], row["family"]
+        if not family or families.setdefault(task, family) != family:
+            raise ValueError(f"Inconsistent held-out family for {task}")
+    if len(families) != len(tasks):
+        raise ValueError("Cannot determine family membership for every held-out task")
+    return families
+
+
+def read_curve(output: str, backend: Backend) -> Curve:
+    """Read the successful terminal attempt and its native recorded evidence."""
+    attempt = read_stored_skyrl_attempt(output)
+    if not attempt or not attempt.result or attempt.result.state != LaunchState.SUCCEEDED or not attempt.config:
+        raise ValueError(f"Expected a successful recorded run at {output}")
+    launch = read_recorded_launch(attempt)
+    # Compare resolved inputs and sampling settings after accounting for per-attempt
+    # run names, checkpoint destinations and local staging paths.
+    document = _comparison_document(attempt.config, launch)
+    recipe = document["skyrl"]
+    trainer = recipe["trainer"]
+    if trainer["strategy"] != backend.value or not launch.max_steps or launch.eval_n_samples_per_prompt != 1:
+        raise ValueError(f"Expected single-answer {backend} qualification at {output}")
+    preset = matched_preset(backend, launch.max_steps)
+    (evaluation,) = preset.evaluations
+    assert evaluation.every
+    steps = set(range(0, launch.max_steps, evaluation.every)) | {launch.max_steps}
+    panel = read_recorded_task_set(launch, evaluation.name)
+    answers = read_answers(evaluation, output, launch=launch, attempt=attempt)
+    rows = answers.to_pylist()
+    scores = panel_scores(rows, panel.task_ids, steps)
+    families = _task_families(rows, panel.task_ids)
+    metrics = read_attempt_metrics(launch.export_root, attempt.attempt_id)
+    failures = [test.name for test in training_invariants(preset, metrics) if not test.holds]
+    if failures:
+        raise ValueError(f"{backend} failed training invariants {failures}")
+    training = _training_curve(metrics, launch.max_steps)
     protocol = dict(
         model=launch.model_identity,
         seed=launch.seed,

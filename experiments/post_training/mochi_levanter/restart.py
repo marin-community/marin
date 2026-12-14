@@ -26,7 +26,7 @@ from skyrl_train.rollouts.loader import PromptLoaderState
 from skyrl_train.timing_observability import StepWallTime
 from skyrl_train.trainer import CheckpointSnapshot
 
-from experiments.post_training.mochi_levanter.training_driver import MochiTrainer
+from experiments.post_training.mochi_levanter.training_driver import MochiTrainer, learner_attempt_root
 
 logger = logging.getLogger(__name__)
 
@@ -69,9 +69,10 @@ def _ledger(loader: PromptLoaderState, ready: list[ReadyRollout]) -> RolloutLedg
     return RolloutLedger(len(ready), len(loader.retries), digest)
 
 
-def _committed_digest(root: str, step: int) -> str:
+def _committed_digest(root: str, step: int, attempt_id: str) -> str:
     marker = int(io.read_bytes(join_resource_path(root, LATEST_CHECKPOINT_FILE)))
-    path = join_resource_path(policy_export_path(root, step), f"step-{step}", "metadata.json")
+    writer = learner_attempt_root(policy_export_path(root, step), attempt_id)
+    path = join_resource_path(writer, f"step-{step}", "metadata.json")
     native = json.loads(io.read_bytes(path))
     if marker != step or native["step"] != step:
         raise RuntimeError(f"SkyRL marker {marker} or learner metadata disagrees with step {step}")
@@ -116,7 +117,7 @@ class RestartTrainer(MochiTrainer):
         # Read buffer metadata directly to avoid fetching every trajectory again.
         snapshot = await self.context._buffer.snapshot.remote()
         ledger = _ledger(self.context.loader.state_dict(), snapshot.ready)
-        restored_digest = await asyncio.to_thread(_committed_digest, root, 1)
+        restored_digest = await asyncio.to_thread(_committed_digest, root, 1, prior.attempt_id)
         if (
             snapshot.leases
             or snapshot.retries
@@ -165,7 +166,7 @@ class RestartTrainer(MochiTrainer):
             "restored_state_sha256": self._restored_digest,
             "initial_version": self._initial_step,
             "published_version": self._inference_policy_step,
-            "state_sha256": await asyncio.to_thread(_committed_digest, root, step),
+            "state_sha256": await asyncio.to_thread(_committed_digest, root, step, self.cfg.runtime.attempt_id),
             "rollouts": asdict(self._saved_ledger),
             "trained_tokens": int(state.metrics["policy/trained_tokens"]),
             "max_token_age": int(state.metrics["rollout/token_age_max"]),

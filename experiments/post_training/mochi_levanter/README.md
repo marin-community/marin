@@ -136,6 +136,8 @@ and 0/10/20 for twenty. Small score differences can come from sampling.
   For online training, include rollout waits and sync. Inspect `timing/wait_for_generation_buffer`
   alongside `vllm/median_running_reqs`, `vllm/median_waiting_reqs` and `policy/compile_seconds`.
 
+## Reference measurements
+
 The [historical 64+128 pipelined control](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-levanter-3rack-pipelined-20-1213-01)
 trained 25,971,596 loss tokens over 2,139.79 seconds on updates 2–20, or 12,137 loss tokens/s.
 The denominator sums `timing/step` minus `timing/step_wall/evaluation`. It includes later
@@ -144,6 +146,7 @@ of this time. Full sync took 5.14 s median and 5.57 s p95 across 19 updates.
 This control predates the integration branch and ran with score centering disabled.
 
 The [historical top-8 run](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-levanter-3rack-sc8-20-1213-01)
+([measured source with storage locations parameterized](https://github.com/marin-community/marin-logbooks/tree/7ff14c68266c911ce0313e35825d8a807ded965c))
 used the same dependency locks and an additional receiver fingerprint after initial sync.
 The integration path retains the installed-byte comparison and omits that extra receipt.
 Its worker telemetry and multi-turn credit metrics also differ. Use the integration
@@ -170,10 +173,12 @@ state digest and rollout ledger, republishes step 1 and commits step 2.
 Require success, `restart-2.json` referencing the first attempt and the marker at 2.
 In-flight prompts may regenerate. Preserve the receipts before temporary storage expires.
 
-An interruption between the learner write and SkyRL's latest marker can leave an
-uncommitted directory at the next step. Stop if the marker and learner disagree.
-Preserve the prior checkpoint and inspect the attempt records before continuing.
-The restart probe covers interruption after a committed save.
+Each fresh attempt writes its own learner snapshot under
+`global_step_N/policy/attempt-ID/step-N`. The latest marker and saved trainer state
+identify the committed step and writer. If a write stops before commit, use a fresh
+attempt ID to resume from the last committed step. Leave abandoned files alone.
+The restart probe covers interruption after commit. Interrupted writes have CPU
+coverage only. Start a new run when changing checkpoint layout.
 
 ## Integration and review
 
