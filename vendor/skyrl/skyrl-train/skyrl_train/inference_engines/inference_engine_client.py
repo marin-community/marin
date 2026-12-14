@@ -114,7 +114,7 @@ class InferenceEngineClient(InferenceEngineInterface):
         self._generation_transition = asyncio.Lock()
         self._pause_ready = False
         self.expert_block_publication = ExpertBlockPublication(
-            verify=full_config.generator.get("expert_block_sync", {}).get("verify", False)
+            verify=(full_config.generator.get("expert_block_sync") or {}).get("verify", False)
         )
         # One wake-up event per event loop that has passed the pause barrier since the last
         # release: the trainer's loop and, with the HTTP endpoint, the server thread's loop.
@@ -1182,6 +1182,7 @@ class InferenceEngineClient(InferenceEngineInterface):
             if not self.generation_paused_event.is_set():
                 await self._pause_schedulers()
             self.require_ready_pause()
+            self.expert_block_publication.require_idle()
             # A failed gather can leave sibling RPCs running. Restore permission
             # to resume only when the entire operation returns successfully.
             self._pause_ready = False

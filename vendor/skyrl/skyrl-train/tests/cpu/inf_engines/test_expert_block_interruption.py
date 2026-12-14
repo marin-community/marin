@@ -242,10 +242,15 @@ async def test_failed_transfer_waits_for_other_receivers_before_repair(outcome):
                 await client.resume_generation(policy_step=2)
             with pytest.raises(RuntimeError, match="still be in flight"):
                 await sync.sync(1)
+            with pytest.raises(RuntimeError, match="still be in flight"):
+                await sync.close()
+            assert all(engine.receiver.stream is not None for engine in client.engines)
             if outcome == "cancel":
                 install.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await install
+                with pytest.raises(RuntimeError, match="still be in flight"):
+                    await sync.close()
                 with pytest.raises(RuntimeError, match="incomplete expert-block"):
                     await client.resume_generation(policy_step=2)
                 with pytest.raises(RuntimeError, match="still be in flight"):

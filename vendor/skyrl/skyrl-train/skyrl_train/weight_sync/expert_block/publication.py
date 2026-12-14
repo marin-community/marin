@@ -31,10 +31,14 @@ class ExpertBlockPublication:
         self._state = _State.READY
         self._version: int | None = None
 
-    @contextmanager
-    def _transfer(self, success: _State):
+    def require_idle(self) -> None:
+        """Exclude concurrent transfers and group destruction until every worker has returned."""
         if self._state in (_State.ACTIVE, _State.CANCELLED):
             raise RuntimeError("Expert-block transfers may still be in flight")
+
+    @contextmanager
+    def _transfer(self, success: _State):
+        self.require_idle()
         self._state = _State.ACTIVE
         try:
             yield
