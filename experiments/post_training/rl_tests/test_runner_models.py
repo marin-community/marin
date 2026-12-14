@@ -440,6 +440,29 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     assert scaled_trainer["policy"]["megatron_config"] == source_trainer["policy"]["megatron_config"]
 
 
+@pytest.mark.parametrize(("racks", "engines", "rows_per_replica"), [(3, 8, 16), (10, 36, 64)])
+def test_big_mochi_consumes_whole_replay_batches_on_one_learner_rack(selection, racks, engines, rows_per_replica):
+    preset = MOCHI.by_name["big-mochi"]
+    write_big_mochi_selections(preset, preset.tasks)
+    config = rl_gate.compose_preset(replace(preset, recipe=preset.rack_recipes[racks]))["skyrl"]
+    trainer = config["trainer"]
+    generator = config["generator"]
+    placement = trainer["placement"]
+    mesh = trainer["policy"]["megatron_config"]
+    world = placement["policy_num_nodes"] * placement["policy_num_gpus_per_node"]
+    replicas = world // (
+        mesh["tensor_model_parallel_size"] * mesh["context_parallel_size"] * mesh["pipeline_model_parallel_size"]
+    )
+
+    assert world == 64 and mesh["pipeline_model_parallel_size"] == 4
+    assert replicas == mesh["expert_model_parallel_size"] == 16
+    assert mesh["moe_router_replay"] and trainer["distributed"]["use_nccl_cumem_default"]
+    assert generator["num_inference_engines"] == engines
+    assert trainer["micro_train_batch_size_per_gpu"] == trainer["micro_forward_batch_size_per_gpu"] == 1
+    assert trainer["train_batch_size"] == trainer["policy_mini_batch_size"]
+    assert trainer["train_batch_size"] * generator["n_samples_per_prompt"] == replicas * rows_per_replica
+
+
 @pytest.mark.parametrize("source", (None, "same-root", "temporary"), ids=("fresh", "resume", "resume-temp-source"))
 def test_mochi_plan_refuses_an_incomplete_default_export(
     selection, stored_checkpoint, source, mochi_with_incomplete_default, tmp_path, monkeypatch

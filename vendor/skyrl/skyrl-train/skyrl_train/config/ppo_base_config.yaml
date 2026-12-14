@@ -58,6 +58,7 @@ trainer:
   distributed:
     placement_group_timeout_seconds: 180
     worker_collective_timeout_seconds: 1800
+    use_nccl_cumem_default: false  # Let NCCL select cuMem on both sides of weight sync.
   model_load_retry:
     max_retries: 5
     backoff_base_seconds: 2.0
