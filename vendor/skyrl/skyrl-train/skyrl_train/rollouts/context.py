@@ -17,8 +17,6 @@ from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from marinskyrl.environment_contract import TrainingType
-from marinskyrl.runtime_options import PolicyLossType
-from marinskyrl.distillation import DistillationObjectiveKind, compile_distillation_plan_from_config
 from skyrl_train.config.rollout_validation import (
     FAMILY_COLUMN,
     GROUPS_PER_FAMILY_KEY,
@@ -71,6 +69,12 @@ class RolloutRequestSpec:
 
     samples_per_prompt: int
     sampling_params: dict
+
+    @property
+    def candidate_width(self) -> int | None:
+        """Only a positive training request asks for candidates beyond the sampled token."""
+        width = self.sampling_params.get("logprobs")
+        return width if width is not None and width > 0 else None
 
     @classmethod
     def from_config(cls, config: DictConfig) -> RolloutRequestSpec:
@@ -166,7 +170,7 @@ class TrainingContext:
     ):
         self.loader = loader
         self.config = config
-        self._request_spec = request_spec
+        self.request_spec = request_spec
         self._workers = workers
         self._rollout_spans = rollout_spans
         self._grader_report = grader_report
@@ -174,6 +178,7 @@ class TrainingContext:
         self._policy_step = 0
         self._buffer = buffer
         self._payloads = payloads
+        self._admission = content_policy.admission
         self._writer = payloads.writer(self._buffer, content_policy)
         self._in_flight: dict[str, RolloutTask] = {}
         self._live_uids: collections.Counter[str] = collections.Counter()
@@ -217,19 +222,13 @@ class TrainingContext:
             validate_family_pools(
                 groups_per_family, collections.Counter(families.values()), buffer_config.max_staleness_steps
             )
-        plan = compile_distillation_plan_from_config(config)
+        request_spec = RolloutRequestSpec.from_config(config)
         admission = GroupAdmissionPolicy(
             GroupAdvantageInvariant.from_config(algorithm.resolved_group_advantage),
             rollout_logprobs_required=rollout_logprobs_required(
                 algorithm, loss_spec=PolicyLossRegistry.spec(algorithm.policy_loss_type)
             ),
-            student_topk_width=(
-                config.generator.sampling_params.logprobs
-                if algorithm.policy_loss_type == PolicyLossType.FTPO
-                else plan.teachers[0].top_k
-                if plan is not None and plan.objective is DistillationObjectiveKind.STUDENT_TOPK_POLICY_SURROGATE
-                else None
-            ),
+            student_topk_width=request_spec.candidate_width,
         )
         object_store_root = config.trainer.rollout_buffer.object_store_root
         report_graders = bool(config.trainer.get("dump_grader_report", False))
@@ -252,7 +251,7 @@ class TrainingContext:
                 report_graders=report_graders,
                 record_diagnostics=bool(config.trainer.rollout_spans),
             ),
-            RolloutRequestSpec.from_config(config),
+            request_spec,
             workers,
             ObjectStorePayloads(object_store_root) if object_store_root is not None else MemoryPayloads(),
             rollout_spans=config.trainer.rollout_spans,
@@ -308,6 +307,17 @@ class TrainingContext:
         await self.wait(self._buffer.publish.remote(policy_step))
         self._policy_step = policy_step
 
+    def _training_group(self, group: RolloutGroup) -> RolloutGroup:
+        # A resumed batch may mix saved candidate rows with new ordinary PPO
+        # rows. Ignore unused channels before describing or concatenating them.
+        batch = group.trajectory_batch
+        if self._admission.student_topk_width is not None or "student_topk_indices" not in batch:
+            return group
+        batch = batch.copy()
+        batch.pop("student_topk_indices", None)
+        batch.pop("behavior_topk_logprobs", None)
+        return dataclasses.replace(group, trajectory_batch=batch)
+
     async def next_batch(
         self,
         *,
@@ -328,6 +338,7 @@ class TrainingContext:
         async def fetch_admitted(admitted: tuple[AdmittedRollout, ...]) -> None:
             reader = RolloutReader(self._buffer, self._payloads, admitted, stall_timeout)
             fetched = await self.wait(reader.read(self._policy_step, tuple(group.index for group in admitted)))
+            fetched = [self._training_group(group) for group in fetched]
             groups.extend(fetched)
             await on_admitted(fetched)
 
@@ -414,7 +425,7 @@ class TrainingContext:
                 f"keeps them in {self._payloads.object_store_root or 'memory'}; set "
                 "trainer.rollout_buffer.object_store_root to match"
             )
-        self.loader.load_state_dict(state.loader)
+        regenerate: dict[int, dict] = {}
         ready = [
             dataclasses.replace(rollout, payload=self._payloads.restore(rollout.payload)) for rollout in state.ready
         ]
@@ -426,16 +437,23 @@ class TrainingContext:
             ]
             groups = await self._payloads.fetch([ready[index].payload for index in indices])
             for index, group in zip(indices, groups, strict=True):
-                verdict = dataclasses.replace(
-                    ready[index].verdict, row_facts=RowFacts.from_batch(group.trajectory_batch)
-                )
+                # A new objective or candidate width can make a saved group unusable.
+                # Regenerate only those prompts with the current sampling settings.
+                if not self._admission.has_required_candidates(group):
+                    regenerate[index] = group.prompt
+                    continue
+                facts = RowFacts.from_batch(self._training_group(group).trajectory_batch)
+                verdict = dataclasses.replace(ready[index].verdict, row_facts=facts)
                 ready[index] = dataclasses.replace(ready[index], verdict=verdict)
+        ready = [group for index, group in enumerate(ready) if index not in regenerate]
+        retries = [*regenerate.values(), *state.loader.retries]
+        self.loader.load_state_dict(dataclasses.replace(state.loader, retries=retries))
         await self._buffer.restore.remote(BufferSnapshot(ready=ready, retries=[], leases=frozenset()))
         self._live_uids.update(rollout.verdict.uid for rollout in ready)
         logger.info(
             "Restored rollout state: {} committed groups and {} prompts to regenerate",
             len(ready),
-            len(state.loader.retries),
+            len(retries),
         )
 
     async def _dispatch(self) -> None:
@@ -453,7 +471,7 @@ class TrainingContext:
                 # A lease or prompt wait may span an evaluation boundary. Keep the
                 # single acquired lease, but do not submit its generation yet.
                 await self._submission_allowed.wait()
-                task = RolloutTask(lease, prompt, self._request_spec.request(prompt, lease.policy_step))
+                task = RolloutTask(lease, prompt, self.request_spec.request(prompt, lease.policy_step))
                 self._in_flight[lease.lease_id] = task
                 running = asyncio.create_task(self._run(task))
                 self._running.add(running)

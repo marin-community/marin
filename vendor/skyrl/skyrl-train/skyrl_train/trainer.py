@@ -30,7 +30,7 @@ from skyrl_train.dataset import PromptDataset
 from skyrl_train.utils.tracking import Tracking
 from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
 from skyrl_train.rollouts.buffer import RolloutGroup
-from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
+from skyrl_train.rollouts.context import RolloutRequestSpec, TrainingContext, TrainingContextState
 from skyrl_train.trajectory_selection import trajectory_selector_from_config
 from skyrl_train.trajectory_runners.base import (
     TrajectoryBatch,
@@ -72,7 +72,7 @@ from skyrl_train.closure_training import (
     mixed_boundary_modes,
 )
 from skyrl_train.ftpo import select_ftpo_candidates
-from skyrl_train.distillation_adapters import collate_student_selected_rollout
+from skyrl_train.trajectory_runners.selected_topk import collate_response_topk
 from skyrl_train.config.reward_shaping import parse_trajectory_reward_shaping_config
 from skyrl_train.distributed.dispatch import (
     ActorInfo,
@@ -2110,6 +2110,13 @@ class RayPPOTrainer:
         self._num_experts_cache: Optional[int] = num_experts
         return num_experts
 
+    @property
+    def rollout_request_spec(self) -> RolloutRequestSpec:
+        # Offline replay constructs batches without a live rollout coordinator.
+        if self.context is None:
+            return RolloutRequestSpec.from_config(self.cfg)
+        return self.context.request_spec
+
     def convert_to_training_input(
         self,
         trajectory_batch: TrajectoryBatch,
@@ -2155,11 +2162,8 @@ class RayPPOTrainer:
         rewards = trajectory_batch["rewards"]
         logprobs = trajectory_batch.get("rollout_logprobs")
         if ftpo is not None:
-            candidates, scores, _ = collate_student_selected_rollout(
-                trajectory_batch,
-                response_ids,
-                response_masks_tensor.bool(),
-                self.cfg.generator.sampling_params.logprobs,
+            candidates, scores, _ = collate_response_topk(
+                trajectory_batch, response_masks_tensor, self.rollout_request_spec.candidate_width
             )
             excluded = trajectory_batch.get("exclude_from_baseline")
             final = trajectory_batch.get("is_last_step")
@@ -2306,7 +2310,7 @@ class RayPPOTrainer:
                 )
                 training_input.metadata["response_length"] = width
                 self.all_metrics["closure/repair_tokens"] = float(repair_mask.sum())
-            training_input["student_topk_indices"] = candidates
+            training_input["student_topk_indices"] = candidates.long()
             training_input["ftpo_chosen_mask"] = chosen
             if ftpo.auxiliary_weight is None:
                 training_input["loss_mask"] = weights

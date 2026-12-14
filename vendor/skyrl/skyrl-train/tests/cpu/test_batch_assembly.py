@@ -14,7 +14,12 @@ from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 from transformers import PreTrainedTokenizerFast
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 from skyrl_train.batch_metrics import reward_metrics
-from skyrl_train.rollouts.buffer import RowFacts
+from marinskyrl.distillation import TeacherEvidenceKind
+from skyrl_train.distillation_adapters import build_teacher_scoring_work
+from skyrl_train.dynamic_sampling import GroupSelectionPolicy
+from skyrl_train.rollouts.context import RolloutRequestSpec, TrainingContext, TrainingContextState
+from skyrl_train.rollouts.loader import PromptLoaderState
+from skyrl_train.rollouts.payloads import ObjectStorePayloads
 
 import torch
 from omegaconf import OmegaConf, open_dict
@@ -26,13 +31,22 @@ from skyrl_train.batch_assembly import (
     plan_worker_batch,
 )
 from skyrl_train.config.utils import get_default_config
-from skyrl_train.group_admission import resolve_group_advantage_invariant
-from skyrl_train.rollouts.buffer import AdmittedRollout, RolloutGroup
+from skyrl_train.group_admission import GroupAdmissionPolicy, GroupAdvantageInvariant, resolve_group_advantage_invariant
+from skyrl_train.rollouts.buffer import (
+    AdmittedRollout,
+    BatchPolicy,
+    RolloutBuffer,
+    RolloutBufferConfig,
+    RolloutContentPolicy,
+    RolloutGroup,
+    RowFacts,
+)
 from skyrl_train.trajectory_runners.trajectory_processing import (
     normalize_trajectory_batches,
     token_reward_rows,
 )
-from skyrl_train.trajectory_runners.types import BatchFields
+from skyrl_train.trajectory_runners.selected_topk import align_student_topk
+from skyrl_train.trajectory_runners.types import BatchFields, TrajectoryID
 from skyrl_train.utils.importance_ratio_diagnostics import mismatch_ratio_metrics
 from skyrl_train.metric_reduction import WorldReduction
 from tests.batch_assertions import WORKER_OMITTED_METRICS
@@ -495,3 +509,108 @@ def test_worker_ratio_keys_match_driver_for_mixed_staleness():
         learner, sampler, mask, staleness, reduction=WorldReduction(lambda values, operation: values, True)
     )
     assert worker.keys() == driver.keys() - WORKER_OMITTED_METRICS
+
+
+def test_student_selected_teacher_preserves_tool_gaps_and_rejects_broadcast_candidates():
+    first = align_student_topk([3, 4, 5], [1, 0, 1], [3, 5], [[3, 7], [9, 5]], [[-1, -2], [-2, -3]])
+    batch = {
+        "trajectory_ids": [TrajectoryID("a", 0), TrajectoryID("b", 0)],
+        "prompt_token_ids": [[1], [1, 2]],
+        "response_ids": [[3, 4, 5], [6]],
+        "loss_masks": [[1, 0, 1], [1]],
+        "student_topk_indices": [first.indices, np.array([[8, 9]], np.int32)],
+        "behavior_topk_logprobs": [first.topk_logprobs, np.array([[-1, -4]])],
+    }
+
+    def request(evidence, width):
+        return build_teacher_scoring_work(
+            batch,
+            route_ids=("r", "r"),
+            teacher_id="teacher",
+            tokenizer_fingerprint="shared",
+            plan_version="v1",
+            coefficient=1.0,
+            route_weights=(1.0, 1.0),
+            evidence=evidence,
+            top_k=width,
+        ).request
+
+    selected = TeacherEvidenceKind.STUDENT_SELECTED_TOPK
+    work = request(selected, 2)
+    assert work.student_selected_mask.tolist() == [[True, False, True], [True, False, False]]
+    assert work.student_topk_indices.dtype == torch.int32
+    valid = work.student_selected_mask
+    assert work.student_topk_indices[valid].tolist() == [[3, 7], [9, 5], [8, 9]]
+    assert work.behavior_topk_logprobs[valid].tolist() == [[-1, -2], [-2, -3], [-1, -4]]
+    assert (work.student_topk_indices[~valid] == -1).all()
+    assert work.behavior_topk_logprobs[~valid].isnan().all()
+
+    batch["rollout_logprobs"] = [np.array([-1.0, 0.0, -2.0]), np.array([-5.0])]
+    with pytest.raises(ValueError, match="sampled scores disagree"):
+        request(selected, 2)
+    batch["rollout_logprobs"][0][-1] = -3.0
+    batch["behavior_topk_logprobs"][1] = np.array([[-1.0]])
+    with pytest.raises(ValueError, match="width"):
+        request(selected, 2)
+    assert request(TeacherEvidenceKind.CHOSEN_TOKEN, None).student_topk_indices is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("width", [0, 2])
+async def test_resume_only_regenerates_prompts_missing_requested_candidates(tmp_path, width):
+    config = RolloutBufferConfig(3, 3, 1, BatchPolicy.FULL_BATCH, None, None)
+    payloads = ObjectStorePayloads(str(tmp_path))
+    original, restored = RolloutBuffer(config), RolloutBuffer(config)
+
+    def policy(width):
+        return RolloutContentPolicy(
+            GroupAdmissionPolicy(
+                GroupAdvantageInvariant.exact_physical(physical_group_size=1),
+                rollout_logprobs_required=True,
+                student_topk_width=width,
+            ),
+            GroupSelectionPolicy(None),
+        )
+
+    writer = payloads.writer(SimpleNamespace(commit=SimpleNamespace(remote=original.commit)), policy(None))
+    await original.publish(1)
+    for uid in ("missing", "narrow", "matching"):
+        batch = {
+            "prompt_token_ids": [[1]],
+            "response_ids": [[2]],
+            "loss_masks": [[1]],
+            "rollout_logprobs": [np.array([-0.7])],
+            "rewards": [1.0],
+        }
+        if uid == "narrow":
+            batch.update(student_topk_indices=[np.array([[2]])], behavior_topk_logprobs=[np.array([[-0.7]])])
+        if uid == "matching":
+            batch.update(student_topk_indices=[np.array([[2, 3]])], behavior_topk_logprobs=[np.array([[-0.7, -1.0]])])
+        await writer.write_rollout(await original.acquire_lease(), RolloutGroup(batch, uid, 1, {"uid": uid}))
+
+    saved = TrainingContextState(
+        PromptLoaderState({}, [{"uid": "in-flight"}]), original.snapshot().ready, str(tmp_path)
+    )
+    cfg = get_default_config()
+    cfg.generator.sampling_params.logprobs = width
+    spec = RolloutRequestSpec.from_config(cfg)
+    states = []
+    context = TrainingContext(
+        SimpleNamespace(load_state_dict=states.append),
+        config,
+        SimpleNamespace(restore=SimpleNamespace(remote=restored.restore)),
+        policy(spec.candidate_width),
+        spec,
+        None,
+        payloads,
+        rollout_spans=False,
+    )
+    await context.load_state_dict(saved)
+    retained = [group.verdict.uid for group in restored.snapshot().ready]
+    retried = [prompt["uid"] for prompt in states[0].retries]
+    assert retained == (["matching"] if width else ["missing", "narrow", "matching"])
+    assert retried == (["missing", "narrow", "in-flight"] if width else ["in-flight"])
+    for item in restored.snapshot().ready:
+        fields = item.verdict.row_facts.fields.present
+        assert ("student_topk_indices" in fields) == bool(width)
+        assert ("behavior_topk_logprobs" in fields) == bool(width)
