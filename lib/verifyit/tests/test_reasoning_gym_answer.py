@@ -246,6 +246,14 @@ def test_math_delimiters_around_the_whole_answer_are_unwrapped(reply):
     assert (result.reward, result.status) == (1.0, Status.SCORED)
 
 
+@pytest.mark.parametrize(("reply", "reward"), [("**3**", 1.0), ("__3__", 1.0), ("**3**.", 1.0), ("**3** or **4**", 0.0)])
+def test_bold_around_the_whole_answer_is_unwrapped(reply, reward):
+    entry = {"answer": "3", "metadata": {"source_dataset": "rectangle_count"}}
+    spec = ReasoningGymSpec(dataset="rectangle_count")
+    result = grade_reasoning_gym.grade_reasoning_gym_candidate(spec, entry, reply)
+    assert (result.reward, result.status) == (reward, Status.SCORED)
+
+
 @pytest.mark.parametrize("text", [r"\(a\) and \(b\)", r"\[a\] \cup \[b\]", "$a$ + $b$"])
 def test_two_math_spans_keep_their_delimiters(text):
     assert strip_math_delimiters(text) == text

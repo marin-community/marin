@@ -31,6 +31,7 @@ from verifyit.modes.extract import (
     extract_markdown_answer,
     last_line,
     strip_math_delimiters,
+    unwrap_bold_answer,
     unwrap_enclosing_fence,
 )
 from verifyit.modes.reasoning_gym_scorers import GAME_OF_LIFE, score_reasoning_gym_reply
@@ -209,6 +210,8 @@ def _unwrap_answer_wrappers(text: str) -> str | None:
             text = boxed
         elif (stripped := text.rstrip(SENTENCE_SUFFIX)) != (inner := strip_math_delimiters(stripped)):
             text = inner
+        elif (bold := unwrap_bold_answer(text)) != text.strip():
+            text = bold
         else:
             return None if CODE_FENCE in text or ANSWER_MARKER.search(text) else text
 
