@@ -61,8 +61,15 @@ FAILURE_ERROR_LIMIT = 2_000
 
 
 def _failure_record(operation: RolloutOperation, cause: BaseException) -> ErrorIdentity:
-    """The failure of an interrupted attempt: its operation, and the cause's type, message, and notes."""
-    diagnostics: dict[str, str | list[str]] = {"error": str(cause)[:FAILURE_ERROR_LIMIT]}
+    """The failure of an interrupted attempt: its operation, the cause's type, message, and notes,
+    the diagnostics its producer attached, and the message of the provider error it wraps."""
+    producer = getattr(cause, "failure", None)
+    diagnostics: dict[str, Any] = dict(producer.diagnostics) if isinstance(producer, ErrorIdentity) else {}
+    diagnostics["error"] = str(cause)[:FAILURE_ERROR_LIMIT]
+    # A backend that translates a provider error keeps the provider's message only on the wrapped exception.
+    wrapped = cause.__cause__
+    if wrapped is not None and str(wrapped) and str(wrapped) != str(cause):
+        diagnostics["cause_error"] = str(wrapped)[:FAILURE_ERROR_LIMIT]
     notes = getattr(cause, "__notes__", ())
     if notes:
         diagnostics["notes"] = list(notes)
