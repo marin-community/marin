@@ -57,6 +57,18 @@ def test_context_budget_derives_all_hydra_length_arguments(context_config_path):
     assert cfg.generator.trajectory_reward_shaping.overlong.l_cache == 16384
 
 
+@pytest.mark.parametrize("cap", [0, True, 131_072])
+def test_dataset_reply_budget_must_fit_the_request_window(context_config_path, cap):
+    from skyrl_train.config.driver_validation import validate_generator_cfg
+
+    parsed = parse_rl_config(OmegaConf.load(context_config_path))
+    cfg = compose_skyrl_config(parsed, {"job_name": "context-test", "num_nodes": 4}, _HPCStub()).config
+    cfg.environment.task_sessions.task_spec.max_tokens_by_dataset = {"proofs": cap}
+
+    with pytest.raises(ValueError, match="max_tokens_by_dataset.*positive integer below 131072"):
+        validate_generator_cfg(cfg, check_runtime_resources=False)
+
+
 @pytest.mark.parametrize(
     ("max_turns", "expected_l_max", "expected_l_cache"),
     [(1, 4096, 1024), (30, 16384, 4096)],

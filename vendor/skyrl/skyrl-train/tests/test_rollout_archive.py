@@ -42,6 +42,7 @@ from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
+from skyrl_train.rollouts.context import RolloutRequestSpec
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
 from skyrl_train.rollouts.training_record import TrainingRollout
@@ -76,11 +77,19 @@ class Model:
         }
 
 
-@pytest.mark.parametrize("phase", ["train", "eval"])
+@pytest.mark.parametrize(
+    ("phase", "dataset", "reply_cap"),
+    [
+        ("train", "PrincetonPLI/Goedel-Prover-V3-train", 32_768),
+        ("train", "smartie-calibforge-rebuilt", 16_384),
+        ("eval", "PrincetonPLI/Goedel-Prover-V3-train", 4_096),
+    ],
+    ids=["goedel-train", "other-train", "goedel-eval"],
+)
 @pytest.mark.asyncio
-async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_path, phase):
+async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_path, phase, dataset, reply_cap):
     command = ("sh", "-c", "echo report; echo grader-diagnostic >&2; exit 1")
-    task = text_task().model_copy(
+    task = text_task(source=dataset).model_copy(
         update={
             "grader": ScriptGrader(
                 placement=GraderMachine(
@@ -92,19 +101,32 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     )
     input_row = TaskInputRow(uri=str(tmp_path / "input.parquet"), index=3)
     task_row = replace(task_input(lowered_task(task, verifier=True)), input_row=input_row)
-    request = TaskRequestBatch(
-        rows=(task_row,),
-        trajectory_ids=(TrajectoryID("sample", 0),),
-        batch_metadata=BatchMetadata(11, phase, "eval/" if phase == "eval" else None),
+    prompt = {"uid": task.id, "input": task_row}
+    config = get_default_config()
+    config.environment.task_sessions.task_spec.max_tokens_by_dataset = {
+        "PrincetonPLI/Goedel-Prover-V3-train": 32_768,
+    }
+    cfg = config.generator
+    cfg.n_samples_per_prompt = 1
+    cfg.max_input_length = 49_152
+    cfg.sampling_params.max_generate_length = 16_384
+    cfg.eval_sampling_params.max_generate_length = 4_096
+    task_job = RolloutTask(
+        RolloutLease("lease", 11, 12), prompt, RolloutRequestSpec.from_config(config).request(prompt, 11)
     )
-    task_job = RolloutTask(RolloutLease("lease", 11, 12), {"uid": task.id, "input": task_row}, request)
-    cfg = get_default_config().generator
+    observed_caps = []
+
+    class RecordingModel(Model):
+        async def generate(self, request):
+            observed_caps.append(request["sampling_params"]["max_tokens"])
+            return await super().generate(request)
+
     records_uri = run_records_root(str(tmp_path))
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
     worker = TaskRolloutWorker(
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
-        Model(),
+        RecordingModel(),
         ShellboxContext((ShellSimMachineFactory(),)),
         RetrySettings(),
         archive=archive,
@@ -126,17 +148,16 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
             await worker.run_task(task_job, writer)
             record = writer.record
         else:
-            eval_config = get_default_config()
-            OmegaConf.update(eval_config, "runtime.attempt_id", "attempt", force_add=True)
-            eval_config.trainer.export_path = str(tmp_path)
-            eval_config.trainer.dump_eval_results = True
-            eval_config.generator.eval_n_samples_per_prompt = 2
+            OmegaConf.update(config, "runtime.attempt_id", "attempt", force_add=True)
+            config.trainer.export_path = str(tmp_path)
+            config.trainer.dump_eval_results = True
+            cfg.eval_n_samples_per_prompt = 2
             loader = StatefulDataLoader([{"input": task_row}], collate_fn=list)
             async with EvaluationPool(2) as pool:
                 rollouts = await _collect_evaluation_rollouts(
-                    loader, worker, eval_config, None, None, _WholeTrajectoryAccumulator([], []), pool
+                    loader, worker, config, None, None, _WholeTrajectoryAccumulator([], []), pool
                 )
-            _persist_evaluation(eval_config, None, None, rollouts, val_set_name=None)
+            _persist_evaluation(config, None, None, rollouts, val_set_name=None)
             [task_result] = read_evaluations(str(tmp_path), attempt_id="attempt", step=EVAL_ONLY_STEP)
             assert len(task_result.answers) == 2
             record = read_rollout(records_uri, attempt_id="attempt", rollout_id=task_result.answers[0].rollout_id)
@@ -162,6 +183,8 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     else:
         assert (record.attempt.policy_step, record.attempt.evaluation_step) == (None, EVAL_ONLY_STEP)
     assert record.attempt.phase == phase
+    assert observed_caps == [reply_cap] * (1 if phase == "train" else 2)
+    assert json.loads(record.attempt.sampling_json)["max_tokens"] == reply_cap
     [conversation] = record.conversations
     [grade] = record.attempt.grades
     assert grade.source is GraderSource.TASK_GRADING

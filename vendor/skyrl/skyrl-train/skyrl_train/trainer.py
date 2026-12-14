@@ -278,6 +278,10 @@ def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None
         value, earlier = OmegaConf.select(current, key), OmegaConf.select(saved, key)
         if key == "runtime.tokenizer_source" and (not value or not earlier):
             return "no provenance"
+        if key == "environment.task_sessions.task_spec" and value is not None and earlier is not None:
+            value, earlier = dict(value), dict(earlier)
+            value.pop("max_tokens_by_dataset", None)
+            earlier.pop("max_tokens_by_dataset", None)
         if value != earlier:
             return key
     return None

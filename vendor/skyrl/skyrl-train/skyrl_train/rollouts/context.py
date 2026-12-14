@@ -12,7 +12,7 @@ from typing import Any, TypeVar
 
 import ray
 from loguru import logger
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
@@ -56,6 +56,7 @@ from skyrl_train.rollouts.payloads import MemoryPayloads, ObjectStorePayloads, P
 from skyrl_train.rollouts.payloads import RolloutReader, PAYLOAD_IO_THREADS
 from skyrl_train.rollout_observability import dispatch_wait, observe_rollout_call, record_group_disposition
 from skyrl_train.rollouts.workers import RolloutWorkers
+from skyrl_train.task_inputs import TaskInput
 from skyrl_train.telemetry import record_generated_work, record_rollout_buffer
 from skyrl_train.trajectory_runners.trajectory_processing import prepare_trajectory_request
 from skyrl_train.trajectory_runners.types import TrajectoryRequestBatch
@@ -71,18 +72,24 @@ class RolloutRequestSpec:
 
     samples_per_prompt: int
     sampling_params: dict
+    max_tokens_by_dataset: dict[str, int]
 
     @classmethod
     def from_config(cls, config: DictConfig) -> RolloutRequestSpec:
+        dataset_caps = OmegaConf.select(config, "environment.task_sessions.task_spec.max_tokens_by_dataset", default={})
         return cls(
             samples_per_prompt=config.generator.n_samples_per_prompt,
             sampling_params=get_sampling_params_for_backend(config.generator.backend, config.generator.sampling_params),
+            max_tokens_by_dataset=dict(dataset_caps),
         )
 
     def request(self, prompt: dict, policy_step: int) -> TrajectoryRequestBatch:
-        request, _ = prepare_trajectory_request(
-            [prompt], self.samples_per_prompt, self.sampling_params, "train", policy_step
-        )
+        sampling = self.sampling_params
+        task = prompt["input"]
+        cap = self.max_tokens_by_dataset.get(task.spec.task.source.dataset) if isinstance(task, TaskInput) else None
+        if cap is not None:
+            sampling = {**sampling, "max_tokens": cap}
+        request, _ = prepare_trajectory_request([prompt], self.samples_per_prompt, sampling, "train", policy_step)
         return request
 
 

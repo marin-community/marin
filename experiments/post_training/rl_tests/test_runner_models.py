@@ -405,8 +405,9 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     assert source_launch["artifacts"]["checkpoint_root"] == f"{run_output}/checkpoints"
     assert source_launch["artifacts"]["export_root"] == f"{run_output}/exports"
     sessions = source_launch["skyrl"]["environment"]["task_sessions"]["task_spec"]
-    turn_limit = preset.recipe.config.context_budget.max_turns
-    assert sessions["max_turns_by_dataset"]["smartie-calibforge-rebuilt"] == turn_limit
+    assert sessions["max_turns_by_dataset"]["smartie-calibforge-rebuilt"] == 128
+    assert sessions["max_tokens_by_dataset"] == {"PrincetonPLI/Goedel-Prover-V3-train": 32_768}
+    assert source_launch["skyrl"]["context_budget"]["max_new_tokens_per_turn"] == 16_384
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"

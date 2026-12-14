@@ -417,9 +417,12 @@ class BasePPOExp:
 
         runtime = self.cfg.get("runtime", {})
         prepared_cache = runtime.get("prepared_task_cache")
+        task_sessions = OmegaConf.to_container(self.cfg.environment.task_sessions, resolve=True)
+        # The training request applies reply limits after task preparation.
+        task_sessions.get("task_spec", {}).pop("max_tokens_by_dataset", None)
         return SourceTaskDataset(
             datasets=data_files,
-            environment_configs=OmegaConf.to_container(self.cfg.environment.task_sessions, resolve=True),
+            environment_configs=task_sessions,
             tokenizer=self.tokenizer,
             max_prompt_length=self.cfg.trainer.max_prompt_length,
             num_workers=8,

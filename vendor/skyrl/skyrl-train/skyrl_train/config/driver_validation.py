@@ -2,6 +2,7 @@
 
 import math
 import os
+from collections.abc import Mapping
 
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
@@ -306,6 +307,16 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
 
     parse_trajectory_reward_shaping_config(cfg.generator.get("trajectory_reward_shaping"))
     parse_trajectory_retention_config(cfg.generator.get("trajectory_retention"))
+    dataset_cap_path = "environment.task_sessions.task_spec.max_tokens_by_dataset"
+    dataset_caps = OmegaConf.select(cfg, dataset_cap_path, default={})
+    if not isinstance(dataset_caps, Mapping):
+        raise ValueError(f"{dataset_cap_path} must map dataset names to token limits")
+    context_limit = generation_context_limit(cfg.generator)
+    for dataset, cap in dataset_caps.items():
+        if not isinstance(dataset, str) or not dataset or type(cap) is not int or not 0 < cap < context_limit:
+            raise ValueError(
+                f"{dataset_cap_path}[{dataset!r}] must name a dataset and set a positive integer below {context_limit}"
+            )
 
     if cfg.generator.max_turns == 1:
         assert cfg.generator.max_input_length == cfg.trainer.max_prompt_length, (
