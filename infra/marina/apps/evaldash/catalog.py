@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import TypedDict
 
 from evalrecords.eval_stats import CohortMode
+from evalrecords.policy_release import NO_RELEASES, ReleaseAdmission
 from evalrecords.records import EvalRunRecord, RunStatus
 
 from .metrics import build_run_facets, cohort_selection, display_status, is_archived_model
@@ -321,8 +322,10 @@ class RunCatalog:
         include_archived: bool,
         offset: int,
         limit: int,
+        admission: ReleaseAdmission = NO_RELEASES,
     ) -> CatalogPage[ModelCatalogRow]:
         mode, version = cohort_selection(cohort)
+        pinned_ids = admission.pinned_runs(version) if mode is CohortMode.SINGLE_COHORT else ()
         matches = []
         for model, runs in self._by_model.items():
             if query and query not in model.casefold():
@@ -331,7 +334,7 @@ class RunCatalog:
             if archived and not include_archived:
                 continue
             if mode is CohortMode.SINGLE_COHORT:
-                runs = [run for run in runs if run.record.version == version]
+                runs = [run for run in runs if run.record.version == version or run.record.run_id in pinned_ids]
             if runs:
                 matches.append(_ModelActivity(model, runs, archived))
         matches.sort(key=lambda match: (match.runs[0].record.created_at, match.model), reverse=True)

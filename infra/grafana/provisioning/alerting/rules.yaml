@@ -499,6 +499,92 @@ groups:
               conditions:
                 - evaluator: { type: gt, params: [0] }
 
+  - orgId: 1
+    name: iris-accelerator-capacity
+    folder: Alerts
+    interval: 5m
+    rules:
+      - uid: iris-preemptible-capacity-high
+        title: IrisPreemptibleCapacityHigh
+        condition: F
+        for: 30m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          notification: capacity-daily
+        annotations:
+          summary: >-
+            {{ $labels.cluster }} has {{ printf "%.1f" $values.A.Value }}% of its
+            {{ $values.E.Value }} {{ $labels.chip_type }} chips counted as idle or preemptible for this alert.
+            Cluster breakdown is {{ $values.B.Value }} idle, {{ $values.C.Value }} Batch,
+            and {{ $values.D.Value }} Scavenger.
+          related_label: Cluster capacity
+          related_url: "https://grafana.oa.dev/d/marin-cluster-capacity?var-cluster={{ $labels.cluster }}"
+        data:
+          - &iris_capacity_query
+            refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: iris-marin
+            model: &iris_capacity_model
+              refId: A
+              datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
+              type: json
+              source: url
+              parser: backend
+              format: table
+              url: /alerts/preemptible_capacity
+              url_options: { method: GET }
+              columns:
+                - &iris_capacity_cluster { selector: cluster, text: cluster, type: string }
+                - &iris_capacity_chip_type { selector: chip_type, text: chip_type, type: string }
+                - { selector: alert_capacity_percent, text: value, type: number }
+          - <<: *iris_capacity_query
+            refId: B
+            model:
+              <<: *iris_capacity_model
+              refId: B
+              columns:
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
+                - { selector: idle, text: value, type: number }
+          - <<: *iris_capacity_query
+            refId: C
+            model:
+              <<: *iris_capacity_model
+              refId: C
+              columns:
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
+                - { selector: batch, text: value, type: number }
+          - <<: *iris_capacity_query
+            refId: D
+            model:
+              <<: *iris_capacity_model
+              refId: D
+              columns:
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
+                - { selector: scavenger, text: value, type: number }
+          - <<: *iris_capacity_query
+            refId: E
+            model:
+              <<: *iris_capacity_model
+              refId: E
+              columns:
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
+                - { selector: total, text: value, type: number }
+          - refId: F
+            datasourceUid: __expr__
+            model:
+              refId: F
+              datasource: { type: __expr__, uid: __expr__ }
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [40] }
+
   # The marin datasource combines a query-path probe of the GCE hub with the
   # HTTP-readiness state of each CoreWeave finelog Deployment. K8s marks a pod
   # NotReady when /health misses its fifteen-second deadline; the hub reports its
@@ -576,6 +662,54 @@ groups:
               parser: backend
               format: table
               url: /alerts/relay_status
+              url_options: { method: GET }
+              columns:
+                - { selector: cluster, text: cluster, type: string }
+                - { selector: namespace, text: namespace, type: string }
+                - { selector: state, text: state, type: string }
+                - { selector: value, text: value, type: number }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: { type: __expr__, uid: __expr__ }
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+
+      # ListNamespaces is a metadata call that opens no segments, so this rule keeps
+      # reading while queries miss their deadlines. The bridge applies the L0 threshold
+      # in src/segment_backlog.py and returns one explicit value per table, or one
+      # firing no_level_counts row when the hub reports no per-level counts.
+      - uid: finelog-segment-backlog
+        title: FinelogSegmentBacklog
+        condition: C
+        for: 15m
+        noDataState: Alerting
+        execErrState: Alerting
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.cluster }}: finelog table {{ $labels.namespace }} is {{ $labels.state }}"
+          description: >-
+            backlogged: the table's L0 segment count stayed at or above the backlog
+            threshold, so compaction is behind its flushes and reads open every
+            small segment. no_level_counts: the hub does not report segment counts
+            per level, so no table's backlog is evaluated while this fires.
+          runbook_url: https://github.com/marin-community/marin/blob/main/lib/finelog/OPS.md
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: finelog-marin
+            model:
+              refId: A
+              datasource: { type: yesoreyeram-infinity-datasource, uid: finelog-marin }
+              type: json
+              source: url
+              parser: backend
+              format: table
+              url: /alerts/table_segments
               url_options: { method: GET }
               columns:
                 - { selector: cluster, text: cluster, type: string }

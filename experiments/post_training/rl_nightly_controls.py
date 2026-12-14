@@ -13,6 +13,7 @@ from html import escape
 from pathlib import Path
 
 from finestore.rl.rl_progress import completed_controls
+from iris.cluster.types import JobCategory
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.post_training import rl_compose, rl_gate, rl_index
@@ -127,6 +128,8 @@ def main() -> int:
                         rl_compose.RUN_ARTIFACT_VERSION,
                         "--run",
                         "--wait",
+                        "--tracking-category",
+                        JobCategory.CI_TESTING.value,
                     ]
                 )
             )

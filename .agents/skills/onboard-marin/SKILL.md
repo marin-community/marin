@@ -1,6 +1,6 @@
 ---
 name: onboard-marin
-description: Verify or complete a new internal Marin developer's local setup and access to GitHub, GCP, Iris, Weights & Biases, Hugging Face, and optional CoreWeave storage. Use when a team member asks to onboard, validate onboarding, or diagnose missing development access.
+description: Verify or complete a new internal Marin developer's local setup and access to GitHub, Iris (Cloudflare Access), Weights & Biases, Hugging Face, and CoreWeave storage/Pulumi. Use when a team member asks to onboard, validate onboarding, or diagnose missing development access.
 ---
 
 # Onboard a Marin developer
@@ -15,11 +15,10 @@ Use these as the current sources of truth:
 
 - Local installation: `docs/tutorials/installation.md`.
 - Development workflow: `docs/dev-guide/contributing.md`.
-- Iris authentication and access checks: `lib/iris/OPS.md` and the `use-iris`
-  skill.
+- Internal onboarding: `docs/dev-guide/guidelines-internal.md`.
+- Iris authentication and access checks: `lib/iris/OPS.md`, `docs/ops/coreweave-user-migration.md`, and the `use-iris` skill.
 - CoreWeave credentials and routing: `docs/tutorials/cloud-gpu.md`.
-- Pulumi operator grants and state access: `infra/pulumi/README.md`, the
-  `add-grant` skill, and the `review-grant` skill.
+- CoreWeave Pulumi operator setup: `docs/ops/coreweave-operations.md` and `infra/pulumi/README.md`.
 
 Do not copy procedures from `infra/README.md`; it is an infrastructure index.
 
@@ -30,49 +29,56 @@ local setup, or not checked.
 
 1. Confirm the command is running from a Marin checkout and inspect the working
    tree without changing user work.
-2. Check the required local tools and Python version. Check dependency and
-   pre-commit setup against the installation and contributing guides. Install
-   or repair local dependencies when the user's onboarding request authorizes
-   it.
+2. Check the required local tools and Python version (`uv`, `gh`, `cloudflared`).
+   Check dependency and pre-commit setup against the installation and
+   contributing guides. Install or repair local dependencies when the user's
+   onboarding request authorizes it.
 3. Check GitHub authentication and repository push permission without pushing a
    branch.
-4. Check the active GCP account, the `hai-gcp-models` project, Application
-   Default Credentials, and read access to `gs://marin-us-central2`. Confirm the
-   current principal has `projects/hai-gcp-models/roles/marindev` with a filtered
-   IAM query that prints only the matching role name. Do not print credential
-   contents or the complete project policy.
-5. When the user will operate the `marin` GCP Pulumi stack:
-   - In addition to the `marindev` check above, confirm the current principal
-     has `projects/hai-gcp-models/roles/marinPulumiAdmin` with the same filtered
-     IAM query.
-   - Check that the Pulumi CLI and repository deploy dependencies are present.
-     Run `pulumi -C infra/pulumi stack export --stack marin >/dev/null` to verify
-     state access without printing state contents.
-   - Report CoreWeave kubeconfig access separately when the user will operate a
-     CoreWeave stack.
-   Do not run `pulumi up` as an onboarding check. Do not grant roles or mutate
-   live IAM unless the user asks for the grant workflow.
-6. Check Iris authentication and read-only cluster status. Use `iris login`
-   only for an interactive human session; let the browser or headless login flow
-   request the human's input.
-7. Check whether `WANDB_API_KEY` and `HF_TOKEN` are present without printing
-   their values. When useful, perform a read-only identity check with the
+4. Check Iris authentication (`uv run iris --cluster=marin cluster status`).
+   Use `uv run iris --cluster=marin login` (Cloudflare Access via `cloudflared`)
+   only for an interactive human session so the browser flow runs with the user.
+5. Check short-lived CoreWeave S3 access through the Marin hub
+   (`uv run iris --cluster=marin auth cw-s3-creds --duration 300 >/dev/null`)
+   when the user needs to inspect GPU job outputs. Do not print the returned
+   credentials, and do not treat storage credentials as proof of GPU scheduling
+   access; Iris controls compute access separately via `auth.allowed_submitters`.
+6. Check the credentials an ordinary Iris job inherits from the current shell.
+   Run plain `uv run` so the check uses the developer's existing environment.
+   For Hugging Face, check `HF_TOKEN`. For W&B, substitute `WANDB_API_KEY`.
+   Rigging reads the named file first and uses the exported variable if the
+   file is absent.
+
+   ```bash
+   uv run python -c 'from rigging.secrets import require_secret; require_secret("HF_TOKEN")'
+   ```
+
+   If a required key is missing, point the developer to the [credential setup](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
+   Report presence only. When useful, perform a read-only identity check with the
    service's CLI and confirm access to the `marin-community` W&B entity. Do not
    persist a token outside the user's chosen credential store.
-8. Check CoreWeave object-storage access only when the user needs to inspect GPU
-   job outputs. Do not treat storage credentials as proof of GPU scheduling
-   access; Iris controls compute access separately.
+7. When the user will operate CoreWeave Pulumi stacks:
+   - Check that `kubectl`, `helm`, `bao`, and `pulumi` CLIs plus repository
+     deploy dependencies (`uv sync --all-packages --extra deploy`) are present.
+   - Verify `~/.kube/coreweave-iris` defines the expected CoreWeave contexts
+     (`marin-gpu_US-EAST-02A`, `marin-rn02a_RNO2A`, `marin-us-east-08a_US-EAST-08A`,
+     `marin_US-WEST-04A`).
+   - Verify OpenBao operator access and CoreWeave S3 Pulumi state access with a
+     read-only export (`pulumi -C infra/pulumi stack export --stack cw-us-east-02a >/dev/null`)
+     without printing state or secret contents.
+   Do not run `pulumi up` as an onboarding check.
 
 Distinguish local configuration failures from permissions that a maintainer
-must grant. GCP project access, Iris IAP access, GitHub access, Weights & Biases,
-Hugging Face, Pulumi operator access, and CoreWeave storage are independent.
+must grant. Iris hub access, CoreWeave peer admission (`allowed_submitters`),
+GitHub access, Weights & Biases, Hugging Face, and CoreWeave Pulumi/OpenBao
+operator access are independent.
 
 ## Smoke tests
 
 Run local import or CPU checks when they are cheap and do not download a large
 dataset. A remote Iris job changes shared state: submit one only when the user
 explicitly authorizes the smoke job. Keep it CPU-only, small, and bounded. Never
-request a GPU or TPU during onboarding.
+request a GPU during onboarding.
 
 Do not start, stop, restart, deploy, or otherwise mutate a shared cluster.
 
@@ -80,5 +86,4 @@ Do not start, stop, restart, deploy, or otherwise mutate a shared cluster.
 
 Give the user a compact checklist of verified capabilities and remaining
 actions. Include the failing command category and error summary without secret
-values. Distinguish grants the user can request from local fixes. Do not edit
-IAM data or file a grant request unless the user asks.
+values. Distinguish grants the user can request from local fixes.

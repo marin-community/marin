@@ -106,6 +106,9 @@ def test_task_preprocessing_preserves_filtered_rows_and_forks_only_large_inputs(
     indices = [i for i in range(row_count) if i % 3 != 1]
     prepared = dataset.collate_fn([dataset[i] for i in range(len(dataset))])
     assert [task_messages(row["input"].spec) for row in prepared] == [rows[i]["prompt"] for i in indices]
+    assert [(row["input"].input_row.uri, row["input"].input_row.index) for row in prepared] == [
+        (str(path), index) for index in indices
+    ]
     assert [row["input"].spec.task.source.row for row in prepared] == [str(i) for i in indices]
     assert [row["input"].metadata.data_source for row in prepared] == ["fixture"] * len(indices)
     assert all(row["input"].metadata.teacher_route == "math" for row in prepared)
@@ -200,12 +203,18 @@ def test_prepared_selection_reuses_lengths_across_budgets_and_preserves_rollout_
     monkeypatch.setattr("skyrl_train.dataset.dataset.PARALLEL_DATASET_MIN_ROWS", 2)
     monkeypatch.setattr("skyrl_train.dataset.prepared_tasks.PREPARED_TASK_BATCH_SIZE", 1)
     cache, configs = prepared_selection
+    artifact_uri = "gs://test-fixtures/selection/tasks.parquet"
+    input_artifacts = {cache.path: (artifact_uri, cache.identity)}
     if cache_location == "object":
         cache = replace(cache, cache_dir=f"memory://{Path(cache.path).parent.parent.name}/prepared")
     full = SourceTaskDataset(
-        [cache.path], _selection_tokenizer(), 1000, environment_configs=configs, prepared_cache=cache, num_workers=2
+        [cache.path], _selection_tokenizer(), 1000, environment_configs=configs, prepared_cache=cache, num_workers=2,
+        input_artifacts=input_artifacts,
     )
-    reference = SourceTaskDataset([cache.path], _selection_tokenizer(), 100, environment_configs=configs, num_workers=2)
+    reference = SourceTaskDataset(
+        [cache.path], _selection_tokenizer(), 100, environment_configs=configs, num_workers=2,
+        input_artifacts=input_artifacts,
+    )
 
     def unavailable(*_args, **_kwargs):
         pytest.fail("A prepared cache hit should not render or tokenize prompts")
@@ -214,13 +223,18 @@ def test_prepared_selection_reuses_lengths_across_budgets_and_preserves_rollout_
     config = get_default_config()
     config.trainer.max_prompt_length = 100
     OmegaConf.update(config, "runtime.prepared_task_cache", OmegaConf.structured(cache), force_add=True)
+    OmegaConf.update(config, "runtime.input_artifacts", input_artifacts, force_add=True)
     warm = BasePPOExp.task_dataset(SimpleNamespace(cfg=config, tokenizer=_selection_tokenizer()), [cache.path])
 
     assert [full.label(i) for i in range(len(full))] == ["fixture:4", "fixture:1", "fixture:3"]
     assert [warm.label(i) for i in range(len(warm))] == ["fixture:4", "fixture:3"]
     assert warm.prompts_dropped_too_long == 1
     assert [warm[i] for i in range(len(warm))] == [reference[i] for i in range(len(reference))]
-    assert warm.collate_fn([warm[0], warm[1]]) == reference.collate_fn([reference[0], reference[1]])
+    inputs = warm.collate_fn([warm[0], warm[1]])
+    assert inputs == reference.collate_fn([reference[0], reference[1]])
+    assert [(row["input"].input_row.uri, row["input"].input_row.index) for row in inputs] == [
+        (artifact_uri, 0), (artifact_uri, 2)
+    ]
 
 
 @pytest.mark.parametrize("damage", ["truncated", "invalid last batch"])

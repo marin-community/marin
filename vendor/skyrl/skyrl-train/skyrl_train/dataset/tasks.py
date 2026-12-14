@@ -7,6 +7,7 @@ from functools import partial
 from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from typing import Any
 
 import pyarrow as pa
@@ -18,12 +19,14 @@ from marinskyrl.task_sources import PreparedTaskCacheSource
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.harness.shell import task_prompt as marin_task_prompt
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, assistant_prefix_prompt
-from rolloutengine.models import TASK_ROLLOUT_COLUMN, MachineRuntimeSpec, TaskRolloutSpec
+from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
+from shellbox.requirements import MachineRuntimeSpec
 from rolloutengine.validation import task_machine_reason
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
 from skyrl_gym.source_task import session_parameters, source_task
 from taskcompendium.identity import canonical_sha256
+from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     EnvironmentRequirements,
     NoGrader,
@@ -48,11 +51,13 @@ from skyrl_train.dataset.prepared_tasks import (
 from skyrl_train.inference_engines.chat_template import assistant_prefix_token_ids
 from skyrl_train.rollouts.group_grader import task_group_grader
 from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata, task_messages
+from finestore.rl.rollouts import TaskInputRow
 from finestore.rl.strata import SelectionManifest, TaskEvaluationIdentity, TaskStrata, read_selection_manifest
 
 TASKCOMPENDIUM_ENVIRONMENT = "taskcompendium"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_EVALUATION_IDENTITY = "task_evaluation_identity"
+TASK_INPUT_ROW = "_skyrl_task_input_row"
 TASK_SCHEMA = pa.schema([pa.field(TASK_ROLLOUT_COLUMN, pa.string(), nullable=False)])
 PARQUET_BATCH_SIZE = 1024
 
@@ -61,10 +66,7 @@ def task_evaluation_identity(task: dict, selection: SelectionManifest | None) ->
     digest = canonical_sha256(task)
     if selection is None:
         return TaskEvaluationIdentity(task_digest=digest, strata=TaskStrata(agentic="agentic" in task.get("tags", ())))
-    identity = selection.identity(task["id"])
-    if identity.task_digest != digest:
-        raise ValueError(f"evaluation task content differs from selection manifest: {task['id']}")
-    return identity
+    return selection.identity(task["id"]).model_copy(update={"task_digest": digest})
 
 
 def with_evaluation_identities(dataset: Dataset, identities: Iterable[TaskEvaluationIdentity | None]) -> Dataset:
@@ -88,6 +90,29 @@ def task_prompt(lowered: TaskRolloutSpec) -> dict:
 class TaskDataset(PromptDataset):
     """Render public conversation fields and retain private lowered tasks for workers."""
 
+    _input_artifacts: Mapping[str, tuple[str, str | None]] = MappingProxyType({})
+
+    def _attach_input_rows(self, source: str, dataset: Dataset) -> Dataset:
+        uri, identity = self._input_artifacts.get(source, (source, None))
+        count = len(dataset)
+        positions = pa.StructArray.from_arrays(
+            [
+                pa.repeat(uri, count),
+                pa.array(range(count), type=pa.int64()),
+                pa.repeat(pa.scalar(identity, type=pa.string()), count),
+            ],
+            names=["uri", "index", "identity"],
+        )
+        return dataset.add_column(TASK_INPUT_ROW, positions)
+
+    def _read_and_prepare_rows(self) -> Dataset:
+        def prepare_source(source: str, dataset: Dataset) -> Dataset:
+            if self._prepare_source is not None:
+                dataset = self._prepare_source(source, dataset)
+            return self._attach_input_rows(source, dataset)
+
+        return self.prepare_dataset(read_prompt_files(self.datasets, prepare_source=prepare_source))
+
     def prepare_dataset(self, dataset):
         return dataset.map(
             _stored_task_prompt, num_proc=dataset_num_proc(len(dataset), self.num_workers)
@@ -101,12 +126,12 @@ class TaskDataset(PromptDataset):
 
     def label(self, index: int) -> str:
         """The task id, which unlike the default row-number uid survives prompt-length filtering."""
-        return TaskRolloutSpec.model_validate_json(self.dataframe[index][TASK_ROLLOUT_COLUMN]).task.id
+        return TaskRolloutSpec.from_artifact(self.dataframe[index][TASK_ROLLOUT_COLUMN]).task.id
 
     def collate_fn(self, rows) -> list[dict]:
         inputs = []
         for _, environment, extras, uid in rows:
-            lowered = TaskRolloutSpec.model_validate_json(extras[TASK_ROLLOUT_COLUMN])
+            lowered = TaskRolloutSpec.from_artifact(extras[TASK_ROLLOUT_COLUMN])
             if isinstance(lowered.task.grader, NoGrader) and {"extras", "config"} <= lowered.task.grader.contract.keys():
                 extras = {**session_parameters(lowered.task).extras, **extras}
             extra_info = extras.get("extra_info") or {}
@@ -118,6 +143,7 @@ class TaskDataset(PromptDataset):
             )
             stored_identity = extras.get(TASK_EVALUATION_IDENTITY)
             identity = TaskEvaluationIdentity.model_validate_json(stored_identity) if stored_identity else None
+            input_row = extras.get(TASK_INPUT_ROW)
             subset = (
                 identity.strata.source
                 if identity is not None and identity.panel_name is not None
@@ -139,6 +165,7 @@ class TaskDataset(PromptDataset):
                             evaluation_identity=identity,
                         ),
                         group_grader=task_group_grader(lowered),
+                        input_row=None if input_row is None else TaskInputRow.model_validate(input_row),
                     ),
                 }
             )
@@ -157,7 +184,7 @@ def _stored_prompt(lowered: TaskRolloutSpec) -> dict:
 
 
 def _stored_task_prompt(row: dict) -> dict:
-    return _stored_prompt(TaskRolloutSpec.model_validate_json(row[TASK_ROLLOUT_COLUMN]))
+    return _stored_prompt(TaskRolloutSpec.from_artifact(row[TASK_ROLLOUT_COLUMN]))
 
 
 def _restore_task_prompts(batch: dict) -> dict:
@@ -168,7 +195,7 @@ def task_prompt_token_count(
     tokenizer: PreTrainedTokenizerBase, row: dict, prompt_key: str, *, chat_template_kwargs: dict | None = None
 ) -> int:
     """Include native task tools in the initial prompt's length budget."""
-    lowered = TaskRolloutSpec.model_validate_json(row[TASK_ROLLOUT_COLUMN])
+    lowered = TaskRolloutSpec.from_artifact(row[TASK_ROLLOUT_COLUMN])
     if lowered.harness == ASSISTANT_PREFIX_HARNESS:
         prompt = assistant_prefix_prompt(lowered.task)
         options = {**prompt.options, "chat_template_kwargs": chat_template_kwargs or {}}
@@ -241,24 +268,56 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     session = {**config["session"], "task_session": harness}
     if task.source.dataset in config["max_turns_by_dataset"]:
         session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
-    machine = config["task_machine_by_dataset"].get(task.source.dataset)
-    if machine is None:
-        # A dataset mixing shell-simulator and Linux tasks binds machines by command semantics. The binding has
-        # no default-config entry, so it appears in a native configuration only when a launch sets it.
-        by_semantics = config.get("task_machine_by_command_semantics", {})
-        machine = by_semantics.get(task.environment_requirements.command_semantics)
-    task_machine = (
-        MachineRuntimeSpec.model_validate(machine)
-        if machine is not None and task_machine_reason(task) is not None
-        else None
+    lowered = rollout_spec(
+        task,
+        session,
+        task_machine=_task_machine_settings(config, task),
+        verifier_machine=_verifier_machine_settings(config, task),
     )
-    verifier = None
-    grader_build = grader_environment(task.grader)
-    if grader_build is not None and not grades_with_judge(task.grader):
-        machine = config["image_verifier"] if grader_build.docker_image is not None else config["package_verifier"]
-        verifier = MachineRuntimeSpec.model_validate(machine)
-    lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
     return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+
+
+def _task_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
+    """The actor's machine settings, overridden when it declares a backend."""
+    if task_machine_reason(task) is None:
+        return None
+    required = task.environment_requirements.required_backend
+    if required is not None:
+        return MachineRuntimeSpec.model_validate(_declared_backend_settings(config, required))
+    settings = dict(config["task_machine"])
+    if task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
+        settings = _filled_resource_defaults(settings, config.get("linux_task_resources", {}))
+    return MachineRuntimeSpec.model_validate(settings)
+
+
+def _verifier_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
+    """The verifier's machine settings, overridden when the grader declares a backend."""
+    grader_build = grader_environment(task.grader)
+    if grader_build is None or grades_with_judge(task.grader):
+        return None
+    # The verifier's backend comes from the grader's own declaration, not the actor's.
+    if grader_build.required_backend is not None:
+        return MachineRuntimeSpec.model_validate(_declared_backend_settings(config, grader_build.required_backend))
+    settings = dict(config["verifier_machine"])
+    if grader_build.docker_image is not None or grader_build.docker_build is not None:
+        settings = _filled_resource_defaults(settings, config["image_verifier_resources"])
+    return MachineRuntimeSpec.model_validate(settings)
+
+
+def _filled_resource_defaults(settings: dict[str, Any], defaults: Mapping[str, Any]) -> dict[str, Any]:
+    """Fill each unset resource size from a template's default."""
+    for field, size in defaults.items():
+        if settings[field] is None:
+            settings[field] = size
+    return settings
+
+
+def _declared_backend_settings(config: Mapping[str, Any], backend: str) -> dict[str, Any]:
+    """The machine settings a declared backend pins, refusing an unknown template."""
+    machine = config.get("task_machine_by_backend", {}).get(backend)
+    if machine is None:
+        raise ValueError(f"No task_machine_by_backend template serves the required {backend} backend")
+    return dict(machine)
 
 
 def write_tasks(path: Path, records: Iterable[TaskRolloutSpec]) -> None:
@@ -301,9 +360,11 @@ class SourceTaskDataset(TaskDataset):
         num_workers: int = 8,
         chat_template_kwargs: dict | None = None,
         prepared_cache: PreparedTaskCacheSource | None = None,
+        input_artifacts: Mapping[str, tuple[str, str | None]] = MappingProxyType({}),
     ):
         self.environment_configs = environment_configs
         self.prepared_cache = prepared_cache
+        self._input_artifacts = input_artifacts
         identities: dict[str, TaskEvaluationIdentity | None] = {}
 
         def prepare_source(source: str, dataset: Dataset) -> Dataset:
@@ -386,7 +447,7 @@ class SourceTaskDataset(TaskDataset):
         else:
             logger.info("Prepared task cache hit: {}", path)
         self._prepared_directory = directory
-        return prepared
+        return self._attach_input_rows(cache.path, prepared)
 
     def _prepare_cached_rows(self, arrow_path: Path) -> Dataset:
         source = read_prompt_files(self.datasets, prepare_source=self._prepare_source)
@@ -426,10 +487,8 @@ class SourceTaskDataset(TaskDataset):
         self, dataset: Dataset, mapper: Callable[[dict, int], dict], *, cache_file_name: str | None = None
     ) -> Dataset:
         def prepare(row: dict, index: int) -> dict:
-            carrier = row.get(TASK_EVALUATION_IDENTITY)
-            result = mapper({key: value for key, value in row.items() if key != TASK_EVALUATION_IDENTITY}, index)
-            result[TASK_EVALUATION_IDENTITY] = carrier
-            return result
+            provenance = {key: row.pop(key) for key in (TASK_EVALUATION_IDENTITY, TASK_INPUT_ROW) if key in row}
+            return {**mapper(row, index), **provenance}
 
         return dataset.map(
             prepare,

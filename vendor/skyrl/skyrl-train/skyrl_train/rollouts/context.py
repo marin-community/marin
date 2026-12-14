@@ -246,7 +246,12 @@ class TrainingContext:
             ),
             buffer_config,
             start_rollout_buffer(buffer_config),
-            RolloutContentPolicy(admission, selection, report_graders=report_graders),
+            RolloutContentPolicy(
+                admission,
+                selection,
+                report_graders=report_graders,
+                record_diagnostics=bool(config.trainer.rollout_spans),
+            ),
             RolloutRequestSpec.from_config(config),
             workers,
             ObjectStorePayloads(object_store_root) if object_store_root is not None else MemoryPayloads(),
@@ -351,12 +356,7 @@ class TrainingContext:
                 record_generated_work(work, policy_step)
             if self._rollout_spans:
                 for outcome in admission.dispositions:
-                    record_group_disposition(
-                        disposition=outcome.disposition,
-                        tokens=outcome.tokens,
-                        step=self._policy_step,
-                        dwell_seconds=outcome.dwell_seconds,
-                    )
+                    record_group_disposition(outcome, step=self._policy_step)
             record_rollout_buffer(admission.ready_count, self.config.max_untrained_groups)
             if admission.admitted:
                 admitted = tuple(admission.admitted)

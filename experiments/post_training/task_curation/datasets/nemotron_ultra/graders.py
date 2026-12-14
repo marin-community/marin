@@ -19,6 +19,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue
+from shellbox.image import TaskResource
 from taskcompendium.convert.answers import math_type, source_defect, unsupported
 from taskcompendium.convert.code import (
     CODE_GRADER_MEMORY_MB,
@@ -48,8 +49,8 @@ from taskcompendium.models import (
     ProviderRequirement,
     ReasoningMarkupPolicy,
     ResourceGroups,
-    TaskResource,
     TaskSpec,
+    TextMessage,
 )
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
@@ -78,6 +79,7 @@ from verifyit.spec import (
 )
 
 from experiments.post_training.glm import GLM_MODEL
+from experiments.post_training.task_curation.datasets.reasoning_gym.answer_format import reasoning_gym_answer_format
 
 VERIFIER_REVISION = "d8b6e8c163def3660e9d3072c1c174226a1709fa"
 """The NeMo Gym revision whose agents grade the pinned Ultra blends."""
@@ -394,14 +396,51 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
 
 
 def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    return _text_scored(row, context, ("mcqa_simple_agent",), MCQA_GRADE)
+    request = text_request(row.data, ("mcqa_simple_agent",))
+    if isinstance(request, ImportRejection):
+        return request
+    return _scored(row, _unescape_template_braces(request), MCQA_GRADE, context)
+
+
+def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
+    """Unescape the answer regex's doubled braces when the prompt shows single ones.
+
+    Source prompts are filled from ``str.format`` templates, which show ``{{X}}`` as ``{X}``. Some rows wrote
+    ``output_regex`` against the template text, so the regex rejects an answer written as the prompt shows it.
+    """
+    template = request.contract.get("template_metadata")
+    if not isinstance(template, dict):
+        return request
+    pattern = template.get("output_regex")
+    if not isinstance(pattern, str) or r"\{\{" not in pattern:
+        return request
+    if any("{{" in event.content for event in request.context.events if isinstance(event, TextMessage)):
+        return request
+    repaired = pattern.replace(r"\{\{", r"\{").replace(r"\}\}", r"\}")
+    change = NormalizationChange(
+        field="template_metadata.output_regex",
+        reason="Match the single braces the prompt shows; the regex kept its str.format template's doubled braces",
+        original=pattern,
+        replacement=repaired,
+    )
+    contract = {**request.contract, "template_metadata": {**template, "output_regex": repaired}}
+    return replace(request, contract=contract, changes=(*request.changes, change))
 
 
 def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """Score the reply with the Reasoning Gym task its metadata names."""
+    """Attach the scorer and answer instruction for the dataset named in the row."""
     if defect := INVALID_REASONING_GYM_ROWS.get(str(row.data.get("uuid"))):
         return source_defect("invalid_reasoning_gym_ground_truth", defect)
-    return _text_scored(row, context, ("reasoning_gym_simple_agent",), REASONING_GYM_GRADE)
+    request = text_request(row.data, ("reasoning_gym_simple_agent",))
+    if isinstance(request, ImportRejection):
+        return request
+    metadata = request.contract.get("metadata")
+    dataset = metadata.get("source_dataset") if isinstance(metadata, dict) else None
+    if not isinstance(dataset, str) or not dataset:
+        return source_defect("invalid_reasoning_gym_metadata", "A Reasoning Gym entry must name its source dataset")
+    normalized = _scored(row, request, REASONING_GYM_GRADE, context)
+    task = normalized.task.model_copy(update={"answer_format": reasoning_gym_answer_format(dataset)})
+    return replace(normalized, task=task)
 
 
 def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:

@@ -137,8 +137,9 @@ def test_final_profiles_build_primary_and_additional_datasets_without_periodic_e
     original = pq.read_table(primary)
     changed = task.model_copy(update={"tags": ()})
     pq.write_table(pa.table({"task_spec": [changed.model_dump_json()]}), primary)
-    with pytest.raises(ValueError, match="task content differs from selection manifest"):
-        experiment.get_eval_dataset([str(primary)])
+    changed_dataset = experiment.get_eval_dataset([str(primary)])
+    changed_metadata = changed_dataset.collate_fn(list(changed_dataset))[0]["input"].metadata
+    assert changed_metadata.evaluation_identity.task_digest == canonical_sha256(changed.model_dump(mode="json"))
     mismatched = original.set_column(original.schema.get_field_index("family"), "family", pa.array(["wrong-family"]))
     false_label = original.set_column(original.schema.get_field_index("agentic"), "agentic", pa.array([False]))
     membership_path = primary.parent / "validation.parquet"
@@ -179,17 +180,12 @@ def test_evaluation_mean_survives_cancellation_and_completion_order(per_token):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "redact_fields",
-    [None, [], ["response.messages", "verification_result.reason"]],
-    ids=["scores-only", "full-traces", "redacted-traces"],
-)
-async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path, redact_fields):
+@pytest.mark.parametrize("dump_eval_results", [False, True], ids=["scores-only", "full-traces"])
+async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path, dump_eval_results):
     config = get_default_config()
     config.trainer.export_path = str(tmp_path)
-    config.trainer.dump_eval_results = redact_fields is not None
+    config.trainer.dump_eval_results = dump_eval_results
     config.trainer.dump_grader_report = True
-    config.generator.trajectory_retention.redact_fields = redact_fields or []
     config.generator.eval_n_samples_per_prompt = 1
     OmegaConf.update(config, "runtime", {"attempt_id": "eval-attempt", "model": "test-policy"}, force_add=True)
     task = text_task("validation-task")
@@ -239,20 +235,15 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
     } == {"0": [(task.id, 1.0)], "named/0": [(task.id, 1.0)]}
 
     traces = list(iter_evaluation_traces(str(tmp_path), attempt_id="eval-attempt", step=0))
-    if redact_fields is None:
+    if not dump_eval_results:
         assert not traces
         return
     trace, named = traces
     assert (trace.evaluation, named.evaluation) == ("eval/", "eval/named/")
     assert trace.task_id == named.task_id == task.id
-    if redact_fields:
-        assert trace.messages_json is None and trace.verification is None
-        assert trace.input_prompt is None and trace.output_response is None
-        assert trace.prompt_token_ids is None and trace.response_token_ids is None
-    else:
-        assert (trace.prompt_token_ids, trace.response_token_ids) == ([1], [2])
-        assert json.loads(trace.messages_json) == [{"role": "assistant", "content": "answer"}]
-        assert (trace.verification.status, trace.verification.score) == ("verified", 1.0)
+    assert (trace.prompt_token_ids, trace.response_token_ids) == ([1], [2])
+    assert json.loads(trace.messages_json) == [{"role": "assistant", "content": "answer"}]
+    assert (trace.verification.status, trace.verification.score) == ("verified", 1.0)
 
 
 def test_task_timings_survive_projection_concatenation_and_row_selection():
@@ -276,7 +267,7 @@ def test_task_timings_survive_projection_concatenation_and_row_selection():
         )
         inputs.append(
             task_input(
-                lowered_task(task, verifier_backend="local"),
+                lowered_task(task, verifier=True),
                 metric_class="taskcompendium" if index % 2 else "other",
             )
         )
@@ -295,7 +286,7 @@ def test_task_timings_survive_projection_concatenation_and_row_selection():
                         turn,
                         TrainingTransition(done=last, reward=float(last)),
                         i,
-                        (),
+                        i,
                     )
                     for i, last in enumerate((False,) * (turn_count - 1) + (True,))
                 ),

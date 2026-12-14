@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from collections.abc import Mapping
 
-from finestore.rl.run_records import AttemptRecord, write_attempt
+from finestore.rl.run_records import AttemptRecord, RolloutMetadata, write_attempt
 from skyrl_gym.task_factories import EpisodeFactory
 
 from ray.util.placement_group import placement_group, PlacementGroup
@@ -42,8 +42,8 @@ from marinskyrl.runtime_options import (
     RayTeardownOwner,
     WeightSyncTransport,
     inference_engines_required,
-    static_preference_pairs_requested,
 )
+from skyrlrecipe.rules import static_preference_pairs_requested
 from marinskyrl.resource_locator import RolloutModelLoading
 from marinskyrl.task_sources import PreparedTaskCacheSource
 
@@ -311,13 +311,20 @@ class BasePPOExp:
         self._configure_log_level()
         self.tokenizer = self.get_tokenizer()
         model = cfg.trainer.policy.model
-        validate_checkpoint_vocabulary(
+        fingerprint = validate_checkpoint_vocabulary(
             self.tokenizer,
             checkpoint_path=model.path,
             checkpoint_revision=model.get("revision"),
             checkpoint_identity=model.path,
             tokenizer_identity=str(model.tokenizer_path),
             disable_fast_tokenizer=cfg.trainer.disable_fast_tokenizer,
+        )
+        tokenizer_source = cfg.get("runtime", {}).get("tokenizer_source", {})
+        self.rollout_metadata = RolloutMetadata(
+            tokenizer_uri=tokenizer_source.get("uri", model.tokenizer_path),
+            tokenizer_revision=tokenizer_source.get("revision", model.get("tokenizer_revision")),
+            tokenizer_fingerprint=fingerprint,
+            inference_backend=cfg.generator.backend,
         )
         self.train_dataset = self.get_train_dataset()
         self.eval_dataset = self.get_eval_dataset()
@@ -408,7 +415,8 @@ class BasePPOExp:
     def task_dataset(self, data_files):
         from skyrl_train.dataset.tasks import SourceTaskDataset  # noqa: PLC0415
 
-        prepared_cache = self.cfg.get("runtime", {}).get("prepared_task_cache")
+        runtime = self.cfg.get("runtime", {})
+        prepared_cache = runtime.get("prepared_task_cache")
         return SourceTaskDataset(
             datasets=data_files,
             environment_configs=OmegaConf.to_container(self.cfg.environment.task_sessions, resolve=True),
@@ -417,6 +425,9 @@ class BasePPOExp:
             num_workers=8,
             chat_template_kwargs=dict(self.cfg.generator.chat_template_kwargs),
             prepared_cache=None if prepared_cache is None else PreparedTaskCacheSource(**prepared_cache),
+            input_artifacts={
+                path: (uri, identity) for path, (uri, identity) in runtime.get("input_artifacts", {}).items()
+            },
         )
 
     def get_eval_dataset(self, data_files: list[str] | None = None):
@@ -611,6 +622,7 @@ class BasePPOExp:
             experiment_name=self.cfg.trainer.run_name,
             backends=self.cfg.trainer.logger,
             config=self.cfg,
+            rollout_metadata=self.rollout_metadata,
         )
 
     def _setup_trainer(self, tracker):

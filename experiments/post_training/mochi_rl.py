@@ -4,6 +4,7 @@
 """Run reinforcement learning from the production Mochi SFT export."""
 
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 
 from marin.execution.lazy import ArtifactStep
@@ -22,9 +23,9 @@ from experiments.post_training.mochi_assets import (
 from experiments.post_training.rl_agentic_recipe import agentic_limits, agentic_preset
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
-    SAMPLED_TRAJECTORIES,
     STOP_TOKEN_IDS,
     UPDATE_SECONDS_METRIC,
+    BatchMix,
     Evaluation,
     Layout,
     Metric,
@@ -33,8 +34,10 @@ from experiments.post_training.rl_presets import (
     Recipe,
     Training,
     WindowStatistic,
+    curriculum_preset,
 )
 from experiments.post_training.task_curation.selection import VALIDATION_FILENAME
+from experiments.post_training.task_sets import task_set_ref
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
 _MODEL = ArtifactHfModel(
@@ -97,6 +100,9 @@ THREE_RACK = replace(
     ),
 )
 
+# FULL_AND_PIECEWISE replays one full graph for capturable uniform decode batches and runs prefill and mixed
+# batches piecewise. The pinned vLLM wheel keeps CUDA graphs for ShortConv models only when
+# vllm::grug_moe_short_conv is in splitting_ops; otherwise it runs them without graphs.
 _SPLITTING_OPS = ("vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv")
 _ONE_TURN = RL_TRAINING_BASE.merge(
     RecipePatch(
@@ -144,12 +150,12 @@ _ONE_TURN = RL_TRAINING_BASE.merge(
             ),
             engine_init_kwargs={
                 "model_loader_extra_config": {"distributed": False, "concurrency": 4, "memory_limit": 8 * 1024**3},
-                "compilation_config": {"mode": 3, "cudagraph_mode": "PIECEWISE", "splitting_ops": _SPLITTING_OPS},
+                "compilation_config": {
+                    "mode": 3,
+                    "cudagraph_mode": "FULL_AND_PIECEWISE",
+                    "splitting_ops": _SPLITTING_OPS,
+                },
             },
-            trajectory_retention=SAMPLED_TRAJECTORIES.replace(
-                max_bytes_per_step=64 * 1024**2,
-                max_bytes_per_run=512 * 1024**2,
-            ),
         ),
         trajectory_runner=sections.TrajectoryRunner(
             rollout_workers=sections.RolloutWorkers(num_workers=32, cpus_per_worker=2, start_interval_seconds=0)
@@ -212,20 +218,21 @@ _AGENTIC_LIMITS = agentic_limits(
 )
 
 
+_TRAIN_LONG_UPDATES = 120
 _TRAIN_LONG = Preset(
     name="train-long",
     recipe=Recipe(layout=ONE_RACK, fixed_reply_tokens=None, config=_ONE_TURN),
-    updates=10_000,
-    measured=range(1, 10_001),
+    updates=_TRAIN_LONG_UPDATES,
+    measured=range(1, _TRAIN_LONG_UPDATES + 1),
     tasks_input="optional",
     accepts_settings=True,
     accepts_init=True,
     checkpoints="none",
     data_settings=frozenset({"shuffle"}),
-    tasks="snowball-100k@2026.11.25.1",
+    tasks=task_set_ref("snowball-100k"),
     model=_MODEL,
     speculative_decoding_model=_DSPARK,
-    held_out_tasks="eval-lite@2026.11.25.1",
+    held_out_tasks=task_set_ref("eval-lite", "eval_lite"),
     evaluations=(_EVALUATION,),
     seed=20261020,
     sample_namespace="datasets/mochi-rl",
@@ -266,7 +273,25 @@ _LEARNING_MEDIUM = replace(
     objectives=(_LEARNING_SCORE,),
 )
 
-_TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", limits=_AGENTIC_LIMITS)
+# Agentic updates and their checkpoint cohorts take about an hour, so 30 updates fit the 48-hour job.
+_AGENTIC_UPDATES = 30
+_TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", limits=_AGENTIC_LIMITS).with_updates(
+    _AGENTIC_UPDATES
+)
+
+# Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
+_BIG_MOCHI_GROUPS = {
+    "calibforge": 6,
+    "goedel": 5,
+    "if_calendar": 4,
+    "ifeval": 4,
+    "polaris": 6,
+    "reasoning_gym": 4,
+    "stem_mcqa_rima": 3,
+}
+_BIG_MOCHI_BATCH_MIX = BatchMix(
+    {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
+)
 
 MOCHI = ModelPresets(
     model="mochi",
@@ -278,7 +303,18 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
-        agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS),
+        replace(_TRAIN_LONG_AGENTIC, name="train-long-agentic-big-mochi", batch_mix=_BIG_MOCHI_BATCH_MIX),
+        agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(
+            _AGENTIC_UPDATES
+        ),
+        # 72 * 32 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
+        curriculum_preset(
+            _TRAIN_LONG_AGENTIC.with_updates(72),
+            name="train-long-agentic-curriculum",
+            holdout=200,
+            every=3,
+            window=3,
+        ),
     ),
     namespace="mochi-rl",
     default_export_marker=MODEL_MANIFEST_FILENAME,

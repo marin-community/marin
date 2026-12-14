@@ -2,11 +2,17 @@
 
 Open `/hublot/` in Marina and enter an exact Finelog run ID, Iris job path, or
 execution UID. A link with `?run=<execution-id>` opens the recorded run.
-Use the time bar to select a portion of it. Hublot searches the last seven
-days on the Marin Finelog hub and offers a UTC start date when lookup fails.
-Links opened with a date keep it in the URL. If a name matches multiple
-executions, choose one by cluster and job. The time bar controls the chart
-range.
+Hublot searches the last seven days on the Marin Finelog hub. For older
+execution UIDs, it uses retained Iris attempt records to find a run's SkyRL
+telemetry. Iris began writing these records in November 2026. Coverage varies
+by cluster. If automatic lookup fails, try the run's UTC start date. Links
+opened with a date keep it in the URL. If a name matches multiple executions,
+choose one by cluster and job. The time bar controls the chart range.
+
+For active runs, **Overview** checks Finelog every 15 seconds. The dot beside
+**Live** turns into a spinner during each check. Select a time range or pause
+to inspect it. Choose **Follow latest** to resume. **Stale** means a read
+failed, a check is overdue or telemetry has gone quiet.
 
 Select a stage or stream to open its inspector. Select a batch wait in the
 Trainer card to focus the shared time range. Inference shows request counts,
@@ -17,11 +23,48 @@ The graph samples fleet request counts and token rates automatically for the
 selected time range. The Inference chart reuses those counts and samples timing
 or KV cache usage when you select that tab. Each sampled point covers up to
 30 seconds. Hublot also loads detail for every chart in the selected range,
-including charts you have yet to open. The bar at the bottom shows overall
-progress. Select **Load detail** to move a chart ahead of background reads.
+including charts you have yet to open. The progress bar appears when you
+open a run, select a new range or request detail. Select **Load detail**
+to move a chart ahead of background reads.
 Select ten minutes or less for 10-second points and per-engine charts.
 Checkpoint and evaluation bands use the trainer's logged timer names and durations.
 White chart backgrounds mark gaps between recorded phases.
+
+## Rollouts
+
+**Rollouts** checks the archive every 10 seconds while you follow an active
+run. An attempt may finish long before it appears here. The worker can wait
+for the other samples in its group and for grading before saving the group.
+
+Moving over the rows or using the table pauses updates. A shared link opens
+the saved snapshot. Choose **Follow latest** to resume, or **Check latest**
+to refresh a filtered or paged view once. After training ends, use **Check
+latest** to pick up late attempts. **Columns** saves your choices in this
+browser. If the browser blocks storage, the choices last until you leave the tab.
+
+Select **By task** to find repeated failures. Each row
+shows how many attempts failed and how many were retries. Hublot groups
+attempts by task ID and lists training and each evaluation separately.
+Failures include recorded errors, infrastructure failures, invalid tasks and
+invalid submissions. The table shows how many failures were invalid submissions.
+A zero reward or a missing grade alone doesn't count as a failure.
+
+Select a task to compare its samples. Retries share a sample number with
+the first attempt. Open an attempt to read the messages, tool calls or
+recorded error. **Copy link** includes the archive snapshot and the selected
+message. The back links restore the page, sort and search.
+
+**Generated tokens** adds up the tokens in all replies for one attempt.
+**Longest response (tokens)** counts the tokens in its longest reply.
+When the archive includes
+`timing/conversation`, Hublot shows the time from the first model call
+through the last, including gaps between turns and excluding final grading.
+A dash means the attempt has no measurement. Some runs record time only
+for the final attempt of each sample.
+
+Search checks prompts, replies, tool calls and results across all pages.
+When you select a task, search results include only its attempts.
+Select a match to open the exact field in the stored JSON.
 
 ## Finelog reads
 
@@ -66,17 +109,20 @@ changing a signal. The app build checks the generated Python contract.
 ```sh
 npm --prefix infra/marina/apps/hublot/web test
 uv run --package marin-marina --group test pytest infra/marina/apps/hublot/tests
-HUBLOT_FINELOG_URL=iap+https://iris.oa.dev/proxy/system.log-server \
+HUBLOT_FINELOG_URL=cf-access+https://iris.oa.dev/proxy/system.log-server \
   uv run marina release infra/marina/apps/hublot --local
 ```
 
-The loopback preview uses your cached Marin IAP login for Finelog. Open
-`/hublot/` at the printed origin. In production, the app uses the Marina
+The loopback preview uses your cached Iris login for Finelog. For S3 archives,
+mint and export temporary credentials before starting the preview. Follow the
+[CoreWeave login guide](../../../../docs/ops/coreweave-user-migration.md).
+Open `/hublot/` at the printed origin. In production, the app uses the Marina
 service identity and VPC path to the internal Finelog hub, as Zephyr does.
 
 A Marina operator can register the named app after merge using the normal
-application release from a clean current-main checkout. This uses the existing
-runtime and its Finelog access.
+application release from a clean current-main checkout. For Rollouts, first
+verify that the deployed Marina runtime includes FineStore's projected scan and
+that Marina's storage identity can read the archive prefixes users will browse.
 
 ```sh
 uv run marina release infra/marina/apps/hublot --base-version 0
