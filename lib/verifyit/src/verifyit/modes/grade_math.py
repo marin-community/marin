@@ -177,6 +177,11 @@ def _math_verify_parse(text: str, extraction_config: Sequence[object] | None = N
     return parse(text, extraction_config=unitless, **kwargs)
 
 
+def _prepare_math_latex(text: str) -> str:
+    # Keep the full integer argument when the LaTeX normalizer repairs adjacent operators.
+    return UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, strip_math_delimiters(text))
+
+
 def _parse(text: str, strip_units: bool) -> list:
     """Parse a candidate as anchored LaTeX, else as written."""
     from math_verify.parser import ExprExtractionConfig, LatexExtractionConfig  # noqa: PLC0415
@@ -186,7 +191,7 @@ def _parse(text: str, strip_units: bool) -> list:
     if not strip_units:
         latex = replace(latex, normalization_config=replace(latex.normalization_config, units=False))
     extraction_config = [latex, ExprExtractionConfig()]
-    value = UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, strip_math_delimiters(text))
+    value = _prepare_math_latex(text)
     return _math_verify_parse(
         f"${value}$",
         extraction_config=extraction_config,
@@ -221,11 +226,8 @@ def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, b
     from latex2sympy2_extended import normalize_latex  # noqa: PLC0415
     from math_verify.parser import LatexExtractionConfig  # noqa: PLC0415
 
-    value = strip_math_delimiters(text)
-    # Keep the full integer argument when the LaTeX normalizer repairs adjacent operators.
-    value = UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, value)
     # Normalization would otherwise leave a dangling exponent before an ordinal text group.
-    value = ORDINAL_SUFFIX.sub(r"\1", value)
+    value = ORDINAL_SUFFIX.sub(r"\1", _prepare_math_latex(text))
     text_groups = list(NON_CONNECTOR_TEXT_GROUP.finditer(value))
     symbolic_text_group = False
     if re.search(r"(?<!\\)\$", value) or any(delimiter in value for delimiter in (r"\(", r"\)", r"\[", r"\]")):
@@ -344,29 +346,29 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
     )
 
 
-def _scalar_equation_sides_match(sides: tuple[Any, Any, Any, Any]) -> bool:
+def _scalar_equation_residuals_match(sides: tuple[object, object, object, object]) -> bool:
     from sympy import Add, Dummy, Expr, Float, Limit, Rational, acos, pi, simplify  # noqa: PLC0415
 
-    if not all(isinstance(side, Expr) for side in sides):
-        return False
-    # Preserve each distinct limit as a symbolic quantity through simplification.
-    # Convert finite decimals exactly before removing a common rational factor.
-    atoms = {atom for side in sides for atom in side.atoms(Limit, Float)}
-    replacements = {}
-    for atom in atoms:
-        if isinstance(atom, Limit):
-            replacements[atom] = Dummy()
-        elif atom.is_finite:
-            try:
+    def exact_atoms(expressions: tuple[Expr, ...]) -> tuple[Expr, ...]:
+        # Keep distinct limits opaque and convert finite decimals before removing rational content.
+        atoms = {atom for expression in expressions for atom in expression.atoms(Limit, Float)}
+        replacements = {}
+        for atom in atoms:
+            if isinstance(atom, Limit):
+                replacements[atom] = Dummy()
+            elif isinstance(atom, Float) and atom.is_finite:
                 value = numeric_literal(str(atom))
-            except ValueError:
-                return False
-            replacements[atom] = Rational(value.numerator, value.denominator)
-    if replacements:
-        sides = tuple(side.xreplace(replacements) for side in sides)
-    if not all(side.is_commutative for side in sides):
+                replacements[atom] = Rational(value.numerator, value.denominator)
+        return tuple(expression.xreplace(replacements) for expression in expressions) if replacements else expressions
+
+    match sides:
+        case (Expr() as reference_left, Expr() as reference_right, Expr() as candidate_left, Expr() as candidate_right):
+            normalized = exact_atoms((reference_left, reference_right, candidate_left, candidate_right))
+        case _:
+            return False
+    if not all(side.is_commutative for side in normalized):
         return False
-    gold_left, gold_right, target_left, target_right = sides
+    gold_left, gold_right, target_left, target_right = normalized
     gold_gap = Add(gold_left, -gold_right)
     target_gap = Add(target_left, -target_right)
     if gold_gap.free_symbols and target_gap.free_symbols:
@@ -406,8 +408,8 @@ def _compare_equations(gold: object, target: object) -> bool | None:
         if all(isinstance(side, MatrixBase) for side in sides):
             if len({side.shape for side in sides}) != 1:
                 return False
-            return all(_scalar_equation_sides_match(entries) for entries in zip(*sides, strict=True))
-        return _scalar_equation_sides_match(sides)
+            return all(_scalar_equation_residuals_match(entries) for entries in zip(*sides, strict=True))
+        return _scalar_equation_residuals_match(sides)
 
     return compare()
 
