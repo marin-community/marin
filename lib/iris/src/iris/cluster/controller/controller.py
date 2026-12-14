@@ -228,7 +228,8 @@ def with_task_token(
         return request
     stamped = job_pb2.RunTaskRequest()
     stamped.CopyFrom(request)
-    stamped.task_token = auth.jwt_manager.create_task_token(job_id)
+    # A per-job template has no attempt, so its token stays unbound.
+    stamped.task_token = auth.jwt_manager.create_task_token(job_id, attempt_uid=request.attempt_uid or None)
     return stamped
 
 

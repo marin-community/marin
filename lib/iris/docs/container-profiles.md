@@ -389,6 +389,12 @@ valid for 30 days and not revocable. A running container's token is never
 refreshed: an attempt that outlives it loses controller access, the same
 limit the worker token has. Under null auth no token is minted.
 
+On the Kubernetes backend, the token also names its attempt in an
+`attempt_uid` claim. `MintStorageCredentials` accepts a task token only while
+that attempt is active, so a finished run's token cannot mint storage keys
+after a new job reuses its name. Worker-fleet tokens name no attempt and
+cannot mint storage keys.
+
 ## Cluster network trust
 
 The controller still trusts its network. Every production cluster lists the

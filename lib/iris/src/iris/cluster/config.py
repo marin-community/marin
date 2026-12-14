@@ -28,7 +28,12 @@ from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, field_validator, model_validator
-from rigging.cw_oidc import DEFAULT_CW_OBJECT_ENDPOINT, DEFAULT_CW_ORG_ID, DEFAULT_CW_TTL_SECONDS
+from rigging.cw_oidc import (
+    DEFAULT_CW_OBJECT_ENDPOINT,
+    DEFAULT_CW_ORG_ID,
+    DEFAULT_CW_TTL_SECONDS,
+    DEFAULT_K8S_SA_TOKEN_PATH,
+)
 from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.secrets import (
     as_secret_spec,
@@ -666,17 +671,31 @@ class CfAccessAuthConfig(_Config):
     unprovisioned_role: UserRole | None = None
 
 
+# The controller pod mounts its OpenBao login token here when
+# ``storage_credentials_broker.k8s_auth_audience`` is set.
+OPENBAO_SA_TOKEN_PATH = Path("/var/run/secrets/openbao/token")
+
+
 class StorageCredentialsBrokerConfig(_Config):
     """OpenBao OIDC -> CoreWeave WIF storage credential broker settings."""
 
     openbao_addr: str = ""
     k8s_auth_mount: str = "kubernetes"
     k8s_auth_role: str = ""
+    # Audience of a projected service account token for OpenBao ``jwt`` auth,
+    # which remote CoreWeave spokes use. Empty logs in with the default pod
+    # token through OpenBao Kubernetes auth.
+    k8s_auth_audience: str = ""
     cw_object_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT
     cw_org_id: str = DEFAULT_CW_ORG_ID
     default_oidc_role: str = "cw-task-user"
     user_oidc_roles: dict[str, str] = Field(default_factory=dict)
     ttl_seconds: int = DEFAULT_CW_TTL_SECONDS
+
+    @property
+    def sa_token_path(self) -> Path:
+        """Service account token that the broker logs in to OpenBao with."""
+        return OPENBAO_SA_TOKEN_PATH if self.k8s_auth_audience else DEFAULT_K8S_SA_TOKEN_PATH
 
     @field_validator("ttl_seconds")
     @classmethod
