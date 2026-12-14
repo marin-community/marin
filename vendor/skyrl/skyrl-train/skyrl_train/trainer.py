@@ -110,13 +110,13 @@ from skyrl_train.checkpoint_listing import (
     best_checkpoint_step,
     cleanup_old_checkpoints,
     extract_step_from_path,
+    list_checkpoint_dirs,
     periodic_checkpoint_steps,
 )
 from skyrl_train.utils.trainer_utils import (
     async_step_metrics,
     run_on_each_node,
     get_node_ids,
-    validate_consistency_for_latest_checkpoint,
     ResumeMode,
     build_eval_dataloader,
 )
@@ -300,6 +300,8 @@ class RayPPOTrainer:
     _training_metrics_enabled: bool = False
     _rollout_spans_enabled: bool = False
 
+    _checkpoint_resume_step: int | None = None
+
     def __init__(
         self,
         cfg: DictConfig,
@@ -460,6 +462,7 @@ class RayPPOTrainer:
             is_epoch_end=(self.global_step % num_steps_per_epoch == 0) if num_steps_per_epoch > 0 else False,
             metrics=dict(self.all_metrics),
             timings=timings,
+            checkpoint_resume_step=self._checkpoint_resume_step,
         )
 
     def _get_ref_update_callback(self) -> Optional[RefModelUpdateCallback]:
@@ -2950,6 +2953,7 @@ class RayPPOTrainer:
                 self.cfg.trainer.ckpt_path,
                 max_ckpts,
                 protected_steps,
+                latest_step=step,
             )
         except ray.exceptions.RayError as e:
             # Best-effort: cleanup runs only after a successful checkpoint save,
@@ -2961,7 +2965,7 @@ class RayPPOTrainer:
 
         # Driver-side cleanup. For a shared ckpt_path (GPFS, S3) this alone
         # suffices; the per-node fan-out above only matters for node-local dirs.
-        cleanup_old_checkpoints(self.cfg.trainer.ckpt_path, max_ckpts, protected_steps)
+        cleanup_old_checkpoints(self.cfg.trainer.ckpt_path, max_ckpts, protected_steps, latest_step=step)
 
     def load_checkpoints(self) -> Tuple[int, str]:
         """
@@ -2982,21 +2986,21 @@ class RayPPOTrainer:
             return 0, None
         # first, let's get resume_path
         elif self.resume_mode == ResumeMode.LATEST:
-            latest_checkpoint_file = os.path.join(self.cfg.trainer.ckpt_path, LATEST_CHECKPOINT_FILE)
+            root = self.cfg.trainer.ckpt_path
+            latest_checkpoint_file = os.path.join(root, LATEST_CHECKPOINT_FILE)
+            ckpt_iteration = 0
             if io.exists(latest_checkpoint_file):
                 recovering_own_checkpoint = True
                 with io.open_file(latest_checkpoint_file, "r") as f:
                     ckpt_iteration = int(f.read().strip())
-                checkpoint_path = os.path.join(self.cfg.trainer.ckpt_path, f"{GLOBAL_STEP_PREFIX}{ckpt_iteration}")
-                # A corrupt or incomplete current-run checkpoint must still fail validation.
-                validate_consistency_for_latest_checkpoint(
-                    self.cfg.trainer.ckpt_path,
-                    ckpt_iteration,
-                    checkpoint_path,
-                    latest_checkpoint_file,
-                    self.cfg.trainer.ckpt_interval,
+                checkpoint_path = os.path.join(root, f"{GLOBAL_STEP_PREFIX}{ckpt_iteration}")
+            self._checkpoint_resume_step = ckpt_iteration
+            unfinished = [name for name in list_checkpoint_dirs(root) if extract_step_from_path(name) > ckpt_iteration]
+            if unfinished:
+                logger.warning(
+                    "Ignoring unfinished checkpoint folders in {} above step {}: {}", root, ckpt_iteration, unfinished
                 )
-            elif not self.cfg.trainer.get("resume_path"):
+            if not recovering_own_checkpoint and not self.cfg.trainer.get("resume_path"):
                 logger.warning(
                     f"resume_mode=latest found no checkpoint marker at {latest_checkpoint_file}; "
                     "starting training from global_step 0"

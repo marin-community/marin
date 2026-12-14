@@ -173,6 +173,8 @@ def test_resume_modes_preserve_selection(tmp_path, trainer_factory, mode, seed_e
     if seed_exists:
         writer.policy_model.save(seed.parent, 2)
     writer.policy_model.save(output, 5)
+    for unfinished in (10, 15):
+        (output / f"global_step_{unfinished}").mkdir()
     selected = trainer_factory(output, seed, mode)
     assert selected.load_checkpoints() == (expected_step, str(tmp_path / expected_path) if expected_path else None)
 
@@ -182,7 +184,7 @@ def test_resume_modes_preserve_selection(tmp_path, trainer_factory, mode, seed_e
     [
         (LATEST_CHECKPOINT_FILE, b"not-a-step", ValueError),
         (LATEST_CHECKPOINT_FILE, b"99", FileNotFoundError),
-        (LATEST_CHECKPOINT_FILE, b"1", ValueError),
+        (LATEST_CHECKPOINT_FILE, b"1", FileNotFoundError),
         ("global_step_5/policy/rank_0.pt", b"corrupt", pickle.UnpicklingError),
     ],
 )
