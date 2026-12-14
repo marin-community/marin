@@ -29,6 +29,28 @@ from experiments.post_training.mochi_levanter.objective import PolicyConfig
 from experiments.post_training.mochi_levanter.replay import ReplayRow, pack_replay
 
 
+def test_offline_ppo_requires_every_layer_only_for_scored_actions():
+    model = GrugModelConfig(vocab_size=32, num_layers=2, num_experts=4, num_experts_per_token=2)
+    row = ReplayRow(
+        tokens=np.array([1, 2, 3, 4, 5]),
+        loss_mask=np.array([1, 0, 1]),
+        advantages=np.array([1.0, 0.0, -1.0]),
+        rollout_logprobs=np.array([-1.0, 0.0, -2.0]),
+        replay_experts=np.array([[[0, 1], [2, 3]], [[1, 3], [0, 0]], [[2, 0], [1, 3]]]),
+    )
+    with use_cpu_devices(1):
+        mesh = compact_grug_mesh()
+        batch = pack_replay([row], sequence_length=8, batch_multiple=1, model=model)
+        placed = put_batch(batch, mesh, microbatch_rows=1)
+        assert placed.replay_experts is not None
+        np.testing.assert_array_equal(placed.replay_experts[0, 0, 1:4], row.replay_experts)
+
+        scored = replace(row, loss_mask=np.ones(3))
+        batch = pack_replay([scored], sequence_length=8, batch_multiple=1, model=model)
+        with pytest.raises(ValueError, match="Missing expert routes"):
+            put_batch(batch, mesh, microbatch_rows=1)
+
+
 @pytest.mark.multidevice
 def test_layerwise_cast_matches_full_bf16_cast_with_replayed_and_native_routes():
     config = GrugModelConfig(

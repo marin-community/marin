@@ -30,6 +30,11 @@ class PackedBatch(NamedTuple):
     score_behavior_logprobs: np.ndarray | None = None
     score_old_logprobs: np.ndarray | None = None
 
+    def require_replay_routes(self) -> None:
+        """A missing layer makes the model use native routing for the entire token."""
+        if self.replay_experts is None or not self.replay_experts.any(axis=-1)[self.loss_mask > 0].all():
+            raise ValueError("Missing expert routes at a trainable position")
+
 
 def _check_token_ids(ids: np.ndarray, vocab_size: int) -> None:
     if not np.issubdtype(ids.dtype, np.integer) or np.any(ids < 0) or np.any(ids >= vocab_size):
@@ -115,8 +120,7 @@ def pack_rank(shard: RankBatch, *, model: GrugModelConfig, context_rank: int, co
     if not 0 < shard.sequence_length <= model.max_seq_len:
         raise ValueError("Host packing width exceeds model context")
     batch = _pack_groups(shard, model=model, pad_id=0)
-    if batch.replay_experts is None or not batch.replay_experts.any(axis=-1)[batch.loss_mask > 0].all():
-        raise ValueError("Missing expert routes at a trainable position")
+    batch.require_replay_routes()
     return PackedBatch(*(None if array is None else array[:, None] for array in batch))
 
 

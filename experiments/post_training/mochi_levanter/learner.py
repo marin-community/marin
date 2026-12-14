@@ -56,6 +56,8 @@ def put_batch(batch: PackedBatch, mesh: Mesh, *, microbatch_rows: int) -> Packed
         raise ValueError("Packed rows must tile the learner's accumulation, expert and context axes")
     if not (np.isfinite(batch.loss_mask).all() and (batch.loss_mask >= 0).all() and batch.loss_mask.sum() > 0):
         raise ValueError("A training batch needs finite nonnegative weights and a positive denominator")
+    if batch.advantages is not None:
+        batch.require_replay_routes()
 
     def place(array):
         shape = (rows // microbatch_rows, microbatch_rows, *array.shape[1:])
