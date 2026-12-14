@@ -19,6 +19,11 @@ KERNEL_TIMEOUT_EXIT_CODE = 124
 KERNEL_TERMINATED_EXIT_CODE = 125
 
 
+class ExecutionTimeout(BaseException):
+    """The deadline of one cell. It is not an ``Exception``, so ``except Exception`` or
+    ``except TimeoutError`` in the cell cannot hide it and let the cell run on."""
+
+
 class BoundedOutput(io.TextIOBase):
     def __init__(self, limit: int):
         self.limit = limit
@@ -99,7 +104,7 @@ def serve(directory: Path, memory_bytes: int | None) -> None:
     def execution_timeout(signum, frame):
         nonlocal timed_out
         timed_out = True
-        raise TimeoutError("Python execution timed out")
+        raise ExecutionTimeout("Python execution timed out")
 
     signal.signal(signal.SIGALRM, execution_timeout)
     with socket.socket(socket.AF_UNIX) as server:
