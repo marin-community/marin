@@ -434,7 +434,7 @@ def test_daytona_large_argument_preserves_process_contract(tmp_path: Path, shell
 
 class LocalDaytona:
     def __init__(self):
-        self.sandbox = SimpleNamespace(id="fixture", fs=LocalFiles(), process=LocalProcess())
+        self.sandbox = SimpleNamespace(id="fixture", runner_id=None, fs=LocalFiles(), process=LocalProcess())
         self.deleted = False
         self.closed = False
         self.params = None
@@ -455,10 +455,11 @@ class LocalDaytona:
             raise DaytonaNotFoundError("Sandbox does not exist", status_code=404)
         return self.sandbox
 
-    async def delete(self, sandbox):
+    async def delete(self, sandbox, *, wait=False):
         assert sandbox is self.sandbox
         await sandbox.process.close()
         self.deleted = True
+        self.waited_for_delete = wait
 
     async def __aenter__(self):
         return self
@@ -472,7 +473,7 @@ class FailedDeletion(LocalDaytona):
         super().__init__()
         self.failure = failure
 
-    async def delete(self, sandbox):
+    async def delete(self, sandbox, *, wait=False):
         await sandbox.process.close()
         raise self.failure
 
@@ -810,15 +811,68 @@ def test_daytona_offline_machine_waits_for_its_network_policy_to_apply() -> None
     assert asyncio.run(scenario()) == 3
 
 
-@pytest.mark.parametrize("answer", ["OPEN\n", "NO_PROBE\n"])
+@pytest.mark.parametrize("image_build", list(DaytonaImageBuild))
+@pytest.mark.parametrize("last_answer", ["CLOSED", "OPEN"])
 @pytest.mark.requires_host_setsid
-def test_daytona_offline_machine_with_egress_is_deleted_before_use(monkeypatch, answer: str) -> None:
+def test_daytona_replaces_only_persistently_open_starts(monkeypatch, caplog, image_build, last_answer):
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    clients = []
+
+    def new_client():
+        if clients:
+            assert clients[-1].deleted and clients[-1].waited_for_delete and clients[-1].closed
+        client = LocalDaytona()
+        client.sandbox.runner_id = f"runner-{len(clients)}"
+        client.sandbox.process = EgressProbes(("OPEN", "OPEN", last_answer)[len(clients)])
+        clients.append(client)
+        return client
+
+    async def scenario():
+        factory = DaytonaMachineFactory(new_client, image_build=image_build)
+        spec = MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
+        if last_answer == "OPEN":
+            with pytest.raises(MachineOperationFailed, match="OPEN"):
+                await factory.create(spec)
+        else:
+            machine = await factory.create(spec)
+            try:
+                assert machine.sandbox is clients[2].sandbox
+                assert not clients[2].deleted
+            finally:
+                await machine.close()
+
+    asyncio.run(scenario())
+    assert len({client.params.name for client in clients}) == 3
+    assert all(client.deleted and client.closed for client in clients)
+    assert all(client.params.network_allow_list == daytona_machine.CUTOFF_ALLOW_LIST for client in clients)
+    for index in range(3 if last_answer == "OPEN" else 2):
+        assert f"runner_id=runner-{index} probe=OPEN" in caplog.text
+
+
+@pytest.mark.parametrize(("answer", "exit_code"), [("NO_PROBE", 0), ("OPEN", None), ("OPEN", 1)])
+@pytest.mark.requires_host_setsid
+def test_daytona_inconclusive_probe_fails_without_replacement(monkeypatch, answer, exit_code):
     monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
     client = LocalDaytona()
-    client.sandbox.process = EgressProbes(answer)
-    with pytest.raises(MachineOperationFailed, match=answer.strip()):
-        asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+    client.sandbox.process = EgressProbes(answer, exit_code=exit_code)
+    factory = DaytonaMachineFactory(lambda: client)
+    with pytest.raises(MachineOperationFailed, match=answer):
+        asyncio.run(factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+    assert client.sandbox.process.probes == 1
     assert client.deleted and client.closed
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_failed_deletion_stops_open_egress_replacement(monkeypatch):
+    monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
+    client = FailedDeletion(DaytonaError("Deletion refused", status_code=403))
+    client.sandbox.process = EgressProbes("OPEN")
+    factory = DaytonaMachineFactory(lambda: client)
+    with pytest.raises(MachineOperationFailed) as failed:
+        asyncio.run(factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+    assert failed.value.failure.provider_status_code == 403
+    assert client.sandbox.process.probes == 1
+    assert client.closed
 
 
 @pytest.mark.requires_host_setsid

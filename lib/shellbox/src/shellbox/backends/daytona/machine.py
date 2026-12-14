@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
+from types import TracebackType
 
 from daytona import (
     AsyncDaytona,
@@ -122,6 +123,7 @@ CUTOFF_ALLOW_LIST = "192.0.2.0/24"
 OFFLINE_NETWORK: Mapping[str, str | bool] = {"network_allow_list": CUTOFF_ALLOW_LIST}
 CUTOFF_TIMEOUT = 60.0
 CUTOFF_POLL = 5.0
+OPEN_EGRESS_RETRIES = 2
 PROBE_OPEN = "OPEN"
 PROBE_CLOSED = "CLOSED"
 PROBE_UNAVAILABLE = "NO_PROBE"
@@ -238,7 +240,11 @@ async def _stop_keepalive(task: asyncio.Task[None]) -> None:
         await task
 
 
-async def _delete_named_sandbox(client: AsyncDaytona, name: str) -> None:
+class _OpenEgress(MachineOperationFailed):
+    """The last completed probe still reached the public network after the cutoff window."""
+
+
+async def _delete_named_sandbox(client: AsyncDaytona, name: str, *, open_egress: bool = False) -> None:
     """Delete the sandbox, retrying gateway errors and state changes until the interrupt deadline.
 
     When the deadline expires, raise the last retried provider error rather than a bare timeout.
@@ -250,7 +256,17 @@ async def _delete_named_sandbox(client: AsyncDaytona, name: str) -> None:
             while True:
                 try:
                     sandbox = await client.get(name)
-                    await client.delete(sandbox)
+                    if open_egress:
+                        # A fresh lookup includes the runner assigned after the create response.
+                        logger.warning(
+                            "Discarding offline Daytona sandbox=%s runner_id=%s probe=%s",
+                            sandbox.id,
+                            sandbox.runner_id,
+                            PROBE_OPEN,
+                        )
+                        await client.delete(sandbox, wait=True)
+                    else:
+                        await client.delete(sandbox)
                     return
                 except DaytonaNotFoundError:
                     return
@@ -916,9 +932,10 @@ async def _require_no_egress(sandbox: AsyncSandbox) -> None:
         await asyncio.sleep(CUTOFF_POLL)
     # The SDK reports a missing exit status as None, which is not a completed probe.
     if probe.exit_code != 0 or answer != PROBE_CLOSED:
-        raise MachineOperationFailed(
-            f"The Daytona sandbox has egress although its network is blocked: {probe.result.strip()!r}"
-        )
+        message = f"The Daytona sandbox has egress although its network is blocked: {probe.result.strip()!r}"
+        if probe.exit_code == 0 and answer == PROBE_OPEN:
+            raise _OpenEgress(message)
+        raise MachineOperationFailed(message)
 
 
 async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
@@ -1017,11 +1034,25 @@ class DaytonaMachineFactory(MachineFactory):
 
     @machine_errors("create")
     async def create(self, spec: MachineSpec) -> DaytonaMachine:
+        timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        retries = 0
+        while True:
+            try:
+                return await self._create_once(spec, timeout, deadline)
+            except _OpenEgress:
+                # Only replace a sandbox before it has been handed to the caller for setup.
+                timeout = deadline - loop.time()
+                if retries == OPEN_EGRESS_RETRIES or timeout <= 0:
+                    raise
+                retries += 1
+
+    async def _create_once(self, spec: MachineSpec, timeout: float, deadline: float) -> DaytonaMachine:
         network = self._network_parameters(spec)
         async with AsyncExitStack() as lifetime:
             client = await lifetime.enter_async_context(_open_client(self._clients()))
-            timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
-            async with asyncio.timeout(timeout) as startup, AsyncExitStack() as build:
+            async with asyncio.timeout_at(deadline), AsyncExitStack() as build:
                 source = build.enter_context(stage_image(self._check_spec(spec)))
                 request = snapshot_request_for_spec(replace(spec, source=source))
                 name = f"shellbox-{uuid.uuid4().hex}"
@@ -1043,7 +1074,13 @@ class DaytonaMachineFactory(MachineFactory):
                     params = CreateSandboxFromImageParams(
                         image=daytona_image(request.source), resources=request.resources, **sandbox_fields
                     )
-                lifetime.push_async_callback(_delete_named_sandbox, client, name)
+
+                async def delete_on_exit(
+                    _type: type[BaseException] | None, error: BaseException | None, _traceback: TracebackType | None
+                ) -> None:
+                    await _delete_named_sandbox(client, name, open_egress=isinstance(error, _OpenEgress))
+
+                lifetime.push_async_exit(delete_on_exit)
                 try:
                     sandbox = await _create_sandbox(client, params, timeout=timeout)
                 except (ConnectionError, DaytonaError) as error:
@@ -1059,7 +1096,7 @@ class DaytonaMachineFactory(MachineFactory):
                 keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
                 lifetime.push_async_callback(_stop_keepalive, keepalive)
             try:
-                async with asyncio.timeout_at(startup.when()):
+                async with asyncio.timeout_at(deadline):
                     effective_spec = await _prepared_spec(sandbox, spec)
                     if self._offline(spec):
                         await _require_no_egress(sandbox)
