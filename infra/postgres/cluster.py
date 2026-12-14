@@ -3,15 +3,18 @@
 
 """CloudNativePG PostgreSQL 16 + pgvector cluster and Barman S3 PITR on CoreWeave.
 
-Deploys the namespace-scoped CloudNativePG operator, `plugin-barman-cloud`
-(`>=v0.16.0` for virtual-hosted S3 addressing on `https://cwobject.com`),
+Deploys the namespace-scoped CloudNativePG operator, namespace-scoped and
+digest-pinned `plugin-barman-cloud` (`>=v0.16.0` for virtual-hosted S3
+addressing on `https://cwobject.com` and `WATCH_NAMESPACE` cache scoping),
 namespace-scoped cert-manager OpenBao PKI `Issuer`s and dual-CA mTLS
 `Certificate`s (`pki_int/sign/postgres-server` for server auth, independent
 `pki_pg_client/sign/postgres-replication` for client/replication auth), OpenBao
-Vault Secrets Operator (VSO) bindings for superuser and Barman S3 credentials,
-Barman `ObjectStore`, a 3-node quorum-replicated PostgreSQL `Cluster` backed by
-`shared-vast` PVCs, passwordless mTLS managed roles, declarative `Database` CRs
-(`marina`, `context`, `grafana`), and a `ScheduledBackup`.
+Vault Secrets Operator (VSO) binding for Barman S3 credentials, Barman
+`ObjectStore` targeting the dedicated restricted `marin-postgres-backups`
+bucket, a 3-node quorum-replicated PostgreSQL `Cluster` backed by `shared-vast`
+PVCs with network superuser login disabled (`enableSuperuserAccess: false`),
+passwordless mTLS managed roles, declarative `Database` CRs (`marina`,
+`context`, `grafana`), and a `ScheduledBackup`.
 """
 
 from collections.abc import Callable, Mapping
@@ -27,11 +30,17 @@ CNPG_OPERATOR_CHART_VERSION = "0.29.1"
 CNPG_OPERATOR_IMAGE_TAG = "1.30.1@sha256:923c267ec29636db3bee20f993d0ec4973fa22998e1adad37da79e4d32b5bc07"
 
 # Chart 0.9.0 ships plugin-barman-cloud v0.16.0, which adds `s3AddressingStyle: virtual`
-# required by CoreWeave Object Storage (`https://cwobject.com`).
+# required by CoreWeave Object Storage (`https://cwobject.com`) and `WATCH_NAMESPACE`
+# namespace-scoped informer caching (`internal/cnpgi/operator/manager.go`).
 BARMAN_PLUGIN_CHART = "plugin-barman-cloud"
 BARMAN_PLUGIN_CHART_VERSION = "0.9.0"
 BARMAN_PLUGIN_RELEASE_NAME = "plugin-barman-cloud"
+BARMAN_PLUGIN_SERVICE_ACCOUNT = BARMAN_PLUGIN_RELEASE_NAME
+BARMAN_PLUGIN_ROLE_NAME = "plugin-barman-cloud"
+BARMAN_PLUGIN_ROLEBINDING_NAME = "plugin-barman-cloud-binding"
 BARMAN_PLUGIN_NAME = "barman-cloud.cloudnative-pg.io"
+BARMAN_PLUGIN_IMAGE_TAG = "v0.16.0@sha256:6404a416718bd7aad943c67a25a7bb20d0558b43edfeab0bf167f013ca435882"
+BARMAN_PLUGIN_SIDECAR_IMAGE_TAG = "v0.16.0@sha256:c669259e20ed1e11fad821f735c396c19d929985aa05b9544b13ecc8b5a386d0"
 
 POSTGRES_NAMESPACE = "postgres"
 POSTGRES_SERVICE_ACCOUNT = "postgres"
@@ -57,7 +66,6 @@ POSTGRES_REPLICATION_PKI_PATH = "pki_pg_client/sign/postgres-replication"
 POSTGRES_CLUSTER_NAME = "marin-postgres"
 OBJECT_STORE_NAME = "cw-s3-postgres-backups"
 SCHEDULED_BACKUP_NAME = "marin-postgres-daily"
-SUPERUSER_SECRET_NAME = "postgres-superuser"
 BARMAN_S3_SECRET_NAME = "postgres-barman-s3"
 
 SERVER_TLS_SECRET_NAME = "marin-postgres-server-tls"
@@ -68,7 +76,16 @@ DEFAULT_STORAGE_SIZE = "500Gi"
 DEFAULT_WAL_STORAGE_SIZE = "50Gi"
 DEFAULT_INSTANCES = 3
 DEFAULT_POSTGRES_IMAGE = "ghcr.io/marin-community/postgres-pgvector:16"
-DEFAULT_BACKUP_DESTINATION_PATH = "s3://marin-us-east-02a/postgres-backups/"
+DEFAULT_BACKUP_BUCKET = "marin-postgres-backups"
+DEFAULT_BACKUP_DESTINATION_PATH = f"s3://{DEFAULT_BACKUP_BUCKET}/"
+SHARED_COREWEAVE_DATA_BUCKETS: frozenset[str] = frozenset(
+    {
+        "marin-us-east-02a",
+        "marin-us-east-08a",
+        "marin-rno2a",
+        "marin-us-west-04a",
+    }
+)
 DEFAULT_BACKUP_ENDPOINT_URL = "https://cwobject.com"
 DEFAULT_BACKUP_RETENTION_POLICY = "30d"
 # CloudNativePG ScheduledBackup uses a 6-field cron expression (sec min hour dom mon dow).
@@ -129,13 +146,9 @@ class DatabaseSpec:
     extensions: tuple[str, ...] = ()
 
 
-SUPERUSER_STATIC_SECRET = VaultStaticSecretSpec(SUPERUSER_SECRET_NAME, "postgres/superuser")
 BARMAN_S3_STATIC_SECRET = VaultStaticSecretSpec(BARMAN_S3_SECRET_NAME, "postgres/barman-s3", secret_type="Opaque")
 
-POSTGRES_STATIC_SECRETS: tuple[VaultStaticSecretSpec, ...] = (
-    SUPERUSER_STATIC_SECRET,
-    BARMAN_S3_STATIC_SECRET,
-)
+POSTGRES_STATIC_SECRETS: tuple[VaultStaticSecretSpec, ...] = (BARMAN_S3_STATIC_SECRET,)
 
 POSTGRES_MANAGED_ROLES: tuple[ManagedRoleSpec, ...] = (
     ManagedRoleSpec(name="marina"),
@@ -192,6 +205,14 @@ class PostgresStackArgs:
             raise ValueError(f"backup_endpoint_url must use https://, got {self.backup_endpoint_url!r}")
         if not self.backup_destination_path.startswith("s3://"):
             raise ValueError(f"backup_destination_path must use s3://, got {self.backup_destination_path!r}")
+        backup_bucket = self.backup_destination_path.removeprefix("s3://").split("/", 1)[0]
+        if not backup_bucket:
+            raise ValueError(f"backup_destination_path must include a bucket name, got {self.backup_destination_path!r}")
+        if backup_bucket in SHARED_COREWEAVE_DATA_BUCKETS:
+            raise ValueError(
+                f"Postgres backups must not target shared data bucket {backup_bucket!r} "
+                f"(grants org-wide workload OIDC access); use dedicated bucket {DEFAULT_BACKUP_BUCKET!r}"
+            )
         if len(self.backup_schedule.split()) != 6:
             raise ValueError(
                 f"CNPG ScheduledBackup requires a 6-field cron expression (sec min hour dom mon dow), "
@@ -262,15 +283,105 @@ def build_cnpg_operator_helm_values() -> dict[str, Any]:
     }
 
 
-def build_barman_plugin_helm_values() -> dict[str, Any]:
-    """Build Helm values for `plugin-barman-cloud` pinned to control-plane nodes."""
+def build_barman_plugin_helm_values(*, namespace: str = POSTGRES_NAMESPACE) -> dict[str, Any]:
+    """Build Helm values for namespace-scoped, digest-pinned `plugin-barman-cloud` on control-plane nodes."""
     return {
+        "image": {"tag": BARMAN_PLUGIN_IMAGE_TAG},
+        "sidecarImage": {"tag": BARMAN_PLUGIN_SIDECAR_IMAGE_TAG},
+        "rbac": {"create": False},
+        "additionalEnv": [{"name": "WATCH_NAMESPACE", "value": namespace}],
         "nodeSelector": control_plane_node_selector(),
         "tolerations": control_plane_tolerations(),
         "resources": {
             "requests": {"cpu": "100m", "memory": "128Mi"},
             "limits": {"cpu": "500m", "memory": "512Mi"},
         },
+    }
+
+
+def build_barman_plugin_role_manifest(*, namespace: str = POSTGRES_NAMESPACE) -> dict[str, Any]:
+    """Build the namespace-scoped `Role` replacing chart 0.9.0's cluster-wide `ClusterRole`.
+
+    Mirrors the namespace-scoped rules required by `plugin-barman-cloud` v0.16.0
+    (`templates/rbac.yaml`, `internal/cnpgi/operator/reconciler.go`, and
+    `internal/controller/objectstore_controller.go`), while narrowing Secret access
+    strictly to read-only access on `postgres-barman-s3` (preventing access to
+    Postgres TLS private keys in `postgres` and eliminating all cross-namespace
+    permissions). Kubernetes RBAC escalation prevention ensures the plugin's
+    `roles`/`rolebindings` permissions (required to reconcile per-Cluster sidecar
+    RBAC) cannot grant any permission beyond what this Role holds.
+    """
+    return {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "Role",
+        "metadata": {
+            "name": BARMAN_PLUGIN_ROLE_NAME,
+            "namespace": namespace,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        "rules": [
+            {
+                "apiGroups": [""],
+                "resources": ["secrets"],
+                "resourceNames": [BARMAN_S3_SECRET_NAME],
+                "verbs": ["get", "list", "watch"],
+            },
+            {
+                "apiGroups": ["barmancloud.cnpg.io"],
+                "resources": ["objectstores"],
+                "verbs": ["create", "delete", "get", "list", "patch", "update", "watch"],
+            },
+            {
+                "apiGroups": ["barmancloud.cnpg.io"],
+                "resources": ["objectstores/finalizers"],
+                "verbs": ["update"],
+            },
+            {
+                "apiGroups": ["barmancloud.cnpg.io"],
+                "resources": ["objectstores/status"],
+                "verbs": ["get", "patch", "update"],
+            },
+            {
+                "apiGroups": ["postgresql.cnpg.io"],
+                "resources": ["backups"],
+                "verbs": ["get", "list", "watch"],
+            },
+            {
+                "apiGroups": ["postgresql.cnpg.io"],
+                "resources": ["clusters/finalizers"],
+                "verbs": ["update"],
+            },
+            {
+                "apiGroups": ["rbac.authorization.k8s.io"],
+                "resources": ["rolebindings", "roles"],
+                "verbs": ["create", "get", "list", "patch", "update", "watch"],
+            },
+        ],
+    }
+
+
+def build_barman_plugin_rolebinding_manifest(*, namespace: str = POSTGRES_NAMESPACE) -> dict[str, Any]:
+    """Build the namespace-scoped `RoleBinding` for the `plugin-barman-cloud` ServiceAccount."""
+    return {
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "RoleBinding",
+        "metadata": {
+            "name": BARMAN_PLUGIN_ROLEBINDING_NAME,
+            "namespace": namespace,
+            "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
+        },
+        "roleRef": {
+            "apiGroup": "rbac.authorization.k8s.io",
+            "kind": "Role",
+            "name": BARMAN_PLUGIN_ROLE_NAME,
+        },
+        "subjects": [
+            {
+                "kind": "ServiceAccount",
+                "name": BARMAN_PLUGIN_SERVICE_ACCOUNT,
+                "namespace": namespace,
+            }
+        ],
     }
 
 
@@ -553,8 +664,7 @@ def build_cluster_manifest(args: PostgresStackArgs) -> dict[str, Any]:
         "spec": {
             "instances": args.instances,
             "imageName": args.postgres_image,
-            "enableSuperuserAccess": True,
-            "superuserSecret": {"name": SUPERUSER_SECRET_NAME},
+            "enableSuperuserAccess": False,
             "certificates": {
                 "serverTLSSecret": SERVER_TLS_SECRET_NAME,
                 "serverCASecret": SERVER_TLS_SECRET_NAME,
@@ -613,8 +723,6 @@ def build_cluster_manifest(args: PostgresStackArgs) -> dict[str, Any]:
                 "pg_hba": [
                     "hostnossl all all 0.0.0.0/0 reject",
                     "hostnossl all all ::/0 reject",
-                    "hostssl all postgres 0.0.0.0/0 scram-sha-256",
-                    "hostssl all postgres ::/0 scram-sha-256",
                     *(
                         rule
                         for database, role in POSTGRES_HBA_CERT_BINDINGS
@@ -728,6 +836,23 @@ class PostgresClusterStack(pulumi.ComponentResource):
                 retain_on_delete=retain_on_delete,
             )
 
+        barman_role_manifest = build_barman_plugin_role_manifest(namespace=args.namespace)
+        self.barman_plugin_role = k8s.rbac.v1.Role(
+            "barman-plugin-role",
+            metadata=barman_role_manifest["metadata"],
+            rules=barman_role_manifest["rules"],
+            opts=child_opts(),
+        )
+
+        barman_rb_manifest = build_barman_plugin_rolebinding_manifest(namespace=args.namespace)
+        self.barman_plugin_rolebinding = k8s.rbac.v1.RoleBinding(
+            "barman-plugin-rb",
+            metadata=barman_rb_manifest["metadata"],
+            role_ref=barman_rb_manifest["roleRef"],
+            subjects=barman_rb_manifest["subjects"],
+            opts=child_opts(depends_on=[self.barman_plugin_role]),
+        )
+
         self.barman_plugin_release = k8s.helm.v3.Release(
             "plugin-barman-cloud",
             name=BARMAN_PLUGIN_RELEASE_NAME,
@@ -736,8 +861,8 @@ class PostgresClusterStack(pulumi.ComponentResource):
             namespace=args.namespace,
             create_namespace=False,
             repository_opts=k8s.helm.v3.RepositoryOptsArgs(repo=CNPG_CHART_REPO),
-            values=build_barman_plugin_helm_values(),
-            opts=child_opts(depends_on=operator_deps or None),
+            values=build_barman_plugin_helm_values(namespace=args.namespace),
+            opts=child_opts(depends_on=[self.barman_plugin_rolebinding, *operator_deps]),
         )
 
         self.pki_service_account = k8s.core.v1.ServiceAccount(

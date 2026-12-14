@@ -93,6 +93,8 @@ def test_hcl_policies_enforce_least_privilege_isolation() -> None:
     # marina-public-applets has zero KV access and uses its dedicated read-only WIF role.
     for filename in ("postgres.hcl", "marina.hcl", "marina-hourly.hcl", "marina-public-applets.hcl"):
         assert not any("*" in path for path in parsed_by_policy[filename]), f"{filename} must not use wildcards"
+    assert parsed_by_policy["postgres.hcl"] == {"secret/data/postgres/barman-s3": {"read"}}
+    assert "secret/data/postgres/superuser" not in parsed_by_policy["postgres.hcl"]
     marina_rules = parsed_by_policy["marina.hcl"]
     assert {
         "secret/data/marina/storage-credentials",

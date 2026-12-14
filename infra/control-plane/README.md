@@ -26,10 +26,10 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
        (443 excluding RFC1918 and link-local ranges).
      - `loom`: TCP 7878 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
        public internet (`0.0.0.0/0` excluding RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
-       `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, `iris-hub:10000`, and
-       `postgres:5432`, blocking Loom sessions from reaching the K8s API server or `iris` task pods.
+       `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,
+       blocking Loom sessions from reaching the K8s API server, `postgres`, or `iris` task pods.
      - `postgres`: internal-only (no public Ingress); ingress allows intra-namespace traffic,
-       TCP 5432 from `marina`, `grafana`, `loom`, and `postgres`, and TCP 9443 to CNPG admission
+       TCP 5432 from `marina`, `grafana`, and `postgres`, and TCP 9443 to CNPG admission
        webhooks; egress allows self, CoreDNS, K8s API (6443), `openbao:8200`, and public HTTPS
        (443 excluding RFC1918 and link-local) for Barman S3 backups.
      - `marina`: TCP 8080 ingress from `traefik`, `loom`, and `iris-hub` plus ACME HTTP-01 solver;

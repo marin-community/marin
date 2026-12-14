@@ -278,7 +278,8 @@ def test_postgres_and_marina_network_policies_enforce_isolation() -> None:
     assert not any(p["metadata"]["name"].endswith("-allow-acme-http01-solver") for p in pg_policies)
 
     pg_ingress = _allowed_ingress_sources_by_port(pg_policies)
-    assert pg_ingress[POSTGRES_PORT] == {MARINA_NAMESPACE, GRAFANA_NAMESPACE, LOOM_NAMESPACE, POSTGRES_NAMESPACE}
+    assert pg_ingress[POSTGRES_PORT] == {MARINA_NAMESPACE, GRAFANA_NAMESPACE, POSTGRES_NAMESPACE}
+    assert LOOM_NAMESPACE not in pg_ingress[POSTGRES_PORT]
     assert "iris" not in pg_ingress[POSTGRES_PORT]
     assert "traefik" not in pg_ingress[POSTGRES_PORT]
 
@@ -406,7 +407,7 @@ def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egres
     ns_egress_ports = _allowed_egress_ports_by_namespace(egress_rules)
     assert ns_egress_ports["kube-system"] == {("UDP", DNS_PORT), ("TCP", DNS_PORT)}
     assert ns_egress_ports[OPENBAO_NAMESPACE] == {("TCP", OPENBAO_API_PORT)}
-    assert ns_egress_ports[POSTGRES_NAMESPACE] == {("TCP", POSTGRES_PORT)}
+    assert POSTGRES_NAMESPACE not in ns_egress_ports
     assert "iris" not in ns_egress_ports
 
 

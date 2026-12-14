@@ -12,7 +12,12 @@ import pytest
 import yaml
 from cluster import (  # pyrefly: ignore[missing-import]
     BARMAN_PLUGIN_CHART,
+    BARMAN_PLUGIN_IMAGE_TAG,
     BARMAN_PLUGIN_NAME,
+    BARMAN_PLUGIN_ROLE_NAME,
+    BARMAN_PLUGIN_ROLEBINDING_NAME,
+    BARMAN_PLUGIN_SERVICE_ACCOUNT,
+    BARMAN_PLUGIN_SIDECAR_IMAGE_TAG,
     BARMAN_S3_SECRET_NAME,
     CERT_MANAGER_CONTROLLER_SA,
     CERT_MANAGER_NAMESPACE,
@@ -38,7 +43,6 @@ from cluster import (  # pyrefly: ignore[missing-import]
     REPLICATION_TLS_SECRET_NAME,
     SCHEDULED_BACKUP_NAME,
     SERVER_TLS_SECRET_NAME,
-    SUPERUSER_SECRET_NAME,
     PostgresClusterStack,
     PostgresStackArgs,
     build_cnpg_operator_helm_values,
@@ -165,18 +169,18 @@ def test_postgres_namespaced_dual_ca_issuers_and_passwordless_roles() -> pulumi.
         }
         assert certs["clientCASecret"] != certs["serverCASecret"]
 
-        # Only superuser and Barman S3 secrets sync via VSO; zero inline K8s Secrets or app DB passwords.
+        # Only Barman S3 credentials sync via VSO; zero superuser secrets, inline K8s Secrets, or app DB passwords.
         assert ("ServiceAccount", POSTGRES_SERVICE_ACCOUNT) in by_kind_and_name
         vault_auth = by_kind_and_name[("VaultAuth", POSTGRES_VAULT_AUTH_NAME)]
         assert vault_auth["spec"]["vaultConnectionRef"] == "openbao/default"
         assert vault_auth["spec"]["kubernetes"]["role"] == POSTGRES_VAULT_ROLE
 
         expected_vss: dict[str, tuple[str, str]] = {
-            "postgres-superuser": ("postgres/superuser", "kubernetes.io/basic-auth"),
             "postgres-barman-s3": ("postgres/barman-s3", "Opaque"),
         }
         actual_vss = {name: doc for (kind, name), doc in by_kind_and_name.items() if kind == "VaultStaticSecret"}
         assert set(actual_vss.keys()) == set(expected_vss.keys())
+        assert "postgres-superuser" not in actual_vss
         for secret_name, (expected_path, expected_type) in expected_vss.items():
             vss = actual_vss[secret_name]
             assert vss["spec"]["path"] == expected_path
@@ -186,9 +190,9 @@ def test_postgres_namespaced_dual_ca_issuers_and_passwordless_roles() -> pulumi.
             assert "stringData" not in vss
         assert not any(kind == "Secret" for kind, _ in by_kind_and_name)
 
-        # Passwordless, non-privileged application roles.
-        assert cluster_spec["enableSuperuserAccess"] is True
-        assert cluster_spec["superuserSecret"] == {"name": SUPERUSER_SECRET_NAME}
+        # Superuser network login is disabled; application roles are passwordless and non-privileged.
+        assert cluster_spec["enableSuperuserAccess"] is False
+        assert "superuserSecret" not in cluster_spec
         roles_by_name = {role["name"]: role for role in cluster_spec["managed"]["roles"]}
         assert set(roles_by_name.keys()) == {"marina", "marina_public_ro", "grafana", "codehealth", "marina_human_ro"}
         for role in roles_by_name.values():
@@ -262,11 +266,11 @@ def test_postgres_cluster_enforces_shared_vast_quorum_mtls_hba_and_protection() 
         pg_hba = pg["pg_hba"]
         assert "hostssl all all 0.0.0.0/0 cert" not in pg_hba
         assert "hostssl all all ::/0 cert" not in pg_hba
+        assert not any("scram-sha-256" in rule for rule in pg_hba)
+        assert not any(" postgres " in rule for rule in pg_hba)
         assert pg_hba == [
             "hostnossl all all 0.0.0.0/0 reject",
             "hostnossl all all ::/0 reject",
-            "hostssl all postgres 0.0.0.0/0 scram-sha-256",
-            "hostssl all postgres ::/0 scram-sha-256",
             "hostssl marina marina 0.0.0.0/0 cert",
             "hostssl marina marina ::/0 cert",
             "hostssl marina marina_public_ro 0.0.0.0/0 cert",
@@ -310,7 +314,43 @@ def test_barman_object_store_and_scheduled_backup_configure_virtual_s3_pitr() ->
 
         barman_release = helm_releases[BARMAN_PLUGIN_CHART]
         assert barman_release["namespace"] == POSTGRES_NAMESPACE
-        assert barman_release["values"]["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
+        barman_values = barman_release["values"]
+        assert barman_values["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
+        assert barman_values["rbac"] == {"create": False}
+        assert barman_values["additionalEnv"] == [{"name": "WATCH_NAMESPACE", "value": POSTGRES_NAMESPACE}]
+        assert barman_values["image"]["tag"] == BARMAN_PLUGIN_IMAGE_TAG
+        assert "@sha256:" in barman_values["image"]["tag"]
+        assert barman_values["sidecarImage"]["tag"] == BARMAN_PLUGIN_SIDECAR_IMAGE_TAG
+        assert "@sha256:" in barman_values["sidecarImage"]["tag"]
+
+        # Zero cluster-wide RBAC for plugin-barman-cloud; Role + RoleBinding are namespace-scoped in postgres,
+        # and Secret access is read-only and pinned strictly to postgres-barman-s3.
+        assert not any(kind in {"ClusterRole", "ClusterRoleBinding"} for kind, _ in by_kind_and_name)
+        barman_role = by_kind_and_name[("Role", BARMAN_PLUGIN_ROLE_NAME)]
+        assert barman_role["metadata"]["namespace"] == POSTGRES_NAMESPACE
+        secret_rules = [rule for rule in barman_role["rules"] if "secrets" in rule["resources"]]
+        assert secret_rules == [
+            {
+                "apiGroups": [""],
+                "resources": ["secrets"],
+                "resourceNames": [BARMAN_S3_SECRET_NAME],
+                "verbs": ["get", "list", "watch"],
+            }
+        ]
+        barman_rb = by_kind_and_name[("RoleBinding", BARMAN_PLUGIN_ROLEBINDING_NAME)]
+        assert barman_rb["metadata"]["namespace"] == POSTGRES_NAMESPACE
+        assert barman_rb["roleRef"] == {
+            "apiGroup": "rbac.authorization.k8s.io",
+            "kind": "Role",
+            "name": BARMAN_PLUGIN_ROLE_NAME,
+        }
+        assert barman_rb["subjects"] == [
+            {
+                "kind": "ServiceAccount",
+                "name": BARMAN_PLUGIN_SERVICE_ACCOUNT,
+                "namespace": POSTGRES_NAMESPACE,
+            }
+        ]
 
         obj_store = by_kind_and_name[("ObjectStore", OBJECT_STORE_NAME)]
         assert obj_store["apiVersion"] == "barmancloud.cnpg.io/v1"
@@ -318,7 +358,7 @@ def test_barman_object_store_and_scheduled_backup_configure_virtual_s3_pitr() ->
         cfg = obj_store["spec"]["configuration"]
         assert cfg["s3AddressingStyle"] == "virtual"
         assert cfg["endpointURL"] == "https://cwobject.com"
-        assert cfg["destinationPath"] == "s3://marin-us-east-02a/postgres-backups/"
+        assert cfg["destinationPath"] == "s3://marin-postgres-backups/"
         assert cfg["s3Credentials"]["accessKeyId"] == {"name": BARMAN_S3_SECRET_NAME, "key": "ACCESS_KEY_ID"}
         assert cfg["s3Credentials"]["secretAccessKey"] == {"name": BARMAN_S3_SECRET_NAME, "key": "SECRET_ACCESS_KEY"}
 
@@ -338,6 +378,8 @@ def test_barman_object_store_and_scheduled_backup_configure_virtual_s3_pitr() ->
         assert len(backup["spec"]["schedule"].split()) == 6
 
     return pulumi.Output.all(
+        stack.barman_plugin_role.id,
+        stack.barman_plugin_rolebinding.id,
         stack.barman_plugin_release.id,
         stack.object_store.id,
         stack.cluster.id,
@@ -377,9 +419,13 @@ def test_cnpg_operator_scoping_restricts_webhooks_and_cluster_role_to_postgres_n
     assert "resourceNames" not in cluster_role["rules"][1]
 
 
-def test_postgres_config_rejects_local_storage_and_explicit_zero_instances() -> None:
-    """CoreWeave CKS wipes node-local NVMe on reboot and quorum replication requires >=3 instances."""
+def test_postgres_config_rejects_local_storage_shared_backup_bucket_and_explicit_zero_instances() -> None:
+    """CoreWeave CKS wipes node-local NVMe, backups must avoid shared data buckets, and quorum needs >=3 instances."""
     with pytest.raises(ValueError, match="node-local storage"):
         PostgresStackArgs.from_config_mapping({"marin-postgres:storageClass": "local-nvme"})
+    with pytest.raises(ValueError, match="shared data bucket"):
+        PostgresStackArgs.from_config_mapping(
+            {"marin-postgres:backupDestinationPath": "s3://marin-us-east-02a/postgres-backups/"}
+        )
     with pytest.raises(ValueError, match="at least 3 instances"):
         PostgresStackArgs.from_config_mapping({"marin-postgres:instances": 0})
