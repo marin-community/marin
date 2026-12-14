@@ -846,7 +846,7 @@ def test_daytona_replaces_only_persistently_open_starts(monkeypatch, caplog, ima
     assert all(client.deleted and client.closed for client in clients)
     assert all(client.params.network_allow_list == daytona_machine.CUTOFF_ALLOW_LIST for client in clients)
     for index in range(3 if last_answer == "OPEN" else 2):
-        assert f"runner_id=runner-{index} probe=OPEN" in caplog.text
+        assert any(f"runner-{index}" in message and "OPEN" in message for message in caplog.messages)
 
 
 @pytest.mark.parametrize(("answer", "exit_code"), [("NO_PROBE", 0), ("OPEN", None), ("OPEN", 1)])

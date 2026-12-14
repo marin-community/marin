@@ -244,7 +244,7 @@ class _OpenEgress(MachineOperationFailed):
     """The last completed probe still reached the public network after the cutoff window."""
 
 
-async def _delete_named_sandbox(client: AsyncDaytona, name: str, *, open_egress: bool = False) -> None:
+async def _delete_named_sandbox(client: AsyncDaytona, name: str, *, failure: BaseException | None = None) -> None:
     """Delete the sandbox, retrying gateway errors and state changes until the interrupt deadline.
 
     When the deadline expires, raise the last retried provider error rather than a bare timeout.
@@ -256,7 +256,7 @@ async def _delete_named_sandbox(client: AsyncDaytona, name: str, *, open_egress:
             while True:
                 try:
                     sandbox = await client.get(name)
-                    if open_egress:
+                    if isinstance(failure, _OpenEgress):
                         # A fresh lookup includes the runner assigned after the create response.
                         logger.warning(
                             "Discarding offline Daytona sandbox=%s runner_id=%s probe=%s",
@@ -1078,7 +1078,7 @@ class DaytonaMachineFactory(MachineFactory):
                 async def delete_on_exit(
                     _type: type[BaseException] | None, error: BaseException | None, _traceback: TracebackType | None
                 ) -> None:
-                    await _delete_named_sandbox(client, name, open_egress=isinstance(error, _OpenEgress))
+                    await _delete_named_sandbox(client, name, failure=error)
 
                 lifetime.push_async_exit(delete_on_exit)
                 try:
