@@ -283,8 +283,7 @@ def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None
             for settings in (value, earlier):
                 settings.pop("by_dataset", None)
                 settings.pop("max_tokens_by_dataset", None)
-                if not settings.get("max_turns_by_dataset"):
-                    settings.pop("max_turns_by_dataset", None)
+                settings.pop("max_turns_by_dataset", None)
         if value != earlier:
             return key
     return None

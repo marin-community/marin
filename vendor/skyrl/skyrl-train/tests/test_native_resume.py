@@ -89,21 +89,21 @@ def next_prompt_index(trainer) -> int:
 
 
 @pytest.mark.parametrize(
-    ("saved_selection", "current_selection", "changes", "next_prompt"),
+    ("saved_selection", "current_selection", "legacy_turn_cap", "changes", "next_prompt"),
     [
-        ("selection@1", "selection@1", {}, 1),
-        ("selection@1", "selection@2", {}, 0),
-        ("selection@1", "selection@1", {"trainer.train_batch_size": 2}, 0),
-        (None, None, {}, 0),
+        ("selection@1", "selection@1", False, {}, 1),
+        ("selection@1", "selection@2", False, {}, 0),
+        ("selection@1", "selection@1", False, {"trainer.train_batch_size": 2}, 0),
+        (None, None, False, {}, 0),
         (
-            "selection@1", "selection@1",
-            {"environment.task_sessions.task_spec.by_dataset": {"proofs": {"max_tokens": 32768}}}, 1,
+            "selection@1", "selection@1", True,
+            {"environment.task_sessions.task_spec.by_dataset": {"proofs": {"max_turns": 128, "max_tokens": 32768}}}, 1,
         ),
     ],
     ids=["same-set", "relocked-set", "changed-batch", "no-provenance", "changed-reply-cap"],
 )
 def test_imported_checkpoint_restores_only_a_compatible_cursor(
-    tmp_path, trainer_factory, saved_selection, current_selection, changes, next_prompt
+    tmp_path, trainer_factory, saved_selection, current_selection, legacy_turn_cap, changes, next_prompt
 ):
     def stage_selection(trainer, path, selection):
         trainer.cfg.data.train_data = [path]
@@ -119,6 +119,10 @@ def test_imported_checkpoint_restores_only_a_compatible_cursor(
 
     original = trainer_factory(tmp_path / "seed")
     stage_selection(original, "/seed/train.parquet", saved_selection)
+    if legacy_turn_cap:
+        OmegaConf.update(
+            original.cfg, "environment.task_sessions.task_spec.max_turns_by_dataset", {"proofs": 128}, force_add=True
+        )
     checkpoint = original.policy_model.save(tmp_path / "seed", 2)
     continuation = trainer_factory(tmp_path / "continuation", checkpoint)
     stage_selection(continuation, "/continuation/train.parquet", current_selection)
