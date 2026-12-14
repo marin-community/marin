@@ -123,9 +123,9 @@ export function showWeekly(container, records, link) {
   }
 }
 
-const scoreRows = (run) => new Map((run.evaluations ?? []).flatMap(({ evaluation_score: score, run: value }) =>
-  score?.final && score.statistic.startsWith('family/') ? [[`${score.profile} · ${score.statistic.split('/')[1].replaceAll('_', ' ')}`, value]] : []));
-const lastTruncation = (run) => Object.values(run.diagnostics?.truncation ?? {}).at(-1);
+const scoreRows = (run) => new Map((run.evals ?? []).flatMap(({ suite, benchmark, step, value }) =>
+  step === run.result_step && benchmark?.startsWith('family/') ? [[`${suite} · ${benchmark.split('/')[1].replaceAll('_', ' ')}`, value]] : []));
+const lastTruncation = (run) => run.evals?.find((point) => point.step === run.result_step && point.truncated != null)?.truncated;
 
 export function showComparison(container, { attempts, configuration_changes: changes }, compareLink) {
   const values = (label, transform) => [label, ...attempts.map(transform), '—'];

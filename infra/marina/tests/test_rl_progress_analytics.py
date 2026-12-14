@@ -13,18 +13,8 @@ def test_control_spread_uses_eligible_comparable_replicates():
         return {
             "run_id": name,
             "attempt_id": name,
-            "evaluations": [
-                {
-                    "run": score,
-                    "evaluation_score": {
-                        "profile": "eval",
-                        "statistic": "mean",
-                        "final": True,
-                        "comparability": "tasks-a",
-                        "step": 25,
-                    },
-                }
-            ],
+            "result_step": 25,
+            "evals": [{"suite": "eval", "metric": "mean", "step": 25, "value": score, "comparability": "tasks-a"}],
             "is_control": is_control,
             "dirty": dirty,
             "model": "snowball",
@@ -60,7 +50,7 @@ def test_control_spread_uses_eligible_comparable_replicates():
     chart = {row[1]: row[2] for row in view["trend"]}
     assert chart["candidate"]["eval/mean"]["band"] == pytest.approx((0.3, sqrt(0.025), 5))
     assert chart["candidate"]["eval/mean"]["noise"] == pytest.approx(0.2 / sqrt(0.025))
-    candidate["evaluations"][0]["evaluation_score"]["comparability"] = "tasks-b"
+    candidate["evals"][0]["comparability"] = "tasks-b"
     candidate_points = next(row[2] for row in preset_view(population, no_configs)["trend"] if row[1] == "candidate")
     assert candidate_points["eval/mean"] == {"value": 0.5, "comparability": "tasks-b"}
     population.extend([attempt("new-version", 0.6, 7) | {"preset_version": "changed"}, attempt("rollback", 0.3, 8)])

@@ -28,7 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import ProgrammingError
 
-from .analytics import configuration_changes, preset_view, tracker_points
+from .analytics import chain, configuration_changes, preset_view, tracker_points
 
 _RETAINED_FIELDS = (
     "issue",
@@ -45,6 +45,10 @@ _RETAINED_FIELDS = (
     "comparison_config",
     "compute",
     "diagnostics",
+    "evals",
+    "result_step",
+    "resumed_from",
+    "step_metrics",
 )
 _TRACKER_FIELDS = (
     "run_id",
@@ -74,17 +78,39 @@ _TRACKER_FIELDS = (
     "gate",
     "failed_facts",
     "planned_updates",
+    "result_step",
+    "resumed_from",
 )
-_PROJECTION_VERSION = 5
+_PROJECTION_VERSION = 6
+_LANDING_PRESET = ("mochi", "big-mochi")
 _COMPACT_RECORD = """CASE WHEN jsonb_typeof(record) = 'object'
-    THEN record - ARRAY['grader_report', 'launch_config', 'comparison_config'] ELSE record END AS record"""
+    THEN record - ARRAY['grader_report', 'launch_config', 'comparison_config', 'evals', 'step_metrics']
+    ELSE record END AS record"""
 _RUNS = text(
     f"""SELECT run_id, attempt_id, {_COMPACT_RECORD},
     COALESCE(record -> 'grader_report' <> 'null'::jsonb, false) AS has_grader_report,
     CASE WHEN :tracker THEN record #> '{{launch_config,iris,allocation}}' END AS allocation,
+    CASE WHEN :tracker THEN record -> 'evals' END AS evals,
     COALESCE(record -> 'launch_config' <> 'null'::jsonb, false) AS has_launch_config
     FROM rl_runs WHERE NOT :tracker OR tracker_imported_at IS DISTINCT FROM imported_at
     ORDER BY run_id, attempt_id"""
+)
+
+_EVAL_CHAIN = text(
+    """
+    WITH RECURSIVE lineage(run_id, attempt_id, parent) AS (
+        SELECT run_id, attempt_id, record #>> '{resumed_from,attempt_id}' FROM rl_runs
+        WHERE run_id = :run_id AND attempt_id = :attempt_id
+        UNION
+        SELECT r.run_id, r.attempt_id, r.record #>> '{resumed_from,attempt_id}'
+        FROM rl_runs r JOIN lineage l ON r.attempt_id = l.parent
+    )
+    SELECT run_id, attempt_id, tracker, record -> 'evals' AS evals,
+        record -> 'step_metrics' AS step_metrics,
+        record -> 'compute' AS compute, record -> 'optimizer_steps' AS optimizer_steps,
+        CASE WHEN NOT (record ? 'evals') AND record ? 'evaluations' THEN record END AS legacy
+    FROM rl_runs JOIN lineage USING (run_id, attempt_id)
+"""
 )
 
 
@@ -237,6 +263,7 @@ def migrate(connection: Connection) -> None:
         )
     )
     connection.execute(text(f"CREATE INDEX IF NOT EXISTS rl_runs_preset ON rl_runs (({_VIEW_MODEL}), ({_VIEW_PRESET}))"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS rl_runs_attempt ON rl_runs (attempt_id)"))
     _update_views(connection)
 
 
@@ -244,6 +271,8 @@ def _validated_record(row) -> tuple[dict, AttemptSummary]:
     record = row["record"]
     if isinstance(record, dict) and record.get("issue") == "opted_out":
         record = {**record, "issue": None}
+    if isinstance(record, dict) and (evals := row.get("evals")) is not None:
+        record = {**record, "evals": evals}
     summary = AttemptSummary.model_validate_json(json.dumps(record, allow_nan=False), strict=True)
     if (summary.run_id, summary.attempt_id) != (row["run_id"], row["attempt_id"]):
         raise ValueError("Stored key disagrees with the record identity")
@@ -269,8 +298,18 @@ def _compute(summary: AttemptSummary, allocation: object) -> dict | None:
 def _tracker_record(record: dict, summary: AttemptSummary, allocation: object) -> dict:
     result = {field: record[field] for field in _TRACKER_FIELDS if field in record}
     result.update(
-        projection_version=_PROJECTION_VERSION, compute=_compute(summary, allocation), points=tracker_points(record)
+        projection_version=_PROJECTION_VERSION,
+        compute=_compute(summary, allocation),
+        points=tracker_points(
+            {
+                **record,
+                "result_step": summary.result_step,
+                "evals": [point.model_dump(exclude_none=True) for point in summary.evals],
+            }
+        ),
     )
+    if summary.result_step is not None:
+        result["result_step"] = summary.result_step
     if diagnostics := summary.diagnostics.model_dump(
         mode="json", include={"failure", "rollout_archive", "storage_bytes", "inference_activity"}, exclude_defaults=True
     ):
@@ -292,10 +331,10 @@ def _analysis_record(tracker: dict, summary: AttemptSummary | None) -> str | Non
             optimizer_steps=summary.optimizer_steps,
             timing_scope=summary.timing_scope,
             diagnostics=summary.diagnostics.model_dump(mode="json", exclude_defaults=True),
-            evaluations=[
-                {"evaluation_score": score.model_dump(mode="json"), "run": row.run}
-                for row in summary.evaluations
-                if (score := row.evaluation_score) and (score.final or score.step == 0)
+            evals=[
+                point.model_dump(exclude_none=True)
+                for point in summary.evals
+                if point.benchmark is None or point.step in (0, summary.result_step)
             ],
         ),
         allow_nan=False,
@@ -318,6 +357,8 @@ def _records(connection: Connection, *, tracker: bool) -> Iterator[tuple[dict, A
             continue
         if tracker:
             record = _tracker_record(record, summary, row["allocation"])
+        else:
+            record.pop("evaluations", None)
         record["has_grader_report"] = row["has_grader_report"]
         record["has_launch_config"] = row["has_launch_config"]
         yield record, summary
@@ -355,21 +396,27 @@ def _preset_choices(runs: list[dict]) -> list[tuple[str, str]]:
         (row["model"], row["series"])
         for row in runs
         if row.get("model")
-        and row["model"] in models
         and row.get("series")
         and (
-            row.get("is_control")
+            (row["model"], row["series"]) == _LANDING_PRESET
+            or any("/" in key for key in row.get("points", {}))
             or (
-                row.get("branch") not in (None, "", "main")
+                row["model"] in models
                 and (
-                    row.get("gate")
-                    or row.get("gate_result")
-                    or "required_gate_report" in (row.get("failed_facts") or ())
+                    row.get("is_control")
+                    or (
+                        row.get("branch") not in (None, "", "main")
+                        and (
+                            row.get("gate")
+                            or row.get("gate_result")
+                            or "required_gate_report" in (row.get("failed_facts") or ())
+                        )
+                    )
                 )
             )
         )
     }
-    return sorted(choices, key=lambda pair: (" · ".join(pair).casefold(), pair))
+    return sorted(choices, key=lambda pair: (pair != _LANDING_PRESET, " · ".join(pair).casefold(), pair))
 
 
 def create_api(services):
@@ -449,14 +496,7 @@ def create_api(services):
                 if previous_group is not None and tuple(previous_group) != group:
                     _update_views(connection, *previous_group)
                 if older_publication:
-                    response = {key: normalized.get(key, incoming.get(key)) for key in record}
-                    groups = (
-                        response.get("evaluations") or (),
-                        (response.get("gate_result") or {}).get("comparisons") or (),
-                    )
-                    for group in groups:
-                        for comparison in group:
-                            comparison.pop("evaluation_score", None)
+                    response = {key: normalized.get(key, record[key]) for key in record}
                 else:
                     response = normalized
         except ProgrammingError as error:
@@ -484,9 +524,11 @@ def create_api(services):
                     stored.sort(key=lambda entry: (entry[0]["run_id"], entry[0]["attempt_id"]))
                 listing = _listing(stored, tracker=True)
                 choices = _preset_choices(listing["runs"])
-                first = choices[0] if choices else None
+                first = _LANDING_PRESET if _LANDING_PRESET in choices else choices[0] if choices else None
                 rows = [row for row in listing["runs"] if (row.get("model"), row.get("series")) == first]
                 listing["choices"] = choices
+                if _LANDING_PRESET in choices:
+                    listing["landing_preset"] = _LANDING_PRESET
                 cached = (revision, {"runs": listing, "landing": {**listing, "runs": rows}})
             payload = cached[1][view]
             if isinstance(payload, dict):
@@ -534,6 +576,34 @@ def create_api(services):
         if row is None or row["config"] is None:
             raise HTTPException(404, detail="No configuration recorded for this attempt")
         return row["config"]
+
+    @api.get("/evals")
+    def evals(run_id: str, attempt_id: str):
+        with engine.connect() as connection:
+            rows = list(connection.execute(_EVAL_CHAIN, {"run_id": run_id, "attempt_id": attempt_id}).mappings())
+        attempts, head = {}, None
+        for row in rows:
+            item = {
+                **(row["tracker"] or {}),
+                "run_id": row["run_id"],
+                "attempt_id": row["attempt_id"],
+                "evals": row["evals"] or [],
+                "step_metrics": row["step_metrics"] or {},
+                "optimizer_steps": row["optimizer_steps"],
+            }
+            if row["compute"] is not None:
+                item["compute"] = row["compute"]
+            if row["legacy"]:
+                legacy = AttemptSummary.model_validate_json(json.dumps(row["legacy"]), strict=True)
+                item["evals"] = [point.model_dump(exclude_none=True) for point in legacy.evals]
+                item["result_step"] = legacy.result_step
+            attempts[row["attempt_id"]] = item
+            if (row["run_id"], row["attempt_id"]) == (run_id, attempt_id):
+                head = item
+        if head is None:
+            raise HTTPException(404, detail="No record for this attempt")
+        attempts[attempt_id] = head
+        return {"attempts": [{**row, "through_step": bound} for row, bound in chain(attempts, attempt_id)]}
 
     @api.get("/graders")
     def graders(run_id: str, attempt_id: str):

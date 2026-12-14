@@ -16,6 +16,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
+from evalrecords.records import EvalRunRecord, write_record
 from finestore.rl.rl_progress import Verdict
 from finestore.rl.rollouts import RolloutAttempt, RolloutLog, RolloutOutcome, RolloutRecord
 from finestore.rl.run_records import (
@@ -218,7 +219,7 @@ def test_publish_cli_rebuilds_stored_measurements(
         assert (
             row.engine["vllm_version"] == "fixture-vllm" and row.grader_report.model_dump(mode="json") == grader_report()
         )
-        assert row.diagnostics.truncation == {"2": 0.25}
+        assert any(point.step == 2 and point.truncated == 0.25 for point in row.evals)
         assert row.diagnostics.step_seconds == {"training": 10, "weight sync": 3, "waiting": 6}
         assert row.diagnostics.rollout_archive
         assert row.comparison_config["skyrl.trainer.max_steps"] == 2
@@ -250,16 +251,14 @@ def test_stored_evaluation_keeps_its_original_selection_and_comparability(preset
     (selection,) = native.validation_data
     expected_source = f"{selection.identity}/{selection.relative_path}"
     assert row.evaluation_data_identity == baseline.evaluation_data_identity == expected_source
-    assert {item.evaluation_score.profile for item in row.evaluations if item.evaluation_score} == {"eval_lite"}
-    assert {
-        item.evaluation_score.step for item in row.evaluations if item.evaluation_score and item.evaluation_score.final
-    } == {preset.updates}
+    assert {point.suite for point in row.evals} == {"eval_lite"}
+    assert row.result_step == preset.updates
 
     def family_identity(summary):
         return next(
-            score.comparability
-            for entry in summary.evaluations
-            if (score := entry.evaluation_score) and score.final and score.statistic == "family_mean"
+            point.comparability
+            for point in summary.evals
+            if point.step == summary.result_step and not point.benchmark and point.metric == "family_mean"
         )
 
     identity = family_identity(baseline)
@@ -295,6 +294,67 @@ def test_stored_evaluation_keeps_its_original_selection_and_comparability(preset
     altered = deepcopy(attempt.native.config)
     altered["skyrl"]["generator"]["eval_sampling_params"]["temperature"] = 0.314
     assert score_identity(attempt.model_copy(update={"config": altered})) != changed_tasks
+
+
+def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeypatch):
+    table = snowball_model.SNOWBALL
+    preset = table.by_name["learning-medium"]
+    root = recorded_runs(
+        preset.name, "tests/checkpoint-evals", attempt_id="live", coordinator="watcher", state="submitted"
+    )
+    marina = FakeMarina(monkeypatch)
+    cache, published = {}, {}
+    path = root / "checkpoint-scores" / "live"
+    path.mkdir(parents=True)
+
+    def receipt(step, scored):
+        scores = {}
+        for index, count in enumerate(scored):
+            name = f"bench-{index}"
+            record = EvalRunRecord.model_validate(
+                {
+                    "run_id": f"eval-{step}-{index}",
+                    "group_id": f"eval-{step}",
+                    "created_at": "2026-12-01T00:00:00Z",
+                    "user": "test",
+                    "version": "panel",
+                    "rl_attempt": {"run_id": "tests/checkpoint-evals", "attempt_id": "live", "step": step},
+                    "eval": {
+                        "name": name,
+                        "mechanism": "evalchemy",
+                        "tasks": [{"name": name, "num_fewshot": step // 2}],
+                    },
+                    "model": {"name": "fixture", "location": "s3://example/policy", "backend": "vllm"},
+                    "hardware": {"platform": "cw", "accelerator": "H100", "region_or_cluster": None},
+                    "status": "succeeded",
+                    "error": None,
+                    "results_path": "s3://example/results",
+                    "metrics": {name: {"acc,none": 0.25 + 0.5 * index, "length_stop_fraction": 0.1}},
+                    "coverage": {name: {"n_attempted": 4, "n_scored": count}},
+                    "jobs": {},
+                    "log_tails": {},
+                    "provenance": {"git_sha": "fixture", "launch_host": "fixture"},
+                }
+            )
+            scores[name] = {"record_path": write_record(record, str(root / "eval-records")), "score": 9.0}
+        (path / f"{step}.json").write_text(json.dumps({"scores": scores}))
+
+    receipt(1, (4, 2))
+    publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
+    one = [point for point in marina.by_attempt("live").evals if point.suite == "panel"]
+    first = next(point for point in one if point.benchmark is None)
+    assert (first.value, first.n_scored, first.n_expected, first.complete) == (0.25, 1, 2, False)
+    assert any(point.record == "eval-1-0" and point.truncated == 0.1 for point in one)
+    receipt(2, (4, 4))
+    publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
+    assert len(marina.history) == 2
+    second = next(
+        point
+        for point in marina.history[-1].evals
+        if point.suite == "panel" and point.step == 2 and point.benchmark is None
+    )
+    assert (second.value, second.complete) == (0.5, True)
+    assert first.comparability != second.comparability
 
 
 def test_concurrent_issue_claims_keep_one_lineage_issue(tmp_path, monkeypatch):

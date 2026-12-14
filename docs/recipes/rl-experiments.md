@@ -248,8 +248,9 @@ one issue number across its attempts.
 EvalDash links a saved evaluation to its Marina record when the evaluation has a native
 attempt reference. Historical attempts retain their own native identity and window.
 Per-attempt evaluation summaries use the evaluation results saved by that attempt.
-The dashboard's detail view shows each evaluation step's counts and strata means, including
-family, AAII category and difficulty, and links to the run's Grafana window.
+The dashboard's run page shows checkpoint scores across resumed attempts. Select a step for
+evaluation coverage, strata means and links to saved EvalDash records. The attempt drawer links
+to the native Grafana window.
 
 Set a gated preset's `purpose` beside its definition. Nightly control health carries that text to
 the tracker's Overview, preset page and preset link tooltips.

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import cast
 
 import click
+from evalrecords.records import EvalRunRecord
 from finestore.commit import CommitConflict
 from finestore.reader import ReadView
 from finestore.rl.rl_progress import (
@@ -24,11 +25,12 @@ from finestore.rl.rl_progress import (
     AttemptCompute,
     AttemptDiagnostics,
     AttemptSummary,
-    Comparison,
     ComparisonRole,
+    EvalPoint,
     FailureReason,
     GateResult,
     GraderReport,
+    ResumePoint,
     config_values,
     iris_allocation,
     iris_window_seconds,
@@ -64,6 +66,7 @@ from experiments.post_training import rl_gate as gate
 from experiments.post_training import rl_inference_activity
 from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_command import ISSUE_REPOSITORY, attempt_grafana_url, issue_number, visible_setting
+from experiments.post_training.rl_eval_points import attempt_eval_records, record_points
 from experiments.post_training.rl_index import publish_result
 from experiments.post_training.rl_measurements import (
     InvalidComparison,
@@ -71,6 +74,7 @@ from experiments.post_training.rl_measurements import (
     evaluation_protocol,
     evaluation_status,
     lineage_windows,
+    read_measurements,
     read_run_inputs,
     recorded_lineage,
     training_invariants,
@@ -110,7 +114,7 @@ def run_label(inputs: RunInputs) -> str:
 @dataclass(frozen=True)
 class _TerminalMeasurements:
     failed_facts: list[str] = field(default_factory=list)
-    evaluations: list[Comparison] = field(default_factory=list)
+    evaluations: list[EvalPoint] = field(default_factory=list)
     optimizer_steps: int | None = None
     elapsed_seconds: float | None = None
     elapsed_excluding_eval_seconds: float | None = None
@@ -169,7 +173,6 @@ def _own_metrics(metrics: Mapping[int, Mapping[str, object]], attempt_id: str) -
                 and isinstance(value, (int, float))
                 and not isinstance(value, bool)
                 and math.isfinite(value)
-                and value >= 0
             }
 
 
@@ -193,12 +196,9 @@ def _attempt_diagnostics(
     }
     observed: dict[str, list[float]] = {phase: [] for phase in timings}
     for step, own in _own_metrics(metrics, attempt.attempt_id):
-        truncation = own.get("eval/all/length_stop_fraction")
-        if truncation is not None and truncation <= 1:
-            diagnostics.truncation[str(step)] = truncation
         if isinstance(preset.recipe.layout.workload, presets.Training) and step in preset.measured:
             for phase, key in timings.items():
-                if key in own:
+                if key in own and own[key] >= 0:
                     observed[phase].append(own[key])
     diagnostics.step_seconds.update({phase: statistics.median(values) for phase, values in observed.items() if values})
     return diagnostics
@@ -229,7 +229,7 @@ def _attempt_compute(attempt: AttemptRecord, metrics: Mapping[int, Mapping[str, 
         return None
     seconds = 0.0
     for step, own in sorted(_own_metrics(metrics, attempt.attempt_id)):
-        if step > (attempt.resumed_step or 0) and (cycle := own.get("async/performance/cycle_seconds")) is not None:
+        if step > (attempt.resumed_step or 0) and (cycle := own.get("async/performance/cycle_seconds", -1)) >= 0:
             seconds += cycle
             compute.step_gpu_hours[step] = seconds * compute.devices / 3600
     return compute
@@ -242,8 +242,8 @@ def _terminal_measurements(
     launch: RecordedLaunch,
     evidence: list[str],
     inputs: RunInputs,
+    metrics: Mapping[int, Mapping[str, float]],
 ) -> _TerminalMeasurements:
-    attempt_id = launch.attempt_id
     result = attempt.native.result
     history = recorded_lineage(attempt, launch)
     complete_history = (
@@ -251,7 +251,6 @@ def _terminal_measurements(
         and all(entry.record.metrics_started_at is not None for entry in history)
         and history[-1].record.resumed_step in (None, 0)
     )
-    metrics = read_attempt_metrics(launch.export_root, attempt_id)
     invariants = training_invariants(preset, metrics) if attempt.metrics_started_at is not None else ()
     failed = [fact.name for fact in invariants if not fact.holds]
     evaluations = []
@@ -364,6 +363,7 @@ def build_record(
     report: gate.GateReport | None = None,
     gate_name: str | None = None,
     gate_failure: bool = False,
+    eval_cache: dict[str, EvalRunRecord] | None = None,
 ) -> AttemptSummary:
     """Build a progress row from stored native outputs without live lookups."""
     launch, result = recorded_launch(attempt), attempt.native.result
@@ -386,11 +386,30 @@ def build_record(
     started, finished = result.started_at, result.finished_at
     terminal = result.state.is_terminal
     interrupted = attempt.interruption is not None and not terminal
+    metrics = read_attempt_metrics(launch.export_root, attempt_id) if terminal or attempt.metrics_started_at else {}
     measured = (
-        _terminal_measurements(run_output, preset, attempt, launch, evidence, inputs)
+        _terminal_measurements(run_output, preset, attempt, launch, evidence, inputs, metrics)
         if terminal
-        else _TerminalMeasurements()
+        else _TerminalMeasurements(compute=_attempt_compute(attempt, metrics))
     )
+    evals = list(measured.evaluations)
+    if not terminal and attempt.metrics_started_at and (launch.validation_data or launch.evaluation_data):
+        try:
+            live = read_measurements(run_output, preset, inputs, attempt=attempt, running=True, observed_metrics=metrics)
+            evals.extend(live.evaluations)
+        except (InvalidComparison, FileNotFoundError):
+            pass
+    try:
+        evals.extend(record_points(attempt_eval_records(run_output, attempt_id, eval_cache), attempt_id))
+    except OSError:
+        evidence.append("Checkpoint evaluation records are unavailable.")
+    step_metrics = {
+        name: {step: own[key] for step, own in _own_metrics(metrics, attempt_id) if key in own}
+        for name, key in (
+            ("reward", "reward/avg_raw_reward"),
+            ("update_seconds", "async/performance/cycle_seconds"),
+        )
+    }
     failed = list(measured.failed_facts)
     if interrupted:
         failed.append("coordinator_interrupted")
@@ -456,8 +475,13 @@ def build_record(
         elapsed_excluding_eval_seconds=measured.elapsed_excluding_eval_seconds,
         compute=measured.compute,
         diagnostics=measured.diagnostics,
-        optimizer_steps=measured.optimizer_steps,
-        evaluations=measured.evaluations,
+        optimizer_steps=measured.optimizer_steps if terminal else max(step_metrics["update_seconds"], default=None),
+        evals=evals,
+        result_step=preset.recipe.layout.workload.metric_step(preset.updates) if terminal else None,
+        resumed_from=(
+            ResumePoint(attempt_id=attempt.parent.attempt_id, step=attempt.parent.step) if attempt.parent else None
+        ),
+        step_metrics={name: points for name, points in step_metrics.items() if points},
         grader_report=grader_report,
         engine=tracking.get("engine"),
     )
@@ -505,17 +529,22 @@ def publish_running(
     table: presets.ModelPresets,
     coordinator: str,
     service_url: str | None,
-    published: set[tuple[str, str]],
+    published: dict[tuple[str, str], list[EvalPoint]],
+    eval_cache: dict[str, EvalRunRecord] | None = None,
 ) -> None:
     """Upsert the prepared attempt for this coordinator while native work runs."""
     try:
         _, stored = read_stored_skyrl_attempts(path)
         for attempt in _coordinator_attempts(stored, coordinator).values():
             key = (attempt.index_run_id, attempt.attempt_id)
-            if key in published or attempt.native.result.state.is_terminal or attempt.interruption is not None:
+            if attempt.native.result.state.is_terminal or attempt.interruption is not None:
                 continue
-            url = publish_result(build_record(path, preset, table=table, attempt=attempt), service_url)
-            published.add(key)
+            record = build_record(path, preset, table=table, attempt=attempt, eval_cache=eval_cache)
+            previous = published.get(key)
+            if previous is not None and (len(previous) > len(record.evals) or previous == record.evals):
+                continue
+            url = publish_result(record, service_url)
+            published[key] = record.evals
             click.echo(f"RL progress {url}")
     except Exception as error:
         logger.warning("Running row publication will retry for %s (%s)", path, type(error).__name__)

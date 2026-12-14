@@ -163,7 +163,9 @@ async function copyPath() {
         </div>
         <p v-if="data.description" class="text-sm text-text-secondary">{{ data.description }}</p>
         <p v-if="data.rl_attempt && rlAttemptUrl" class="text-sm text-text-secondary">
-          <a :href="rlAttemptUrl" class="text-accent hover:underline">RL attempt {{ data.rl_attempt.attempt_id }}</a>
+          <a :href="rlAttemptUrl" class="text-accent hover:underline">
+            RL attempt {{ data.rl_attempt.attempt_id }}<span v-if="data.rl_attempt.step != null"> · Step {{ data.rl_attempt.step }}</span>
+          </a>
         </p>
       </div>
 

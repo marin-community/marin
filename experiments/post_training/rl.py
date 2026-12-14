@@ -705,14 +705,16 @@ def _watch_publication(
     watch: _PublicationWatch, table: presets.ModelPresets
 ) -> tuple[JobState, rl_publication.PublicationOutcome, str | None]:
     preset = table.by_name[watch.preset]
-    published = set()
+    published, eval_cache = {}, {}
     deadline = time.monotonic() + watch.timeout_seconds
     with open_iris_client(config_file=Path(IRIS_HUB_CLUSTER_CONFIG), workspace=recipe.REPO_ROOT) as client:
         parent = client.job(JobName.from_wire(watch.job))
         while True:
             state = parent.state_only()
             for output in watch.outputs:
-                rl_publication.publish_running(output, preset, table, watch.job, watch.service_url, published)
+                rl_publication.publish_running(
+                    output, preset, table, watch.job, watch.service_url, published, eval_cache
+                )
             if is_job_finished(state):
                 break
             if time.monotonic() >= deadline:

@@ -75,19 +75,28 @@ def _key(row: dict) -> _AttemptKey:
     return row["run_id"], row["attempt_id"]
 
 
-def _coordinate(score: dict) -> str:
-    return f"{score['profile']}/{score['statistic']}"
+def _coordinate(point: dict) -> str:
+    return "/".join(part for part in (point["suite"], point.get("benchmark"), point["metric"]) if part)
 
 
 def _scores(row: dict, final: bool) -> dict[str, tuple[float, str | None, int]]:
-    results = {
-        _coordinate(score): (value, score.get("comparability"), score["step"])
-        for evaluation in row.get("evaluations", ())
-        if (score := evaluation.get("evaluation_score"))
-        and (value := evaluation.get("run")) is not None
-        and (score["final"] if final else score["step"] == 0)
-        and (score["statistic"] in ("family_mean", "mean") or score["statistic"].startswith("family/"))
-    }
+    results = {}
+    step = row.get("result_step") if final else 0
+    for point in row.get("evals", ()):
+        if (value := point["value"]) is None:
+            continue
+        selected_step, benchmark = point["step"], point.get("benchmark")
+        if not benchmark and point["metric"] not in ("mean", "family_mean", "benchmark_mean"):
+            continue
+        if step is None:
+            scored, expected = point.get("n_scored"), point.get("n_expected")
+            if row["status"] != "running" or benchmark or (expected and scored is not None and scored < expected):
+                continue
+        elif selected_step != step or (benchmark and not benchmark.startswith("family/")):
+            continue
+        key = _coordinate(point)
+        if key not in results or results[key][2] <= selected_step:
+            results[key] = value, point.get("comparability"), selected_step
     elapsed, updates = row.get("elapsed_excluding_eval_seconds"), row.get("optimizer_steps")
     if final:
         scope, version = row.get("timing_scope"), row.get("preset_version")
@@ -113,6 +122,23 @@ def tracker_points(row: dict) -> dict[str, tuple[float, str | None]]:
         for metric, (value, protocol, _) in _scores(row, final=True).items()
         if "/family/" not in metric and not metric.startswith(_PHASE_TIME_PREFIX)
     }
+
+
+def chain(attempts: dict[str, dict], head: str) -> list[tuple[dict, int | None]]:
+    """Walk the checkpoint ancestry with inclusive resume bounds."""
+    seen = set()
+    lineage = []
+    through_step = None
+    while head in attempts and head not in seen:
+        seen.add(head)
+        row = attempts[head]
+        lineage.append((row, through_step))
+        parent = row.get("resumed_from")
+        if parent is None:
+            break
+        through_step = parent["step"] if through_step is None else min(through_step, parent["step"])
+        head = parent["attempt_id"]
+    return lineage
 
 
 def _day(row: dict) -> str | None:
@@ -265,7 +291,11 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
     trend = []
     for row in rows:
         key = _key(row)
-        facts = row.get("diagnostics") or {}
+        truncations = {
+            (_coordinate(point), point["step"]): point["truncated"]
+            for point in row.get("evals", ())
+            if point.get("truncated") is not None
+        }
         version = row.get("base_preset_version") if row.get("branch") != "main" else row.get("preset_version")
         initial = _scores(row, final=False)
         points = {}
@@ -279,7 +309,7 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
                 point["band"] = band
                 if band[1] > 0:
                     point["noise"] = (value - band[0]) / band[1]
-            if (truncation := facts.get("truncation", {}).get(str(step))) is not None:
+            if (truncation := truncations.get((metric, step))) is not None:
                 point["truncation"] = truncation
             points[metric] = point
         if points or key in markers:
@@ -315,8 +345,37 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
     )
     version = latest["preset_version"] if latest else None
     current = set(cohorts[version][:CONTROL_COUNT]) if version else set()
+    attempts = {row["attempt_id"]: row for row in rows}
+    parents = {row["resumed_from"]["attempt_id"] for row in attempts.values() if row.get("resumed_from")}
+    series = [
+        [
+            {
+                **{
+                    key: member.get(key)
+                    for key in (
+                        "attempt_id",
+                        "run_id",
+                        "native_run_id",
+                        "label",
+                        "started_at",
+                        "completed_at",
+                        "compute",
+                        "status",
+                        "resumed_from",
+                        "result_step",
+                    )
+                },
+                "through_step": bound,
+                "evals": [point for point in member.get("evals", ()) if not point.get("benchmark")],
+            }
+            for member, bound in chain(attempts, row["attempt_id"])
+        ]
+        for row in sorted(attempts.values(), key=lambda item: item.get("started_at") or "", reverse=True)
+        if row["attempt_id"] not in parents and (row.get("evals") or row.get("resumed_from"))
+    ]
     return {
         "trend": trend,
+        "series": series,
         "resources": {
             **_weekly_resources(rows, [row for row in main if _key(row) in current], measurements),
             "control_version": version,

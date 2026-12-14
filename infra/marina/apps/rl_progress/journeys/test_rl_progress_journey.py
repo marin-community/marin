@@ -9,13 +9,11 @@ from itertools import pairwise
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
-from finestore.rl.rl_progress import Comparison, EvaluationScore
+from finestore.rl.rl_progress import EvalPoint
 from marina.journeys import Journey
 from playwright.sync_api import Locator, Route, expect
 
 from infra.marina.tests.rl_progress_fixtures import APPLET_ID, grader_report, progress_record
-
-MINI_RUNS_ROUTE = "**/a/04ce4ca4-6904-4de8-8a78-e7e86f8de615/api/runs?*"
 
 
 def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> None:
@@ -41,14 +39,19 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
             "step_gpu_hours": {"25": 60},
         },
         "grafana_url": "https://grafana.oa.dev/d/marin-rl-runs/rl-post-training?from=1&to=now&var-run=journey%2Frun",
-        "evaluations": [
-            Comparison(metric=metric, role="slice", run=value, tasks=2, n_run=1, n_control=0).model_dump(mode="json")
-            for metric, value in (
-                ("eval_lite_100@25/family/small/mean", 0.25),
-                ("eval_lite_100@25/aai_category/coding/mean", 0.375),
-                ("eval_lite_100@25/difficulty/hard/mean", 0.5),
-            )
-        ],
+        "result_step": 25,
+        "evals": (
+            [
+                EvalPoint(suite="eval_lite_100", metric="mean", step=step, value=score).model_dump(mode="json")
+                for step, score in ((0, 0.25), (25, 0.5))
+            ]
+            + [
+                EvalPoint(suite="eval_lite_100", benchmark=metric, metric="mean", step=25, value=score).model_dump(
+                    mode="json"
+                )
+                for metric, score in (("family/small", 0.25), ("aai_category/coding", 0.375), ("difficulty/hard", 0.5))
+            ]
+        ),
     }
 
     def publish(value):
@@ -86,55 +89,22 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     publish(control)
     publish(progress_record() | {"run_id": "journey/qwen", "label": "Qwen fixture", "model": "qwen"})
 
-    def mini_eval(route):
-        assert parse_qs(urlsplit(route.request.url).query) == {
-            "rl_run": [record["native_run_id"]],
-            "version": ["marin-2026-11-30-mini"],
-            "status": ["succeeded"],
-            "limit": ["500"],
-        }
-        route.fulfill(
-            json=[
-                {"eval_name": "math", "rl_step": 0, "score": 0.25},
-                {
-                    "eval_name": "math",
-                    "rl_step": 25,
-                    "score": 0.5,
-                    "rl_attempt_id": record["attempt_id"],
-                },
-                {"eval_name": "code", "rl_step": 25, "score": 0.75, "rl_attempt_id": "older-attempt"},
-                {"eval_name": "legacy", "rl_step": None, "score": 0.4},
-            ]
-        )
-
-    journey.page.route(MINI_RUNS_ROUTE, mini_eval)
     journey.page.emulate_media(color_scheme="dark")
     route = urlencode({"run": record["run_id"], "attempt": record["attempt_id"], "view": "runs"})
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/#{route}", wait_until="domcontentloaded")
     dialog = journey.page.get_by_role("dialog")
     expect(dialog).to_be_visible()
     assert journey.page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "light"
-    mini = dialog.get_by_role("combobox", name="Mini-eval series")
-    points = dialog.locator("svg[aria-label^='Pooled mean'] circle.history-chain")
-    points.first.hover()
-    expect(dialog.get_by_role("tooltip")).to_contain_text("25.0% · 1 evaluation")
-    points.last.focus()
-    expect(dialog.get_by_role("tooltip")).to_contain_text("Step 25 · 150 H100-h")
-    expect(dialog.get_by_role("tooltip")).to_contain_text("50.0% · 1 evaluation")
-    expect(dialog.locator("svg[aria-label^='Pooled mean'] tspan")).to_have_text("150 H100-h")
-    mini.select_option("code")
-    dialog.locator("svg[aria-label='code by training step'] circle.history-chain").hover()
-    prior_attempt = dialog.get_by_role("tooltip")
-    expect(prior_attempt).to_contain_text("Step 25")
-    expect(prior_attempt).to_contain_text("75.0%")
-    expect(prior_attempt).to_contain_text("attempt older-attempt")
-    expect(prior_attempt).not_to_contain_text("H100-h")
-    mini.select_option("")
+    chart = dialog.get_by_role("group", name="Evaluation scores across steps")
+    expect(chart.locator("[data-eval-marks=complete]")).to_have_count(1)
+    chart.focus()
+    chart.press("ArrowRight")
+    expect(dialog.get_by_role("tooltip")).to_contain_text("Step 0")
+    expect(dialog.get_by_role("tooltip")).to_contain_text("25.0%")
     dialog.get_by_role("button", name="H100-h", exact=True).click()
     expect(dialog.get_by_role("button", name="H100-h", exact=True)).to_have_attribute("aria-pressed", "true")
     assert parse_qs(urlsplit(journey.page.url).fragment)["rx"] == ["h100"]
-    expect(dialog.locator("svg[aria-label^='Pooled mean']").get_by_text("150", exact=True)).to_be_visible()
-    expect(dialog.get_by_text("legacy · Unknown step · 0.4000", exact=True)).to_be_visible()
+    expect(chart.get_by_text("H100-h 150", exact=True)).to_be_visible()
     expect(dialog.get_by_role("link", name="Grafana")).to_have_attribute("href", record["grafana_url"])
     expect(dialog.get_by_role("link", name=f"Experiment #{record['issue']}")).to_have_attribute(
         "href", f"https://github.com/marin-community/marin/issues/{record['issue']}"
@@ -166,9 +136,6 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
         header = journey.page.get_by_role("columnheader", name=column)
         index = header.evaluate("(header) => header.cellIndex")
         expect(row.get_by_role("cell").nth(index)).to_have_text(hours)
-    for metric, value in (("family/small", "0.25"), ("aai_category/coding", "0.375"), ("difficulty/hard", "0.5")):
-        evaluation = dialog.get_by_role("row").filter(has_text=f"eval_lite_100@25/{metric}/mean")
-        expect(evaluation.get_by_role("cell", name=value, exact=True)).to_be_visible()
     for label, href in (
         ("Grafana", record["grafana_url"]),
         ("W&B", record["wandb_url"]),
@@ -177,8 +144,8 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
         ("Iris", "https://iris.oa.dev/#/job/%2Frunner%2Flearning-fixture"),
     ):
         expect(row.get_by_role("link", name=label, exact=True)).to_have_attribute("href", href)
-    dialog.get_by_role("cell", name="eval_lite_100@25/difficulty/hard/mean", exact=True).scroll_into_view_if_needed()
-    journey.shoot("stored-attempt-breakdowns")
+    chart.scroll_into_view_if_needed()
+    journey.shoot("stored-attempt-scores")
     dialog.get_by_role("link", name="Grader stats").click()
     expect(journey.page.locator("[title='test/source']").first).to_be_visible()
     journey.page.goto(f"{journey.origin}/a/{APPLET_ID}/#{route}", wait_until="domcontentloaded")
@@ -235,18 +202,12 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     assert current_row.get_property("isConnected").json_value()
     changed = deepcopy(record)
     changed["label"] = "Updated learning fixture"
-    changed["evaluations"][0]["run"] = 0.625
+    changed["evals"][2]["value"] = 0.625
     assert publish(changed) == changed
     journey.click("Refresh")
     journey.page.get_by_role("link", name="Details for Updated learning fixture").click()
-    expect(
-        dialog.get_by_role("row").filter(has_text="family/small/mean").get_by_role("cell", name="0.625")
-    ).to_be_visible()
     journey.page.reload(wait_until="domcontentloaded")
     expect(dialog).to_be_visible()
-    expect(
-        dialog.get_by_role("row").filter(has_text="family/small/mean").get_by_role("cell", name="0.625")
-    ).to_be_visible()
     expect(journey.page.locator("#attempts > tr")).to_have_count(2)
     response = journey.page.request.get(api)
     assert response.ok and len(response.json()["runs"]) == 4
@@ -289,15 +250,81 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(page.get_by_label("Preset or name")).to_have_value("updated learning")
     expect(page.locator("#attempts > tr")).to_have_count(1)
     page.get_by_role("link", name="Details for Updated learning fixture").click()
-    expect(
-        dialog.get_by_role("row").filter(has_text="family/small/mean").get_by_role("cell", name="0.625")
-    ).to_be_visible()
-    page.keyboard.press("Escape")
-    assert parse_qs(urlsplit(page.url).fragment) == filtered
+    dialog.get_by_role("link", name="Open run page").click()
+    page.get_by_role("button", name="family/small", exact=True).click()
+    expect(page.locator("#logical-run").get_by_role("row").filter(has_text="family/small")).to_contain_text("0.625")
+    for benchmark, value in (("aai_category/coding", "0.375"), ("difficulty/hard", "0.5")):
+        expect(page.locator("#logical-run").get_by_role("row").filter(has_text=benchmark)).to_contain_text(value)
+    assert parse_qs(urlsplit(page.url).fragment)["view"] == ["run"]
+
+
+def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Journey) -> None:
+    page = journey.page
+    api = f"{journey.origin}/a/{APPLET_ID}/api/runs"
+    record = progress_record()
+    for segment, (steps, parent) in enumerate(
+        [
+            ((0, 5, 7), None),
+            ((5, 10), {"attempt_id": "mochi-0", "step": 5}),
+            ((10, 15), {"attempt_id": "mochi-1", "step": 10}),
+        ]
+    ):
+        attempt_id = f"mochi-{segment}"
+        response = page.request.post(
+            api,
+            data=record
+            | {
+                "run_id": attempt_id,
+                "native_run_id": f"logical/{attempt_id}",
+                "attempt_id": attempt_id,
+                "model": "mochi",
+                "series": "big-mochi",
+                "resumed_from": parent,
+                "result_step": steps[-1],
+                "evals": (
+                    [
+                        EvalPoint(
+                            suite="checkpoint",
+                            metric="benchmark_mean",
+                            step=step,
+                            value=0.3 + step / 100,
+                            n_scored=1 if step == 10 else 2,
+                            n_expected=2,
+                            comparability="judge-b" if step == 15 else "judge-a",
+                        ).model_dump(mode="json")
+                        for step in steps
+                    ]
+                    + [
+                        EvalPoint(
+                            suite="checkpoint",
+                            metric="accuracy",
+                            benchmark="math",
+                            step=steps[-1],
+                            value=0.5,
+                            record=f"math-{segment}",
+                        ).model_dump(mode="json")
+                    ]
+                ),
+            },
+        )
+        assert response.ok, response.text()
+    page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
+    expect(page.get_by_role("combobox", name="Preset", exact=True)).to_have_value("mochi/big-mochi")
+    page.get_by_role("link", name="Open run page").click()
+    logical = page.locator("#logical-run")
+    chart = logical.get_by_role("group", name="Evaluation scores across steps")
+    expect(chart.locator("[data-eval-line]")).to_have_count(2)
+    expect(chart.locator("[data-eval-marks=eval-hollow]")).to_have_count(1)
+    expect(chart.locator("[data-eval-marks=eval-faded]")).to_have_count(1)
+    expect(chart.locator(".resume-mark")).to_have_count(2)
+    expect(chart.locator(".attempt-strip")).to_have_count(3)
+    expect(logical.get_by_role("link", name="Evaluations for selected step")).to_have_attribute(
+        "href", "/evaldash/runs?view=runs&rl_run=logical%2Fmochi-2&rl_attempt=mochi-2&rl_step=15"
+    )
+    expect(logical.get_by_role("link", name="0.5", exact=True)).to_have_attribute("href", "/evaldash/runs/math-2")
 
 
 def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Journey) -> None:
-    journey.page.route(MINI_RUNS_ROUTE, lambda route: route.fulfill(json=[]))
     api = f"{journey.origin}/a/{APPLET_ID}/api/runs"
     metric = "eval_lite/family_mean"
 
@@ -318,20 +345,10 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
             "started_at": f"2026-11-0{day}T00:00:00Z",
             "completed_at": f"2026-11-0{day}T01:00:00Z",
             "gate_result": None,
-            "evaluations": [
-                Comparison(
-                    metric="eval_lite@25/family_mean",
-                    role="slice",
-                    run=raw,
-                    n_run=1,
-                    n_control=0,
-                    evaluation_score=EvaluationScore(
-                        profile="eval_lite",
-                        step=25 if final else 0,
-                        statistic="family_mean",
-                        final=final,
-                        comparability=comparable,
-                    ),
+            "result_step": 25 if final else None,
+            "evals": [
+                EvalPoint(
+                    suite="eval_lite", step=25 if final else 0, metric="family_mean", value=raw, comparability=comparable
                 ).model_dump(mode="json")
             ],
         }
@@ -359,17 +376,17 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         "grafana_url": "https://grafana.oa.dev/d/marin-rl-runs/rl-post-training?var-run=fixture",
         "gate_result": progress_record()["gate_result"],
         "diagnostics": {
-            "truncation": {"25": 0.17},
             "rollout_archive": True,
             "storage_bytes": 2000000000,
             "inference_activity": {"ready_seconds": 80, "idle_seconds": 20},
         },
     }
-    final = branch["evaluations"][0]
-    branch["evaluations"].extend(
+    final = branch["evals"][0]
+    final["truncated"] = 0.17
+    branch["evals"].extend(
         (
-            final | {"run": 0.35, "evaluation_score": final["evaluation_score"] | {"step": 0, "final": False}},
-            final | {"run": 0.65, "evaluation_score": final["evaluation_score"] | {"statistic": "family/code/mean"}},
+            final | {"value": 0.35, "step": 0, "truncated": None},
+            final | {"value": 0.65, "benchmark": "family/code", "metric": "mean"},
         )
     )
     controls[0]["launch_config"]["iris"] = {"allocation": {"gpu_variant": "H100", "gpus_per_node": 8, "num_nodes": 5}}
@@ -394,7 +411,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         | {
             "series": "speed-medium",
             "branch": "control-proof",
-            "evaluations": [],
+            "evals": [],
             "optimizer_steps": 10,
             "elapsed_excluding_eval_seconds": elapsed,
             "timing_scope": "checkpoint_lineage_native_jobs",
@@ -418,12 +435,12 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         "series": "speed-medium",
         "branch": "scored-proof",
     }
-    speed_main = attempt("speed-main", 6, 0) | {"series": "speed-medium", "evaluations": []}
+    speed_main = attempt("speed-main", 6, 0) | {"series": "speed-medium", "evals": []}
     failed = attempt("failed-attempt", 8, 0) | {
         "branch": "experiment",
         "is_control": False,
         "status": "failed",
-        "evaluations": [],
+        "evals": [],
         "diagnostics": {"failure": "out of memory", "error_line": "CUDA out of memory", "storage_bytes": 1024},
     }
     failed_control = failed | {
@@ -721,19 +738,8 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
     for index, (label, compute) in enumerate(zip(labels, hours, strict=True)):
         started = ["2026-12-07T00:00:00Z", "2026-12-07T01:00:00Z", "2026-12-09T01:00:00Z"][index]
         finished = ["2026-12-07T01:00:00Z", "2026-12-07T02:00:00Z", "2026-12-09T02:00:00Z"][index]
-        score = Comparison(
-            metric="eval_lite@25/family_mean",
-            role="slice",
-            run=0.5 + index * 0.1,
-            n_run=1,
-            n_control=0,
-            evaluation_score=EvaluationScore(
-                profile="eval_lite",
-                step=25,
-                statistic="family_mean",
-                final=True,
-                comparability="common",
-            ),
+        score = EvalPoint(
+            suite="eval_lite", metric="family_mean", value=0.5 + index * 0.1, step=25, comparability="common"
         )
         record = progress_record() | {
             "run_id": label,
@@ -755,13 +761,15 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
             "elapsed_excluding_eval_seconds": 200 if index == 0 else None,
             "preset_version": "bbbbbbb1" if index == 0 else "bbbbbbb2",
             "gate_result": None,
-            "evaluations": [score.model_dump(mode="json")],
+            "result_step": 25,
+            "evals": [score.model_dump(mode="json")],
         }
         response = page.request.post(api + "/runs", data=record)
         assert response.ok, response.text()
     failed = record | {
         "run_id": "axis-failed",
         "attempt_id": "axis-failed",
+        "label": "axis-failed",
         "status": "failed",
         "is_control": False,
         "branch": "feature",
@@ -769,7 +777,7 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
         "model": "mochi",
         "series": "learning-medium",
         "compute": {"accelerator": "H100", "devices": 8, "reserved_gpu_hours": 10},
-        "evaluations": [],
+        "evals": [],
     }
     assert page.request.post(api + "/runs", data=failed).ok
     health = page.request.post(
@@ -861,6 +869,7 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
     page.keyboard.press("Escape")
     expect(page.get_by_role("dialog")).to_have_count(0)
     page.get_by_role("button", name="Runs", exact=True).click()
+    page.get_by_label("Model").select_option(label="All models")
     page.get_by_role("searchbox", name="Preset or name").fill("axis-")
     header = page.get_by_role("columnheader", name="Reserved H100-h")
     button = header.get_by_role("button")

@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <title>RL iteration progress</title>
   <link rel="stylesheet" href="./style.css">
   <link rel="preload" href="./api/landing" as="fetch" crossorigin="anonymous" fetchpriority="high">
@@ -20,9 +21,6 @@
     <p id="compare-status" class="note" role="status"></p>
     <div id="error" role="alert" hidden></div>
     <div id="warnings" class="warning" role="status" hidden></div>
-    <section class="panel" id="control-health" data-views="overview" aria-label="Main controls" aria-busy="true">
-      <h2>Main controls</h2><p class="note loading">Loading control health…</p>
-    </section>
     <div class="toolbar" id="run-filters" data-views="runs" aria-label="Run filters" hidden>
       <label>Model <select id="model-filter"><option value="control-models">Main control models</option></select></label>
       <label>Kind <select id="kind-filter"><option value="">All kinds</option><option value="control">Control</option><option value="gated">Gated branch run</option><option value="other">Other experiment</option></select></label>
@@ -35,7 +33,7 @@
     <section class="panel" id="preset-heading" data-views="preset" hidden></section>
     <section class="panel" id="progress-panel" data-views="overview preset" aria-busy="true">
       <div class="panel-heading"><h2>Preset progress</h2><label>Preset <select id="progress-preset"></select></label><span id="preset-link" data-views="overview"></span>
-        <div role="group" aria-label="X axis" class="segments"><button data-axis="order" aria-pressed="true">Run order</button><button data-axis="date" aria-pressed="false">Date</button></div>
+        <div role="group" aria-label="X axis" class="segments"><button data-axis="step" aria-pressed="false">Step</button><button data-axis="order" aria-pressed="true">Run order</button><button data-axis="date" aria-pressed="false">Date</button></div>
         <label id="control-branch-label" hidden>Control branch <select id="control-branch"></select></label><label><input id="show-branches" type="checkbox" checked> Show branch runs</label>
       </div>
       <div class="actions plot-options note" id="plot-options" data-views="preset" hidden>
@@ -58,12 +56,16 @@
       <button id="plot-all" hidden>Show all runs</button>
       <div id="version-detail" data-views="preset" aria-live="polite"></div>
     </section>
+    <section class="panel" id="control-health" data-views="overview" aria-label="Main controls" aria-busy="true">
+      <h2>Main controls</h2><p class="note loading">Loading control health…</p>
+    </section>
+    <section class="panel" id="logical-run" data-views="run" aria-label="Run progress" hidden></section>
     <details class="panel" id="scatter-panel" data-views="preset" hidden><summary>Result against compute</summary>
       <div class="segments" role="group" aria-label="Compute axis"><button data-hours="reserved" aria-pressed="true">Reserved</button><button data-hours="training" aria-pressed="false">Training</button></div>
       <div id="scatter-chart"></div><p class="note" id="scatter-missing"></p>
     </details>
     <section class="panel" id="weekly" data-views="overview preset" aria-label="Compute by week" hidden><h2>Compute by week</h2><p class="note loading">Loading weekly compute…</p></section>
-    <section class="panel" id="runs-panel" data-views="preset runs" hidden>
+    <section class="panel" id="runs-panel" data-views="preset runs run" hidden>
       <div class="panel-heading"><h2>Recorded runs</h2><span id="count" class="note"></span><button id="compare-runs" data-compare-action aria-pressed="false" hidden>Compare</button></div>
       <div id="run-table" class="table-scroll sticky-table"><table><thead><tr id="run-columns"><th>Run / attempt</th><th>Preset</th></tr></thead><tbody id="attempts"></tbody></table></div>
       <div class="empty" id="runs-empty" hidden><p>No runs match these filters.</p><button id="clear-filters">Clear filters</button></div>

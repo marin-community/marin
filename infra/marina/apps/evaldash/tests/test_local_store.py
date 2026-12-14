@@ -526,9 +526,11 @@ def test_rl_checkpoint_scores_filter_by_native_run(client, store):
     record = EvalRunRecord.model_validate(store.get_record("snowball-2026.07.20-mmlu"))
     store.refresh(
         [
-            # PR #13194 adds step to RLAttemptRef.
             record.model_copy(update={"rl_attempt": reference.model_copy(update={"step": 0})}),
             record.model_copy(update={"run_id": "legacy", "rl_attempt": reference}),
+            record.model_copy(
+                update={"run_id": "retry", "rl_attempt": RLAttemptRef(run_id=native_id, attempt_id="retry", step=0)}
+            ),
             record.model_copy(
                 update={"run_id": "other", "rl_attempt": reference.model_copy(update={"run_id": "other", "step": 0})}
             ),
@@ -536,13 +538,17 @@ def test_rl_checkpoint_scores_filter_by_native_run(client, store):
     )
     params = {"rl_run": native_id, "status": "succeeded"}
     runs = {row["run_id"]: row for row in client.get("/runs", params=params).json()}
-    assert set(runs) == {record.run_id, "legacy"}
+    assert set(runs) == {record.run_id, "legacy", "retry"}
     assert runs[record.run_id]["rl_step"] == 0 and runs["legacy"]["rl_step"] is None
     assert runs[record.run_id]["rl_attempt_id"] == reference.attempt_id
     headline = metrics.record_headline(record)
     assert headline is not None and runs[record.run_id]["score"] == headline["value"]
     [launch] = client.get("/groups", params=params).json()
     assert {member["run_id"] for member in launch["evals"]} == runs.keys()
+    [selected] = client.get("/catalog", params=params | {"view": "runs", "rl_attempt": "attempt", "rl_step": 0}).json()[
+        "rows"
+    ]
+    assert (selected["run_id"], selected["rl_attempt_id"], selected["rl_step"]) == (record.run_id, "attempt", 0)
 
 
 def test_legacy_group_listing_preserves_siblings_and_rollup(client):

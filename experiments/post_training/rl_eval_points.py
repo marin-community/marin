@@ -1,0 +1,181 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Project trainer sessions and published evaluation records onto checkpoint series."""
+
+import hashlib
+import json
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
+from typing import NamedTuple
+
+import pyarrow as pa
+from evalrecords.eval_measurements import measurement_from_record
+from evalrecords.records import EvalRunRecord, RunStatus, evaluation_identity, read_record
+from finestore.rl.rl_progress import EvalPoint
+from rigging.filesystem.storage_path import StoragePath
+
+from experiments.post_training.rl_scoring import score_answers, score_membership, score_slices
+
+_SCORE_DIR = "checkpoint-scores"
+
+
+def _digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def answer_points(
+    suite: str,
+    step: int,
+    session: pa.Table,
+    *,
+    protocol: object,
+    expected_tasks: str,
+    tasks_match: bool,
+    truncated: float | None,
+    expected: int,
+) -> list[EvalPoint]:
+    slices = score_slices(session)
+    points = []
+    n_scored = sum(session["scored"].to_pylist())
+    for key, value in score_answers(session).items():
+        statistic = key.removeprefix(suite + "/")
+        if statistic in {"attempted", "scored", "scored_fraction", "aai_category_weight_coverage"} or statistic.endswith(
+            "/weight"
+        ):
+            continue
+        benchmark, _, metric = statistic.rpartition("/")
+        rows = slices.get(key, ())
+        points.append(
+            EvalPoint(
+                suite=suite,
+                benchmark=benchmark or None,
+                metric=metric,
+                step=step,
+                value=value,
+                n_scored=len(rows) if benchmark else n_scored,
+                n_expected=None if benchmark else expected,
+                comparability=(
+                    _digest((expected_tasks, protocol, score_membership(session, statistic))) if tasks_match else None
+                ),
+                truncated=None if benchmark else truncated,
+            )
+        )
+    return points
+
+
+class EvalRound(NamedTuple):
+    step: int
+    final: bool
+    records: tuple[EvalRunRecord, ...]
+
+
+def attempt_eval_records(
+    run_output: str,
+    attempt_id: str,
+    cache: dict[str, EvalRunRecord] | None = None,
+) -> list[EvalRound]:
+    """Resolve evaluation records indexed by the attempt's score receipts."""
+    cached = {} if cache is None else cache
+    root = StoragePath(run_output) / _SCORE_DIR
+    rounds = []
+    for final, folder in [(False, root), (True, root / "final")]:
+        for path in (folder / attempt_id / "[0-9]*.json").glob():
+            step = path.name.removesuffix(".json")
+            if not step.isdecimal():
+                continue
+            try:
+                scores = json.loads(path.read_text()).get("scores", {})
+            except (FileNotFoundError, ValueError):
+                continue
+            rounds.append((int(step), final, [row["record_path"] for row in scores.values() if row.get("record_path")]))
+
+    def load(path: str) -> tuple[str, EvalRunRecord | None]:
+        try:
+            return path, read_record(path)
+        except (OSError, ValueError):
+            return path, None
+
+    paths = {path for _, _, paths in rounds for path in paths}
+    missing = paths - cached.keys()
+    records = {path: cached[path] for path in paths - missing}
+    if missing:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for path, record in pool.map(load, missing):
+                if record is not None:
+                    records[path] = record
+                    if record.status is RunStatus.SUCCEEDED:
+                        cached[path] = record
+    return [
+        EvalRound(step, final, tuple(records[path] for path in paths if path in records))
+        for step, final, paths in rounds
+    ]
+
+
+def _record_point(record: EvalRunRecord, final: bool) -> EvalPoint:
+    reference = record.rl_attempt
+    assert reference is not None and reference.step is not None
+    measured = measurement_from_record(record)
+    coverage = measured.coverage if measured is not None else None
+    return EvalPoint(
+        suite=record.version or record.evaluation.name,
+        panel="final" if final else None,
+        benchmark=record.evaluation.name,
+        metric=measured.metric if measured else "score",
+        step=reference.step,
+        value=measured.value if measured and record.status is RunStatus.SUCCEEDED else None,
+        n_scored=coverage.n_scored if coverage else None,
+        n_expected=coverage.n_attempted if coverage else None,
+        truncated=next(
+            (value for metrics in record.metrics.values() if (value := metrics.get("length_stop_fraction")) is not None),
+            None,
+        ),
+        comparability=_digest(evaluation_identity(record.evaluation)),
+        record=record.run_id,
+    )
+
+
+def record_points(rounds: Iterable[EvalRound], attempt_id: str) -> list[EvalPoint]:
+    """Project benchmark scores and pool the complete members of each checkpoint round."""
+    groups: dict[tuple[str, bool], dict[int, dict[str, EvalPoint]]] = {}
+    empty = []
+    for step, final, records in rounds:
+        suites = set()
+        for record in records:
+            ref = record.rl_attempt
+            if ref is None or ref.attempt_id != attempt_id or ref.step != step:
+                continue
+            point = _record_point(record, final)
+            suites.add(point.suite)
+            groups.setdefault((point.suite, final), {}).setdefault(step, {})[record.evaluation.name] = point
+        if not suites:
+            empty.append((step, final))
+
+    points = []
+    for (suite, final), steps in groups.items():
+        for step, finished in empty:
+            if finished == final:
+                steps.setdefault(step, {})
+        # Carry each member's last observed protocol across incomplete steps.
+        identities = {
+            name: point.comparability for _, rows in sorted(steps.items(), reverse=True) for name, point in rows.items()
+        }
+        for step, rows in sorted(steps.items()):
+            points.extend(rows.values())
+            complete = [point.value for point in rows.values() if point.complete and point.value is not None]
+            identities.update({name: point.comparability for name, point in rows.items()})
+            points.append(
+                EvalPoint(
+                    suite=suite,
+                    panel="final" if final else None,
+                    metric="benchmark_mean",
+                    step=step,
+                    value=sum(complete) / len(complete) if complete else None,
+                    n_scored=len(complete),
+                    n_expected=len(identities),
+                    comparability=_digest((final, identities)),
+                )
+            )
+    if not groups:
+        points.extend(EvalPoint(suite="Evaluation", metric="benchmark_mean", step=step, value=None) for step, _ in empty)
+    return points

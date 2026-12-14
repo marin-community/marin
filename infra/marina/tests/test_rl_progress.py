@@ -68,7 +68,6 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
 
     record = progress_record()
     sparse = {key: value for key, value in record.items() if value is not None}
-    sparse.pop("evaluations")
     sparse.pop("failed_facts")
     running = record | {"status": "running", "completed_at": None, "elapsed_seconds": None, "gate_result": None}
     assert publish(running)["status"] == "running"
@@ -237,7 +236,7 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         "commit": "a" * 40,
         "settings": ["trainer.max_steps=25"],
         "is_control": True,
-        "diagnostics": {"inference_activity": {"idle_seconds": 30, "ready_seconds": 120}},
+        "diagnostics": {"inference_activity": {"idle_seconds": 30, "ready_seconds": 120}, "truncation": {"25": 0.1}},
         "evaluations": [
             {
                 "metric": "eval_lite@25/family_mean",
@@ -262,7 +261,20 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
             "evaluation_score": rich["evaluations"][0]["evaluation_score"] | {"statistic": "difficulty/hard/mean"},
         }
     )
-    assert publish(rich)["evaluations"][0]["evaluation_score"] == rich["evaluations"][0]["evaluation_score"]
+    normalized = publish(rich)
+    assert normalized["result_step"] == 25
+    assert normalized["evals"][0] == {
+        "suite": "eval_lite",
+        "benchmark": None,
+        "metric": "family_mean",
+        "step": 25,
+        "value": 0.7,
+        "n_scored": None,
+        "n_expected": None,
+        "truncated": 0.1,
+        "comparability": "example-comparison",
+        "record": None,
+    }
     params = {"tracker": "true"}
     initial = client.get(api_path, params=params)
     initial_rows = {row["attempt_id"]: row for row in initial.json()["runs"]}
@@ -368,7 +380,11 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
     assert migrated.json() == tracker
     attempt_path = f"/a/{APPLET_ID}/api/attempt"
     detail = client.get(attempt_path, params=config_query).json()
-    assert detail["settings"] == rich["settings"] and len(detail["evaluations"]) == 2
+    assert detail["settings"] == rich["settings"]
+    assert "evals" not in detail
+    evals_path = f"/a/{APPLET_ID}/api/evals"
+    stored_evals = [point | {"truncated": None} for point in normalized["evals"]]
+    assert client.get(evals_path, params=config_query).json()["attempts"][0]["evals"] == stored_evals
     assert detail["compute"] == measured_compute
     assert client.get(attempt_path, params=config_query | {"attempt_id": "unknown"}).status_code == 404
     assert (
@@ -383,13 +399,31 @@ def test_progress_publication_updates_attempts_and_serves_valid_records(rl_progr
         response = publish(previous_format)
         assert response["attempt_id"] == changed["attempt_id"]
         assert response["issue"] == changed["issue"] and response["status"] == rich["status"]
-        assert "evaluation_score" not in response["evaluations"][0]
+        assert "evals" not in response
         served = next(row for row in client.get(api_path).json()["runs"] if row["attempt_id"] == changed["attempt_id"])
         assert served["issue"] == changed["issue"]
         assert (served["commit"], served["settings"], served["is_control"]) == (rich["commit"], rich["settings"], True)
-        assert served["evaluations"][0]["evaluation_score"] == rich["evaluations"][0]["evaluation_score"]
+        assert client.get(evals_path, params=config_query).json()["attempts"][0]["evals"] == stored_evals
     unclassified = main_publication | {"attempt_id": "unclassified", "is_control": None}
     assert publish(unclassified | {"evaldash_run_ids": None})["is_control"] is None
+    for index, parent in enumerate((None, {"attempt_id": "chain-0", "step": 10}, {"attempt_id": "chain-1", "step": 17})):
+        publish(
+            rich
+            | {
+                "run_id": f"test/chain-{index % 2}",
+                "attempt_id": f"chain-{index}",
+                "resumed_from": parent,
+                "evals": [normalized["evals"][0] | {"step": step} for step in (5, 10, 20)],
+            }
+        )
+    lineage = client.get(evals_path, params={"run_id": "test/chain-0", "attempt_id": "chain-2"}).json()["attempts"]
+    assert [(row["attempt_id"], row["through_step"]) for row in lineage] == [
+        ("chain-2", None),
+        ("chain-1", 17),
+        ("chain-0", 10),
+    ]
+    assert [point["step"] for point in lineage[-1]["evals"] if point["step"] <= lineage[-1]["through_step"]] == [5, 10]
+    assert all("evals" not in row for row in client.get(api_path, params=params).json()["runs"])
     skipped = {row["run_id"]: row["error"] for row in payload["skipped_records"]}
     assert "gate_result.comparisons" in skipped["test/bad-result"]
     assert "status: literal_error" in skipped["test/bad-status"]

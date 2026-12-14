@@ -147,7 +147,7 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                     state = None
                 if state is not None and not is_job_finished(state):
                     blocked.add(target)
-                    published = set()
+                    published = {}
                     for output in submission.outputs:
                         rl_publication.publish_running(output, preset, _TABLES[model], submission.job, None, published)
                     continue

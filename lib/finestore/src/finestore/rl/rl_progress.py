@@ -10,7 +10,16 @@ from enum import StrEnum
 from itertools import pairwise
 from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 GRADER_REPORTS_DIR = "grader_reports"
 GRADER_REPORT_FILENAME = "grader_report.json"
@@ -68,14 +77,6 @@ class Invariant(BaseModel):
     replicate: int = 0
 
 
-class EvaluationScore(BaseModel):
-    profile: str
-    step: int
-    statistic: str
-    final: bool
-    comparability: str | None = None
-
-
 class Comparison(BaseModel):
     metric: str
     role: ComparisonRole
@@ -95,13 +96,49 @@ class Comparison(BaseModel):
     tasks: int | None = None
     control_min: float | None = None
     control_max: float | None = None
-    evaluation_score: EvaluationScore | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 Count = Annotated[StrictInt, Field(ge=0)]
+StepKey = Annotated[
+    Count, BeforeValidator(lambda value: int(value) if isinstance(value, str) and value.isdecimal() else value)
+]
 Identity = Annotated[str, Field(min_length=1)]
 Seconds = Annotated[FiniteFloat, Field(ge=0)]
 Fraction = Annotated[FiniteFloat, Field(ge=0, le=1)]
+MIN_COVERAGE = 0.8
+
+
+class EvalPoint(BaseModel):
+    """One checkpoint score for an evaluation suite or a benchmark within it."""
+
+    suite: Identity
+    panel: Literal["final"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    benchmark: Identity | None = None
+    metric: Identity
+    step: Count
+    value: FiniteFloat | None
+    n_scored: Count | None = None
+    n_expected: Count | None = None
+    truncated: Fraction | None = None
+    comparability: Identity | None = None
+    record: Identity | None = None
+
+    @property
+    def key(self) -> str:
+        return "/".join(part for part in (self.suite, self.benchmark, self.metric) if part)
+
+    @property
+    def complete(self) -> bool:
+        if self.value is None:
+            return False
+        if self.n_scored is None or not self.n_expected:
+            return True
+        return self.n_scored >= self.n_expected * (1 if self.benchmark is None else MIN_COVERAGE)
+
+
+class ResumePoint(BaseModel):
+    attempt_id: Identity
+    step: Count
 
 
 class FailureReason(StrEnum):
@@ -128,7 +165,6 @@ class InferenceActivity(BaseModel):
 class AttemptDiagnostics(BaseModel):
     failure: FailureReason | None = None
     error_line: str | None = None
-    truncation: dict[Annotated[str, Field(pattern=r"^(0|[1-9][0-9]*)$")], Fraction] = Field(default_factory=dict)
     step_seconds: dict[Literal["rollout", "training", "weight sync", "waiting"], Seconds] = Field(default_factory=dict)
     rollout_archive: bool = False
     storage_bytes: Count | None = None
@@ -227,7 +263,7 @@ class AttemptCompute(BaseModel):
     devices: Annotated[StrictInt, Field(gt=0)]
     reserved_gpu_hours: Annotated[FiniteFloat, Field(ge=0)] | None = None
     training_gpu_hours: Annotated[FiniteFloat, Field(ge=0)] | None = None
-    step_gpu_hours: dict[Count, Annotated[FiniteFloat, Field(ge=0)]] = Field(default_factory=dict)
+    step_gpu_hours: dict[StepKey, Annotated[FiniteFloat, Field(ge=0)]] = Field(default_factory=dict)
 
     @field_validator("step_gpu_hours")
     @classmethod
@@ -283,7 +319,10 @@ class AttemptSummary(BaseModel):
     iris_job_id: str | None = None
     wandb_url: str | None = None
     grafana_url: str | None = None
-    evaluations: list[Comparison] = Field(default_factory=list)
+    evals: list[EvalPoint] = Field(default_factory=list, exclude_if=lambda value: not value)
+    result_step: Count | None = Field(default=None, exclude_if=lambda value: value is None)
+    resumed_from: ResumePoint | None = Field(default=None, exclude_if=lambda value: value is None)
+    step_metrics: dict[str, dict[StepKey, FiniteFloat]] = Field(default_factory=dict, exclude_if=lambda value: not value)
     grader_report: GraderReport | None = None
     engine: dict[str, Any] | None = None
     gate_result: GateResult | None = None
@@ -308,6 +347,58 @@ class AttemptSummary(BaseModel):
     initializer_identity: Identity
     artifact_uri: str | None
     evidence: list[str]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_evaluations(cls, value):
+        if not isinstance(value, dict):
+            return value
+        record = dict(value)
+        for field in ("evals", "step_metrics"):
+            if record.get(field) is None:
+                record.pop(field, None)
+        diagnostics = record.get("diagnostics")
+        truncation = diagnostics.get("truncation", {}) if isinstance(diagnostics, dict) else {}
+        if not isinstance(truncation, dict):
+            truncation = {}
+        if isinstance(diagnostics, dict) and "truncation" in diagnostics:
+            record["diagnostics"] = {key: fact for key, fact in diagnostics.items() if key != "truncation"}
+        if "evaluations" in record:
+            legacy = record.pop("evaluations")
+            if not isinstance(legacy, list) or any(not isinstance(row, dict) for row in legacy):
+                raise ValueError("Stored evaluations must be a list of comparisons")
+            points = []
+            for row in legacy:
+                score = row.get("evaluation_score")
+                if not isinstance(score, dict):
+                    label = row.get("metric")
+                    if not isinstance(label, str):
+                        continue
+                    name, _, metric = label.partition("/")
+                    suite, _, step = name.rpartition("@")
+                    if not suite or not step.isdecimal() or not metric:
+                        continue
+                    score = {"profile": suite, "statistic": metric, "step": int(step)}
+                suite, statistic, step = score.get("profile"), score.get("statistic"), score.get("step")
+                if not isinstance(statistic, str):
+                    raise ValueError("Stored evaluation requires a statistic")
+                if score.get("final") or step == record.get("optimizer_steps"):
+                    record.setdefault("result_step", step)
+                benchmark, _, metric = statistic.rpartition("/")
+                points.append(
+                    dict(
+                        suite=suite,
+                        benchmark=benchmark or None,
+                        metric=metric,
+                        step=step,
+                        value=row.get("run"),
+                        comparability=score.get("comparability"),
+                        truncated=truncation.get(str(step)) if not benchmark else None,
+                    )
+                )
+            if points:
+                record.setdefault("evals", points)
+        return record
 
     @field_validator("diagnostics", mode="before")
     @classmethod

@@ -189,7 +189,7 @@ function niceTicks(low, high) {
   return Array.from({ length: last - first + 1 }, (_, index) => (first + index) * step);
 }
 
-function grid(chart, left, right, top, bottom, values, format, zero = false) {
+export function grid(chart, left, right, top, bottom, values, format, zero = false) {
   const low = values.length ? Math.min(...values) : 0, high = values.length ? Math.max(...values) : 1;
   const pad = Math.max(.01, (high - low) * .08);
   const levels = niceTicks(zero ? 0 : low - pad, high + pad);
@@ -218,7 +218,7 @@ export function plotFrame(width, label, coordinates, values, format, xLabel, tic
   return { chart, x, y, left, right, top, bottom };
 }
 
-function showTooltip(node, text, x, y) {
+export function showTooltip(node, text, x, y) {
   const tip = document.getElementById('chart-tip'), bounds = node.getBoundingClientRect();
   (node.closest('dialog') ?? document.body).append(tip);
   tip.textContent = text;

@@ -46,6 +46,7 @@ class RunRow(RunSummary):
     rl_attempt_id: NotRequired[str | None]
     rl_step: NotRequired[int | None]
     score: NotRequired[float | None]
+    headline: NotRequired[dict | None]
 
 
 class LaunchRow(TypedDict):
@@ -104,6 +105,12 @@ class CatalogFilters:
     accelerator: str | None = None
     group: str | None = None
     rl_run: str | None = None
+    rl_attempt: str | None = None
+    rl_step: str | None = None
+
+    @property
+    def scopes_rl(self) -> bool:
+        return self.rl_run is not None or self.rl_attempt is not None or self.rl_step is not None
 
     @classmethod
     def from_query(cls, params: Mapping[str, str]) -> CatalogFilters:
@@ -117,13 +124,21 @@ class CatalogFilters:
             accelerator=params.get("accelerator") or None,
             group=params.get("group") or None,
             rl_run=params.get("rl_run") or None,
+            rl_attempt=params.get("rl_attempt") or None,
+            rl_step=params.get("rl_step") or None,
         )
 
     def matches_identity(self, record: EvalRunRecord) -> bool:
+        reference = record.rl_attempt
         return (
             (self.model is None or self.model == record.model.name)
             and (self.user is None or self.user == record.user)
-            and (self.rl_run is None or (record.rl_attempt is not None and self.rl_run == record.rl_attempt.run_id))
+            and (self.rl_run is None or (reference is not None and self.rl_run == reference.run_id))
+            and (self.rl_attempt is None or (reference is not None and self.rl_attempt == reference.attempt_id))
+            and (
+                self.rl_step is None
+                or (reference is not None and reference.step is not None and self.rl_step == str(reference.step))
+            )
         )
 
 
@@ -135,8 +150,7 @@ class _Run:
 
     @property
     def rl_step(self) -> int | None:
-        step = getattr(self.record.rl_attempt, "step", None)
-        return step if type(step) is int else None
+        return self.record.rl_attempt.step if self.record.rl_attempt is not None else None
 
     def summary(self) -> RunSummary:
         record = self.record
@@ -219,9 +233,9 @@ class Launch:
 
     def scope(self, filters: CatalogFilters) -> Launch | None:
         """Restrict the launch to matching member identities."""
-        if filters.model is None and filters.user is None and filters.rl_run is None:
+        if filters.model is None and filters.user is None and not filters.scopes_rl:
             return self
-        if self._shared_model_and_user and filters.rl_run is None:
+        if self._shared_model_and_user and not filters.scopes_rl:
             return self if filters.matches_identity(self.newest) else None
         members = [run for run in self.members if filters.matches_identity(run.record)]
         if len(members) == len(self.members):
@@ -303,13 +317,14 @@ class RunCatalog:
         rows = []
         for run in candidates[offset : offset + limit]:
             row = run.row()
-            if filters.rl_run is not None:
+            if filters.scopes_rl:
                 headline = record_headline(run.record)
                 attempt = run.record.rl_attempt
                 row.update(
                     rl_attempt_id=attempt.attempt_id if attempt else None,
                     rl_step=run.rl_step,
                     score=headline["value"] if headline else None,
+                    headline=headline,
                 )
             rows.append(row)
         return CatalogPage(rows, len(candidates), limit)
@@ -327,7 +342,7 @@ class RunCatalog:
             for candidate in candidates
             if (launch := candidate.scope(filters)) is not None and launch.matches(filters)
         ]
-        if filters.model is not None or filters.user is not None or filters.rl_run is not None:
+        if filters.model is not None or filters.user is not None or filters.scopes_rl:
             # Older heterogeneous groups can move when their newest member is outside the scope.
             matches.sort(key=_launch_order, reverse=True)
         return matches

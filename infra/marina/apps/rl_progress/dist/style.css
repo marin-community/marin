@@ -166,10 +166,16 @@ dialog::backdrop { background: var(--backdrop); }
 .progress-chart path.plot-fill { fill: var(--fill); stroke: none; }
 .progress-chart path.failure-mark { stroke: var(--danger); stroke-width: 2; }
 .progress-chart .plot-frame { fill: var(--surface-2); stroke: var(--border); }
-.progress-chart path.plot-target { fill: transparent; stroke: none; cursor: pointer; }
+.progress-chart .plot-target { fill: transparent; stroke: none; cursor: pointer; }
+.progress-chart [data-eval-line], .progress-chart .eval-points { pointer-events: none; }
 .progress-chart :is(.history-marker, .crosshair) { stroke-linecap: butt; }
 .progress-chart path.crosshair { stroke: var(--muted); pointer-events: none; }
 .progress-chart circle { fill: var(--series-color); }
+.eval-series .segments, .eval-series .actions, .eval-series .tiles { margin-bottom: var(--s3); }
+.eval-points { pointer-events: none; fill: var(--series-color) !important; stroke-width: 1.2; }
+.eval-points.eval-hollow { fill: var(--surface) !important; }
+.eval-faded { opacity: .35; }
+.attempt-strip { fill: var(--fill, var(--muted)); }
 .history-chain { --series-color: var(--accent); stroke-width: 2; }
 .score-gate, .control-bracket { --series-color: var(--series-branch); }
 .history-global { --series-color: var(--muted); stroke-width: 1; stroke-dasharray: 5 3; }
