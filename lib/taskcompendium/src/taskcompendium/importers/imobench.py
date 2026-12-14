@@ -9,6 +9,7 @@ ProofAutoGrader texts, transcribed from the paper's LaTeX source as Markdown; th
 adds one rule that marks hedged answers incorrect. Each solver sees only the problem statement.
 """
 
+import re
 from typing import Any
 
 from verifyit.spec import JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec
@@ -124,6 +125,17 @@ Present your detailed thought process and formal justification based on the scor
 """  # noqa: E501 - exact source prompt
 
 PROOF_POINTS = (7, 6, 1, 0)
+PROOF_MAX_POINTS = max(PROOF_POINTS)
+PROOF_LABEL_SCORES = {
+    f"<points>{points} out of {PROOF_MAX_POINTS}</points>": points / PROOF_MAX_POINTS for points in PROOF_POINTS
+}
+PROOF_WRAPPER_TAGS = ("answer", "reply", "response")
+_PROOF_WRAPPER_ALTERNATION = "|".join(PROOF_WRAPPER_TAGS)
+PROOF_VERDICT_PATTERN = (
+    rf"(?:^|\n|<(?:{_PROOF_WRAPPER_ALTERNATION})>)\s*"
+    rf"({'|'.join(re.escape(label) for label in PROOF_LABEL_SCORES)})"
+    rf"(?:\s*</(?:{_PROOF_WRAPPER_ALTERNATION})>)*\s*\Z"
+)
 ANSWERBENCH_CATEGORIES = frozenset({"Algebra", "Combinatorics", "Geometry", "Number theory"})
 
 
@@ -150,7 +162,7 @@ def answer_judge_spec(problem: str, answer: str) -> JudgeSpec:
 
 
 def proof_judge_spec(problem: str, solution: str, guidelines: str) -> JudgeSpec:
-    """Score a <points> line as 7, 6, 1 or 0 points out of 7."""
+    """Score a closing <points> verdict (optionally wrapped in answer/reply/response tags) out of 7."""
     # Guidelines are literal LaTeX inside a format template; braces must survive formatting.
     template = PROOF_GRADER_TEMPLATE.replace("{guidelines}", guidelines.replace("{", "{{").replace("}", "}}"))
     return JudgeSpec(
@@ -161,8 +173,9 @@ def proof_judge_spec(problem: str, solution: str, guidelines: str) -> JudgeSpec:
         rubric="labels",
         prompt_template=template,
         exact_gate=False,
-        label_scores={f"<points>{points} out of 7</points>": points / 7 for points in PROOF_POINTS},
-        label_scan="lines",
+        label_scores=dict(PROOF_LABEL_SCORES),
+        label_scan="pattern",
+        verdict_patterns=(PROOF_VERDICT_PATTERN,),
         # GLM-5.3-Flash reasons for up to ~85K tokens on IMO-ProofBench proofs, some past 450 s, and
         # can reason without end at temperature 0. Together returns 503s under load.
         sampling=JudgeSamplingParams(),
