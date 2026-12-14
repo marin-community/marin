@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from evalrecords.policy_runs import reply_token_budget
 from evalrecords.records import CuratedAgentRef, CuratedSettings, RunStatus, TaskMachineSettings
+from fray.iris_backend import IrisJobHandle
 from iris.client.client import JobFailedError, iris_ctx
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
@@ -131,6 +132,7 @@ def runtime_config(
             serving={"max_model_len": str(context)},
         ),
         max_tokens=run_max_tokens(context, settings, model),
+        agent_timeout=settings.agent_timeout,
         generation_extra_body={key: json.loads(value) for key, value in model.generation.extra_gen_kwargs.items()},
         chat_template_kwargs=dict(model.generation.chat_template_kwargs),
         thinking_off_template_kwargs=dict(model.generation.thinking_off_template_kwargs),
@@ -218,7 +220,9 @@ class DatasetEvaluator:
             )
         secrets.update({name: env_vars[name] for name in config.deployment.credentials()})
         job = iris_ctx().client.submit(
-            entrypoint=Entrypoint.from_callable(run_worker, self.datasets, output_dir, config, DEFAULT_MAX_ATTEMPTS),
+            entrypoint=Entrypoint.from_callable(
+                run_worker, self.datasets, output_dir, config, self.settings.max_attempts or DEFAULT_MAX_ATTEMPTS
+            ),
             name=f"curated-eval-{uuid.uuid4().hex[:8]}",
             resources=ResourceSpec(cpu=8, memory="12g", disk="64g"),
             environment=EnvironmentSpec(
@@ -247,7 +251,7 @@ class DatasetEvaluator:
             raise
         except JobFailedError as error:
             check_inference_backend(backend_state())
-            jobs, tails = job_diagnostics((job,), "eval")
+            jobs, tails = job_diagnostics((IrisJobHandle(job),), "eval")
             raise EvaluationError(
                 f"Curated evaluation failed: {error}", status=RunStatus.FAILED, jobs=jobs, log_tails=tails
             ) from error

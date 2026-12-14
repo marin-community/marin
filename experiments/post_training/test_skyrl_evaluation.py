@@ -157,6 +157,7 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, mon
     chat_launch = materialized_config(chat, str(tmp_path))
     agent_launch = materialized_config(agent, str(tmp_path))
     full_chat, full_agent = mini_steps(model, serving, "full", federated_cluster="cw-us-east-08a")
+    checkpoint_chat, checkpoint_agent = mini_steps(model, serving, "checkpoint", federated_cluster="cw-us-east-08a")
     chat_document = {entry.name: entry for entry in load_evaluations(MINI_CONFIG_DIR / "chat.yaml")}
     assert all(entry == chat_document[entry.name] for entry in chat_launch.evals)
     assert materialized_config(full_chat, str(tmp_path)).evals == tuple(chat_document.values())
@@ -172,8 +173,13 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, mon
     def capture_launch(batch, _client):
         launch_secrets.update(ref.removeprefix("secret:") for spec in batch.secret_env.values() for ref in spec)
         return SimpleNamespace(
-            group_id="mini", records_prefix=str(tmp_path), evaluations=(), job=SimpleNamespace(wait=lambda **_: None)
+            group_id="mini", records_prefix=str(tmp_path), evaluations=(), job=SimpleNamespace(wait=wait)
         )
+
+    waits = []
+
+    def wait(*, timeout):
+        waits.append(timeout)
 
     monkeypatch.setattr(pipeline_module, "iris_ctx", lambda: SimpleNamespace(client=None))
     monkeypatch.setattr(pipeline_module, "launch_group", capture_launch)
@@ -182,3 +188,15 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, mon
         for step in steps:
             step.run(materialized_config(step, str(tmp_path)))
         assert set(mini_secret_names(size)) == launch_secrets
+
+    for step, original in ((checkpoint_chat, chat_launch), (checkpoint_agent, agent_launch)):
+        fast = materialized_config(step, str(tmp_path))
+        assert tuple(entry.name for entry in fast.evals) == tuple(entry.name for entry in original.evals)
+        assert all(0 < len(entry.run.source_rows) <= 12 for entry in fast.evals)
+        assert all(entry.run.max_attempts == 1 and entry.run.max_tokens <= 8192 for entry in fast.evals)
+        if step is checkpoint_agent:
+            by_name = {entry.name: entry for entry in fast.evals}
+            assert len(by_name["tb2"].run.source_rows) == len(by_name["ot-tblite"].run.source_rows) == 5
+            assert all(entry.run.agent_timeout == 900 for entry in fast.evals)
+        step.run(fast)
+    assert waits == [19800] * 4 + [2700] * 2

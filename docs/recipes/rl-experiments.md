@@ -553,12 +553,15 @@ Add `--mini full` or `--mini lite` to score a Snowball or Mochi RL export using 
 [mini's evaluation documents](https://github.com/marin-community/marin/blob/main/experiments/evaluation/configs/mini_2026_11_30/README.md).
 Lite keeps the original rows and settings for its selected evaluations. Both use the OpenRouter and Daytona evaluation keys.
 
-`--mini-during-run` requires periodic checkpoints and `--export latest`. It runs mini-lite during training
-and derives the final checkpoint's lite score from the full mini on the completed export. A failed full mini
-runs again when you relaunch. Scores go beside the run's export directory at
-`checkpoint-scores/<attempt>/<step>.json`. Among checkpoints with complete lite results under the current settings key,
+`--mini-during-run` requires periodic checkpoints and `--export latest`. It scores up to 12 pinned rows per lite
+evaluation, bounded by each agent evaluation's trial concurrency. It uses a single pass and a 15-minute agent budget.
+The final checkpoint's full mini writes its lite score to `checkpoint-scores/final/<attempt>/<step>.json`. A failed
+full mini runs again when you relaunch. During-training scores go to `checkpoint-scores/<attempt>/<step>.json`
+beside the export directory.
+Each benchmark needs at least 80% of its trials graded, with infrastructure errors recorded for the remaining trials.
+Among eligible during-training checkpoints under the current settings key,
 `checkpoint-scores/best.json` names the export with the highest unweighted mean of the lite primary metrics.
-The key covers the Marin revision, judge identities, and the export's sampling defaults.
+The key covers the benchmark selections, Marin revision, judge identities, and the export's sampling defaults.
 If the coordinator is killed during a scoring export, the checkpoint can stay protected until another attempt starts.
 
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation

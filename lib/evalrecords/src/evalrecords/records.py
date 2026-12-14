@@ -407,6 +407,8 @@ class EvaluationOverrides(BaseModel):
     source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """A fixed item subset: the corpus source rows the run selects, in place of every row."""
     max_tokens: int | None = Field(default=None, gt=0)
+    agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    max_attempts: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     concurrency: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     """The most attempts that run at once; a model's ``evaluation_num_concurrent`` also bounds them.
 
@@ -490,6 +492,8 @@ class CuratedSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
     max_tokens: int | None = Field(default=None, gt=0)
+    agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    max_attempts: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     source_limit: int | None = Field(default=None, gt=0)
     source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None

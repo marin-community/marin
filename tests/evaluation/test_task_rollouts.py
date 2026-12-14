@@ -1566,8 +1566,9 @@ class FlakyProviderFactory(ShellSimMachineFactory):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent_timeout", [None, 0.3])
 async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failures(
-    tmp_path, episode_corpus, run_config
+    tmp_path, episode_corpus, run_config, agent_timeout
 ):
     requests = []
 
@@ -1589,6 +1590,7 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
         update={
             "concurrency": 1,
             "source_limit": None,
+            "agent_timeout": agent_timeout,
             "task_machine": machine_runtime(),
             "agent_extra_body": {"chat_template_kwargs": {"enable_thinking": True}},
         }
@@ -1617,7 +1619,10 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
     }
     assert finished["rows.jsonl:0", 0][1]["failure"]["operation"] == "start"
     stalled = finished["rows.jsonl:1", 0][1]
-    assert (stalled["stop_reason"], stalled["limits"]["total_turn_timeout"]) == ("total_turn_timeout", 0.5)
+    assert (stalled["stop_reason"], stalled["limits"]["total_turn_timeout"]) == (
+        "total_turn_timeout",
+        agent_timeout or 0.5,
+    )
     samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
     assert sorted(sample.grading.score for sample in samples if sample.grading.score is not None) == [0, 1, 1]
     assert {(spec.memory_mb, spec.network) for spec in factory.created} == {(512, NetworkPolicy.DENY)}

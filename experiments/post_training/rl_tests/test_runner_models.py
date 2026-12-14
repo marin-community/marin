@@ -678,7 +678,7 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
     submission = client.submit.call_args.kwargs
     assert submission["entrypoint"].command == ["python", "-m", module, *argv]
     training_hours = MOCHI.by_name[preset].recipe.layout.coordinator_timeout_hours
-    assert submission["timeout"].to_seconds() == (training_hours + (11 if during_run else 6)) * 3600
+    assert submission["timeout"].to_seconds() == (training_hours + (7 if during_run else 6)) * 3600
     environment = submission["environment"]
     assert {name: environment.secrets[name] for name in mini_secrets} == {name: name.lower() for name in mini_secrets}
     assert not mini_secrets & environment.env_vars.keys()
@@ -692,5 +692,5 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
             finally:
                 set_job_info(None)
         assert completed.exit_code == 0, (completed.output, completed.exception)
-        saved = checkpoint_scores_path(str(run_path / "exports")) / "cached-mini" / "3.json"
+        saved = checkpoint_scores_path(str(run_path / "exports")) / "final" / "cached-mini" / "3.json"
         assert json.loads(saved.read_text())["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}

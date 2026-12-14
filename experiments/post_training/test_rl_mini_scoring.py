@@ -34,7 +34,7 @@ def test_scoring_context_waits_or_cancels_the_evaluation(monkeypatch, outcome):
     cancelled_jobs = []
     job_id = JobName.from_string(f"{COORDINATOR}/eval")
     if outcome == "expired":
-        monkeypatch.setattr(rl_mini_scoring, "MINI_TIMEOUT_SECONDS", 0)
+        monkeypatch.setattr(rl_mini_scoring, "CHECKPOINT_MINI_TIMEOUT_SECONDS", 0)
 
     def list_jobs(*, query, limit):
         assert query.job_id_prefix == f"{COORDINATOR}/"
@@ -88,19 +88,21 @@ def _publish_result(step, run_ids, *, submitted_only=False):
     StatusFile(path, "fixture").write_status(STATUS_SUCCESS)
 
 
-@pytest.mark.parametrize(("second_scored", "expected"), [(3, 0.5), (2, None), (0, None)])
-def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch, second_scored, expected):
+@pytest.mark.parametrize(
+    ("second_scored", "infra_errors", "expected"), [(5, 0, 0.5), (4, 1, 0.5), (4, 0, None), (3, 2, None), (0, 0, None)]
+)
+def test_final_mini_lite_score_ranks_covered_results(tmp_path, monkeypatch, second_scored, infra_errors, expected):
     monkeypatch.setattr(rl_mini_scoring, "MINI_LITE_EVALUATIONS", ("short", "long"))
     records, benchmarks = {}, {}
     for name, value, scored, declared in (
         ("short", 1.0, 1, 1),
-        ("long", 0.0, second_scored, 3),
+        ("long", 0.0, second_scored, 5),
         ("full-only", 1.0, 1, 1),
     ):
         settings = SimpleNamespace(source_rows=("fixture:0",), judge=None)
-        evaluation = SimpleNamespace(name=name, curated=SimpleNamespace(settings=settings))
+        evaluation = SimpleNamespace(name=name, source_digest="selection-a", curated=SimpleNamespace(settings=settings))
         records[name] = SimpleNamespace(
-            status=RunStatus.INFRA_FAILED if name == "long" and second_scored == 2 else RunStatus.SUCCEEDED,
+            status=RunStatus.FAILED if scored < declared else RunStatus.SUCCEEDED,
             evaluation=evaluation,
             results_path=name,
             provenance=SimpleNamespace(git_sha="a123"),
@@ -109,30 +111,42 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
             name: SimpleNamespace(
                 protocol=SimpleNamespace(primary_metric="accuracy", trials=SimpleNamespace(count=declared)),
                 metrics={"accuracy": value, "secondary": 1 - value} if scored else {},
-                coverage=TaskCoverage(n_scored=scored, n_attempted=scored),
+                coverage=TaskCoverage(
+                    n_scored=scored, n_attempted=declared, errors={"infra_error": infra_errors if name == "long" else 0}
+                ),
             ),
         }
     monkeypatch.setattr(rl_mini_scoring, "record_path", lambda _prefix, name: name)
     monkeypatch.setattr(rl_mini_scoring, "read_record", records.__getitem__)
-    monkeypatch.setattr(rl_mini_scoring, "ReadView", lambda path: SimpleNamespace(path=path, read_blob=lambda _: b"{}"))
+    monkeypatch.setattr(
+        rl_mini_scoring,
+        "ReadView",
+        lambda path: SimpleNamespace(
+            path=path, read_blob=lambda _: None if path == "long" and not second_scored else b"{}"
+        ),
+    )
     monkeypatch.setattr(rl_mini_scoring, "benchmark_scores", lambda reader: benchmarks[reader.path])
     export_root = str(tmp_path / "exports")
     score_root = checkpoint_scores_path(export_root)
     evaluation = ArtifactStep.adopt("eval", "fixture-dev", str(tmp_path / "eval"), kind=EvaluationResult, read_only=True)
-    _publish_result(evaluation, tuple(records), submitted_only=second_scored == 2)
+    interrupted = second_scored < 5
+    _publish_result(evaluation, tuple(records), submitted_only=interrupted)
     judge_settings = records["short"].evaluation.curated.settings
     judge_settings.judge = JudgeIdentity(
         deployment="openrouter", models={"fixture": "fixture"}, extra_body={"provider": {"only": ["together"]}}
     )
 
-    def score(step, *, temperature=0.6):
+    def score(step, *, temperature=0.6, rank=True):
         policy = Path(policy_export_path(export_root, step))
-        policy.mkdir(parents=True)
+        policy.mkdir(parents=True, exist_ok=True)
         (policy / "generation_config.json").write_text(json.dumps({"temperature": temperature, "top_p": 0.95}))
-        path = score_root / "a123" / f"{step}.json"
-        timeout = pytest.raises(TimeoutError) if second_scored == 2 else nullcontext()
-        with timeout, rl_mini_scoring.record_mini_round(export_root, "a123", step, str(policy), (evaluation,)):
-            if second_scored == 2:
+        path = (score_root if rank else score_root / "final") / "a123" / f"{step}.json"
+        timeout = pytest.raises(TimeoutError) if interrupted else nullcontext()
+        with (
+            timeout,
+            rl_mini_scoring.record_mini_round(export_root, "a123", step, str(policy), (evaluation,), rank=rank),
+        ):
+            if interrupted:
                 assert json.loads(path.read_text())["status"] == "incomplete"
                 raise TimeoutError("evaluation worker timed out")
         return json.loads(path.read_text())
@@ -142,7 +156,10 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
     assert scores["short"]["value"] == 1
     assert scores["short"]["record_path"] == "short"
     assert final["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
+    assert final["min_trial_coverage"] == 0.8
     assert set(scores) == ({"short", "long"} if second_scored else {"short"})
+    if second_scored:
+        assert scores["long"]["n_infra_errors"] == infra_errors
     assert final["pooled_score"] == expected
     assert final["status"] == ("complete" if expected is not None else "incomplete")
     best = score_root / "best.json"
@@ -166,6 +183,15 @@ def test_final_mini_lite_score_uses_complete_lite_results(tmp_path, monkeypatch,
         different_sampling = score(29, temperature=0.7)
         assert different_sampling["settings_key"] != different_commit["settings_key"]
         assert json.loads(best.read_text())["step"] == 29
+        records["short"].evaluation.source_digest = "selection-b"
+        checkpoint = score(30, temperature=0.7)
+        assert checkpoint["settings_key"] != different_sampling["settings_key"]
+        ranked = json.loads(best.read_text())
+        records["short"].evaluation.source_digest = "terminal-selection"
+        terminal = score(30, temperature=0.7, rank=False)
+        assert terminal["settings_key"] != checkpoint["settings_key"]
+        assert json.loads(best.read_text()) == ranked
+        assert not (score_root / "final" / "best.json").exists()
 
 
 def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_path, monkeypatch):

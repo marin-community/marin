@@ -277,6 +277,7 @@ class ModelIdentity(RunModel):
 class EvaluationRunConfig(RunModel):
     model: ModelIdentity
     max_tokens: int = Field(gt=0)
+    agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     generation_extra_body: dict[str, Any] = Field(default_factory=dict)
     chat_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
     thinking_off_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
@@ -629,9 +630,13 @@ def grader_runtime(
     return runtime.model_copy(update=update)
 
 
-def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
-    """Task limits over the protocol's; the run supplies only tool-turn and cleanup deadlines."""
-    return run.model_copy(update=operation.limits_for(inputs).model_dump())
+def episode_limits(config: EvaluationRunConfig, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
+    """Resolve each agent's declared limits under the run's agent clock cap."""
+    limits = operation.limits_for(inputs)
+    overrides = limits.model_dump()
+    if config.agent_timeout is not None:
+        overrides["total_turn_timeout"] = min(limits.total_turn_timeout or config.agent_timeout, config.agent_timeout)
+    return config.limits.model_copy(update=overrides)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -879,7 +884,7 @@ async def _score_rollout(
         harness = operation.harness.kind
         runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
         task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
-        limits = episode_limits(config.limits, operation, case.item.episode)
+        limits = episode_limits(config, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}

@@ -974,6 +974,7 @@ def _run_command(
                                     attempt.global_step,
                                     attempt.hf_model_uri,
                                     [evaluation for evaluation in minis if step in evaluation.deps],
+                                    rank=False,
                                 )
                             )
                     build_artifacts(*following, max_concurrent=max_concurrent)
@@ -1208,7 +1209,8 @@ def command(
             from experiments.post_training import rl_mini  # noqa: PLC0415 - optional evaluation dependencies
 
             layout = preset.recipe.layout
-            hours = math.ceil(rl_mini.MINI_TIMEOUT_SECONDS * (2 if mini_during_run else 1) / 3600)
+            drain = rl_mini.CHECKPOINT_MINI_TIMEOUT_SECONDS if mini_during_run else 0
+            hours = math.ceil((rl_mini.MINI_TIMEOUT_SECONDS + drain) / 3600)
             layout = replace(layout, coordinator_timeout_hours=layout.coordinator_timeout_hours + hours)
             preset = replace(preset, recipe=replace(preset.recipe, layout=layout))
         context.meta["rl_preset"] = preset
