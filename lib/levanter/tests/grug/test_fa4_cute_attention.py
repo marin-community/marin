@@ -174,6 +174,53 @@ def test_packed_sparse_blocks_match_dense_mask(direction, tile, window, query_sl
                 )
 
 
+@pytest.mark.parametrize("window", [None, 384])
+def test_sm100_dq_locks_follow_packed_contributors_across_context_shards(window):
+    tile = 128
+    shard_length = 512
+    ids = np.array([[-1] * 7 + [1] * 760 + [2] * 748 + [-1] * 21, [-1] * 1536], dtype=np.int32)
+    lower, valid = fa4_cute._packed_segment_causal_lower_bounds(
+        jnp.asarray(ids), batch_size=len(ids), seq_len=ids.shape[1], sliding_window=window
+    )
+
+    @jax.jit
+    def locks(bounds, mask, offset):
+        sparse = fa4_cute_backend._packed_segment_backward_block_sparse_indices_with_full(
+            bounds,
+            mask,
+            key_sequence_length=ids.shape[1],
+            q_offset=offset,
+            tile_m=tile,
+            tile_n=tile,
+            deterministic=True,
+        )
+        return (
+            (sparse.partial_block_cnt, sparse.partial_block_idx, sparse.dq_write_order[0]),
+            (sparse.full_block_cnt, sparse.full_block_idx, sparse.dq_write_order[1]),
+        )
+
+    for start in range(0, ids.shape[1], shard_length):
+        shard = slice(start, start + shard_length)
+        lists = jax.device_get(locks(lower[:, shard], valid[:, shard], jnp.array([start], dtype=jnp.int32)))
+        # Independently enumerate token-level visibility, then visit only
+        # contributing key tiles in the scheduler's order for each query tile.
+        query = np.arange(start, start + shard_length)[:, None]
+        key = np.arange(ids.shape[1])[None, :]
+        visible = (ids[:, shard, None] == ids[:, None, :]) & (ids[:, shard, None] >= 0) & (key <= query)
+        if window is not None:
+            visible &= key >= query - window + 1
+        contributors = visible.reshape(len(ids), shard_length // tile, tile, -1, tile).any(axis=(2, 4))
+        for batch, row in enumerate(contributors):
+            for m, keys in enumerate(row):
+                expected = [(n, rank) for rank, n in enumerate(np.flatnonzero(keys))]
+                actual = []
+                for count, indices, order in lists:
+                    for n, size in enumerate(count[batch, 0]):
+                        for slot in np.flatnonzero(indices[batch, 0, n, :size] == m):
+                            actual.append((n, order[batch, 0, n, slot]))
+                assert sorted(actual) == expected
+
+
 def test_packed_segment_causal_lower_bounds_carry_next_valid_bound_through_padding():
     segment_ids = jnp.array([[-1, -1, 7, 7, 8, 8, -1]], dtype=jnp.int32)
 
@@ -805,14 +852,15 @@ def test_real_gpu_fa4_cute_cp2_matches_cp1_sm90(mask_kind):
 @pytest.mark.parametrize(("query_heads", "kv_heads"), [(48, 6), (48, 12), (6, 1)])
 @pytest.mark.parametrize(("sequence_length", "sliding_window"), [(257, None), (257, 31), (2305, 2048)])
 @pytest.mark.timeout(300)
-@pytest.mark.parametrize("implementation", ["gpu_fa4_cute", "gpu_fa4_cute_sm100"])
+@pytest.mark.parametrize("implementation", ["gpu_fa4_cute", "gpu_fa4_cute_sm100", "gpu_fa4_cute_sm100_deterministic"])
 def test_real_gpu_fa4_cute_sm100_gradients_with_changing_packed_segments(
     query_heads, kv_heads, sequence_length, sliding_window, implementation
 ):
     if jax.default_backend() != "gpu" or fa4_cute.gpu_compute_capability() != 100:
         pytest.skip("Native SM100 backward correctness requires an SM100 GPU.")
     pytest.importorskip("cutlass.cute")
-    pytest.importorskip("flash_attn.cute.flash_bwd_sm100")
+    native = pytest.importorskip("flash_attn.cute.flash_bwd_sm100")
+    native_scheduler = native.SingleTileLPTBwdScheduler
 
     def output_and_gradients(q, k, v, cotangent, ids, *, implementation):
         mask = AttentionMask.causal(sliding_window=sliding_window).with_segment_ids(ids)
@@ -850,6 +898,11 @@ def test_real_gpu_fa4_cute_sm100_gradients_with_changing_packed_segments(
         # to expose stale accumulator contents between invocations.
         args = (q, k, v, cotangent, jnp.asarray(ids, dtype=jnp.int32))
         actual = actual_call(*args)
+        if implementation == "gpu_fa4_cute_sm100_deterministic":
+            assert native.SingleTileLPTBwdScheduler is native_scheduler
+            repeated = actual_call(*args)
+            for first, second in zip(actual, repeated, strict=True):
+                np.testing.assert_array_equal(np.asarray(first).view(np.uint16), np.asarray(second).view(np.uint16))
         expected = reference_call(*args)
         for name, got, want in zip(("out", "dq", "dk", "dv"), actual, expected, strict=True):
             got = np.asarray(got, dtype=np.float32)

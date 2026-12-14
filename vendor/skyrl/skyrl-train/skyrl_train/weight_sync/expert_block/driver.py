@@ -12,8 +12,11 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 import time
 
+import ray
+
 from marinskyrl.inference_placement import InferenceReplicaPlacement
 from skyrl_train.weight_sync.expert_block.groups import RendezvousStore
+from skyrl_train.weight_sync.expert_block.publication import gather_transfers
 from skyrl_train.weight_sync.expert_block.schedule import (
     DenseSlice,
     ExpertEntry,
@@ -143,6 +146,8 @@ class ExpertBlockSync:
 
     async def _policy(self, method: str, *args) -> list:
         refs = self.policy_model.async_run_ray_method("pass_through", "expert_block_rpc", method, *args)
+        if method in ("send_weights", "verify"):
+            return await gather_transfers(*refs)
         return list(await asyncio.gather(*refs))
 
     async def _receivers(self, method: str, *args) -> list:
@@ -181,7 +186,9 @@ class ExpertBlockSync:
                 raise ValueError("Colocated trainer and inference workers do not share the same distinct GPUs")
         schedule, participants = plan_from_inventories(policy_rows, receivers)
         planned = time.perf_counter()
-        self.store = RendezvousStore(f"expert-block-{id(self):x}", timeout_seconds=self.timeout_seconds)
+        self.store = RendezvousStore(
+            f"expert-block-{id(self):x}", address=ray.util.get_node_ip_address(), timeout_seconds=self.timeout_seconds
+        )
         # NCCL 2.29 rejects two communicator ranks on the same physical GPU. Gloo's
         # CUDA broadcast path supports the trainer/receiver pair in colocated runs.
         backend = "gloo" if self.colocated else "nccl"
@@ -213,9 +220,15 @@ class ExpertBlockSync:
             raise RuntimeError("Expert-block sync is not prepared")
         if not self.client.generation_paused_event.is_set():
             raise RuntimeError("Expert-block sync requires paused generation")
+        self.client.require_ready_pause()
+        async with asyncio.timeout(self.timeout_seconds):
+            with self.client.expert_block_publication.install(version):
+                return await self._install(version)
+
+    async def _install(self, version: int) -> SyncTimings:
         started = time.perf_counter()
         update_info = {"version": version}
-        policy_rows, receiver_rows = await asyncio.gather(
+        policy_rows, receiver_rows = await gather_transfers(
             self._policy("send_weights", update_info), self._receivers("receive_weights", update_info)
         )
         policy = [InstallReport(**row) for row in policy_rows]
@@ -254,9 +267,15 @@ class ExpertBlockSync:
             raise RuntimeError("Expert-block sync is not prepared")
         if not self.client.generation_paused_event.is_set():
             raise RuntimeError("Expert-block verification requires paused generation")
+        self.client.require_ready_pause()
+        async with asyncio.timeout(self.timeout_seconds):
+            with self.client.expert_block_publication.verify(version):
+                return await self._verify(version)
+
+    async def _verify(self, version: int) -> dict[str, float]:
         started = time.perf_counter()
         update_info = {"version": version}
-        policy_rows, receiver_rows = await asyncio.gather(
+        policy_rows, receiver_rows = await gather_transfers(
             self._policy("verify", update_info), self._receivers("verify", update_info)
         )
         expected_bytes = dict(self.schedule.receiver_bytes)
@@ -293,10 +312,15 @@ class ExpertBlockSync:
         }
 
     async def close(self) -> None:
-        try:
-            await asyncio.gather(self._policy("shutdown"), self._receivers("shutdown"))
-        finally:
-            if self.store is not None:
-                self.store.close()
-                self.store = None
-            self.schedule = None
+        if self.store is None and self.schedule is None:
+            return
+        # A finished request can leave other vLLM ranks running DP padding
+        # collectives. Keep the store and schedule intact if a transfer is active.
+        async with self.client.hold_generation_paused():
+            try:
+                await asyncio.gather(self._policy("shutdown"), self._receivers("shutdown"))
+            finally:
+                if self.store is not None:
+                    self.store.close()
+                    self.store = None
+                self.schedule = None
