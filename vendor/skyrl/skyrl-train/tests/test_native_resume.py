@@ -7,6 +7,7 @@ import pytest
 import ray
 import torch
 import torch.distributed as dist
+from omegaconf import OmegaConf
 
 from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
 from skyrl_train.config.utils import get_default_config
@@ -87,6 +88,46 @@ def next_prompt_index(trainer) -> int:
     return order.next_index()
 
 
+@pytest.mark.parametrize(
+    ("saved_selection", "current_selection", "changes", "next_prompt"),
+    [
+        ("selection@1", "selection@1", {}, 1),
+        ("selection@1", "selection@2", {}, 0),
+        ("selection@1", "selection@1", {"trainer.train_batch_size": 2}, 0),
+        (None, None, {}, 0),
+        (
+            "selection@1", "selection@1",
+            {"environment.task_sessions.task_spec.by_dataset": {"proofs": {"max_tokens": 32768}}}, 1,
+        ),
+    ],
+    ids=["same-set", "relocked-set", "changed-batch", "no-provenance", "changed-reply-cap"],
+)
+def test_imported_checkpoint_restores_only_a_compatible_cursor(
+    tmp_path, trainer_factory, saved_selection, current_selection, changes, next_prompt
+):
+    def stage_selection(trainer, path, selection):
+        trainer.cfg.data.train_data = [path]
+        OmegaConf.update(
+            trainer.cfg,
+            "runtime",
+            {
+                "input_artifacts": {path: ["s3://fixture/selection/train.parquet", selection]},
+                "tokenizer_source": {"uri": "s3://fixture/tokenizer", "revision": "a" * 40},
+            },
+            force_add=True,
+        )
+
+    original = trainer_factory(tmp_path / "seed")
+    stage_selection(original, "/seed/train.parquet", saved_selection)
+    checkpoint = original.policy_model.save(tmp_path / "seed", 2)
+    continuation = trainer_factory(tmp_path / "continuation", checkpoint)
+    stage_selection(continuation, "/continuation/train.parquet", current_selection)
+    for key, value in changes.items():
+        OmegaConf.update(continuation.cfg, key, value, merge=False)
+    assert continuation.load_checkpoints() == (2, str(checkpoint))
+    assert next_prompt_index(continuation) == next_prompt
+
+
 @pytest.mark.parametrize("reset", [False, True])
 def test_continuation_recovers_own_progress_and_next_update(tmp_path, trainer_factory, reset):
     original = trainer_factory(tmp_path / "seed")
@@ -136,6 +177,8 @@ def test_resume_modes_preserve_selection(tmp_path, trainer_factory, mode, seed_e
     if seed_exists:
         writer.policy_model.save(seed.parent, 2)
     writer.policy_model.save(output, 5)
+    for unfinished in (10, 15):
+        (output / f"global_step_{unfinished}").mkdir()
     selected = trainer_factory(output, seed, mode)
     assert selected.load_checkpoints() == (expected_step, str(tmp_path / expected_path) if expected_path else None)
 
@@ -145,7 +188,7 @@ def test_resume_modes_preserve_selection(tmp_path, trainer_factory, mode, seed_e
     [
         (LATEST_CHECKPOINT_FILE, b"not-a-step", ValueError),
         (LATEST_CHECKPOINT_FILE, b"99", FileNotFoundError),
-        (LATEST_CHECKPOINT_FILE, b"1", ValueError),
+        (LATEST_CHECKPOINT_FILE, b"1", FileNotFoundError),
         ("global_step_5/policy/rank_0.pt", b"corrupt", pickle.UnpicklingError),
     ],
 )
