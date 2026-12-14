@@ -6,11 +6,22 @@
 from dataclasses import replace
 
 import pytest
+from evalrecords.policy_release import PolicyRelease, ReleasedRun, record_sha256
 from evalrecords.policy_runs import Verdict, json_differences
 from evalrecords.records import PromptFormat, RunStatus, evaluation_identity
 from evalrecords.rollout_results import score_curated_record
+from marin.evaluation.dataset_evaluator import run_max_tokens
+from rigging.filesystem.factory import open_url as real_open_url
+from taskcompendium.convert.tasks import conversation_task
+from taskcompendium.evaluation.corpus import EvaluationCase, chat_item
+from taskcompendium.evaluation.selection import SelectionStatus, _context_decision
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import Source, TextMessage
+from taskcompendium.pipeline.models import RawRow
+from verifyit.spec import ExactSpec
 
 from experiments.evaluation.curated import selection_dataset
+from experiments.evaluation.policy.cli import _verify_released_record
 from experiments.evaluation.policy.identity import CheckoutState
 from experiments.evaluation.policy.plan import SubmitRun, plan_launch, record_model
 from experiments.evaluation.policy.schema import ComplianceThresholds
@@ -19,10 +30,11 @@ from experiments.evaluation.policy.tests.support import (
     HEAD_CHECKOUT,
     POLICY,
     plan_for,
+    with_run_overrides,
     write_archive,
     write_policy_record,
 )
-from experiments.evaluation.policy.verify import check_record
+from experiments.evaluation.policy.verify import check_record, find_record
 
 
 def test_compliant_full_run_and_protocol_exclusions_pass(qwen, tmp_path):
@@ -66,6 +78,62 @@ def test_undecided_items_and_unfinished_trials_fail_compliance(qwen, tmp_path):
     unfinished_check = check_record(unfinished_record, planned, POLICY, step_succeeded=True)
     assert unfinished_check.verdict is Verdict.INVALID
     assert any("never finished" in problem for problem in unfinished_check.problems)
+
+    empty_record = write_policy_record(planned, attempt=3)
+    write_archive(
+        empty_record.results_path,
+        EVALUATIONS["aime24"],
+        context_window=qwen.serve.max_model_len,
+        items=0,
+        excluded=5,
+    )
+    empty_check = check_record(empty_record, planned, POLICY, step_succeeded=True)
+    assert empty_check.verdict is Verdict.INVALID
+    assert any("admitted no trials" in problem for problem in empty_check.problems)
+
+
+def test_shrink_output_cap_equal_to_context_window_passes_selection_and_compliance(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    window = qwen.serve.max_model_len
+    assert window is not None
+    target = EVALUATIONS["aime24"]
+    capped = with_run_overrides(target, max_tokens=window)
+    policy = replace(POLICY, evaluations=tuple(capped if e is target else e for e in POLICY.evaluations))
+    planned = plan_for(qwen, {"aime24"}, records_prefix=records, policy=policy)["aime24"]
+
+    # Verify the worker-resolved budget shrinks per item under SHRINK instead of excluding it.
+    assert planned.eval_ref.curated is not None
+    worker_budget = run_max_tokens(window, planned.eval_ref.curated.settings, qwen)
+    protocol = selection_dataset(capped, PromptFormat.CHAT).protocol
+    row = RawRow(
+        id="t0",
+        source=Source(dataset="test", revision="rev1", row="rows.jsonl:0", importer_revision="1"),
+        data={},
+    )
+    task = conversation_task(
+        row,
+        events=(TextMessage(role="user", content="1234567890"),),
+        package=verifyit_package(ExactSpec(expected=("1",))),
+    )
+    case = EvaluationCase(item=chat_item(task, response_selection="final_only"), task=task)
+
+    class _CharTokenizer:
+        def encode(self, text: str, *, add_special_tokens: bool = False) -> list[int]:
+            return list(range(len(text)))
+
+        def apply_chat_template(
+            self, conversation: list[dict], *, tokenize: bool, add_generation_prompt: bool, **kwargs
+        ):
+            return self.encode("".join(message["content"] for message in conversation))
+
+    decision = _context_decision(case, protocol, "d", window, worker_budget, _CharTokenizer(), 0)
+    assert decision.record.status is SelectionStatus.SELECTED
+    assert decision.record.max_tokens == window - 10 - 64
+
+    record = write_policy_record(planned, policy=policy)
+    write_archive(record.results_path, capped, context_window=window)
+    check = check_record(record, planned, policy, step_succeeded=True)
+    assert check.verdict is Verdict.VALID, check.problems
 
 
 @pytest.mark.parametrize(
@@ -211,3 +279,63 @@ def test_curated_evaluation_identity_keeps_empty_tasks_key_before_and_after_scor
     launch_identity = evaluation_identity(planned.eval_ref)
     assert launch_identity["tasks"] == []
     assert evaluation_identity(scored.evaluation) == launch_identity
+
+
+def test_find_record_checks_later_prefixes_after_storage_error_and_fails_on_corrupt_json(qwen, tmp_path, monkeypatch):
+    records = str(tmp_path / "records")
+    corrupt_records = tmp_path / "corrupt"
+    planned = plan_for(qwen, {"aime24"}, records_prefix=records)["aime24"]
+    record = write_policy_record(planned)
+    corrupt_file = corrupt_records / record.run_id / "record.json"
+    corrupt_file.parent.mkdir(parents=True)
+    corrupt_file.write_text("{not valid json")
+
+    def flaky_open(url: str, mode: str = "r", **kwargs):
+        if url.startswith("gs://forbidden/"):
+            raise PermissionError("Forbidden")
+        if url.startswith("gs://expired/"):
+            raise ValueError("Invalid token")
+        return real_open_url(url, mode, **kwargs)
+
+    monkeypatch.setattr("experiments.evaluation.policy.verify.open_url", flaky_open)
+    found, prefix = find_record(record.run_id, ("gs://forbidden/evals", "gs://expired/evals", records))
+    assert found.run_id == record.run_id
+    assert prefix == records
+    with pytest.raises(FileNotFoundError) as exc_info:
+        find_record("missing-run", ("gs://forbidden/evals", "gs://expired/evals", records))
+    assert "gs://forbidden/evals" in str(exc_info.value)
+    assert "gs://expired/evals" in str(exc_info.value)
+    with pytest.raises(ValueError):
+        find_record(record.run_id, (str(corrupt_records), records))
+
+
+def test_verify_released_record_rejects_pinned_run_from_wrong_prefix_or_stale_copy(qwen, tmp_path):
+    pinned_prefix = str(tmp_path / "pinned")
+    stale_prefix = str(tmp_path / "stale")
+    planned = plan_for(qwen, {"aime24"}, records_prefix=pinned_prefix)["aime24"]
+    good = write_policy_record(planned)
+    write_archive(good.results_path, EVALUATIONS["aime24"], context_window=qwen.serve.max_model_len)
+    stale_planned = plan_for(qwen, {"aime24"}, records_prefix=stale_prefix)["aime24"]
+    stale = write_policy_record(stale_planned, status=RunStatus.INFRA_FAILED, step_succeeded=False)
+    assert stale.run_id == good.run_id
+
+    manifest = PolicyRelease(
+        version=POLICY.version,
+        commit=HEAD_CHECKOUT.commit,
+        baselines=(qwen.name,),
+        runs=(
+            ReleasedRun(
+                model=qwen.name,
+                evaluation="aime24",
+                run_id=good.run_id,
+                records_prefix=pinned_prefix,
+                inputs_digest=planned.inputs_digest,
+                commit=HEAD_CHECKOUT.commit,
+                record_sha256=record_sha256(pinned_prefix, good.run_id),
+                archive_version="1",
+            ),
+        ),
+    )
+    assert _verify_released_record(manifest, good, pinned_prefix).verdict is Verdict.VALID
+    stale_check = _verify_released_record(manifest, stale, stale_prefix)
+    assert stale_check.verdict is Verdict.INVALID

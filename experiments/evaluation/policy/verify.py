@@ -3,6 +3,7 @@
 
 """Check policy runs for compliance and select the newest compliant run."""
 
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -19,15 +20,17 @@ from evalrecords.records import (
     RunStatus,
     evaluation_identity,
     model_identity,
-    read_record,
     record_path,
 )
 from evalrecords.rollout_results import score_curated_record
+from rigging.filesystem.factory import open_url
 from rigging.filesystem.storage_path import prefix_join
 
 from experiments.evaluation.launch import POLICY_RECORDS_PREFIXES
 from experiments.evaluation.policy.identity import FoundRun, PlannedEvaluation
 from experiments.evaluation.policy.schema import Policy
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -88,8 +91,6 @@ def _record_problems(
             record,
             expected_model_window=planned.model.serve.max_model_len,
             protocol_context_window=planned.protocol_context_window,
-            agent_max_input_tokens=planned.agent_max_input_tokens,
-            max_tokens=planned.selection.run.max_tokens,
             full_run=planned_curated.settings.source_limit is None,
             expected_results_path=prefix_join(planned.records_prefix, f"{record.run_id}/results"),
             step_succeeded=step_succeeded,
@@ -155,9 +156,19 @@ def newest_compliant(
 
 def find_record(run_id: str, prefixes: tuple[str, ...] = POLICY_RECORDS_PREFIXES) -> tuple[EvalRunRecord, str]:
     """Read a run's record and return it with the records prefix that holds it."""
+    read_errors: list[tuple[str, Exception]] = []
     for prefix in prefixes:
         try:
-            return read_record(record_path(prefix, run_id)), prefix
+            with open_url(record_path(prefix, run_id), "rb") as handle:
+                raw = handle.read()
         except FileNotFoundError:
             continue
+        except Exception as error:
+            logger.warning("Skipping unreadable records prefix %s for %s: %s", prefix, run_id, error)
+            read_errors.append((prefix, error))
+            continue
+        return EvalRunRecord.model_validate_json(raw), prefix
+    if read_errors:
+        failed = ", ".join(f"{prefix} ({error})" for prefix, error in read_errors)
+        raise FileNotFoundError(f"no record for {run_id} under {prefixes}; unreadable: {failed}") from read_errors[-1][1]
     raise FileNotFoundError(f"no record for {run_id} under {prefixes}")
