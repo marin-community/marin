@@ -74,7 +74,7 @@ def test_a_rung_reads_the_cache_and_sees_at_most_the_cache_of_the_dataset(tmp_pa
 def test_a_removal_list_drops_its_records_and_gives_the_cache_its_own_path(tmp_path):
     kept_file, dirty_file = str(tmp_path / "a.parquet"), str(tmp_path / "b.parquet")
     pq.write_table(pa.table({"id": ["a0", "a1"], "text": ["x", "y"]}), kept_file)
-    pq.write_table(pa.table({"id": ["b0", "b1", "b2"], "text": ["p", "q", "r"]}), dirty_file)
+    pq.write_table(pa.table({"id": ["b0", "b1", "b2"], "text": ["p", "q", "r"]}), dirty_file, row_group_size=2)
     removals = str(tmp_path / "removed.parquet")
     pq.write_table(pa.table({"path": [dirty_file, "elsewhere.parquet"], "record": ["b1", "a0"]}), removals)
     plan = CachePlan(str(tmp_path / "cache"), (kept_file, dirty_file), max_rows=10, estimated_tokens=5, need_tokens=5)
@@ -84,4 +84,5 @@ def test_a_removal_list_drops_its_records_and_gives_the_cache_its_own_path(tmp_p
     assert decon_plan.cache_path != plan.cache_path
     assert decon_plan.files[0] == kept_file
     assert pq.read_table(decon_plan.files[1]).column("id").to_pylist() == ["b0", "b2"]
+    assert pq.ParquetFile(decon_plan.files[1]).num_row_groups == 2
     assert (dropped.records, dropped.files) == (1, 1)

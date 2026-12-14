@@ -130,15 +130,30 @@ def drop_records(plan: CachePlan, removal_list: str) -> tuple[CachePlan, Dropped
             continue
         filtered_path = prefix_join(cache_path, f"files/{i:05d}-{path.rsplit('/', 1)[-1]}")
         if not StoragePath(filtered_path).exists():
-            with StoragePath(path).open("rb") as f:
-                table = pq.read_table(f)
-            kept = table.filter(pc.invert(pc.is_in(table["id"], value_set=pa.array(sorted(drop), type=pa.string()))))
-            with StoragePath(filtered_path).open("wb") as f:
-                pq.write_table(kept, f)
-            logger.info("%s: dropped %d of %d records", path, table.num_rows - kept.num_rows, table.num_rows)
+            _write_without(path, filtered_path, drop)
         files.append(filtered_path)
     dropped = DroppedRecords(removal_list, len(ids), len(by_file))
     return dataclasses.replace(plan, cache_path=cache_path, files=tuple(files)), dropped
+
+
+def _write_without(path: str, filtered_path: str, drop: set[str]) -> None:
+    """Copy ``path`` to ``filtered_path`` without the records in ``drop``, one row group at a time.
+
+    Each source row group becomes one row group of the copy, so a tokenize worker reads the copy in pieces of the
+    same size as the source (a copy written as one row group runs the workers out of memory).
+    """
+    value_set = pa.array(sorted(drop), type=pa.string())
+    rows = kept_rows = 0
+    with StoragePath(path).open("rb") as source, StoragePath(filtered_path).open("wb") as sink:
+        reader = pq.ParquetFile(source)
+        with pq.ParquetWriter(sink, reader.schema_arrow) as writer:
+            for group in range(reader.num_row_groups):
+                table = reader.read_row_group(group)
+                kept = table.filter(pc.invert(pc.is_in(table["id"], value_set=value_set)))
+                writer.write_table(kept, row_group_size=max(table.num_rows, 1))
+                rows += table.num_rows
+                kept_rows += kept.num_rows
+    logger.info("%s: dropped %d of %d records", path, rows - kept_rows, rows)
 
 
 def cache_epochs(need_tokens: int, cache_tokens: int, dataset_tokens: int) -> float:
