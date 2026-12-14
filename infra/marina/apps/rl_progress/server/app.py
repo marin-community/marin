@@ -107,7 +107,9 @@ _EVAL_CHAIN = text(
             SELECT 1 FROM rl_runs duplicate WHERE duplicate.attempt_id = r.attempt_id AND duplicate.run_id <> r.run_id
         )
     )
-    SELECT run_id, attempt_id, tracker, record -> 'evals' AS evals,
+    SELECT run_id, attempt_id, tracker,
+        CASE WHEN :pooled THEN jsonb_path_query_array(analysis -> 'evals', '$[*] ? (!exists(@.benchmark))')
+             ELSE record -> 'evals' END AS evals,
         record -> 'compute' AS compute, record -> 'optimizer_steps' AS optimizer_steps,
         CASE WHEN NOT (record ? 'evals') AND record ? 'evaluations' THEN record END AS legacy
     FROM rl_runs JOIN lineage USING (run_id, attempt_id)
@@ -579,10 +581,12 @@ def create_api(services):
         return row["config"]
 
     @api.get("/evals")
-    def evals(request: Request, run_id: str, attempt_id: str, ancestors: bool = True):
+    def evals(request: Request, run_id: str, attempt_id: str, ancestors: bool = True, pooled: bool = False):
         with engine.connect() as connection:
             rows = (
-                connection.execute(_EVAL_CHAIN, {"run_id": run_id, "attempt_id": attempt_id, "ancestors": ancestors})
+                connection.execute(
+                    _EVAL_CHAIN, {"run_id": run_id, "attempt_id": attempt_id, "ancestors": ancestors, "pooled": pooled}
+                )
                 .mappings()
                 .all()
             )
@@ -602,7 +606,11 @@ def create_api(services):
                     legacy = AttemptSummary.model_validate_json(json.dumps(row["legacy"]), strict=True)
                 except ValueError as error:
                     raise HTTPException(422, detail="Stored evaluation failed validation") from error
-                item["evals"] = [point.model_dump(exclude_none=True) for point in legacy.evals]
+                item["evals"] = [
+                    point.model_dump(exclude_none=True)
+                    for point in legacy.evals
+                    if not pooled or point.benchmark is None
+                ]
                 item["result_step"] = legacy.result_step
             attempts[row["attempt_id"]] = item
             if (row["run_id"], row["attempt_id"]) == (run_id, attempt_id):

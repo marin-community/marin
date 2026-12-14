@@ -21,7 +21,7 @@ const groupBy = (rows, key) => {
 const linkEvals = (attempt, step) => `${EDASH}?` + new URLSearchParams({ view: 'runs',
   rl_run: attempt.native_run_id ?? attempt.run_id, rl_attempt: attempt.attempt_id, ...(step == null ? {} : { rl_step: step }) });
 
-function project(chains, axis) {
+function project(chains, axis, benchmark) {
   return chains.map((attempts, index) => {
     let previous = 0;
     return attempts.slice().reverse().map((attempt) => {
@@ -37,7 +37,9 @@ function project(chains, axis) {
       };
       const adapt = (point) => ({ ...point, attempt, chainIndex: index, x: position(point.step),
         abandoned: attempt.through_step != null && point.step > attempt.through_step });
-      return { index, attempt, position, points: (attempt.evals ?? []).map(adapt) };
+      const points = (attempt.evals ?? []).filter((point) => pooled(point)
+        || !index && benchmark && seriesKey(point) === seriesKey(benchmark));
+      return { index, attempt, position, points: points.map(adapt) };
     });
   }).flat();
 }
@@ -130,6 +132,7 @@ export function drawSeries(container, chains, options = {}) {
   const figures = element('div'), benchmarkView = element('div'), tiles = element('div', null, { class: 'tiles' });
   container.replaceChildren(panel);
   let axis = Object.hasOwn(LABELS, options.axis) ? options.axis : 'step', selected, benchmark, sort, direction = 1;
+  let pending = options.pending, showBenchmarks;
   for (const [key, label] of Object.entries(LABELS)) {
     const button = element('button', label, { 'data-score-axis': key });
     button.onclick = () => { axis = key; options.changeAxis?.(key); render(); };
@@ -140,14 +143,19 @@ export function drawSeries(container, chains, options = {}) {
   panel.append(figures);
   if (options.expanded) panel.append(element('h3', 'Benchmarks'), benchmarkView);
   render();
+  return (full) => {
+    const byAttempt = new Map(full.map((attempt) => [attempt.attempt_id, attempt]));
+    for (const attempt of chains[0]) attempt.evals = byAttempt.get(attempt.attempt_id)?.evals ?? attempt.evals;
+    pending = false;
+    showBenchmarks?.();
+  };
 
   function render() {
     for (const button of controls.children) button.ariaPressed = String(button.dataset.scoreAxis === axis);
-    const segments = project(chains, axis);
+    const segments = project(chains, axis, benchmark);
     const primary = segments.filter((segment) => !segment.index);
     const summary = primary.flatMap(({ points }) => points.filter(pooled));
-    const displayed = segments.flatMap(({ points, index }) => points.filter((point) => Number.isFinite(point.x)
-      && (pooled(point) || !index && benchmark && seriesKey(point) === seriesKey(benchmark))));
+    const displayed = segments.flatMap(({ points }) => points.filter((point) => Number.isFinite(point.x)));
     if (!displayed.length) {
       figures.replaceChildren(element('p', 'No evaluation scores recorded for this axis.', { class: 'note' }));
       return;
@@ -237,7 +245,13 @@ export function drawSeries(container, chains, options = {}) {
       selected = point;
       if (!options.expanded) return;
       legend.lastChild.href = linkEvals(point.attempt, point.step);
-      const rows = primary.flatMap(({ points }) => points.filter((row) => row.benchmark && row.suite === point.suite && row.panel === point.panel));
+      if (!pending) requestAnimationFrame(() => setTimeout(() => renderBenchmarks(point), 0));
+    }
+    function renderBenchmarks(point) {
+      if (!panel.isConnected || selected !== point) return;
+      const rows = primary.flatMap(({ attempt }) => attempt.evals.filter((row) => row.benchmark && row.suite === point.suite
+        && row.panel === point.panel && (attempt.through_step == null || row.step <= attempt.through_step))
+        .map((row) => ({ ...row, attempt })));
       const columns = [['Benchmark', (row) => row.entries[0].benchmark], ['Trend'], ['First', (row) => row.first?.value],
         ['Highest', (row) => row.best?.value], ['Selected step', (row) => row.current?.value], ['Change', (row) => row.delta],
         ['Coverage', (row) => row.current?.n_expected ? (row.current.n_scored ?? 0) / row.current.n_expected : null],
@@ -246,11 +260,11 @@ export function drawSeries(container, chains, options = {}) {
         if (typeof choice === 'object') { benchmark = choice; render(); return; }
         direction = sort === choice ? -direction : 1;
         sort = choice;
-        select(point);
+        renderBenchmarks(point);
       };
       redraw.sort = sort;
       redraw.direction = direction;
-      benchmarks(benchmarkView, [...groupBy(rows.filter((row) => !row.abandoned), (row) => row.benchmark).values()], point,
+      benchmarks(benchmarkView, [...groupBy(rows, (row) => row.benchmark).values()], point,
         columns.filter(([label]) => label !== 'Trend' || rows.length), redraw, width);
     }
     if (options.expanded && summary.length) {
@@ -271,6 +285,7 @@ export function drawSeries(container, chains, options = {}) {
           `${summaries.flat().filter((point) => !complete(point)).length} incomplete rounds`));
       select(ordered.find((point) => selected && seriesKey(point) === seriesKey(selected) && point.step === selected.step)
         ?? ordered.at(-1) ?? displayed.at(-1));
+      showBenchmarks = () => select(selected);
     }
   }
 }

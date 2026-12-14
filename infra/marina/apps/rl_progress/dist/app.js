@@ -104,8 +104,8 @@ const route = (run, state = hashParams()) => `#${attemptParams(run)}&` + changeR
   view: activeView === 'run' ? 'runs' : state.get('view') ?? activeView, run: null, attempt: null,
 }, new URLSearchParams(state));
 const runPageLink = (run) => '#' + new URLSearchParams({ view: 'run', run: run.run_id, attempt: run.attempt_id });
-const readEvals = (run, signal, ancestors = false) => readView(`evals?${new URLSearchParams({
-  run_id: run.run_id, attempt_id: run.attempt_id, ancestors,
+const readEvals = (run, signal, { ancestors = false, pooled = false } = {}) => readView(`evals?${new URLSearchParams({
+  run_id: run.run_id, attempt_id: run.attempt_id, ancestors, pooled,
 })}`, { signal });
 function updateRoute(values) {
   replaceHash(changeRoute(values));
@@ -294,16 +294,25 @@ function showRunPage(run) {
   const config = run.has_launch_config ? configuration(run, request.signal) : null;
   target.replaceChildren(element('h2', run.label), runPreset(run), attemptLinks(run, { detail: true, config }),
     ...(config ? [config] : []), element('p', 'Loading evaluation series…', { role: 'status' }));
-  void Promise.all([readEvals(run, request.signal, true), import('./eval_series.js')]).then(([{ attempts }, { drawSeries }]) => {
+  void Promise.all([readEvals(run, request.signal, { ancestors: true, pooled: true }), import('./eval_series.js')]).then(async ([{ attempts }, { drawSeries }]) => {
     if (request.signal.aborted) return;
     const head = attempts[0];
     const figure = element('div');
+    const loading = element('p', 'Loading benchmarks…', { role: 'status' });
     target.lastChild.replaceWith(element('p', `${attempts.length} attempts · ${statusLabel(run).textContent}`
-      + ` · Step ${head.optimizer_steps ?? Math.max(0, ...head.evals.map(({ step }) => step))} of ${run.planned_updates ?? '—'}`, { class: 'note' }), figure);
+      + ` · Step ${head.optimizer_steps ?? Math.max(0, ...head.evals.map(({ step }) => step))} of ${run.planned_updates ?? '—'}`, { class: 'note' }), figure, loading);
     const compact = new Map(runs.map((row) => [attemptKey(row), row]));
-    drawSeries(figure, [attempts], { ...scoreAxes(), expanded: true, attemptLink: (attempt) => route(attempt),
-      openAttempt: (attempt) => showDetails(compact.get(attemptKey(attempt)) ?? attempt) });
-    logicalRun.rows = attempts.map((attempt) => ({ ...attempt, ...compact.get(attemptKey(attempt)),
+    const showBenchmarks = drawSeries(figure, [attempts], {
+      ...scoreAxes(), expanded: true, pending: true, attemptLink: (attempt) => route(attempt),
+      openAttempt: (attempt) => showDetails(compact.get(attemptKey(attempt)) ?? attempt),
+    });
+    await new Promise(afterPaint);
+    if (request.signal.aborted) return;
+    const { attempts: full } = await readEvals(run, request.signal, { ancestors: true });
+    if (request.signal.aborted) return;
+    loading.remove();
+    showBenchmarks(full);
+    logicalRun.rows = full.map((attempt) => ({ ...attempt, ...compact.get(attemptKey(attempt)),
       stepRange: `${attempt.resumed_from?.step ?? 0}–${attempt.through_step ?? attempt.optimizer_steps ?? Math.max(0, ...attempt.evals.map(({ step }) => step))}` }));
     $('runs-panel').hidden = false;
     renderRunTable();

@@ -310,14 +310,22 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
         assert response.ok, response.text()
     page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
     expect(page.get_by_role("combobox", name="Preset", exact=True)).to_have_value("mochi/big-mochi")
-    page.get_by_role("link", name="Open run page").click()
+    full_url = re.compile(r"/api/evals\?.*ancestors=true&pooled=false$")
+    pending: list[Route] = []
+    page.route(full_url, lambda route: pending.append(route))
+    with page.expect_request(full_url):
+        page.get_by_role("link", name="Open run page").click()
     logical = page.locator("#logical-run")
     chart = logical.get_by_role("group", name="Evaluation scores across steps")
+    expect(chart).to_be_visible()
+    expect(logical.get_by_text("Loading benchmarks…")).to_be_visible()
+    pending.pop().continue_()
+    page.unroute(full_url)
+    expect(chart.locator(".attempt-strip")).to_have_count(3)
     expect(chart.locator("[data-eval-line]")).to_have_count(2)
     expect(chart.locator("[data-eval-marks=eval-hollow]")).to_have_count(1)
     assert chart.locator("[data-eval-marks=complete]").get_attribute("d").count("M") == 4
     expect(chart.locator(".resume-mark")).to_have_count(2)
-    expect(chart.locator(".attempt-strip")).to_have_count(3)
     expect(logical.get_by_role("link", name="Evaluations for selected step")).to_have_attribute(
         "href", "/evaldash/runs?view=runs&rl_run=logical%2Fmochi-2&rl_attempt=mochi-2&rl_step=15"
     )
