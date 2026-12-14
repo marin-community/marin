@@ -3,22 +3,42 @@
 
 """Policy planning checks compatibility, builds stable run IDs, and decides launch actions."""
 
+import json
 import subprocess
 import threading
 import time
 from dataclasses import replace
 from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
 from evalrecords.policy_runs import PolicyRunId, Verdict
-from evalrecords.records import EvaluationSelection, RunStatus, ServingParams, read_record
+from evalrecords.records import EvaluationSelection, RunStatus, ServingParams, TaskMachineSettings, read_record
+from evalrecords.rollout_results import terminal_attempts
+from finestore.reader import ReadView
+from fray.local_backend import LocalClient
+from marin.evaluation import dataset_evaluator, task_worker
 from marin.evaluation import runner as evaluation_runner
 from marin.evaluation.runner import _record, run_evaluation_steps
 from marin.execution.step_status import StatusFile
 from marin.inference import vllm_backend
+from marin.inference.types import InferenceBackendState
+from marin.rollouts.evaluation import EvaluationInfrastructureError
 from rigging.filesystem.step_status import STATUS_RUNNING
+from shellbox.machine import Backend
+from taskcompendium.convert.answers import exact_answer_task
+from taskcompendium.evaluation.corpus import chat_item
+from taskcompendium.evaluation.spec import EvaluationProtocol, Metric, MetricKind, Sampling, SummaryKind, TrialPolicy
+from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
+from taskcompendium.pipeline.models import IntendedUse, RawRow, SourceRecipe
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import PreTrainedTokenizerFast
+from zephyr.context import ZephyrContext
 
+from experiments.evaluation import launch as evaluation_launch
 from experiments.evaluation.launch import build_evaluation_steps
 from experiments.evaluation.policy.identity import CheckoutState, current_checkout
 from experiments.evaluation.policy.plan import (
@@ -48,32 +68,210 @@ from experiments.evaluation.policy.tests.support import (
 from experiments.evaluation.policy.verify import check_record, newest_compliant
 
 
-def test_plan_launch_threads_chat_and_agent_infra_limits_without_changing_inputs_digest(qwen, tmp_path):
-    records = str(tmp_path / "records")
-    policy = replace(
-        POLICY,
-        thresholds=ComplianceThresholds(max_chat_infra_failure_fraction=0.01, max_agent_infra_failure_fraction=0.05),
+def _convert_exact_red(row: RawRow, _context: ConversionContext):
+    return exact_answer_task(row, prompt=row.data["question"], answers=("red",), ignore_case=False).model_copy(
+        update={"tags": ("eval",)}
     )
-    strict_planned = plan_for(qwen, {"math500", "ds-1000-local"}, records_prefix=records, policy=POLICY)
-    tolerant_planned = plan_for(qwen, {"math500", "ds-1000-local"}, records_prefix=records, policy=policy)
+
+
+def _publish_four_item_corpus(tmp_path) -> str:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "rows.jsonl").write_text("".join(json.dumps({"question": f"p{i}"}) + "\n" for i in range(4)))
+    recipe = SourceRecipe(
+        name="colors",
+        version="1",
+        source=SourceFiles("colors", "pinned", ("rows.jsonl",), SourceFormat.JSONL),
+        convert=_convert_exact_red,
+        rubric=None,
+        controls=None,
+        intended_use=IntendedUse.EVAL,
+    )
+    protocol = EvaluationProtocol(
+        benchmark="colors",
+        version="1",
+        operation="chat_generation",
+        sampling=Sampling(temperature=0, top_p=None, top_k=None, max_tokens=8, stop=(), chat_template_kwargs={}),
+        trials=TrialPolicy(count=1, seed=None),
+        metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
+        primary_metric="accuracy",
+        summary=SummaryKind.MEAN,
+    )
+    output = tmp_path / "corpus"
+    client = LocalClient()
+    try:
+        with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
+            publish_evaluation_corpus(
+                recipe, protocol, partial(chat_item, response_selection="combine"), context, str(source), str(output)
+            )
+    finally:
+        client.shutdown()
+    return str(output)
+
+
+@pytest.mark.parametrize(
+    ("chat_cap", "agent_cap", "sealed_eval", "rejected_eval"),
+    [
+        (0.25, 0.10, "math500", "ds-1000-local"),
+        (0.10, 0.25, "ds-1000-local", "math500"),
+    ],
+    ids=["chat-tolerant-agent-strict", "agent-tolerant-chat-strict"],
+)
+def test_plan_launch_enforces_chat_and_agent_infra_limits_without_changing_inputs_digest(
+    qwen, tmp_path, monkeypatch, chat_cap, agent_cap, sealed_eval, rejected_eval
+):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    tokenizer_dir = tmp_path / "tokenizer"
+    PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({"<bos>": 0, "<eos>": 1, "a": 2}, unk_token="<eos>")),
+        bos_token="<bos>",
+        eos_token="<eos>",
+        chat_template="{% for message in messages %}{{ message['content'] }}{% endfor %}",
+    ).save_pretrained(tokenizer_dir)
+    model = replace(qwen, tokenizer=str(tokenizer_dir))
+    records = str(tmp_path / "records")
+    agent_local = with_run_overrides(
+        EVALUATIONS["ds-1000-local"], task_machine=TaskMachineSettings(backend=Backend.LOCAL)
+    )
+    base_policy = replace(
+        POLICY,
+        evaluations=tuple(agent_local if e.name == "ds-1000-local" else e for e in POLICY.evaluations),
+    )
+    policy = replace(
+        base_policy,
+        thresholds=ComplianceThresholds(
+            max_chat_infra_failure_fraction=chat_cap,
+            max_agent_infra_failure_fraction=agent_cap,
+        ),
+    )
+    strict_planned = plan_for(model, {"math500", "ds-1000-local"}, records_prefix=records, policy=base_policy)
+    tolerant_planned = plan_for(model, {"math500", "ds-1000-local"}, records_prefix=records, policy=policy)
     assert strict_planned["math500"].inputs_digest == tolerant_planned["math500"].inputs_digest
     assert strict_planned["ds-1000-local"].inputs_digest == tolerant_planned["ds-1000-local"].inputs_digest
 
+    corpus = _publish_four_item_corpus(tmp_path)
+    monkeypatch.setattr(
+        evaluation_launch,
+        "corpus_steps",
+        lambda _selection, _runtime: (SimpleNamespace(lower=lambda: SimpleNamespace(output_path=corpus)),),
+    )
+    monkeypatch.setattr(task_worker.time, "sleep", lambda _seconds: None)
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
+
+    class InlineIrisClient:
+        def submit(self, *, entrypoint, environment, **_kwargs):
+            for name, value in environment.secrets.items():
+                (secrets_dir / name).write_text(value)
+            fn, args, kwargs = entrypoint.resolve()
+
+            class Job:
+                job_id = "/test/eval"
+
+                def wait(self, **_wait_kwargs):
+                    fn(*args, **kwargs)
+
+            return Job()
+
+    monkeypatch.setattr(dataset_evaluator, "iris_ctx", lambda: SimpleNamespace(client=InlineIrisClient()))
+
+    context_window = model.serve.max_model_len
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            payload = json.dumps(
+                {
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": "served-alias",
+                            "object": "model",
+                            "created": 100,
+                            "owned_by": "vllm",
+                            "max_model_len": context_window,
+                        }
+                    ],
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            prompt = body["messages"][-1]["content"]
+            choices = (
+                []
+                if prompt == "p3"
+                else [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}]
+            )
+            payload = json.dumps(
+                {
+                    "id": "resp",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "served-alias",
+                    "choices": choices,
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
     launch_plan = plan_launch(
         policy,
-        qwen,
+        model,
         baseline=True,
         checkout=HEAD_CHECKOUT,
         evaluations={"math500", "ds-1000-local"},
         records_prefix=records,
     )
-    limits = {
-        evaluation.identity.eval_ref.name: evaluation.executor.keywords["max_infra_failure_fraction"]
+    by_name = {
+        evaluation.identity.eval_ref.name: evaluation
         for batch in launch_plan.batches
         for evaluation in batch.evaluations
-        if isinstance(evaluation.executor, partial)
     }
-    assert limits == {"math500": 0.01, "ds-1000-local": 0.05}
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        session = SimpleNamespace(
+            model=SimpleNamespace(
+                endpoint=SimpleNamespace(
+                    base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                    api_key="local-key",
+                    model="served-alias",
+                )
+            )
+        )
+        sealed_out = str(tmp_path / f"out-{sealed_eval}")
+        by_name[sealed_eval].executor(session, sealed_out, {}, backend_state=lambda: InferenceBackendState.READY)
+        assert ReadView(sealed_out).is_sealed()
+        assert sorted(row["outcome"] for row in terminal_attempts(ReadView(sealed_out)).values()) == [
+            "graded",
+            "graded",
+            "graded",
+            "infra_error",
+        ]
+
+        rejected_out = str(tmp_path / f"out-{rejected_eval}")
+        with pytest.raises(EvaluationInfrastructureError):
+            by_name[rejected_eval].executor(session, rejected_out, {}, backend_state=lambda: InferenceBackendState.READY)
+        assert not ReadView(rejected_out).is_sealed()
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
 
 
 def test_baseline_below_benchmark_window_requires_exclusion(qwen):
