@@ -284,10 +284,15 @@ def test_restart_saves_again_after_losing_the_latest_marker_write(tmp_path, monk
     policy_dir = tmp_path / "global_step_2" / "policy"
     (orphan,) = policy_dir.rglob("state")
     orphan.write_bytes(b"uncommitted")
+    # A later, incomplete upload must not evict either committed checkpoint.
+    unfinished = tmp_path / "global_step_3"
+    unfinished.mkdir()
 
     policy, _ = asyncio.run(_attempt(tmp_path, "retry"))
     assert policy.steps == ["task-0", "task-1"]
     assert marker.read_text() == "2"
+    assert (tmp_path / "global_step_1" / "data.pt").is_file()
+    assert unfinished.is_dir()
     assert orphan.read_bytes() == b"uncommitted"
     (committed,) = set(policy_dir.rglob("state")) - {orphan}
     assert json.loads(committed.read_bytes()) == policy.steps
