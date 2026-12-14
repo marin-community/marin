@@ -731,6 +731,23 @@ def test_tb2_pip_bakes_target_the_verifier_interpreter():
     assert "uv pip install --python /opt/verifier-deps/deps-" in venv_command
 
 
+def test_tb2_system_graders_get_a_distro_python():
+    """The tb2 base ships no distro python, so the bake installs one for /usr/bin/python3 graders."""
+    grade = (
+        "#!/bin/bash\n"
+        "PYTHON=/usr/bin/python3\n"
+        'if ! "$PYTHON" -c "import pytest" >/dev/null 2>&1; then exit 1; fi\n'
+        '"$PYTHON" -m pip install numpy --break-system-packages\n'
+        '"$PYTHON" -m pytest --ctrf /logs/verifier/ctrf.json /tests/test_outputs.py -rA\n'
+    )
+    bakes = cohort_offline_bakes([VerifierBakeInput("tb2", TB2_BASE + "x", grade_time_needs(grade))])
+    commands = bakes[TB2_BASE + "x"].commands
+    apt_command = next(command for command in commands if "apt-get install" in command)
+    assert " python3 " in apt_command and "python3-pip" in apt_command
+    pip_command = next(command for command in commands if command.startswith("pip3 install"))
+    assert "numpy" in pip_command
+
+
 def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
     torch_test = (
         "#!/bin/bash\nuv pip install --python /opt/verifier/bin/python torch==2.5.1\n"

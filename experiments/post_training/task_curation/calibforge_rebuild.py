@@ -657,7 +657,7 @@ class _BaseNeeds:
     interpreter_packages: dict[str, str] = field(default_factory=dict)
     agent_packages: dict[str, str] = field(default_factory=dict)
     system_packages: dict[str, str] = field(default_factory=dict)
-    """Grade-time pins for tb2 graders that resolve the base's system python."""
+    """Grade-time pins for tb2 graders that resolve the base's distro python."""
     venvs: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
     dedicated: dict[str, VerifierVenv] = field(default_factory=dict)
     """Per-task graded venvs that need their own image beside the shared bake."""
@@ -720,6 +720,11 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
     """One base's BaseBake: its Dockerfile RUN commands and per-task venv assignments."""
     commands: list[str] = []
     apt = set(base.apt)
+    tb2_system = base_ref.startswith(TB2_BASE) and bool(base.system_packages)
+    if tb2_system:
+        # The tb2 base ships no distro python; graders that resolve /usr/bin/python3
+        # need it (with pip) installed by the bake.
+        apt |= {"python3", "python3-pip"}
     if (
         (base.interpreter_packages or base.agent_packages)
         and not re.search(r"python:", base_ref)
@@ -735,7 +740,7 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
     if base.needs_uv:
         commands.append(UV_INSTALL_COMMAND)
         commands.extend(sorted(base.uvx_warms))
-    if base_ref.startswith(TB2_BASE) and base.system_packages:
+    if tb2_system:
         # --ignore-installed: the base's apt packages (pluggy et al) carry no pip
         # RECORD, so pip's uninstall step would fail the shared build.
         commands.append(
