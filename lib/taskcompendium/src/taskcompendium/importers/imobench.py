@@ -131,10 +131,11 @@ PROOF_LABEL_SCORES = {
 }
 PROOF_WRAPPER_TAGS = ("answer", "reply", "response")
 _PROOF_WRAPPER_ALTERNATION = "|".join(PROOF_WRAPPER_TAGS)
+_PROOF_OPEN_LOOKBEHINDS = "|".join(rf"(?<=<{tag}>)" for tag in PROOF_WRAPPER_TAGS)
+_PROOF_LABEL_ALTERNATION = "|".join(re.escape(label) for label in PROOF_LABEL_SCORES)
 PROOF_VERDICT_PATTERN = (
-    rf"(?:^|\n|<(?:{_PROOF_WRAPPER_ALTERNATION})>)\s*"
-    rf"({'|'.join(re.escape(label) for label in PROOF_LABEL_SCORES)})"
-    rf"(?:\s*</(?:{_PROOF_WRAPPER_ALTERNATION})>)*\s*\Z"
+    rf"\A(?:(?!<points>)[\s\S])*?(?:(?<=\n)|{_PROOF_OPEN_LOOKBEHINDS}|(?<=\A))\s*"
+    rf"({_PROOF_LABEL_ALTERNATION})(?:\s*</(?:{_PROOF_WRAPPER_ALTERNATION})>)*\s*\Z"
 )
 ANSWERBENCH_CATEGORIES = frozenset({"Algebra", "Combinatorics", "Geometry", "Number theory"})
 

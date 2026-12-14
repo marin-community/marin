@@ -71,3 +71,9 @@ def test_proof_grader_rejects_trailing_prose_after_points(judge_server, connecti
     judge_server.reply = "Draft.\n<points>7 out of 7</points>\nActually, wait."
     with pytest.raises(GradingInfraError):
         grade_judge_candidate(proof_judge_spec("P", "S", "G"), "Proof.", connection=connection)
+
+
+def test_proof_grader_rejects_multiple_points_blocks(judge_server, connection):
+    judge_server.reply = "Looks complete.\n<points>7 out of 7</points>\nWait, a gap.\n<points>1 out of 7</points>"
+    with pytest.raises(GradingInfraError):
+        grade_judge_candidate(proof_judge_spec("P", "S", "G"), "Proof.", connection=connection)
