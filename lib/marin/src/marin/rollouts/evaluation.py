@@ -255,6 +255,16 @@ def _rejected_request(error: BaseException | None) -> bool:
     return isinstance(error, APIStatusError) and error.status_code in REJECTED_REQUEST_STATUSES
 
 
+def _provider_serialization_failed(error: BaseException | None) -> bool:
+    """Recognize the vLLM preprocessor exception reported as HTTP 400."""
+    return (
+        isinstance(error, APIStatusError)
+        and error.status_code == 400
+        and isinstance(error.body, dict)
+        and error.body.get("message") == "cannot pickle 'pydantic_core._pydantic_core.ValidatorIterator' object"
+    )
+
+
 def _verifier_timed_out(grade: GradeResult) -> bool:
     """Whether the verifier outlasted its command timeout or the engine's verifier deadline, which also covers grader
     setup. A grading step's own timeout, such as unpacking the grading archive, is not the agent's failure."""
@@ -956,13 +966,17 @@ async def _score_rollout(
             failure_evidence = {"response": cause.response, "response_json": cause.response_json}
         elif isinstance(cause, APIError):
             failure_evidence = {"provider_error": cause.body}
+        provider_serialization_failed = _provider_serialization_failed(cause)
         graded_after_rejection = (
             isinstance(operation, AgentEpisode)
+            and not provider_serialization_failed
             and _rejected_request(cause)
             and any(conversation.steps for conversation in rollout.conversations)
         )
         verifier_ran = graded_after_rejection or error.operation is RolloutOperation.GRADE
-        if isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
+        if provider_serialization_failed:
+            grade = GradeResult(Outcome.INFRA_ERROR, None, "The model endpoint could not serialize the request")
+        elif isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
             failed_attempt = True
             grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"The task machine failed during the episode: {cause}")
         elif isinstance(cause, UnsupportedTask):
