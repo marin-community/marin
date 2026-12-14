@@ -1,10 +1,15 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import base64
+import json
+
 from experiments.post_training.task_curation.scripts.taco_answer_checks import (
+    DropReason,
     SampleMismatch,
     multi_answer_patterns,
     sample_mismatches,
+    taco_drops,
 )
 
 # Example sections and hidden tests from taco rows in
@@ -135,3 +140,31 @@ def test_hidden_input_equal_to_an_example_output_is_not_compared():
 def test_multi_answer_wording_is_detected_and_free_play_order_is_not():
     assert multi_answer_patterns("If there are multiple solutions, print any of them.")
     assert multi_answer_patterns("You can play the levels in any order.") == ()
+
+
+def _task_spec(task_id: str, prompt: str, hidden: list[tuple[str, str]]) -> str:
+    def inline(path: str, text: str) -> dict:
+        return {
+            "path": path,
+            "source": {"kind": "inline_file", "content_base64": base64.b64encode(text.encode()).decode()},
+        }
+
+    cases = [
+        inline(f"cases/{kind}_{index}.txt", text)
+        for index, pair in enumerate(hidden)
+        for kind, text in zip(("input", "output"), pair, strict=True)
+    ]
+    task = {
+        "id": task_id,
+        "context": {"events": [{"type": "message", "role": "user", "content": prompt}]},
+        "resources": {"verifier": [*cases, inline("test.sh", "exec verifyit")], "oracle": []},
+    }
+    return json.dumps(task)
+
+
+def test_task_with_fewer_than_five_hidden_tests_is_dropped():
+    prompt = "Print the sum of the two numbers.\n\n**Input:**\n```\n1 2\n```\n\n**Output:**\n```\n3\n```\n"
+    four = _task_spec("four", prompt, [("1 2", "3"), ("2 2", "4"), ("5 5", "10"), ("0 7", "7")])
+    five = _task_spec("five", prompt, [("1 2", "3"), ("2 2", "4"), ("5 5", "10"), ("0 7", "7"), ("9 1", "10")])
+
+    assert [(drop.task_id, drop.reason) for drop in taco_drops([four, five])] == [("four", DropReason.FEW_HIDDEN_TESTS)]
