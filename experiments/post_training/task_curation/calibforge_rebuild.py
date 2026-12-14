@@ -279,13 +279,14 @@ class GradeTimeNeeds:
     uvx_specs: tuple[str, ...] = ()
     """The argument lists of the verifier's ``uvx`` invocations, command word excluded."""
     imported_packages: frozenset[str] = frozenset()
+    """Packages the graders' test files import that the bake knows how to pin."""
+    targets_verifier_python: bool = False
+    """The grader resolves the tb2 verifier interpreter (its script mentions /opt/verifier)."""
 
     @property
     def needs_bake(self) -> bool:
         """Whether the grader itself downloads anything the bake must provide."""
         return bool(self.apt_packages or self.installs_uv or self.pip_commands or self.uvx_specs)
-
-    """Packages the graders' test files import that the bake knows how to pin."""
 
 
 _IMPORT_PACKAGES = MappingProxyType(
@@ -424,7 +425,16 @@ def grade_time_needs(test_sh: str) -> GradeTimeNeeds:
             pip.append(statement)
         elif re.search(r"\bcurl\b|\bwget\b", statement):
             raise DeferredRebuild("requires_offline_bake_support:" + statement[:60])
-    return GradeTimeNeeds(frozenset(apt), installs_uv, tuple(pip), tuple(uvx))
+    declares_ctrf = any(
+        "pytest-json-ctrf" in command or "pytest_json_ctrf" in command or "-w pytest-json-ctrf" in command
+        for command in (*pip, *uvx)
+    )
+    if "--ctrf" in test_sh and not uvx and not declares_ctrf:
+        # A grader passing --ctrf runs pytest with the CTRF plugin in the interpreter
+        # its script reaches; without a uvx/uv-provided environment that is the
+        # base's interpreter, so the bake must carry the plugin.
+        pip.append("pytest-json-ctrf")
+    return GradeTimeNeeds(frozenset(apt), installs_uv, tuple(pip), tuple(uvx), frozenset(), "/opt/verifier" in test_sh)
 
 
 _PIP_VALUE_FLAGS = MappingProxyType(
@@ -589,6 +599,8 @@ class _BaseNeeds:
     uvx_warms: set[str] = field(default_factory=set)
     interpreter_packages: dict[str, str] = field(default_factory=dict)
     agent_packages: dict[str, str] = field(default_factory=dict)
+    system_packages: dict[str, str] = field(default_factory=dict)
+    """Grade-time pins for tb2 graders that resolve the base's system python."""
     venvs: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
     needs_uv: bool = False
 
@@ -609,6 +621,7 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
         if (
             task.base_ref.startswith(TB2_BASE)
             and task.drops_dependency_runs
+            and task.needs.targets_verifier_python
             and (task.needs.pip_commands or task.needs.imported_packages)
         ):
             # One venv per package set, with one pin per package name. The venv is the
@@ -632,15 +645,18 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
         recipe_packages = pip_packages_of(task.dependency_commands) if task.drops_dependency_runs else ()
         for package in recipe_packages:
             base.agent_packages.setdefault(package.partition("==")[0], package)
-        for package in (
+        grade_pins = (
+            *task.needs.imported_packages,
             *(p for command in task.needs.pip_commands for p in pip_packages(command)),
-            *sorted(task.needs.imported_packages),
-        ):
+        )
+        system_target = task.base_ref.startswith(TB2_BASE) and not task.needs.targets_verifier_python
+        pins = base.system_packages if system_target else base.interpreter_packages
+        for package in grade_pins:
             name = package.partition("==")[0]
-            known = base.interpreter_packages.get(name)
+            known = pins.get(name)
             if known is not None and known != package:
                 raise DeferredRebuild("requires_conflict_free_verifier_packages:" + name)
-            base.interpreter_packages[name] = package
+            pins[name] = package
     return needs
 
 
@@ -663,6 +679,8 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
     if base.needs_uv:
         commands.append(UV_INSTALL_COMMAND)
         commands.extend(sorted(base.uvx_warms))
+    if base_ref.startswith(TB2_BASE) and base.system_packages:
+        commands.append("pip3 install --break-system-packages " + " ".join(sorted(base.system_packages.values())))
     if base.interpreter_packages:
         packages = tuple(sorted(base.interpreter_packages.values()))
         if base_ref.startswith(TB2_BASE):
@@ -1329,7 +1347,8 @@ def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
     if f"tests/{TEST_WRAPPER_PATH}" not in files:
         raise DeferredRebuild("missing_verifier_script")
     test_sh = files[f"tests/{TEST_WRAPPER_PATH}"]
-    needs = grade_time_needs(test_sh.decode(errors="replace"))
+    decoded = test_sh.decode(errors="replace")
+    needs = grade_time_needs(decoded)
     test_files = {name: content for name, content in files.items() if name.startswith("tests/") and name.endswith(".py")}
     imported = _imported_packages(test_files)
     if needs.uvx_specs:
@@ -1340,7 +1359,9 @@ def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
         declared = {p for command in needs.pip_commands for p in pip_packages(command)}
         declared_names = {package.partition("==")[0] for package in declared}
         imported = frozenset(package for package in imported if package.partition("==")[0] not in declared_names)
-    return base_ref, GradeTimeNeeds(needs.apt_packages, needs.installs_uv, needs.pip_commands, needs.uvx_specs, imported)
+    return base_ref, GradeTimeNeeds(
+        needs.apt_packages, needs.installs_uv, needs.pip_commands, needs.uvx_specs, imported, "/opt/verifier" in decoded
+    )
 
 
 def _exclusion_status(path: str, excluded: set[str]) -> TaskEvidence | None:
