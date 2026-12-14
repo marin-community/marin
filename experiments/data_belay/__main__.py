@@ -20,7 +20,7 @@ from iris.cluster.types import JobCategory
 from levanter.tokenizers import load_tokenizer
 from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.data_belay.datakit import MIN_TOP_RUNG, datakit_intake
 from experiments.data_belay.intake import MAX_EPOCHS, DatasetRequest, IntakeReport, run_intake
@@ -59,6 +59,7 @@ from experiments.grug.fast_track.launch import (
     SEQ_LEN,
     V16384_TOKENIZER,
     Accelerator,
+    TrainRecipe,
     baseline_steps,
     h100_ladder_rung,
 )
@@ -349,7 +350,23 @@ def prepare_datakit(
     default=None,
     help="The cache path that `prepare` printed; omit for the control. It names the runs and sets the share.",
 )
+@click.option(
+    "--recipe",
+    default=None,
+    help="A TrainRecipe JSON that replaces the base mix; its file name, without .json, is the run label.",
+)
 @click.option("--num-steps", type=int, default=None, help="Smoke run of this many steps; the run id gets -smoke<N>.")
+@click.option(
+    "--stop-at",
+    type=click.FloatRange(0, 1, min_open=True, max_open=True),
+    default=None,
+    help="Stop at this fraction of the schedule and save a checkpoint; the run id gets -stop<percent>.",
+)
+@click.option(
+    "--resume-from",
+    default=None,
+    help="Run id of a stopped run (--stop-at) to continue from, with this run's data.",
+)
 @click.option(
     "--accelerator",
     type=click.Choice([a.value for a in Accelerator]),
@@ -363,17 +380,28 @@ def train(
     rung: str,
     seed: int,
     mix_cache: str | None,
+    recipe: str | None,
     num_steps: int | None,
+    stop_at: float | None,
+    resume_from: str | None,
     accelerator: str,
     submit: bool,
     tracking_category: str | None,
     tracking_gh_issue: str | None,
 ) -> None:
-    """Train one arm of the dense baseline: the control, or the base cache mixed with a prepared cache."""
+    """Train one arm of the dense baseline: the control, the base cache mixed with a prepared cache, or a recipe that
+    replaces the base mix. ``--stop-at`` and ``--resume-from`` split one run into two that share the first part."""
     # Without --tracking-category the launcher tags the run pre-training.
     flags = ["--eval-policy-answer-bpb", *_tracking_flags(tracking_category, tracking_gh_issue)]
     node = Accelerator(accelerator)
-    if mix_cache is None:
+    if mix_cache is not None and recipe is not None:
+        raise click.UsageError("--mix-cache and --recipe exclude each other")
+    if recipe is not None:
+        configure_coreweave_s3()
+        TrainRecipe.read(recipe)
+        run_id = treatment_run_id(rung, arm_label(StoragePath(recipe).name.removesuffix(".json"), node), seed)
+        flags += ["--recipe", recipe]
+    elif mix_cache is None:
         run_id = treatment_run_id(rung, arm_label("control", node), seed)
     else:
         configure_coreweave_s3()
@@ -392,6 +420,11 @@ def train(
         raise click.ClickException(
             f"{train_cluster} sets another MARIN_PREFIX than {CLUSTER}, so `score` and `report` cannot find its runs"
         )
+    if stop_at is not None:
+        run_id += f"-stop{round(stop_at * 100)}"
+        flags += ["--stop-at", str(stop_at)]
+    if resume_from is not None:
+        flags += ["--resume-from", prefix_join(prefix_join(_training_prefix(), RUNS_ROOT), resume_from)]
     command = train_command(rung, run_id, flags, seed, node)
     if not submit:
         click.echo(shlex.join(command))
@@ -487,7 +520,7 @@ class ArmData:
 
 
 def _arm_data(rung: str, candidate: str, seeds: list[int]) -> ArmData | None:
-    """What the candidate's runs at ``rung`` read; None for runs on the base mix alone."""
+    """What the candidate's runs at ``rung`` read; None for runs on the base mix alone or on a recipe."""
     mix = arm_mix([treatment_run_id(rung, candidate, s) for s in seeds])
     if mix is None:
         return None
@@ -498,7 +531,7 @@ def _arm_data(rung: str, candidate: str, seeds: list[int]) -> ArmData | None:
 def _data_line(rung: str, candidate: str, seeds: list[int]) -> str:
     arm = _arm_data(rung, candidate, seeds)
     if arm is None:
-        return f"data: {candidate} trains on the base mix alone"
+        return f"data: {candidate} trains on the base mix alone or on a recipe"
     share, cache, reading = arm.share, arm.cache, arm.reading
     return (
         f"data: {candidate} trained at a share of {share * 100:g}%: read {_tokens(reading.tokens)} tokens, "

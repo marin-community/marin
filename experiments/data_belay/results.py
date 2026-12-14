@@ -148,9 +148,12 @@ def _wandb_run(run_id: str):
 
 
 def trained_mix(config: Mapping[str, Any]) -> TrainedMix | None:
-    """The mix in a run's W&B config, or None for a run on the base mix alone."""
+    """The mix in a run's W&B config, or None for a run without one: on the base mix alone, or on a recipe, whose
+    components replace the whole base mix."""
     data = config["data"]
     weights = data["train_weights"]
+    if not isinstance(weights, Mapping) or "train" not in weights:
+        return None
     share = weights.get("mix")
     if share is None:
         if weights["train"] != 1.0:
