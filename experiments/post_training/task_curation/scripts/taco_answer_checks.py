@@ -4,12 +4,13 @@
 """Find taco tasks whose grader can fail a correct program, and add them to a Big Mochi drop list.
 
 Every taco task grades by comparing the program's output token by token with one stored output per
-hidden test. Two kinds of task can fail a correct program under that grader:
+hidden test. Two kinds of task can fail a correct program under that grader, and a third can pass a wrong one:
 
 - multi-answer: the prompt, or the original statement in the oracle's ``instruction.md``, accepts
   more than one correct output ("print any", "in any order", "if there are multiple solutions").
 - sample mismatch: a prompt example's output differs from the expected output of the hidden test
   with the same input, so a program that reproduces the prompt's example fails that test.
+- few hidden tests: with fewer than ``MIN_HIDDEN_TESTS`` hidden tests, a wrong program can match them all.
 
 Usage:
     python -m experiments.post_training.task_curation.scripts.taco_answer_checks \
@@ -69,6 +70,8 @@ CODE_BLOCK = re.compile(r"```[^\n]*\n(.*?)```", re.S)
 CASE_PATH = re.compile(r"cases/(input|output)_(\d+)\.txt")
 # Characters before a code block that may carry its "Input" or "Output" label.
 LABEL_WINDOW = 120
+# Rollout review found wrong programs passing tasks with one to four hidden tests.
+MIN_HIDDEN_TESTS = 5
 TACO_FAMILY = "taco"
 EVIDENCE = "PR #13234 rollout review; scripts/taco_answer_checks.py"
 
@@ -76,6 +79,7 @@ EVIDENCE = "PR #13234 rollout review; scripts/taco_answer_checks.py"
 class DropReason(StrEnum):
     MULTI_ANSWER = "multi_answer_token_compare"
     SAMPLE_MISMATCH = "sample_output_mismatch"
+    FEW_HIDDEN_TESTS = "few_hidden_tests"
 
 
 @dataclass(frozen=True)
@@ -162,7 +166,7 @@ def _original_statement(task: dict) -> str:
 
 
 def taco_drops(task_specs: Iterable[str]) -> list[TacoDrop]:
-    """Drops for taco tasks a token-compare grader can fail; a multi-answer match takes precedence."""
+    """Drops for taco tasks a token-compare grader can misgrade, each with the first reason that applies."""
     drops = []
     for task_spec in task_specs:
         task = json.loads(task_spec)
@@ -181,6 +185,13 @@ def taco_drops(task_specs: Iterable[str]) -> list[TacoDrop]:
                 f"hidden {first.hidden_outputs[0][:80]!r}"
             )
             drops.append(TacoDrop(task["id"], task_spec, DropReason.SAMPLE_MISMATCH, detail))
+            continue
+        tests = sum(
+            1 for entry in task["resources"]["verifier"] if (m := CASE_PATH.fullmatch(entry["path"])) and m[1] == "input"
+        )
+        if tests < MIN_HIDDEN_TESTS:
+            detail = f"{tests} hidden test(s); a wrong program can pass them all"
+            drops.append(TacoDrop(task["id"], task_spec, DropReason.FEW_HIDDEN_TESTS, detail))
     return drops
 
 
