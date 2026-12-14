@@ -84,12 +84,11 @@ def projection_statistics(
     temperature: float,
     report_entropy: bool,
 ) -> tuple[jax.Array, jax.Array | None]:
-    """Score chosen and candidate IDs together using a full softmax in bounded token blocks.
+    """Return temperature-scaled log probabilities and optional detached entropy.
 
-    Optional entropy is detached and reuses the same softmax reduction as the scores.
-    IDs are [batch, position, candidates]. Only requested scores leave the local context shard.
-    Skip blocks containing only prompt, tool or padding positions, which have no PPO gradient.
-    Rematerialize block logits on the backward pass so a 262k row never retains full logits.
+    IDs and scores have shape [batch, position, candidates]. Entropy has shape
+    [batch, position] when requested. Only positions with positive loss mask
+    have defined scores and entropy.
     """
 
     def local(x, w, indices, mask):
