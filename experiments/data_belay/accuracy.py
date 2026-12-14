@@ -34,6 +34,7 @@ from experiments.data_belay.results import TaskScore, choice_path, scores_json
 from experiments.datasets.eval_policy_answer_bpb import (
     TASKS_BY_NAME,
     AnswerExample,
+    PromptFormat,
     encode_example,
     mmlu_pro_prompt,
     sampled_rows,
@@ -101,20 +102,28 @@ def _mmlu(row: dict) -> Question:
     return Question(f"Question: {row['question']}\nAnswer:", tuple(f" {c}" for c in row["choices"]), int(row["answer"]))
 
 
-# The Eval Policy answer tasks scored by choice loss, with their answer tasks' prompts.
-def _mmlu_pro(row: dict) -> Question:
-    return Question(mmlu_pro_prompt(row), tuple(f" {o}" for o in row["options"]), row["answer_index"])
-
-
-def _truthful_qa(row: dict) -> Question:
-    # MC1: one true answer among the dataset's false ones.
-    targets = row["mc1_targets"]
-    return Question(truthful_qa_prompt(row), tuple(f" {c}" for c in targets["choices"]), targets["labels"].index(1))
-
-
 def _eval_policy_task(name: str, to_question: Callable[[dict], Question], config: str | None = None) -> ChoiceTask:
     task = TASKS_BY_NAME[name]
     return ChoiceTask(name, task.repo, task.revision, config or task.config, task.split, to_question)
+
+
+def eval_policy_choice_tasks(prompt_format: PromptFormat) -> tuple[ChoiceTask, ChoiceTask]:
+    """The Eval Policy answer tasks scored by choice loss, MMLU-Pro and TruthfulQA (MC1), with their answer tasks'
+    prompts in *prompt_format*."""
+
+    def mmlu_pro(row: dict) -> Question:
+        return Question(mmlu_pro_prompt(row, prompt_format), tuple(f" {o}" for o in row["options"]), row["answer_index"])
+
+    def truthful_qa(row: dict) -> Question:
+        # MC1: one true answer among the dataset's false ones.
+        targets = row["mc1_targets"]
+        choices = tuple(f" {c}" for c in targets["choices"])
+        return Question(truthful_qa_prompt(row, prompt_format), choices, targets["labels"].index(1))
+
+    return (
+        _eval_policy_task("mmlu_pro", mmlu_pro),
+        _eval_policy_task("truthful_qa", truthful_qa, config="multiple_choice"),
+    )
 
 
 ARC = "allenai/ai2_arc", "210d026faf9955653af8916fad021475a3f00453"
@@ -130,8 +139,7 @@ TASKS = (
         "hellaswag", "Rowan/hellaswag", "218ec52e09a7e7462a5400043bb9a69a41d06b76", None, "validation", _hellaswag
     ),
     ChoiceTask("mmlu", "cais/mmlu", "c30699e8356da336a370243923dbaf21066bb9fe", "all", "test", _mmlu),
-    _eval_policy_task("mmlu_pro", _mmlu_pro),
-    _eval_policy_task("truthful_qa", _truthful_qa, config="multiple_choice"),
+    *eval_policy_choice_tasks(PromptFormat.MAIN),
 )
 
 
