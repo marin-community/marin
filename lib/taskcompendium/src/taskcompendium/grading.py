@@ -112,12 +112,15 @@ def answer_submission(task: TaskSpec, attempt: GradingAttempt) -> Submission:
             and isinstance(task.grader, VerifyitGrader)
             and task.grader.mode == "exact"
         ):
-            # One complete LaTeX text group in a math box renders a plain word or phrase.
-            group = re.fullmatch(r"\\text\{([A-Za-z]+(?:[ -][A-Za-z]+)*)\}", submission.value)
-            if group:
+            # One complete LaTeX text group, or words joined by LaTeX spaces, in a math box render a plain
+            # word or phrase.
+            phrase = re.fullmatch(
+                r"\\text\{([A-Za-z]+(?:[ -][A-Za-z]+)*)\}|([A-Za-z]+(?:\\ [A-Za-z]+)+)", submission.value
+            )
+            if phrase:
                 match verifyit_spec(task.grader):
                     case ExactSpec(expected=[reference], substring=False) if "\\" not in reference:
-                        return TextSubmission(group[1])
+                        return TextSubmission(phrase[1] or phrase[2].replace("\\ ", " "))
         return submission
     if task.answer_type == AnswerType.STATE:
         if attempt.state is None:
