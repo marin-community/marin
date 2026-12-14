@@ -731,7 +731,8 @@ groups:
   # the labels zone and storage_class. An empty result is NoData, and NoData is
   # OK. TelemetryMissing alerts when the usage series stops for 12 hours, or
   # when a zone has usage but no active quota. An API failure (for example,
-  # an expired token) is an error, and it alerts.
+  # an expired token) makes only TelemetryMissing alert. The quota rules keep
+  # their last state on an error, so an API failure gives no false quota alert.
   # Each forecast uses the faster positive linear trend over 24 or 72 hours.
   - orgId: 1
     name: coreweave-storage
@@ -743,7 +744,7 @@ groups:
         condition: C
         for: 5m
         noDataState: OK
-        execErrState: Alerting
+        execErrState: KeepLast
         labels:
           severity: critical
         annotations:
@@ -845,7 +846,7 @@ groups:
         condition: C
         for: 5m
         noDataState: OK
-        execErrState: Alerting
+        execErrState: KeepLast
         labels:
           severity: warning
           notification: slack

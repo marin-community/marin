@@ -161,7 +161,9 @@ def test_alert_rules_define_nodata_and_error_behavior():
         }
         expected_no_data = "OK" if no_data_ok else "Alerting"
         assert rule["noDataState"] == expected_no_data, rule["uid"]
-        expected_error = "KeepLast" if rule["labels"].get("notification") == "storage-daily" else "Alerting"
+        # A CoreWeave API failure must give one TelemetryMissing warning, not a false quota alert.
+        quota_rule = rule["uid"].startswith("coreweave-storage-") and rule["uid"] != "coreweave-storage-telemetry-stale"
+        expected_error = "KeepLast" if quota_rule else "Alerting"
         assert rule["execErrState"] == expected_error, rule["uid"]
         assert rule["labels"]["severity"] in VALID_SEVERITIES, rule["uid"]
 
