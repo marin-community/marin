@@ -70,3 +70,12 @@ def test_rebuild_names_an_arm_by_the_fraction_of_tokens_that_it_keeps(scored_roo
 
     # A quarter of 30 tokens: doc 0 (8 tokens, the lowest score) holds it alone.
     assert _arm_docs(f"{scored_root}/bottom-f25/base") == [[0] * 8]
+
+
+def test_rebuild_samples_a_shuffled_bottom_arm_only_from_the_bottom_half(scored_root):
+    _rebuild(scored_root, "--fraction", "0.25", "bottom-shuffled")
+
+    # The bottom half is docs 0, 2 and 4; a quarter of the tokens (7.5) is a random part of it.
+    docs = _arm_docs(f"{scored_root}/bottom-shuffled-f25/base")
+    assert {d[0] for d in docs} <= {0, 2, 4}
+    assert sum(len(d) for d in docs) >= 7.5

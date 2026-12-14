@@ -414,6 +414,9 @@ def _rebuild_orders(table: pa.Table) -> dict[str, np.ndarray]:
     prior_loss = table["prior_loss"].to_numpy()
     tokens = table["tokens"].to_numpy()
     resid = _residual(score, prior_loss, tokens)
+    rng = np.random.default_rng(0)
+    bottom_half = _head(np.argsort(score), tokens)
+    rest = np.setdiff1d(np.arange(len(score)), bottom_half)
     return {
         "top": np.argsort(-score),
         "bottom": np.argsort(score),
@@ -425,6 +428,10 @@ def _rebuild_orders(table: pa.Table) -> dict[str, np.ndarray]:
         "fit-bottom": np.argsort(score - resid),
         "resid-top": np.argsort(-resid),
         "resid-bottom": np.argsort(resid),
+        # Random docs of all scored docs, and random docs of the bottom half. With a small --fraction, a run repeats
+        # either arm the same number of times, so the two compare selected and unselected data at equal epochs.
+        "shuffled": rng.permutation(len(score)),
+        "bottom-shuffled": np.concatenate([rng.permutation(bottom_half), rest]),
     }
 
 
