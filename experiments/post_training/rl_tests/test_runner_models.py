@@ -404,6 +404,14 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     source_launch = yaml.safe_load(materialized_config(pilot, prefix).launch_config_yaml)
     assert source_launch["artifacts"]["checkpoint_root"] == f"{run_output}/checkpoints"
     assert source_launch["artifacts"]["export_root"] == f"{run_output}/exports"
+    assert source_launch["skyrl"]["trainer"]["rollout_buffer"]["groups_per_family"] == {
+        "calibforge": 6,
+        "if_calendar": 5,
+        "ifeval": 5,
+        "polaris": 8,
+        "reasoning_gym": 5,
+        "stem_mcqa_rima": 3,
+    }
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"

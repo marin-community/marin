@@ -317,11 +317,10 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
 _BIG_MOCHI_GROUPS = {
     "calibforge": 6,
-    "goedel": 5,
-    "if_calendar": 4,
-    "ifeval": 4,
-    "polaris": 6,
-    "reasoning_gym": 4,
+    "if_calendar": 5,
+    "ifeval": 5,
+    "polaris": 8,
+    "reasoning_gym": 5,
     "stem_mcqa_rima": 3,
 }
 _BIG_MOCHI_BATCH_MIX = BatchMix(
@@ -341,7 +340,6 @@ def _big_mochi_preset() -> Preset:
                         "total_turn_timeout": 45 * 60,
                         "attempt_timeout": 60 * 60,
                     },
-                    "PrincetonPLI/Goedel-Prover-V3-train": {"max_tokens": 32_768},
                 },
             }
         }
