@@ -16,7 +16,6 @@ from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from skyrl_train import task_inputs
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY
 from skyrl_train.config.utils import get_default_config
-from skyrl_train.dataset import tasks as dataset_tasks
 from skyrl_train.dataset.dataset import read_prompt_files
 from skyrl_train.dataset.prepared_tasks import PROMPT_LENGTH_COLUMN
 from skyrl_train.dataset.tasks import TASK_SPEC_COLUMN, SourceTaskDataset, TaskDataset, source_row_task, write_tasks
@@ -35,15 +34,6 @@ from tests.cpu.task_specs import NATIVE_ENVIRONMENT, text_task, write_selection_
 class _StubTokenizer:
     def apply_chat_template(self, messages, add_generation_prompt):
         return messages if isinstance(messages, str) else "".join(message["content"] for message in messages)
-
-
-@pytest.mark.parametrize(("dataset", "limit"), [("listed", 8), ("unlisted", 1)])
-def test_canonical_task_uses_dataset_turn_override(dataset, limit):
-    config = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)
-    config["task_spec"]["max_turns_by_dataset"] = {"listed": 8}
-    row = {TASK_SPEC_COLUMN: text_task(source=dataset).model_dump_json()}
-    prompt = dataset_tasks._canonical_task_prompt(row, 0, environment_configs=config)
-    assert TaskRolloutSpec.from_artifact(prompt[TASK_ROLLOUT_COLUMN]).limits.max_turns == limit
 
 
 @pytest.mark.parametrize("widths", [(False, True), (True, False), (False, False)])
@@ -214,7 +204,7 @@ def test_prepared_selection_reuses_lengths_across_budgets_and_preserves_rollout_
     monkeypatch.setattr("skyrl_train.dataset.dataset.PARALLEL_DATASET_MIN_ROWS", 2)
     monkeypatch.setattr("skyrl_train.dataset.prepared_tasks.PREPARED_TASK_BATCH_SIZE", 1)
     cache, configs = prepared_selection
-    configs["task_spec"].pop("max_tokens_by_dataset")
+    configs["task_spec"].pop("by_dataset")
     artifact_uri = "gs://test-fixtures/selection/tasks.parquet"
     input_artifacts = {cache.path: (artifact_uri, cache.identity)}
     if cache_location == "object":
@@ -234,7 +224,7 @@ def test_prepared_selection_reuses_lengths_across_budgets_and_preserves_rollout_
     monkeypatch.setattr(TokenizersBackend, "apply_chat_template", unavailable)
     config = get_default_config()
     config.trainer.max_prompt_length = 100
-    config.environment.task_sessions.task_spec.max_tokens_by_dataset = {"fixture": 2048}
+    config.environment.task_sessions.task_spec.by_dataset = {"fixture": {"max_tokens": 2048, "attempt_timeout": 30}}
     OmegaConf.update(config, "runtime.prepared_task_cache", OmegaConf.structured(cache), force_add=True)
     OmegaConf.update(config, "runtime.input_artifacts", input_artifacts, force_add=True)
     warm = BasePPOExp.task_dataset(SimpleNamespace(cfg=config, tokenizer=_selection_tokenizer()), [cache.path])

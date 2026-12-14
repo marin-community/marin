@@ -95,7 +95,10 @@ def next_prompt_index(trainer) -> int:
         ("selection@1", "selection@2", {}, 0),
         ("selection@1", "selection@1", {"trainer.train_batch_size": 2}, 0),
         (None, None, {}, 0),
-        ("selection@1", "selection@1", {"environment.task_sessions.task_spec.max_tokens_by_dataset": {"proofs": 32768}}, 1),
+        (
+            "selection@1", "selection@1",
+            {"environment.task_sessions.task_spec.by_dataset": {"proofs": {"max_tokens": 32768}}}, 1,
+        ),
     ],
     ids=["same-set", "relocked-set", "changed-batch", "no-provenance", "changed-reply-cap"],
 )

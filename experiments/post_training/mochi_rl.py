@@ -10,6 +10,7 @@ from pathlib import Path
 
 from marin.execution.lazy import ArtifactStep
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
 from skyrlrecipe import ContextBudget, RecipePatch, sections
 from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.locality import RoleTopologyMode
@@ -334,14 +335,26 @@ def _big_mochi_preset() -> Preset:
     environment = sections.Environment(
         task_sessions={
             "task_spec": {
-                "max_turns_by_dataset": {"smartie-calibforge-rebuilt": turn_limit},
-                "max_tokens_by_dataset": {"PrincetonPLI/Goedel-Prover-V3-train": 32_768},
+                "by_dataset": {
+                    "smartie-calibforge-rebuilt": {
+                        "max_turns": turn_limit,
+                        "total_turn_timeout": 45 * 60,
+                        "attempt_timeout": 60 * 60,
+                    },
+                    "PrincetonPLI/Goedel-Prover-V3-train": {"max_tokens": 32_768},
+                },
             }
         }
     )
     # Expert-block synchronization needs GPU memory outside the vLLM allocation.
     config = base.recipe.config.merge(
-        RecipePatch(environment=environment, generator=sections.Generator(gpu_memory_utilization=0.80))
+        RecipePatch(
+            environment=environment,
+            generator=sections.Generator(
+                gpu_memory_utilization=0.80,
+                error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
+            ),
+        )
     )
     recipes = {
         racks: replace(

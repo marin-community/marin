@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, rea
 from omegaconf import OmegaConf
 from rigging.task_errors import RetrySettings
 from rolloutengine.models import (
+    ATTEMPT_SECONDS_METRIC,
     ConversationRecord,
     ModelRequest,
     ModelTurn,
@@ -42,11 +44,12 @@ from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
-from skyrl_train.rollouts.context import RolloutRequestSpec
+from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient, REASONING_VIOLATIONS_KEY
+from skyrl_train.trajectory_runners.trajectory_processing import prepare_trajectory_request
 from skyrl_train.trajectory_runners.types import (
     BatchMetadata,
     RESPONSE_POLICY_STEPS_KEY,
@@ -103,17 +106,18 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     task_row = replace(task_input(lowered_task(task, verifier=True)), input_row=input_row)
     prompt = {"uid": task.id, "input": task_row}
     config = get_default_config()
-    config.environment.task_sessions.task_spec.max_tokens_by_dataset = {
-        "PrincetonPLI/Goedel-Prover-V3-train": 32_768,
+    config.environment.task_sessions.task_spec.by_dataset = {
+        "PrincetonPLI/Goedel-Prover-V3-train": {"max_tokens": 32_768},
     }
     cfg = config.generator
     cfg.n_samples_per_prompt = 1
     cfg.max_input_length = 49_152
     cfg.sampling_params.max_generate_length = 16_384
     cfg.eval_sampling_params.max_generate_length = 4_096
-    task_job = RolloutTask(
-        RolloutLease("lease", 11, 12), prompt, RolloutRequestSpec.from_config(config).request(prompt, 11)
+    request, _ = prepare_trajectory_request(
+        [prompt], 1, get_sampling_params_for_backend(cfg.backend, cfg.sampling_params), "train", 11
     )
+    task_job = RolloutTask(RolloutLease("lease", 11, 12), prompt, request)
     observed_caps = []
 
     class RecordingModel(Model):
@@ -131,6 +135,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
         RetrySettings(),
         archive=archive,
         shutdown_timeout=5,
+        dataset_overrides=config.environment.task_sessions.task_spec.by_dataset,
     )
 
     class InspectingBuffer:
@@ -185,6 +190,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     assert record.attempt.phase == phase
     assert observed_caps == [reply_cap] * (1 if phase == "train" else 2)
     assert json.loads(record.attempt.sampling_json)["max_tokens"] == reply_cap
+    assert {metric.name: metric.value for metric in record.attempt.metrics}[ATTEMPT_SECONDS_METRIC] > 0
     [conversation] = record.conversations
     [grade] = record.attempt.grades
     assert grade.source is GraderSource.TASK_GRADING
@@ -341,12 +347,15 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
 
 
 @pytest.mark.asyncio
-async def test_worker_masks_a_failed_wall_clock_timeout_under_the_opt_in(tmp_path):
+@pytest.mark.parametrize("response", ["wrong answer", "sample response", None], ids=["failed", "passed", "attempt"])
+async def test_worker_preserves_passing_timeout_grades_and_masks_failures(tmp_path, response):
     class TimedOutModel(Model):
         async def generate(self, _request):
+            if response is None:
+                await asyncio.Future()
             output = await super().generate(_request)
-            output["responses"] = ["wrong answer"]
-            output["assistant_messages"] = [{"role": "assistant", "content": "wrong answer"}]
+            output["responses"] = [response]
+            output["assistant_messages"] = [{"role": "assistant", "content": response}]
             output["stop_reasons"] = ["total_turn_timeout"]
             return output
 
@@ -362,18 +371,21 @@ async def test_worker_masks_a_failed_wall_clock_timeout_under_the_opt_in(tmp_pat
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
+        dataset_overrides={"fixture": {"attempt_timeout": 0.1}} if response is None else {},
     )
     verifier = verifyit_package(ExactSpec(expected=("sample response",)))
     task = text_task().model_copy(update={"grader": verifier.grader})
     try:
-        batch = await worker.run(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
+        batch = await asyncio.wait_for(worker.run(TaskRequestBatch(rows=(task_input(lowered_task(task)),))), timeout=5)
     finally:
         await worker.shutdown()
-    # The worker attaches the timeout identity before projecting, so a run
-    # that lists AgentTimeoutError masks the failed timeout end to end.
-    assert batch["error_treatments"] == ["mask"]
-    assert batch["exclude_from_baseline"] == [True]
-    assert batch["loss_masks"] == [[0]]
+    passed = response == "sample response"
+    assert batch["exclude_from_baseline"] == [not passed]
+    assert batch["loss_masks"] == [[int(passed)]]
+    if passed:
+        assert batch["rewards"] == [1.0]
+    else:
+        assert batch["error_treatments"] == ["mask"]
 
 
 @pytest.mark.asyncio

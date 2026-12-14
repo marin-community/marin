@@ -30,7 +30,12 @@ from skyrl_train.config.query_bias import resolve_grug_query_bias_update
 from skyrl_train.config.reward_shaping import parse_trajectory_reward_shaping_config
 from skyrl_train.config.rollout_validation import EntrypointOperation, validate_rollout_launch
 from skyrl_train.config.trajectory_selection import best_of_n_sample_count, optimization_samples_per_prompt
-from skyrl_train.config.utils import generation_context_limit, model_expert_count, normalize_logging_backends
+from skyrl_train.config.utils import (
+    DATASET_ROLLOUT_OVERRIDES,
+    generation_context_limit,
+    model_expert_count,
+    normalize_logging_backends,
+)
 from skyrl_train.config.validation import (
     validate_batch_invariant_config,
     validate_megatron_config,
@@ -307,16 +312,20 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
 
     parse_trajectory_reward_shaping_config(cfg.generator.get("trajectory_reward_shaping"))
     parse_trajectory_retention_config(cfg.generator.get("trajectory_retention"))
-    dataset_cap_path = "environment.task_sessions.task_spec.max_tokens_by_dataset"
-    dataset_caps = OmegaConf.select(cfg, dataset_cap_path, default={})
-    if not isinstance(dataset_caps, Mapping):
-        raise ValueError(f"{dataset_cap_path} must map dataset names to token limits")
+    overrides = OmegaConf.select(cfg, DATASET_ROLLOUT_OVERRIDES, default={})
+    if not isinstance(overrides, Mapping):
+        raise ValueError(f"{DATASET_ROLLOUT_OVERRIDES} must map dataset names to rollout limits")
     context_limit = generation_context_limit(cfg.generator)
-    for dataset, cap in dataset_caps.items():
-        if not isinstance(dataset, str) or not dataset or type(cap) is not int or not 0 < cap < context_limit:
-            raise ValueError(
-                f"{dataset_cap_path}[{dataset!r}] must name a dataset and set a positive integer below {context_limit}"
-            )
+    fields = {"max_turns": (int,), "max_tokens": (int,), "total_turn_timeout": (int, float), "attempt_timeout": (int, float)}
+    for dataset, limits in overrides.items():
+        path = f"{DATASET_ROLLOUT_OVERRIDES}[{dataset!r}]"
+        if not isinstance(dataset, str) or not dataset or not isinstance(limits, Mapping):
+            raise ValueError(f"{path} must name a dataset and map its rollout limits")
+        for field, value in limits.items():
+            if type(value) not in fields.get(field, ()) or not 0 < value < math.inf:
+                raise ValueError(f"{path}.{field} must be a supported positive rollout limit")
+            if field == "max_tokens" and value >= context_limit:
+                raise ValueError(f"{path}.{field} must be below {context_limit}")
 
     if cfg.generator.max_turns == 1:
         assert cfg.generator.max_input_length == cfg.trainer.max_prompt_length, (
