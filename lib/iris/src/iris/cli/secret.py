@@ -91,7 +91,7 @@ def _translate_openbao_error(
         try:
             valid = client.is_token_valid()
         except OpenBaoError:
-            valid = True
+            return click.ClickException(str(exc))
         if not valid:
             return click.ClickException(f"OpenBao token is invalid or expired. Run `{_login_command_hint(ctx)}`.")
         return click.ClickException(f"OpenBao policy denied access to {target}.")

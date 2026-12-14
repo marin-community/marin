@@ -476,3 +476,46 @@ def test_main_refresh_loop_retries_promptly_after_transient_error(
     assert sleeps == [2400, 60, 2400]
     cred_json = json.loads((tmp_path / AWS_CREDENTIAL_PROCESS_FILENAME).read_text(encoding="utf-8"))
     assert cred_json["AccessKeyId"] == "CW_V2"
+
+
+def test_mint_cw_s3_via_openbao_allows_non_loopback_http_only_for_k8s_role(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    non_loopback_http = "http://openbao.openbao.svc.cluster.local:8200"
+    monkeypatch.setenv("BAO_TOKEN", "s.personal-token")
+
+    with pytest.raises(ValueError, match="https://"):
+        mint_cw_s3_via_openbao("cw-human", bao_addr=non_loopback_http)
+
+    with pytest.raises(ValueError, match="https://"):
+        mint_cw_s3_via_openbao("cw-human", bao_addr=non_loopback_http, bao_token="s.explicit-token")
+
+    with pytest.raises(ValueError, match="https://"):
+        main(["--role", "cw-human", "--bao-addr", non_loopback_http])
+
+    sa_file = tmp_path / "sa-token"
+    sa_file.write_text("k8s-jwt", encoding="utf-8")
+
+    def router(req: RecordedRequest) -> tuple[int, object]:
+        if req.url == f"{non_loopback_http}/v1/auth/kubernetes/login":
+            return 200, {"auth": {"client_token": "s.k8s-bao-token"}}
+        if req.url == f"{non_loopback_http}/v1/identity/oidc/token/cw-worker":
+            return 200, {"data": {"token": "worker-oidc-jwt"}}
+        if req.url == f"{DEFAULT_CW_OBJECT_ENDPOINT}{CW_OIDC_EXCHANGE_PATH}":
+            return 200, {
+                "AccessKeyId": "CW_CLUSTER_KEY",
+                "SecretAccessKey": "cw-cluster-secret",
+                "Expiration": "2026-12-07T23:00:00Z",
+            }
+        raise AssertionError(f"unexpected request: {req}")
+
+    _install_fake_http(monkeypatch, router)
+
+    creds = mint_cw_s3_via_openbao(
+        "cw-worker",
+        bao_addr=non_loopback_http,
+        k8s_role="iris-worker",
+        sa_token_path=sa_file,
+    )
+    assert creds.access_key_id == "CW_CLUSTER_KEY"

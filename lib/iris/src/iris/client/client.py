@@ -1128,8 +1128,8 @@ class IrisClient:
                 environment_proto.secrets.update(forwarded)
             # Child tasks inside OpenBao-only pods inherit controller-brokered CoreWeave S3
             # credentials from /run/rigging/secrets (including via explicit isolated child
-            # environments such as inference workers); do not treat those brokered keys as
-            # user plaintext secrets on child submissions.
+            # environments such as inference workers); this exemption is by key name and
+            # client-side/advisory.
             brokered_child_keys = set(COREWEAVE_SECRET_NAMES) if parent_job_id is not None else set()
             guarded_secret_names = (set(environment.secrets) | set(forwarded)) - brokered_child_keys
             if guarded_secret_names and not insecure_enabled:

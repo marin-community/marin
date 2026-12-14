@@ -13,6 +13,7 @@ import argparse
 import json
 import logging
 import shlex
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -214,8 +215,9 @@ def _resolve_openbao_client(
     k8s_mount: str,
     sa_token_path: Path,
 ) -> OpenBaoClient:
+    allow_http = k8s_role is not None
     if bao_token is not None and bao_token.strip():
-        return OpenBaoClient(bao_addr, bao_token.strip(), timeout=10.0, allow_http=True)
+        return OpenBaoClient(bao_addr, bao_token.strip(), timeout=10.0, allow_http=allow_http)
 
     if k8s_role:
         sa_jwt = _read_token_file(sa_token_path, label="Kubernetes SA token")
@@ -229,7 +231,7 @@ def _resolve_openbao_client(
         )
 
     try:
-        return OpenBaoClient.from_local_token(bao_addr, timeout=10.0, allow_http=True)
+        return OpenBaoClient.from_local_token(bao_addr, timeout=10.0, allow_http=False)
     except OpenBaoTokenMissingError as exc:
         raise RuntimeError(
             "No OpenBao token found. Run 'bao login -method=oidc' or set BAO_TOKEN "
@@ -386,7 +388,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.output_file is not None and OutputFormat(args.format) is not OutputFormat.CREDENTIAL_PROCESS:
         parser.error("--output-file only supports --format=credential-process")
 
-    bao_addr = resolve_openbao_addr(explicit=args.bao_addr, default=DEFAULT_OPENBAO_ADDR, allow_http=True)
+    bao_addr = resolve_openbao_addr(
+        explicit=args.bao_addr,
+        default=DEFAULT_OPENBAO_ADDR,
+        allow_http=bool(args.k8s_role),
+    )
 
     def mint_once() -> TemporaryS3Credentials:
         return mint_cw_s3_via_openbao(
@@ -405,10 +411,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     creds = mint_once()
     output_format = OutputFormat(args.format)
-    if output_format is OutputFormat.CREDENTIAL_PROCESS:
-        print(json.dumps(creds.to_credential_process_dict()))
-    else:
-        print(_format_env_exports(creds))
+    payload = (
+        json.dumps(creds.to_credential_process_dict())
+        if output_format is OutputFormat.CREDENTIAL_PROCESS
+        else _format_env_exports(creds)
+    )
+    sys.stdout.write(f"{payload}\n")
     return 0
 
 

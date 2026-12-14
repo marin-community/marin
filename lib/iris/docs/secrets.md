@@ -32,9 +32,11 @@ Legacy plaintext `--secret`, `EnvironmentSpec.secrets`, and ambient
 `IRIS_ENABLE_INSECURE_SECRET=1` in the submitting environment because they
 persist secret material in Iris job state. When set on the submitting client,
 `IRIS_ENABLE_INSECURE_SECRET` propagates into non-sandbox, non-isolated job
-environments so child jobs inherit it. On Kubernetes clusters with OpenBao
-configured, use `--secret-behavior isolate` with OpenBao secret references below
-instead.
+environments so child jobs inherit it; note that isolated children
+(`SecretBehavior.ISOLATE`) of an already opted-in parent job still inherit the
+parent's `job_info.env` (including `IRIS_ENABLE_INSECURE_SECRET`). On Kubernetes
+clusters with OpenBao configured, use `--secret-behavior isolate` with OpenBao
+secret references below instead.
 
 In Python, pass explicit credentials through `EnvironmentSpec.secrets`.
 

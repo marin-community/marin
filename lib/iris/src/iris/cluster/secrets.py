@@ -23,20 +23,19 @@ WORKER_SECRETS_ROOT = Path(f"/dev/shm/iris-secrets-{os.getuid()}")
 VM_WORKER_SECRETS_ROOT = Path("/dev/shm/iris-secrets-0")
 AWS_STORAGE_CREDENTIALS_FILENAME = ".aws-storage-credentials"
 IRIS_ENABLE_INSECURE_SECRET_ENV = "IRIS_ENABLE_INSECURE_SECRET"
+DEFAULT_CLUSTER_FLAG = "--cluster=<cluster>"
 _TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes"})
 
 
-def insecure_secret_enabled(env: Mapping[str, str] | None = None) -> bool:
+def insecure_secret_enabled() -> bool:
     """Return True when ``IRIS_ENABLE_INSECURE_SECRET`` is set to a truthy value."""
-    source = os.environ if env is None else env
-    raw = source.get(IRIS_ENABLE_INSECURE_SECRET_ENV, "")
-    return raw.strip().lower() in _TRUTHY_ENV_VALUES
+    return os.environ.get(IRIS_ENABLE_INSECURE_SECRET_ENV, "").strip().lower() in _TRUTHY_ENV_VALUES
 
 
 def format_insecure_secret_error(
     *,
     secret_names: Sequence[str] = (),
-    cluster_flag: str = "--cluster=<cluster>",
+    cluster_flag: str = DEFAULT_CLUSTER_FLAG,
 ) -> str:
     """Return a concise migration message when legacy plaintext secrets are blocked."""
     names_clause = f" ({', '.join(sorted(secret_names))})" if secret_names else ""
@@ -57,9 +56,9 @@ def format_insecure_secret_error(
 class InsecureSecretError(ValueError):
     """Raised when plaintext secrets are submitted without ``IRIS_ENABLE_INSECURE_SECRET``."""
 
-    def __init__(self, secret_names: Sequence[str] = (), *, cluster_flag: str = "--cluster=<cluster>") -> None:
+    def __init__(self, secret_names: Sequence[str] = ()) -> None:
         self.secret_names = tuple(sorted(secret_names))
-        super().__init__(format_insecure_secret_error(secret_names=self.secret_names, cluster_flag=cluster_flag))
+        super().__init__(format_insecure_secret_error(secret_names=self.secret_names))
 
 
 def validate_task_credentials(env_vars: Mapping[str, str], secrets: Mapping[str, str]) -> None:

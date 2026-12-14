@@ -545,6 +545,7 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
         monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
         monkeypatch.delenv("HF_TOKEN", raising=False)
         monkeypatch.delenv("WANDB_API_KEY", raising=False)
+        monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
 
         class _ControllerCluster:
             def submit_job(

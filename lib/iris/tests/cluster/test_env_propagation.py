@@ -17,7 +17,7 @@ import pytest
 from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, get_job_info, set_job_info
 from iris.cluster.constraints import Constraint, ConstraintOp, WellKnownAttribute, any_region_constraint
-from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV, InsecureSecretError
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobName, ResourceSpec
 from iris.preemption import TERMINATION_GRACE_ENV
 from iris.rpc import job_pb2
@@ -448,3 +448,44 @@ def test_submit_gates_explicit_and_ambient_plaintext_secrets_behind_opt_in_env(c
         environment=EnvironmentSpec(secrets={"SERVICE_KEY": "explicit-secret-val"}),
     )
     assert stub.captured_secrets == {"SERVICE_KEY": "explicit-secret-val", "HF_TOKEN": "hf_ambient_secret_value"}
+
+
+def test_submit_exempts_coreweave_keys_only_for_child_jobs(capturing_client, monkeypatch):
+    client, stub = capturing_client
+    monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
+    entrypoint = Entrypoint.from_command("true")
+    resources = ResourceSpec(cpu=1, memory="1g")
+    cw_secrets = {"CW_KEY_ID": "broker-key", "CW_KEY_SECRET": "broker-secret"}
+
+    # Root job (no parent) with CW_KEY_ID is rejected without IRIS_ENABLE_INSECURE_SECRET.
+    with pytest.raises(InsecureSecretError, match="CW_KEY_ID"):
+        client.submit(
+            entrypoint,
+            "root-cw-blocked",
+            resources,
+            environment=EnvironmentSpec(secret_behavior=SecretBehavior.ISOLATE, secrets=cw_secrets),
+        )
+
+    parent_ctx = IrisContext(job_id=JobName.from_string("/alice/parent-job"), client=client)
+    with iris_ctx_scope(parent_ctx):
+        # Child job with only CoreWeave S3 credentials passes without IRIS_ENABLE_INSECURE_SECRET.
+        client.submit(
+            entrypoint,
+            "child-cw-ok",
+            resources,
+            environment=EnvironmentSpec(secret_behavior=SecretBehavior.ISOLATE, secrets=cw_secrets),
+        )
+        assert stub.captured_secrets == cw_secrets
+
+        # Child job with non-CoreWeave plaintext is still rejected without IRIS_ENABLE_INSECURE_SECRET.
+        with pytest.raises(InsecureSecretError, match="PARALLEL_API_KEY") as child_err:
+            client.submit(
+                entrypoint,
+                "child-other-blocked",
+                resources,
+                environment=EnvironmentSpec(
+                    secret_behavior=SecretBehavior.ISOLATE,
+                    secrets={**cw_secrets, "PARALLEL_API_KEY": "parallel-secret-val"},
+                ),
+            )
+        assert "parallel-secret-val" not in str(child_err.value)

@@ -245,6 +245,7 @@ def test_permanent_endpoint_errors_propagate_without_retry(
 
 @pytest.fixture
 def iris_submission(monkeypatch):
+    monkeypatch.setenv("IRIS_ENABLE_INSECURE_SECRET", "1")
     requests = []
 
     def launch(request, **_kwargs):
