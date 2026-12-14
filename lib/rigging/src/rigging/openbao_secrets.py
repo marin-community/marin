@@ -23,12 +23,10 @@ from rigging.openbao import (
     DEFAULT_REQUEST_TIMEOUT,
     IRIS_TASK_OPENBAO_ROLE,
     MAX_RESPONSE_BYTES,
+    OpenBaoClient,
     OpenBaoError,
     has_control_or_whitespace,
     iris_jwt_auth_path,
-    jwt_login_openbao,
-    kv_v2_read,
-    revoke_self_token,
     validate_openbao_addr,
 )
 from rigging.secrets import (
@@ -143,11 +141,8 @@ def _extract_string_secret_map(raw_data: object, *, label: str) -> dict[str, str
 
 
 def fetch_openbao_secrets(
-    bao_addr: str,
-    token: str,
+    client: OpenBaoClient,
     secret_refs: Sequence[str],
-    *,
-    timeout: float = DEFAULT_REQUEST_TIMEOUT,
 ) -> dict[str, str]:
     """Fetch KV v2 secret refs in order and merge them (later refs win on duplicate keys)."""
     if not secret_refs:
@@ -155,8 +150,7 @@ def fetch_openbao_secrets(
     merged: dict[str, str] = {}
     for ref in secret_refs:
         validated = validate_secret_ref(ref)
-        mount, subpath = validated.split("/", 1)
-        inner = kv_v2_read(bao_addr, token, mount, subpath, timeout=timeout)
+        inner = client.kv_read(validated)
         merged.update(_extract_string_secret_map(inner, label=ref))
     return merged
 
@@ -235,7 +229,7 @@ def fetch_and_materialize_with_jwt(
     timeout: float = DEFAULT_REQUEST_TIMEOUT,
 ) -> dict[str, str]:
     """Exchange ``jwt_token``, fetch ``secret_refs``, materialize files, and revoke the 5m token."""
-    client_token = jwt_login_openbao(
+    client = OpenBaoClient.from_jwt(
         bao_addr,
         auth_path=auth_path,
         role=role,
@@ -243,7 +237,7 @@ def fetch_and_materialize_with_jwt(
         timeout=timeout,
     )
     try:
-        fetched = fetch_openbao_secrets(bao_addr, client_token, secret_refs, timeout=timeout)
+        fetched = fetch_openbao_secrets(client, secret_refs)
         env = materialize_secrets_to_dir(
             fetched,
             output_dir=output_dir,
@@ -254,7 +248,7 @@ def fetch_and_materialize_with_jwt(
         return env
     finally:
         try:
-            revoke_self_token(bao_addr, client_token, timeout=timeout)
+            client.revoke_self()
         except OpenBaoSecretError:
             logger.warning("Failed to revoke ephemeral OpenBao task token; it will expire within its 5m TTL")
 

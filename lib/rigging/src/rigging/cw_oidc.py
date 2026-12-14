@@ -23,7 +23,14 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from rigging.openbao import OpenBaoError, jwt_login_openbao, openbao_request, read_local_openbao_token
+from rigging.openbao import (
+    DEFAULT_OPENBAO_ADDR,
+    OpenBaoClient,
+    OpenBaoError,
+    OpenBaoTokenMissingError,
+    jwt_login_openbao,
+    resolve_openbao_addr,
+)
 from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME, render_aws_credential_process_ini
 
 logger = logging.getLogger(__name__)
@@ -34,7 +41,6 @@ DEFAULT_CW_TTL_SECONDS = 3600
 DEFAULT_K8S_AUTH_MOUNT = "kubernetes"
 _REFRESH_RETRY_DELAY = 60
 CW_OIDC_EXCHANGE_PATH = "/v1/cwobject/temporary-credentials/oidc"
-DEFAULT_OPENBAO_ADDR = "https://openbao.oa.dev"
 DEFAULT_K8S_SA_TOKEN_PATH = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
 _ERROR_BODY_PREVIEW_CHARS = 500
 _USER_AGENT = "marin-cw-oidc/1.0"
@@ -192,24 +198,11 @@ def fetch_openbao_oidc_token(
     Returns:
         Signed OIDC JWT from ``data.token``.
     """
-    quoted_role = urllib.parse.quote(oidc_role, safe="")
-    api_path = f"/v1/identity/oidc/token/{quoted_role}"
     try:
-        response = openbao_request(
-            bao_addr,
-            api_path,
-            method="GET",
-            token=bao_token,
-            timeout=timeout,
-            allow_http=True,
-        )
+        client = OpenBaoClient(bao_addr, bao_token, timeout=timeout, allow_http=True)
+        return client.oidc_token(oidc_role)
     except OpenBaoError as exc:
         raise RuntimeError(str(exc)) from exc
-    data = response.get("data")
-    oidc_token = data.get("token") if isinstance(data, dict) else None
-    if not isinstance(oidc_token, str) or not oidc_token:
-        raise RuntimeError(f"OpenBao OIDC token endpoint {api_path} did not return data.token")
-    return oidc_token
 
 
 def exchange_oidc_for_cw_s3(
@@ -274,36 +267,35 @@ def exchange_oidc_for_cw_s3(
     )
 
 
-def _resolve_openbao_token(
+def _resolve_openbao_client(
     *,
     bao_addr: str,
     bao_token: str | None,
     k8s_role: str | None,
     k8s_mount: str,
     sa_token_path: Path,
-) -> str:
+) -> OpenBaoClient:
     if bao_token is not None and bao_token.strip():
-        return bao_token.strip()
+        return OpenBaoClient(bao_addr, bao_token.strip(), timeout=10.0, allow_http=True)
 
     if k8s_role:
-        return k8s_login_openbao(
+        token = k8s_login_openbao(
             k8s_role,
             bao_addr=bao_addr,
             mount=k8s_mount,
             sa_token_path=sa_token_path,
         )
+        return OpenBaoClient(bao_addr, token, timeout=10.0, allow_http=True)
 
     try:
-        local_token = read_local_openbao_token()
+        return OpenBaoClient.from_local_token(bao_addr, timeout=10.0, allow_http=True)
+    except OpenBaoTokenMissingError as exc:
+        raise RuntimeError(
+            "No OpenBao token found. Run 'bao login -method=oidc' or set BAO_TOKEN "
+            "(or pass k8s_role when running inside Kubernetes)."
+        ) from exc
     except OpenBaoError as exc:
         raise RuntimeError(str(exc)) from exc
-    if local_token:
-        return local_token
-
-    raise RuntimeError(
-        "No OpenBao token found. Run 'bao login -method=oidc' or set BAO_TOKEN "
-        "(or pass k8s_role when running inside Kubernetes)."
-    )
 
 
 def mint_cw_s3_via_openbao(
@@ -339,14 +331,17 @@ def mint_cw_s3_via_openbao(
     Returns:
         Temporary S3 credentials minted for the role.
     """
-    resolved_token = _resolve_openbao_token(
+    client = _resolve_openbao_client(
         bao_addr=bao_addr,
         bao_token=bao_token,
         k8s_role=k8s_role,
         k8s_mount=k8s_mount,
         sa_token_path=sa_token_path,
     )
-    oidc_token = fetch_openbao_oidc_token(oidc_role, bao_addr=bao_addr, bao_token=resolved_token)
+    try:
+        oidc_token = client.oidc_token(oidc_role)
+    except OpenBaoError as exc:
+        raise RuntimeError(str(exc)) from exc
     return exchange_oidc_for_cw_s3(
         oidc_token,
         endpoint=cw_endpoint,
@@ -422,8 +417,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--role", required=True, help="OpenBao identity OIDC role name (e.g. cw-human).")
     parser.add_argument(
         "--bao-addr",
-        default=os.environ.get("BAO_ADDR") or DEFAULT_OPENBAO_ADDR,
-        help="OpenBao server URL (default: BAO_ADDR or %(default)s).",
+        default=None,
+        help=f"OpenBao server URL (default: BAO_ADDR or {DEFAULT_OPENBAO_ADDR}).",
     )
     parser.add_argument("--k8s-role", default=None, help="OpenBao Kubernetes auth role for in-cluster login.")
     parser.add_argument("--k8s-mount", default=DEFAULT_K8S_AUTH_MOUNT, help="OpenBao Kubernetes auth mount path.")
@@ -469,10 +464,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.output_file is not None and OutputFormat(args.format) is not OutputFormat.CREDENTIAL_PROCESS:
         parser.error("--output-file only supports --format=credential-process")
 
+    bao_addr = resolve_openbao_addr(explicit=args.bao_addr, default=DEFAULT_OPENBAO_ADDR, allow_http=True)
+
     def mint_once() -> TemporaryS3Credentials:
         return mint_cw_s3_via_openbao(
             args.role,
-            bao_addr=args.bao_addr,
+            bao_addr=bao_addr,
             k8s_role=args.k8s_role,
             k8s_mount=args.k8s_mount,
             cw_endpoint=args.cw_endpoint,

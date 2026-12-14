@@ -9,23 +9,18 @@ from pathlib import Path
 
 import pytest
 from rigging.openbao import (
+    OpenBaoClient,
     OpenBaoError,
     infer_openbao_token_user,
-    kv_v2_delete_metadata,
-    kv_v2_list,
-    kv_v2_read,
-    kv_v2_write,
-    lookup_self_token,
+    resolve_openbao_addr,
 )
 from rigging.openbao_secrets import (
     OpenBaoSecretError,
     expand_user_secret_ref,
     fetch_and_materialize_with_jwt,
     fetch_openbao_secrets,
-    jwt_login_openbao,
     materialize_secrets_to_dir,
     read_secret_dir,
-    revoke_self_token,
     secret_groups_for_refs,
     user_owner_for_secret_ref,
     validate_openbao_addr,
@@ -148,14 +143,13 @@ def test_jwt_login_fetch_merge_and_revoke_round_trip(fake_openbao: FakeOpenBaoSe
     user_ref = "secret/tasks/users/alice@openathena.ai/hf"
     fake_openbao.kv_data["tasks/users/alice@openathena.ai/hf"] = {"HF_TOKEN": "alice-hf-override"}
 
-    task_token = jwt_login_openbao(
+    client = OpenBaoClient.from_jwt(
         fake_openbao.url,
         auth_path="iris-jwt-cw-rno2a",
         jwt_token="valid-jwt:alice@openathena.ai:research",
     )
     fetched = fetch_openbao_secrets(
-        fake_openbao.url,
-        task_token,
+        client,
         ["secret/tasks/teams/research/defaults", user_ref],
     )
     assert fetched == {"WANDB_API_KEY": "team-wandb-key", "HF_TOKEN": "alice-hf-override"}
@@ -177,10 +171,10 @@ def test_jwt_login_fetch_merge_and_revoke_round_trip(fake_openbao: FakeOpenBaoSe
     assert OPENBAO_MANAGED_SECRET_NAMES_FILENAME not in list_secret_names(directory=out_dir)
     assert openbao_managed_secret_names(directory=out_dir) == frozenset({"HF_TOKEN", "WANDB_API_KEY"})
 
-    revoke_self_token(fake_openbao.url, task_token)
-    assert task_token in fake_openbao.revoked_tokens
+    client.revoke_self()
+    assert client.token in fake_openbao.revoked_tokens
     with pytest.raises(OpenBaoSecretError, match="HTTP 403"):
-        fetch_openbao_secrets(fake_openbao.url, task_token, [user_ref])
+        fetch_openbao_secrets(client, [user_ref])
 
 
 def test_http_client_refuses_redirects_retries_503_and_caps_response_size(
@@ -192,20 +186,20 @@ def test_http_client_refuses_redirects_retries_503_and_caps_response_size(
     )
 
     fake_openbao.transient_503_remaining = 2
-    token = jwt_login_openbao(
+    client = OpenBaoClient.from_jwt(
         fake_openbao.url,
         auth_path="iris-jwt-cw-rno2a",
         jwt_token="valid-jwt:alice@openathena.ai:",
     )
-    assert token.startswith("hvs.task-")
+    assert client.token.startswith("hvs.task-")
 
     fake_openbao.redirect_next = True
     with pytest.raises(OpenBaoSecretError, match="redirect"):
-        fetch_openbao_secrets(fake_openbao.url, token, ["secret/tasks/users/alice@openathena.ai/env/1"])
+        fetch_openbao_secrets(client, ["secret/tasks/users/alice@openathena.ai/env/1"])
 
     fake_openbao.oversized_next = True
     with pytest.raises(OpenBaoSecretError, match="maximum size"):
-        fetch_openbao_secrets(fake_openbao.url, token, ["secret/tasks/users/alice@openathena.ai/env/1"])
+        fetch_openbao_secrets(client, ["secret/tasks/users/alice@openathena.ai/env/1"])
 
 
 def test_fetch_and_materialize_with_jwt_merges_and_revokes_even_on_fetch_failure(
@@ -262,53 +256,36 @@ def test_forwarded_secrets_excludes_openbao_managed_names_while_preserving_base_
     assert forwarded_secrets() == {"CW_KEY_ID": "broker-id", "CW_KEY_SECRET": "broker-secret"}
 
 
-def test_kv_v2_write_read_list_delete_round_trip(fake_openbao: FakeOpenBaoServer) -> None:
+def test_openbao_client_kv_write_read_list_delete_round_trip(fake_openbao: FakeOpenBaoServer) -> None:
     token = "hvs.human-alice"
     fake_openbao.active_task_tokens[token] = {"user": "alice@openathena.ai", "groups": {"research"}}
+    client = OpenBaoClient(fake_openbao.url, token)
+    assert token not in repr(client)
 
-    assert kv_v2_list(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai") == ()
+    prefix = "secret/tasks/users/alice@openathena.ai"
+    assert client.kv_list(prefix) == ()
 
-    kv_v2_write(
-        fake_openbao.url,
-        token,
-        "secret",
-        "tasks/users/alice@openathena.ai/hf",
-        {"HF_TOKEN": "hf_secret_123"},
-    )
-    kv_v2_write(
-        fake_openbao.url,
-        token,
-        "secret",
-        "tasks/users/alice@openathena.ai/env/wandb",
-        {"WANDB_API_KEY": "wandb_secret_456"},
-    )
+    client.kv_write(f"{prefix}/hf", {"HF_TOKEN": "hf_secret_123"})
+    client.kv_write(f"{prefix}/env/wandb", {"WANDB_API_KEY": "wandb_secret_456"})
 
-    assert kv_v2_read(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai/hf") == {
-        "HF_TOKEN": "hf_secret_123"
-    }
-    assert kv_v2_list(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai") == ("env/", "hf")
-    assert kv_v2_list(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai/env") == ("wandb",)
+    assert client.kv_read(f"{prefix}/hf") == {"HF_TOKEN": "hf_secret_123"}
+    assert client.kv_list(prefix) == ("env/", "hf")
+    assert client.kv_list(prefix, recursive=True) == ("env/wandb", "hf")
 
-    kv_v2_delete_metadata(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai/hf")
-    assert kv_v2_list(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai") == ("env/",)
+    client.kv_delete(f"{prefix}/hf")
+    assert client.kv_list(prefix, recursive=True) == ("env/wandb",)
 
     with pytest.raises(OpenBaoError) as exc_info:
-        kv_v2_read(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai/hf")
+        client.kv_read(f"{prefix}/hf")
     assert exc_info.value.status_code == 404
 
     with pytest.raises(OpenBaoError) as forbidden:
-        kv_v2_write(
-            fake_openbao.url,
-            token,
-            "secret",
-            "tasks/users/bob@openathena.ai/hf",
-            {"HF_TOKEN": "never-echo-this-secret"},
-        )
+        client.kv_write("secret/tasks/users/bob@openathena.ai/hf", {"HF_TOKEN": "never-echo-this-secret"})
     assert forbidden.value.status_code == 403
     assert "never-echo-this-secret" not in str(forbidden.value)
 
 
-def test_lookup_self_token_round_trip(fake_openbao: FakeOpenBaoServer) -> None:
+def test_openbao_client_lookup_infer_user_and_token_validity(fake_openbao: FakeOpenBaoServer) -> None:
     token = "hvs.human-oidc"
     fake_openbao.active_task_tokens[token] = {
         "user": "alice@openathena.ai",
@@ -317,12 +294,29 @@ def test_lookup_self_token_round_trip(fake_openbao: FakeOpenBaoServer) -> None:
         "path": "auth/oidc/oidc/callback",
     }
 
-    info = lookup_self_token(fake_openbao.url, token)
-    assert infer_openbao_token_user(info) == "alice@openathena.ai"
+    client = OpenBaoClient(fake_openbao.url, token)
+    assert client.is_token_valid() is True
+    assert client.infer_user() == "alice@openathena.ai"
 
+    expired = OpenBaoClient(fake_openbao.url, "hvs.expired")
+    assert expired.is_token_valid() is False
     with pytest.raises(OpenBaoError) as exc_info:
-        lookup_self_token(fake_openbao.url, "hvs.expired")
+        expired.lookup_self()
     assert exc_info.value.status_code == 403
+
+
+def test_resolve_openbao_addr_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BAO_ADDR", "https://env.openbao.example/")
+    assert resolve_openbao_addr(explicit="https://cli.openbao.example/", config_addr="https://cfg.openbao.example") == (
+        "https://cli.openbao.example"
+    )
+    assert resolve_openbao_addr(config_addr="https://cfg.openbao.example/") == "https://cfg.openbao.example"
+    assert resolve_openbao_addr() == "https://env.openbao.example"
+
+    monkeypatch.delenv("BAO_ADDR", raising=False)
+    assert resolve_openbao_addr(default="https://default.openbao.example") == "https://default.openbao.example"
+    with pytest.raises(ValueError, match="No OpenBao address configured"):
+        resolve_openbao_addr()
 
 
 @pytest.mark.parametrize(

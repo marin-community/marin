@@ -8,11 +8,10 @@ Provides:
   ``lib/rigging``, and ``infra/openbao-config``.
 - No-redirect, size-bounded, retryable JSON transport (``openbao_request``) that
   keeps tokens, JWTs, and secret payloads out of exception strings and retry logs.
-- Shared JWT login (``jwt_login_openbao``), token lookup/revocation
-  (``lookup_self_token``, ``infer_openbao_token_user``, ``revoke_self_token``),
-  and local token resolution (``read_local_openbao_token``).
-- KV v2 secret helpers (``kv_v2_read``, ``kv_v2_write``, ``kv_v2_list``,
-  ``kv_v2_delete_metadata``) used by task-secret fetching and CLI management.
+- Address and local token resolution (``resolve_openbao_addr``,
+  ``validate_openbao_addr``, ``read_local_openbao_token``, ``infer_openbao_token_user``).
+- :class:`OpenBaoClient` for authenticated KV v2, token lifecycle, and Identity
+  OIDC operations.
 """
 
 import http.client
@@ -23,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from rigging.secrets import SecretResolutionError
@@ -31,7 +31,9 @@ from rigging.timing import ExponentialBackoff, retry_with_backoff
 DEFAULT_REQUEST_TIMEOUT = 15.0
 DEFAULT_MAX_ATTEMPTS = 4
 DEFAULT_RETRY_BACKOFF = ExponentialBackoff(initial=0.25, maximum=2.0, factor=2.0, jitter=0.25)
+BAO_ADDR_ENV = "BAO_ADDR"
 BAO_TOKEN_ENV = "BAO_TOKEN"
+DEFAULT_OPENBAO_ADDR = "https://openbao.oa.dev"
 OPENBAO_TOKEN_FILENAMES: tuple[str, ...] = (".vault-token", ".bao-token")
 
 # Canonical Iris↔OpenBao workload-identity JWT contract.
@@ -60,6 +62,10 @@ class OpenBaoError(SecretResolutionError):
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class OpenBaoTokenMissingError(OpenBaoError):
+    """Raised when no local OpenBao token is configured in the environment or token files."""
 
 
 def has_control_or_whitespace(value: str) -> bool:
@@ -110,6 +116,98 @@ def validate_openbao_addr(bao_addr: str, *, allow_http: bool = False) -> str:
     if port is not None:
         return f"{scheme}://{host_literal}:{port}"
     return f"{scheme}://{host_literal}"
+
+
+def resolve_openbao_addr(
+    *,
+    explicit: str | None = None,
+    config_addr: str | None = None,
+    default: str | None = None,
+    allow_http: bool = False,
+) -> str:
+    """Resolve and validate an OpenBao base URL.
+
+    Precedence: ``explicit`` > ``config_addr`` > ``BAO_ADDR`` env var > ``default``.
+    Raises ``ValueError`` when no address is configured or validation fails.
+    """
+    candidates = (explicit, config_addr, os.environ.get(BAO_ADDR_ENV), default)
+    raw_addr = next((item.strip() for item in candidates if isinstance(item, str) and item.strip()), "")
+    if not raw_addr:
+        raise ValueError("No OpenBao address configured")
+    return validate_openbao_addr(raw_addr, allow_http=allow_http)
+
+
+def read_local_openbao_token(*, home: Path | None = None) -> str | None:
+    """Read an OpenBao token from ``BAO_TOKEN`` or ``~/.vault-token`` / ``~/.bao-token``.
+
+    Returns:
+        The stripped token string, or ``None`` if neither the environment variable
+        nor any token file provides a non-empty token.
+
+    Raises:
+        OpenBaoError: If an existing token file cannot be read or decoded.
+    """
+    env_token = os.environ.get(BAO_TOKEN_ENV, "").strip()
+    if env_token:
+        return env_token
+
+    home_dir = home if home is not None else Path.home()
+    for filename in OPENBAO_TOKEN_FILENAMES:
+        token_path = home_dir / filename
+        try:
+            file_token = token_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise OpenBaoError(f"failed to read OpenBao token file {token_path}: {exc}") from None
+        except UnicodeError:
+            raise OpenBaoError(f"OpenBao token file {token_path} is not valid UTF-8") from None
+        if file_token:
+            return file_token
+    return None
+
+
+def infer_openbao_token_user(token_info: Mapping[str, object]) -> str | None:
+    """Infer the user identity (typically email) from ``auth/token/lookup-self`` data.
+
+    Returns:
+        The inferred user identifier, or ``None`` when the token metadata carries
+        no usable user identity (for example, root or generic service tokens).
+    """
+    meta = token_info.get("meta")
+    if isinstance(meta, Mapping):
+        for key in ("email", "username"):
+            raw = meta.get(key)
+            if isinstance(raw, str):
+                candidate = raw.strip()
+                if candidate and candidate not in _GENERIC_TOKEN_DISPLAY_NAMES:
+                    return candidate
+
+    display_name = token_info.get("display_name")
+    if not isinstance(display_name, str):
+        return None
+    cleaned = display_name.strip()
+    if not cleaned:
+        return None
+
+    mount_prefix: str | None = None
+    path = token_info.get("path")
+    if isinstance(path, str) and path.startswith("auth/"):
+        parts = path.split("/")
+        if len(parts) >= 2 and parts[1]:
+            mount_prefix = f"{parts[1]}-"
+
+    if mount_prefix and cleaned.startswith(mount_prefix):
+        candidate = cleaned[len(mount_prefix) :]
+        if candidate not in _GENERIC_TOKEN_DISPLAY_NAMES:
+            return candidate
+    if cleaned.startswith("oidc-"):
+        candidate = cleaned[len("oidc-") :]
+        if candidate not in _GENERIC_TOKEN_DISPLAY_NAMES:
+            return candidate
+    if "@" in cleaned and cleaned not in _GENERIC_TOKEN_DISPLAY_NAMES:
+        return cleaned
+    return None
 
 
 def _format_openbao_error_body(raw_body: bytes) -> str:
@@ -309,120 +407,6 @@ def jwt_login_openbao(
     return client_token
 
 
-def revoke_self_token(
-    bao_addr: str,
-    token: str,
-    *,
-    timeout: float = DEFAULT_REQUEST_TIMEOUT,
-    allow_http: bool = False,
-) -> None:
-    """Revoke ``token`` itself in OpenBao via ``POST /v1/auth/token/revoke-self``."""
-    openbao_request(
-        bao_addr,
-        "/v1/auth/token/revoke-self",
-        method="POST",
-        token=token,
-        timeout=timeout,
-        allow_empty_response=True,
-        allow_http=allow_http,
-    )
-
-
-def lookup_self_token(
-    bao_addr: str,
-    token: str,
-    *,
-    timeout: float = DEFAULT_REQUEST_TIMEOUT,
-    allow_http: bool = False,
-) -> dict[str, object]:
-    """Return metadata for ``token`` via ``GET /v1/auth/token/lookup-self``."""
-    response = openbao_request(
-        bao_addr,
-        "/v1/auth/token/lookup-self",
-        method="GET",
-        token=token,
-        timeout=timeout,
-        allow_http=allow_http,
-    )
-    data = response.get("data")
-    if not isinstance(data, dict):
-        raise OpenBaoError("OpenBao auth/token/lookup-self response omitted data object")
-    return data
-
-
-def read_local_openbao_token(*, home: Path | None = None) -> str | None:
-    """Read an OpenBao token from ``BAO_TOKEN`` or ``~/.vault-token`` / ``~/.bao-token``.
-
-    Returns:
-        The stripped token string, or ``None`` if neither the environment variable
-        nor any token file provides a non-empty token.
-
-    Raises:
-        OpenBaoError: If an existing token file cannot be read or decoded.
-    """
-    env_token = os.environ.get(BAO_TOKEN_ENV, "").strip()
-    if env_token:
-        return env_token
-
-    home_dir = home if home is not None else Path.home()
-    for filename in OPENBAO_TOKEN_FILENAMES:
-        token_path = home_dir / filename
-        try:
-            file_token = token_path.read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise OpenBaoError(f"failed to read OpenBao token file {token_path}: {exc}") from None
-        except UnicodeError:
-            raise OpenBaoError(f"OpenBao token file {token_path} is not valid UTF-8") from None
-        if file_token:
-            return file_token
-    return None
-
-
-def infer_openbao_token_user(token_info: Mapping[str, object]) -> str | None:
-    """Infer the user identity (typically email) from ``auth/token/lookup-self`` data.
-
-    Returns:
-        The inferred user identifier, or ``None`` when the token metadata carries
-        no usable user identity (for example, root or generic service tokens).
-    """
-    meta = token_info.get("meta")
-    if isinstance(meta, Mapping):
-        for key in ("email", "username"):
-            raw = meta.get(key)
-            if isinstance(raw, str):
-                candidate = raw.strip()
-                if candidate and candidate not in _GENERIC_TOKEN_DISPLAY_NAMES:
-                    return candidate
-
-    display_name = token_info.get("display_name")
-    if not isinstance(display_name, str):
-        return None
-    cleaned = display_name.strip()
-    if not cleaned:
-        return None
-
-    mount_prefix: str | None = None
-    path = token_info.get("path")
-    if isinstance(path, str) and path.startswith("auth/"):
-        parts = path.split("/")
-        if len(parts) >= 2 and parts[1]:
-            mount_prefix = f"{parts[1]}-"
-
-    if mount_prefix and cleaned.startswith(mount_prefix):
-        candidate = cleaned[len(mount_prefix) :]
-        if candidate not in _GENERIC_TOKEN_DISPLAY_NAMES:
-            return candidate
-    if cleaned.startswith("oidc-"):
-        candidate = cleaned[len("oidc-") :]
-        if candidate not in _GENERIC_TOKEN_DISPLAY_NAMES:
-            return candidate
-    if "@" in cleaned and cleaned not in _GENERIC_TOKEN_DISPLAY_NAMES:
-        return cleaned
-    return None
-
-
 def _validate_kv_v2_mount(mount: str) -> str:
     clean_mount = mount.strip("/")
     if not _KV_MOUNT_RE.fullmatch(clean_mount):
@@ -440,6 +424,25 @@ def _quote_kv_v2_subpath(subpath: str) -> str:
     if any(seg in {"", ".", ".."} for seg in segments):
         raise ValueError(f"invalid OpenBao KV path {subpath!r}: empty or traversal segments are not permitted")
     return urllib.parse.quote(clean_subpath, safe="/@+")
+
+
+def split_kv_ref(ref: str) -> tuple[str, str]:
+    """Split ``<mount>/<subpath>`` into validated ``(mount, subpath)``."""
+    cleaned = ref.strip("/")
+    if "/" not in cleaned:
+        raise ValueError(f"invalid OpenBao KV ref {ref!r}: expected '<mount>/<subpath>'")
+    mount, subpath = cleaned.split("/", 1)
+    return _validate_kv_v2_mount(mount), subpath
+
+
+def _split_kv_prefix(prefix: str) -> tuple[str, str]:
+    cleaned = prefix.strip("/")
+    if not cleaned:
+        raise ValueError(f"invalid OpenBao KV prefix {prefix!r}: mount is required")
+    if "/" not in cleaned:
+        return _validate_kv_v2_mount(cleaned), ""
+    mount, subpath = cleaned.split("/", 1)
+    return _validate_kv_v2_mount(mount), subpath
 
 
 def _kv_v2_data_path(mount: str, subpath: str) -> str:
@@ -466,101 +469,174 @@ def _kv_v2_list_path(mount: str, prefix: str) -> str:
     return f"/v1/{clean_mount}/metadata/{quoted}?list=true"
 
 
-def kv_v2_read(
-    bao_addr: str,
-    token: str,
-    mount: str,
-    subpath: str,
-    *,
-    timeout: float = DEFAULT_REQUEST_TIMEOUT,
-    allow_http: bool = False,
-) -> dict[str, object]:
-    """Read the latest KV v2 secret data map at ``<mount>/<subpath>``."""
-    response = openbao_request(
-        bao_addr,
-        _kv_v2_data_path(mount, subpath),
-        method="GET",
-        token=token,
-        timeout=timeout,
-        allow_http=allow_http,
-    )
-    outer = response.get("data")
-    inner = outer.get("data") if isinstance(outer, dict) else None
-    if not isinstance(inner, dict):
-        raise OpenBaoError(f"OpenBao response for {mount}/{subpath.strip('/')} did not contain a secret map")
-    return inner
+@dataclass(frozen=True)
+class OpenBaoClient:
+    """Authenticated HTTPS client for OpenBao KV v2, token, and Identity OIDC APIs."""
 
+    addr: str
+    token: str = field(repr=False)
+    timeout: float = DEFAULT_REQUEST_TIMEOUT
+    allow_http: bool = False
 
-def kv_v2_write(
-    bao_addr: str,
-    token: str,
-    mount: str,
-    subpath: str,
-    data: Mapping[str, str],
-    *,
-    timeout: float = DEFAULT_REQUEST_TIMEOUT,
-    allow_http: bool = False,
-) -> dict[str, object]:
-    """Write a KV v2 secret version at ``<mount>/<subpath>`` and return version metadata."""
-    response = openbao_request(
-        bao_addr,
-        _kv_v2_data_path(mount, subpath),
-        method="POST",
-        token=token,
-        payload={"data": dict(data)},
-        timeout=timeout,
-        allow_http=allow_http,
-    )
-    metadata = response.get("data")
-    return metadata if isinstance(metadata, dict) else {}
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "addr", validate_openbao_addr(self.addr, allow_http=self.allow_http))
+        if not self.token or has_control_or_whitespace(self.token):
+            raise OpenBaoError("OpenBao token is empty or contains invalid characters")
 
+    @classmethod
+    def from_local_token(
+        cls,
+        addr: str,
+        *,
+        home: Path | None = None,
+        timeout: float = DEFAULT_REQUEST_TIMEOUT,
+        allow_http: bool = False,
+    ) -> "OpenBaoClient":
+        """Build a client using ``BAO_TOKEN`` or ``~/.vault-token`` / ``~/.bao-token``."""
+        token = read_local_openbao_token(home=home)
+        if not token:
+            raise OpenBaoTokenMissingError(
+                f"Not logged in to OpenBao (no {BAO_TOKEN_ENV}, ~/.vault-token, or ~/.bao-token)"
+            )
+        return cls(addr=addr, token=token, timeout=timeout, allow_http=allow_http)
 
-def kv_v2_list(
-    bao_addr: str,
-    token: str,
-    mount: str,
-    prefix: str = "",
-    *,
-    timeout: float = DEFAULT_REQUEST_TIMEOUT,
-    allow_http: bool = False,
-) -> tuple[str, ...]:
-    """List KV v2 secret keys under ``<mount>/<prefix>`` (returns empty tuple on 404)."""
-    try:
-        response = openbao_request(
-            bao_addr,
-            _kv_v2_list_path(mount, prefix),
-            method="GET",
-            token=token,
+    @classmethod
+    def from_jwt(
+        cls,
+        addr: str,
+        *,
+        auth_path: str,
+        jwt_token: str,
+        role: str = IRIS_TASK_OPENBAO_ROLE,
+        timeout: float = DEFAULT_REQUEST_TIMEOUT,
+        allow_http: bool = False,
+    ) -> "OpenBaoClient":
+        """Log in with a JWT and return a client holding the minted token."""
+        token = jwt_login_openbao(
+            addr,
+            auth_path=auth_path,
+            jwt_token=jwt_token,
+            role=role,
             timeout=timeout,
             allow_http=allow_http,
         )
-    except OpenBaoError as exc:
-        if exc.status_code == 404:
-            return ()
-        raise
-    data = response.get("data")
-    keys = data.get("keys") if isinstance(data, dict) else None
-    if not isinstance(keys, list) or any(not isinstance(item, str) for item in keys):
-        raise OpenBaoError(f"OpenBao list response for {mount}/{prefix.strip('/')} omitted keys list")
-    return tuple(keys)
+        return cls(addr=addr, token=token, timeout=timeout, allow_http=allow_http)
 
+    def request(
+        self,
+        api_path: str,
+        *,
+        method: str,
+        payload: Mapping[str, object] | None = None,
+        allow_empty_response: bool = False,
+    ) -> dict[str, object]:
+        """Send an authenticated JSON request to OpenBao."""
+        return openbao_request(
+            self.addr,
+            api_path,
+            method=method,
+            token=self.token,
+            payload=payload,
+            timeout=self.timeout,
+            allow_empty_response=allow_empty_response,
+            allow_http=self.allow_http,
+        )
 
-def kv_v2_delete_metadata(
-    bao_addr: str,
-    token: str,
-    mount: str,
-    subpath: str,
-    *,
-    timeout: float = DEFAULT_REQUEST_TIMEOUT,
-    allow_http: bool = False,
-) -> None:
-    """Permanently delete a KV v2 secret's metadata and all versions at ``<mount>/<subpath>``."""
-    openbao_request(
-        bao_addr,
-        _kv_v2_metadata_path(mount, subpath),
-        method="DELETE",
-        token=token,
-        timeout=timeout,
-        allow_empty_response=True,
-        allow_http=allow_http,
-    )
+    def lookup_self(self) -> dict[str, object]:
+        """Return metadata for the active token via ``GET /v1/auth/token/lookup-self``."""
+        response = self.request("/v1/auth/token/lookup-self", method="GET")
+        data = response.get("data")
+        if not isinstance(data, dict):
+            raise OpenBaoError("OpenBao auth/token/lookup-self response omitted data object")
+        return data
+
+    def infer_user(self) -> str | None:
+        """Infer the user identity for the active token, or ``None`` if unavailable."""
+        return infer_openbao_token_user(self.lookup_self())
+
+    def is_token_valid(self) -> bool:
+        """Return ``True`` if the active token passes ``lookup-self``, ``False`` on HTTP 403."""
+        try:
+            self.lookup_self()
+        except OpenBaoError as exc:
+            if exc.status_code == 403:
+                return False
+            raise
+        return True
+
+    def revoke_self(self) -> None:
+        """Revoke the active token via ``POST /v1/auth/token/revoke-self``."""
+        self.request("/v1/auth/token/revoke-self", method="POST", allow_empty_response=True)
+
+    def oidc_token(self, role: str) -> str:
+        """Fetch a signed OpenBao Identity OIDC JWT for ``role``."""
+        quoted_role = urllib.parse.quote(role, safe="")
+        api_path = f"/v1/identity/oidc/token/{quoted_role}"
+        response = self.request(api_path, method="GET")
+        data = response.get("data")
+        oidc_jwt = data.get("token") if isinstance(data, dict) else None
+        if not isinstance(oidc_jwt, str) or not oidc_jwt:
+            raise OpenBaoError(f"OpenBao OIDC token endpoint {api_path} did not return data.token")
+        return oidc_jwt
+
+    def kv_read(self, ref: str) -> dict[str, object]:
+        """Read the latest KV v2 secret data map at ``<mount>/<subpath>``."""
+        mount, subpath = split_kv_ref(ref)
+        response = self.request(_kv_v2_data_path(mount, subpath), method="GET")
+        outer = response.get("data")
+        inner = outer.get("data") if isinstance(outer, dict) else None
+        if not isinstance(inner, dict):
+            raise OpenBaoError(f"OpenBao response for {mount}/{subpath.strip('/')} did not contain a secret map")
+        return inner
+
+    def kv_write(self, ref: str, data: Mapping[str, str]) -> dict[str, object]:
+        """Write a KV v2 secret version at ``<mount>/<subpath>`` and return version metadata."""
+        mount, subpath = split_kv_ref(ref)
+        response = self.request(
+            _kv_v2_data_path(mount, subpath),
+            method="POST",
+            payload={"data": dict(data)},
+        )
+        metadata = response.get("data")
+        return metadata if isinstance(metadata, dict) else {}
+
+    def _kv_list_direct(self, mount: str, subpath: str) -> tuple[str, ...]:
+        try:
+            response = self.request(_kv_v2_list_path(mount, subpath), method="GET")
+        except OpenBaoError as exc:
+            if exc.status_code == 404:
+                return ()
+            raise
+        data = response.get("data")
+        keys = data.get("keys") if isinstance(data, dict) else None
+        if not isinstance(keys, list) or any(not isinstance(item, str) for item in keys):
+            raise OpenBaoError(f"OpenBao list response for {mount}/{subpath.strip('/')} omitted keys list")
+        return tuple(keys)
+
+    def _kv_list_recursive(self, mount: str, subpath: str, *, seen: set[str]) -> list[str]:
+        normalized = subpath.strip("/")
+        if normalized in seen:
+            return []
+        seen.add(normalized)
+
+        found: list[str] = []
+        for entry in sorted(self._kv_list_direct(mount, normalized)):
+            if entry.endswith("/"):
+                child_subpath = f"{normalized}/{entry.rstrip('/')}" if normalized else entry.rstrip("/")
+                for child in self._kv_list_recursive(mount, child_subpath, seen=seen):
+                    found.append(f"{entry}{child}")
+            else:
+                found.append(entry)
+        return found
+
+    def kv_list(self, prefix: str, *, recursive: bool = False) -> tuple[str, ...]:
+        """List KV v2 secret keys under ``<mount>[/<prefix>]`` (returns empty tuple on 404)."""
+        mount, subpath = _split_kv_prefix(prefix)
+        if not recursive:
+            return self._kv_list_direct(mount, subpath)
+        return tuple(self._kv_list_recursive(mount, subpath, seen=set()))
+
+    def kv_delete(self, ref: str) -> None:
+        """Permanently delete a KV v2 secret's metadata and all versions at ``<mount>/<subpath>``."""
+        mount, subpath = split_kv_ref(ref)
+        self.request(_kv_v2_metadata_path(mount, subpath), method="DELETE", allow_empty_response=True)
