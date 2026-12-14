@@ -77,7 +77,7 @@ dense recipe (20 TPP) with **~4.2× less compute**.
 Set up the [W&B credential file](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
 
 `fast-track` is the single entry point. Run it locally to print the lowered plan for inspection; add
-`--submit` to launch it as an 8×H100 Iris job:
+`--submit` to launch it as an Iris job on one 8×H100 node (or one 4×GB200 node with `--accelerator GB200`):
 
 ```bash
 # inspect the plan locally — nothing is submitted
@@ -87,7 +87,7 @@ uv run fast-track --run-id dense-d768 --size d768 --dense --version 2026.09.17
 uv run fast-track --submit --run-id dense-d768 --size d768 --dense --version 2026.09.17
 ```
 
-`--submit` wraps the launcher in `iris job run … -- python -m …launch … --run`. Iris selects an H100 cluster by default.
+`--submit` wraps the launcher in `iris job run … -- python -m …launch … --run`. Iris selects a cluster that has the `--accelerator` node (default H100).
 Add `--target-cluster cw-us-east-02a` or `--target-cluster cw-rno2a` to select a specific cluster.
 
 Pick a size and variant; the budget defaults to **data-matching** that variant's baseline (dense at
@@ -126,7 +126,9 @@ uv run fast-track --submit --run-id probe-d1280 --size d1280 --num-steps 20 --no
 | `--no-eval` | skip eval (clean MFU probes) |
 | `--save-checkpoints` | save a permanent final checkpoint to S3 (off by default) |
 | `--submit` | Submit as an Iris H100 job. Omit to print the plan locally. |
-| `--target-cluster` | Select a specific Iris cluster for submission. Omit to let Iris select an H100 cluster. |
+| `--target-cluster` | Select a specific Iris cluster for submission. Omit to let Iris select a cluster with the accelerator. |
+| `--accelerator` | `H100` (one 8-GPU node, default) or `GB200` (one 4-GPU node); the global batch and the steps do not change |
+| `--wandb-project` | W&B project in `marin-community` (default `marin_moe`) |
 | `--seed N` | seed of the model init and the data order (default 0) |
 | `--output-path P` | write the run under `P` (relative to the cluster prefix) instead of `grug/<run-id>/<version>` |
 | `--mix-cache C --mix-share S` | train on a second flat cache `C` for share `S` of the tokens |

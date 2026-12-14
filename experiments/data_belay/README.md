@@ -43,8 +43,13 @@ uv run data-belay report --rung d512 --candidate <label> --seeds 0,1,2
 uv run data-belay report --rung d512 --candidate <filtered label> --against <unfiltered label> --seeds 0,1,2
 ```
 
-`train` launches `experiments.grug.fast_track.launch --dense` on `cw-us-east-02a` at Iris priority `batch`, and it
-refuses a run id that W&B already has. Runs write under `tmp/ttl=30d/data_belay/runs/` in the cluster's
+`train` launches `experiments.grug.fast_track.launch --dense` at Iris priority `batch`: on one 8×H100 node of
+`cw-us-east-02a`, or with `--accelerator GB200` on one 4×GB200 node of `cw-us-east-08a`. The two clusters share the
+`MARIN_PREFIX`, and a run trains the same steps and batch on either. A GB200 run's label ends in `-gb200`, so
+`report --candidate <label>-gb200` judges it as its own arm; at the same seeds, a GB200 arm read `no gain` against its
+H100 arm, with Paloma and Uncheatable within 0.07% on each seed. New runs log to the W&B project
+`marin-community/belay-data`; `report` also reads the Datakit sweep's runs in `marin_moe`. `train` refuses a run id
+that W&B already has. Runs write under `tmp/ttl=30d/data_belay/runs/` in the cluster's
 `MARIN_PREFIX`. `score` refuses a run that has not finished training, and must run before the 30-day TTL deletes the
 checkpoints. It writes one JSON per run under `data_belay/choice/` in
 the training cluster's `MARIN_PREFIX` (`s3://marin-us-east-02a/marin/data_belay/choice/`), outside the TTL root, and
@@ -178,5 +183,6 @@ and accuracy checks behind the metric choices.
   worker.
 - A seed sets both the model init and the data order. On the vanilla Track, FineWeb-Edu runs varied 1.0% between seeds
   on Paloma, almost three times as much as the control (0.38%).
-- Runs train and score on `cw-us-east-02a` only, the region of the base cache.
+- Runs train on `cw-us-east-02a` (H100) or `cw-us-east-08a` (GB200), and score on `cw-us-east-02a`; both clusters
+  read the base cache from its bucket in US-EAST-02A.
 - Text datasets only: the text field must be a string.
