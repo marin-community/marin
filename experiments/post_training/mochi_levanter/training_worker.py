@@ -81,18 +81,7 @@ def _put_rank(batch: PackedBatch, mesh: Mesh) -> PackedBatch:
     return jax.tree.map(place, batch)
 
 
-def _train_step(
-    state: GrugTrainState,
-    batch: PackedBatch,
-    *,
-    update,
-    mesh: Mesh,
-    timeout: int,
-    continuation: ContinuationCheck | None,
-    timing: PhaseBreakdown,
-):
-    with timing.span("levanter_stage"):
-        staged = jax.block_until_ready(_put_rank(batch, mesh))
+def _global_token_counts(batch: PackedBatch) -> tuple[int, int, int]:
     counts = process_allgather(
         np.array(
             [
@@ -108,6 +97,78 @@ def _train_step(
         raise ValueError("The global batch needs finite nonnegative loss weights and a positive denominator")
     tokens = int(counts[:, 0].sum())
     trained_tokens = int(counts[:, 2].sum())
+    return tokens, trained_tokens, int(counts[:, 1].max())
+
+
+def _record_device_memory(step: int, memory: dict[str, int]) -> None:
+    try:
+        device_memory = torch.cuda.mem_get_info(0)
+    except RuntimeError:
+        logging.warning("CUDA free memory unavailable on learner rank %d", jax.process_index(), exc_info=True)
+        device_memory = None
+    record_ppo_memory(
+        rank=jax.process_index(),
+        step=step,
+        gpu_uuid=str(torch.cuda.get_device_properties(0).uuid),
+        stats=memory,
+        device_memory=device_memory,
+    )
+
+
+def _update_report(
+    state: GrugTrainState,
+    metrics: dict,
+    batch: PackedBatch,
+    *,
+    timings: tuple[float, float, float | None],
+    counts: tuple[int, int, int],
+    memory: dict[str, int],
+) -> dict[str, float]:
+    compile_time, elapsed, recovery_time = timings
+    tokens, trained_tokens, longest_document = counts
+    peak = memory["peak_bytes_in_use"] / 1024**3
+    stats = process_allgather(np.asarray([compile_time, elapsed, peak, recovery_time or 0.0], np.float32))
+    compile_seconds, update_seconds, peak_gib, recovery_seconds = map(float, stats.max(axis=0))
+    report = {
+        "step": int(state.step),
+        "loss": float(metrics["loss"]),
+        "grad_norm": float(metrics["grad_norm"]),
+        "policy_entropy": float(metrics["policy_entropy"]),
+        "replayed_tokens": int(metrics["replayed_tokens"]),
+        "dropped": int(np.asarray(metrics["dropped"]).sum(dtype=np.int64)),
+        "loss_tokens": float(metrics["loss_tokens"]),
+        "nonpadding": tokens,
+        "trained_tokens": trained_tokens,
+        "longest_document": longest_document,
+        "microbatches": int(batch.tokens.shape[0]),
+        "peak_gib": peak_gib,
+        "compile_seconds": compile_seconds,
+        "update_seconds": update_seconds,
+        "tokens_per_second": tokens / update_seconds,
+        "trained_tokens_per_second": trained_tokens / update_seconds,
+    }
+    if recovery_time is not None:
+        report.update(continuation_verified=1, recovery_seconds=recovery_seconds)
+    if report["loss_tokens"] != trained_tokens:
+        raise RuntimeError(f"Native PPO loss denominator differs from the count of trainable actions: {report}")
+    if report["dropped"] or not np.isfinite(list(report.values())).all() or report["grad_norm"] <= 0:
+        raise RuntimeError(f"Invalid PPO update at step {report['step']}: {report}")
+    return report
+
+
+def _train_step(
+    state: GrugTrainState,
+    batch: PackedBatch,
+    *,
+    update,
+    mesh: Mesh,
+    timeout: int,
+    continuation: ContinuationCheck | None,
+    timing: PhaseBreakdown,
+):
+    with timing.span("levanter_stage"):
+        staged = jax.block_until_ready(_put_rank(batch, mesh))
+    counts = _global_token_counts(batch)
     with timing.span("levanter_compile"):
         started = time.perf_counter()
         compiled = update.lower(state, staged).compile()
@@ -125,55 +186,25 @@ def _train_step(
         started = time.perf_counter()
         state, metrics = jax.block_until_ready(local_update(state, staged))
         elapsed = time.perf_counter() - started
-    recovery_time = 0.0
+    recovery_time = None
     if continuation is not None:
         with timing.span("levanter_recovery"):
             started = time.perf_counter()
             state, metrics = continuation.verify(state, metrics, batch=staged, update=local_update)
             recovery_time = time.perf_counter() - started
     memory = jax.local_devices()[0].memory_stats()
-    peak = memory["peak_bytes_in_use"] / 1024**3
-    stats = process_allgather(np.asarray([compile_time, elapsed, peak, recovery_time], np.float32))
-    compile_seconds, update_seconds, peak_gib, recovery_seconds = map(float, stats.max(axis=0))
-    report = {
-        "step": int(state.step),
-        "loss": float(metrics["loss"]),
-        "grad_norm": float(metrics["grad_norm"]),
-        "policy_entropy": float(metrics["policy_entropy"]),
-        "replayed_tokens": int(metrics["replayed_tokens"]),
-        "dropped": int(np.asarray(metrics["dropped"]).sum(dtype=np.int64)),
-        "loss_tokens": float(metrics["loss_tokens"]),
-        "nonpadding": tokens,
-        "trained_tokens": trained_tokens,
-        "longest_document": int(counts[:, 1].max()),
-        "microbatches": int(staged.tokens.shape[0]),
-        "peak_gib": peak_gib,
-        "compile_seconds": compile_seconds,
-        "update_seconds": update_seconds,
-        "tokens_per_second": tokens / update_seconds,
-        "trained_tokens_per_second": trained_tokens / update_seconds,
-    }
-    if continuation is not None:
-        report.update(continuation_verified=1, recovery_seconds=recovery_seconds)
-    if report["loss_tokens"] != trained_tokens:
-        raise RuntimeError(f"Native PPO loss denominator differs from the count of trainable actions: {report}")
-    if report["dropped"] or not np.isfinite(list(report.values())).all() or report["grad_norm"] <= 0:
-        raise RuntimeError(f"Invalid PPO update at step {report['step']}: {report}")
+    report = _update_report(
+        state,
+        metrics,
+        staged,
+        timings=(compile_time, elapsed, recovery_time),
+        counts=counts,
+        memory=memory,
+    )
     scores = np.asarray(metrics["action_log_probs"])
     actions = tuple(row[mask > 0] for row, mask in zip(scores, batch.loss_mask, strict=True))
     if timing.enabled:
-        try:
-            device_memory = torch.cuda.mem_get_info(0)
-        except RuntimeError:
-            logging.warning("CUDA free memory unavailable on learner rank %d", jax.process_index(), exc_info=True)
-            device_memory = None
-        record_ppo_memory(
-            rank=jax.process_index(),
-            step=report["step"],
-            gpu_uuid=str(torch.cuda.get_device_properties(0).uuid),
-            stats=memory,
-            device_memory=device_memory,
-        )
+        _record_device_memory(report["step"], memory)
     return state, report, actions
 
 
@@ -242,62 +273,76 @@ class TrainingWorker:
             "device": str(torch.cuda.get_device_properties(0).uuid),
         }
 
+    def _shutdown(self) -> None:
+        if self.sender is not None:
+            self.sender.shutdown()
+            self.sender = None
+            self.state = None
+        if jax.distributed.is_initialized():
+            jax.distributed.shutdown()
+
+    def _save(self, path: str) -> dict:
+        assert self.sender is not None and self.state is not None
+        step = int(self.state.step)
+        checkpoint = save_learner(path, self.state, provenance=self.provenance)
+        if step < self.config.total_steps:
+            self.continuation = ContinuationCheck(checkpoint, self.config, self.provenance)
+        return {"rank": self.sender.rank, "step": step, "path": checkpoint}
+
+    def _restore(self, path: str) -> dict:
+        assert self.sender is not None and self.state is not None
+        # Release the previous optimizer and model before allocating replacements.
+        jax.tree.map(lambda x: x.delete(), self.state)
+        self.state = None
+        self.sender.sent_version = None
+        self.continuation = None
+        self.state = restore_learner(path, self.sender.mesh, self.config, provenance=self.provenance)
+        return {"rank": self.sender.rank, "step": int(self.state.step)}
+
+    def _train_batch(self, payload: dict) -> dict:
+        assert self.sender is not None and self.state is not None
+        mesh = self.sender.mesh
+        rank = self.sender.rank
+        step = int(self.state.step)
+        with ppo_timing(rank=rank, step=payload["step"], enabled=self.policy_train_spans) as timing:
+            if payload["step"] != step + 1 or step >= self.config.total_steps:
+                raise ValueError(f"Unexpected PPO request {payload['step']} after learner step {step}")
+            context = mesh.shape["context"]
+            with timing.span("levanter_pack"):
+                batch = pack_rank(payload["batch"], model=MOCHI_MODEL, context_rank=rank % context, context_size=context)
+            self.state, metrics, actions = _train_step(
+                self.state,
+                batch,
+                update=self.update,
+                mesh=mesh,
+                timeout=self.timeout,
+                continuation=self.continuation,
+                timing=timing,
+            )
+            self.continuation = None
+            return {"rank": rank, "step": int(self.state.step), "metrics": metrics, "action_log_probs": actions}
+
     def __call__(self, method: str, payload: dict):
         if method == "initialize":
             return self.initialize(**payload)
         if method == "shutdown":
-            if self.sender is not None:
-                self.sender.shutdown()
-                self.sender = None
-                self.state = None
-            if jax.distributed.is_initialized():
-                jax.distributed.shutdown()
-            return None
+            return self._shutdown()
         if self.state is None or self.sender is None:
             raise RuntimeError("Initialize the learner before sending requests")
-        mesh = self.sender.mesh
-        rank = self.sender.rank
-        step = int(self.state.step)
-        with jax.set_mesh(mesh):
-            if method == "barrier":
-                jax.block_until_ready(self.state)
-                barrier_sync(timeout=self.timeout)
-                return None
-            if method == "publication":
-                return publish(self.sender, payload, model=self.state.params, version=step)
-            if method == "save":
-                path = save_learner(payload["path"], self.state, provenance=self.provenance)
-                if step < self.config.total_steps:
-                    self.continuation = ContinuationCheck(path, self.config, self.provenance)
-                return {"rank": rank, "step": step, "path": path}
-            if method == "restore":
-                # Release the previous optimizer and model before allocating replacements.
-                jax.tree.map(lambda x: x.delete(), self.state)
-                self.state = None
-                self.sender.sent_version = None
-                self.continuation = None
-                self.state = restore_learner(payload["path"], mesh, self.config, provenance=self.provenance)
-                return {"rank": rank, "step": int(self.state.step)}
-            if method == "train_batch":
-                with ppo_timing(rank=rank, step=payload["step"], enabled=self.policy_train_spans) as timing:
-                    if payload["step"] != step + 1 or step >= self.config.total_steps:
-                        raise ValueError(f"Unexpected PPO request {payload['step']} after learner step {step}")
-                    context = mesh.shape["context"]
-                    with timing.span("levanter_pack"):
-                        batch = pack_rank(
-                            payload["batch"], model=MOCHI_MODEL, context_rank=rank % context, context_size=context
-                        )
-                    self.state, metrics, actions = _train_step(
-                        self.state,
-                        batch,
-                        update=self.update,
-                        mesh=mesh,
-                        timeout=self.timeout,
-                        continuation=self.continuation,
-                        timing=timing,
-                    )
-                    self.continuation = None
-                    return {"rank": rank, "step": int(self.state.step), "metrics": metrics, "action_log_probs": actions}
+        with jax.set_mesh(self.sender.mesh):
+            match method:
+                case "barrier":
+                    jax.block_until_ready(self.state)
+                    barrier_sync(timeout=self.timeout)
+                    return None
+                case "publication":
+                    return publish(self.sender, payload, model=self.state.params, version=int(self.state.step))
+                case "save":
+                    return self._save(payload["path"])
+                case "restore":
+                    return self._restore(payload["path"])
+                case "train_batch":
+                    return self._train_batch(payload)
         raise ValueError(f"Unexpected learner request {method}")
 
 

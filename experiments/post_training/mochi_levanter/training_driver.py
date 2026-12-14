@@ -84,8 +84,30 @@ def _multi_turn_metrics(batch: OnlineBatch, histories: list[list[tuple[int, int]
     }
 
 
+def _rollout_metrics(batch: OnlineBatch, spans) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
+    turn_metrics = _multi_turn_metrics(batch, spans) if spans is not None else {}
+    # Tool responses are part of the attention context. Only model actions
+    # have a sampling policy, so exclude observations from policy-age metrics.
+    ages = np.concatenate([age[row.loss_mask > 0] for row, age in zip(batch.rows, batch.staleness, strict=True)])
+    lengths = np.array([len(row.tokens) for row in batch.rows])
+    if not ages.size or lengths.max() > CONTEXT_LENGTH:
+        raise ValueError("Expected trainable actions in trajectories that fit the Mochi context window")
+    turn_metrics.update(
+        {
+            "rollout/full_context_rows": int(np.sum(lengths == CONTEXT_LENGTH)),
+            "rollout/trajectory_tokens_p50": float(np.median(lengths)),
+            "rollout/trajectory_tokens_p95": float(np.percentile(lengths, 95)),
+            "rollout/trained_tokens": int(ages.size),
+            "rollout/token_age_p95": float(np.percentile(ages, 95)),
+            "rollout/token_age_max": float(np.max(ages)),
+            "rollout/current_token_fraction": float(np.mean(ages == 0)),
+        }
+    )
+    return ages, lengths, turn_metrics
+
+
 class MochiTrainer(RayPPOTrainer):
-    """Leave admission, version leases, credit, publication and the checkpoint marker with SkyRL."""
+    """Run one native policy update per admitted SkyRL rollout batch."""
 
     def _policy_parallelism(self) -> dict[str, int | None]:
         placement = self.cfg.trainer.placement
@@ -132,30 +154,7 @@ class MochiTrainer(RayPPOTrainer):
         training_input.metadata["pad_size"] = 0
         return training_input
 
-    async def _run_training(self, training_input, *, step_wall=None):
-        if self.distillation_plan is not None:
-            raise ValueError("The native Mochi update requires environment rewards only")
-        if step_wall is not None:
-            step_wall.start("advantages")
-        with Timer("compute_advantages_and_returns", self.all_timings):
-            data = self.finalize_advantages_for_training(self.compute_advantages(training_input))
-            batch = await asyncio.to_thread(
-                skyrl_replay, data, max_staleness_steps=self.cfg.trainer.rollout_buffer.max_staleness_steps
-            )
-        if self.cfg.generator.sampling_params.logprobs and any(row.score_topk_indices is None for row in batch.rows):
-            raise ValueError("Missing behavior candidates for score centering")
-        spans = data.metadata.get("response_turn_spans")
-        turn_metrics = _multi_turn_metrics(batch, spans) if spans is not None else {}
-        # Tool responses are part of the attention context. Only model actions
-        # have a sampling policy, so exclude observations from policy-age metrics.
-        ages = np.concatenate([age[row.loss_mask > 0] for row, age in zip(batch.rows, batch.staleness, strict=True)])
-        lengths = np.array([len(row.tokens) for row in batch.rows])
-        if not ages.size or lengths.max() > CONTEXT_LENGTH:
-            raise ValueError("Expected trainable actions in trajectories that fit the Mochi context window")
-        if step_wall is not None:
-            step_wall.start("policy_training")
-        with Timer("train_critic_and_policy", self.all_timings), critical_phase("train_step", self.global_step):
-            status, actions = await asyncio.to_thread(self.policy_model.train_batch, batch, self.global_step)
+    def _acknowledge_update(self, status, batch: OnlineBatch, ages: np.ndarray, lengths: np.ndarray) -> None:
         if (
             status["step"] != self.global_step
             or status["nonpadding"] != lengths.sum()
@@ -172,6 +171,25 @@ class MochiTrainer(RayPPOTrainer):
         status["router_replay/hit_fraction"] = status["replayed_tokens"] / batch.captured_tokens
         status["router_replay/sentinel_fraction"] = (response_tokens - batch.captured_tokens) / response_tokens
         self._policy_version_step = self.global_step
+
+    async def _run_training(self, training_input, *, step_wall=None):
+        if self.distillation_plan is not None:
+            raise ValueError("The native Mochi update requires environment rewards only")
+        if step_wall is not None:
+            step_wall.start("advantages")
+        with Timer("compute_advantages_and_returns", self.all_timings):
+            data = self.finalize_advantages_for_training(self.compute_advantages(training_input))
+            batch = await asyncio.to_thread(
+                skyrl_replay, data, max_staleness_steps=self.cfg.trainer.rollout_buffer.max_staleness_steps
+            )
+        if self.cfg.generator.sampling_params.logprobs and any(row.score_topk_indices is None for row in batch.rows):
+            raise ValueError("Missing behavior candidates for score centering")
+        ages, lengths, turn_metrics = _rollout_metrics(batch, data.metadata.get("response_turn_spans"))
+        if step_wall is not None:
+            step_wall.start("policy_training")
+        with Timer("train_critic_and_policy", self.all_timings), critical_phase("train_step", self.global_step):
+            status, actions = await asyncio.to_thread(self.policy_model.train_batch, batch, self.global_step)
+        self._acknowledge_update(status, batch, ages, lengths)
         self.all_metrics.update(turn_metrics)
         with Timer("policy_metrics", self.all_timings):
             diagnostics = await asyncio.to_thread(
@@ -191,17 +209,6 @@ class MochiTrainer(RayPPOTrainer):
             policy_update_steps=1.0,
         )
         self.all_metrics.update({f"policy/{key}": value for key, value in status.items()})
-        self.all_metrics.update(
-            {
-                "rollout/full_context_rows": int(np.sum(lengths == CONTEXT_LENGTH)),
-                "rollout/trajectory_tokens_p50": float(np.median(lengths)),
-                "rollout/trajectory_tokens_p95": float(np.percentile(lengths, 95)),
-                "rollout/trained_tokens": int(ages.size),
-                "rollout/token_age_p95": float(np.percentile(ages, 95)),
-                "rollout/token_age_max": float(np.max(ages)),
-                "rollout/current_token_fraction": float(np.mean(ages == 0)),
-            }
-        )
         return status
 
     def _stage_policy_checkpoint(self, policy_save_dir: str) -> None:

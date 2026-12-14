@@ -536,7 +536,7 @@ jobs:
             skyrl-train/tests/cpu/test_rloo_all_fail_clamp.py \
             skyrl-train/tests/cpu/test_rollout_phase_breakdown.py
 
-      - name: Check Mochi rollout replay and checkpoint continuation
+      - name: Check Mochi rollout replay and native checkpoint publication
         working-directory: vendor/skyrl
         run: |
           export PYTHONPATH="$PWD/skyrl-train:$PWD:$PWD/skyrl-gym:$PWD/../.."
