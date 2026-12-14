@@ -72,7 +72,7 @@ uv run iris --cluster=marin secret list --keys
 ```
 
 Bare key names prompt with hidden input so values stay out of shell history; you
-can also pass `KEY file:/path`, `--from-file KEY=/path`, or `--stdin KEY`.
+can also pass `--from-file KEY=/path` or `--stdin KEY`.
 
 Pass `--secret-ref` when submitting jobs (neither `bao` nor `BAO_TOKEN` is
 needed on the submitting machine). Include `--secret-behavior isolate` so local

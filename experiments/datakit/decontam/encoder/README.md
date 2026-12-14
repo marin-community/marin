@@ -97,7 +97,7 @@ iris --cluster=cw-us-east-02a job run $GPU --job-name decon-score -- python -m e
 # project hai-gcp-models), and keep the pairs both judges agree on. Copy the batches to $T/labels/<set>.
 python -m experiments.datakit.decontam.encoder.labels sample --set label/<set> --scored $T/pairs/scored_<tag>.parquet \
   --exclude-items $EXCLUDE
-# Store GLM_BULK_TOKEN in OpenBao once: `iris --cluster=cw-us-east-02a secret put glm GLM_BULK_TOKEN file:/path/to/glm-key`
+# Store GLM_BULK_TOKEN in OpenBao once: `iris --cluster=cw-us-east-02a secret put glm --from-file GLM_BULK_TOKEN=/path/to/glm-key`
 iris --cluster=cw-us-east-02a job run --extra=cpu --secret-behavior isolate --secret-ref secret/tasks/users/me/glm \
   --job-name decon-judge -- \
   python -m experiments.datakit.decontam.encoder.judge --tasks $T/labels/<set> --output $T/labels/<set> \

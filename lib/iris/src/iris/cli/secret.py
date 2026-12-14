@@ -32,16 +32,12 @@ from rigging.openbao_secrets import (
     validate_openbao_user_segment,
     validate_secret_ref,
 )
-from rigging.secrets import FILE_SCHEME, SecretResolutionError, is_secret_reference, resolve_secret_spec
+from rigging.secrets import FILE_SCHEME, SecretResolutionError, resolve_secret_spec
 from tabulate import tabulate
 
 from iris.cli.connect import format_cluster_flag
 
 _SECRET_PUT_KEY_RE = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
-_CMDLINE_SECRET_WARNING = (
-    "Warning: passing secret values on the command line can expose them in shell history. "
-    "Prefer interactive prompts, --from-file, --stdin, or KEY file:/path."
-)
 
 
 def _login_command_hint(ctx: click.Context) -> str:
@@ -156,75 +152,65 @@ def _resolve_target_ref(
 def _validate_key(key: str) -> str:
     if not _SECRET_PUT_KEY_RE.fullmatch(key):
         raise click.UsageError(
-            "Invalid secret key name: expected uppercase letters, digits, and underscores (for example, HF_TOKEN)."
+            "Invalid secret key name: expected uppercase letters, digits, and underscores "
+            "(for example, HF_TOKEN). Use --from-file KEY=PATH or --stdin KEY for non-interactive input."
         )
     return key
 
 
-def _add_secret_entry(entries: dict[str, str], key: str, value: str) -> None:
-    if key in entries:
-        raise click.UsageError(f"Duplicate secret key {key!r}.")
-    if not value:
-        raise click.ClickException(f"Secret value for {key!r} is empty.")
-    entries[key] = value
-
-
-def _resolve_source_value(key: str, source: str) -> str:
+def _read_secret_file(key: str, raw_path: str) -> str:
     try:
-        return resolve_secret_spec(source).value
+        return resolve_secret_spec(f"{FILE_SCHEME}{raw_path}").value
     except SecretResolutionError as exc:
         raise click.ClickException(f"Could not resolve secret {key!r}: {exc}") from None
 
 
-def _parse_put_entries(
-    raw_entries: Sequence[str],
+def _parse_from_file(spec: str) -> tuple[str, str]:
+    if "=" not in spec:
+        raise click.UsageError(f"--from-file expects KEY=PATH, got {spec!r}.")
+    raw_key, raw_path = spec.split("=", 1)
+    if not raw_path:
+        raise click.UsageError(f"--from-file for {raw_key!r} requires a non-empty file path.")
+    return _validate_key(raw_key), raw_path
+
+
+def _store_secret_value(values: dict[str, str], key: str, value: str) -> None:
+    if not value:
+        raise click.ClickException(f"Secret value for {key!r} is empty.")
+    values[key] = value
+
+
+def _collect_put_values(
+    keys: Sequence[str],
     from_files: Sequence[str],
     stdin_key: str | None,
 ) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    warned_cmdline = False
+    prompt_keys = [_validate_key(raw_key) for raw_key in keys]
+    file_specs = [_parse_from_file(spec) for spec in from_files]
+    validated_stdin_key = _validate_key(stdin_key) if stdin_key is not None else None
 
-    idx = 0
-    while idx < len(raw_entries):
-        item = raw_entries[idx]
-        if "=" in item:
-            raw_key, value = item.split("=", 1)
-            key = _validate_key(raw_key)
-            if not warned_cmdline:
-                click.echo(_CMDLINE_SECRET_WARNING, err=True)
-                warned_cmdline = True
-            _add_secret_entry(parsed, key, value)
-            idx += 1
-        elif idx + 1 < len(raw_entries) and is_secret_reference(raw_entries[idx + 1]):
-            key = _validate_key(item)
-            _add_secret_entry(parsed, key, _resolve_source_value(key, raw_entries[idx + 1]))
-            idx += 2
-        else:
-            if is_secret_reference(item):
-                raise click.UsageError(f"Unexpected secret source {item!r} without a preceding KEY name.")
-            key = _validate_key(item)
-            _add_secret_entry(parsed, key, click.prompt(f"Value for {key}", hide_input=True).rstrip("\n"))
-            idx += 1
-
-    for spec in from_files:
-        if "=" not in spec:
-            raise click.UsageError(f"--from-file expects KEY=PATH, got {spec!r}.")
-        raw_key, raw_path = spec.split("=", 1)
-        if not raw_path:
-            raise click.UsageError(f"--from-file for {raw_key!r} requires a non-empty file path.")
-        key = _validate_key(raw_key)
-        _add_secret_entry(parsed, key, _resolve_source_value(key, f"{FILE_SCHEME}{raw_path}"))
-
-    if stdin_key is not None:
-        key = _validate_key(stdin_key)
-        _add_secret_entry(parsed, key, click.get_text_stream("stdin").read().rstrip("\n"))
-
-    if not parsed:
+    all_keys = [*prompt_keys, *(key for key, _ in file_specs)]
+    if validated_stdin_key is not None:
+        all_keys.append(validated_stdin_key)
+    if not all_keys:
         raise click.UsageError(
-            "Provide at least one secret key (for example: KEY, KEY file:/path, "
-            "KEY env:VAR, --from-file KEY=/path, or --stdin KEY)."
+            "Provide at least one secret key (for example: KEY, --from-file KEY=/path, or --stdin KEY)."
         )
-    return parsed
+
+    seen: set[str] = set()
+    for key in all_keys:
+        if key in seen:
+            raise click.UsageError(f"Duplicate secret key {key!r}.")
+        seen.add(key)
+
+    values: dict[str, str] = {}
+    for key, raw_path in file_specs:
+        _store_secret_value(values, key, _read_secret_file(key, raw_path))
+    if validated_stdin_key is not None:
+        _store_secret_value(values, validated_stdin_key, click.get_text_stream("stdin").read().rstrip("\n"))
+    for key in prompt_keys:
+        _store_secret_value(values, key, click.prompt(f"Value for {key}", hide_input=True).rstrip("\n"))
+    return values
 
 
 @click.group("secret")
@@ -271,6 +257,9 @@ Writes to secret/tasks/users/<email>/<name>. By default replaces the secret at
 <name> with the supplied keys; pass --merge to keep existing keys and update
 only the supplied ones.
 
+Positional KEY arguments prompt interactively with hidden input. Use
+--from-file or --stdin to load values non-interactively.
+
 Examples:
 
   \b
@@ -278,8 +267,7 @@ Examples:
   iris --cluster=marin secret put hf HF_TOKEN
 
   \b
-  # Read from a file or environment variable
-  iris --cluster=marin secret put hf HF_TOKEN file:/path/to/hf-token
+  # Read from a file
   iris --cluster=marin secret put wandb --from-file WANDB_API_KEY=~/.config/wandb-key
 
   \b
@@ -288,7 +276,7 @@ Examples:
 """,
 )
 @click.argument("name")
-@click.argument("entries", nargs=-1)
+@click.argument("keys", nargs=-1)
 @click.option("--user", default=None, help="Override the inferred OpenBao user email for secret/tasks/users/<email>.")
 @click.option("--from-file", "from_files", multiple=True, metavar="KEY=PATH", help="Read a secret value from a file.")
 @click.option("--stdin", "stdin_key", default=None, metavar="KEY", help="Read a single secret value from stdin.")
@@ -297,7 +285,7 @@ Examples:
 def secret_put(
     ctx: click.Context,
     name: str,
-    entries: tuple[str, ...],
+    keys: tuple[str, ...],
     user: str | None,
     from_files: tuple[str, ...],
     stdin_key: str | None,
@@ -306,7 +294,7 @@ def secret_put(
     """Write a personal KV v2 secret to OpenBao."""
     client = _openbao_client(ctx)
     full_ref, job_ref = _resolve_target_ref(ctx, client, name=name, user=user)
-    new_values = _parse_put_entries(entries, from_files, stdin_key)
+    new_values = _collect_put_values(keys, from_files, stdin_key)
 
     payload: dict[str, str] = {}
     if merge:

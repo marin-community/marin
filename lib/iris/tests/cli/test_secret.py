@@ -56,25 +56,18 @@ def _invoke_secret(
     )
 
 
-def test_secret_put_writes_from_file_env_stdin_and_prompt_without_leaking_values(
+def test_secret_put_writes_from_file_stdin_and_prompt_without_leaking_values(
     logged_in_openbao: tuple[FakeOpenBaoServer, IrisClusterConfig, Path],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server, config, tmp_path = logged_in_openbao
     hf_file = tmp_path / "hf-token"
     hf_file.write_text("hf_secret_from_file\n", encoding="utf-8")
-    monkeypatch.setenv("MY_ENV_SECRET", "env_secret_val")
 
-    file_res = _invoke_secret(["put", "hf", "HF_TOKEN", f"file:{hf_file}"], config=config)
+    file_res = _invoke_secret(["put", "hf", "--from-file", f"HF_TOKEN={hf_file}"], config=config)
     assert file_res.exit_code == 0, file_res.output
     assert "--secret-ref secret/tasks/users/me/hf" in file_res.output
     assert "hf_secret_from_file" not in file_res.output
     assert server.kv_data["tasks/users/alice@openathena.ai/hf"] == {"HF_TOKEN": "hf_secret_from_file"}
-
-    env_res = _invoke_secret(["put", "envkey", "API_KEY", "env:MY_ENV_SECRET"], config=config)
-    assert env_res.exit_code == 0, env_res.output
-    assert "env_secret_val" not in env_res.output
-    assert server.kv_data["tasks/users/alice@openathena.ai/envkey"] == {"API_KEY": "env_secret_val"}
 
     stdin_res = _invoke_secret(
         ["put", "env/wandb", "--stdin", "WANDB_API_KEY"],
@@ -121,16 +114,17 @@ def test_secret_put_merge_creates_on_404_preserves_existing_and_rejects_non_stri
     assert server.kv_data["tasks/users/alice@openathena.ai/mixed"] == {"STRUCTURED": {"nested": True}}
 
 
-def test_secret_put_rejects_non_env_key_names_without_echoing_value(
+def test_secret_put_rejects_non_env_key_names_and_inline_values_without_echoing_value(
     logged_in_openbao: tuple[FakeOpenBaoServer, IrisClusterConfig, Path],
 ) -> None:
     server, config, _ = logged_in_openbao
     accidental_token = "hf_AccidentallyPastedSecretToken12345"
 
-    res = _invoke_secret(["put", "hf", accidental_token], config=config)
-    assert res.exit_code != 0
-    assert accidental_token not in res.output
-    assert "tasks/users/alice@openathena.ai/hf" not in server.kv_data
+    for bad_arg in (accidental_token, f"HF_TOKEN={accidental_token}"):
+        res = _invoke_secret(["put", "hf", bad_arg], config=config)
+        assert res.exit_code != 0
+        assert accidental_token not in res.output
+        assert "tasks/users/alice@openathena.ai/hf" not in server.kv_data
 
 
 def test_secret_list_shows_nested_paths_and_keys_without_values(

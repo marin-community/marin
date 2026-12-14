@@ -50,7 +50,7 @@ Only root jobs federate; their whole tree stays on the peer. Parent `job describ
 
 ## Job secrets
 
-When running `iris job run` on CoreWeave, store credentials in OpenBao with `iris secret` and reference them with `--secret-behavior isolate --secret-ref` instead of forwarding local plaintext credentials:
+When running `iris job run` on CoreWeave, store credentials in OpenBao with `iris secret` (prompt interactively with bare `KEY`, or use `--from-file KEY=/path` / `--stdin KEY`) and reference them with `--secret-behavior isolate --secret-ref` instead of forwarding local plaintext credentials:
 
 ```bash
 uv run iris --cluster=marin secret login
@@ -61,6 +61,22 @@ uv run iris --cluster=marin job run --secret-behavior isolate \
   --secret-ref secret/tasks/users/me/hf \
   --secret-ref secret/tasks/teams/research/wandb \
   -- python app.py
+```
+
+Iris fetches each `--secret-ref` into read-only files at `/run/rigging/secrets/<KEY>` before `app.py` starts:
+
+- **CoreWeave S3 credentials**: minted and wired automatically via `AWS_SHARED_CREDENTIALS_FILE` / `AWS_CONFIG_FILE` for non-sandbox tasks (`boto3`, `s3fs`, TensorStore, pyarrow). Do not pass `CW_KEY_ID` / `CW_KEY_SECRET` via `--secret-ref`.
+- **Hugging Face (`HF_TOKEN`)**: Iris automatically sets `HF_TOKEN_PATH=/run/rigging/secrets/HF_TOKEN`, so `huggingface_hub`, `datasets`, and `hf://` pick it up with no extra code (or pass `token=require_secret("HF_TOKEN")` explicitly).
+- **Other secrets** (such as `WANDB_API_KEY` or API keys): read them in `app.py` with `rigging.secrets.require_secret` (or `get_secret` when optional), which checks `/run/rigging/secrets/<NAME>` first and falls back to the environment:
+
+```python
+import wandb
+from huggingface_hub import HfApi
+from rigging.secrets import require_secret
+
+# HF_TOKEN is discovered automatically via HF_TOKEN_PATH; CoreWeave S3 creds are injected automatically.
+api = HfApi()
+wandb.init(settings=wandb.Settings(api_key=require_secret("WANDB_API_KEY")))
 ```
 
 Submitting with `--secret-ref` requires no `bao` CLI or `BAO_TOKEN` on the submitting machine. Non-sandbox child jobs inherit `secret_refs` server-side unless `SecretBehavior.ISOLATE` is set. For inference serving, pass explicit refs (`marin-serve --secret-ref secret/tasks/users/me/hf ...`) because inference isolates workers from ambient parent secrets. Legacy plaintext `--secret`, `EnvironmentSpec.secrets`, and ambient `RIGGING_SECRETS_DIR` forwarding require `IRIS_ENABLE_INSECURE_SECRET=1`; use them only for local runs, sandboxes, or non-Kubernetes backends. See `lib/iris/docs/secrets.md#openbao-secret-references`.

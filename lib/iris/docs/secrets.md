@@ -113,7 +113,7 @@ Store personal credentials under `secret/tasks/users/<email>/<name>` using
 ```bash
 iris --cluster=marin secret login
 iris --cluster=marin secret put hf HF_TOKEN
-iris --cluster=marin secret put wandb WANDB_API_KEY file:/path/to/wandb-key
+iris --cluster=marin secret put wandb --from-file WANDB_API_KEY=/path/to/wandb-key
 iris --cluster=marin secret list --keys
 ```
 
@@ -122,10 +122,10 @@ iris --cluster=marin secret list --keys
 logged in, `put`, `list`, and `delete` talk directly to OpenBao over HTTPS using
 `BAO_TOKEN`, `~/.vault-token`, or `~/.bao-token`. Pass bare uppercase key names
 (such as `HF_TOKEN`) to prompt interactively with hidden input, or use
-`KEY file:/path`, `KEY env:VAR`, `--from-file KEY=/path`, or `--stdin KEY` so
-secret values stay out of shell history. Add `--merge` to update individual keys
-without replacing other keys at the same path. Shared team secrets under
-`secret/tasks/teams/<group>/*` are managed by operators via `bao`.
+`--from-file KEY=/path` or `--stdin KEY` so secret values stay out of shell
+history. Add `--merge` to update individual keys without replacing other keys at
+the same path. Shared team secrets under `secret/tasks/teams/<group>/*` are
+managed by operators via `bao`.
 
 Reference personal or shared team secrets when submitting a job:
 

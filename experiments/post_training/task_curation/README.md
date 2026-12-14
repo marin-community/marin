@@ -350,7 +350,7 @@ uv run iris --cluster=marin job run --target-cluster YOUR-CW-REGION \
 ```
 
 For optional rewrites, store `GLM_BULK_TOKEN` in OpenBao
-(`iris --cluster=marin secret put glm GLM_BULK_TOKEN file:/path/to/glm-key`) and
+(`iris --cluster=marin secret put glm --from-file GLM_BULK_TOKEN=/path/to/glm-key`) and
 pass `--secret-behavior isolate --secret-ref secret/tasks/users/me/glm` before `--`
 (or set `IRIS_ENABLE_INSECURE_SECRET=1` when using legacy `--secret`).
 The driver prints the final artifact `root` and `paths`; the Atlas manifest is
