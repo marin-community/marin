@@ -111,11 +111,12 @@ def _update_report(
     metrics: dict,
     batch: PackedBatch,
     *,
-    timings: tuple[float, float, float | None],
+    compile_time: float,
+    elapsed: float,
+    recovery_time: float | None,
     counts: _TokenCounts,
     memory: dict[str, int],
 ) -> dict[str, float]:
-    compile_time, elapsed, recovery_time = timings
     peak = memory["peak_bytes_in_use"] / 1024**3
     stats = process_allgather(np.asarray([compile_time, elapsed, peak, recovery_time or 0.0], np.float32))
     compile_seconds, update_seconds, peak_gib, recovery_seconds = map(float, stats.max(axis=0))
@@ -187,7 +188,9 @@ def _train_step(
         state,
         metrics,
         staged,
-        timings=(compile_time, elapsed, recovery_time),
+        compile_time=compile_time,
+        elapsed=elapsed,
+        recovery_time=recovery_time,
         counts=counts,
         memory=memory,
     )

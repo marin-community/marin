@@ -54,7 +54,7 @@ selection by default. They exclude Goedel from training and keep 32 prompt group
 eight samples per update. The 262,144-token context includes tool results and all turns.
 CalibForge requires `DAYTONA_RL_API_KEY` in the
 [job secrets directory](../tutorials/installation.md#credentials-for-iris-jobs).
-The [Levanter guide](https://github.com/marin-community/marin/blob/codex/mochi-levanter-integration/experiments/post_training/mochi_levanter/README.md)
+The [Levanter guide](https://github.com/marin-community/marin/blob/6d941e33a32792ad8fe7d24abba1968567dd6942/experiments/post_training/mochi_levanter/README.md#single-turn-qualification)
 also covers a single-turn comparison without Daytona.
 
 ```bash

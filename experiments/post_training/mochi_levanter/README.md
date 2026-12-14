@@ -19,14 +19,11 @@ into a row changes the attention workload.
 
 ## Inputs and runtime
 
-Run from a clean checkout of `codex/mochi-levanter-integration`. Record the commit before
-submitting. Iris bundles the working tree. Use Python 3.12 and uv 0.13.5.
-The [worker bootstrap](../../../vendor/skyrl/cloud/iris/setup_task_runtime.sh) syncs two frozen environments.
-
-- [Root lock](../../../uv.lock) in `.levanter` with the `marin-core` GPU and dedup extras,
-  JAX 0.11.1 and the GB200 CUDA 13 PJRT build `0.11.1+marin.708c3a4ec79c`.
-- [SkyRL lock](../../../vendor/skyrl/uv.lock) with the megatron, vllm and telemetry extras,
-  including vLLM `0.0.0.dev20261124+marin.36cef9c0caf3.cu132`. Both environments pin NCCL 2.32.6.
+Use a clean checkout of the [integration PR](https://github.com/marin-community/marin/pull/13398)
+and record the commit before submitting. Iris bundles the working tree.
+Use Python 3.12 and uv 0.13.5. The [worker bootstrap](../../../vendor/skyrl/cloud/iris/setup_task_runtime.sh)
+installs the [learner](../../../uv.lock) and [SkyRL](../../../vendor/skyrl/uv.lock) environments
+from their respective locks.
 
 [Levanter](initialization.py) reads the native Hero SFT step 400407 checkpoint in
 `marin-us-east-02a`. [vLLM](../mochi_assets.py) loads the corresponding BF16 export
