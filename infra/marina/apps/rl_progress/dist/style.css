@@ -125,8 +125,14 @@ table col.setting { width: 38%; }
 table col.value { width: 26%; }
 table col.delta { width: 10%; }
 .grader-table td:first-child { max-width: 24rem; overflow-wrap: anywhere; }
-.evaluation-table { min-width: 0; }
-.evaluation-table td:first-child { overflow-wrap: anywhere; }
+.evaluation-table { min-width: 38rem; }
+.evaluation-table td:nth-child(3) { width: 16%; }
+.evaluation-table .sparkline { width: 100%; height: 26px; }
+.sparkline path { vector-effect: non-scaling-stroke; }
+.coverage-low { color: var(--danger); font-weight: 600; }
+.recorded-attempts { min-width: 34rem; white-space: nowrap; }
+.recorded-attempts tr td:first-child { width: 45%; }
+.recorded-runs { margin-top: var(--s5); }
 dialog {
   width: min(880px, 94vw); min-height: min(60vh, 520px); max-height: 90vh; padding: 0; overflow: hidden;
   border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text); background: var(--surface);
@@ -162,6 +168,7 @@ dialog::backdrop { background: var(--backdrop); }
 .progress-chart { display: block; max-width: 100%; overflow: visible; }
 .progress-chart text { fill: var(--muted); font: var(--xs) system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 .progress-chart .plot-title { font-size: var(--lg); font-weight: 600; fill: var(--text); }
+.progress-chart .plot-label { font-size: var(--sm); font-weight: 600; fill: var(--text); }
 .progress-chart :is(line, polyline, path) { fill: none; stroke: var(--series-color, var(--border)); }
 .progress-chart path.plot-fill { fill: var(--fill); stroke: none; }
 .progress-chart path.failure-mark { stroke: var(--danger); stroke-width: 2; }
@@ -172,6 +179,13 @@ dialog::backdrop { background: var(--backdrop); }
 .progress-chart path.crosshair { stroke: var(--muted); pointer-events: none; }
 .progress-chart circle { fill: var(--series-color); }
 .eval-series .segments, .eval-series .actions, .eval-series .tiles { margin-bottom: var(--s3); }
+.eval-legend { margin-top: var(--s2); }
+.eval-key::before { content: ''; display: inline-block; width: 1rem; border-top: 2px solid var(--accent); margin-right: var(--s1); vertical-align: middle; }
+.eval-key.eval-final::before { border-color: var(--series-branch); }
+.training-panel .training-line { stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.training-line.reward { --series-color: var(--phase-training); }
+.training-line.update_seconds { --series-color: var(--series-reference); }
+.resume-mark { pointer-events: stroke; }
 .eval-points { pointer-events: none; fill: var(--series-color) !important; stroke-width: 1.2; }
 .eval-points.eval-hollow { fill: var(--surface) !important; }
 .eval-faded { opacity: .35; }

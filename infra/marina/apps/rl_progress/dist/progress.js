@@ -42,6 +42,13 @@ export function h100Hours(compute, hours) {
   return null;
 }
 
+export function reservedH100Hours({ compute, status, started_at }, now = Date.now()) {
+  const elapsed = now - Date.parse(started_at);
+  const hours = status === 'running' && elapsed >= 0 && compute
+    ? elapsed * compute.devices / 3600000 : compute?.reserved_gpu_hours;
+  return h100Hours(compute, hours);
+}
+
 export function element(tag, text, attrs = {}) {
   const node = document.createElement(tag);
   if (text != null) node.textContent = text;
@@ -189,7 +196,7 @@ function niceTicks(low, high) {
   return Array.from({ length: last - first + 1 }, (_, index) => (first + index) * step);
 }
 
-function grid(chart, left, right, top, bottom, values, format, zero = false) {
+export function grid(chart, left, right, top, bottom, values, format, zero = false) {
   const low = values.length ? Math.min(...values) : 0, high = values.length ? Math.max(...values) : 1;
   const pad = Math.max(.01, (high - low) * .08);
   const levels = niceTicks(zero ? 0 : low - pad, high + pad);

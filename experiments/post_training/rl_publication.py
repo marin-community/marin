@@ -31,6 +31,7 @@ from finestore.rl.rl_progress import (
     GateResult,
     GraderReport,
     ResumePoint,
+    TrainingStep,
     config_values,
     iris_allocation,
     iris_window_seconds,
@@ -174,6 +175,18 @@ def _own_metrics(metrics: Mapping[int, Mapping[str, object]], attempt_id: str) -
                 and not isinstance(value, bool)
                 and math.isfinite(value)
             }
+
+
+def _training_steps(attempt: AttemptRecord, metrics: Mapping[int, Mapping[str, object]]) -> list[TrainingStep]:
+    steps = []
+    for step, own in _own_metrics(metrics, attempt.attempt_id):
+        if step <= (attempt.resumed_step or 0):
+            continue
+        reward = own.get("reward/avg_raw_reward")
+        seconds = own.get(presets.UPDATE_SECONDS_METRIC, own.get("timing/step", -1))
+        if reward is not None or seconds >= 0:
+            steps.append(TrainingStep(step=step, reward=reward, update_seconds=seconds if seconds >= 0 else None))
+    return steps
 
 
 def _attempt_diagnostics(
@@ -475,6 +488,7 @@ def build_record(
         diagnostics=measured.diagnostics,
         optimizer_steps=optimizer_steps,
         evals=evals,
+        training_steps=_training_steps(attempt, metrics) or None,
         result_step=preset.recipe.layout.workload.metric_step(preset.updates) if terminal else None,
         resumed_from=(
             ResumePoint(attempt_id=attempt.parent.attempt_id, step=attempt.parent.step) if attempt.parent else None

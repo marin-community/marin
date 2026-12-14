@@ -141,6 +141,14 @@ class ResumePoint(BaseModel):
     step: Count
 
 
+class TrainingStep(BaseModel):
+    """Training metrics written at an optimizer step by this attempt."""
+
+    step: Count
+    reward: FiniteFloat | None = Field(default=None, exclude_if=lambda value: value is None)
+    update_seconds: Seconds | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class FailureReason(StrEnum):
     PREEMPTED = "preempted"
     CANCELLED = "cancelled"
@@ -320,6 +328,7 @@ class AttemptSummary(BaseModel):
     wandb_url: str | None = None
     grafana_url: str | None = None
     evals: list[EvalPoint] = Field(default_factory=list, exclude_if=lambda value: not value)
+    training_steps: list[TrainingStep] | None = Field(default=None, exclude_if=lambda value: not value)
     result_step: Count | None = Field(default=None, exclude_if=lambda value: value is None)
     resumed_from: ResumePoint | None = Field(default=None, exclude_if=lambda value: value is None)
     grader_report: GraderReport | None = None

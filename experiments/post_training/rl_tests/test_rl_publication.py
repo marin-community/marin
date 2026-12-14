@@ -148,6 +148,10 @@ def test_publish_cli_rebuilds_stored_measurements(
         if case == "lineage":
             for step, seconds in ((1, 1800), (2, 360), (4, 720)):
                 metrics[step]["async/performance/cycle_seconds"] = seconds
+            metrics[1]["speed/update_seconds"] = 100
+            metrics[2].update({"reward/avg_raw_reward": 0.4, "speed/update_seconds": 300, "timing/step": 310})
+            metrics[3].update({"reward/avg_raw_reward": 0.0, "timing/step": 0.0})
+            metrics[4]["timing/step"] = 650
         write_metrics(path, metrics)
     if case == "unknown-accelerator":
         config = deepcopy(record.native.config)
@@ -213,6 +217,12 @@ def test_publish_cli_rebuilds_stored_measurements(
         assert row.compute.reserved_gpu_hours == 40
         assert row.compute.training_gpu_hours == pytest.approx(321 * 40 / 3600)
         assert row.compute.step_gpu_hours == {2: 4, 4: 12}
+        assert row.training_steps is not None
+        assert [step.model_dump() for step in row.training_steps] == [
+            {"step": 2, "reward": 0.4, "update_seconds": 300},
+            {"step": 3, "reward": 0.0, "update_seconds": 0.0},
+            {"step": 4, "update_seconds": 650},
+        ]
     if case == "unknown-accelerator":
         assert row.compute is None
     if case == "composed":

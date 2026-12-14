@@ -46,6 +46,7 @@ _RETAINED_FIELDS = (
     "compute",
     "diagnostics",
     "evals",
+    "training_steps",
     "result_step",
     "resumed_from",
 )
@@ -83,7 +84,7 @@ _TRACKER_FIELDS = (
 _PROJECTION_VERSION = 6
 _LANDING_PRESET = ("mochi", "big-mochi")
 _COMPACT_RECORD = """CASE WHEN jsonb_typeof(record) = 'object'
-    THEN record - ARRAY['grader_report', 'launch_config', 'comparison_config', 'evals']
+    THEN record - ARRAY['grader_report', 'launch_config', 'comparison_config', 'evals', 'training_steps']
     ELSE record END AS record"""
 _RUNS = text(
     f"""SELECT run_id, attempt_id, {_COMPACT_RECORD},
@@ -111,6 +112,7 @@ _EVAL_CHAIN = text(
         CASE WHEN :pooled THEN jsonb_path_query_array(analysis -> 'evals', '$[*] ? (!exists(@.benchmark))')
              ELSE record -> 'evals' END AS evals,
         record -> 'compute' AS compute, record -> 'optimizer_steps' AS optimizer_steps,
+        CASE WHEN :ancestors THEN record -> 'training_steps' END AS training_steps,
         CASE WHEN NOT (record ? 'evals') AND record ? 'evaluations' THEN record END AS legacy
     FROM rl_runs JOIN lineage USING (run_id, attempt_id)
 """
@@ -602,6 +604,8 @@ def create_api(services):
             }
             if row["compute"] is not None:
                 item["compute"] = row["compute"]
+            if row["training_steps"] is not None:
+                item["training_steps"] = row["training_steps"]
             if row["legacy"]:
                 try:
                     legacy = AttemptSummary.model_validate_json(json.dumps(row["legacy"]), strict=True)

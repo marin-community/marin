@@ -252,14 +252,15 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     page.get_by_role("link", name="Details for Updated learning fixture").click()
     dialog.get_by_role("link", name="Open run page").click()
     page.get_by_role("button", name="family/small", exact=True).click()
-    expect(page.locator("#logical-run").get_by_role("row").filter(has_text="family/small")).to_contain_text("0.625")
-    for benchmark, value in (("aai_category/coding", "0.375"), ("difficulty/hard", "0.5")):
+    expect(page.locator("#logical-run").get_by_role("row").filter(has_text="family/small")).to_contain_text("62.5%")
+    for benchmark, value in (("aai_category/coding", "37.5%"), ("difficulty/hard", "50.0%")):
         expect(page.locator("#logical-run").get_by_role("row").filter(has_text=benchmark)).to_contain_text(value)
     assert parse_qs(urlsplit(page.url).fragment)["view"] == ["run"]
 
 
 def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Journey) -> None:
     page = journey.page
+    page.clock.set_fixed_time(datetime(2026, 11, 3, 1, tzinfo=UTC))
     api = f"{journey.origin}/a/{APPLET_ID}/api/runs"
     record = progress_record()
     for segment, (steps, parent) in enumerate(
@@ -277,14 +278,30 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
                 "run_id": attempt_id,
                 "native_run_id": f"logical/{attempt_id}",
                 "attempt_id": attempt_id,
+                "label": f"Mochi segment {segment}",
                 "model": "mochi",
                 "series": "big-mochi",
                 "resumed_from": parent,
                 "result_step": steps[-1],
+                "optimizer_steps": steps[-1],
+                "status": "running" if segment == 2 else "succeeded",
+                "elapsed_seconds": None if segment == 2 else 3600,
+                "started_at": "2026-11-03T00:00:00Z",
+                "completed_at": None if segment == 2 else "2026-11-03T01:00:00Z",
+                "compute": {"accelerator": "H100", "devices": 40, "reserved_gpu_hours": None if segment == 2 else 40},
+                "training_steps": [
+                    [{"step": 5, "reward": 0.37, "update_seconds": 60}, {"step": 7, "reward": 9, "update_seconds": 900}],
+                    None,
+                    [
+                        {"step": 11, "reward": 0.44},
+                        {"step": 14, "update_seconds": 26},
+                        {"step": 15, "update_seconds": 32},
+                    ],
+                ][segment],
                 "evals": (
                     [
                         EvalPoint(
-                            suite="checkpoint",
+                            suite="2026.11.30",
                             metric="benchmark_mean",
                             step=step,
                             value=0.3 + step / 100,
@@ -296,13 +313,16 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
                     ]
                     + [
                         EvalPoint(
-                            suite="checkpoint",
+                            suite="2026.11.30",
                             metric="accuracy",
                             benchmark="math",
-                            step=steps[-1],
-                            value=0.5,
-                            record=f"math-{segment}",
+                            step=step,
+                            value=0.4 if segment == 0 else 0.5,
+                            n_scored=3 if step == 10 else 4,
+                            n_expected=4,
+                            record=f"math-{segment}" if step == steps[-1] else f"math-{segment}-initial",
                         ).model_dump(mode="json")
+                        for step in ((5,), (10,), (10, 15))[segment]
                     ]
                 ),
             },
@@ -311,6 +331,7 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
         head_record = response.json()
     page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
     expect(page.get_by_role("combobox", name="Preset", exact=True)).to_have_value("mochi/big-mochi")
+    expect(page.get_by_role("heading", name="Big Mochi · mini-lite score over steps")).to_be_visible()
     full_url = re.compile(r"/api/evals\?.*ancestors=true&pooled=false$")
     pending: list[Route] = []
     page.route(full_url, lambda route: pending.append(route))
@@ -320,6 +341,16 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
     chart = logical.get_by_role("group", name="Evaluation scores across steps")
     expect(chart).to_be_visible()
     expect(logical.get_by_text("Loading benchmarks…")).to_be_visible()
+    expect(chart.get_by_role("group", name="Mean raw reward").locator(".training-line")).to_have_count(2)
+    expect(chart.get_by_role("group", name="Seconds per update").locator(".training-line")).to_have_count(2)
+    recorded = logical.get_by_role("region", name="Recorded runs")
+    for name, cells in (
+        ("Mochi segment 2", ["10–15", "Running", "29", "40 elapsed so far"]),
+        ("Mochi segment 1", ["5–10", "Succeeded", "—", "40"]),
+        ("Mochi segment 0", ["0–5", "Succeeded", "60", "40"]),
+    ):
+        row = recorded.get_by_role("row").filter(has_text=name)
+        expect(row.get_by_role("cell")).to_have_text([name, *cells])
     for point in head_record["evals"]:
         if point["step"] == 15 and point["benchmark"] is None:
             point["value"] = 0.58
@@ -335,8 +366,12 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
     expect(logical.get_by_role("link", name="Evaluations for selected step")).to_have_attribute(
         "href", "/evaldash/runs?view=runs&rl_run=logical%2Fmochi-2&rl_attempt=mochi-2&rl_step=15"
     )
-    expect(logical.get_by_role("link", name="0.5", exact=True)).to_have_attribute("href", "/evaldash/runs/math-2")
-    expect(logical.locator(".tile").filter(has_text="Latest complete")).to_contain_text("58.0%")
+    expect(logical.get_by_role("link", name="50.0%", exact=True)).to_have_attribute("href", "/evaldash/runs/math-2")
+    expect(logical.locator(".evaluation-table").get_by_text("+10.0 pp")).to_be_visible()
+    expect(logical.locator(".tile").filter(has_text="Latest mini-lite")).to_contain_text("58.0%")
+    chart.press("ArrowLeft")
+    expect(logical.locator(".coverage-low")).to_have_text("3/4")
+    expect(page.get_by_role("tooltip")).to_contain_text("Suite version 2026.11.30")
 
     duplicate = page.request.post(api, data=record | {"run_id": "duplicate-parent", "attempt_id": "mochi-1"})
     assert duplicate.ok, duplicate.text()

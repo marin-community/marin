@@ -1,6 +1,6 @@
 import { attemptKey, chartTooltips, controlHistory, element, external, failureReason, fmt, formatBytes,
   deviation, h100Hours, idleShare, meter, metricDescriptor, phaseClass, PHASES, resultMetric, series, setGb200H100Equivalent,
-  showProgress, statusLabel, themePreference } from './progress.js';
+  reservedH100Hours, showProgress, statusLabel, table, themePreference } from './progress.js';
 import { configurationTable, presetName, readView, showComparison, showHealth, showPreset, showWeekly } from './tracker_views.js';
 
 const $ = (id) => document.getElementById(id);
@@ -285,12 +285,35 @@ async function showDetails(run) {
 
 const scoreAxes = () => ({ axes: true, axis: hashParams().get('rx') ?? 'step', changeAxis: (rx) => replaceHash(changeRoute({ rx })) });
 
+const lastStep = (attempt) => attempt.through_step ?? Math.max(attempt.optimizer_steps ?? 0, attempt.resumed_from?.step ?? 0,
+  ...attempt.evals.map(({ step }) => step), ...(attempt.training_steps ?? []).map(({ step }) => step));
+
+function recordedAttempts(attempts, openAttempt) {
+  const now = Date.now();
+  return table(['Attempt', 'Steps', 'Status', 's/update', 'Reserved H100-h'], attempts.map((attempt) => {
+    const link = element('a', attempt.label ?? attempt.attempt_id, { href: route(attempt), class: 'run-name',
+      title: attempt.attempt_id, 'aria-label': `Details for ${attempt.label ?? attempt.attempt_id}` });
+    link.onclick = (event) => { event.preventDefault(); openAttempt(attempt); };
+    const start = attempt.resumed_from?.step ?? 0;
+    const steps = attempt.training_steps ?? [];
+    const end = lastStep(attempt);
+    const times = steps.filter((row) => row.step <= end && Number.isFinite(row.update_seconds))
+      .map((row) => row.update_seconds).sort((a, b) => a - b);
+    const median = times.length ? (times[Math.floor((times.length - 1) / 2)] + times[Math.floor(times.length / 2)]) / 2 : null;
+    const mean = !attempt.resumed_from && end === attempt.optimizer_steps ? attempt.points?.trainer_seconds?.[0] : null;
+    const rate = element('span', fmt.oneDecimal(median ?? mean), { title: median == null ? 'Recorded mean' : 'Median of recorded updates' });
+    const hours = reservedH100Hours(attempt, now);
+    const reserved = element('span', fmt.number(hours));
+    if (attempt.status === 'running' && Number.isFinite(hours)) reserved.append(element('span', ' elapsed so far', { class: 'note' }));
+    return [link, `${start}–${end}`, statusLabel(attempt), rate, reserved];
+  }), { className: 'recorded-attempts', columns: [3, 4] });
+}
+
 function showRunPage(run) {
   const target = $('logical-run');
   if (run && logicalRun?.run === run) return;
   logicalRun?.request.abort();
   logicalRun = null;
-  $('runs-panel').hidden = true;
   if (!run) {
     target.replaceChildren(element('p', 'Run not found.', { role: 'status' }));
     return;
@@ -304,13 +327,16 @@ function showRunPage(run) {
     if (request.signal.aborted) return;
     const head = attempts[0];
     const figure = element('div');
+    const recorded = element('section', null, { 'aria-label': 'Recorded runs', class: 'recorded-runs' });
     const loading = element('p', 'Loading benchmarks…', { role: 'status' });
     target.lastChild.replaceWith(element('p', `${attempts.length} attempts · ${statusLabel(run).textContent}`
-      + ` · Step ${head.optimizer_steps ?? Math.max(0, ...head.evals.map(({ step }) => step))} of ${run.planned_updates ?? '—'}`, { class: 'note' }), figure, loading);
+      + ` · Step ${lastStep(head)} of ${run.planned_updates ?? '—'}`, { class: 'note' }), figure, loading, recorded);
     const compact = new Map(runs.map((row) => [attemptKey(row), row]));
+    const openAttempt = (attempt) => showDetails(compact.get(attemptKey(attempt)) ?? attempt);
+    const showRecorded = (rows) => recorded.replaceChildren(element('h3', 'Recorded runs'), recordedAttempts(rows, openAttempt));
+    showRecorded(attempts);
     const showBenchmarks = drawSeries(figure, [attempts], {
-      ...scoreAxes(), expanded: true, pending: true, attemptLink: (attempt) => route(attempt),
-      openAttempt: (attempt) => showDetails(compact.get(attemptKey(attempt)) ?? attempt),
+      ...scoreAxes(), expanded: true, pending: true, attemptLink: (attempt) => route(attempt), openAttempt,
     });
     await new Promise(afterPaint);
     if (request.signal.aborted) return;
@@ -318,10 +344,7 @@ function showRunPage(run) {
     if (request.signal.aborted) return;
     loading.remove();
     showBenchmarks(full);
-    logicalRun.rows = full.map((attempt) => ({ ...attempt, ...compact.get(attemptKey(attempt)),
-      stepRange: `${attempt.resumed_from?.step ?? 0}–${attempt.through_step ?? attempt.optimizer_steps ?? Math.max(0, ...attempt.evals.map(({ step }) => step))}` }));
-    $('runs-panel').hidden = false;
-    renderRunTable();
+    if (full.length !== attempts.length || full.some((row, index) => row.revision !== attempts[index]?.revision)) showRecorded(full);
   }).catch((error) => { if (!request.signal.aborted) showError(error); });
 }
 function followHash() {
@@ -400,8 +423,7 @@ function runKind(run) {
 function render() {
   const detailed = activeView === 'preset', preset = $('progress-preset').value;
   for (const panel of document.querySelectorAll('[data-views]')) {
-    const hide = !panel.dataset.views.split(' ').includes(activeView)
-      || activeView === 'run' && panel.id === 'runs-panel' && !logicalRun?.rows;
+    const hide = !panel.dataset.views.split(' ').includes(activeView);
     if (panel.hidden !== hide) panel.hidden = hide;
   }
   if (activeView === 'run') return;
@@ -419,7 +441,6 @@ function render() {
 }
 
 function renderRunTable() {
-  const lineage = activeView === 'run' ? logicalRun?.rows : null;
   const detailed = activeView === 'preset', preset = $('progress-preset').value;
   const model = $('model-filter').value;
   const kind = $('kind-filter').value, status = $('status-filter').value, user = $('user-filter').value;
@@ -428,10 +449,10 @@ function renderRunTable() {
   const earliest = Date.now() - Number(age) * 86400000;
   const sort = hashParams().get('sort') ?? '';
   const trend = detailed ? plotted?.trend : null;
-  const filter = lineage ? [lineage] : detailed ? [preset, trend] : [model, kind, status, user, search, issue, age, age ? Math.floor(earliest / 60000) : null];
+  const filter = detailed ? [preset, trend] : [model, kind, status, user, search, issue, age, age ? Math.floor(earliest / 60000) : null];
   if (!sameValues(tableSelection?.filter, filter)) {
-    const candidates = lineage ?? (detailed ? newestFirst(histories.get(preset) ?? []) : modelRuns(model));
-    const narrowed = !lineage && !detailed && (kind || status || user || search || issue || age);
+    const candidates = detailed ? newestFirst(histories.get(preset) ?? []) : modelRuns(model);
+    const narrowed = !detailed && (kind || status || user || search || issue || age);
     const matching = narrowed ? candidates.filter((run) =>
       (!kind || runKind(run) === kind) && (!status || run.status === status) && (!user || run.user === user)
       && (!search || run.label.toLowerCase().includes(search) || series(run).toLowerCase().includes(search))
@@ -508,7 +529,8 @@ function renderPlots(history) {
     const plot = { key: cacheKey, container, ...(step ? { hasPlot: true, families: [], omitted: 0 }
       : showProgress(container, width, history, selected, coordinate === 'step' ? 'order' : coordinate, options)) };
     if (step) void import('./eval_series.js').then(({ drawSeries }) => {
-      if (container.isConnected) drawSeries(container, chains.slice(0, 2), { runLink: runPageLink });
+      if (container.isConnected) drawSeries(container, chains.slice(0, 2), { runLink: runPageLink,
+        presetTitle: name.replace(/(^|-)(\w)/g, (part, separator, letter) => `${separator ? ' ' : ''}${letter.toUpperCase()}`) });
     }).catch(showError);
     charts.set(id, plot);
     return plot;
@@ -541,14 +563,12 @@ function renderPlots(history) {
   $('progress-empty').hidden = chart.hasPlot;
   $('progress-empty').textContent = 'No measurements for the selected preset and branches.';
 }
-const tableGroupKey = (run) => run.stepRange == null ? run.run_id : attemptKey(run);
-
 function measureSelection(matching, detailed, trend) {
   const groups = new Map(), maxResult = new Map();
   const maxima = RUN_COLUMNS.map(() => null);
   const noise = (run, result) => trend?.get(attemptKey(run))?.points?.[result]?.noise;
   for (const run of matching) {
-    const group = tableGroupKey(run);
+    const group = run.run_id;
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(run);
     if (!measures.has(run)) {
@@ -638,7 +658,7 @@ function renderRows(selection, sort, key, prior) {
   $('run-table').hidden = !count;
   const params = hashParams(), body = $('attempts'), visibleRows = new Map();
   const renderRow = (run) => {
-    const history = groups.get(tableGroupKey(run)), existing = prior.get(run);
+    const history = groups.get(run.run_id), existing = prior.get(run);
     const tr = sameValues(existing?.history, history) ? existing.tr : runRow(run, history, params);
     if (existing?.tr === tr) {
       tr.querySelector('.run-name').href = route(run, params);
@@ -678,13 +698,12 @@ function renderRows(selection, sort, key, prior) {
 
 function runRow(run, history, params) {
   const tr = element('tr', null, { tabindex: '0', 'data-run-id': run.run_id });
-  const open = () => { if (activeView === 'run') showDetails(run); else location.hash = route(run); };
+  const open = () => { location.hash = route(run); };
   tr.onclick = (event) => { if (!event.target.closest('a, button, select')) open(); };
   tr.onkeydown = (event) => { if (event.target === tr && event.key === 'Enter') open(); };
   const name = element('td', null, { class: 'run-cell' });
   const heading = element('div', null, { class: 'run-title' });
   const runLink = element('a', series(run), { class: 'run-name', href: route(run, params), 'aria-label': `Details for ${run.label}` });
-  runLink.onclick = (event) => { if (activeView === 'run') { event.preventDefault(); open(); } };
   heading.append(runLink,
     statusLabel(run), element('time', fmt.date(run.started_at ?? run.run_date ?? run.completed_at), { class: 'note' }));
   const settings = run.settings?.join(' · ');
@@ -694,7 +713,7 @@ function runRow(run, history, params) {
     'data-attempt-key': attemptKey(run) });
   indicatePick(pick);
   pick.onclick = () => pickAttempt(run);
-  heading.append(element('span', [run.user, run.branch, run.stepRange].filter(Boolean).join(' · '), { class: 'note' }));
+  heading.append(element('span', [run.user, run.branch].filter(Boolean).join(' · '), { class: 'note' }));
   const reason = failureReason(run);
   const links = attemptLinks(run);
   if (history.length > 1) {

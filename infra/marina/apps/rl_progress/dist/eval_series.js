@@ -1,14 +1,23 @@
-import { element, fmt, h100Hours, plotFrame, showTooltip, svg, table, tile } from './progress.js';
+import { element, fmt, grid, h100Hours, plotFrame, reservedH100Hours, showTooltip, svg, table, tile } from './progress.js';
 
 const LABELS = { step: 'Step', time: 'Training time', h100: 'H100-h' };
 const EDASH = '/evaldash/runs';
-const score = (value) => Number.isFinite(value) && value >= 0 && value <= 1 ? fmt.pct(value) : fmt.score(value);
+const score = fmt.pct;
+const signedPoints = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1, signDisplay: 'exceptZero' });
+const change = (value) => Number.isFinite(value) ? `${signedPoints.format(100 * value)} pp` : '—';
 const pooled = (point) => !point.benchmark;
-const complete = (point) => Number.isFinite(point.value) && (!point.n_expected || point.n_scored == null
-  || point.n_scored >= point.n_expected * (pooled(point) ? 1 : .8));
+const lowCoverage = (point, minimum = .8) => point?.n_expected > 0 && point.n_scored != null && point.n_scored < point.n_expected * minimum;
+const complete = (point) => Number.isFinite(point.value) && !lowCoverage(point, pooled(point) ? 1 : .8);
 const seriesKey = (point) => [point.suite, point.panel, point.benchmark, point.metric].join('/');
-const chartLabel = (point) => [point.suite, point.benchmark ?? (point.n_expected && point.metric === 'benchmark_mean'
-  ? `${point.n_expected} benchmarks` : point.metric.replaceAll('_', ' ')), point.panel === 'final' ? 'Final' : null].filter(Boolean).join(' · ');
+const mini = (point) => point.suite === '2026.11.30';
+const final = (point) => point.panel === 'final';
+const version = (point) => /^\d{4}[.-]\d{2}[.-]\d{2}/.test(point.suite) ? point.suite : null;
+const suiteDetail = (point) => version(point) ? `Suite version ${version(point)}`
+  : point.suite === 'eval_lite_100' ? point.attempt.evaluation_data_identity : null;
+const suiteName = (point) => mini(point) ? final(point) ? 'Full mini (23)' : 'Mini-lite (16)'
+  : point.suite === 'eval_lite_100' ? 'EvalLite 100' : version(point) ? 'Checkpoint evaluation' : point.suite;
+const chartLabel = (point) => [suiteName(point), point.benchmark ?? (point.metric === 'benchmark_mean' ? null : point.metric.replaceAll('_', ' ')),
+  final(point) && !mini(point) ? 'Final' : null].filter(Boolean).join(' · ');
 const groupBy = (rows, key) => {
   const groups = new Map();
   for (const row of rows) {
@@ -20,8 +29,9 @@ const groupBy = (rows, key) => {
 };
 const linkEvals = (attempt, step) => `${EDASH}?` + new URLSearchParams({ view: 'runs',
   rl_run: attempt.native_run_id ?? attempt.run_id, rl_attempt: attempt.attempt_id, ...(step == null ? {} : { rl_step: step }) });
+const TRAINING = [['reward', 'Mean raw reward', fmt.score], ['update_seconds', 'Seconds per update', fmt.oneDecimal]];
 
-function project(chains, axis, benchmark) {
+function project(chains, axis, benchmark, expanded) {
   return chains.map((attempts, index) => {
     let previous = 0;
     return attempts.slice().reverse().map((attempt) => {
@@ -39,7 +49,9 @@ function project(chains, axis, benchmark) {
         abandoned: attempt.through_step != null && point.step > attempt.through_step });
       const points = (attempt.evals ?? []).filter((point) => pooled(point)
         || !index && benchmark && seriesKey(point) === seriesKey(benchmark));
-      return { index, attempt, position, points: points.map(adapt) };
+      const training = expanded ? (attempt.training_steps ?? []).map(adapt)
+        .filter((step) => !step.abandoned && Number.isFinite(step.x)) : [];
+      return { index, attempt, position, points: points.map(adapt), training };
     });
   }).flat();
 }
@@ -49,7 +61,7 @@ function lastPerStep(points) {
     .sort((left, right) => left.step - right.step);
 }
 
-function plotLines(chart, points, x, y, bottom, faded = false, spark = false) {
+function plotLines(chart, points, x, y, top, bottom, faded = false, spark = false) {
   const position = (point) => x(spark ? point.step : point.x);
   for (const [identity, group] of spark ? [['', points]] : groupBy(points, seriesKey)) {
     let commands = [], protocol;
@@ -62,7 +74,7 @@ function plotLines(chart, points, x, y, bottom, faded = false, spark = false) {
       if (!complete(point)) continue;
       if (commands.length && point.comparability !== protocol) {
         flush();
-        if (!spark) chart.append(svg('path', { d: `M${position(point)} ${bottom - 158}v158`, class: 'comparability-marker history-marker',
+        if (!spark) chart.append(svg('path', { d: `M${position(point)} ${top}V${bottom}`, class: 'comparability-marker history-marker',
           'data-tooltip': 'Comparability changed' }));
       }
       protocol = point.comparability;
@@ -80,7 +92,7 @@ function plotLines(chart, points, x, y, bottom, faded = false, spark = false) {
   }
 }
 
-function benchmarks(container, points, selected, columns, redraw, width) {
+function benchmarks(container, points, selected, columns, redraw) {
   const head = columns.map(([label, measure]) => {
     if (!measure) return label;
     const button = element('button', label, { class: 'text-link' });
@@ -104,19 +116,21 @@ function benchmarks(container, points, selected, columns, redraw, width) {
   container.replaceChildren(table(head, rows.map(({ entries, first, best, current, delta }) => {
     const label = element('button', entries[0].benchmark, { class: 'text-link' });
     label.onclick = () => redraw(entries[0]);
-    const spark = svg('svg', { class: 'progress-chart', viewBox: '0 0 90 26', width: Math.min(90, width / 5), role: 'img', 'aria-label': 'Score history' });
+    const spark = svg('svg', { class: 'progress-chart sparkline', viewBox: '0 0 90 26', preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Score history' });
     sparklines.push(() => {
       if (!spark.isConnected) return;
       const measured = entries.map(({ value }) => value).filter(Number.isFinite);
       const lo = Math.min(...measured), hi = Math.max(...measured);
       const x = (step) => 3 + 84 * (step - entries[0].step) / (entries.at(-1).step - entries[0].step || 1);
       const y = (value) => 23 - 20 * (value - lo) / (hi - lo || 1);
-      plotLines(spark, entries, x, y, 23, false, true);
+      plotLines(spark, entries, x, y, 3, 23, false, true);
     });
-    const result = current?.record ? element('a', fmt.score(current.value), { href: `${EDASH}/${encodeURIComponent(current.record)}` }) : fmt.score(current?.value);
-    return [label, spark, fmt.score(first?.value), fmt.score(best?.value), result, fmt.score(delta),
-      current?.n_expected ? `${current.n_scored ?? '—'}/${current.n_expected}` : '—', fmt.pct(current?.truncated)];
-  }), { className: 'evaluation-table' }));
+    const result = current?.record ? element('a', score(current.value), { href: `${EDASH}/${encodeURIComponent(current.record)}` }) : score(current?.value);
+    const coverage = current?.n_expected ? `${current.n_scored ?? '—'}/${current.n_expected}` : '—';
+    return [label, result, spark, change(delta),
+      lowCoverage(current) ? element('span', coverage, { class: 'coverage-low', title: 'Below 80% coverage' }) : coverage,
+      score(first?.value), score(best?.value), fmt.pct(current?.truncated)];
+  }), { className: 'evaluation-table', columns: [1, 3, 4, 5, 6, 7] }));
   let next = 0;
   requestAnimationFrame(function drawSparklines() {
     const start = performance.now();
@@ -125,8 +139,60 @@ function benchmarks(container, points, selected, columns, redraw, width) {
   });
 }
 
+function runTiles(segments, summary) {
+  const rounds = [...groupBy(summary, seriesKey).values()].map(lastPerStep).filter((points) => points.length);
+  const main = rounds.find(([point]) => mini(point) && !final(point))
+    ?? rounds.find(([point]) => point.metric === 'family_mean') ?? rounds.find(([point]) => !final(point));
+  const mainLabel = main?.length && mini(main[0]) ? 'mini-lite' : 'score';
+  const finished = main?.filter(complete), latest = finished?.at(-1);
+  const comparable = finished?.filter((point) => point.comparability === latest?.comparability) ?? [];
+  const best = comparable.reduce((a, b) => a == null || b.value > a.value ? b : a, null);
+  const full = rounds.find(([point]) => mini(point) && final(point));
+  const fullLatest = full?.filter(complete).at(-1);
+  const step = (point) => point ? `Step ${point.step}` : 'No complete round';
+  const reservations = segments.map(({ attempt }) => reservedH100Hours(attempt));
+  const reserved = reservations.filter(Number.isFinite);
+  const running = segments.some(({ attempt }, index) => attempt.status === 'running' && Number.isFinite(reservations[index]));
+  const count = (points) => new Set(points.map((point) => point.step)).size;
+  return [
+    ...(main ? [tile(`Latest ${mainLabel}`, score(latest?.value), latest
+      ? `${step(latest)} · ${change(latest.value - comparable[0].value)}` : step(latest)),
+    tile(`Best ${mainLabel}`, score(best?.value), step(best))] : []),
+    ...(full || mainLabel === 'mini-lite' ? [tile('Latest full mini', score(fullLatest?.value), step(fullLatest))] : []),
+    tile('Compute', fmt.number(reserved.length ? reserved.reduce((a, b) => a + b) : null),
+      `Reserved H100-h${running ? ' · includes elapsed' : ''}`),
+    tile('Evaluated steps', String(count(rounds.flat())), `${count(rounds.flat().filter((point) => !complete(point)))} incomplete`),
+  ];
+}
+
+function paintTraining(chart, segments, panels, frame, move) {
+  const { x, left, right } = frame;
+  for (const { key, label, format, top, bottom } of panels) {
+    const group = svg('g', { role: 'group', 'aria-label': label, class: 'training-panel' });
+    const bounds = { x: left, y: top, width: right - left, height: bottom - top };
+    group.append(svg('rect', { ...bounds, class: 'plot-frame' }), svg('text', { x: left, y: top - 12, class: 'plot-label' }, label));
+    const rows = segments.flatMap(({ training }) => training).filter((row) => Number.isFinite(row[key]));
+    if (rows.length) {
+      const y = grid(group, left, right, top, bottom, rows.map((row) => row[key]), format);
+      for (const attempts of groupBy(rows, (row) => row.attempt).values()) {
+        const positions = attempts.map((row) => `${x(row.x).toFixed(1)} ${y(row[key]).toFixed(1)}`);
+        group.append(svg('path', { d: `M${positions.join('L')}${positions.length === 1 ? 'h0.1' : ''}`, class: `training-line ${key}` }));
+      }
+      const hit = svg('rect', { ...bounds, class: 'plot-target' });
+      hit.onpointermove = (event) => {
+        const rect = chart.getBoundingClientRect();
+        const px = (event.clientX - rect.left) * frame.width / rect.width;
+        const point = rows.reduce((a, b) => Math.abs(x(a.x) - px) <= Math.abs(x(b.x) - px) ? a : b);
+        move(point.x);
+        showTooltip(chart, `Step ${point.step} · ${label} ${format(point[key])}`, event.clientX, event.clientY);
+      };
+      group.append(hit);
+    } else group.append(svg('text', { x: left + 10, y: top + 24 }, 'No measurements recorded for this axis.'));
+    chart.append(group);
+  }
+}
+
 export function drawSeries(container, chains, options = {}) {
-  const width = Math.max(240, container.clientWidth || 480);
   const panel = element('div', null, { class: 'eval-series' });
   const controls = element('div', null, { class: 'segments', role: 'group', 'aria-label': 'Score x axis' });
   const figures = element('div'), benchmarkView = element('div'), tiles = element('div', null, { class: 'tiles' });
@@ -141,7 +207,6 @@ export function drawSeries(container, chains, options = {}) {
   if (options.axes) panel.append(controls);
   if (options.expanded) panel.append(tiles);
   panel.append(figures);
-  if (options.expanded) panel.append(element('h3', 'Benchmarks'), benchmarkView);
   render();
   return (full) => {
     const byAttempt = new Map(full.map((attempt) => [attempt.attempt_id, attempt]));
@@ -158,34 +223,51 @@ export function drawSeries(container, chains, options = {}) {
   };
 
   function render() {
+    const width = Math.max(240, container.clientWidth || 480);
     for (const button of controls.children) button.ariaPressed = String(button.dataset.scoreAxis === axis);
-    const segments = project(chains, axis, benchmark);
+    const segments = project(chains, axis, benchmark, options.expanded);
     const primary = segments.filter((segment) => !segment.index);
     const summary = primary.flatMap(({ points }) => points.filter(pooled));
     const displayed = segments.flatMap(({ points }) => points.filter((point) => !point.abandoned && Number.isFinite(point.x)));
-    if (!displayed.length) {
+    const updates = primary.flatMap(({ training }) => training);
+    if (options.expanded) tiles.replaceChildren(...runTiles(primary, summary));
+    if (!displayed.length && !updates.length) {
       figures.replaceChildren(element('p', 'No evaluation scores recorded for this axis.', { class: 'note' }));
       return;
     }
+    if (options.expanded && displayed.length && !benchmarkView.isConnected) panel.append(element('h3', 'Benchmarks'), benchmarkView);
     const primaryDrawn = [...groupBy(displayed.filter((point) => pooled(point) && !point.chainIndex), seriesKey).values()].flatMap(lastPerStep);
-    const marks = displayed.map(({ x }) => x);
+    const marks = [...displayed, ...updates].map(({ x }) => x);
     const lo = Math.min(...marks), hi = Math.max(...marks);
     const ticks = [...new Set([lo, hi])].map((value) => [value, axis === 'time' ? `${fmt.oneDecimal(value)} min` : `${LABELS[axis]} ${fmt.oneDecimal(value)}`]);
-    const { chart, x, y, left, right, top, bottom } = plotFrame(width, 'Evaluation scores across steps', marks,
-      displayed.map(({ value }) => value).filter(Number.isFinite), score, null, ticks, false, [22, 180, 232]);
+    const bottom = displayed.length ? 180 : 52;
+    const panels = updates.length ? TRAINING.map(([key, label, format], index) => ({
+      key, label, format, top: bottom + 45 + 130 * index, bottom: bottom + 130 * (index + 1),
+    })) : [];
+    const end = panels.at(-1)?.bottom ?? bottom;
+    const { chart, x, y, left, right, top } = plotFrame(width, 'Evaluation scores across steps', marks,
+      displayed.map(({ value }) => value).filter(Number.isFinite), score, null, ticks, false, [22, bottom, end + 52]);
     const overlay = svg('rect', { x: left, y: top, width: right - left, height: bottom - top, class: 'plot-target' });
-    const legend = element('div', null, { class: 'actions note' });
+    const legend = element('div', null, { class: 'actions note eval-legend' });
     for (const [index, group] of groupBy(displayed, (point) => point.chainIndex)) {
-      plotLines(chart, group, x, y, bottom, Boolean(index));
+      plotLines(chart, group, x, y, top, bottom, Boolean(index));
       if (!index) for (const rows of groupBy(group, seriesKey).values()) {
-        const label = element(options.expanded ? 'button' : 'span', chartLabel(rows[0]),
-          { class: rows[0].panel === 'final' ? 'text-link eval-final' : 'text-link' });
+        const point = rows[0], detail = suiteDetail(point);
+        const label = element(options.expanded ? 'button' : 'span', chartLabel(point),
+          { class: `eval-key${options.expanded ? ' text-link' : ''}${final(point) ? ' eval-final' : ''}`,
+            ...(detail && { 'data-tooltip': detail }) });
         if (options.expanded) label.onclick = () => select(lastPerStep(rows).at(-1));
         legend.append(label);
       }
     }
-    const vertical = (at) => `M${at} ${top}V${bottom}`;
-    for (const { attempt, position, points } of primary) {
+    const vertical = (at) => [{ top, bottom }, ...panels].map((frame) => `M${at} ${frame.top}V${frame.bottom}`).join('');
+    const cross = svg('path', { class: 'crosshair', visibility: 'hidden' });
+    const move = (at) => {
+      cross.setAttribute('d', vertical(x(at)));
+      cross.setAttribute('visibility', 'visible');
+    };
+    paintTraining(chart, primary, panels, { x, left, right, width }, move);
+    for (const { attempt, position, points, training } of primary) {
       const parent = attempt.resumed_from, at = parent && position(parent.step);
       if (Number.isFinite(at)) {
         const prior = primary.find((segment) => segment.attempt.attempt_id === parent.attempt_id)?.attempt;
@@ -193,21 +275,21 @@ export function drawSeries(container, chains, options = {}) {
         chart.append(svg('path', { d: vertical(x(at)), class: 'history-marker resume-mark', tabindex: 0,
           'data-tooltip': `Resumed from step ${parent.step} · attempt ${parent.attempt_id}${pause >= 0 ? ` · ${fmt.oneDecimal(pause)} min paused` : ''}` }));
       }
-      if (options.expanded && points.length) {
-        const positions = points.filter((point) => !point.abandoned && Number.isFinite(point.x)).map(({ x }) => x);
+      if (options.expanded) {
+        const positions = [...points, ...training].filter((point) => !point.abandoned && Number.isFinite(point.x)).map(({ x }) => x);
         const start = x(Math.min(...positions)), end = x(Math.max(...positions));
         if (Number.isFinite(start) && Number.isFinite(end)) {
           const tooltip = `Attempt ${attempt.attempt_id} · ${attempt.diagnostics?.failure ?? attempt.status}`;
           const link = svg('a', { href: options.attemptLink(attempt), 'aria-label': tooltip, 'data-tooltip': tooltip });
           link.onclick = (event) => { event.preventDefault(); options.openAttempt(attempt); };
-          link.append(svg('rect', { x: start, y: bottom + 6, width: Math.max(3, end - start), height: 8,
+          link.append(svg('rect', { x: start, y: (panels.at(-1)?.bottom ?? bottom) + 6, width: Math.max(3, end - start), height: 8,
             class: `attempt-strip outcome-${attempt.status}` }));
           chart.append(link);
         }
       }
     }
-    const cross = svg('path', { class: 'crosshair', visibility: 'hidden' });
     chart.prepend(svg('rect', { class: 'plot-frame', x: left, y: top, width: right - left, height: bottom - top }), overlay);
+    if (!displayed.length) chart.append(svg('text', { x: left + 10, y: top + 19 }, 'No evaluation scores recorded.'));
     chart.append(cross);
     const ordered = [...primaryDrawn].sort((a, b) => a.x - b.x);
     overlay.onpointermove = overlay.onclick = (event) => {
@@ -231,19 +313,24 @@ export function drawSeries(container, chains, options = {}) {
       cross.setAttribute('visibility', 'hidden');
       document.getElementById('chart-tip').hidden = true;
     };
-    if (options.runLink) legend.append(element('span', primary.at(-1).attempt.label));
-    if (options.expanded || options.runLink) legend.append(element('a', options.expanded ? 'Evaluations for selected step' : 'Open run page'));
-    if (options.runLink) legend.lastChild.href = options.runLink(primary.at(-1).attempt);
-    figures.replaceChildren(chart, legend);
+    const action = element('a', options.expanded ? 'Evaluations for selected step' : 'Open run page');
+    if (options.runLink) {
+      action.href = options.runLink(primary.at(-1).attempt);
+      legend.append(action, element('span', primary.at(-1).attempt.label));
+    }
+    if (options.expanded && displayed.length) legend.append(action);
+    const isMini = primaryDrawn.some((point) => mini(point) && !final(point));
+    figures.replaceChildren(...(options.runLink ? [element('h3', `${options.presetTitle} · ${isMini ? 'mini-lite score' : 'evaluation scores'} over steps`),
+      element('p', isMini ? 'Mean benchmark primary score (%)' : 'Evaluation score (%)', { class: 'note' })] : []), chart, legend);
     function focus(point, event) {
       if (!point) return;
-      cross.setAttribute('d', vertical(x(point.x)));
-      cross.setAttribute('visibility', 'visible');
+      move(point.x);
       const first = summary.find((row) => seriesKey(row) === seriesKey(point) && row.comparability === point.comparability
         && !row.abandoned && complete(row));
-      const gain = first && complete(point) ? ` · Gain ${fmt.pct(point.value - first.value)}` : '';
+      const gain = first && complete(point) ? ` · Change ${change(point.value - first.value)}` : '';
       const units = point.n_expected != null ? `\n${point.n_scored ?? '—'} of ${point.n_expected} ${point.metric === 'benchmark_mean' ? 'benchmarks' : 'graded'}` : '';
-      showTooltip(chart, `Step ${point.step} · ${chartLabel(point)} · ${score(point.value)}${gain}${units}${complete(point) ? '' : ' · Incomplete'}`,
+      const detail = suiteDetail(point);
+      showTooltip(chart, `Step ${point.step} · ${chartLabel(point)} · ${score(point.value)}${gain}${units}${complete(point) ? '' : ' · Incomplete'}${detail ? `\n${detail}` : ''}`,
         event.clientX, event.clientY);
       if (event.type === 'click' || event.type === 'keydown') select(point);
     }
@@ -251,7 +338,7 @@ export function drawSeries(container, chains, options = {}) {
       if (!point) return;
       selected = point;
       if (!options.expanded) return;
-      legend.lastChild.href = linkEvals(point.attempt, point.step);
+      action.href = linkEvals(point.attempt, point.step);
       if (!pending) requestAnimationFrame(() => setTimeout(() => renderBenchmarks(point), 0));
     }
     function renderBenchmarks(point) {
@@ -259,10 +346,14 @@ export function drawSeries(container, chains, options = {}) {
       const rows = primary.flatMap(({ attempt }) => attempt.evals.filter((row) => row.benchmark && row.suite === point.suite
         && row.panel === point.panel && (attempt.through_step == null || row.step <= attempt.through_step))
         .map((row) => ({ ...row, attempt })));
-      const columns = [['Benchmark', (row) => row.entries[0].benchmark], ['Trend'], ['First', (row) => row.first?.value],
-        ['Highest', (row) => row.best?.value], ['Selected step', (row) => row.current?.value], ['Change', (row) => row.delta],
+      if (!rows.length) {
+        benchmarkView.replaceChildren(element('p', 'No benchmark scores recorded for this series.', { class: 'note' }));
+        return;
+      }
+      const columns = [['Benchmark', (row) => row.entries[0].benchmark], ['Selected step', (row) => row.current?.value],
+        ['Trend'], ['Change', (row) => row.delta],
         ['Coverage', (row) => row.current?.n_expected ? (row.current.n_scored ?? 0) / row.current.n_expected : null],
-        ['Truncation', (row) => row.current?.truncated]];
+        ['First', (row) => row.first?.value], ['Highest', (row) => row.best?.value], ['Truncation', (row) => row.current?.truncated]];
       const redraw = (choice) => {
         if (typeof choice === 'object') { benchmark = choice; render(); return; }
         direction = sort === choice ? -direction : 1;
@@ -272,24 +363,9 @@ export function drawSeries(container, chains, options = {}) {
       redraw.sort = sort;
       redraw.direction = direction;
       benchmarks(benchmarkView, [...groupBy(rows, (row) => row.benchmark).values()], point,
-        columns.filter(([label]) => label !== 'Trend' || rows.length), redraw, width);
+        columns, redraw);
     }
-    if (options.expanded && summary.length) {
-      const summaries = [...groupBy(summary, seriesKey).values()].map(lastPerStep);
-      const scoreTiles = summaries.flatMap((points) => {
-        const finished = points.filter(complete);
-        if (!finished.length) return [];
-        const latest = finished.at(-1), comparable = finished.filter((point) => point.comparability === latest.comparability);
-        const best = comparable.reduce((a, b) => a.value >= b.value ? a : b);
-        return [tile(`Latest complete · ${chartLabel(latest)}`, score(latest.value),
-          `Step ${latest.step} · Δ ${fmt.score(latest.value - comparable[0].value)}`),
-        tile(`Highest complete pooled score · ${chartLabel(best)}`, score(best.value), `Step ${best.step}`)];
-      });
-      const reserved = primary.map(({ attempt }) => h100Hours(attempt.compute, attempt.compute?.reserved_gpu_hours)).filter(Number.isFinite);
-      tiles.replaceChildren(...scoreTiles,
-        tile('Reserved H100-h', fmt.number(reserved.length ? reserved.reduce((a, b) => a + b) : null)),
-        tile('Evaluated steps', String(new Set(summary.filter((point) => !point.abandoned).map(({ step }) => step)).size),
-          `${summaries.flat().filter((point) => !complete(point)).length} incomplete rounds`));
+    if (options.expanded && displayed.length) {
       select(ordered.find((point) => selected && seriesKey(point) === seriesKey(selected) && point.step === selected.step)
         ?? ordered.at(-1) ?? displayed.at(-1));
       showBenchmarks = () => select(selected);
