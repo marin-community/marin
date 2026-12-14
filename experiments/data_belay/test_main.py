@@ -44,7 +44,7 @@ def test_a_gb200_run_trains_the_same_budget_as_an_h100_run_on_the_gb200_cluster_
 
     assert params["output_path"] == f"{RUNS_ROOT}/dbelay-main-d768-control-gb200-s3"
     assert (params["accelerator"], params["target_cluster"]) == ("GB200", "cw-us-east-08a")
-    assert params["wandb_project"] == "data-belay"
+    assert params["wandb_project"] == "belay-data"
     gb200, h100 = (
         launch.build_h100_ladder_run(run_id="r", size="d768", dense=True, version=LAUNCH_VERSION, accelerator=node)
         for node in (launch.Accelerator.GB200, launch.Accelerator.H100)

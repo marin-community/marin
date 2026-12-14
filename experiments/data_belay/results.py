@@ -19,7 +19,7 @@ from experiments.data_belay.judge import CHOICE_METRIC_PREFIX, GROUP_METRICS, gr
 # W&B projects of the runs, in lookup order. New runs log to the first. The runs of the Datakit sweep (#11582), which
 # include the shared control and the dilution references, are in the second.
 WANDB_ENTITY = "marin-community"
-WANDB_PROJECT = "data-belay"
+WANDB_PROJECT = "belay-data"
 WANDB_PROJECTS = (f"{WANDB_ENTITY}/{WANDB_PROJECT}", f"{WANDB_ENTITY}/marin_moe")
 # Run ids start with this, apart from the runs that trained the Belay `vanilla` model.
 RUN_PREFIX = "dbelay-main"
