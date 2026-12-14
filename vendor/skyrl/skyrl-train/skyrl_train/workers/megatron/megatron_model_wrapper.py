@@ -301,7 +301,9 @@ class MegatronModelWrapper:
         dense, mask_BS = dense_replay_targets(rollout_routed_experts, batch_size, seq_len, num_actions)
         prediction_BS = torch.zeros_like(mask_BS)
         prediction_window = slice(seq_len - num_actions - 1, seq_len - 1)
-        prediction_BS[:, prediction_window] = True
+        # A predictor belongs to the response only when its next token is real.
+        # Packing by the predictor's own attention bit retains the final token of a short row.
+        prediction_BS[:, prediction_window] = attention_mask[:, seq_len - num_actions :]
         probe_positions = None
         if probe_row_indices is not None:
             if probe_row_indices.shape != (batch_size,):
@@ -310,6 +312,7 @@ class MegatronModelWrapper:
             probe_positions = torch.zeros((batch_size, seq_len, 2), dtype=torch.long, device=device)
             probe_positions[:, prediction_window, 0] = probe_row_indices[:, None] + 1
             probe_positions[:, prediction_window, 1] = torch.arange(1, num_actions + 1, device=device)
+            probe_positions.masked_fill_(~prediction_BS.unsqueeze(-1), 0)
 
         if self.use_sample_packing:
             # The routes tensor is ours, not the pipeline's input: always run the
