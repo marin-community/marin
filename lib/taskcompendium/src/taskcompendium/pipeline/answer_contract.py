@@ -86,12 +86,16 @@ _TAG_DEMAND = re.compile(
     re.IGNORECASE,
 )
 
+_BOXED_FAMILY = "boxed"
+_JSON_FAMILY = "json"
+_LIST_FAMILY = "list"
+
 _DEMAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("boxed", _BOXED_DEMAND),
-    ("json", _JSON_DEMAND),
+    (_BOXED_FAMILY, _BOXED_DEMAND),
+    (_JSON_FAMILY, _JSON_DEMAND),
     ("letter_marker", _LETTER_MARKER_DEMAND),
     ("fenced_code", _FENCED_CODE_DEMAND),
-    ("list", _LIST_DEMAND),
+    (_LIST_FAMILY, _LIST_DEMAND),
     ("tag", _TAG_DEMAND),
 )
 """Format families a prompt can name, with high-precision patterns that detect the demand.
@@ -120,9 +124,9 @@ def demanded_formats(task: TaskSpec) -> tuple[str, ...]:
 
 
 _AGREEING_FORMATS: dict[type, tuple[str, ...]] = {
-    Boxed: ("boxed",),
-    JsonAnswer: ("json",),
-    JsonValueAnswer: ("json",),
+    Boxed: (_BOXED_FAMILY,),
+    JsonAnswer: (_JSON_FAMILY,),
+    JsonValueAnswer: (_JSON_FAMILY,),
 }
 
 
@@ -130,16 +134,13 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
     """Require the declared answer format to agree with the format the task text demands.
 
     The check reads the format the runtime presents, so an ejection-wrapped submission counts
-    as the format it shows. ``StatedFormat`` passes by construction: it appends no instruction
-    and the source's own text owns the contract. A ``PlainText`` carrying an ``instruction``
-    passes the same way: the converter wrote that instruction to agree with the source text. A
-    concrete format passes when the text demands that family, even beside other families, or
-    demands nothing. ``PlainText`` without an instruction fails when the text names another
-    family — a list excepted, since a plain reply can be a list — because the runtime would
-    append "Give your answer as plain text." beside the
-    source's requirement. A format whose ``submission_instruction`` is empty — ``FinalAction``
-    for native-action tasks beside a tool-calling system prompt — appends nothing either, so
-    no demand can contradict it.
+    as the format it shows. A declared format passes when it appends no instruction beside
+    the task text — ``StatedFormat``, a ``PlainText`` carrying a converter-written
+    instruction, or a native action — or when the demanded family is one the declared format
+    satisfies: a concrete format satisfies the family it names, even beside other families,
+    and plain text satisfies a list. A bare ``PlainText`` fails any demand it cannot
+    satisfy, because the runtime appends "Give your answer as plain text." beside the
+    source's requirement.
     """
     answer_format = visible_format(task.answer_format)
     if isinstance(answer_format, StatedFormat):
@@ -158,7 +159,7 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
     if isinstance(answer_format, PlainText):
         # A plain reply can be a comma-separated list, so the appended plain-text
         # instruction cannot contradict a list demand.
-        demands = tuple(demand for demand in demands if demand != "list")
+        demands = tuple(demand for demand in demands if demand != _LIST_FAMILY)
         if not demands:
             return CheckResult(
                 check=CHECK_NAME, status=CheckStatus.PASS, detail="A plain reply can satisfy the demanded list"
