@@ -10,10 +10,12 @@ data-matches or compute-matches it (``--match``, default data), or sets ``--batc
 """
 
 import dataclasses
+import json
 import math
 import os
 import shlex
 import sys
+from collections.abc import Mapping
 from datetime import timedelta
 from enum import StrEnum
 
@@ -26,7 +28,7 @@ from levanter.callbacks.profiler import ProfilerConfig
 from levanter.callbacks.progress_watchdog import ProgressWatchdogConfig
 from levanter.callbacks.watch import WatchConfig
 from levanter.checkpoint import CheckpointerConfig
-from levanter.data.text.datasets import DatasetComponent, LmDataConfig
+from levanter.data.text.datasets import ConcatDatasetComponent, DatasetComponent, LmDataConfig
 from levanter.data.text.formats import TextLmDatasetFormat
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import DEFAULT_JAX_CONFIG, TrainerConfig
@@ -36,7 +38,7 @@ from marin.execution.lazy import ArtifactStep, StepContext
 from marin.experiment.cli import build_options
 from marin.experiment.namespacing import user_namespaced_name
 from marin.training.training import checkpoint_resume_paths, temporary_checkpoint_base_path
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.secrets import require_secret
 
 from experiments.datasets.eval_policy_answer_bpb import eval_policy_answer_bpb_datasets
@@ -123,6 +125,8 @@ MP_POLICY = "params=float32,compute=bfloat16,output=bfloat16"
 
 # Model geometry shared across rungs.
 SEQ_LEN = 4096
+# Sequences per block of the train mixture; a recipe's phases start on block boundaries.
+MIXTURE_BLOCK_SIZE = 2048
 SLIDING_WINDOW = 2048
 GLOBAL_EVERY = 4
 _EP_CAPACITY_FACTOR = 1.15  # receiver and sender EP capacity, kept paired.
@@ -250,6 +254,73 @@ class TrainMix:
             raise ValueError(f"mix share must be in (0, 1], got {self.share}")
 
 
+@dataclasses.dataclass(frozen=True)
+class RecipePhase:
+    """The weight of each recipe component from ``start``, a fraction of the run's steps, until the next phase."""
+
+    start: float
+    weights: Mapping[str, float]
+
+
+@dataclasses.dataclass(frozen=True)
+class TrainRecipe:
+    """Training data as named components, each one or more flat caches read as one, with a weight set per phase.
+
+    A recipe replaces the main cache; a recipe that keeps the base mix names its cache as a component.
+    """
+
+    components: Mapping[str, tuple[str, ...]]
+    phases: tuple[RecipePhase, ...]
+
+    def __post_init__(self):
+        if not self.phases or self.phases[0].start != 0.0:
+            raise ValueError("a recipe's first phase starts at 0")
+        starts = [p.start for p in self.phases]
+        if starts != sorted(set(starts)) or starts[-1] >= 1.0:
+            raise ValueError(f"phase starts must increase and stay below 1, got {starts}")
+        for phase in self.phases:
+            if unknown := phase.weights.keys() - self.components.keys():
+                raise ValueError(f"weights for unknown components: {sorted(unknown)}")
+            if any(w < 0 for w in phase.weights.values()) or sum(phase.weights.values()) <= 0:
+                raise ValueError(f"phase at {phase.start} needs nonnegative weights with a positive sum")
+
+    @classmethod
+    def read(cls, path: str) -> "TrainRecipe":
+        """A recipe from JSON: ``{"components": {name: [cache_dir, ...]}, "phases": [{"start": 0.0, "weights":
+        {name: weight}}, ...]}``."""
+        raw = json.loads(StoragePath(path).read_text())
+        return cls(
+            {name: tuple(dirs) for name, dirs in raw["components"].items()},
+            tuple(RecipePhase(float(p["start"]), {k: float(v) for k, v in p["weights"].items()}) for p in raw["phases"]),
+        )
+
+
+def _recipe_component(name: str, cache_dirs: tuple[str, ...]) -> DatasetComponent | ConcatDatasetComponent:
+    def flat(cache_dir: str, tag: str) -> DatasetComponent:
+        return DatasetComponent(
+            source=None, cache_dir=cache_dir, format=TextLmDatasetFormat(), tags=[tag], flat_cache=True
+        )
+
+    if len(cache_dirs) == 1:
+        return flat(cache_dirs[0], name)
+    return ConcatDatasetComponent(children={f"{name}/{i}": flat(d, name) for i, d in enumerate(cache_dirs)}, tags=[name])
+
+
+def _recipe_train_weights(
+    recipe: TrainRecipe, num_steps: int, batch_size: int
+) -> dict[str, float] | list[tuple[int, dict[str, float]]]:
+    """Normalized weights; one dict for a one-phase recipe, else ``(start step, weights)`` pairs on mixture-block
+    boundaries."""
+    phases = [{k: w / sum(p.weights.values()) for k, w in p.weights.items() if w > 0} for p in recipe.phases]
+    if len(phases) == 1:
+        return phases[0]
+    step_multiple = MIXTURE_BLOCK_SIZE // math.gcd(MIXTURE_BLOCK_SIZE, batch_size)
+    starts = [round(p.start * num_steps / step_multiple) * step_multiple for p in recipe.phases]
+    if len(set(starts)) != len(starts) or starts[-1] >= num_steps:
+        raise ValueError(f"phase starts {starts} collide on mixture-block boundaries of {step_multiple} steps")
+    return list(zip(starts, phases, strict=True))
+
+
 def _flat_cache_data_config(
     *,
     ctx: StepContext,
@@ -257,8 +328,12 @@ def _flat_cache_data_config(
     tokenizer: str,
     train_cache_dir: str,
     mix: TrainMix | None = None,
+    recipe: TrainRecipe | None = None,
+    num_steps: int,
+    batch_size: int,
 ) -> LmDataConfig:
-    """Straight-through training on one pre-built flat cache, or two at constant shares (``mix``).
+    """Straight-through training on one pre-built flat cache, or two at constant shares (``mix``), or on a recipe's
+    components instead (``recipe``).
 
     Mirrors the Harrier config's validation wiring, with constant weights -- no mixture phases, no simulated
     epoching. ``mix`` adds a second flat cache at a constant share of the batches; it repeats from its start if it
@@ -274,7 +349,11 @@ def _flat_cache_data_config(
             flat_cache=True,
         )
     }
-    weights = {"train": 1.0}
+    weights: dict[str, float] = {"train": 1.0}
+    if recipe is not None:
+        if mix is not None:
+            raise ValueError("a recipe replaces the main cache and its mix; give one of them")
+        components = {name: _recipe_component(name, dirs) for name, dirs in recipe.components.items()}
     if mix is not None:
         components["mix"] = DatasetComponent(
             source=None, cache_dir=mix.cache_dir, format=TextLmDatasetFormat(), tags=["mix"], flat_cache=True
@@ -287,13 +366,23 @@ def _flat_cache_data_config(
     collisions = components.keys() & val_components.keys()
     if collisions:
         raise ValueError(f"validation components collide with the training component: {sorted(collisions)}")
-    train_weights = {**weights, **{name: 0.0 for name in val_components}}
+    val_zero = {name: 0.0 for name in val_components}
+    if recipe is not None:
+        recipe_weights = _recipe_train_weights(recipe, num_steps, batch_size)
+        train_weights = (
+            {**recipe_weights, **val_zero}
+            if isinstance(recipe_weights, dict)
+            else [(start, {**w, **val_zero}) for start, w in recipe_weights]
+        )
+    else:
+        train_weights = {**weights, **val_zero}
     return LmDataConfig(
         tokenizer=tokenizer,
         cache_dir=None,
         components={**components, **val_components},
         train_weights=train_weights,
         auto_build_caches=False,
+        mixture_block_size=MIXTURE_BLOCK_SIZE,
     )
 
 
@@ -324,6 +413,7 @@ def build_h100_ladder_run(
     seed: int = 0,
     output_path: str | None = None,
     mix: TrainMix | None = None,
+    recipe: TrainRecipe | None = None,
     eval_policy_answer_bpb: bool = False,
     accelerator: Accelerator = Accelerator.H100,
 ) -> ArtifactStep[ThroughputResult]:
@@ -447,7 +537,14 @@ def build_h100_ladder_run(
             ),
         )
         data = _flat_cache_data_config(
-            ctx=ctx, validation=validation, tokenizer=tokenizer, train_cache_dir=train_cache_dir, mix=mix
+            ctx=ctx,
+            validation=validation,
+            tokenizer=tokenizer,
+            train_cache_dir=train_cache_dir,
+            mix=mix,
+            recipe=recipe,
+            num_steps=num_steps,
+            batch_size=batch_size,
         )
         return GrugRunConfig(
             model=model,
@@ -584,6 +681,11 @@ def _submit_to_cluster(
 @click.option("--mix-cache", default=None, help="Second flat train cache that gets --mix-share of the training tokens.")
 @click.option("--mix-share", type=float, default=None, help="Share of the training tokens from --mix-cache, in (0, 1].")
 @click.option(
+    "--recipe",
+    default=None,
+    help="JSON recipe (TrainRecipe.read) of weighted flat-cache components that replaces the main cache.",
+)
+@click.option(
     "--eval-policy-answer-bpb",
     is_flag=True,
     help="Also score gold-answer BPB on the Eval Policy benchmarks (experiments.datasets.eval_policy_answer_bpb).",
@@ -634,6 +736,7 @@ def main(
     output_path: str | None,
     mix_cache: str | None,
     mix_share: float | None,
+    recipe: str | None,
     eval_policy_answer_bpb: bool,
     priority: str,
     accelerator: str,
@@ -670,6 +773,7 @@ def main(
         seed=seed,
         output_path=output_path,
         mix=mix,
+        recipe=None if recipe is None else TrainRecipe.read(recipe),
         eval_policy_answer_bpb=eval_policy_answer_bpb,
         accelerator=Accelerator(accelerator),
     )

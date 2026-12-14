@@ -20,7 +20,7 @@ from iris.cluster.types import JobCategory
 from levanter.tokenizers import load_tokenizer
 from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from rigging.filesystem.storage_path import prefix_join
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.data_belay.datakit import MIN_TOP_RUNG, datakit_intake
 from experiments.data_belay.intake import MAX_EPOCHS, DatasetRequest, IntakeReport, run_intake
@@ -59,6 +59,7 @@ from experiments.grug.fast_track.launch import (
     SEQ_LEN,
     V16384_TOKENIZER,
     Accelerator,
+    TrainRecipe,
     baseline_steps,
     h100_ladder_rung,
 )
@@ -349,6 +350,11 @@ def prepare_datakit(
     default=None,
     help="The cache path that `prepare` printed; omit for the control. It names the runs and sets the share.",
 )
+@click.option(
+    "--recipe",
+    default=None,
+    help="A TrainRecipe JSON that replaces the base mix; its file name, without .json, is the run label.",
+)
 @click.option("--num-steps", type=int, default=None, help="Smoke run of this many steps; the run id gets -smoke<N>.")
 @click.option(
     "--accelerator",
@@ -363,6 +369,7 @@ def train(
     rung: str,
     seed: int,
     mix_cache: str | None,
+    recipe: str | None,
     num_steps: int | None,
     accelerator: str,
     submit: bool,
@@ -373,7 +380,14 @@ def train(
     # Without --tracking-category the launcher tags the run pre-training.
     flags = ["--eval-policy-answer-bpb", *_tracking_flags(tracking_category, tracking_gh_issue)]
     node = Accelerator(accelerator)
-    if mix_cache is None:
+    if mix_cache is not None and recipe is not None:
+        raise click.UsageError("--mix-cache and --recipe exclude each other")
+    if recipe is not None:
+        configure_coreweave_s3()
+        TrainRecipe.read(recipe)
+        run_id = treatment_run_id(rung, arm_label(StoragePath(recipe).name.removesuffix(".json"), node), seed)
+        flags += ["--recipe", recipe]
+    elif mix_cache is None:
         run_id = treatment_run_id(rung, arm_label("control", node), seed)
     else:
         configure_coreweave_s3()
