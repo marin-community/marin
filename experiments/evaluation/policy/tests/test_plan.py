@@ -71,13 +71,51 @@ def test_output_limit_exceeding_context_is_rejected_for_baseline(qwen):
         select_evaluations(policy, qwen, baseline=True)
 
 
-def test_server_groups_split_only_on_distinct_judge_keys():
+def test_server_groups_split_agent_workloads_and_distinct_judge_keys():
     other_key = with_run_overrides(EVALUATIONS["olympiadbench"], judge_api_key=("env:OTHER",))
+    agent_with_key = with_run_overrides(EVALUATIONS["ds-1000-local"], judge_api_key=("env:AGENT",))
+    agent_other_key = with_run_overrides(EVALUATIONS["bfclparity-pi"], judge_api_key=("env:OTHER",))
     groups = {
-        tuple(evaluation.name for evaluation in group)
-        for group in server_groups([EVALUATIONS["gsm8k-0shot"], EVALUATIONS["financebench"], other_key])
+        (group.agent, tuple(evaluation.name for evaluation in group.evaluations))
+        for group in server_groups(
+            [
+                EVALUATIONS["gsm8k-0shot"],
+                EVALUATIONS["financebench"],
+                other_key,
+                EVALUATIONS["swebench-verified"],
+                agent_with_key,
+                agent_other_key,
+            ],
+            agent_evaluations={"swebench-verified", "ds-1000-local", "bfclparity-pi"},
+        )
     }
-    assert groups == {("gsm8k-0shot", "financebench"), ("olympiadbench",)}
+    assert groups == {
+        (False, ("gsm8k-0shot", "financebench")),
+        (False, ("olympiadbench",)),
+        (True, ("swebench-verified", "ds-1000-local")),
+        (True, ("bfclparity-pi",)),
+    }
+
+
+def test_plan_launch_separates_agent_and_non_agent_servers_with_distinct_concurrency(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    policy = replace(POLICY, evaluations_per_server=5, agent_evaluations_per_server=3)
+    launch_plan = plan_launch(
+        policy,
+        qwen,
+        baseline=True,
+        checkout=HEAD_CHECKOUT,
+        evaluations={"math500", "gsm8k-0shot", "swebench-verified", "ds-1000-local"},
+        records_prefix=records,
+    )
+    by_evals = {
+        frozenset(evaluation.identity.eval_ref.name for evaluation in batch.evaluations): batch.max_concurrent
+        for batch in launch_plan.batches
+    }
+    assert by_evals == {
+        frozenset({"math500", "gsm8k-0shot"}): 5,
+        frozenset({"swebench-verified", "ds-1000-local"}): 3,
+    }
 
 
 def test_run_id_round_trips_clean_and_dirty_checkouts():
