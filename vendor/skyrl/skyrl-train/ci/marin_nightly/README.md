@@ -8,7 +8,7 @@ root environment.
 | file | role |
 | --- | --- |
 | `run_opd_h100.sh` | run synchronous OPD with separate policy, rollout, and teacher roles |
-| `run_grug_megatron.sh` | run the softmax kernel, Grug parity/training/serving, and worker-batch gates on four H100s |
+| `run_grug_megatron.sh` | run softmax kernel, Grug parity, training, serving, sampler–trainer agreement, and worker-batch gates on four H100s |
 | `run_cat_count_opd_h100.sh` | run CatCount distillation with a synthetic teacher on four H100s |
 | `gate.py` | score a training run against its spec |
 | `specs/cat-count-canary-qwen2.5-0.5b-async.json` | CatCount sampled learning and per-step mechanism requirements |
@@ -83,5 +83,6 @@ python3 skyrl-train/ci/marin_nightly/gate.py \
 
 Submit `run_grug_megatron.sh` from your local checkout with
 [Iris](../../../../../docs/dev-guide/skyrl.md#expert-block-weight-sync-placement).
-By default it runs `tests/gpu/test_grug_megatron.py`, the Levanter parity oracle, and the
-two-GPU CP2 FlashAttention forward/backward smoke with the frozen Megatron runtime.
+The default lane covers the softmax kernel, Grug and Hero training, Levanter parity, CP2
+FlashAttention forward/backward, and Grug sampler–trainer agreement with the frozen Megatron runtime.
+See [SkyRL CI checks](../../../../../docs/dev-guide/skyrl.md#ci-checks).
