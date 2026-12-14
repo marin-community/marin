@@ -6,6 +6,7 @@
 import asyncio
 import hashlib
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
@@ -84,7 +85,14 @@ def _multi_turn_metrics(batch: OnlineBatch, histories: list[list[tuple[int, int]
     }
 
 
-def _rollout_metrics(batch: OnlineBatch, spans) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
+@dataclass(frozen=True)
+class _RolloutMetrics:
+    ages: np.ndarray
+    lengths: np.ndarray
+    metrics: dict[str, float]
+
+
+def _rollout_metrics(batch: OnlineBatch, spans) -> _RolloutMetrics:
     turn_metrics = _multi_turn_metrics(batch, spans) if spans is not None else {}
     # Tool responses are part of the attention context. Only model actions
     # have a sampling policy, so exclude observations from policy-age metrics.
@@ -103,7 +111,7 @@ def _rollout_metrics(batch: OnlineBatch, spans) -> tuple[np.ndarray, np.ndarray,
             "rollout/current_token_fraction": float(np.mean(ages == 0)),
         }
     )
-    return ages, lengths, turn_metrics
+    return _RolloutMetrics(ages=ages, lengths=lengths, metrics=turn_metrics)
 
 
 class MochiTrainer(RayPPOTrainer):
@@ -154,11 +162,11 @@ class MochiTrainer(RayPPOTrainer):
         training_input.metadata["pad_size"] = 0
         return training_input
 
-    def _acknowledge_update(self, status, batch: OnlineBatch, ages: np.ndarray, lengths: np.ndarray) -> None:
+    def _acknowledge_update(self, status, batch: OnlineBatch, rollout: _RolloutMetrics) -> None:
         if (
             status["step"] != self.global_step
-            or status["nonpadding"] != lengths.sum()
-            or status["trained_tokens"] != ages.size
+            or status["nonpadding"] != rollout.lengths.sum()
+            or status["trained_tokens"] != rollout.ages.size
         ):
             raise RuntimeError(f"Native acknowledgment differs from admitted batch at {self.global_step}")
         if status["replayed_tokens"] != batch.captured_tokens:
@@ -184,13 +192,13 @@ class MochiTrainer(RayPPOTrainer):
             )
         if self.cfg.generator.sampling_params.logprobs and any(row.score_topk_indices is None for row in batch.rows):
             raise ValueError("Missing behavior candidates for score centering")
-        ages, lengths, turn_metrics = _rollout_metrics(batch, data.metadata.get("response_turn_spans"))
+        rollout = _rollout_metrics(batch, data.metadata.get("response_turn_spans"))
         if step_wall is not None:
             step_wall.start("policy_training")
         with Timer("train_critic_and_policy", self.all_timings), critical_phase("train_step", self.global_step):
             status, actions = await asyncio.to_thread(self.policy_model.train_batch, batch, self.global_step)
-        self._acknowledge_update(status, batch, ages, lengths)
-        self.all_metrics.update(turn_metrics)
+        self._acknowledge_update(status, batch, rollout)
+        self.all_metrics.update(rollout.metrics)
         with Timer("policy_metrics", self.all_timings):
             diagnostics = await asyncio.to_thread(
                 policy_metrics,

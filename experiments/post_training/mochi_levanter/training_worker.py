@@ -5,6 +5,7 @@
 
 import logging
 import time
+from dataclasses import dataclass
 
 import draccus
 import jax
@@ -81,7 +82,14 @@ def _put_rank(batch: PackedBatch, mesh: Mesh) -> PackedBatch:
     return jax.tree.map(place, batch)
 
 
-def _global_token_counts(batch: PackedBatch) -> tuple[int, int, int]:
+@dataclass(frozen=True)
+class _TokenCounts:
+    tokens: int
+    trained_tokens: int
+    longest_document: int
+
+
+def _global_token_counts(batch: PackedBatch) -> _TokenCounts:
     counts = process_allgather(
         np.array(
             [
@@ -95,9 +103,11 @@ def _global_token_counts(batch: PackedBatch) -> tuple[int, int, int]:
     )
     if not counts[:, 2].any() or counts[:, 3].any():
         raise ValueError("The global batch needs finite nonnegative loss weights and a positive denominator")
-    tokens = int(counts[:, 0].sum())
-    trained_tokens = int(counts[:, 2].sum())
-    return tokens, trained_tokens, int(counts[:, 1].max())
+    return _TokenCounts(
+        tokens=int(counts[:, 0].sum()),
+        trained_tokens=int(counts[:, 2].sum()),
+        longest_document=int(counts[:, 1].max()),
+    )
 
 
 def _record_device_memory(step: int, memory: dict[str, int]) -> None:
@@ -121,11 +131,10 @@ def _update_report(
     batch: PackedBatch,
     *,
     timings: tuple[float, float, float | None],
-    counts: tuple[int, int, int],
+    counts: _TokenCounts,
     memory: dict[str, int],
 ) -> dict[str, float]:
     compile_time, elapsed, recovery_time = timings
-    tokens, trained_tokens, longest_document = counts
     peak = memory["peak_bytes_in_use"] / 1024**3
     stats = process_allgather(np.asarray([compile_time, elapsed, peak, recovery_time or 0.0], np.float32))
     compile_seconds, update_seconds, peak_gib, recovery_seconds = map(float, stats.max(axis=0))
@@ -137,19 +146,19 @@ def _update_report(
         "replayed_tokens": int(metrics["replayed_tokens"]),
         "dropped": int(np.asarray(metrics["dropped"]).sum(dtype=np.int64)),
         "loss_tokens": float(metrics["loss_tokens"]),
-        "nonpadding": tokens,
-        "trained_tokens": trained_tokens,
-        "longest_document": longest_document,
+        "nonpadding": counts.tokens,
+        "trained_tokens": counts.trained_tokens,
+        "longest_document": counts.longest_document,
         "microbatches": int(batch.tokens.shape[0]),
         "peak_gib": peak_gib,
         "compile_seconds": compile_seconds,
         "update_seconds": update_seconds,
-        "tokens_per_second": tokens / update_seconds,
-        "trained_tokens_per_second": trained_tokens / update_seconds,
+        "tokens_per_second": counts.tokens / update_seconds,
+        "trained_tokens_per_second": counts.trained_tokens / update_seconds,
     }
     if recovery_time is not None:
         report.update(continuation_verified=1, recovery_seconds=recovery_seconds)
-    if report["loss_tokens"] != trained_tokens:
+    if report["loss_tokens"] != counts.trained_tokens:
         raise RuntimeError(f"Native PPO loss denominator differs from the count of trainable actions: {report}")
     if report["dropped"] or not np.isfinite(list(report.values())).all() or report["grad_norm"] <= 0:
         raise RuntimeError(f"Invalid PPO update at step {report['step']}: {report}")
