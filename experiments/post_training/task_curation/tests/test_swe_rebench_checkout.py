@@ -10,6 +10,7 @@ import os
 import shlex
 import subprocess
 import tomllib
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,7 +19,12 @@ import pyarrow.parquet as pq
 import pytest
 from pydantic import ValidationError
 
-from experiments.post_training.task_curation.datasets.swe_rebench_v2 import checkout, repair_release, sealed
+from experiments.post_training.task_curation.datasets.swe_rebench_v2 import (
+    checkout,
+    grader_warmup,
+    repair_release,
+    sealed,
+)
 
 PROJECT_URL = "https://github.com/vaskoz/dailycodingproblem-go"
 IMAGE = "cr.hf.co/open-athena/swe-rebench-go@sha256:" + "1" * 64
@@ -47,7 +53,16 @@ def _legacy_setup_command(base: str, url: str = PROJECT_URL) -> str:
         f"chmod -R 777 /testbed\ncd /testbed\n"
         f"git reset --hard {base}\ngit remote remove origin"
     )
-    return shlex.join(["bash", "-c", "set -eu\n" + original + "\nprintf '%s' \"done\""])
+    return shlex.join(["bash", "-c", "set -eu\n" + original + '\ncontrol_python=""\nprintf \'%s\' "done"'])
+
+
+def _source_input(test_command: str, test_env: str = "") -> str:
+    native_test = (
+        f"#!/bin/bash\nTEST_FILES=(t)\n{test_env}"
+        f"IFS= read -r -d '' HARBOR_TEST_CMD <<'HARBOR_TEST_CMD_EOF'\n{test_command}\nHARBOR_TEST_CMD_EOF\n"
+    )
+    source_input = {"contract": {"grader_uid": 10002}, "tests": {"test.sh": native_test.encode().hex()}}
+    return base64.b64encode(zlib.compress(json.dumps(source_input).encode())).decode()
 
 
 def _archived_task(base: str, *, setup_command: str | None = None) -> dict:
@@ -83,6 +98,10 @@ def _archived_task(base: str, *, setup_command: str | None = None) -> dict:
                 "kind": "inline_file",
                 "content_base64": base64.b64encode(b"#!/bin/bash\necho 1 > /logs/verifier/reward.txt\n").decode(),
             },
+        },
+        {
+            "path": grader_warmup.SOURCE_INPUT,
+            "source": {"kind": "inline_file", "content_base64": _source_input("true")},
         },
     ]
     return {
@@ -256,7 +275,12 @@ def test_sealed_task_lowers_already_repaired_wrapper_idempotently():
     lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
     repaired_row = repair_release.repaired_row(_release_row(legacy_wrapper))
     lowered_again = sealed.sealed_task(repaired_row["task_spec"])
-    assert lowered_again.environment_requirements.setup_commands == lowered.environment_requirements.setup_commands
+    test = grader_warmup.native_grader_test(legacy_wrapper)
+    warmed = tuple(
+        grader_warmup.warmed_bash_setup(c, test) if c.startswith("bash -c") else c
+        for c in lowered.environment_requirements.setup_commands
+    )
+    assert lowered_again.environment_requirements.setup_commands == warmed
 
 
 @pytest.mark.parametrize(
@@ -300,3 +324,28 @@ def test_repaired_bash_setup_preserves_unrelated_fixture_clone():
         f"git fetch --no-write-fetch-head --no-recurse-submodules {PROJECT_URL} {base}:refs/heads/base"
         in repaired_with_dep
     )
+
+
+def test_grader_warmup_runs_the_test_command_as_the_grader_in_a_workspace_copy(tmp_path, monkeypatch):
+    workspace = tmp_path / "testbed"
+    workspace.mkdir()
+    (workspace / "source").write_text("base\n")
+    report = tmp_path / "report"
+    test_command = (
+        f"""printf '%s|%s|%s|%s' "$HOME" "$(cat source)" "$TEST_ENV" 'quoted "$x"' > {report} && touch created"""
+    )
+    content = _source_input(test_command, "export TEST_ENV='a b'\n")
+    task = {"resources": {"verifier": [{"path": grader_warmup.SOURCE_INPUT, "source": {"content_base64": content}}]}}
+    monkeypatch.setattr(grader_warmup, "TESTBED", str(workspace))
+    # setpriv needs root; the stub drops its options and runs the command as the current user.
+    stub = 'setpriv() { while [ "${1#--}" != "$1" ]; do shift; done; "$@"; }\nexport -f setpriv\n'
+    script = stub + grader_warmup.warmup_script(grader_warmup.native_grader_test(task))
+
+    cargo_home = tmp_path / "cargo"
+    cargo_home.mkdir()
+    env = {**os.environ, "CARGO_HOME": str(cargo_home)}
+    subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], check=True, capture_output=True, env=env)
+
+    assert report.read_text() == f'{grader_warmup.GRADER_HOME}|base|a b|quoted "$x"'
+    assert sorted(p.name for p in workspace.iterdir()) == ["source"]
+    assert (cargo_home / "config.toml").read_text() == "[net]\noffline = true\n"

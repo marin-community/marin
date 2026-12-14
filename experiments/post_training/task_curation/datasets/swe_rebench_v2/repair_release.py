@@ -17,13 +17,20 @@ import tomlkit
 from taskcompendium.models import TaskSpec
 
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import repaired_bash_setup
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_warmup import (
+    native_grader_test,
+    warmed_bash_setup,
+)
 
 # open-athena/swe-rebench-v2-1-repaired-release-20261211-v1 @ 2e60e03b38381e916f7a57c05b25e4ce5d98de9c
 SOURCE_SHA256 = "cd7c5bfbf64cf3ad692c33dab0e1c70943c4a5c2d7c6ab80948583d70b3fa30c"
 
 
 def repaired_row(row: dict) -> dict:
-    """Rewrite the solver and archived Harbor setup together, preserving the native harness contract."""
+    """Rewrite the solver and archived Harbor setup together, preserving the native harness contract.
+
+    The rewritten setup fetches only the base checkout and fills the grader's dependency caches online.
+    """
     encoded = row["task_spec"]
     if hashlib.sha256(encoded.encode()).hexdigest() != row["task_sha256"]:
         raise ValueError(f"Task checksum mismatch at {row['path']}")
@@ -35,7 +42,7 @@ def repaired_row(row: dict) -> dict:
     setup = config["environment"]["setup"]
     if setup["command"] != command:
         raise ValueError(f"Archived setup differs from the solver command at {row['path']}")
-    repaired = repaired_bash_setup(command)
+    repaired = warmed_bash_setup(repaired_bash_setup(command), native_grader_test(task))
     setup["command"] = repaired
     source["content_base64"] = base64.b64encode(config.as_string().encode()).decode()
     task["environment_requirements"]["setup_commands"] = [repaired]
