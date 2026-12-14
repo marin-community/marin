@@ -179,10 +179,20 @@ def cli() -> None:
 @click.option("--out", required=True, help="Where to write the conditional model and the fine-tune log.")
 @click.option("--lr", type=float, default=1e-4, show_default=True)
 @click.option("--steps", type=int, default=600, show_default=True)
-def finetune(run_output: str, rung: str, out: str, lr: float, steps: int) -> None:
+@click.option(
+    "--tasks",
+    default=",".join(t.name for t in TARGET_TASKS),
+    show_default=True,
+    help="Comma-separated target tasks that the fine-tune trains and stops on.",
+)
+def finetune(run_output: str, rung: str, out: str, lr: float, steps: int, tasks: str) -> None:
     """Fine-tune the prior run on the A1 answers; save the step with the lowest A2 loss."""
+    names = set(tasks.split(","))
+    unknown = names - {t.name for t in TARGET_TASKS}
+    if unknown:
+        raise click.BadParameter(f"unknown tasks {sorted(unknown)}")
     tokenizer = load_tokenizer(V16384_TOKENIZER)
-    rows = [r for r in target_rows(PromptFormat.MAIN) if len(r.tokens) <= FINETUNE_LEN]
+    rows = [r for r in target_rows(PromptFormat.MAIN) if len(r.tokens) <= FINETUNE_LEN and r.task in names]
     by_split = {s: [r for r in rows if r.split == s] for s in ("A1", "A2", "B")}
     by_task = {t.name: [r for r in by_split["A1"] if r.task == t.name] for t in TARGET_TASKS}
     by_task = {name: task_rows for name, task_rows in by_task.items() if task_rows}
@@ -217,7 +227,9 @@ def finetune(run_output: str, rung: str, out: str, lr: float, steps: int) -> Non
     eqx.tree_serialise_leaves(buffer, best[2])
     StoragePath(prefix_join(out, CONDITIONAL_FILE)).write_bytes(buffer.getvalue())
     StoragePath(prefix_join(out, "finetune_log.json")).write_text(
-        json.dumps({"run_output": run_output, "lr": lr, "best_step": best[1], "log": log}, indent=1)
+        json.dumps(
+            {"run_output": run_output, "lr": lr, "tasks": sorted(names), "best_step": best[1], "log": log}, indent=1
+        )
     )
 
 
