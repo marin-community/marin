@@ -462,7 +462,6 @@ function renderPlots(history) {
     const previous = branch.value;
     branch.replaceChildren(...branches.map((key) => new Option(key)));
     if (branches.includes(previous)) branch.value = previous;
-    $('control-branch-label').hidden = branches.length === 1;
     plotted = { history, preset, controls, charts: new Map() };
     root.replaceChildren();
   }
@@ -481,6 +480,8 @@ function renderPlots(history) {
   for (const [key, value] of Object.entries({ axis, hours }))
     document.querySelectorAll(`[data-${key}]`).forEach((button) => { button.ariaPressed = String(button.dataset[key] === value); });
   $('progress-panel').querySelector('[data-axis=step]').hidden = detailed;
+  $('show-branches').closest('label').hidden = axis === 'step';
+  $('control-branch-label').hidden = axis === 'step' || branch.options.length < 2;
   const selected = controls.get(branch.value) ?? [];
   const options = { family, trend: detailed ? trend : null, openVersion, controlBranch: branch.value, showAll, showBranches,
     route: (run) => route(run, params),
