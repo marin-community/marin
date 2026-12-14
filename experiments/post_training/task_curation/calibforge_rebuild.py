@@ -201,6 +201,17 @@ AGENT_PATH = "/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/
 pip and uv resolve outside the verifier tree."""
 TEST_WRAPPER_PATH = "test.sh"
 TEST_SOURCE_PATH = "test.source.sh"
+UVX_OFFLINE = re.compile(rb"\buvx\b")
+"""Grade-time ``uvx`` resolves from the baked cache only. uv revalidates stale
+PyPI index entries (their freshness TTL is minutes), so an online uvx would
+reach the network during grading even with a warm cache."""
+
+
+def offline_uvx(script: bytes) -> bytes:
+    """The grader script with every uvx invocation pinned to the offline cache."""
+    return UVX_OFFLINE.sub(b"uvx --offline", script)
+
+
 VERIFIER_LOG_DIR = "/logs/verifier"
 VERIFIER_RECEIPT_PATH = f"{VERIFIER_LOG_DIR}/reward.json"
 VERIFIER_REWARD_PATH = f"{VERIFIER_LOG_DIR}/reward.txt"
@@ -515,9 +526,13 @@ def _tb2_install(packages: tuple[str, ...], *, python: str) -> str:
 
 
 def _system_pip_install(base_ref: str, packages: tuple[str, ...]) -> str:
-    """One system-interpreter pip install for a registry base's pinned package set."""
+    """One system-interpreter pip install for a registry base's pinned package set.
+
+    --ignore-installed: the base's apt packages (pluggy, pytest) carry no pip
+    RECORD on some distros, so pip's uninstall step would fail the shared build.
+    """
     installer = "pip3" if re.search(r"(ubuntu|debian)", base_ref) else "pip"
-    return f"{installer} install --no-cache-dir --break-system-packages {' '.join(packages)}"
+    return f"{installer} install --no-cache-dir --break-system-packages --ignore-installed {' '.join(packages)}"
 
 
 VERIFIER_DEPS_ROOT = "/opt/verifier-deps"
@@ -1269,6 +1284,7 @@ def lowered_task_spec(
             content = files[path]
             if venv_python is not None:
                 content = content.replace(TB2_VERIFIER_PYTHON.encode(), venv_python.encode())
+            content = offline_uvx(content)
             verifier.append(resource(TEST_SOURCE_PATH, content, script_mode(content)))
         else:
             verifier.append(resource(staged, files[path]))

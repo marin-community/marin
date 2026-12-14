@@ -514,6 +514,14 @@ def test_rebuild_cohort_bakes_uvx_graders_and_shares_recipes(tmp_path):
     assert (
         'RUN "$HOME/.local/bin/uvx" -p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5 pytest --version' in dockerfile
     )
+    # The staged grader resolves uvx from the baked cache only: an online uvx would
+    # revalidate its stale PyPI index entries during grading.
+    grader = next(
+        base64.b64decode(item["source"]["content_base64"]).decode()
+        for item in uvx_document["task"]["resources"]["verifier"]
+        if item["path"] == "test.source.sh"
+    )
+    assert "uvx --offline" in grader and "uvx \\" not in grader
     plain_document = json.loads(
         next(row for row in outcome.lowered if row["path"] == "plain_task")[LOWERED_TASK_SPEC_COLUMN]
     )
