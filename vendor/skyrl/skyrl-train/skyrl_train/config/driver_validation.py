@@ -67,7 +67,10 @@ def validate_batch_sizes(cfg: DictConfig):
     if cfg.trainer.strategy == "levanter":
         # Levanter packs complete trajectories onto expert shards after computing credit.
         # It accumulates their global token-normalized gradient in one optimizer update.
-        if cfg.trainer.train_batch_size != cfg.trainer.policy_mini_batch_size or cfg.trainer.update_epochs_per_batch != 1:
+        if (
+            cfg.trainer.train_batch_size != cfg.trainer.policy_mini_batch_size
+            or cfg.trainer.update_epochs_per_batch != 1
+        ):
             raise ValueError("Levanter requires exactly one update per rollout batch")
         return
 
