@@ -50,43 +50,42 @@ pulumi -C infra/openbao-config preview --stack cw-us-east-02a --diff
 pulumi -C infra/openbao-config up --stack cw-us-east-02a
 ```
 
-## Replacing or Adopting an Ad-Hoc Smoke Mount (`cw-us-west-04a`)
+## Adopting or Replacing an Existing Iris JWT Mount
 
-If `auth/iris-jwt-cw-us-west-04a` was previously created manually outside Pulumi,
-the first `pulumi up` will fail with a path-in-use error unless the mount is
-replaced or imported first.
+If an `auth/iris-jwt-<cluster>` mount already exists outside Pulumi, `pulumi up`
+fails with a path-in-use error until the mount is replaced or imported.
 
-Recommended (cleanly drops any ad-hoc `research` group alias or non-smoke policy
-attached to the old mount accessor):
+Because Iris JWT auth mounts are stateless, the cleanest path for a smoke
+cluster is to disable the pre-existing mount (dropping any stale group aliases
+attached to its old accessor), delete any non-Pulumi policy or group, and let
+Pulumi recreate the mount cleanly:
 
 ```bash
-bao auth disable iris-jwt-cw-us-west-04a
-bao policy delete iris-task-user-cw-us-west-04a || true
-bao delete identity/group/name/task-team-research-cw-us-west-04a || true
+CLUSTER="<cluster>"
+bao auth disable "iris-jwt-${CLUSTER}"
 pulumi -C infra/openbao-config preview --stack cw-us-east-02a --diff
 pulumi -C infra/openbao-config up --stack cw-us-east-02a
 ```
 
-To adopt the existing mount in place instead of recreating it, import the auth
-backend and task role, apply, and delete any stale ad-hoc policy or `research`
-group/alias:
+To adopt an existing mount in place instead of recreating it, import the JWT
+auth backend and `iris-task` role, apply, and remove any non-Pulumi policies or
+team groups left on that mount accessor:
 
 ```bash
+CLUSTER="<cluster>"
 PARENT_URN="urn:pulumi:cw-us-east-02a::marin-openbao-config::marin:openbao:ConfigStack::openbao-config"
 PROVIDER_URN="openbao=urn:pulumi:cw-us-east-02a::marin-openbao-config::pulumi:providers:vault::openbao"
 
 pulumi -C infra/openbao-config import --stack cw-us-east-02a \
   --parent "${PARENT_URN}" --provider "${PROVIDER_URN}" \
-  vault:jwt/authBackend:AuthBackend jwt-backend-iris-jwt-cw-us-west-04a iris-jwt-cw-us-west-04a
+  vault:jwt/authBackend:AuthBackend "jwt-backend-iris-jwt-${CLUSTER}" "iris-jwt-${CLUSTER}"
 
 pulumi -C infra/openbao-config import --stack cw-us-east-02a \
   --parent "${PARENT_URN}" --provider "${PROVIDER_URN}" \
-  vault:jwt/authBackendRole:AuthBackendRole jwt-role-iris-jwt-cw-us-west-04a-iris-task auth/iris-jwt-cw-us-west-04a/role/iris-task
+  vault:jwt/authBackendRole:AuthBackendRole "jwt-role-iris-jwt-${CLUSTER}-iris-task" "auth/iris-jwt-${CLUSTER}/role/iris-task"
 
 pulumi -C infra/openbao-config preview --stack cw-us-east-02a --diff
 pulumi -C infra/openbao-config up --stack cw-us-east-02a
-bao policy delete iris-task-user-cw-us-west-04a || true
-bao delete identity/group/name/task-team-research-cw-us-west-04a || true
 ```
 
 ## Running Tests

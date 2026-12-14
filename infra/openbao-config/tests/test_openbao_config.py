@@ -208,70 +208,31 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
             if r.typ == "vault:identity/groupAlias:GroupAlias"
         }
 
-        for cluster in prod_clusters:
-            auth_path = iris_jwt_auth_path(cluster)
-            backend_inputs = jwt_backends[auth_path]
-            assert backend_inputs["jwtSupportedAlgs"] == ["EdDSA"]
-            assert backend_inputs["boundIssuer"] == cluster
-            assert backend_inputs["jwksUrl"].startswith("https://")
-
-            user_policy_name = iris_task_user_policy_name(cluster)
-            rendered_task_user = policies[user_policy_name]
-            expected_accessor = f"auth_jwt_{auth_path.replace('-', '_')}_accessor"
-            assert "{{iris_jwt_accessor}}" not in rendered_task_user
-            assert (
-                f'path "secret/data/tasks/users/{{{{identity.entity.aliases.{expected_accessor}.name}}}}/*"'
-                in rendered_task_user
-            )
-            assert "secret/iris/" not in rendered_task_user
-            assert "secret/marin/" not in rendered_task_user
-
-            mount_roles = [role for (backend, role) in jwt_roles if backend == auth_path]
-            assert mount_roles == [IRIS_JWT_TASK_ROLE]
-            task_role = jwt_roles[(auth_path, IRIS_JWT_TASK_ROLE)]
-            assert task_role["boundAudiences"] == ["openbao"]
-            assert task_role["groupsClaim"] == IRIS_JWT_GROUPS_CLAIM
-            assert task_role["tokenPolicies"] == [user_policy_name]
-            assert task_role["tokenMaxTtl"] <= 300
-
-            group_name = f"{TASK_TEAM_RESEARCH_POLICY}-{cluster}"
-            assert identity_groups[group_name]["type"] == "external"
-            assert identity_groups[group_name]["policies"] == [TASK_TEAM_RESEARCH_POLICY]
-            alias = group_aliases[(expected_accessor, "research")]
-            assert alias["canonicalId"] == f"identity-group-{group_name}-id"
-
-        # Smoke clusters are strictly isolated from production spokes, CoreWeave WIF OIDC,
-        # production personal secrets, and the `research` team group.
-        for cluster in smoke_clusters:
+        def _assert_iris_jwt_mount(
+            cluster: str,
+            *,
+            user_policy_name: str,
+            user_path_suffix: str,
+            team_group: str,
+            team_policy: str,
+        ) -> tuple[str, str]:
             auth_path = iris_jwt_auth_path(cluster)
             backend_inputs = jwt_backends[auth_path]
             assert backend_inputs["jwtSupportedAlgs"] == ["EdDSA"]
             assert backend_inputs["boundIssuer"] == cluster
             assert backend_inputs["jwksUrl"] == f"https://iris-{cluster}.oa.dev/.well-known/jwks.json"
 
-            # Never gets spoke CKS auth, spoke controller policies, or production task policies.
-            assert f"k8s-{cluster}" not in jwt_backends
-            assert f"iris-spoke-{cluster}" not in policies
-            assert f"finelog-spoke-{cluster}" not in policies
-            assert iris_task_user_policy_name(cluster) not in policies
-            assert f"{TASK_TEAM_RESEARCH_POLICY}-{cluster}" not in identity_groups
-
-            user_policy_name = iris_smoke_task_user_policy_name(cluster)
-            rendered_smoke_user = policies[user_policy_name]
+            rendered_user_policy = policies[user_policy_name]
             expected_accessor = f"auth_jwt_{auth_path.replace('-', '_')}_accessor"
-            assert "{{iris_jwt_accessor}}" not in rendered_smoke_user
-            assert (
-                f'path "secret/data/tasks/users/{{{{identity.entity.aliases.{expected_accessor}.name}}}}/smoke/*"'
-                in rendered_smoke_user
+            assert "{{iris_jwt_accessor}}" not in rendered_user_policy
+            expected_path = (
+                f"secret/data/tasks/users/{{{{identity.entity.aliases.{expected_accessor}.name}}}}/{user_path_suffix}"
             )
-            assert (
-                f'path "secret/data/tasks/users/{{{{identity.entity.aliases.{expected_accessor}.name}}}}/*"'
-                not in rendered_smoke_user
-            )
-            assert "secret/data/iris/" not in rendered_smoke_user
-            assert "secret/data/marin/" not in rendered_smoke_user
-            assert "secret/data/finelog/" not in rendered_smoke_user
-            assert "identity/oidc/token/" not in rendered_smoke_user
+            assert f'path "{expected_path}"' in rendered_user_policy
+            assert "secret/data/iris/" not in rendered_user_policy
+            assert "secret/data/marin/" not in rendered_user_policy
+            assert "secret/data/finelog/" not in rendered_user_policy
+            assert "identity/oidc/token/" not in rendered_user_policy
 
             mount_roles = [role for (backend, role) in jwt_roles if backend == auth_path]
             assert mount_roles == [IRIS_JWT_TASK_ROLE]
@@ -281,12 +242,42 @@ def test_openbao_config_stack_never_stores_secrets_and_pins_auth_bindings() -> p
             assert task_role["tokenPolicies"] == [user_policy_name]
             assert task_role["tokenMaxTtl"] <= 300
 
-            smoke_group_name = f"{TASK_TEAM_SMOKE_POLICY}-{cluster}"
-            assert identity_groups[smoke_group_name]["type"] == "external"
-            assert identity_groups[smoke_group_name]["policies"] == [TASK_TEAM_SMOKE_POLICY]
+            group_name = f"{team_policy}-{cluster}"
+            assert identity_groups[group_name]["type"] == "external"
+            assert identity_groups[group_name]["policies"] == [team_policy]
+            alias = group_aliases[(expected_accessor, team_group)]
+            assert alias["canonicalId"] == f"identity-group-{group_name}-id"
+            return expected_accessor, rendered_user_policy
+
+        for cluster in prod_clusters:
+            _assert_iris_jwt_mount(
+                cluster,
+                user_policy_name=iris_task_user_policy_name(cluster),
+                user_path_suffix="*",
+                team_group="research",
+                team_policy=TASK_TEAM_RESEARCH_POLICY,
+            )
+
+        # Smoke clusters are strictly isolated from production spokes, CoreWeave WIF OIDC,
+        # production personal secrets, and the `research` team group.
+        for cluster in smoke_clusters:
+            expected_accessor, rendered_smoke_user = _assert_iris_jwt_mount(
+                cluster,
+                user_policy_name=iris_smoke_task_user_policy_name(cluster),
+                user_path_suffix="smoke/*",
+                team_group="smoke",
+                team_policy=TASK_TEAM_SMOKE_POLICY,
+            )
+            assert f"k8s-{cluster}" not in jwt_backends
+            assert f"iris-spoke-{cluster}" not in policies
+            assert f"finelog-spoke-{cluster}" not in policies
+            assert iris_task_user_policy_name(cluster) not in policies
+            assert f"{TASK_TEAM_RESEARCH_POLICY}-{cluster}" not in identity_groups
             assert (expected_accessor, "research") not in group_aliases
-            smoke_alias = group_aliases[(expected_accessor, "smoke")]
-            assert smoke_alias["canonicalId"] == f"identity-group-{smoke_group_name}-id"
+            assert (
+                f'path "secret/data/tasks/users/{{{{identity.entity.aliases.{expected_accessor}.name}}}}/*"'
+                not in rendered_smoke_user
+            )
 
     return pulumi.Output.all(
         *(_p.id for _p in stack.policies.values()),
