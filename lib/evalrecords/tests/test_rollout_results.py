@@ -149,6 +149,7 @@ def test_max_leaves_out_an_item_missing_a_trial(tmp_path):
     assert benchmark_scores(ReadView(root))["puzzles"].metrics["accuracy"] == pytest.approx(0.5)
 
     incomplete = str(tmp_path / "incomplete")
-    write_trials(incomplete, BEST_OF_2, {"a": (1.0, [1.0])})
+    write_trials(incomplete, BEST_OF_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0])})
     score = benchmark_scores(ReadView(incomplete))["puzzles"]
-    assert "accuracy" not in score.metrics and score.coverage.n_scored == 1
+    assert "accuracy" not in score.metrics
+    assert score.coverage.n_scored == 2
