@@ -597,7 +597,7 @@ def test_fresh_rollout_reports_candidate_validation_failure(scores, reason):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [0, 2])
-async def test_resume_only_regenerates_prompts_missing_requested_candidates(tmp_path, width):
+async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabled(tmp_path, width):
     config = RolloutBufferConfig(5, 5, 1, BatchPolicy.FULL_BATCH, None, None)
     payloads = ObjectStorePayloads(str(tmp_path))
     original, restored = RolloutBuffer(config), RolloutBuffer(config)

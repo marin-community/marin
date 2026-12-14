@@ -325,8 +325,7 @@ PROBABILITY_TOLERANCE = 1e-4
 def validate_response_topk(batch: Mapping[str, object], width: int | None) -> None:
     """Require one full-width row of sampler evidence per response token.
 
-    Admission, checkpoint restore and offline batch assembly all accept the
-    same rows. Tool tokens keep their offsets but need no valid scores.
+    Masked tokens keep their offsets but need no valid scores.
     """
     if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
         raise ValueError("candidate scoring requires a positive integer width")
