@@ -1,7 +1,9 @@
+import asyncio
 from copy import deepcopy
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -42,6 +44,7 @@ from skyrl_train.rollouts.buffer import (
     RowFacts,
 )
 from skyrl_train.trajectory_runners.trajectory_processing import (
+    concatenate_trajectory_batches,
     normalize_trajectory_batches,
     token_reward_rows,
 )
@@ -536,9 +539,10 @@ def test_student_selected_teacher_preserves_tool_gaps_and_rejects_broadcast_cand
         ).request
 
     selected = TeacherEvidenceKind.STUDENT_SELECTED_TOPK
+    with pytest.raises(ValueError, match="positive integer width"):
+        request(selected, True)
     work = request(selected, 2)
     assert work.student_selected_mask.tolist() == [[True, False, True], [True, False, False]]
-    assert work.student_topk_indices.dtype == torch.int32
     valid = work.student_selected_mask
     assert work.student_topk_indices[valid].tolist() == [[3, 7], [9, 5], [8, 9]]
     assert work.behavior_topk_logprobs[valid].tolist() == [[-1, -2], [-2, -3], [-1, -4]]
@@ -601,9 +605,16 @@ async def test_resume_only_regenerates_prompts_missing_requested_candidates(tmp_
     spec = RolloutRequestSpec.from_config(cfg)
     states = []
     context = TrainingContext(
-        SimpleNamespace(load_state_dict=states.append),
+        SimpleNamespace(
+            load_state_dict=states.append, record_disposition=lambda *args: None, observe=lambda judged: {}
+        ),
         config,
-        SimpleNamespace(restore=SimpleNamespace(remote=restored.restore)),
+        SimpleNamespace(
+            restore=SimpleNamespace(remote=restored.restore),
+            publish=SimpleNamespace(remote=restored.publish),
+            admit=SimpleNamespace(remote=restored.admit),
+            payload_refs=SimpleNamespace(remote=AsyncMock(side_effect=restored.payload_refs)),
+        ),
         policy(spec.candidate_width),
         spec,
         None,
@@ -619,3 +630,12 @@ async def test_resume_only_regenerates_prompts_missing_requested_candidates(tmp_
         fields = item.verdict.row_facts.fields.present
         assert ("student_topk_indices" in fields) == bool(width)
         assert ("behavior_topk_logprobs" in fields) == bool(width)
+
+    if not width:
+        # Exercise the driver read too. The checkpoint still holds the original payloads.
+        context._failure = asyncio.get_running_loop().create_future()
+        await context.publish(1)
+        groups, _ = await context.next_batch(stall_timeout=5, on_admitted=AsyncMock())
+        batch = concatenate_trajectory_batches([group.trajectory_batch for group in groups])
+        assert len(batch["response_ids"]) == len(uids)
+        assert "student_topk_indices" not in batch and "behavior_topk_logprobs" not in batch

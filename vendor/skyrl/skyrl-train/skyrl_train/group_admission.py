@@ -8,6 +8,7 @@ from types import MappingProxyType
 from typing import Mapping, Protocol, Sequence
 
 import numpy as np
+from loguru import logger
 
 from marinskyrl.runtime_options import AdvantageEstimator
 
@@ -318,12 +319,14 @@ def group_is_fully_excluded_from_training(trajectory_batch: Mapping[str, object]
 PROBABILITY_TOLERANCE = 1e-4
 
 
-def validate_response_topk(batch: Mapping[str, object], width: int) -> None:
+def validate_response_topk(batch: Mapping[str, object], width: int | None) -> None:
     """Require one full-width row of sampler evidence per response token.
 
     Admission, checkpoint restore and offline batch assembly all accept the
     same rows. Tool tokens keep their offsets but need no valid scores.
     """
+    if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
+        raise ValueError("candidate scoring requires a positive integer width")
     responses = batch["response_ids"]
     count = len(responses)
     indices = _aligned_sequence(batch, "student_topk_indices", count)
@@ -400,7 +403,8 @@ class GroupAdmissionPolicy:
         if self.student_topk_width is not None and facts.trainable_count > 0:
             try:
                 validate_response_topk(group.trajectory_batch, self.student_topk_width)
-            except ValueError:
+            except ValueError as error:
+                logger.warning("Rejected rollout candidates: {}", error)
                 rejections.append(AdmissionRejection.MISSING_BEHAVIOR_TOPK)
         return AdmissionDecision(tuple(rejections))
 

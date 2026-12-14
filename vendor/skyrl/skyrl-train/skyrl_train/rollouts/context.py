@@ -311,7 +311,7 @@ class TrainingContext:
         # A resumed batch may mix saved candidate rows with new ordinary PPO
         # rows. Ignore unused channels before describing or concatenating them.
         batch = group.trajectory_batch
-        if self.request_spec.candidate_width is not None:
+        if self._admission.student_topk_width is not None:
             return group
         if "student_topk_indices" not in batch and "behavior_topk_logprobs" not in batch:
             return group
@@ -439,9 +439,9 @@ class TrainingContext:
             ]
             groups = await self._payloads.fetch([ready[index].payload for index in indices])
             for index, group in zip(indices, groups, strict=True):
-                # A new objective or candidate width can make a saved group unusable.
+                # Enabling candidate capture or changing K can invalidate a saved group.
                 # Regenerate only those prompts with the current sampling settings.
-                if self.request_spec.candidate_width is not None and not self._admission.evaluate(group).accepted:
+                if self._admission.student_topk_width is not None and not self._admission.evaluate(group).accepted:
                     regenerate[index] = group.prompt
                     continue
                 facts = RowFacts.from_batch(self._training_group(group).trajectory_batch)

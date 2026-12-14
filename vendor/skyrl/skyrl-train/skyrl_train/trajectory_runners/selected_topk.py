@@ -71,24 +71,24 @@ class ResponseTopKBatch(NamedTuple):
     mask: torch.Tensor
 
 
-def collate_response_topk(batch: TrajectoryBatch, response_mask: torch.Tensor, top_k: int | None) -> ResponseTopKBatch:
+def collate_response_topk(
+    batch: TrajectoryBatch, response_shape: tuple[int, int], top_k: int | None
+) -> ResponseTopKBatch:
     """Pad exact candidate IDs and sampler logprobs to [batch, response, K].
 
     Tool observations occupy response offsets but never contribute candidates.
     The returned selection mask excludes both observations and response padding.
     """
-    if top_k is None or top_k <= 0:
-        raise ValueError("student-selected scoring requires a positive top_k")
     validate_response_topk(batch, top_k)
     ids = batch["student_topk_indices"]
     scores = batch["behavior_topk_logprobs"]
-    size, width = response_mask.shape
+    size, width = response_shape
     if len(ids) != size or any(len(row) > width for row in ids):
         raise ValueError("candidate rows must fit the padded responses")
     index_dtype = torch.int32 if all(np.can_cast(row.dtype, np.int32) for row in ids) else torch.long
     indices = torch.full((size, width, top_k), INVALID_TOPK_INDEX, dtype=index_dtype)
     behavior = torch.full_like(indices, torch.nan, dtype=torch.float32)
-    selected = torch.zeros_like(response_mask, dtype=torch.bool)
+    selected = torch.zeros(response_shape, dtype=torch.bool)
     for row, mask in enumerate(batch["loss_masks"]):
         length = len(mask)
         selected[row, :length] = torch.as_tensor(mask, dtype=torch.bool)

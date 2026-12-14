@@ -234,7 +234,7 @@ def build_teacher_scoring_work(
 
     selected = None
     if evidence is TeacherEvidenceKind.STUDENT_SELECTED_TOPK:
-        selected = collate_response_topk(trajectory_batch, response_mask, top_k)
+        selected = collate_response_topk(trajectory_batch, response_mask.shape, top_k)
 
     request = TeacherScoreRequest(
         trajectory_ids=tuple(trajectory_id.to_string() for trajectory_id in trajectory_ids),
