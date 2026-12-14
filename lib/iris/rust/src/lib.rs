@@ -52,7 +52,10 @@ pub use metrics::{ProxyMetricSeries, ProxyMetricsSnapshot, RpcMetricSeries, RpcM
 use metrics::{ProxyMetrics, ProxyRequestTimer, RpcMetrics, RpcRequestTimer};
 
 const MAX_DECISION_BODY_BYTES: usize = 64 * 1024;
+const INTERNAL_PATH_ROOT: &str = "/_iris";
+const INTERNAL_PATH_PREFIX: &str = "/_iris/";
 const PROXY_PATH_PREFIX: &str = "/proxy/";
+const RPC_PATH_PREFIX: &str = "/iris.";
 const LOG_SERVER_ENDPOINT_NAME: &str = "/system/log-server";
 // Cloudflare Access client credentials. Each one is a bearer credential for
 // the whole Access application, so they must not reach proxied endpoints.
@@ -486,7 +489,17 @@ fn error_response(status: StatusCode, message: &str) -> Response<Body> {
 }
 
 fn controller_uri(controller_url: &str, request_uri: &Uri) -> Result<Uri, Box<Response<Body>>> {
-    format!("{controller_url}{request_uri}")
+    let path_and_query = request_uri
+        .path_and_query()
+        .map(|value| value.as_str())
+        .filter(|value| value.starts_with('/'))
+        .ok_or_else(|| {
+            Box::new(error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid controller request path",
+            ))
+        })?;
+    format!("{controller_url}{path_and_query}")
         .parse()
         .map_err(|error| {
             Box::new(error_response(
@@ -494,6 +507,31 @@ fn controller_uri(controller_url: &str, request_uri: &Uri) -> Result<Uri, Box<Re
                 &format!("invalid private controller URI: {error}"),
             ))
         })
+}
+
+/// Percent-decode a request URI path once as UTF-8, matching ASGI/Uvicorn's
+/// `urllib.parse.unquote(raw_path)` so Rust and Python route classification
+/// agree on encoded control paths. Rejects invalid UTF-8 and NUL bytes.
+fn decode_request_path(raw_path: &str) -> Result<String, Box<Response<Body>>> {
+    let decoded = percent_decode_str(raw_path).decode_utf8().map_err(|_| {
+        Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "request path is not valid UTF-8",
+        ))
+    })?;
+    if decoded.contains('\0') {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "request path contains null byte",
+        )));
+    }
+    Ok(decoded.into_owned())
+}
+
+fn is_internal_path(decoded_path: &str) -> bool {
+    decoded_path == DECISION_PATH
+        || decoded_path == INTERNAL_PATH_ROOT
+        || decoded_path.starts_with(INTERNAL_PATH_PREFIX)
 }
 
 fn decision_uri(controller_url: &str) -> Result<Uri, Box<Response<Body>>> {
@@ -1073,8 +1111,17 @@ fn local_proxy_decision(
 }
 
 fn is_log_server_read_only_allowed(method: &Method, sub_path: &str) -> bool {
-    let normalized = sub_path.trim_start_matches('/');
-    if normalized == "debug" || normalized.starts_with("debug/") {
+    let Ok(decoded) = percent_decode_str(sub_path).decode_utf8() else {
+        return false;
+    };
+    if decoded.contains('\0') {
+        return false;
+    }
+    let normalized = decoded.trim_start_matches('/');
+    if normalized == "debug"
+        || normalized.starts_with("debug/")
+        || normalized.split('/').any(|segment| segment == "..")
+    {
         return false;
     }
     if method == Method::GET || method == Method::HEAD {
@@ -1297,6 +1344,7 @@ async fn send(
                 );
             } else {
                 remove_connection_headers(&mut parts.headers);
+                remove_internal_headers(&mut parts.headers);
             }
             let body = if let Some(timeout) = timeout {
                 let stream = Body::new(body)
@@ -1326,6 +1374,7 @@ async fn send(
 async fn forward_controller(
     state: &AppState,
     request: Request,
+    decoded_path: &str,
     peer: SocketAddr,
     direct_connection: bool,
 ) -> Response<Body> {
@@ -1333,7 +1382,7 @@ async fn forward_controller(
         .verifier
         .verify_request(request.headers(), None, peer.ip(), direct_connection)
         .await;
-    if matches!(auth, VerifyOutcome::Missing) && request.uri().path().starts_with("/iris.") {
+    if matches!(auth, VerifyOutcome::Missing) && decoded_path.starts_with(RPC_PATH_PREFIX) {
         return error_response(StatusCode::UNAUTHORIZED, "authentication required");
     }
     let handoff = match controller_handoff(state, auth) {
@@ -1382,12 +1431,27 @@ async fn ingress_inner(
     mut request: Request,
 ) -> Response<Body> {
     let direct_connection = !request.headers().contains_key(&X_FORWARDED_FOR);
-    let proxy_request = request.uri().path().starts_with(PROXY_PATH_PREFIX)
-        || proxy_subdomain(request.headers()).is_some();
-    prepare_public_headers(request.headers_mut(), peer);
-    if request.uri().path() == DECISION_PATH {
-        return error_response(StatusCode::NOT_FOUND, "route not found");
+    let raw_proxy_path = request.uri().path().starts_with(PROXY_PATH_PREFIX);
+    let decoded_path = if raw_proxy_path {
+        None
+    } else {
+        match decode_request_path(request.uri().path()) {
+            Ok(path) => Some(path),
+            Err(response) => return *response,
+        }
+    };
+    if let Some(decoded) = decoded_path.as_deref() {
+        if is_internal_path(decoded) {
+            return error_response(StatusCode::NOT_FOUND, "route not found");
+        }
+        // Reject percent-encoded `/proxy/` prefixes (e.g. `/%70roxy/...` or
+        // `/proxy%2f...`) instead of letting them fall through to the controller.
+        if decoded.starts_with(PROXY_PATH_PREFIX) {
+            return error_response(StatusCode::BAD_REQUEST, "invalid proxy route");
+        }
     }
+    let proxy_request = raw_proxy_path || proxy_subdomain(request.headers()).is_some();
+    prepare_public_headers(request.headers_mut(), peer);
 
     if proxy_request {
         match native_decision(
@@ -1415,7 +1479,8 @@ async fn ingress_inner(
             }
             NativeDecision::Response(response) => return *response,
             NativeDecision::ControllerProxy => {
-                return forward_controller(&state, request, peer, direct_connection).await;
+                let path = decoded_path.unwrap_or_else(|| request.uri().path().to_string());
+                return forward_controller(&state, request, &path, peer, direct_connection).await;
             }
             NativeDecision::Federation(federation) => {
                 let decision = decision(&state, &federation).await;
@@ -1439,7 +1504,8 @@ async fn ingress_inner(
         }
     }
 
-    forward_controller(&state, request, peer, direct_connection).await
+    let path = decoded_path.unwrap_or_else(|| request.uri().path().to_string());
+    forward_controller(&state, request, &path, peer, direct_connection).await
 }
 
 pub fn app(config: ProxyConfig, control: ProxyControl) -> Result<Router, String> {
@@ -1671,5 +1737,226 @@ mod tests {
             &Method::DELETE,
             "api/server"
         ));
+        assert!(!is_log_server_read_only_allowed(
+            &Method::GET,
+            "%64ebug/segments"
+        ));
+        assert!(!is_log_server_read_only_allowed(
+            &Method::GET,
+            "debug%2fsegments"
+        ));
+        assert!(!is_log_server_read_only_allowed(
+            &Method::GET,
+            "foo/../debug/segments"
+        ));
+        assert!(!is_log_server_read_only_allowed(&Method::GET, "%ff"));
+    }
+
+    #[test]
+    fn controller_uri_requires_leading_slash_and_preserves_query() {
+        let uri = controller_uri("http://127.0.0.1:8080", &"/health?a=1".parse().unwrap()).unwrap();
+        assert_eq!(uri, "http://127.0.0.1:8080/health?a=1");
+        assert!(controller_uri("http://127.0.0.1:8080", &"*".parse().unwrap()).is_err());
+    }
+
+    #[test]
+    fn proxy_route_preserves_raw_subpath_percent_encoding() {
+        let r = route("/proxy/serve.model/items/a%2Fb");
+        assert_eq!(r.encoded_name, "serve.model");
+        assert_eq!(r.sub_path, "items/a%2Fb");
+    }
+
+    fn enforcing_auth_config() -> NativeAuthConfig {
+        NativeAuthConfig {
+            mode: auth::NativeAuthMode::Enforcing,
+            issuers: vec!["test-cluster".to_string()],
+            jwks: jsonwebtoken::jwk::JwkSet { keys: vec![] },
+            leeway_seconds: 0,
+            cache_capacity: 16,
+            cache_ttl_seconds: 60,
+            trusted_cidrs: vec![],
+            control_audience: "iris".to_string(),
+            proxy_audience: "iris-proxy".to_string(),
+            proxy_scope: "proxy".to_string(),
+            federation_audience: "federation".to_string(),
+            session_cookie: "iris_session".to_string(),
+            iap_public_keys_url: "https://example.invalid/keys".to_string(),
+            iap_issuer: "https://cloud.google.com/iap".to_string(),
+            iap_audience: None,
+            cf_access_team_domain: None,
+            cf_access_audience: None,
+            cf_access_allowed_domains: vec![],
+            cf_access_domain_role: "user".to_string(),
+            cf_access_service_tokens: HashMap::new(),
+            cf_access_unprovisioned_role: None,
+            federation_keys: HashMap::new(),
+            admin_users: vec![],
+            user_roles: HashMap::new(),
+            default_user_role: "user".to_string(),
+        }
+    }
+
+    async fn send_raw_http_request(
+        addr: SocketAddr,
+        method: &str,
+        raw_target: &str,
+        extra_headers: &[(&str, &str)],
+    ) -> (u16, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut req =
+            format!("{method} {raw_target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        for (name, value) in extra_headers {
+            req.push_str(&format!("{name}: {value}\r\n"));
+        }
+        req.push_str("\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+
+        let mut raw_response = Vec::new();
+        stream.read_to_end(&mut raw_response).await.unwrap();
+        let text = String::from_utf8_lossy(&raw_response).into_owned();
+        let status_line = text.lines().next().unwrap();
+        let status = status_line
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        (status, text)
+    }
+
+    #[tokio::test]
+    async fn ingress_blocks_percent_encoded_rpc_decision_and_proxy_paths() {
+        use std::sync::atomic::AtomicUsize;
+
+        let controller_hits = Arc::new(AtomicUsize::new(0));
+        let recorded_identity = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+        let hits_clone = Arc::clone(&controller_hits);
+        let identity_clone = Arc::clone(&recorded_identity);
+
+        let controller_app = Router::new().fallback(any(move |request: Request| {
+            let hits = Arc::clone(&hits_clone);
+            let identities = Arc::clone(&identity_clone);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let identity = request
+                    .headers()
+                    .get(IDENTITY_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                identities.lock().unwrap().push(identity);
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(UPSTREAM_AUTHORIZATION_HEADER, "Bearer leaked")
+                    .body(Body::from("ok"))
+                    .unwrap()
+            }
+        }));
+        let controller_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let controller_addr = controller_listener.local_addr().unwrap();
+        let controller_task = tokio::spawn(async move {
+            axum::serve(controller_listener, controller_app)
+                .await
+                .unwrap();
+        });
+
+        let control = ProxyControl::default();
+        control
+            .replace_registry(RegistrySnapshot {
+                generation: 1,
+                endpoints: vec![mapping("svc", "/svc")],
+            })
+            .unwrap();
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let proxy_task = tokio::spawn(async move {
+            serve(
+                proxy_listener,
+                ProxyConfig {
+                    controller_url: format!("http://{controller_addr}"),
+                    decision_secret: "test-secret".to_string(),
+                    auth: enforcing_auth_config(),
+                },
+                control,
+                async move {
+                    let _ = shutdown_rx.await;
+                },
+            )
+            .await
+            .unwrap();
+        });
+
+        let forwarded = [("X-Forwarded-For", "203.0.113.10")];
+
+        // Percent-encoded RPC paths with missing credentials must fail with 401
+        // and never reach the private controller listener.
+        for encoded_rpc in [
+            "/%69ris.cluster.ControllerService/ListJobs",
+            "/%69%72%69%73.cluster.EndpointService/ListEndpoints",
+            "/iris.cluster.ControllerService%2fListJobs",
+        ] {
+            let (status, _) =
+                send_raw_http_request(proxy_addr, "POST", encoded_rpc, &forwarded).await;
+            assert_eq!(status, 401, "expected 401 for {encoded_rpc}");
+        }
+
+        // Invalid UTF-8 in request path must be rejected with 400.
+        let (status, _) = send_raw_http_request(
+            proxy_addr,
+            "POST",
+            "/%69ris.cluster.ControllerService/%ff",
+            &forwarded,
+        )
+        .await;
+        assert_eq!(status, 400);
+
+        // Literal and percent-encoded internal decision paths must return 404
+        // even on a direct loopback connection (no X-Forwarded-For).
+        for decision_path in [
+            DECISION_PATH,
+            "/%5firis/internal/proxy-decision",
+            "/_iris%2finternal/proxy-decision",
+            "/_iris/internal/proxy%2ddecision",
+            "/%5Firis%2Finternal%2Fproxy-decision",
+        ] {
+            let (status, _) = send_raw_http_request(proxy_addr, "POST", decision_path, &[]).await;
+            assert_eq!(status, 404, "expected 404 for {decision_path}");
+        }
+
+        // Percent-encoded /proxy/ prefixes must be rejected with 400 rather than
+        // falling through to the controller, and literal /proxy/ with missing
+        // credentials must return 401.
+        for encoded_proxy in ["/%70roxy/svc/echo", "/proxy%2fsvc/echo"] {
+            let (status, _) =
+                send_raw_http_request(proxy_addr, "GET", encoded_proxy, &forwarded).await;
+            assert_eq!(status, 400, "expected 400 for {encoded_proxy}");
+        }
+        let (status, _) =
+            send_raw_http_request(proxy_addr, "GET", "/proxy/svc/echo", &forwarded).await;
+        assert_eq!(status, 401);
+
+        assert_eq!(
+            controller_hits.load(Ordering::SeqCst),
+            0,
+            "blocked requests must never reach the private controller"
+        );
+
+        // Public routes still reach the controller without an identity header,
+        // and internal response headers are stripped before leaving the proxy.
+        let (status, raw_response) =
+            send_raw_http_request(proxy_addr, "GET", "/health", &forwarded).await;
+        assert_eq!(status, 200);
+        assert!(!raw_response
+            .to_ascii_lowercase()
+            .contains(UPSTREAM_AUTHORIZATION_HEADER));
+        assert_eq!(controller_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(recorded_identity.lock().unwrap().as_slice(), &[None]);
+
+        let _ = shutdown_tx.send(());
+        let _ = proxy_task.await;
+        controller_task.abort();
     }
 }
