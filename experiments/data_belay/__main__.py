@@ -357,6 +357,17 @@ def prepare_datakit(
 )
 @click.option("--num-steps", type=int, default=None, help="Smoke run of this many steps; the run id gets -smoke<N>.")
 @click.option(
+    "--stop-at",
+    type=click.FloatRange(0, 1, min_open=True, max_open=True),
+    default=None,
+    help="Stop at this fraction of the schedule and save a checkpoint; the run id gets -stop<percent>.",
+)
+@click.option(
+    "--resume-from",
+    default=None,
+    help="Run id of a stopped run (--stop-at) to continue from, with this run's data.",
+)
+@click.option(
     "--accelerator",
     type=click.Choice([a.value for a in Accelerator]),
     default=Accelerator.H100.value,
@@ -371,6 +382,8 @@ def train(
     mix_cache: str | None,
     recipe: str | None,
     num_steps: int | None,
+    stop_at: float | None,
+    resume_from: str | None,
     accelerator: str,
     submit: bool,
     tracking_category: str | None,
@@ -406,6 +419,11 @@ def train(
         raise click.ClickException(
             f"{train_cluster} sets another MARIN_PREFIX than {CLUSTER}, so `score` and `report` cannot find its runs"
         )
+    if stop_at is not None:
+        run_id += f"-stop{round(stop_at * 100)}"
+        flags += ["--stop-at", str(stop_at)]
+    if resume_from is not None:
+        flags += ["--resume-from", prefix_join(prefix_join(_training_prefix(), RUNS_ROOT), f"{resume_from}/checkpoints")]
     command = train_command(rung, run_id, flags, seed, node)
     if not submit:
         click.echo(shlex.join(command))

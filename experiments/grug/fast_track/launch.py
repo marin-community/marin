@@ -306,6 +306,12 @@ def _recipe_component(name: str, cache_dirs: tuple[str, ...]) -> DatasetComponen
     return ConcatDatasetComponent(children={f"{name}/{i}": flat(d, name) for i, d in enumerate(cache_dirs)}, tags=[name])
 
 
+def block_step(fraction: float, num_steps: int, batch_size: int) -> int:
+    """The step nearest ``fraction`` of the run on a mixture-block boundary, where a recipe phase can start."""
+    step_multiple = MIXTURE_BLOCK_SIZE // math.gcd(MIXTURE_BLOCK_SIZE, batch_size)
+    return round(fraction * num_steps / step_multiple) * step_multiple
+
+
 def _recipe_train_weights(
     recipe: TrainRecipe, num_steps: int, batch_size: int
 ) -> dict[str, float] | list[tuple[int, dict[str, float]]]:
@@ -314,10 +320,9 @@ def _recipe_train_weights(
     phases = [{k: w / sum(p.weights.values()) for k, w in p.weights.items() if w > 0} for p in recipe.phases]
     if len(phases) == 1:
         return phases[0]
-    step_multiple = MIXTURE_BLOCK_SIZE // math.gcd(MIXTURE_BLOCK_SIZE, batch_size)
-    starts = [round(p.start * num_steps / step_multiple) * step_multiple for p in recipe.phases]
+    starts = [block_step(p.start, num_steps, batch_size) for p in recipe.phases]
     if len(set(starts)) != len(starts) or starts[-1] >= num_steps:
-        raise ValueError(f"phase starts {starts} collide on mixture-block boundaries of {step_multiple} steps")
+        raise ValueError(f"phase starts {starts} of a {num_steps}-step run collide on mixture-block boundaries")
     return list(zip(starts, phases, strict=True))
 
 
@@ -416,6 +421,8 @@ def build_h100_ladder_run(
     recipe: TrainRecipe | None = None,
     eval_policy_answer_bpb: bool = False,
     accelerator: Accelerator = Accelerator.H100,
+    stop_at: float | None = None,
+    resume_from: str | None = None,
 ) -> ArtifactStep[ThroughputResult]:
     """Build one H100 scaling-ladder rung.
 
@@ -423,6 +430,10 @@ def build_h100_ladder_run(
     ``num_steps`` overrides the step count directly, else it is derived to data- or compute-match the
     variant's baseline at that batch. Evaluation runs at the midpoint and end. Permanent checkpoints
     default to the final step, with one rolling hourly checkpoint on region-local temporary storage.
+
+    ``stop_at`` stops the run at that fraction of its schedule (on a mixture-block boundary, where a recipe phase can
+    start) and saves a checkpoint there. ``resume_from`` is another run's checkpoint root: a run with no checkpoint of
+    its own continues from the newest checkpoint there, with the step, optimizer state and schedule of that run.
     """
     if not run_id.strip():
         raise ValueError("run_id must not be empty")
@@ -463,6 +474,9 @@ def build_h100_ladder_run(
             num_steps = max(1, round(baseline_flops / (candidate_flops_per_example * batch_size)))
     elif num_steps <= 0:
         raise ValueError(f"--num-steps must be positive, got {num_steps}")
+    stop_step = num_steps if stop_at is None else block_step(stop_at, num_steps, batch_size)
+    if not 0 < stop_step <= num_steps:
+        raise ValueError(f"--stop-at {stop_at} gives step {stop_step}, outside the run's {num_steps} steps")
 
     # Eval at the midpoint and end; no_eval disables it entirely below (the forced final callback would
     # otherwise still run a full eval, so pushing the interval past the end is not enough).
@@ -525,7 +539,7 @@ def build_h100_ladder_run(
             use_explicit_mesh_axes=True,
             require_accelerator=True,
             allow_nondivisible_batch_size=False,
-            load_checkpoint_path=checkpoint_resume_paths(ctx.output_path),
+            load_checkpoint_path=[*checkpoint_resume_paths(ctx.output_path), *([resume_from] if resume_from else [])],
             checkpointer=CheckpointerConfig(
                 base_path=permanent_checkpoint_path,
                 temporary_base_path=temporary_checkpoint_path,
@@ -564,7 +578,7 @@ def build_h100_ladder_run(
                     dropless_eval_moe_implementation="sonic",
                 )
             ),
-            stop_after_steps=num_steps,
+            stop_after_steps=stop_step,
             processes_per_task=node.gpus,
             max_retries_failure=MAX_RETRIES_FAILURE,
             max_task_failures=MAX_TASK_FAILURES,
@@ -686,6 +700,17 @@ def _submit_to_cluster(
     help="JSON recipe (TrainRecipe.read) of weighted flat-cache components that replaces the main cache.",
 )
 @click.option(
+    "--stop-at",
+    type=click.FloatRange(0, 1, min_open=True),
+    default=None,
+    help="Stop at this fraction of the schedule (on a recipe phase boundary) and save a checkpoint there.",
+)
+@click.option(
+    "--resume-from",
+    default=None,
+    help="Checkpoint root of another run; a run with no checkpoint of its own continues from the newest one there.",
+)
+@click.option(
     "--eval-policy-answer-bpb",
     is_flag=True,
     help="Also score gold-answer BPB on the Eval Policy benchmarks (experiments.datasets.eval_policy_answer_bpb).",
@@ -737,6 +762,8 @@ def main(
     mix_cache: str | None,
     mix_share: float | None,
     recipe: str | None,
+    stop_at: float | None,
+    resume_from: str | None,
     eval_policy_answer_bpb: bool,
     priority: str,
     accelerator: str,
@@ -776,6 +803,8 @@ def main(
         recipe=None if recipe is None else TrainRecipe.read(recipe),
         eval_policy_answer_bpb=eval_policy_answer_bpb,
         accelerator=Accelerator(accelerator),
+        stop_at=stop_at,
+        resume_from=resume_from,
     )
 
 
