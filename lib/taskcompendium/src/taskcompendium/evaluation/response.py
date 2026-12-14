@@ -8,11 +8,6 @@ content-first extraction policy. A length-limited reasoning trace is not a
 complete final answer under the latter policy. ``final_only`` matches
 Evalchemy's ``final_only`` content policy: graders such as LLM judges see the
 final answer and never the reasoning, even when the final answer is empty.
-
-Leading newlines are dropped from the final answer. Chat templates such as
-Qwen3's put ``</think>\n\n`` between reasoning and answer, and a reasoning
-parser that splits at the end marker leaves that separator at the start of the
-content; the templates themselves strip it when they split a reply.
 """
 
 import json
@@ -26,7 +21,7 @@ from taskcompendium.evaluation.spec import ResponseSelection
 def completion_text(message: Mapping[str, Any], stop_reason: str, selection: ResponseSelection) -> str:
     if selection == "provider_response":
         return json.dumps({"message": dict(message), "finish_reason": stop_reason}, allow_nan=False)
-    content = (message.get("content") or "").lstrip("\n")
+    content = message.get("content") or ""
     reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
     if selection == "final_only":
         return content
