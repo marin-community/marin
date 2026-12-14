@@ -226,10 +226,10 @@ def sources() -> list[RlDataSource]:
         _rebuilt_cohort(
             config=PrebuiltCohort(
                 name="calibforge-v1-rebuilt",
-                version="2026.12.13.1",
+                version="2026.12.14.1",
                 repo="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209",
-                revision="d97f819024804d873cb8368991e5023115c747a6",
-                expected_rows=1337,
+                revision="4ead7f8fbe190947634c68df44c7e4f16b1f23c6",
+                expected_rows=1333,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -243,8 +243,8 @@ def sources() -> list[RlDataSource]:
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 daytona_snapshot_count=12,
                 daytona_count_basis=(
-                    "production snapshot_request_for_spec/snapshot_name over the 2026.12.13.1 lowered task specs "
-                    "at the pinned revision: 1,337 specs, twelve distinct identities (seven shared per-base "
+                    "production snapshot_request_for_spec/snapshot_name over the 2026.12.14.1 lowered task specs "
+                    "at the pinned revision: 1,333 specs, twelve distinct identities (seven shared per-base "
                     "bakes, four ubuntu uvx warm-batch images, one dedicated tb2 torch venv image), zero "
                     "measurement failures (release README)"
                 ),
@@ -253,12 +253,11 @@ def sources() -> list[RlDataSource]:
                 oversight=OversightEvidence(
                     campaign="Snowball Smartie RL",
                     recipe_revision=(
-                        "experiments/post_training/task_curation/calibforge_rebuild.py @ "
-                        "b23c6daab835e0f6e5a066aa32540e39e2b9a856 (PR #12973)"
+                        "experiments/post_training/task_curation/calibforge_rebuild.py @ " "960cae7493 (PR #12973)"
                     ),
                     verification=(
                         "Offline qualification with machine network denied: 37 of 37 sampled untouched workspaces "
-                        "across every qualifiable snapshot identity graded exactly 0 with exit 0 and 414 executed "
+                        "across every qualifiable snapshot identity graded exactly 0 with exit 0 and 381 executed "
                         "tests recorded through the artifact path (seed 20261213). Grade-time uvx invocations are "
                         "rewritten to --offline after measuring that uv revalidates stale PyPI index responses and "
                         "reaches the network during grading even with a warm cache; warm tool environments are "
@@ -272,7 +271,7 @@ def sources() -> list[RlDataSource]:
                     level=OversightLevel.NONE,
                 ),
                 notes=(
-                    "1,337 CalibForge rebuilt tasks (2026.12.13.1 lowered TaskCompendium release, "
+                    "1,333 CalibForge rebuilt tasks (2026.12.14.1 lowered TaskCompendium release, "
                     "importer_revision 6) updating smartie-calibforge-rebuilt-v1 in place. The rebuild excludes "
                     "19 verifier-failure tasks (nine from the rollout check), 1 pre-solved task, 1 setup-failure "
                     "task and the 115-task decontamination list, and defers 732 tasks whose recipes the lowering "
