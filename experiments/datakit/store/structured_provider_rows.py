@@ -11,12 +11,15 @@ from pathlib import Path
 from types import ModuleType
 
 from marin.datakit.download import (
+    glm_kernelgym_rollouts,
+    massive,
     molmo2_cap,
     nemotron_terminal,
     numinamath_tir,
     numinamath_v1_5,
     rollout_transforms,
     superior_reasoning,
+    svgfind,
     swe_rebench_openhands,
 )
 
@@ -38,7 +41,20 @@ class OriginalRowAdapter:
         return hashlib.sha256(json.dumps(binding, separators=(",", ":")).encode()).hexdigest()
 
 
+def _kernelgym_final_turn(row: dict) -> list[dict]:
+    return glm_kernelgym_rollouts.row_to_doc(row, glm_kernelgym_rollouts.TruncationFilter.FINAL_TURN)
+
+
 ADAPTERS = {
+    "glm-5.2-kernelgym-rollouts": OriginalRowAdapter(
+        "kernelgym_final_turn",
+        ("messages", "turns", "max_tokens"),
+        _kernelgym_final_turn,
+        (glm_kernelgym_rollouts, rollout_transforms),
+    ),
+    "massive_function_calling": OriginalRowAdapter(
+        "massive", ("intent", "annot_utt", "partition", "locale", "id", "utt"), massive.row_to_doc, (massive,)
+    ),
     "molmo2-cap": OriginalRowAdapter(
         "molmo2_cap",
         ("merged_caption", "frame_timestamps", "frame_captions"),
@@ -75,6 +91,12 @@ ADAPTERS = {
         ("input", "output"),
         superior_reasoning.row_to_doc,
         (superior_reasoning, rollout_transforms),
+    ),
+    "svg": OriginalRowAdapter(
+        "svgfind_creativecommons",
+        ("id", "title", "data_pack", "tags", "svg_content"),
+        svgfind.svgfind_row_to_doc,
+        (svgfind,),
     ),
     "swe-rebench-openhands": OriginalRowAdapter(
         "swe_openhands",

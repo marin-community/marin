@@ -61,7 +61,7 @@ def audit_ledger(plan: dict, index: int) -> dict:
     shard = int(parsed[1])
     raw = read_bytes(uri, 8 * MIB)
     selected = pq.read_table(pa.BufferReader(raw), columns=["id", "normalized_shard"], use_threads=False)
-    require(set(selected["normalized_shard"].to_pylist()) == {main}, "Selection names another normalized shard")
+    require(set(selected["normalized_shard"].to_pylist()) <= {main}, "Selection names another normalized shard")
     check_placement(selected["id"].to_pylist(), shard, count)
 
     duplicate = f"{plan['normalized_duplicate_output_dir']}/{basename}"

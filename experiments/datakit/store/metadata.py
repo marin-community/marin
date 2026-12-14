@@ -442,20 +442,23 @@ def iter_cluster_rows(
     manifest: ShardManifest,
     *,
     cluster_view: int,
-    target_cluster: int,
+    target_cluster: int | None,
     fuzzy_exempt: bool,
     duplicate_source: SparseDuplicateSource,
     batch_size: int = 8192,
     stats: _FilterStats | None = None,
+    assignment_counts: Counter[int] | None = None,
 ) -> Iterator[dict]:
-    """Scan a complete normalized shard and yield retained occurrences in one cluster.
+    """Scan one normalized shard for a target cluster or all clusters.
 
     Dense ID alignment is checked across the entire shard. Duplicate decisions
     use a task-local disk index; memory is bounded by a batch. This selection
     ledger deliberately leaves vectors null, and is not a public release.
-    Selection counters cover only occurrences assigned to the target cluster.
+    Selection counters cover the requested scope. Assignment counts, when
+    supplied, include all rows before filtering. The all-cluster scan projects
+    only the canonical ID from the normalized shard.
     """
-    if not 0 <= target_cluster < cluster_view or batch_size <= 0:
+    if (target_cluster is not None and not 0 <= target_cluster < cluster_view) or batch_size <= 0:
         raise ValueError("Provide a valid target cluster and positive batch size")
     stats = stats if stats is not None else _FilterStats()
     edges_by_type = _calibration_edges(manifest.bucket_edges)
@@ -474,7 +477,7 @@ def iter_cluster_rows(
             raise RuntimeError(f"{manifest.marin_source}: dense-table row count mismatch: {counts}")
         total_rows = counts["normalized"]
         columns = ["id"]
-        if "source_id" in parquets["normalized"].schema_arrow.names:
+        if target_cluster is not None and "source_id" in parquets["normalized"].schema_arrow.names:
             columns.append("source_id")
         cluster_column = f"cluster_{cluster_view}"
         dense = {
@@ -501,10 +504,12 @@ def iter_cluster_rows(
                 cluster = attrs["cluster"][cluster_column]
                 if cluster is None or not 0 <= cluster < cluster_view:
                     raise ValueError(f"Invalid cluster at row {position}: {cluster}")
-                if cluster == target_cluster:
-                    candidates.append((position, row, attrs))
-            exact, fuzzy = _batch_duplicates(connection, [row["id"] for _, row, _ in candidates])
-            for position, row, attrs in candidates:
+                if assignment_counts is not None:
+                    assignment_counts[cluster] += 1
+                if target_cluster is None or cluster == target_cluster:
+                    candidates.append((position, row, attrs, cluster))
+            exact, fuzzy = _batch_duplicates(connection, [row["id"] for _, row, _, _ in candidates])
+            for position, row, attrs, cluster in candidates:
                 score = attrs["quality"]["score"]
                 content_type = attrs["content_type"]["content_type"] if manifest.content_type else None
                 if score is None or not math.isfinite(score):
@@ -531,7 +536,7 @@ def iter_cluster_rows(
                     "source_id": (
                         json.dumps(source_id, ensure_ascii=False, sort_keys=True) if source_id is not None else None
                     ),
-                    "cluster_id": target_cluster,
+                    "cluster_id": cluster,
                     "quality_bucket": quality,
                     "quality_score": score,
                     "content_type": content_type,

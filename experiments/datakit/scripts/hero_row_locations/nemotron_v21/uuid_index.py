@@ -225,9 +225,9 @@ def selected_ledger(source, ledger, *, max_bytes=LEDGER_CAP):
     positions = selected["normalized_row"].to_pylist()
     require(
         selected.num_rows == ledger["selected_occurrences"]
-        and set(selected["marin_source"].to_pylist()) == {source["source"]}
-        and set(selected["cluster_id"].to_pylist()) == {target_cluster}
-        and set(selected["normalized_shard"].to_pylist()) == {normalized}
+        and set(selected["marin_source"].to_pylist()) <= {source["source"]}
+        and set(selected["cluster_id"].to_pylist()) <= {target_cluster}
+        and set(selected["normalized_shard"].to_pylist()) <= {normalized}
         and Counter(map(str, selected["quality_bucket"].to_pylist())) == ledger["quality_counts"]
         and all(type(row) is int and row >= 0 for row in positions)
         and all(previous < current for previous, current in pairwise(positions)),

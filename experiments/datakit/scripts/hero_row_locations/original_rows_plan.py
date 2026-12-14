@@ -267,6 +267,9 @@ def bind_selection(args: argparse.Namespace) -> None:
     if providers["kind"] == "native-uuid":
         field = providers["provider_field"]
         providers["normalized_field"] = "source_id" if field == source["normalization_parameters"]["id_field"] else field
+    if args.native_uuid_filter is not None:
+        require(providers["kind"] == "native-uuid", "A native UUID filter requires a native source")
+        providers["native_uuid_filter"] = args.native_uuid_filter
     write_json(
         args.out,
         {
@@ -312,6 +315,7 @@ def main() -> None:
     bind.add_argument("--output-root", required=True)
     bind.add_argument("--key-tasks", type=int, required=True)
     bind.add_argument("--scan-tasks", type=int, required=True)
+    bind.add_argument("--native-uuid-filter", choices=("bloom",))
     bind.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     action = prepare_provider if args.command == "inventory" else bind_selection

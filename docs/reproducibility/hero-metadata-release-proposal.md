@@ -148,6 +148,63 @@ document as unresolved. The current draft implements strict coordinate and
 Viewer-response validation; window search belongs in the reconstruction client
 when that client is built.
 
+### Stack v3 recovery across revisions
+
+Stack v3 publishes new Parquet shards after opt-outs and releases the old
+objects for garbage collection. A repository can move to a different file
+and row even when its rendered text survives unchanged. Recovery uses
+`repo_id` and, when available, `commit_id` to find candidates in a separate
+explicitly pinned replacement revision. Every candidate is rendered and
+normalized with the frozen Stack v3 recipe. Its Hero hash must match the
+selected document before recovery can return a new locator.
+[Stack v3 maintainer explanation](https://huggingface.co/datasets/HuggingFaceCode/stack-v3-train/discussions/24#6a74600afaad3592e01b97d0)
+
+Build the index once per replacement revision. The command enumerates the
+complete `data/*.parquet` inventory at that commit, checks the file sizes and
+LFS pins against provider metadata, and reads the two identity columns
+and Parquet metadata. The local SQLite index records each physical position
+and commits each completed file independently. Rerun with the same revision
+and index path to resume after a failed read.
+
+```bash
+uv run python -m experiments.datakit.store.stack_v3_recovery index \
+  --revision "$replacement_commit" --index stack-v3.sqlite
+
+uv run python -m experiments.datakit.store.stack_v3_recovery recover \
+  --index stack-v3.sqlite --requests "$hero_ledger" \
+  --recipe "$frozen_stack_recipe" --output stack-v3-recovery
+```
+
+Set `replacement_commit` to the full commit SHA and `hero_ledger` to a Hero
+selection ledger or release Parquet with `marin_source`, `id`, and `source_id`.
+Pass additional ledgers as separate arguments to `--requests`. The Stack v3
+`source_id` is the repository ID and can be a JSON-encoded integer. Include
+`commit_id` from frozen normalized metadata when available. Without it,
+recovery considers every indexed row for the repository and requires the same
+exact Hero hash. Set `frozen_stack_recipe` to a JSON file containing the Stack v3
+source's `recipe` object from its frozen reconstruction plan. Candidate reads
+are grouped by Parquet row group and the report accounts for repeated requests
+individually.
+
+| Outcome | Evidence |
+| --- | --- |
+| `recovered` | Exactly one candidate reproduced the frozen Hero ID. Its new locator is in `matching_rows`. |
+| `missing_identity` | The complete replacement index has no candidate for the supplied identity. |
+| `changed_content` | The replacement has candidates for the supplied identity and none reproduced the Hero ID. |
+| `ambiguous` | Several candidates reproduced the Hero ID. The report retains all matches. |
+
+The report carries forward existing `source_rows` as `historical_source_rows`
+and records the new locators in the replacement `source_manifest` coordinate
+system. New split offsets use lexical provider file order and physical file
+row counts. A complete report has a `_complete.json` binding the report digest,
+replacement manifest, file pins, and frozen recipe. Require the marker before
+consuming `recovery.jsonl`. A successful match proves content at the replacement
+position. The historical coordinates come from their own evidence. A missing
+identity records absence at the replacement revision. Opt-out attribution
+requires separate evidence.
+
+### Source-specific transforms
+
 The transforms need to be documented precisely. For FineTranslations, for
 example, a document contains both the original text and its English
 translation. The upstream ID determines their concatenation order. A user

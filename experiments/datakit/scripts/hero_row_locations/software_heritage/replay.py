@@ -347,9 +347,9 @@ def carrier_history(plan: dict, index: int) -> tuple[dict, list[dict]]:
 
 
 def scan_identities(
-    parquet: pq.ParquetFile, index: int, expected_rows: int, selected: set[str], exclusions: list[dict]
+    parquet: pq.ParquetFile, index: int, expected_rows: int, selected: set[str] | None, exclusions: list[dict]
 ) -> pa.Table:
-    """Retain every original carrier row for each selected Git blob."""
+    """Retain every physical row for selected blobs, or project all present blobs."""
     require(
         parquet.schema_arrow.equals(SCHEMA) and parquet.metadata.num_rows == expected_rows,
         "Carrier schema or row count differs",
@@ -373,7 +373,7 @@ def scan_identities(
             witnessed_exclusions.add(ordinal)
         for row, blob in enumerate(git.to_pylist()):
             ordinal = row + offset
-            if blob in selected and ordinal not in excluded and present[row].as_py() is True:
+            if (selected is None or blob in selected) and ordinal not in excluded and present[row].as_py() is True:
                 rows.append((bytes.fromhex(blob), bytes.fromhex(plain[row].as_py()), index, ordinal))
         offset += batch.num_rows
     require(

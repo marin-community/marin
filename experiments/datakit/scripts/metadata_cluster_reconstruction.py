@@ -60,6 +60,7 @@ from experiments.datakit.store.software_heritage_empty_rows import (
     read_software_heritage,
     validate_empty_audit,
 )
+from experiments.datakit.store.structured_provider_rows import ADAPTERS
 
 logger = logging.getLogger(__name__)
 CANDIDATE_SCHEMA = pa.schema([("id", pa.string()), ("text", pa.string())])
@@ -101,16 +102,10 @@ def _provider_kind(source: dict) -> tuple[str, str | None]:
         and source["marin_source"] != "nemotron_code_v1/content"
     ):
         return "blocked", "Audited SWH empty filtering is restricted to its frozen v1 source"
-    rendered_sources = {
-        "molmo2-cap",
-        "numinamath-1.5",
-        "numinamath-tir",
-        "superior-reasoning",
-        "swe-rebench-openhands",
-        "synthetic-1",
-    }
     if recipe.transform is ProviderTransform.DIRECT and (
-        source["marin_source"] in rendered_sources or source["marin_source"].startswith("penfever-traces/")
+        source["marin_source"] in ADAPTERS
+        or source["marin_source"] == "synthetic-1"
+        or source["marin_source"].startswith("penfever-traces/")
     ):
         return "blocked", "Original structured provider rows require their production text renderer"
     if recipe.transform is ProviderTransform.PENFEVER:

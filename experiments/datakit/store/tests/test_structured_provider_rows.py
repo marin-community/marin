@@ -47,15 +47,31 @@ from experiments.datakit.store.structured_provider_rows import source_adapter, s
             "<user>\nCompute\n</user>\n\n<assistant>\nReason\n2\n</assistant>",
         ),
         (
+            "nemotron-terminal",
+            {"conversations": [{"role": "user", "content": "Read"}, {"role": "assistant", "content": "Done"}]},
+            "<user>\nRead\n</user>\n\n<assistant>\nDone\n</assistant>",
+        ),
+        (
+            "svg",
+            {"id": "icon", "title": "Circle", "data_pack": "basic", "tags": ["outline"], "svg_content": "<svg/>"},
+            "Create an SVG which matches the following description.\nTitle: Circle\nData Pack: basic\n"
+            "Tags: outline\n\n<svg/>",
+        ),
+        (
             "swe-rebench-openhands",
             {"trajectory": json.dumps([{"role": "user", "content": "Fix"}]), "resolved": 0},
             "This trajectory failed to solve the task.\n\n<user>\nFix\n</user>",
         ),
     ],
 )
-def test_original_parquet_projection_reconstructs_production_text_and_canonical_hash(tmp_path, name, raw, expected):
-    path = tmp_path / "original.parquet"
-    pq.write_table(pa.Table.from_pylist([{**raw, "text": "incorrect staged-text shortcut"}]), path)
+def test_original_projection_reconstructs_production_text_and_canonical_hash(tmp_path, name, raw, expected):
+    row = {**raw, "text": "incorrect staged-text shortcut"}
+    if name == "svg":
+        path = tmp_path / "original.jsonl.zst"
+        path.write_bytes(pa.compress((json.dumps(row) + "\n").encode(), codec="zstd").to_pybytes())
+    else:
+        path = tmp_path / "original.parquet"
+        pq.write_table(pa.Table.from_pylist([row]), path)
     adapter = source_adapter(name)
     projected = list(provider_rows(str(path), list(adapter.columns), 8))
     documents = adapter.row_to_docs(projected[0])

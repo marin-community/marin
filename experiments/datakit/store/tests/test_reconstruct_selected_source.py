@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import gzip
 import json
 
 import pyarrow as pa
@@ -138,3 +139,44 @@ def test_gpt_oss_jsonl_projection_reconstructs_selected_occurrences(tmp_path):
         == [{"marin_source": "gpt-oss-rollouts", "id": expected_id, "text": text}] * 2
     )
     assert report["missing_occurrences"] == 0
+
+
+def test_kernelgym_gzip_replay_keeps_early_truncation_and_filters_final_truncation(tmp_path):
+    messages = [
+        {"role": "user", "content": "Try"},
+        {"role": "assistant", "content": "First draft"},
+        {"role": "user", "content": "Retry"},
+        {"role": "assistant", "content": "Reason</think>Answer"},
+        {"role": "user", "content": "Keep optimizing?"},
+        {"role": "assistant", "content": "KERNELGYM_FINAL"},
+    ]
+    turns = [
+        {"response": "First draft", "usage": {"completion_tokens": 10}},
+        {"response": "Reason</think>Answer", "usage": {"completion_tokens": 9}},
+    ]
+    raw = tmp_path / "kernelgym.jsonl.gz"
+    with gzip.open(raw, "wt") as stream:
+        stream.write(json.dumps({"messages": messages, "turns": turns, "max_tokens": 10}) + "\n")
+        stream.write(json.dumps({"messages": messages, "turns": turns, "max_tokens": 9}) + "\n")
+
+    text = (
+        "<user>\nTry\n</user>\n\n<assistant>\nFirst draft\n</assistant>\n\n"
+        "<user>\nRetry\n</user>\n\n<assistant>\nReason\n\nAnswer\n</assistant>"
+    )
+    canonical_id = xxhash.xxh3_128_hexdigest(text.encode())
+    source = "glm-5.2-kernelgym-rollouts"
+    selected = tmp_path / "selected.parquet"
+    pq.write_table(pa.Table.from_pylist([{"marin_source": source, "id": canonical_id}]), selected)
+    transform = ProviderTransform.KERNELGYM_FINAL_TURN
+    recipe = ReconstructionRecipe(transform, "text", "id", 128, *reconstruction_code_digests(transform))
+    destination = tmp_path / "reconstructed"
+
+    report = reconstruct_selected_source(
+        [str(selected)], [str(raw)], str(destination), marin_source=source, recipe=recipe
+    )
+
+    assert pq.read_table(destination / "text.parquet").to_pylist() == [
+        {"marin_source": source, "id": canonical_id, "text": text}
+    ]
+    assert report["provider_rows_examined"] == 2
+    assert report["ids_with_multiple_provider_matches"] == 0

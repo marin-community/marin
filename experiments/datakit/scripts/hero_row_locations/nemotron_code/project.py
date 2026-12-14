@@ -17,6 +17,7 @@ from uuid import UUID
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from fsspec.caching import BlockCache
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem import cluster_config
 from rigging.filesystem.buckets import filesystem_for
@@ -126,11 +127,23 @@ def provider_inventory_identity(inventory: dict) -> str:
 class BoundedRemoteFile(io.RawIOBase):
     """Count consumed range-response bytes and reject oversized requests."""
 
-    def __init__(self, stream, size, limit):
+    def __init__(self, stream, size, limit, *, cache_block_size: int | None = None):
         self.stream = stream
         self.size = size
         self.limit = limit
         self.bytes_read = 0
+        self._block_cache = None
+        if cache_block_size is not None:
+            require(cache_block_size > 0, "Original reader cache blocks must be positive")
+            block_count = (size + cache_block_size - 1) // cache_block_size
+            self._block_cache = BlockCache(cache_block_size, self._read_range, size, maxblocks=block_count + 1)
+
+    def close(self):
+        if self._block_cache is not None:
+            # The bound cache methods form reference cycles. Release file bytes before opening the next file.
+            self._block_cache._fetch_block_cached.cache_clear()
+            self._block_cache = None
+        super().close()
 
     def readable(self):
         return True
@@ -144,11 +157,23 @@ class BoundedRemoteFile(io.RawIOBase):
     def tell(self):
         return self.stream.tell()
 
+    def _read_range(self, start, end):
+        end = min(end, self.size)
+        if start >= end:
+            return b""
+        self.stream.seek(start)
+        return self.stream.read(end - start)
+
     def read(self, size=-1):
         require(size >= 0, "Unbounded provider read is forbidden")
         planned = min(size, max(0, self.size - self.tell()))
         require(self.bytes_read + planned <= self.limit, "Actual provider projection exceeded its byte cap")
-        result = self.stream.read(planned)
+        if self._block_cache is None:
+            result = self.stream.read(planned)
+        else:
+            start = self.tell()
+            result = self._block_cache._fetch(start, start + planned)
+            self.stream.seek(start + planned)
         self.bytes_read += len(result)
         require(len(result) == planned, "Truncated provider byte range")
         return result
@@ -160,7 +185,7 @@ def provider_snapshot(fs, key):
     return {"ETag": metadata["ETag"], "size": int(metadata["size"])}
 
 
-def parquet_footer(reader):
+def parquet_footer(reader, *, footer_cap: int = FOOTER_CAP):
     """Read only the Parquet header and exact footer range."""
     header = reader.read(len(PARQUET_MAGIC))
     reader.seek(-PARQUET_TRAILER_BYTES, io.SEEK_END)
@@ -172,7 +197,7 @@ def parquet_footer(reader):
     footer_size = int.from_bytes(trailer[:4], "little")
     framing_size = len(header) + len(trailer)
     require(
-        0 < footer_size <= min(FOOTER_CAP, reader.size) - framing_size,
+        0 < footer_size <= min(footer_cap, reader.size, reader.limit) - framing_size,
         "Invalid original provider footer size",
     )
     reader.seek(-PARQUET_TRAILER_BYTES - footer_size, io.SEEK_END)

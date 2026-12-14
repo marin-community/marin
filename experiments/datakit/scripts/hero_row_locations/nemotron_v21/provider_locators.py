@@ -14,11 +14,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import httpx
 import pyarrow as pa
 import pyarrow.parquet as pq
-from huggingface_hub import HfApi, get_session, hf_hub_url
+from huggingface_hub import HfApi, get_hf_file_metadata, get_session, hf_hub_url
 from huggingface_hub.hf_file_system import HfFileSystemFile
 from huggingface_hub.utils import HfHubHTTPError, build_hf_headers
 from rigging.filesystem.buckets import filesystem_for
@@ -61,6 +62,8 @@ HUB_API_BATCH = 16
 RETRIES = 5
 TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
 RANGE_OVERHEAD_BYTES = 2 * MIB
+SIGNED_CDN_TRANSPORT = "signed-cdn"
+SIGNED_CDN_RANGE_INTERVAL = 0.25
 
 
 @dataclass(frozen=True)
@@ -264,17 +267,49 @@ def verify_provider_pins(inventory, indices, *, verify_xet=True):
             )
 
 
+def verified_cdn_location(scope: dict, file: dict) -> str:
+    """Resolve one authenticated, pinned original file into its signed CDN location."""
+    url = hf_hub_url(scope["dataset"], file["repository_path"], repo_type="dataset", revision=scope["provider_revision"])
+    metadata = get_hf_file_metadata(url, token=True, timeout=45)
+    location = urlsplit(metadata.location)
+    require(
+        metadata.commit_hash == scope["provider_revision"]
+        and metadata.etag == file["provider_sha256"]
+        and metadata.size == file["provider_size"]
+        and location.scheme == "https"
+        and location.hostname in {"us.aws.cdn.hf.co", "cas-bridge.xethub.hf.co"}
+        and location.username is None
+        and location.password is None
+        and location.port in {None, 443}
+        and location.query,
+        f"Signed provider location does not bind the pinned original file {file['index']}",
+    )
+    return metadata.location
+
+
 @contextmanager
-def bound_provider_ranges(inventory, file):
+def bound_provider_ranges(
+    inventory,
+    file,
+    *,
+    signed_location: str | None = None,
+    request_interval: float = 0.0,
+    retry_body_bytes: int = RANGE_OVERHEAD_BYTES,
+):
     """Require actual 206 ranges and hard-bound all payload bytes including retries."""
-    endpoint = hf_hub_url(
+    endpoint = signed_location or hf_hub_url(
         inventory["dataset"], file["repository_path"], repo_type="dataset", revision=inventory["provider_revision"]
     )
+    hub = signed_location is None
     size = file["provider_size"]
-    limit = file["provisioned_uuid_column_bytes"] + RANGE_OVERHEAD_BYTES
+    limit = file["provisioned_uuid_column_bytes"] + retry_body_bytes
     transfer = {"provider_range_response_body_bytes": 0, "provider_range_requests": 0}
+    if not hub:
+        transfer.update(provider_range_throttles=0, provider_range_transient_errors=0)
+    next_request = 0.0
 
     def fetch(_stream, start, end):
+        nonlocal next_request
         end = min(size, end)
         count = end - start
         for attempt in range(RETRIES):
@@ -282,13 +317,17 @@ def bound_provider_ranges(inventory, file):
                 0 < count <= limit - transfer["provider_range_response_body_bytes"],
                 f"Provider transport projection exceeds pinned file budget {file['index']}",
             )
-            headers = build_hf_headers(token=True)
+            delay = next_request - monotonic()
+            if delay > 0:
+                sleep(delay)
+            next_request = monotonic() + request_interval
+            headers = build_hf_headers(token=True) if hub else {}
             headers.update({"Range": f"bytes={start}-{end - 1}", "Accept-Encoding": "identity"})
             transfer["provider_range_requests"] += 1
             response = None
             try:
                 with get_session().stream(
-                    "GET", endpoint, headers=headers, follow_redirects=True, timeout=45
+                    "GET", endpoint, headers=headers, follow_redirects=hub, timeout=45
                 ) as response:
                     if response.status_code not in TRANSIENT_STATUSES:
                         require(
@@ -307,8 +346,20 @@ def bound_provider_ranges(inventory, file):
                             chunks.extend(chunk)
                         require(len(chunks) == count, f"Provider range truncated for file {file['index']}")
                         return bytes(chunks)
+                    if not hub:
+                        key = (
+                            "provider_range_throttles"
+                            if response.status_code == 429
+                            else "provider_range_transient_errors"
+                        )
+                        transfer[key] += 1
             except httpx.TransportError:
+                if not hub:
+                    transfer["provider_range_transient_errors"] += 1
                 if attempt == RETRIES - 1:
+                    if not hub:
+                        # The capability is only for this file and must stay out of logs.
+                        raise RuntimeError(f"Signed original range failed for file {file['index']}") from None
                     raise
             if attempt == RETRIES - 1:
                 raise RuntimeError(f"Provider range retry budget exhausted for file {file['index']}")

@@ -37,12 +37,12 @@ from experiments.datakit.store.provider_reconstruction import (
 from experiments.datakit.store.software_heritage_empty_rows import SCHEMA as SOFTWARE_HERITAGE_SCHEMA
 
 
-def _inputs(tmp_path, second_text="second"):
+def _inputs(tmp_path, second_text="second", *, source="books"):
     first_id = xxhash.xxh3_128_hexdigest(b"first")
     second_id = xxhash.xxh3_128_hexdigest(b"second")
     ledger = tmp_path / "metadata.parquet"
     rows = [
-        {"id": doc_id, "normalized_row": i, "normalized_shard": "normalized", "cluster_id": 22, "marin_source": "books"}
+        {"id": doc_id, "normalized_row": i, "normalized_shard": "normalized", "cluster_id": 22, "marin_source": source}
         for i, doc_id in enumerate([first_id, first_id, second_id])
     ]
     pq.write_table(pa.Table.from_pylist(rows), ledger)
@@ -53,7 +53,7 @@ def _inputs(tmp_path, second_text="second"):
     marker_path.write_text(
         json.dumps(
             {
-                "manifest": {"marin_source": "books", "normalized": "normalized"},
+                "manifest": {"marin_source": source, "normalized": "normalized"},
                 "target_cluster": 22,
                 "selected_occurrences": 3,
                 "ordered_occurrences_sha256": digest.hexdigest(),
@@ -63,7 +63,7 @@ def _inputs(tmp_path, second_text="second"):
     )
     descriptor = {
         "output": str(ledger),
-        "source": "books",
+        "source": source,
         "selected_occurrences": 3,
         "completion_marker": str(marker_path),
         "ordered_occurrences_sha256": digest.hexdigest(),
@@ -85,7 +85,7 @@ def _inputs(tmp_path, second_text="second"):
         "task_count": 2,
         "inventory_sha256": "frozen",
         "selected_occurrences": 3,
-        "sources": {"books": {"selected_occurrences": 3, "ledgers": [str(ledger)]}},
+        "sources": {source: {"selected_occurrences": 3, "ledgers": [str(ledger)]}},
     }
     raw = tmp_path / "original"
     raw.mkdir()
@@ -97,7 +97,7 @@ def _inputs(tmp_path, second_text="second"):
         "cluster_id": 22,
         "sources": [
             {
-                "marin_source": "books",
+                "marin_source": source,
                 "provider_paths": list(map(str, paths)),
                 "provider_references": [
                     {"dataset": "example/books", "revision": "frozen-provider", "artifact": str(raw)}
@@ -145,6 +145,12 @@ def test_complete_file_scans_with_missing_selected_text_never_certify_source_or_
     with pytest.raises(FileNotFoundError):
         aggregate_reconstruction(plan)
     assert not (Path(plan["output_prefix"]) / "_complete.json").exists()
+
+
+def test_kernelgym_plan_blocks_raw_rows_bound_to_the_direct_recipe(tmp_path):
+    plan, _, _ = _inputs(tmp_path, source="glm-5.2-kernelgym-rollouts")
+    source = plan["sources"][0]
+    assert source["provider_kind"] == "blocked"
 
 
 @pytest.mark.parametrize(

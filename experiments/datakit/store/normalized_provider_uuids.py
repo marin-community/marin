@@ -161,7 +161,7 @@ def read_normalized_provider_uuids(
     """
     if provider_uuid_field == "id":
         raise ValueError("The normalized id is a canonical content ID, not a retained provider UUID")
-    if pc.unique(selected.column("normalized_shard")).to_pylist() != [normalized_path]:
+    if not set(pc.unique(selected.column("normalized_shard")).to_pylist()) <= {normalized_path}:
         raise ValueError("Selection names another normalized shard")
     ordered = hashlib.sha256()
     selected_rows = selected.select(["id", "normalized_row"]).to_pylist()
@@ -186,7 +186,8 @@ def read_normalized_provider_uuids(
             raise ValueError("Retained identity columns exceed the native-UUID read budget")
         normalized = main.read(columns=["id", provider_uuid_field], use_threads=False)
         positions = selected.column("normalized_row")
-        if not pc.all(pc.equal(pc.take(normalized.column("id"), positions), selected.column("id"))).as_py():
+        ids_match = pc.all(pc.equal(pc.take(normalized.column("id"), positions), selected.column("id")))
+        if len(selected) and not ids_match.as_py():
             raise ValueError("Selected normalized row positions do not reproduce their canonical IDs")
         parts = [
             _bindings(

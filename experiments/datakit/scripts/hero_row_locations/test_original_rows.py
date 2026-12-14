@@ -4,6 +4,8 @@
 """Exercise complete locator sealing for native and canonical row lookup."""
 
 import gzip
+import json
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from uuid import UUID
@@ -14,6 +16,7 @@ import pytest
 import zstandard
 
 from experiments.datakit.scripts.hero_row_locations import original_rows as workflow
+from experiments.datakit.scripts.hero_row_locations import original_rows_sidecars
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import sha256, stable_json
 from experiments.datakit.store.provider_reconstruction import (
     ProviderTransform,
@@ -49,7 +52,7 @@ def _inputs(root: Path, kind: str) -> tuple[dict, list[str], int]:
     dups = root / "dups"
     main.mkdir()
     dups.mkdir()
-    normalized = main / "part-000.parquet"
+    normalized = main / "part-00000-of-00001.parquet"
     if kind == "native-uuid":
         pq.write_table(pa.table({"id": [a, b], "retained": uuids[:2]}), normalized)
         pq.write_table(pa.table({"id": [a], "retained": [uuids[2]]}), dups / normalized.name)
@@ -111,10 +114,15 @@ def _inputs(root: Path, kind: str) -> tuple[dict, list[str], int]:
     return plan, [a, b], native_alternates
 
 
-@pytest.mark.parametrize("kind", ["native-uuid", "native-int64", "canonical-content"])
-def test_original_location_seal_retains_original_duplicate_matches(tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize(
+    ("kind", "native_filter"),
+    [("native-uuid", None), ("native-uuid", "bloom"), ("native-int64", None), ("canonical-content", None)],
+)
+def test_original_location_seal_retains_original_duplicate_matches(tmp_path, monkeypatch, kind, native_filter):
     monkeypatch.setattr(workflow, "provider_snapshot", lambda fs, key: {"size": fs.size(key)})
     plan, ids, native_alternates = _inputs(tmp_path, kind)
+    if native_filter is not None:
+        plan["native_uuid_filter"] = native_filter
     digest = sha256(stable_json(plan))
     work = tmp_path / "work"
     work.mkdir()
@@ -136,6 +144,25 @@ def test_original_location_seal_retains_original_duplicate_matches(tmp_path, mon
     assert sealed["quality_counts"] == {"0": 1, "2": 1}
     assert sealed["counts"]["alternate_physical_witnesses"] == native_alternates
     assert sealed["counts"]["main_occurrences_with_multiple_physical_witnesses"] == 1 - native_alternates
+
+
+def test_empty_selection_ledger_retains_sidecar_audit(tmp_path):
+    plan, _, _ = _inputs(tmp_path, "native-uuid")
+    ledger = Path(plan["ledgers"][0])
+    empty = pq.read_table(ledger).slice(0, 0)
+    pq.write_table(empty, ledger)
+    marker_path = tmp_path / "_complete.json"
+    marker = json.loads(marker_path.read_bytes())
+    marker.update(selected_occurrences=0, quality_counts={}, ordered_occurrences_sha256=sha256(b""))
+    marker_path.write_bytes(stable_json(marker))
+
+    bindings, report = workflow.ledger_bindings(plan, 0)
+    placement = original_rows_sidecars.audit_ledger(plan, 0)
+
+    assert not len(bindings)
+    assert report["selected_occurrences"] == placement["selected_rows"] == 0
+    assert report["ledger_sha256"] == placement["ledger_sha256"] == sha256(ledger.read_bytes())
+    assert placement["duplicate_rows"] == 1
 
 
 @pytest.mark.parametrize("compression", ["gzip", "zstd"])
@@ -180,3 +207,24 @@ def test_materialized_parquet_requires_original_file_digest(tmp_path, monkeypatc
     spec["original_pin"]["sha256"] = "0" * 64
     with pytest.raises(ValueError, match="digest"):
         workflow.provider_matches(plan, spec, None)
+
+
+def test_signed_hub_projection_preserves_row_order_and_accounts_for_wire_bytes(tmp_path, monkeypatch):
+    plan, _, _ = _inputs(tmp_path, "native-uuid")
+    plan["hub_provider"] = {"transport": "signed-cdn"}
+    spec = plan["provider_files"][0]
+    location = "https://cas-bridge.xethub.hf.co/file?signature=fixture"
+    monkeypatch.setattr(workflow, "verified_cdn_location", lambda scope, file: location)
+
+    @contextmanager
+    def signed_ranges(scope, file, *, signed_location, request_interval):
+        assert (scope, file) == (plan["hub_provider"], spec)
+        assert signed_location == location and request_interval > 0
+        yield {"provider_range_response_body_bytes": spec["pin"]["size"]}
+
+    monkeypatch.setattr(workflow, "bound_provider_ranges", signed_ranges)
+    table, wire_bytes, rows = workflow.provider_matches(plan, spec, lambda values: pa.array(range(len(values))))
+    assert table["provider_uuid"].to_pylist() == [UUID(int=value).bytes for value in (1, 3, 2, 4)]
+    assert table["file_row"].to_pylist() == [0, 1, 2, 3]
+    assert rows == 4
+    assert wire_bytes == spec["pin"]["size"]
