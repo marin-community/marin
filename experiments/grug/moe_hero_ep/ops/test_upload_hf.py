@@ -391,7 +391,7 @@ def test_upload_resumes_an_interrupted_second_batch_without_rewriting_identity(u
     assert reused["weights_commit"] == result["weights_commit"] and len(hub.snapshots) == commits
 
 
-def test_upload_accepts_an_export_pinned_before_shadow_experts_with_shadowing_on(upload_fixture):
+def test_upload_accepts_an_export_whose_model_config_gained_shadow_experts(upload_fixture):
     build, hub = upload_fixture
     config = build()
     model = dataclasses.replace(config.export.model, shadow_experts=ShadowExperts(count=2, rows_per_token=1.0))

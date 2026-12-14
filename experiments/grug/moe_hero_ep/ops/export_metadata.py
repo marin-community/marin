@@ -6,6 +6,7 @@
 import re
 from dataclasses import asdict
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any
 
 from levanter.compat.hf_export import HFShardRecord, HFShardResume, write_export_json
@@ -34,6 +35,13 @@ EXECUTION_CONFIG_KEYS = frozenset(
 # training, such as `capacity_factor`, stay in the identity.
 POST_PIN_MODEL_KEYS = frozenset({"shadow_experts"})
 EXPERT_BANK = re.compile(r"^(.*\.mlp\.experts)\.(gate_proj|up_proj|down_proj)\.weight$")
+
+
+class ExportImplementation(StrEnum):
+    """Which executor writes the export; recorded in the request and completion metadata."""
+
+    DEVICE = "device"
+    CPU = "cpu"
 
 
 def export_identity(config: dict) -> dict:
@@ -65,7 +73,7 @@ def split_expert_names(name: str, num_experts: int) -> tuple[str, ...]:
     return tuple(f"{match[1]}.{i}.{match[2]}.weight" for i in range(num_experts))
 
 
-def export_request(implementation: str, config: dict, hf_config: dict) -> dict:
+def export_request(implementation: ExportImplementation, config: dict, hf_config: dict) -> dict:
     """Build the pinned request whose digest defines the export identity.
 
     The configuration embeds the generation config the export writes; it must

@@ -33,6 +33,7 @@ from experiments.grug.moe_hero_ep.model import (
 )
 from experiments.grug.moe_hero_ep.ops.export_metadata import (
     MANIFEST_FILENAME,
+    ExportImplementation,
     artifact_config,
     bf16_hf_config,
     execution_config,
@@ -253,7 +254,7 @@ def export(config: CpuExportConfig, *, accept_completed: bool = False) -> None:
     """Export the checkpoint or accept a matching committed manifest on retry."""
     hf_config = bf16_hf_config(config.model)
     encoded = draccus.encode(config)
-    request = export_request("cpu", artifact_config(encoded), hf_config)
+    request = export_request(ExportImplementation.CPU, artifact_config(encoded), hf_config)
     try:
         resume = prepare_export(config.destination, request)
     except FileExistsError:

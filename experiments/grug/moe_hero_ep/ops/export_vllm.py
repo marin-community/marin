@@ -22,6 +22,7 @@ from rigging.log_setup import configure_logging
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, grugmoe_inference_state_dict
 from experiments.grug.moe_hero_ep.ops.export_metadata import (
+    ExportImplementation,
     artifact_config,
     bf16_hf_config,
     execution_config,
@@ -59,7 +60,7 @@ def export(config: ExportConfig) -> None:
     """
     hf_config = bf16_hf_config(config.model)
     encoded = draccus.encode(config)
-    request = export_request("device", artifact_config(encoded), hf_config)
+    request = export_request(ExportImplementation.DEVICE, artifact_config(encoded), hf_config)
     export_id = digest(request)
 
     run_on_export_writer(lambda: prepare_export(config.destination, request))

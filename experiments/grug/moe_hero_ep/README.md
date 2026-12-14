@@ -75,6 +75,7 @@ generation_config:
   do_sample: true
   temperature: 0.6
   top_p: 0.95
+  bos_token_id: 128000  # <|begin_of_text|>; must match what the pinned tokenizer derives
   eos_token_id: [128001, 128009]  # the base model's end-of-text and end-of-turn stop ids
 expert_axis_size: 32
 replica_axis_size: 1
@@ -205,7 +206,7 @@ resuming the same artifact inputs; it is outside the pinned upload identity.
 New branches start from the pinned metadata-only commit. The uploader binds each
 branch to its export, card, license and tokenizer through `hf-upload-request.json`,
 publishes the export's `generation_config.json` only after the pinned tokenizer
-implies the same stop ids, then stages at most eight missing shards per commit. It validates source BF16
+derives the same generation settings, then stages at most eight missing shards per commit. It validates source BF16
 headers and hashes and checks Hub sizes and hashes before reusing uploaded files.
 Eight largest Hero shards need about 58 GB of staging disk per worker; use a
 128 GB disk-backed scratch volume for each worker. Hugging Face also documents a
