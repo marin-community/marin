@@ -318,6 +318,15 @@ data parallelism.
 A rollout window holds `max_staleness_steps + 1` batches. The training pool needs a distinct
 prompt for each group slot in the window and one spare after dataset preparation.
 
+By default, a prompt frees generation capacity when its group commits. Set
+`trainer.rollout_buffer.refill: completion` to pool finished responses across prompts.
+With `max_in_flight: 128` and eight samples per prompt, up to 1,024 responses can run.
+Four completions from each of two prompts free enough capacity to start another prompt
+if the rollout window has room. Retries keep their slots. Only complete groups can train,
+and the same family quotas and staleness limit apply. For refill to start extra prompts,
+set `max_in_flight` below the number of group slots in the window. For example,
+32 prompts per batch and three steps of lookahead leave no extra slots at 128 groups.
+
 Set `trainer.rollout_buffer.groups_per_family` for fixed numbers of prompt groups per task family in
 each training batch. Each Parquet training row supplies its `family`. The counts must sum to
 `trainer.train_batch_size`. Use `batch_policy: full_batch` and leave `data.sampling.kind` unset.

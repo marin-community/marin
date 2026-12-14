@@ -4,6 +4,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from daytona import DaytonaConnectionError
@@ -22,6 +23,8 @@ from hydra import compose, initialize_config_dir
 from shellbox.machine import Machine as ShellboxMachine
 from shellbox.machine import Backend, Command, Machine, MachineOperationFailed, MachineSpec, Result
 from shellbox.task import MachineFactory
+from skyrl_train.config.rollout_validation import Refill
+from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, TaskRolloutWorkerSpec
 from skyrl_train.rollouts.workers import WorkerShard
@@ -375,3 +378,40 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
     assert not result.steps
     assert result.grade.diagnostics[CLEANUP_ERRORS_DIAGNOSTIC]
     assert result.failure.retry_disposition is RetryDisposition.TRANSIENT
+
+
+@pytest.mark.asyncio
+async def test_completion_refill_keeps_slot_across_machine_retries(worker_config):
+    factory = ResettingFactory(failures=2)
+    events = []
+
+    async def wait(delay):
+        events.append("retry")
+
+    async def finish_response(lease_id, index):
+        events.append((lease_id, index))
+
+    async def write_rollout(lease, group):
+        events.append("commit")
+
+    writer = SimpleNamespace(
+        buffer=SimpleNamespace(finish_response=SimpleNamespace(remote=finish_response)),
+        write_rollout=write_rollout,
+    )
+    worker = TaskRolloutWorker(
+        worker_config,
+        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        ScriptedClient([sampled_reply("Done")]),
+        ShellboxContext((factory,)),
+        retry_wait=wait,
+        retry=RETRY_SETTINGS,
+        shutdown_timeout=5,
+    )
+    task = text_task().model_copy(update={"environment_requirements": SHELL_ENVIRONMENT})
+    request = TaskRequestBatch(rows=(task_input(lowered_task(task, max_turns=2, machine=True)),))
+    lease = RolloutLease("prompt", 1, 1, refill=Refill.COMPLETION)
+    try:
+        await worker.run_task(RolloutTask(lease, {"uid": task.id}, request), writer)
+    finally:
+        await worker.shutdown()
+    assert events == ["retry", "retry", ("prompt", 0), "commit"]

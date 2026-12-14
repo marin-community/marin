@@ -18,7 +18,9 @@ from dataclasses import dataclass, field, replace
 from itertools import repeat
 from typing import Protocol
 
-from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy
+from ray.actor import ActorHandle
+
+from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy, Refill
 from skyrl_train.dynamic_sampling import DynamicSamplingType, GroupSelectionPolicy, GroupSelectionResult
 from skyrl_train.group_admission import (
     AdmissionRejection,
@@ -67,8 +69,12 @@ class RolloutBufferConfig:
     dynamic_sampling: DynamicSamplingType | None
     max_candidate_groups: int | None
     groups_per_family: dict[str, int] = field(default_factory=dict)
+    refill: Refill = Refill.GROUP
+    samples_per_prompt: int = 1
 
     def __post_init__(self) -> None:
+        if self.samples_per_prompt < 1:
+            raise ValueError("samples_per_prompt must be positive")
         if self.batch_size < 1:
             raise ValueError(f"rollout batch size must be positive, got {self.batch_size}")
         if self.max_in_flight is not None and self.max_in_flight < 1:
@@ -83,7 +89,7 @@ class RolloutBufferConfig:
 
     @property
     def max_concurrent_rollouts(self) -> int:
-        """The most groups that can generate at once."""
+        """Generation capacity in units of whole prompt groups."""
         if self.max_in_flight is None:
             return self.max_untrained_groups
         return min(self.max_in_flight, self.max_untrained_groups)
@@ -100,6 +106,7 @@ class RolloutLease:
     policy_step: int
     batch_id: int
     family: str | None = None
+    refill: Refill = Refill.GROUP
 
 
 @dataclass(frozen=True)
@@ -344,6 +351,9 @@ class RolloutContentPolicy:
 
 
 class RolloutWriter(Protocol):
+    @property
+    def buffer(self) -> ActorHandle: ...
+
     async def write_rollout(self, lease: RolloutLease, group: RolloutGroup) -> None: ...
 
 
@@ -593,6 +603,7 @@ class RolloutBuffer:
         self._policy_step = 0
         self._family_order = collections.deque(config.groups_per_family)
         self._leases: dict[str, RolloutLease] = {}
+        self._pending_responses: dict[str, set[int]] = {}
         # Committed groups not yet assigned to a batch; only groups restored before the first publish wait here.
         self._ready: list[ReadyRollout] = []
         self._admitted: collections.defaultdict[int, list[ReadyRollout]] = collections.defaultdict(list)
@@ -608,7 +619,12 @@ class RolloutBuffer:
     def _lease_batch(self) -> int | None:
         if self._policy_step == 0:
             return None
-        if self.config.max_in_flight is not None and len(self._leases) >= self.config.max_in_flight:
+        if self.config.refill is Refill.COMPLETION:
+            size = self.config.samples_per_prompt
+            active = sum(map(len, self._pending_responses.values()))
+            if active + size > self.config.max_concurrent_rollouts * size:
+                return None
+        elif len(self._leases) >= self.config.max_concurrent_rollouts:
             return None
         occupancy = collections.Counter(lease.batch_id for lease in self._leases.values())
         occupancy.update(rollout.batch_id for rollout in self._ready)
@@ -621,9 +637,20 @@ class RolloutBuffer:
             while (batch_id := self._lease_batch()) is None:
                 await self._changed.wait()
             family = self._lease_family(batch_id) if self.config.groups_per_family else None
-            lease = RolloutLease(uuid.uuid4().hex, self._policy_step, batch_id, family)
+            lease = RolloutLease(uuid.uuid4().hex, self._policy_step, batch_id, family, self.config.refill)
+            if lease.refill is Refill.COMPLETION:
+                self._pending_responses[lease.lease_id] = set(range(self.config.samples_per_prompt))
             self._leases[lease.lease_id] = lease
             return lease
+
+    async def finish_response(self, lease_id: str, index: int) -> None:
+        """Return one generation slot while retaining the group's batch and family reservation."""
+        async with self._changed:
+            pending = self._pending_responses[lease_id]
+            if index not in pending:
+                raise ValueError(f"Unexpected response {index} for lease {lease_id}")
+            pending.remove(index)
+            self._changed.notify_all()
 
     def _lease_family(self, batch_id: int) -> str:
         occupied = collections.Counter(
@@ -644,6 +671,10 @@ class RolloutBuffer:
             lease = self._leases[lease_id]
             if lease.family is not None and prompt.get(FAMILY_COLUMN) != lease.family:
                 raise ValueError("Committed prompt family does not match its rollout lease")
+            if lease.refill is Refill.COMPLETION:
+                if self._pending_responses[lease_id]:
+                    raise ValueError("Cannot commit a group with unfinished responses")
+                del self._pending_responses[lease_id]
             del self._leases[lease_id]
             self._generated.append((lease.policy_step, verdict.work))
             if verdict.grader_stats is not None:

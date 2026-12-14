@@ -65,6 +65,7 @@ from skyrl_train.config.utils import generation_context_limit
 from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
 from skyrl_gym.task_records import fold_grades, skipped_grade
 
+from skyrl_train.config.rollout_validation import Refill
 from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
@@ -515,7 +516,12 @@ class TaskRolloutWorker:
             harnesses[lowered.harness] = shell_harness(lowered.harness)
         return harnesses
 
-    async def _generate(self, request: TaskRequestBatch, group: _CompletedGroup) -> list[TrainingRollout]:
+    async def _generate(
+        self,
+        request: TaskRequestBatch,
+        group: _CompletedGroup,
+        finish_response: Callable[[int], Awaitable[None]] | None = None,
+    ) -> list[TrainingRollout]:
         lowered_tasks = [
             row.spec.model_copy(update={"judge_connection": self.judge_connection}) for row in request.rows
         ]
@@ -627,6 +633,8 @@ class TaskRolloutWorker:
                 ):
                     delay = None
                 if delay is None:
+                    if finish_response is not None:
+                        await finish_response(index)
                     return replace(result, metrics={**result.metrics, "rollout_retries": float(retries)})
                 if self.archive is not None:
                     # The write can complete after cancellation, so transfer ownership before awaiting it.
@@ -705,9 +713,15 @@ class TaskRolloutWorker:
                 group.sampling,
             )
 
-    async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
+    async def _run_request(
+        self,
+        request: TaskRequestBatch,
+        *,
+        group_id: str | None = None,
+        finish_response: Callable[[int], Awaitable[None]] | None = None,
+    ) -> TrajectoryBatch:
         async with self._record_group(request, group_id) as group:
-            outputs = await self._generate(request, group)
+            outputs = await self._generate(request, group, finish_response)
             batch = await self.training_batch(request, outputs)
         if self.archive is not None:
             batch["rollout_ids"] = group.rollout_ids(batch)
@@ -763,7 +777,15 @@ class TaskRolloutWorker:
 
     async def run_task(self, task: RolloutTask, writer: RolloutWriter) -> int:
         with self._active_request():
-            batch = await self._run_request(task.request, group_id=task.lease.lease_id)
+
+            async def finish_response(index: int) -> None:
+                await writer.buffer.finish_response.remote(task.lease.lease_id, index)
+
+            batch = await self._run_request(
+                task.request,
+                group_id=task.lease.lease_id,
+                finish_response=finish_response if task.lease.refill is Refill.COMPLETION else None,
+            )
             return await write_trajectory_batch(task, writer, batch)
 
 

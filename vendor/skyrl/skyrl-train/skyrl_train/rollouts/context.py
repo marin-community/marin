@@ -17,6 +17,7 @@ from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from marinskyrl.environment_contract import TrainingType
+from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 from marinskyrl.runtime_options import PolicyLossType
 from marinskyrl.distillation import DistillationObjectiveKind, compile_distillation_plan_from_config
 from skyrl_train.config.rollout_validation import (
@@ -24,6 +25,7 @@ from skyrl_train.config.rollout_validation import (
     GROUPS_PER_FAMILY_KEY,
     SPARE_PROMPTS_PER_POOL,
     BatchPolicy,
+    Refill,
     minimum_family_pool_sizes,
     validate_family_pools,
     validate_groups_per_family,
@@ -199,7 +201,13 @@ class TrainingContext:
         batch_size = config.trainer.train_batch_size
         max_sample_batches = int(dynamic_sampling.max_sample_batches)
         groups_per_family = validate_groups_per_family(config)
+        request_spec = RolloutRequestSpec.from_config(config)
+        refill = Refill(config.trainer.rollout_buffer.refill)
+        if refill is Refill.COMPLETION and config.environment.env_class == PREFERENCE_PAIR_ENV_CLASS:
+            raise ValueError("Completion refill requires generated task responses")
         buffer_config = RolloutBufferConfig(
+            refill=refill,
+            samples_per_prompt=request_spec.samples_per_prompt,
             batch_size=batch_size,
             max_in_flight=config.trainer.rollout_buffer.max_in_flight,
             max_staleness_steps=config.trainer.rollout_buffer.max_staleness_steps,
@@ -252,7 +260,7 @@ class TrainingContext:
                 report_graders=report_graders,
                 record_diagnostics=bool(config.trainer.rollout_spans),
             ),
-            RolloutRequestSpec.from_config(config),
+            request_spec,
             workers,
             ObjectStorePayloads(object_store_root) if object_store_root is not None else MemoryPayloads(),
             rollout_spans=config.trainer.rollout_spans,
