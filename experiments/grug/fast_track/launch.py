@@ -58,6 +58,8 @@ from experiments.grug.moe.launch_datakit_moe_mix import _val_component
 # Run defaults.
 H100_LADDER_SIZES = ("d512", "d768", "d1024", "d1280")
 DEFAULT_WANDB_PROJECT = "marin_moe"
+# The coordinator job builds the run config and the data mix; the 1GB Iris default OOMs during that.
+COORDINATOR_MEMORY = "4GB"
 # Default tokens-per-active-param budgets defining each variant's baseline: dense compute-optimal, MoE 3x.
 DENSE_TPP = 20
 MOE_TPP = 60
@@ -515,6 +517,8 @@ def _submit_to_cluster(
         "run",
         "--no-wait",
         "--enable-extra-resources",
+        "--memory",
+        COORDINATOR_MEMORY,
         *placement_args,
         "--priority",
         priority,
