@@ -12,6 +12,7 @@ from typing import Any, Mapping
 from finestore.rl.rl_progress import GRADER_REPORTS_DIR
 from omegaconf import MISSING, DictConfig, OmegaConf, open_dict
 from pyarrow import parquet
+from rigging.filesystem.storage_path import StoragePath
 
 from skyrl_train.evaluation_profiles import (
     record_evaluation_profiles,
@@ -305,6 +306,11 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
             f"inputs.data_kind={resolved.inputs.data_kind!r} does not match the composed SkyRL value {data_kind!r}"
         )
     return compose_launch_config(resolved)
+
+
+def run_output_path(config: DictConfig) -> StoragePath:
+    """Return the run directory containing the resolved launch config."""
+    return StoragePath(str(config.artifacts.resolved_config_uri)).parent
 
 
 def load_launch_config(path: Path) -> DictConfig:

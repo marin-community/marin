@@ -156,7 +156,7 @@ def test_final_mini_lite_score_ranks_covered_results(
     )
     monkeypatch.setattr(rl_mini_scoring, "benchmark_scores", lambda reader, **_: benchmarks[reader.path])
     export_root = str(tmp_path / "exports")
-    score_root = checkpoint_scores_path(export_root)
+    score_root = checkpoint_scores_path(str(tmp_path))
     evaluation = ArtifactStep.adopt("eval", "fixture-dev", str(tmp_path / "eval"), kind=EvaluationResult, read_only=True)
     interrupted = second_scored < 5
     _publish_result(evaluation, tuple(records), submitted_only=interrupted)
@@ -188,6 +188,9 @@ def test_final_mini_lite_score_ranks_covered_results(
     assert scores["short"]["length_stop_fraction"] == 0.25
     assert final["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
     assert set(scores) == ({"short", "long"} if second_scored else {"short"})
+    assert {name: (row["run_id"], row["record_path"]) for name, row in scores.items()} == {
+        name: (name, name) for name in scores
+    }
     if second_scored:
         assert scores["long"]["n_infra_errors"] == infra_errors
         assert scores["long"]["n_excused_outages"] == (
@@ -230,7 +233,7 @@ def test_final_mini_lite_score_ranks_covered_results(
 
 def test_best_checkpoint_compares_only_shared_trials(tmp_path, monkeypatch):
     monkeypatch.setattr(rl_mini_scoring, "MINI_LITE_EVALUATIONS", ("benchmark",))
-    root = checkpoint_scores_path(str(tmp_path / "exports"))
+    root = checkpoint_scores_path(str(tmp_path))
     for step, raw_mean, values in ((5, 0.4, (1, 1, 0, 0, 0)), (10, 0.5, (1, 1, 0, 0))):
         rl_mini_scoring._record_step(
             root,
@@ -251,10 +254,13 @@ def test_best_checkpoint_compares_only_shared_trials(tmp_path, monkeypatch):
 
 def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_path, monkeypatch):
     monkeypatch.setattr(rl_mini_scoring, "MINI_LITE_EVALUATIONS", ("fixture",))
-    export_root = str(tmp_path / "exports")
-    marker = tmp_path / LATEST_CHECKPOINT_FILE
+    export_root = str(tmp_path / "stock" / "exports")
+    run_output = tmp_path / "training-run"
+    checkpoints = tmp_path / "native-checkpoints"
+    checkpoints.mkdir()
+    marker = checkpoints / LATEST_CHECKPOINT_FILE
     marker.write_text("9")
-    score_dir = Path(str(checkpoint_scores_path(export_root) / "a123"))
+    score_dir = run_output / "checkpoint-scores" / "a123"
     score_dir.mkdir(parents=True)
     best = score_dir.parent / "best.json"
     older = dict(
@@ -268,7 +274,7 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
     (score_dir / "4.json").write_text(json.dumps(older))
     config = {
         "run": {"id": "training", "attempt_id": "a123", "coordinator_iris_job_id": COORDINATOR},
-        "artifacts": {"checkpoint_root": str(tmp_path), "export_root": export_root},
+        "artifacts": {"checkpoint_root": str(checkpoints), "export_root": export_root},
         "iris": {"cluster": "cw-us-east-08a"},
         "inputs": {"model": {}},
         "skyrl": {"trainer": {"max_steps": 30}},
@@ -297,8 +303,8 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
             global_step=25,
             tokenizer_uri="org/training-tokenizer",
             tokenizer_revision="terminal-pin",
-            checkpoint_root=str(tmp_path),
-            terminal_manifest_uri=str(tmp_path / "terminal.json"),
+            checkpoint_root=str(checkpoints),
+            terminal_manifest_uri=str(run_output / "terminal.json"),
         )
         current = attempt.model_copy(update=dict(result=LaunchResult(state=LaunchState.SUCCEEDED, model=model)))
 
@@ -332,7 +338,7 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
     monkeypatch.setattr(rl_mini_scoring, "mini_lite_scores", score)
     monkeypatch.setattr(rl_mini_scoring, "read_stored_skyrl_attempt", lambda _: current)
     finished = SimpleNamespace(is_set=lambda: False, wait=new_checkpoint)
-    rl_mini_scoring.watch_checkpoints(str(tmp_path), MINI_SERVING["mochi"], COORDINATOR, finished, stop)
+    rl_mini_scoring.watch_checkpoints(str(run_output), MINI_SERVING["mochi"], COORDINATOR, finished, stop)
 
     assert attempted == [10, 20, 25]
     assert scored == [20, 20, 25, 25]

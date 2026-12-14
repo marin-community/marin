@@ -24,9 +24,9 @@ def policy_export_path(export_root: str, global_step: int) -> str:
     return join_resource_path(export_root, f"{GLOBAL_STEP_PREFIX}{global_step}", POLICY_CHECKPOINT_SUBDIRECTORY)
 
 
-def checkpoint_scores_path(export_root: str) -> StoragePath:
-    """Return the checkpoint scoring directory beside the training exports."""
-    return StoragePath(export_root).parent / "checkpoint-scores"
+def checkpoint_scores_path(run_output: str | StoragePath) -> StoragePath:
+    """Return the checkpoint scoring directory within the training run."""
+    return StoragePath(run_output) / "checkpoint-scores"
 
 
 @dataclass(frozen=True)

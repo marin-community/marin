@@ -60,9 +60,11 @@ def read_hf_export_request(checkpoint_path: str) -> HFExportRequest | None:
         return decode_hf_export_request(source.read(), path)
 
 
-def release_checkpoint_score_exports(checkpoint_root: str, export_root: str, attempt_id: str, *, abandoned: bool) -> None:
+def release_checkpoint_score_exports(
+    checkpoint_root: str, run_output: StoragePath, attempt_id: str, *, abandoned: bool
+) -> None:
     """Release in-progress scoring requests of the chosen group of attempts."""
-    scores = checkpoint_scores_path(export_root)
+    scores = checkpoint_scores_path(run_output)
     for directory in list_checkpoint_dirs(checkpoint_root):
         marker = conditional_object(hf_export_request_path(os.path.join(checkpoint_root, directory)))
         try:

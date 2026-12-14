@@ -51,7 +51,7 @@ from rigging.filesystem.cluster_config import get_bucket_location
 from rigging.filesystem.conditional_object import ConditionalWriteError, conditional_object
 from rigging.timing import Duration
 
-from cloud.iris.launch_config import RunMode, SubmissionMode, load_launch_config, validate_launch_config
+from cloud.iris.launch_config import RunMode, SubmissionMode, load_launch_config, run_output_path, validate_launch_config
 from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, IRIS_TASK_IMAGE
 from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_profile_for_strategy, task_setup_command
@@ -616,7 +616,7 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
         stored = decode_hf_export_request(previous.data, marker.path)
         abandoned = (
             stored.status == HFExportStatus.FAILED
-            and StoragePath(stored.export_path).parent.parent == checkpoint_scores_path(stock_root)
+            and StoragePath(stored.export_path).parent.parent == checkpoint_scores_path(run_output_path(training))
         )
         if stored.export_path != output and not abandoned:
             if completed:

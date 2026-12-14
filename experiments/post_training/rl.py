@@ -970,8 +970,7 @@ def _run_command(
                                 continue
                             scoring.enter_context(
                                 record_mini_round(
-                                    checkpoint_scores_path(str(StoragePath(step.path(prefix)) / EXPORTS_SUBDIRECTORY))
-                                    / "final",
+                                    checkpoint_scores_path(step.path(prefix)) / "final",
                                     attempt.attempt_id,
                                     attempt.global_step,
                                     attempt.hf_model_uri,

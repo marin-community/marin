@@ -32,7 +32,7 @@ from cloud.iris.tests.model_snapshot_fixtures import memory_model_snapshot
 from cloud.iris.iris_backend import supervise_iris_job
 from iris.resources.state import JobState
 from rigging.timing import Timestamp
-from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, HF_EXPORT_REQUEST_FILENAME, checkpoint_scores_path, policy_export_path
+from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, HF_EXPORT_REQUEST_FILENAME, policy_export_path
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.checkpoint_listing import ROLLOUT_STATE_FILENAME
 from skyrl_train.hf_export import write_hf_export_request
@@ -309,6 +309,8 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
         trainer.update(checkpoint_retention=case.retention, checkpoint_keep_every=case.keep_every)
     if case.export_hf:
         trainer["hf_export_checkpoint"] = "best"
+    if case.abandoned_scoring_export:
+        config["artifacts"]["export_root"] = str(root.parent / "stock" / "exports")
     path.write_text(yaml.safe_dump(config))
 
     if case.missing_rollout_step is not None:
@@ -324,7 +326,7 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
                 training.skyrl.trainer, step=step, checkpoint_root=str(root), export_root=training.artifacts.export_root
             ))
         if case.abandoned_scoring_export:
-            scores = checkpoint_scores_path(str(training.artifacts.export_root))
+            scores = root.parent / "checkpoint-scores"
             for step, owner in ((3, "old-attempt"), (4, training.run.attempt_id)):
                 request = HFExportRequest.from_trainer(
                     training.skyrl.trainer, step=step, checkpoint_root=str(root), export_root=str(scores / owner / "exports")

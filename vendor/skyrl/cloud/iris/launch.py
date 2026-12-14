@@ -31,7 +31,7 @@ from loguru import logger
 from skyrl_train.hf_export_schema import ExportFailed
 
 from cloud.iris.artifacts import terminal_checkpoint_step, write_json
-from cloud.iris.launch_config import RunMode, SubmissionMode, hugging_face_models, load_launch_config
+from cloud.iris.launch_config import RunMode, SubmissionMode, hugging_face_models, load_launch_config, run_output_path
 from cloud.iris.hf_model_cache import UnsupportedHuggingFaceSnapshot, ensure_hugging_face_model_cache
 from marinskyrl.distillation import TeacherSource, compile_distillation_plan_from_config
 from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_path, selected_export_checkpoint
@@ -283,7 +283,7 @@ def _record_prepared_attempt(config: DictConfig) -> None:
     if config.run.mode == RunMode.TRAIN:
         try:
             release_checkpoint_score_exports(
-                str(config.artifacts.checkpoint_root), export_root, attempt_id, abandoned=True
+                str(config.artifacts.checkpoint_root), run_output_path(config), attempt_id, abandoned=True
             )
         except OSError:
             logger.exception("Could not reconcile checkpoint exports for {}", config.run.id)
@@ -398,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
         if config.run.mode != RunMode.TRAIN or not attempt or not attempt.result or attempt.result.state != LaunchState.SUCCEEDED:
             raise ValueError("Terminal checkpoint retention requires a successful training attempt")
         release_checkpoint_score_exports(
-            str(config.artifacts.checkpoint_root), export_root, attempt_id, abandoned=False
+            str(config.artifacts.checkpoint_root), run_output_path(config), attempt_id, abandoned=False
         )
         _retain_terminal_checkpoints(config)
         return 0

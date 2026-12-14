@@ -29,7 +29,7 @@ from skyrl_train.config.utils import get_default_config
 from skyrl_train.hf_export import protected_hf_export_steps, read_hf_export_request, write_hf_export_request
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.hf_export_schema import HFExportRequest, HFExportStatus
-from marinskyrl.checkpoint_paths import checkpoint_scores_path, policy_export_path, selected_export_checkpoint
+from marinskyrl.checkpoint_paths import policy_export_path, selected_export_checkpoint
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.sections import Trainer
 
@@ -295,7 +295,7 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
     path = tmp_path / "training.yaml"
     OmegaConf.save(OmegaConf.create(document), path)
     if mode in ("complete", "failed"):
-        foreign = str(checkpoint_scores_path(str(exports)) / "old-attempt" / "exports")
+        foreign = str(tmp_path / "checkpoint-scores" / "old-attempt" / "exports")
         request = HFExportRequest.from_trainer(
             load_launch_config(path).skyrl.trainer, step=15, checkpoint_root=str(checkpoints), export_root=foreign
         ).with_status(HFExportStatus(mode))
@@ -349,7 +349,7 @@ def _write_verified_policy(export: Path) -> None:
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "terminal-request", "terminal-export", "dry-run"])
 def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, capsys, outcome):
-    checkpoints, stock = tmp_path / "checkpoints", tmp_path / "exports"
+    checkpoints, stock = tmp_path / "checkpoints", tmp_path / "stock" / "exports"
     for step in (17, 20):
         checkpoint = checkpoints / f"global_step_{step}"
         checkpoint.mkdir(parents=True)
@@ -357,10 +357,13 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     (checkpoints / CHECKPOINT_MARKER_FILENAME).write_text("20")
     checkpoint = str(checkpoints / "global_step_17")
     document = raw_launch_config()
-    document["artifacts"].update(checkpoint_root=str(checkpoints), export_root=str(stock))
+    run_output = tmp_path / "training-run"
+    document["artifacts"].update(
+        checkpoint_root=str(checkpoints), export_root=str(stock), resolved_config_uri=str(run_output / "resolved.yaml")
+    )
     training = tmp_path / "training.json"
     training.write_text(json.dumps(document))
-    root = tmp_path / "checkpoint-scores" / document["run"]["attempt_id"]
+    root = run_output / "checkpoint-scores" / document["run"]["attempt_id"]
     output = str(root / "exports")
     policy = Path(policy_export_path(output, 17))
     if outcome == "terminal-export":

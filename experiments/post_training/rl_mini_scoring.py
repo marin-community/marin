@@ -310,6 +310,7 @@ def _score_checkpoint(
 
 def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished: Event, cancelled: Event) -> None:
     """Score new committed checkpoints while training runs."""
+    root = checkpoint_scores_path(output)
     attempt_id = None
     latest_attempted = 0
     while not cancelled.is_set():
@@ -322,7 +323,6 @@ def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished:
                 outcome = attempt.result
                 if outcome is not None and outcome.state.is_terminal:
                     return
-                root = checkpoint_scores_path(config["artifacts"]["export_root"])
                 score_dir = root / attempt.attempt_id
                 if attempt_id != attempt.attempt_id:
                     scores = _read_scores(root)

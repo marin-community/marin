@@ -43,7 +43,6 @@ from experiments.post_training.rl_tests.fixtures import (
 )
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE
-from vendor.skyrl.marinskyrl.checkpoint_paths import checkpoint_scores_path
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
 
@@ -692,5 +691,5 @@ def test_mini_options_mount_evaluation_secrets_in_the_coordinator(selection, tmp
             finally:
                 set_job_info(None)
         assert completed.exit_code == 0, (completed.output, completed.exception)
-        saved = checkpoint_scores_path(str(run_path / "exports")) / "final" / "cached-mini" / "3.json"
+        saved = run_path / "checkpoint-scores" / "final" / "cached-mini" / "3.json"
         assert json.loads(saved.read_text())["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
