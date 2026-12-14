@@ -2946,16 +2946,8 @@ class RayPPOTrainer:
                 with io.open_file(latest_checkpoint_file, "r") as f:
                     ckpt_iteration = int(f.read().strip())
                 checkpoint_path = os.path.join(self.cfg.trainer.ckpt_path, f"{GLOBAL_STEP_PREFIX}{ckpt_iteration}")
-                limits = (
-                    limit
-                    for callback in self.callback_handler.callbacks
-                    if (limit := callback.checkpoint_step_limit(ckpt_iteration, self.total_training_steps)) is not None
-                )
                 validate_consistency_for_latest_checkpoint(
-                    self.cfg.trainer.ckpt_path,
-                    ckpt_iteration,
-                    latest_checkpoint_file,
-                    min(limits, default=ckpt_iteration),
+                    self.cfg.trainer.ckpt_path, ckpt_iteration, latest_checkpoint_file
                 )
             elif not self.cfg.trainer.get("resume_path"):
                 root = self.cfg.trainer.ckpt_path

@@ -192,10 +192,6 @@ class TrainerCallback(ABC):
 
     error_behavior: CallbackErrorBehavior = CallbackErrorBehavior.WARN
 
-    def checkpoint_step_limit(self, step: int, total_steps: int) -> int | None:
-        """Bound the next native save after a committed step, or return None for an inactive writer."""
-        return None
-
     # Sync variants (default implementations)
     def on_train_begin(
         self,

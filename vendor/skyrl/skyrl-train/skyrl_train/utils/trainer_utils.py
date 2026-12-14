@@ -4,6 +4,7 @@ from enum import Enum
 import ray
 from skyrl_train.workers.worker import PPORayActorGroup
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
+import os
 from loguru import logger
 import torch
 from torch.utils.data import Dataset, Subset
@@ -15,6 +16,8 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 from skyrl_train.trajectory_runners.base import TrajectoryBatch
 from skyrl_train.config.reward_shaping import DEFAULT_ACCEPTED_STOP_REASONS
 from skyrl_train.metric_names import ENVIRONMENT_METRIC_PREFIX
+from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
+from skyrl_train.io import io
 from skyrl_train.checkpoint_listing import extract_step_from_path, list_checkpoint_dirs
 from skyrl_train.dataset import PromptDataset
 from torchdata.stateful_dataloader import StatefulDataLoader
@@ -77,18 +80,29 @@ def run_on_each_node(node_ids: List[str], fn: Callable, *args, **kwargs):
     return ray.get(refs)
 
 
-def validate_consistency_for_latest_checkpoint(
-    root_ckpt_folder: str, ckpt_iteration: int, latest_checkpoint_file: str, next_step_limit: int
-):
-    """Allow unfinished saves within the active writers' limits."""
-    # Failed uploads leave directories behind even after the trainer drains them.
-    directories = list_checkpoint_dirs(root_ckpt_folder, strict=True)
-    newest = max(map(extract_step_from_path, directories), default=ckpt_iteration)
-    if newest > ckpt_iteration and newest > next_step_limit:
+def validate_consistency_for_latest_checkpoint(root_ckpt_folder: str, ckpt_iteration: int, latest_checkpoint_file: str):
+    """Reject finished saves after the marker; unfinished saves are left for the retry to overwrite.
+
+    A save writes trainer state only after its policy shards and the marker last. A later directory without trainer
+    state is a save that failed or was interrupted. Training continues past a failed save, so any number can remain.
+    A later directory with trainer state finished writing but was never marked, e.g. a checkpoint of another run.
+    """
+    finished = []
+    unfinished = []
+    for directory in list_checkpoint_dirs(root_ckpt_folder, strict=True):
+        if (step := extract_step_from_path(directory)) <= ckpt_iteration:
+            continue
+        if io.exists(os.path.join(root_ckpt_folder, directory, TRAINER_STATE_FILENAME)):
+            finished.append(step)
+        else:
+            unfinished.append(step)
+    if finished:
         raise ValueError(
             f"Inconsistent checkpoint folder. {latest_checkpoint_file} points to {ckpt_iteration}, "
-            f"but found step {newest} beyond the next save limit of {next_step_limit}."
+            f"but later steps {finished} have trainer state. Move them aside or update the marker."
         )
+    if unfinished:
+        logger.warning("Resuming from step {} past unfinished saves at steps {}", ckpt_iteration, unfinished)
 
 
 def sanitize_data_source(data_source: str) -> str:

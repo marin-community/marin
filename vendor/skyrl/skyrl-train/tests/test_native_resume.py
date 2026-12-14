@@ -10,7 +10,6 @@ import torch
 import torch.distributed as dist
 
 from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX, LATEST_CHECKPOINT_FILE
-from skyrl_train.callbacks.builtin import DefaultCallbackHandler
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
 from skyrl_train.rollouts.context import TrainingContextState
@@ -62,15 +61,12 @@ def trainer_factory(tmp_path, monkeypatch):
     # Keep the RPC boundary local; checkpoint serialization and restoration are real.
     monkeypatch.setattr(ray, "get", lambda result: result)
 
-    def make(output: Path, seed: Path | None = None, mode: str = "latest", *, reset: bool = False, callbacks=None):
+    def make(output: Path, seed: Path | None = None, mode: str = "latest", *, reset: bool = False):
         trainer = RayPPOTrainer.__new__(RayPPOTrainer)
         trainer.cfg = get_default_config()
         trainer.cfg.trainer.ckpt_path = str(output)
         trainer.cfg.trainer.resume_path = str(seed) if seed else None
-        trainer.cfg.trainer.ckpt_interval = 1 if callbacks is None else 0
-        trainer.cfg.trainer.callbacks = callbacks
-        trainer.callback_handler = DefaultCallbackHandler(trainer.cfg)
-        trainer.total_training_steps = 100
+        trainer.cfg.trainer.ckpt_interval = 1
         trainer.cfg.trainer.reset_global_step_on_resume = reset
         trainer.cfg.trainer.reset_distillation_token_count_on_resume = reset
         trainer.resume_mode = ResumeMode(mode)
@@ -165,54 +161,37 @@ def test_bad_own_checkpoint_never_falls_back_to_seed(tmp_path, trainer_factory, 
         trainer_factory(output, seed).load_checkpoints()
 
 
-def _delayed_checkpoints():
-    return [
-        {"type": "checkpoint", "save_steps": 10},
-        {"type": "checkpoint", "save_steps": 5, "save_after_fraction": 0.8},
-    ]
-
-
-def _best_checkpoints(eval_steps: int):
-    return [
-        {"type": "evaluation", "eval_steps": eval_steps},
-        {"type": "best_checkpoint", "initial_model_uri": "base-model", "expected_tasks": 1, "minimum_scored_tasks": 1},
-    ]
+def _write_unfinished_save(root: Path, step: int) -> None:
+    policy = root / f"{GLOBAL_STEP_PREFIX}{step}/policy"
+    policy.mkdir(parents=True)
+    (policy / "shard.distcp").write_bytes(b"partial")
 
 
 @pytest.mark.parametrize(
-    ("callbacks", "step", "unmarked_steps"),
-    [
-        ([{"type": "checkpoint", "save_steps": 5}], 5, (10,)),
-        ([{"type": "checkpoint"}], 10, (20,)),
-        (_delayed_checkpoints(), 10, (20,)),
-        (_delayed_checkpoints(), 80, (85,)),
-        (_best_checkpoints(5), 5, (10,)),
-        (_best_checkpoints(5), 5, (20,)),
-        ([{"type": "checkpoint", "save_steps": 10}, *_best_checkpoints(1)], 5, (10, 11)),
-    ],
-    ids=["preset", "default", "before-save-gate", "after-save-gate", "best", "best-after-plateau", "failed-then-best"],
+    "unfinished",
+    [[10], [10, 11], [10, 15]],
+    ids=["interrupted", "failed-then-best", "failed-then-periodic"],
 )
-def test_latest_resumes_committed_step_after_unfinished_saves(tmp_path, trainer_factory, callbacks, step, unmarked_steps):
-    writer = trainer_factory(tmp_path, callbacks=callbacks)
+def test_latest_resumes_committed_step_past_unfinished_saves(tmp_path, trainer_factory, unfinished):
+    # Training continues past a failed save, so a retry can find several unfinished saves after the marker.
+    writer = trainer_factory(tmp_path)
     writer.policy_model.update()
-    committed = writer.policy_model.save(tmp_path, step)
-    for unfinished in unmarked_steps:
-        policy = tmp_path / f"{GLOBAL_STEP_PREFIX}{unfinished}/policy"
-        policy.mkdir(parents=True)
-        (policy / "shard.distcp").write_bytes(b"partial")
+    committed = writer.policy_model.save(tmp_path, 5)
+    for step in unfinished:
+        _write_unfinished_save(tmp_path, step)
 
-    retry = trainer_factory(tmp_path, callbacks=callbacks)
-    assert retry.load_checkpoints() == (step, str(committed))
+    retry = trainer_factory(tmp_path)
+    assert retry.load_checkpoints() == (5, str(committed))
     assert next_prompt_index(retry) == 1
     torch.testing.assert_close(retry.policy_model.model.weight, writer.policy_model.model.weight)
 
 
-def test_latest_rejects_a_save_beyond_the_active_period(tmp_path, trainer_factory):
-    writer = trainer_factory(tmp_path, callbacks=_delayed_checkpoints())
-    writer.policy_model.save(tmp_path, 80)
-    (tmp_path / f"{GLOBAL_STEP_PREFIX}90/policy").mkdir(parents=True)
-    with pytest.raises(ValueError):
-        trainer_factory(tmp_path, callbacks=_delayed_checkpoints()).load_checkpoints()
+def test_latest_rejects_a_later_checkpoint_with_trainer_state(tmp_path, trainer_factory):
+    writer = trainer_factory(tmp_path)
+    writer.policy_model.save(tmp_path, 10)
+    writer.policy_model.save(tmp_path, 5)
+    with pytest.raises(ValueError, match=r"later steps \[10\] have trainer state"):
+        trainer_factory(tmp_path).load_checkpoints()
 
 
 def test_latest_reports_lost_progress_after_interrupted_first_save(tmp_path, trainer_factory):
