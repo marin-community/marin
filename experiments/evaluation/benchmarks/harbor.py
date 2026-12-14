@@ -114,6 +114,17 @@ class PackageEdit:
 
 
 @dataclass(frozen=True)
+class ScopedPackageEdit(PackageEdit):
+    """Apply a package edit only to the named packages."""
+
+    packages: tuple[str, ...]
+
+    def apply(self, directory: Path) -> None:
+        if directory.name in self.packages:
+            super().apply(directory)
+
+
+@dataclass(frozen=True)
 class PackageCopy:
     """Copy the package file at relative ``source`` to relative ``target``, which must not exist."""
 
