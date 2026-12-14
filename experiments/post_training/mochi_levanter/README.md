@@ -40,7 +40,7 @@ uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long
 
 Both presets use the [Big Mochi lock](../task_sets/big-mochi.lock.json).
 The locked selection excludes Goedel and held-out Polaris tasks.
-Each update takes seven groups each from CalibForge and Polaris, five each from calendar,
+Each update takes six groups from CalibForge, eight from Polaris, five each from calendar,
 IFEval and Reasoning Gym, and three from STEM MCQA. The presets run 120 updates with
 EvalLite before training and every ten updates. A run samples from the pool and covers
 3,840 prompt groups at that schedule.

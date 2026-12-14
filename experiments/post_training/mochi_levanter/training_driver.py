@@ -246,7 +246,7 @@ class MochiTrainer(RayPPOTrainer):
     def _cleanup_old_checkpoints(self, step: int) -> None:
         # The native checkpoint is shared S3 storage, so no per-host deletion RPCs are needed.
         if self.cfg.trainer.max_ckpts_to_keep > 0:
-            cleanup_old_checkpoints(self.cfg.trainer.ckpt_path, self.cfg.trainer.max_ckpts_to_keep, set())
+            cleanup_old_checkpoints(self.cfg.trainer.ckpt_path, self.cfg.trainer.max_ckpts_to_keep, latest_step=step)
 
     async def _teardown_model_workers(self) -> None:
         try:

@@ -82,20 +82,25 @@ def committed_checkpoint_steps(
 
 
 def cleanup_old_checkpoints(
-    checkpoint_base_path: str, max_checkpoints: int, protected_steps: set[int] | None = None
+    checkpoint_base_path: str, max_checkpoints: int, protected_steps: set[int] | None = None, *, latest_step: int
 ) -> None:
     """
-    Keep the most recent `max_checkpoints` and protected checkpoints; remove the rest.
+    Keep the most recent `max_checkpoints` and protected committed checkpoints.
 
     Args:
         checkpoint_base_path: Base path where checkpoints are stored
         max_checkpoints: Maximum number of recent checkpoints to keep
         protected_steps: Additional checkpoint steps retained until external work completes
+        latest_step: The committed marker before retention changes it
     """
     if max_checkpoints < 0:
         return
 
-    checkpoint_dirs = list_checkpoint_dirs(checkpoint_base_path)
+    checkpoint_dirs = [
+        directory
+        for directory in list_checkpoint_dirs(checkpoint_base_path)
+        if 0 < extract_step_from_path(directory) <= latest_step
+    ]
 
     if len(checkpoint_dirs) <= max_checkpoints:
         return

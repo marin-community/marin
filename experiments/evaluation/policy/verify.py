@@ -107,6 +107,10 @@ def _record_warnings(record: EvalRunRecord, policy: Policy) -> tuple[str, ...]:
         if fraction is not None and fraction > thresholds.max_length_stop_fraction:
             count = int(task_metrics.get("length_stop_count", 0))
             warnings.append(f"{task}: {fraction:.1%} ({count}) replies stopped at token limit")
+        timeout_fraction = task_metrics.get("timeout_stop_fraction")
+        if timeout_fraction is not None and timeout_fraction > thresholds.max_timeout_stop_fraction:
+            count = int(task_metrics.get("timeout_stop_count", 0))
+            warnings.append(f"{task}: {timeout_fraction:.1%} ({count}) attempts hit total turn timeout")
     for task, coverage in sorted(record.coverage.items()):
         if (
             coverage.n_attempted is not None

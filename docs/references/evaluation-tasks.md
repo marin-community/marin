@@ -447,12 +447,13 @@ weighted mean of `win_rate` over judged games, so 0.5 is parity with the
 baseline: the paper's o3-mini, or o3 for the `-o3` variants. SimpleQA and
 SimpleQAMini use classification summaries.
 
-Generation benchmarks also report `length_stop_count`, the number of scored
-attempts whose rollout stopped with reason `length`, and
-`length_stop_fraction`, that number divided by the scored attempts, for the
+Generation and agent benchmarks also report `length_stop_count` and
+`length_stop_fraction` for scored attempts whose rollout stopped with reason
+`length`, alongside `timeout_stop_count` and `timeout_stop_fraction` for scored
+attempts whose rollout stopped with reason `total_turn_timeout`, for the
 benchmark and for each group label. A population in which a scored attempt has
 no recorded stop reason, as with likelihood scoring or a result root written
-before attempts recorded stop reasons, reports neither.
+before attempts recorded stop reasons, reports none of these counters.
 
 Stop reason `length` means the model reached a token limit: the request's
 output limit or the context window. A prompt that leaves no room for any
