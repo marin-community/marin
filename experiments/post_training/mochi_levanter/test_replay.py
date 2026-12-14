@@ -12,11 +12,12 @@ import pytest
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig
 from experiments.post_training.mochi_levanter import replay_bank
-from experiments.post_training.mochi_levanter.replay import ReplayRow, pack_replay
+from experiments.post_training.mochi_levanter.replay import pack_replay
+from experiments.post_training.mochi_levanter.replay_online import CONTEXT_LENGTH, ReplayRow
 
 
 def test_full_context_keeps_the_final_prediction_and_cannot_truncate():
-    length = 262_144
+    length = CONTEXT_LENGTH
     model = GrugModelConfig(vocab_size=32, max_seq_len=length)
     tokens = np.arange(length) % model.vocab_size
     row = ReplayRow(tokens, np.array([0.0, 1.0, 1.0]))

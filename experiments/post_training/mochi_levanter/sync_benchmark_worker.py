@@ -4,6 +4,7 @@
 """Single-GPU native worker for the half-rack publication benchmark."""
 
 import time
+from importlib.metadata import version
 
 import equinox as eqx
 import jax
@@ -68,7 +69,7 @@ class BenchmarkWorker:
         mesh = initialize_mesh(world_size)
         if jax.local_device_count() != 1 or torch.cuda.device_count() != 1:
             raise RuntimeError("Expected a single visible GPU for each native rank")
-        runtime = nccl_runtime()
+        runtime = nccl_runtime(expected_version=version("nvidia-nccl-cu13"))
         self.model = load_mochi(mesh)
         self.sender = HeroSender(self.model, mesh)
         return {

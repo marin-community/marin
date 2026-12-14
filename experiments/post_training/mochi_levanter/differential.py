@@ -41,7 +41,7 @@ from experiments.post_training.mochi_levanter.differential_batch import (
     FrozenBatch,
     frozen_batch,
 )
-from experiments.post_training.mochi_levanter.learner import hero_optimizer
+from experiments.post_training.mochi_levanter.hero_optimizer import hero_optimizer
 from experiments.post_training.mochi_levanter.objective import (
     HeadScores,
     PolicyConfig,

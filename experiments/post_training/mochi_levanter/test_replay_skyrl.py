@@ -43,11 +43,11 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from tests.cpu.task_specs import lowered_task, task_input, text_task
 
     from experiments.post_training.mochi_levanter.monitoring import policy_metrics
+    from experiments.post_training.mochi_levanter.optimizer import learner_optimizer
     from experiments.post_training.mochi_levanter.replay_capture import _credit
     from experiments.post_training.mochi_levanter.sync_benchmark_process import native_environment
     from experiments.post_training.mochi_levanter.training_driver import MochiTrainer
     from experiments.post_training.mochi_levanter.training_group import ordered_actions
-    from experiments.post_training.mochi_levanter.validation import learner_optimizer
 else:
     pytest.skip("Requires the SkyRL CPU environment", allow_module_level=True)
 

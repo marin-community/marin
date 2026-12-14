@@ -227,8 +227,8 @@ for frozen sources, unsuccessful configurations and inference measurements.
 | Attention halos and deterministic backward | [#13277](https://github.com/marin-community/marin/pull/13277) and [#13307](https://github.com/marin-community/marin/issues/13307) |
 | Dropless expert routing | [#13308](https://github.com/marin-community/marin/issues/13308) |
 | Packed replay, PPO and score centering | [#13401](https://github.com/marin-community/marin/pull/13401), [#13400](https://github.com/marin-community/marin/pull/13400) and [#13402](https://github.com/marin-community/marin/pull/13402) |
-| Optimizer settings | [#13309](https://github.com/marin-community/marin/issues/13309) |
+| Optimizer settings | [#13404](https://github.com/marin-community/marin/pull/13404) |
 | Publication safety | [#13403](https://github.com/marin-community/marin/pull/13403) |
-| Publication and byte verification | [#13310](https://github.com/marin-community/marin/issues/13310) |
-| Grafana | [#13399](https://github.com/marin-community/marin/pull/13399) |
+| Publication and byte verification | [#13406](https://github.com/marin-community/marin/pull/13406) |
+| SkyRL telemetry and Grafana | [#13405](https://github.com/marin-community/marin/pull/13405) and [#13399](https://github.com/marin-community/marin/pull/13399) |
 | Distributed trainer, recovery, monitoring and qualification | [#13311](https://github.com/marin-community/marin/issues/13311) |

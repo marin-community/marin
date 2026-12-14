@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Mochi token-mean PPO and the optional score-centering correction from Marin #11066."""
+"""Mochi token-mean PPO and the optional score-centering correction for truncated importance sampling."""
 
 import math
 from dataclasses import dataclass
@@ -35,6 +35,8 @@ class PolicyConfig:
 
 
 class HeadScores(NamedTuple):
+    """Log probabilities of the same candidates under the current, behavior and optional old policies."""
+
     current: jax.Array
     behavior: jax.Array
     old: jax.Array | None = None
@@ -59,7 +61,7 @@ def _centered_term(head: HeadScores, advantages, valid, config: PolicyConfig):
         return jnp.where(total <= 1 + _MASS_TOLERANCE, jnp.maximum(1 - total, _TAIL_FLOOR), jnp.nan)
 
     pt, ot, qt = map(tail, (p, o, q))
-    # Match #11066. The log-ratio bound limits the detached coefficients.
+    # The log-ratio bound limits the detached coefficients.
     # Only the directional PPO clip removes a candidate from the correction.
     ratio = jnp.exp(jnp.clip(current - old, -_LOG_RATIO_BOUND, _LOG_RATIO_BOUND))
     tis = jnp.minimum(jnp.exp(jnp.clip(old - behavior, -_LOG_RATIO_BOUND, _LOG_RATIO_BOUND)), config.tis_cap)
@@ -86,6 +88,8 @@ def policy_loss_sum(
 
     A single forward can supply the detached old scores when one optimizer update sees the entire
     batch with frozen routes. With separate scoring, SkyRL supplies the old scores and TIS weights.
+    When centering with a candidate head, supplied correction weights must use the same
+    truncated old-to-behavior probability ratio and cap as the candidate scores.
     """
     valid = loss_mask > 0
     current = jnp.where(valid, current, 0)
@@ -124,12 +128,11 @@ def projection_statistics(
     temperature: float,
     report_entropy: bool,
 ) -> tuple[jax.Array, jax.Array | None]:
-    """Score chosen and candidate IDs together using a full softmax in bounded token blocks.
+    """Return temperature-scaled log probabilities and optional detached entropy.
 
-    Optional entropy is detached and reuses the same softmax reduction as the scores.
-    IDs are [batch, position, candidates]. Only requested scores leave the local context shard.
-    Skip blocks containing only prompt, tool or padding positions, which have no PPO gradient.
-    Rematerialize block logits on the backward pass so a 262k row never retains full logits.
+    IDs and scores have shape [batch, position, candidates]. Entropy has shape
+    [batch, position] when requested. Only positions with positive loss mask
+    have defined scores and entropy.
     """
 
     def local(x, w, indices, mask):

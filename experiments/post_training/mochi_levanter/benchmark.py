@@ -368,6 +368,36 @@ def _starting_state(config: Benchmark, mesh: Mesh, snapshot: ReplayStart | None)
     return jax.block_until_ready(initialize_learner(model, config.learner))
 
 
+def _check_inputs(config: Benchmark, step: int, batch: PackedBatch) -> tuple[str, int, int, int]:
+    token_sha256 = hashlib.sha256(batch.tokens).hexdigest()
+    if config.workload is Workload.HARRIER and token_sha256 != _HARRIER_BATCH_SHA256[step - 1]:
+        raise ValueError(f"Harrier step {step} differs from the frozen full-context inputs")
+    nonpadding = int(np.count_nonzero(batch.segment_ids >= 0))
+    targets = int(batch.loss_mask.sum(dtype=np.float64))
+    width = int(batch.position_ids.max()) + 1
+    if (
+        config.workload is Workload.REPLAY
+        and config.learner.packed_document_length is not None
+        and width > config.learner.packed_document_length
+    ):
+        raise ValueError(f"DA7 document length {width} exceeds the requested packed FA4 bound")
+    return token_sha256, nonpadding, targets, width
+
+
+def _check_update(record: Update, index: int, loss_tokens: int, warmup: dict | None) -> None:
+    if (
+        record.dropped
+        or record.step != index
+        or not np.isfinite([record.loss, record.grad_norm]).all()
+        or record.grad_norm <= 0
+    ):
+        raise RuntimeError(f"Invalid update: {record}")
+    if loss_tokens != record.targets:
+        raise RuntimeError("Learner and input loss-token counts disagree")
+    if index == 1 and warmup is not None and (record.loss, record.grad_norm) != (warmup["loss"], warmup["grad_norm"]):
+        raise RuntimeError("First timed update differs from the discarded warm-up")
+
+
 def _run_objective(config: Benchmark, mesh: Mesh, snapshot: ReplayStart | None) -> ReplayStart | None:
     output = StoragePath(config.output_path)
     with jax.set_mesh(mesh):
@@ -379,18 +409,7 @@ def _run_objective(config: Benchmark, mesh: Mesh, snapshot: ReplayStart | None) 
         for index, step in enumerate(config.steps, 1):
             started = time.perf_counter()
             batch = _inputs(config, step)
-            token_sha256 = hashlib.sha256(batch.tokens).hexdigest()
-            if config.workload is Workload.HARRIER and token_sha256 != _HARRIER_BATCH_SHA256[step - 1]:
-                raise ValueError(f"Harrier step {step} differs from the frozen full-context inputs")
-            nonpadding = int(np.count_nonzero(batch.segment_ids >= 0))
-            targets = int(batch.loss_mask.sum(dtype=np.float64))
-            width = int(batch.position_ids.max()) + 1
-            if (
-                config.workload is Workload.REPLAY
-                and config.learner.packed_document_length is not None
-                and width > config.learner.packed_document_length
-            ):
-                raise ValueError(f"DA7 document length {width} exceeds the requested packed FA4 bound")
+            token_sha256, nonpadding, targets, width = _check_inputs(config, step, batch)
             device_batch = jax.block_until_ready(put_batch(batch, mesh, microbatch_rows=config.microbatch_rows))
             del batch
             input_seconds = _rank_max(time.perf_counter() - started)
@@ -447,12 +466,7 @@ def _run_objective(config: Benchmark, mesh: Mesh, snapshot: ReplayStart | None) 
             if jax.process_index() == 0:
                 logger.info("Mochi learner result %s", record)
                 (output / f"update-{index}.json").write_text(json.dumps(asdict(record), allow_nan=False))
-            if dropped or int(state.step) != index or not np.isfinite([loss, grad_norm]).all() or grad_norm <= 0:
-                raise RuntimeError(f"Invalid update: {record}")
-            if int(metrics["loss_tokens"]) != targets:
-                raise RuntimeError("Learner and input loss-token counts disagree")
-            if index == 1 and warmup is not None and (loss, grad_norm) != (warmup["loss"], warmup["grad_norm"]):
-                raise RuntimeError("First timed update differs from the discarded warm-up")
+            _check_update(record, index, int(metrics["loss_tokens"]), warmup)
             records.append(record)
             del device_batch
         _write_results(config, output, records, warmup, reference)

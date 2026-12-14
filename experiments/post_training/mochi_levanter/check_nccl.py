@@ -7,6 +7,7 @@ import os
 import socket
 import sys
 from dataclasses import asdict
+from importlib.metadata import version
 
 import jax
 import numpy as np
@@ -67,7 +68,7 @@ def check_rank(method: str, payload: dict) -> dict | None:
         return {
             "rank": rank,
             "device": str(torch.cuda.get_device_properties(device).uuid),
-            "nccl": nccl_runtime(),
+            "nccl": nccl_runtime(expected_version=version("nvidia-nccl-cu13")),
             "torch_build_nccl": torch.cuda.nccl.version(),
             "sum": expected,
         }

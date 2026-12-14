@@ -20,6 +20,7 @@ from skyrl_train.timing_observability import PhaseBreakdown
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
 from experiments.grug.moe_hero_ep.train import GrugTrainState
 from experiments.post_training.mochi_assets import MOCHI_EXPORT_ID
+from experiments.post_training.mochi_levanter.hero_optimizer import hero_optimizer
 from experiments.post_training.mochi_levanter.initialization import (
     MOCHI_MODEL,
     TRAINING_GPUS,
@@ -32,7 +33,6 @@ from experiments.post_training.mochi_levanter.learner import (
     _BATCH_AXES,
     LearnerConfig,
     Objective,
-    hero_optimizer,
     initialize_learner,
     make_update,
 )

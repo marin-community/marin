@@ -7,7 +7,7 @@ from omegaconf import DictConfig
 from skyrl_train.config.objective_spec import CorrectionAction, TokenRule, off_policy_correction
 
 from experiments.post_training.mochi_assets import MOCHI_STEP_400407_EXPORT
-from experiments.post_training.mochi_levanter.optimizer import MuonHSettings
+from experiments.post_training.mochi_levanter.optimizer import learner_optimizer
 from experiments.post_training.mochi_levanter.replay_online import CONTEXT_LENGTH, RESPONSE_LENGTH
 
 RECEIVERS = 16
@@ -63,20 +63,6 @@ def validate_capture(cfg: DictConfig) -> None:
         or sampling.max_generate_length != RESPONSE_LENGTH
     ):
         raise ValueError("Long capture requires 16384 generated tokens with routes and processed vLLM logprobs")
-
-
-def learner_optimizer(optimizer: DictConfig) -> MuonHSettings:
-    """Translate the Mochi recipe before launching the JAX workers."""
-    if (
-        optimizer.scheduler != "constant_with_warmup"
-        or optimizer.num_warmup_steps != 0
-        or optimizer.get("lr_warmup_steps_ratio")
-    ):
-        raise ValueError("The native Mochi learner requires a constant learning rate without warmup")
-    if optimizer.optimizer != "MuonH" or optimizer.max_grad_norm != 0 or optimizer.weight_decay != 0:
-        raise ValueError("Expected unclipped MuonH without weight decay")
-    beta1, beta2 = optimizer.adam_betas
-    return MuonHSettings(learning_rate=optimizer.lr, beta1=beta1, beta2=beta2, **dict(optimizer.optimizer_kwargs))
 
 
 def validate_learner(cfg: DictConfig) -> None:

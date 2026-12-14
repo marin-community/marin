@@ -82,6 +82,33 @@ def test_centering_cancels_expected_gradient_with_exact_tail(advantage):
     np.testing.assert_allclose(jax.grad(expected_loss)(logits, True), 0, atol=1e-6)
 
 
+def test_masked_candidate_sentinels_leave_loss_and_gradients_unchanged():
+    # The middle position belongs to a tool response. Only the surrounding
+    # actions have top-k candidates under the rollout and learner policies.
+    mask = jnp.array([[1.0, 0, 1]])
+    sampled = jnp.log(jnp.array([[0.25, 0.1, 0.4]]))
+    candidates = jnp.log(jnp.array([[[0.25, 0.3], [0.1, 0.1], [0.4, 0.2]]]))
+
+    def loss(head):
+        return policy_loss_sum(
+            sampled,
+            advantages=jnp.array([[1.0, 0, -1.0]]),
+            loss_mask=mask,
+            rollout_logprobs=sampled - 1,
+            old_logprobs=sampled,
+            correction_weights=None,
+            config=PolicyConfig(temperature=1),
+            head=HeadScores(head, head - 1, head),
+        )
+
+    clean, grad = jax.value_and_grad(loss)(candidates)
+    poisoned, poisoned_grad = jax.value_and_grad(loss)(candidates.at[:, 1].set(jnp.nan))
+    np.testing.assert_array_equal(poisoned, clean)
+    np.testing.assert_array_equal(poisoned_grad, grad)
+    np.testing.assert_array_equal(poisoned_grad[:, 1], 0)
+    assert jnp.linalg.norm(grad) > 0.01
+
+
 def test_centering_preserves_negative_advantage_beyond_log_ratio_bound():
     # At the old policy the sampled head token was very unlikely. The opposite
     # log-ratio bounds cancel in its detached coefficient. The modeled tail
@@ -103,6 +130,34 @@ def test_centering_preserves_negative_advantage_beyond_log_ratio_bound():
 
     # The sampled ratio itself saturates, so only the centering term contributes.
     np.testing.assert_allclose(jax.grad(loss)(behavior), [[-0.5]], atol=1e-6)
+
+
+def test_uneven_partitions_keep_global_normalization_and_directional_clipping():
+    # Both partitions include actions clipped in opposite directions by PPO.
+    # The last action has an uncapped TIS weight of four and a ratio of 1.1.
+    scores = jnp.log(jnp.array([0.3, 0.3, 0.1, 0.1, 0.22]))
+    old = jnp.log(jnp.full_like(scores, 0.2))
+    behavior = jnp.log(jnp.array([0.2, 0.2, 0.2, 0.2, 0.05]))
+    advantages = jnp.array([1.0, -1.0, -1.0, 1.0, 1.0])
+
+    def loss(current):
+        numerator = sum(
+            policy_loss_sum(
+                current[part],
+                advantages=advantages[part],
+                loss_mask=jnp.ones_like(current[part]),
+                rollout_logprobs=behavior[part],
+                old_logprobs=old[part],
+                correction_weights=None,
+                config=PolicyConfig(temperature=1.0),
+            )
+            for part in (slice(2), slice(2, None))
+        )
+        return numerator / scores.size
+
+    value, grad = jax.value_and_grad(loss)(scores)
+    np.testing.assert_allclose(value, (-1.2 + 1.5 + 0.8 - 0.5 - 2.2) / 5, atol=1e-6)
+    np.testing.assert_allclose(grad, np.array([0, 1.5, 0, -0.5, -2.2]) / 5, atol=1e-6)
 
 
 def test_bf16_projection_preserves_small_blocks_at_262k_context():

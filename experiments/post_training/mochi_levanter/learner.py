@@ -20,7 +20,7 @@ from levanter.grug.grug_moe import MOE_DROPPED_ASSIGNMENTS_METRIC
 
 from experiments.grug.moe_hero_ep.hero_recipe import HERO_MASTER_PARAM_MODE, HERO_MIXED_PRECISION_BY_MASTER_PARAM_MODE
 from experiments.grug.moe_hero_ep.model import Block, Transformer
-from experiments.grug.moe_hero_ep.optimizer import ExpertNormalization, GrugMoeMuonHConfig
+from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
 from experiments.grug.moe_hero_ep.train import GrugTrainState, _router_bias, _tree_to_memory_kind
 from experiments.post_training.mochi_levanter.objective import (
     HeadScores,
@@ -28,7 +28,6 @@ from experiments.post_training.mochi_levanter.objective import (
     policy_loss_sum,
     projection_statistics,
 )
-from experiments.post_training.mochi_levanter.optimizer import MuonHSettings
 from experiments.post_training.mochi_levanter.replay import PackedBatch
 
 _BATCH_AXES = ("replica_dcn", "data", "expert")
@@ -48,25 +47,6 @@ class LearnerConfig:
     total_steps: int
     offload_optimizer: bool
     packed_document_length: int | None = None
-
-
-def hero_optimizer(settings: MuonHSettings) -> GrugMoeMuonHConfig:
-    """Build the same constant-rate, unclipped bank update used by Mochi PPO."""
-    return GrugMoeMuonHConfig(
-        learning_rate=settings.learning_rate,
-        adam_lr=settings.adam_lr,
-        beta1=settings.beta1,
-        beta2=settings.beta2,
-        momentum=settings.momentum,
-        nesterov=settings.nesterov,
-        backend_steps=settings.backend_steps,
-        epsilon=settings.epsilon,
-        muon_epsilon=settings.muon_epsilon,
-        weight_decay=0.0,
-        warmup=0,
-        lr_schedule="constant",
-        expert_normalization=ExpertNormalization(settings.expert_normalization),
-    )
 
 
 def put_batch(batch: PackedBatch, mesh: Mesh, *, microbatch_rows: int) -> PackedBatch:

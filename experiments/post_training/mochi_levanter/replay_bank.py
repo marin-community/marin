@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Frozen inputs shared by the Mochi full-token control (#13252) and PPO runs (#13247)."""
+"""Frozen inputs shared by the Mochi full-token control and PPO runs."""
 
 import hashlib
 import io

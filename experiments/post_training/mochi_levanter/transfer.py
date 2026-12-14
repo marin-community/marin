@@ -8,6 +8,7 @@ import math
 import time
 from collections import defaultdict, deque
 from dataclasses import asdict
+from importlib.metadata import version
 
 import jax
 import torch
@@ -64,7 +65,8 @@ def _torch_device(device: jax.Device) -> torch.device:
         return torch.device("cpu")
     if device.platform != "gpu":
         raise ValueError(f"Unsupported publication device: {device}")
-    logging.getLogger(__name__).info("Native rank %d loaded NCCL %s", jax.process_index(), nccl_runtime())
+    runtime = nccl_runtime(expected_version=version("nvidia-nccl-cu13"))
+    logging.getLogger(__name__).info("Native rank %d loaded NCCL %s", jax.process_index(), runtime)
     return torch.device("cuda", device.local_hardware_id)
 
 

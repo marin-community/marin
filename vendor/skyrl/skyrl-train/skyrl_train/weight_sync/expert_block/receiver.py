@@ -10,6 +10,7 @@ backend that was tested.
 """
 
 from dataclasses import asdict
+from importlib.metadata import version
 
 import torch
 
@@ -72,7 +73,7 @@ class ExpertBlockReceiver:
 
     def loaded_nccl(self) -> dict:
         """Check the runtime in the GPU worker that owns the model."""
-        return {"device": self.gpu_uuid, **nccl_runtime()}
+        return {"device": self.gpu_uuid, **nccl_runtime(expected_version=version("nvidia-nccl-cu13"))}
 
     def inventory(self) -> dict:
         """Check that this transport can write into the model, and report what this worker holds."""

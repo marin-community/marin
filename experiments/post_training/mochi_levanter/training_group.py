@@ -13,10 +13,10 @@ from omegaconf import DictConfig
 from ray.util.placement_group import PlacementGroup
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
+from experiments.post_training.mochi_levanter.optimizer import learner_optimizer
 from experiments.post_training.mochi_levanter.replay_online import TRAINING_CONTEXT_SIZE, OnlineBatch, split_online
 from experiments.post_training.mochi_levanter.sync_benchmark import NativePolicy
 from experiments.post_training.mochi_levanter.sync_benchmark_process import GPUS_PER_HOST, LearnerHost
-from experiments.post_training.mochi_levanter.validation import learner_optimizer
 
 _WORKER = "experiments.post_training.mochi_levanter.training_worker"
 
