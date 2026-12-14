@@ -33,6 +33,14 @@ GENERATOR_INSTRUCTIONS = (
     "Read the puzzle carefully, reason about each constraint in turn, and write only the final answer "
     "inside a box at the very end of your response without any extra commentary."
 )
+GEOMETRY_PROBLEM = (
+    r"In triangle $ABC$, let $D$ be the midpoint of $BC$, and let the circle through $A$, $B$ and $D$ meet $AC$ again "
+    r"at $E$. Prove that $DE = DC$."
+)
+RENAMED = (
+    r"In triangle $PQR$, let $S$ be the midpoint of $QR$, and let the circle through $P$, $Q$ and $S$ meet $PR$ again "
+    r"at $T$. Prove that $ST = SR$."
+)
 RESOURCES = ResourceConfig(cpu=1, ram="1g")
 
 
@@ -43,7 +51,13 @@ def _write(path: Path, rows: list[dict], schema: pa.Schema | None = None) -> Non
 
 def test_a_restated_question_is_posed_whatever_its_latex_and_added_text():
     questions = question_shingles([Question("bench", "bench:1", EVAL_PROBLEM)])
-    assert posed_pairs(questions, [CLEAN, RESTATED]) == [Pair(1, "bench", "bench:1", 1.0)]
+    # `$2x$` gives a number and a name where a plain `2x` is one word, so 6 of the question's 30 shingles differ.
+    assert posed_pairs(questions, [CLEAN, RESTATED]) == [Pair(1, "bench", "bench:1", 0.8)]
+
+
+def test_a_question_with_renamed_points_is_posed():
+    questions = question_shingles([Question("bench", "bench:1", GEOMETRY_PROBLEM)])
+    assert posed_pairs(questions, [CLEAN, RENAMED]) == [Pair(1, "bench", "bench:1", 1.0)]
 
 
 def test_generator_instructions_shared_across_a_source_do_not_match_a_question_that_quotes_them():
@@ -94,11 +108,11 @@ def test_shingle_scores_are_marked_by_the_datakit_mark_step(tmp_path):
     assert first.schema.equals(ATTRIBUTE_SCHEMA)
     assert first.to_pylist() == [
         {"id": "a0", "partition_id": 0, "contaminated": False, "max_score": 0.0, "matched_items": []},
-        {"id": "a1", "partition_id": 0, "contaminated": True, "max_score": 1.0, "matched_items": ["bench:1"]},
+        {"id": "a1", "partition_id": 0, "contaminated": True, "max_score": 0.8, "matched_items": ["bench:1"]},
     ]
     assert pq.read_table(main / "part-00001-of-00002.parquet").to_pylist() == [
         {"id": "b0", "partition_id": 1, "contaminated": False, "max_score": 0.0, "matched_items": []},
-        {"id": "a1", "partition_id": 1, "contaminated": True, "max_score": 1.0, "matched_items": ["bench:1"]},
+        {"id": "a1", "partition_id": 1, "contaminated": True, "max_score": 0.8, "matched_items": ["bench:1"]},
     ]
     [row] = pq.read_table(Path(attributes.flagged_output_dir) / "part-00000-of-00002.parquet").to_pylist()
     assert (row["id"], row["text"], row["matched_evals"]) == ("a1", RESTATED, ["bench"])

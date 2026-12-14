@@ -10,7 +10,11 @@ attributes contract. Mark shingle scores at ``MIN_OVERLAP``.
 
 Each eval question and each training text is reduced to the shingles of its tokens after NFKC normalization,
 casefolding, dropping LaTeX layout commands and delimiters, and folding LaTeX synonyms, so a restatement with other
-LaTeX or spacing keeps its shingles.
+LaTeX or spacing keeps its shingles. Names are numbered inside each shingle, so a restatement with renamed points or
+variables keeps its shingles too: a name is a run of letters inside math (``$...$``, ``$$...$$``, ``\\(...\\)``,
+``\\[...\\]``) other than a LaTeX command, or a single letter outside math, and in each shingle the names become
+``#1``, ``#2``, ... in order of first appearance. ``$x + y = x$`` and ``$p + q = p$`` give the same shingles;
+``$x + x$`` and ``$x + y$`` do not.
 
 Template text does not count. A shingle that more than ``TEMPLATE_COUNT`` texts, and more than ``TEMPLATE_SHARE`` of
 the texts, of the source hold (a puzzle generator's instructions, a shared system prompt) is dropped from both sides.
@@ -41,8 +45,10 @@ from marin.datakit.decon_tables import write_frame
 from marin.datakit.normalize import NormalizedData
 
 # Bump when the shingles, the template rule or the overlap rule change; every shingle score re-runs.
-SHINGLE_RULE_VERSION = 1
-SHINGLE_TOKENS = 8
+SHINGLE_RULE_VERSION = 2
+# Five-token shingles with numbered names find 183 of 226 hand-labelled IMO-AnswerBench restatements where eight-token
+# shingles without names find 88, at the same overlap and a similar count of hand-labelled false flags (#13095).
+SHINGLE_TOKENS = 5
 MIN_SHINGLES = 8
 MIN_OVERLAP = 0.5
 TEMPLATE_COUNT = 5
@@ -68,6 +74,15 @@ SYNONYMS = {
     r"\lt": "<",
     r"\gt": ">",
 }
+_MATH_BODY = r"(?:(?!\n[ \t]*\n).)+?"
+MATH = re.compile(
+    rf"\$\${_MATH_BODY}\$\$|(?<!\\)\${_MATH_BODY}(?<!\\)\$|\\\({_MATH_BODY}\\\)|\\\[{_MATH_BODY}\\\]", re.DOTALL
+)
+"""A math region; it never spans a blank line, so a lone ``$`` (``Answer: $LETTER``) pairs with nothing."""
+MATH_WORD = re.compile(r"\\(?:[A-Za-z]+|.)|[A-Za-z]+")
+"""Inside math: a LaTeX command or escaped character, kept as is, or a run of letters, which is a name."""
+NAME_MARK = "zqxjname"
+"""Prefixes a math name so it stays one token through normalization; no word of English or LaTeX starts with it."""
 
 
 @dataclass(frozen=True)
@@ -101,12 +116,38 @@ class Pair:
     overlap: float
 
 
+def _mark_math_names(text: str) -> str:
+    """*text* with every name inside math written as one ``NAME_MARK`` word."""
+
+    def region(match: re.Match[str]) -> str:
+        return MATH_WORD.sub(lambda word: word[0] if word[0][0] == "\\" else f" {NAME_MARK}{word[0]} ", match.group(0))
+
+    return MATH.sub(region, text)
+
+
+def _name(token: str) -> str | None:
+    """The name *token* stands for, or None when it is not a name."""
+    if token.startswith(NAME_MARK):
+        return token[len(NAME_MARK) :]
+    if len(token) == 1 and token.isascii() and token.isalpha():
+        return token
+    return None
+
+
 def shingles(text: str) -> np.ndarray:
-    """The sorted, distinct hashes of the normalized token shingles of *text*."""
-    folded = LATEX_LAYOUT.sub(" ", unicodedata.normalize("NFKC", text).casefold())
+    """The sorted, distinct hashes of the normalized token shingles of *text*, with names numbered in each."""
+    folded = LATEX_LAYOUT.sub(" ", unicodedata.normalize("NFKC", _mark_math_names(text)).casefold())
     tokens = [SYNONYMS.get(token, token) for token in TOKEN.findall(folded)]
-    hashes = (hash(shingle) for shingle in zip(*(tokens[index:] for index in range(SHINGLE_TOKENS)), strict=False))
-    return np.unique(np.fromiter(hashes, dtype=np.int64))
+    named = [(token, _name(token)) for token in tokens]
+    hashes = []
+    for start in range(len(named) - SHINGLE_TOKENS + 1):
+        numbers: dict[str, str] = {}
+        window = tuple(
+            token if name is None else numbers.setdefault(name, f"#{len(numbers) + 1}")
+            for token, name in named[start : start + SHINGLE_TOKENS]
+        )
+        hashes.append(hash(window))
+    return np.unique(np.array(hashes, dtype=np.int64))
 
 
 def _common(group: list[np.ndarray], limit: float) -> np.ndarray:
