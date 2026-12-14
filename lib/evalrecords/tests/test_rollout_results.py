@@ -133,7 +133,13 @@ def test_mean_averages_every_trial(tmp_path):
     root = str(tmp_path / "results")
     write_trials(root, MEAN_OF_2, TASK_WEIGHTED_GRADES)
     # pass@1 = (0.5 * 1/2 + 0.5 * 0 + 1/2) / 2.
-    assert benchmark_scores(ReadView(root))["puzzles"].metrics["accuracy"] == pytest.approx(0.375)
+    score = benchmark_scores(ReadView(root), include_trials=True)["puzzles"]
+    assert score.metrics["accuracy"] == pytest.approx(0.375)
+    assert score.primary_trials == {
+        (DATASET, row, trial): (value, weight)
+        for row, (weight, values) in TASK_WEIGHTED_GRADES.items()
+        for trial, value in enumerate(values)
+    }
 
 
 def test_max_leaves_out_an_item_missing_a_trial(tmp_path):
@@ -142,11 +148,8 @@ def test_max_leaves_out_an_item_missing_a_trial(tmp_path):
     write_trials(root, BEST_OF_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0, 1.0]), "c": (1.0, [0.0, 0.0])})
     assert benchmark_scores(ReadView(root))["puzzles"].metrics["accuracy"] == pytest.approx(0.5)
 
-
-def test_max_reports_no_score_until_an_item_has_every_trial(tmp_path):
-    root = str(tmp_path / "results")
-    # Both items have only their first trial, as when a run starts or stops before any second trial.
-    write_trials(root, BEST_OF_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0])})
-    scores = benchmark_scores(ReadView(root))["puzzles"]
-    assert "accuracy" not in scores.metrics
-    assert scores.coverage.n_scored == 2
+    incomplete = str(tmp_path / "incomplete")
+    write_trials(incomplete, BEST_OF_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0])})
+    score = benchmark_scores(ReadView(incomplete))["puzzles"]
+    assert "accuracy" not in score.metrics
+    assert score.coverage.n_scored == 2

@@ -109,7 +109,7 @@ from taskcompendium.evaluation.spec import (
     TextGeneration,
     UnscorableChoice,
 )
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, judge_provider_unavailable
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -300,6 +300,7 @@ class ModelIdentity(RunModel):
 class EvaluationRunConfig(RunModel):
     model: ModelIdentity
     max_tokens: int = Field(gt=0)
+    agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     generation_extra_body: dict[str, Any] = Field(default_factory=dict)
     chat_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
     thinking_off_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
@@ -656,7 +657,9 @@ def grader_runtime(
     return runtime.model_copy(update=update)
 
 
-def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
+def episode_limits(
+    run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs, *, agent_timeout: float | None = None
+) -> RolloutLimits:
     """Task limits over the protocol's, extending finite model-turn deadlines with the run's."""
     task = operation.limits_for(inputs)
     update = task.model_dump()
@@ -666,6 +669,8 @@ def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeI
         and run.model_turn_timeout > task.model_turn_timeout
     ):
         update["model_turn_timeout"] = run.model_turn_timeout
+    if agent_timeout is not None:
+        update["total_turn_timeout"] = min(task.total_turn_timeout or agent_timeout, agent_timeout)
     return run.model_copy(update=update)
 
 
@@ -989,7 +994,7 @@ async def _score_rollout(
         harness = operation.harness.kind
         runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
         task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
-        limits = episode_limits(config.limits, operation, case.item.episode)
+        limits = episode_limits(config.limits, operation, case.item.episode, agent_timeout=config.agent_timeout)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
@@ -1145,25 +1150,9 @@ async def _score_rollout(
     transient = (
         rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
         if rollout.failure is not None
-        else _grading_outage(grade)
+        else judge_provider_unavailable(grade.detail)
     )
     return _Scored(outcome, transient, unexpected)
-
-
-def _grading_outage(grade: GradeResult) -> bool:
-    """Whether a failed grade came from a judge provider outage: a lost connection, a 429 or a 5xx response.
-
-    Timeouts, rejections, malformed verdicts and episodes with no response can fail the same way on every pass,
-    because a retry re-grades the same saved answer.
-    """
-    attempts = (grade.detail or {}).get("transport_attempts") or ()
-    if not attempts or attempts[-1].get("outcome") != "failed":
-        return False
-    last = attempts[-1]
-    if last.get("reason") == "connection":
-        return True
-    status = last.get("status")
-    return status == 429 or (status is not None and status >= 500)
 
 
 def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], Attempt]:
