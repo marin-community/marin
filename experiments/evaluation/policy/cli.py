@@ -273,6 +273,7 @@ def _print_launch_plan(policy: Policy, plan: ModelLaunchPlan, checkout: Checkout
         click.echo(
             f"server {index}: {batch.accelerator.label} on {location}  "
             f"max_model_len={batch.model.serve.max_model_len}  "
+            f"max_concurrent={batch.max_concurrent}  "
             f"priority={priority_band_name(batch.priority_band)}"
         )
         for evaluation in batch.evaluations:

@@ -12,7 +12,7 @@ from evalrecords.rollout_results import score_curated_record
 
 from experiments.evaluation.curated import selection_dataset
 from experiments.evaluation.policy.identity import CheckoutState
-from experiments.evaluation.policy.plan import record_model
+from experiments.evaluation.policy.plan import SubmitRun, plan_launch, record_model
 from experiments.evaluation.policy.schema import ComplianceThresholds
 from experiments.evaluation.policy.tests.support import (
     EVALUATIONS,
@@ -124,6 +124,39 @@ def test_policy_thresholds_control_length_stop_and_scored_warnings(qwen, tmp_pat
     relaxed_policy = replace(
         POLICY, thresholds=ComplianceThresholds(max_length_stop_fraction=0.50, min_scored_fraction=0.70)
     )
+    relaxed = check_record(record, planned, relaxed_policy, step_succeeded=True)
+    assert relaxed.verdict is Verdict.VALID
+    assert relaxed.warnings == ()
+
+
+def test_policy_thresholds_flag_timeout_stops_and_unlock_rerun(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    planned = plan_for(qwen, {"ds-1000-local"}, records_prefix=records)["ds-1000-local"]
+    record = write_policy_record(planned)
+    write_archive(
+        record.results_path,
+        EVALUATIONS["ds-1000-local"],
+        context_window=qwen.serve.max_model_len,
+        items=4,
+        stop_reasons=("total_turn_timeout", "total_turn_timeout", "stop", "stop"),
+    )
+    flagged = check_record(record, planned, POLICY, step_succeeded=True)
+    assert flagged.verdict is Verdict.VALID
+    assert len(flagged.warnings) == 1
+
+    # Flagged runs can be rerun with --rerun.
+    rerun_plan = plan_launch(
+        POLICY,
+        qwen,
+        baseline=True,
+        checkout=HEAD_CHECKOUT,
+        evaluations={"ds-1000-local"},
+        rerun={record.run_id},
+        records_prefix=records,
+    )
+    assert rerun_plan.decisions["ds-1000-local"] == SubmitRun(attempt=2, replaces=record.run_id)
+
+    relaxed_policy = replace(POLICY, thresholds=ComplianceThresholds(max_timeout_stop_fraction=0.50))
     relaxed = check_record(record, planned, relaxed_policy, step_succeeded=True)
     assert relaxed.verdict is Verdict.VALID
     assert relaxed.warnings == ()
