@@ -372,42 +372,21 @@ def test_rebuild_cohort_excludes_defects_and_deferrals(tmp_path):
     assert manifest["rebuilt_count"] == 1
 
 
-def test_a_dependency_task_folds_its_recipe_runs_into_the_base_bake():
-    """A dependency task's recipe installs land in its base's shared bake, out of setup."""
+def test_recipe_agent_pins_stay_out_of_the_bake_and_in_setup():
+    """The bake carries only grade-time needs; recipe installs stay in start-time setup."""
     recipe = "FROM ubuntu:24.04\nWORKDIR /app\nRUN apt-get update && apt-get install -y python3 python3-pip\n"
     recipe += "RUN pip3 install pybind11 numpy\nCOPY files/ /app/files/\n"
     task_id = "contrastive_solver/mathematics_20260514_134238_003"
-    rebuilt = rebuild_task(native_task(recipe, {"files/stage.py": b"print('hi')\n"}), bake_dependencies=True)
-    assert rebuilt.dependency_commands == (
-        "DEBIAN_FRONTEND=noninteractive apt-get update",
-        "DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip",
-        "pip3 install pybind11 numpy",
-    )
-    plain = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
-    needs = {task_id: grade_time_needs(_UBUNTU_DEP_TEST_SH), "other": grade_time_needs(_UBUNTU_DEP_TEST_SH)}
-    bakes = cohort_offline_bakes(
-        [
-            VerifierBakeInput(
-                task_id, rebuilt.base_ref, needs[task_id], rebuilt.dependency_commands, drops_dependency_runs=True
-            ),
-            VerifierBakeInput("other", plain.base_ref, needs["other"]),
-        ]
-    )
+    rebuilt = rebuild_task(native_task(recipe, {"files/stage.py": b"print('hi')\n"}), bake_dependencies=False)
+    bakes = cohort_offline_bakes([VerifierBakeInput(task_id, rebuilt.base_ref, grade_time_needs(_UBUNTU_DEP_TEST_SH))])
     commands = bakes[rebuilt.base_ref].commands
-    apt_command = commands[0]
-    assert "apt-get install -y --no-install-recommends" in apt_command
-    for package in ("ca-certificates", "curl", "python3", "python3-pip"):
+    apt_command = next(command for command in commands if "apt-get install" in command)
+    for package in ("ca-certificates", "curl", "python3-pip"):
         assert f" {package}" in apt_command
     pip_command = next(command for command in commands if "pip3 install" in command)
-    assert "pybind11==2.13.6" in pip_command and "numpy==2.2.6" in pip_command
     assert "pytest==8.4.1" in pip_command and "pytest-json-ctrf==0.3.5" in pip_command
+    assert "pybind11" not in pip_command
     initialize = unpack(rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode()
-    assert "apt-get" not in initialize and "pip3 install" not in initialize
-    assert "cp -a" in initialize
-
-    # The plain task keeps its recipe dependency runs in its own setup.
-    plain_rebuilt = rebuild_task(native_task(recipe, {"files/stage.py": b"print('hi')\n"}))
-    initialize = unpack(plain_rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode()
     assert "DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pip" in initialize
     assert "pip3 install pybind11 numpy" in initialize
 
@@ -652,11 +631,15 @@ def test_cohort_bakes_share_one_uvx_build_per_base():
     with_numpy = _UVX_TEST_SH.replace("  -w pytest==8.4.1 \\\n", "  -w pytest==8.4.1 \\\n  -w numpy==2.3.2 \\\n")
     ubuntu = "ubuntu:24.04@x"
     slim = "python:3.13-slim-bookworm@x"
+    warm = '"$HOME/.local/bin/uvx" -p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5 pytest --version'
+    heavy_warm = (
+        '"$HOME/.local/bin/uvx" -p 3.13 -w pytest==8.4.1 -w numpy==2.3.2 -w pytest-json-ctrf==0.3.5 pytest --version'
+    )
     bakes = cohort_offline_bakes(
         [
-            (VerifierBakeInput("a", ubuntu, grade_time_needs(_UVX_TEST_SH))),
-            (VerifierBakeInput("b", ubuntu, grade_time_needs(with_numpy))),
-            (VerifierBakeInput("c", slim, grade_time_needs(_UVX_TEST_SH))),
+            VerifierBakeInput("a", ubuntu, grade_time_needs(_UVX_TEST_SH), uvx_warm_batch=(warm,)),
+            VerifierBakeInput("b", ubuntu, grade_time_needs(with_numpy), uvx_warm_batch=(warm, heavy_warm)),
+            VerifierBakeInput("c", slim, grade_time_needs(_UVX_TEST_SH), uvx_warm_batch=(warm,)),
         ]
     )
     # Tasks a and b share the ubuntu union build; task c builds from its own base.
@@ -664,11 +647,8 @@ def test_cohort_bakes_share_one_uvx_build_per_base():
     commands = bakes[ubuntu].commands
     assert any("apt-get install -y --no-install-recommends" in command for command in commands)
     assert UV_INSTALL_COMMAND in commands
-    assert '"$HOME/.local/bin/uvx" -p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5 pytest --version' in commands
-    assert (
-        '"$HOME/.local/bin/uvx" -p 3.13 -w pytest==8.4.1 -w numpy==2.3.2 -w pytest-json-ctrf==0.3.5 pytest --version'
-        in commands
-    )
+    assert warm in commands
+    assert heavy_warm in commands
     # The uvx warm itself is never version-pinned (its pytest command word is not a package).
     warms = [command for command in commands if "uvx" in command]
     assert all(command.endswith("pytest --version") for command in warms)

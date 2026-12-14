@@ -309,8 +309,12 @@ VERIFIER_DEP_DOCKERFILE = "Dockerfile"
 
 
 def bake_recipe_dockerfile(base_ref: str, installs: tuple[str, ...]) -> str:
-    """The task image build recipe: its pinned base and offline-bake install commands."""
-    return f"FROM {base_ref}\n" + "".join(f"RUN {install}\n" for install in installs)
+    """The task image build recipe: its pinned base and offline-bake install commands.
+
+    HOME is pinned so the uv bootstrap and warm caches land at the same absolute
+    paths the grade-time rerun reads (the build's default HOME is not /root).
+    """
+    return f"FROM {base_ref}\nENV HOME=/root\n" + "".join(f"RUN {install}\n" for install in installs)
 
 
 @dataclass(frozen=True)
@@ -622,7 +626,6 @@ class BaseBake:
     """Per-task dependency venvs (tb2 only); equal package sets share one venv."""
     dedicated: Mapping[str, VerifierVenv] = MappingProxyType({})
     """Per-task graded venvs that need their own image beside the shared bake."""
-    """Per-task RUN commands for tasks whose graded venv needs its own image."""
 
 
 @dataclass(frozen=True)
@@ -636,6 +639,8 @@ class VerifierBakeInput:
     drops_dependency_runs: bool = False
     setup_uses_network: bool = False
     """The recipe kept its start-time installs because the bake cannot pin them."""
+    uvx_warm_batch: tuple[str, ...] = ()
+    """The task's uvx warm commands; the bake batches them into small images."""
 
 
 @dataclass
@@ -655,7 +660,7 @@ class _BaseNeeds:
     """Grade-time pins for tb2 graders that resolve the base's system python."""
     venvs: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
     dedicated: dict[str, VerifierVenv] = field(default_factory=dict)
-    """Per-task bake RUN commands for venvs too heavy for the shared image."""
+    """Per-task graded venvs that need their own image beside the shared bake."""
     needs_uv: bool = False
 
 
@@ -665,13 +670,10 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
     for task in tasks:
         base = needs.setdefault(task.base_ref, _BaseNeeds())
         base.apt |= task.needs.apt_packages
-        if task.drops_dependency_runs:
-            base.apt |= _apt_packages_of(task.dependency_commands)
         if task.needs.installs_uv or task.needs.uvx_specs:
             base.needs_uv = True
-        if task.needs.uvx_specs:
-            uvx_binary = "uvx" if task.base_ref.startswith(TB2_BASE) else '"$HOME/.local/bin/uvx"'
-            base.uvx_warms.update(f"{uvx_binary} {spec} pytest --version" for spec in task.needs.uvx_specs)
+        if task.uvx_warm_batch:
+            base.uvx_warms.update(task.uvx_warm_batch)
         if (
             task.base_ref.startswith(TB2_BASE)
             and task.drops_dependency_runs
@@ -700,9 +702,6 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
                 else:
                     base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
             continue
-        recipe_packages = pip_packages_of(task.dependency_commands) if task.drops_dependency_runs else ()
-        for package in recipe_packages:
-            base.agent_packages.setdefault(package.partition("==")[0], package)
         grade_pins = (
             *task.needs.imported_packages,
             *(p for command in task.needs.pip_commands for p in pip_packages(command)),
@@ -1460,34 +1459,24 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             for command in needs.pip_commands:
                 pip_packages(command)
             recipe = rebuild_task(raw, bake_dependencies=False)
-            # Only tasks whose grader itself downloads fold their recipe's dependency
-            # runs into the base bake (offline setup AND grading); other tasks keep
-            # the recipe's start-time installs (v4 behavior) — the amendment covers
-            # grade-time downloads, and folding every recipe's apt union would blow
-            # the provider's 5 GB snapshot cap.
-            drops = needs.needs_bake
-            if drops:
-                probe = rebuild_task(raw, bake_dependencies=True)
-                pip_packages_of(probe.dependency_commands)
-                heavy = _heavy_recipe_packages(probe.dependency_commands)
-                if heavy:
-                    raise DeferredRebuild(
-                        HEAVY_DEFERRAL + ",".join(sorted(heavy)) + " (the base bake cannot carry them)"
-                    )
-                _apt_packages_of(probe.dependency_commands)
-                dependency_commands = probe.dependency_commands
-            else:
-                dependency_commands = recipe.dependency_commands
+            # The bake serves only grade-time needs; the recipe's own dependency runs
+            # stay in the start-time setup (v4 behavior). Folding every recipe's apt
+            # union and agent pins into shared images blew the provider's 5 GB snapshot
+            # cap and broke builds on interpreter-incompatible agent pins.
+            dependency_commands = recipe.dependency_commands
         except DeferredRebuild as error:
             first_pass[path] = error
             continue
+        uvx_binary = "uvx" if base_ref.startswith(TB2_BASE) else '"$HOME/.local/bin/uvx"'
+        warm_batch = tuple(sorted(f"{uvx_binary} {spec} pytest --version" for spec in needs.uvx_specs))
         first_pass[path] = VerifierBakeInput(
             task_id=path,
             base_ref=base_ref,
             needs=needs,
             dependency_commands=dependency_commands,
-            drops_dependency_runs=drops,
-            setup_uses_network=not drops and bool(dependency_commands),
+            drops_dependency_runs=False,
+            setup_uses_network=bool(dependency_commands),
+            uvx_warm_batch=warm_batch,
         )
     bakes = cohort_offline_bakes(task for task in first_pass.values() if isinstance(task, VerifierBakeInput))
 
@@ -1507,9 +1496,7 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
         venv = dedicated if dedicated is not None else (bake.task_venvs.get(path) if bake is not None else None)
         isolate = base_ref.startswith(TB2_BASE)
         try:
-            rebuilt = rebuild_task(
-                raw, bake_dependencies=first.drops_dependency_runs, isolate_verifier=isolate, venv=venv
-            )
+            rebuilt = rebuild_task(raw, bake_dependencies=False, isolate_verifier=isolate, venv=venv)
             spec = lowered_task_spec(
                 path,
                 rebuilt.task_binary,
