@@ -13,6 +13,7 @@ from taskcompendium.models import (
     ConversationInput,
     EnvironmentRequirements,
     FinalAction,
+    FunctionDefinition,
     JsonAnswer,
     PlainText,
     Source,
@@ -83,6 +84,37 @@ def test_plain_text_fails_when_the_text_demands_a_boxed_answer():
     assert result.status is CheckStatus.FAIL
     assert result.check == "answer_contract"
     assert "boxed" in result.detail
+
+
+def test_a_native_action_task_passes_beside_a_tool_calling_system_prompt():
+    """FinalAction appends no instruction, so a tool-calling prompt's JSON wording cannot contradict it.
+
+    The runtime presents the action call itself; `blend_task` forces `FinalAction` for
+    native-action tasks, so there is no alternative declaration to suggest.
+    """
+    task = TaskSpec(
+        id="format-probe",
+        context=ConversationInput(
+            events=(
+                TextMessage(
+                    role="user",
+                    content=(
+                        "Call exactly one tool. Tool arguments must be valid JSON. "
+                        "Response format: call exactly one tool."
+                    ),
+                ),
+            )
+        ),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.NATIVE_ACTION,
+        answer_format=FinalAction(),
+        final_tools=(FunctionDefinition(name="submit_answer", parameters={"type": "object"}),),
+        grader=verifyit_package(ExactSpec(expected=("answer",))).grader,
+        source=ROW,
+    )
+    result = answer_contract_check(task)
+    assert result.status is CheckStatus.PASS
+    assert "no instruction" in result.detail
 
 
 @pytest.mark.parametrize(

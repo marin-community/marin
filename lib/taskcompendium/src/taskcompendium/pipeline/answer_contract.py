@@ -23,7 +23,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.models import CheckResult, CheckStatus
-from taskcompendium.submission import visible_format
+from taskcompendium.submission import submission_instruction, visible_format
 
 CHECK_NAME = "answer_contract"
 
@@ -126,7 +126,9 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
     concrete format passes when the text demands that family, even beside other families, or
     demands nothing. ``PlainText`` without an instruction fails when the text names another
     family, because the runtime would append "Give your answer as plain text." beside the
-    source's requirement.
+    source's requirement. A format whose ``submission_instruction`` is empty — ``FinalAction``
+    for native-action tasks beside a tool-calling system prompt — appends nothing either, so
+    no demand can contradict it.
     """
     answer_format = visible_format(task.answer_format)
     if isinstance(answer_format, StatedFormat):
@@ -134,6 +136,10 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
     if isinstance(answer_format, PlainText) and answer_format.instruction is not None:
         return CheckResult(
             check=CHECK_NAME, status=CheckStatus.PASS, detail="The converter's instruction owns the answer contract"
+        )
+    if submission_instruction(task.answer_format) == "":
+        return CheckResult(
+            check=CHECK_NAME, status=CheckStatus.PASS, detail="The declared format appends no instruction"
         )
     demands = demanded_formats(task)
     if not demands:
