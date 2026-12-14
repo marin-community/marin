@@ -77,6 +77,7 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE MODEL MATERIALS, THE
 USE THEREOF OR OTHER DEALINGS THEREIN.
 """
 BASE_REVISION = "a" * 40
+GENERATION_CONFIG = {"bos_token_id": 1, "do_sample": True, "eos_token_id": [2, 3], "temperature": 0.6, "top_p": 0.95}
 
 
 class FakeClock:
@@ -193,6 +194,7 @@ def upload_fixture(tmp_path, monkeypatch):
         model=model,
         destination=str(root),
         source_revision="c" * 40,
+        generation_config=GENERATION_CONFIG,
     )
     card = (
         "---\nlicense: openmdw-1.1\n---\n\n# Test checkpoint\n\n"
@@ -222,14 +224,12 @@ def upload_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(upload_hf, "hf_hub_download", hub_download)
     monkeypatch.setattr(upload_hf, "snapshot_download", tokenizer_download)
 
-    def build(dtype=jnp.bfloat16, *, shards=2, version=EXPORT_VERSION):
-        # Every existing export was written before the model had `shadow_experts`.
+    def build(dtype=jnp.bfloat16, *, shards=2):
         encoded = draccus.encode(config)
-        del encoded["model"]["shadow_experts"]
         request = {
-            "export_version": version,
+            "export_version": EXPORT_VERSION,
             "implementation": "cpu",
-            "config": encoded if version == 2 else artifact_config(encoded),
+            "config": artifact_config(encoded),
             "hf_config": bf16_hf_config(model),
         }
         export_id = digest(request)
@@ -248,6 +248,7 @@ def upload_fixture(tmp_path, monkeypatch):
         (root / "export-manifest.json").write_text(json.dumps(manifest))
         (root / "model.safetensors.index.json").write_text(json.dumps(index))
         (root / "config.json").write_text(json.dumps(request["hf_config"]))
+        (root / "generation_config.json").write_text(json.dumps(request["config"]["generation_config"]))
         return upload_hf.UploadConfig(
             export=config,
             expected_payload_bytes=total,
@@ -363,10 +364,9 @@ def test_upload_groups_ten_files_into_two_throttled_atomic_batches(upload_fixtur
     assert reused["weights_commit"] == result["weights_commit"] and len(hub.snapshots) == commits
 
 
-@pytest.mark.parametrize("version", [2, EXPORT_VERSION])
-def test_upload_resumes_an_interrupted_second_batch_without_rewriting_identity(upload_fixture, version):
+def test_upload_resumes_an_interrupted_second_batch_without_rewriting_identity(upload_fixture):
     build, hub = upload_fixture
-    config = build(shards=10, version=version)
+    config = build(shards=10)
     root = Path(config.export.destination)
     source_manifest = (root / "export-manifest.json").read_bytes()
     hub.fail_filename = "model-00009-of-00010.safetensors"
@@ -376,10 +376,6 @@ def test_upload_resumes_an_interrupted_second_batch_without_rewriting_identity(u
     first_batch = {name: data for name, data in hub.files(config.branch).items() if name.endswith(".safetensors")}
     assert len(first_batch) == 8
     assert "hf-upload-manifest.json" not in hub.files(config.branch)
-    if version == 2:
-        changed = dataclasses.replace(config, export=dataclasses.replace(config.export, request_concurrency=2))
-        with pytest.raises(ValueError, match="pinned export configuration"):
-            upload_hf.upload(changed, clock=hub.clock.time, wait=hub.clock.wait)
     hub.fail_filename = None
     hub.private = False
     config = dataclasses.replace(config, expected_visibility=upload_hf.RepositoryVisibility.PUBLIC)
@@ -395,10 +391,9 @@ def test_upload_resumes_an_interrupted_second_batch_without_rewriting_identity(u
     assert reused["weights_commit"] == result["weights_commit"] and len(hub.snapshots) == commits
 
 
-@pytest.mark.parametrize("version", [2, EXPORT_VERSION])
-def test_upload_accepts_an_export_pinned_before_shadow_experts_with_shadowing_on(upload_fixture, version):
+def test_upload_accepts_an_export_pinned_before_shadow_experts_with_shadowing_on(upload_fixture):
     build, hub = upload_fixture
-    config = build(version=version)
+    config = build()
     model = dataclasses.replace(config.export.model, shadow_experts=ShadowExperts(count=2, rows_per_token=1.0))
     config = dataclasses.replace(config, export=dataclasses.replace(config.export, model=model))
     result = upload_hf.upload(config, clock=hub.clock.time, wait=hub.clock.wait)

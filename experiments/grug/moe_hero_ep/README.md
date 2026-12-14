@@ -59,7 +59,11 @@ handled by the native loader, including flat checkpoints.
 
 Choose a permanent checkpoint and fresh destination in the same region.
 Copy `model` from the training run's recorded `config.yaml` artifact or resolved
-launch configuration into `export.yaml`:
+launch configuration into `export.yaml`. Pin `generation_config`'s
+`eos_token_id` list to the base model's stop ids, including its end-of-turn
+token; the export refuses a request without them and writes the file before
+publishing the completion manifest. Without those ids, vLLM decodes past the
+turn end to the token cap:
 
 ```yaml
 checkpoint: s3://marin-us-east-02a/marin/<run>/checkpoints/step-144000
@@ -67,6 +71,11 @@ metadata_digest: <digest from the command below>
 model: <complete GrugModelConfig mapping>
 destination: s3://marin-us-east-02a/marin/<new-export-root>
 source_revision: <40-character lowercase hexadecimal Marin exporter commit>
+generation_config:
+  do_sample: true
+  temperature: 0.6
+  top_p: 0.95
+  eos_token_id: [128001, 128009]  # the base model's end-of-text and end-of-turn stop ids
 expert_axis_size: 32
 replica_axis_size: 1
 export_host_budget_bytes: 34359738368
@@ -145,11 +154,12 @@ Tokenizer files are not copied. Set vLLM's `--tokenizer` and
 
 ### Resume and completion
 
-After interruption, keep the checkpoint, metadata digest, model, destination
-and source revision fixed. Memory budgets, request concurrency, writer count
-and device mesh sizes may change on retry. These execution settings are recorded
-in completion metadata separately from the artifact identity. Use the original
-exporter revision when resuming an older request schema.
+After interruption, keep the checkpoint, metadata digest, model, destination,
+source revision and generation config fixed. Memory budgets, request
+concurrency, writer count and device mesh sizes may change on retry. These
+execution settings are recorded in completion metadata separately from the
+artifact identity. Use the original exporter revision when resuming an older
+request schema.
 
 Resume preserves shards only after checking their identity, names, size and
 freshly computed SHA-256. Uncommitted uploads may be rewritten. If corruption is
@@ -157,8 +167,9 @@ reported, inspect the object; restore its original bytes or choose a fresh
 destination. Changed artifact inputs require a fresh destination.
 
 Use the output only when `export-manifest.json` exists. It is written after
-all shards, `config.json` and `model.safetensors.index.json`. Completed
-destinations are refused on subsequent runs.
+all shards, `config.json`, `generation_config.json` and
+`model.safetensors.index.json`. Completed destinations are refused on
+subsequent runs.
 
 ### Hugging Face upload
 
@@ -193,7 +204,8 @@ It does not change repository visibility. This delivery setting may change when
 resuming the same artifact inputs; it is outside the pinned upload identity.
 New branches start from the pinned metadata-only commit. The uploader binds each
 branch to its export, card, license and tokenizer through `hf-upload-request.json`,
-then stages at most eight missing shards per commit. It validates source BF16
+publishes the export's `generation_config.json` only after the pinned tokenizer
+implies the same stop ids, then stages at most eight missing shards per commit. It validates source BF16
 headers and hashes and checks Hub sizes and hashes before reusing uploaded files.
 Eight largest Hero shards need about 58 GB of staging disk per worker; use a
 128 GB disk-backed scratch volume for each worker. Hugging Face also documents a
@@ -214,9 +226,9 @@ shorter delay. Other HTTP failures propagate. Completed shards remain reusable
 if the retry limit is exhausted.
 
 Rerun the same artifact inputs after an interrupted transfer; batch size and
-commit pacing may change. The uploader accepts completed v2 and v3 CPU exports
-without rewriting their requests. V2 exports require the original full export
-configuration; v3 separates execution limits from artifact identity. Changed
+commit pacing may change. The uploader accepts completed current-version CPU
+exports and refuses older request schemas: export them again with a pinned
+generation config. Changed
 artifact inputs or unexpected Hub weights stop reuse. A checkpoint branch is
 complete only when `hf-upload-manifest.json` pins a verified weights commit. The uploader
 checks the published model card and official OpenMDW 1.1 license before writing

@@ -6,6 +6,7 @@
 import gc
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 import draccus
 import equinox as eqx
@@ -21,10 +22,10 @@ from rigging.log_setup import configure_logging
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, grugmoe_inference_state_dict
 from experiments.grug.moe_hero_ep.ops.export_metadata import (
-    EXPORT_VERSION,
     artifact_config,
     bf16_hf_config,
     execution_config,
+    export_request,
     prepare_export,
     split_expert_names,
     write_export_metadata,
@@ -42,6 +43,8 @@ class ExportConfig:
     model: GrugModelConfig
     destination: str
     source_revision: str
+    generation_config: dict[str, Any]
+    """The generation config written with the export; it must pin the base model's EOS stop ids."""
     expert_axis_size: int = 1
     replica_axis_size: int = 1
     export_host_budget_bytes: int = DEFAULT_EXPORT_HOST_BUDGET_BYTES
@@ -56,12 +59,7 @@ def export(config: ExportConfig) -> None:
     """
     hf_config = bf16_hf_config(config.model)
     encoded = draccus.encode(config)
-    request = {
-        "export_version": EXPORT_VERSION,
-        "implementation": "device",
-        "config": artifact_config(encoded),
-        "hf_config": hf_config,
-    }
+    request = export_request("device", artifact_config(encoded), hf_config)
     export_id = digest(request)
 
     run_on_export_writer(lambda: prepare_export(config.destination, request))

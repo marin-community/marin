@@ -7,6 +7,7 @@ import json
 import logging
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import draccus
 import equinox as eqx
@@ -31,11 +32,11 @@ from experiments.grug.moe_hero_ep.model import (
     grugmoe_inference_weight_specs,
 )
 from experiments.grug.moe_hero_ep.ops.export_metadata import (
-    EXPORT_VERSION,
     MANIFEST_FILENAME,
     artifact_config,
     bf16_hf_config,
     execution_config,
+    export_request,
     prepare_export,
     split_expert_names,
     write_export_metadata,
@@ -61,6 +62,8 @@ class CpuExportConfig:
     model: GrugModelConfig
     destination: str
     source_revision: str
+    generation_config: dict[str, Any]
+    """The generation config written with the export; it must pin the base model's EOS stop ids."""
     read_host_budget_bytes: int = DEFAULT_READ_HOST_BUDGET_BYTES
     export_host_budget_bytes: int = DEFAULT_EXPORT_HOST_BUDGET_BYTES
     max_concurrent_shards: int = 2
@@ -250,12 +253,7 @@ def export(config: CpuExportConfig, *, accept_completed: bool = False) -> None:
     """Export the checkpoint or accept a matching committed manifest on retry."""
     hf_config = bf16_hf_config(config.model)
     encoded = draccus.encode(config)
-    request = {
-        "export_version": EXPORT_VERSION,
-        "implementation": "cpu",
-        "config": artifact_config(encoded),
-        "hf_config": hf_config,
-    }
+    request = export_request("cpu", artifact_config(encoded), hf_config)
     try:
         resume = prepare_export(config.destination, request)
     except FileExistsError:
