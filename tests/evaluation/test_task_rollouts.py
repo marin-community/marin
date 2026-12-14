@@ -185,6 +185,34 @@ async def test_provider_response_preserves_failures_without_executing_tools(fini
     assert turn.metadata["evaluation_raw_message"] == message
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation,graded",
+    [
+        (ChatGeneration(response_selection="final_only"), "Answer"),
+        # Text completions have no reasoning separator; a leading newline is the model's own output.
+        (TextGeneration(), "\n\nAnswer"),
+    ],
+)
+async def test_generation_turn_drops_reasoning_separator_only_for_chat(operation, graded):
+    async def model(request):
+        return ModelTurn(
+            {"role": "assistant", "content": "\n\nAnswer"},
+            prompt_token_ids=(),
+            response_token_ids=(),
+            logprobs=None,
+            stop_reason="stop",
+            text="\n\nAnswer",
+            metadata={},
+            usage=TokenUsage(1, 1),
+        )
+
+    prompt = ({"role": "user", "content": "question"},)
+    turn = await generation_turn(ModelRequest(prompt, {}), model=model, operation=operation)
+    assert turn.text == graded
+    assert turn.metadata["evaluation_raw_message"]["content"] == "\n\nAnswer"
+
+
 @pytest.fixture
 def published_corpora(tmp_path):
     client = LocalClient()

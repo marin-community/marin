@@ -131,7 +131,7 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.12.13"
+EVALUATION_EXECUTION_REVISION = "2026.12.14"
 
 
 # Time for a judge-graded attempt's grading beyond the time its grader declares.
@@ -593,7 +593,11 @@ async def generation_turn(
     selection = operation.response_selection if isinstance(operation, ChatGeneration) else "combine"
     if refusal := turn.metadata.get("refusal"):
         raw_message["refusal"] = refusal
-    content = completion_text(raw_message, turn.stop_reason, selection)
+    graded_message = raw_message
+    if selection != "provider_response" and isinstance(operation, ChatGeneration):
+        # Reasoning parsers leave the template's think/answer separator (`</think>\n\n`) at the start of the content.
+        graded_message = {**raw_message, "content": (raw_message.get("content") or "").lstrip("\n")}
+    content = completion_text(graded_message, turn.stop_reason, selection)
     return dataclasses.replace(
         turn,
         message=(
