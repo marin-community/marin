@@ -97,8 +97,10 @@ uv run python -m experiments.post_training.mochi_rl \
 
 ### Run Big Mochi
 
-The pilot has 2,000 training tasks and the full selection has 69,786. Both exclude the version-3 IFEval
-paragraph-count and repeat-prompt tasks until an admitted version-4 conversion is available.
+The pilot lock `2026.12.14.2147225` has 2,000 training tasks. The full lock `2026.12.14.7614012` has
+69,680. Both exclude the version-3 IFEval paragraph-count and repeat-prompt tasks until an admitted
+version-4 conversion is available. They exclude 106 STEM MCQA rows whose grader template requires
+doubled braces until the source is prepared again.
 
 The pinned `big-mochi-drops-ifeval-v3` parquet was built by a one-time extractor in an Iris CPU job. The
 extractor joined source rows at revision `47c03c73621c4aab2b824b7818681117d662770e` to the normalized
@@ -115,7 +117,7 @@ and 604 with `validate_repeat_prompt` and wrote their TaskSpec JSON in source-ro
 | IFEval | 250 | 9,937 |
 | Polaris | 375 | 48,145 |
 | Reasoning Gym | 250 | 1,838 |
-| STEM MCQA | 187 | 2,061 |
+| STEM MCQA | 187 | 1,955 |
 
 CalibForge tasks use `DAYTONA_RL_API_KEY`. Plan a fresh three-rack pilot for five updates and use an
 immutable `RUN_VERSION`.

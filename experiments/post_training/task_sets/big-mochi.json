@@ -28,6 +28,12 @@
       "rows": 1218,
       "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-ifeval-v3/2026.12.11.12139933/drops.parquet",
       "version": "2026.12.11.12139933"
+    },
+    {
+      "format": "task_spec",
+      "rows": 106,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-stem-mcqa-v4/2026.12.14.15085823/drops.parquet",
+      "version": "2026.12.14.15085823"
     }
   ],
   "family_limits": {
@@ -37,7 +43,7 @@
     "ifeval": 9937,
     "polaris": 48145,
     "reasoning_gym": 1838,
-    "stem_mcqa_rima": 2061
+    "stem_mcqa_rima": 1955
   },
   "held_out_sets": [
     "eval-lite"
