@@ -94,8 +94,10 @@ RESUME_SAVE_INTERVAL = timedelta(hours=1)
 STEP_TIMEOUT = timedelta(minutes=15)
 PROCESS_STALL_TIMEOUT = timedelta(hours=1)
 STARTUP_TIMEOUT = timedelta(seconds=2 * RESTORE_BARRIER_TIMEOUT)
-MAX_RETRIES_FAILURE = 3
 MAX_TASK_FAILURES = 3
+# d2048 runs for days at batch priority, where a node fault or a storage outage is routine. It resumes from its
+# newest checkpoint, so it retries as deeply as the GB200 hero ladder does.
+GB200_MAX_FAILURES = 1000
 
 
 def final_checkpoint_path(run_root: str, step: int) -> str:
@@ -109,6 +111,8 @@ class H100LadderRung:
     gpus_per_task: int
     task_count: int
     variant: str
+    max_failures: int
+    """Both the failed-attempt retries and the task failures the job tolerates."""
 
     @property
     def global_device_count(self) -> int:
@@ -117,15 +121,25 @@ class H100LadderRung:
 
 def _h100_ladder_rung(size: str) -> H100LadderRung:
     if size == "d512":
-        return H100LadderRung(SmallShape(512, 6, 4, 1, 1), gpus_per_task=8, task_count=1, variant="H100")
+        return H100LadderRung(
+            SmallShape(512, 6, 4, 1, 1), gpus_per_task=8, task_count=1, variant="H100", max_failures=MAX_TASK_FAILURES
+        )
     if size == "d768":
-        return H100LadderRung(SmallShape(768, 8, 6, 1, 1), gpus_per_task=8, task_count=2, variant="H100")
+        return H100LadderRung(
+            SmallShape(768, 8, 6, 1, 1), gpus_per_task=8, task_count=2, variant="H100", max_failures=MAX_TASK_FAILURES
+        )
     if size == "d1024":
-        return H100LadderRung(SMALL_SHAPES["d1024"], gpus_per_task=8, task_count=4, variant="H100")
+        return H100LadderRung(
+            SMALL_SHAPES["d1024"], gpus_per_task=8, task_count=4, variant="H100", max_failures=MAX_TASK_FAILURES
+        )
     if size == "d1536":
-        return H100LadderRung(SMALL_SHAPES["d1536"], gpus_per_task=8, task_count=8, variant="H100")
+        return H100LadderRung(
+            SMALL_SHAPES["d1536"], gpus_per_task=8, task_count=8, variant="H100", max_failures=MAX_TASK_FAILURES
+        )
     if size == "d2048":
-        return H100LadderRung(SMALL_SHAPES["d2048"], gpus_per_task=4, task_count=16, variant="GB200")
+        return H100LadderRung(
+            SMALL_SHAPES["d2048"], gpus_per_task=4, task_count=16, variant="GB200", max_failures=GB200_MAX_FAILURES
+        )
     raise ValueError(f"size must be one of {list(H100_LADDER_SIZES)}, got {size!r}")
 
 
@@ -409,8 +423,8 @@ def build_ladder_stage_run(
             ),
             stop_after_steps=stage.stop_step,
             processes_per_task=rung.gpus_per_task,
-            max_retries_failure=MAX_RETRIES_FAILURE,
-            max_task_failures=MAX_TASK_FAILURES,
+            max_retries_failure=rung.max_failures,
+            max_task_failures=rung.max_failures,
         )
 
     return ArtifactStep(

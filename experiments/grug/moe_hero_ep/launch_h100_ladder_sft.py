@@ -57,8 +57,6 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
 from experiments.grug.moe_hero_ep.heuristic import build_hero_configs
 from experiments.grug.moe_hero_ep.launch_h100_ladder_lce import LCE_262K, lce_continuation, lce_model
 from experiments.grug.moe_hero_ep.launch_h100_scaling_ladder import (
-    MAX_RETRIES_FAILURE,
-    MAX_TASK_FAILURES,
     PROCESS_STALL_TIMEOUT,
     RESUME_SAVE_INTERVAL,
     STARTUP_TIMEOUT,
@@ -329,8 +327,8 @@ def build_h100_ladder_sft_run(
             eval=None,
             stop_after_steps=num_train_steps,
             processes_per_task=rung.gpus_per_task,
-            max_retries_failure=MAX_RETRIES_FAILURE,
-            max_task_failures=MAX_TASK_FAILURES,
+            max_retries_failure=rung.max_failures,
+            max_task_failures=rung.max_failures,
         )
 
     return ArtifactStep(
