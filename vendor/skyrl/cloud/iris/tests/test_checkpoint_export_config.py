@@ -2,11 +2,14 @@
 
 import json
 import subprocess
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import numpy as np
+import torch
 from safetensors.numpy import save
 from omegaconf import OmegaConf, open_dict
 
@@ -352,7 +355,7 @@ def _write_verified_policy(export: Path) -> None:
     write_local_model_manifest(export)
 
 
-@pytest.mark.parametrize("outcome", ["success", "failure", "terminal-request", "terminal-export", "uncommitted"])
+@pytest.mark.parametrize("outcome", ["success", "failure", "terminal-request", "terminal-export", "uncommitted", "levanter"])
 def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, capsys, outcome):
     checkpoints, stock = tmp_path / "checkpoints", tmp_path / "stock" / "exports"
     for step in (17, 20):
@@ -374,14 +377,43 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     policy = Path(policy_export_path(output, 17))
     if outcome == "terminal-export":
         _write_verified_policy(Path(policy_export_path(str(stock), 17)))
-    stock_request = export_hf_checkpoint._training_export_request(load_launch_config(training), 17)
+    config = load_launch_config(training)
+    stock_request = export_hf_checkpoint._training_export_request(config, 17)
     if outcome == "success":
         lease = Path(score_export_lease_path(checkpoint))
         lease.parent.mkdir()
         lease.write_text('{"worker_id":"abandoned","timestamp":0}')
+    if outcome == "levanter":
+        config.skyrl.trainer.strategy = "levanter"
+        config.run.index = {"source_revision": "a" * 40}
+        config.inputs.model.tokenizer_revision = "b" * 40
+        saved = OmegaConf.create({"trainer": {"strategy": "levanter"}, "runtime": {"attempt_id": "saved-writer"}})
+        torch.save({"global_step": 17, "config": saved}, Path(checkpoint) / "trainer_state.pt")
+
+        def submit(*, entrypoint, environment, **_):
+            assert entrypoint.command[-12:] == [
+                "--checkpoint", f"{checkpoint}/policy/attempt-saved-writer/step-17",
+                "--destination", str(policy), "--step", "17", "--revision", "a" * 40,
+                "--tokenizer-uri", str(config.inputs.model.tokenizer_uri), "--tokenizer-revision", "b" * 40,
+            ]
+            assert environment.env_vars == {"JAX_PLATFORMS": "cpu"}
+
+            def wait(**_):
+                assert protected_hf_export_steps(str(checkpoints)) == {17}
+                _write_verified_policy(policy)
+                return SimpleNamespace(state=export_hf_checkpoint.JobState.SUCCEEDED)
+
+            return SimpleNamespace(job_id="cpu-export", wait=wait)
+
+        @contextmanager
+        def submission_client(*_):
+            yield SimpleNamespace(submit=submit), None
+
+        monkeypatch.setattr(export_hf_checkpoint, "load_launch_config", lambda _: config)
+        monkeypatch.setattr(export_hf_checkpoint, "submission_client", submission_client)
 
     def child_export(command, *, stdout):
-        assert outcome not in ("terminal-export", "uncommitted")
+        assert outcome not in ("terminal-export", "uncommitted", "levanter")
         config = load_launch_config(launch.create_parser().parse_args(command[3:]).config)
         assert config.skyrl.checkpoint_export.step == 17
         assert config.artifacts.export_root == output
@@ -422,7 +454,7 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         assert request.export_path == str(stock) and request.status is HFExportStatus.PENDING
     else:
         assert request is None
-        assert policy.exists() is (outcome == "success")
+        assert policy.exists() is (outcome in ("success", "levanter"))
         assert not protected_hf_export_steps(str(checkpoints))
     if outcome == "success":
         (Path(checkpoint) / "trainer_state.pt").unlink()
