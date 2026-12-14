@@ -11,7 +11,7 @@ policy and publishes weights to separate compiled vLLM engines. See the
 | 3 | 48 | 64 GPUs, CP16, EP4 | 8 × 16 GPUs |
 
 Each engine uses TP1, PP1 and DP16 with EP16. Keep CUDA graphs and compilation enabled.
-These runs use FlashInfer with prefix caching and speculative decoding off.
+By default these runs use FlashInfer with prefix caching and speculative decoding off.
 Each update takes 32 complete prompt groups of eight samples. The 262,144-token window
 includes the prompt and up to 16,384 generated tokens. Check `rollout/full_context_rows`
 before interpreting a run as a long-context benchmark. Packing several shorter trajectories
@@ -106,16 +106,17 @@ mochi_job plan 3 qualification --updates 20 --rollouts pipelined --score-top-k 8
 
 Use separate versions for these Levanter probes. The one-rack draft test keeps
 the policy and batch fixed. It uses the frozen two-layer DSpark draft from the
-[Mochi preset](../mochi_rl.py) with four proposed tokens per round. Check that
+[Mochi preset](../mochi_rl.py) with the requested number of tokens per round.
+Omit `--dspark-tokens` to disable speculative decoding. Check that
 the resolved draft manifest matches the preset, the draft stays frozen and the
 target policy still publishes and verifies after each update. Check routed
 experts and rollout scores on accepted and corrected tokens before comparing
 learning. The four-rack plan uses 64 learner and 192 inference GPUs with the
-same full-batch admission window as three racks. Neither probe is a throughput
-recommendation.
+same full-batch admission window as three racks. It is a layout check only.
+Measure continuous dispatch before scaling out inference.
 
 ```bash
-mochi_job plan 1 qualification --updates 2 --rollouts synchronous --dspark
+mochi_job plan 1 qualification --updates 2 --rollouts synchronous --dspark-tokens 2
 mochi_job plan 4 qualification --updates 20 --rollouts pipelined
 ```
 
@@ -176,6 +177,7 @@ trained 25,971,596 loss tokens over 2,139.79 seconds on updates 2–20, or 12,13
 The denominator sums `timing/step` minus `timing/step_wall/evaluation`. It includes later
 compilation and excludes startup and gaps between steps. Generation waits took 78.8%
 of this time. Full sync took 5.14 s median and 5.57 s p95 across 19 updates.
+The learner spent 268.55 seconds on updates, or 12.55% of the same time.
 This control predates the integration branch and ran with score centering disabled.
 
 The [historical top-8 run](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-levanter-3rack-sc8-20-1213-01)
@@ -183,7 +185,10 @@ The [historical top-8 run](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-leva
 used the same dependency locks and an additional receiver fingerprint after initial sync.
 The integration path retains the installed-byte comparison and omits that extra receipt.
 Its worker telemetry and multi-turn credit metrics also differ. Use the integration
-commit and attempt ID when reporting fresh results.
+commit and attempt ID when reporting fresh results. The top-8 run trained 26,232,949 loss
+tokens in 2,254.24 seconds under the same accounting. Its held-out macro score improved
+11.65 percentage points versus 5.52 for the control. The paired task bootstrap interval for
+the difference in gains spans zero. See the [paired analysis](https://github.com/marin-community/marin-logbooks/blob/4dc385ea565787b813b2a417d52cf345051b6f06/logbooks/140-mochi-levanter/notebook.md#L328).
 
 ## Check recovery separately
 
@@ -224,9 +229,11 @@ for frozen sources, unsuccessful configurations and inference measurements.
 | --- | --- |
 | Recorded expert routing | [#13368](https://github.com/marin-community/marin/pull/13368), merged |
 | Scheduler pause and shutdown | [#13316](https://github.com/marin-community/marin/pull/13316) |
-| Attention halos and deterministic backward | [#13277](https://github.com/marin-community/marin/pull/13277) and [#13307](https://github.com/marin-community/marin/issues/13307) |
-| Dropless expert routing | [#13308](https://github.com/marin-community/marin/issues/13308) |
+| Attention halos and deterministic backward | [#13277](https://github.com/marin-community/marin/pull/13277) and [#13407](https://github.com/marin-community/marin/pull/13407) |
+| Shared overflow candidate | [#13408](https://github.com/marin-community/marin/pull/13408) on [#12771](https://github.com/marin-community/marin/pull/12771), tracked in [#13308](https://github.com/marin-community/marin/issues/13308) |
 | Packed replay, PPO and score centering | [#13401](https://github.com/marin-community/marin/pull/13401), [#13400](https://github.com/marin-community/marin/pull/13400) and [#13402](https://github.com/marin-community/marin/pull/13402) |
+| Context-sharded learner | [#13410](https://github.com/marin-community/marin/pull/13410) |
+| Megatron replay padding | [#13409](https://github.com/marin-community/marin/pull/13409) |
 | Optimizer settings | [#13404](https://github.com/marin-community/marin/pull/13404) |
 | Publication safety | [#13403](https://github.com/marin-community/marin/pull/13403) |
 | Publication and byte verification | [#13406](https://github.com/marin-community/marin/pull/13406) |

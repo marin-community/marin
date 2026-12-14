@@ -123,16 +123,16 @@ def test_local_tools_bind_both_turn_limits_and_keep_balanced_batches(selection, 
 
 def test_frozen_draft_keeps_the_target_and_online_replay(selection, tmp_path):
     recipes = []
-    for enabled in (False, True):
-        spec = matched_spec("rl/qualification-levanter", "2026.12.14.1", Backend.LEVANTER, 2, dspark=enabled)
+    for width in (0, 2, 4, 8):
+        spec = matched_spec("rl/qualification-levanter", "2026.12.14.1", Backend.LEVANTER, 2, dspark_tokens=width)
         run = skyrl_step(spec, execution(Mode.SMOKE, Workload.SINGLE_TURN), export_hf=False)
         config = yaml.safe_load(materialized_config(run, str(tmp_path)).launch_config_yaml)
         recipe = config["skyrl"]
         generator = recipe["generator"]
         assert generator["engine_init_kwargs"]["enable_return_routed_experts"]
         draft = generator.pop("speculative_decoding", None)
-        if enabled:
-            assert draft["method"] == "dspark" and draft["num_speculative_tokens"] == 4
+        if width:
+            assert draft["method"] == "dspark" and draft["num_speculative_tokens"] == width
             assert (
                 draft["model"]["source_identity"]
                 == "sha256:e163ef4fb50cbdfd578f1d26a27adf35b7c22e5a597a8da63b4591a2190aa468"
@@ -141,7 +141,7 @@ def test_frozen_draft_keeps_the_target_and_online_replay(selection, tmp_path):
         else:
             assert draft is None
         recipes.append(recipe)
-    assert recipes[0] == recipes[1]
+    assert all(recipe == recipes[0] for recipe in recipes[1:])
 
 
 def test_extra_inference_rack_keeps_learner_and_admission_fixed(selection, tmp_path):
