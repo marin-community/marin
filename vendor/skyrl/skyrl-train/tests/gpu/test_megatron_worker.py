@@ -496,6 +496,10 @@ async def test_megatron_offload_memory_and_correctness(ray_init_fixture, worker_
     """
     cfg = get_test_actor_config(MOE_MODEL_NAME)  # use MoE model for testing
     cfg.trainer.strategy = "megatron"
+    batch = get_test_training_batch()
+    batch.metadata["global_step"] = 0
+    cfg.trainer.train_batch_size = cfg.trainer.policy_mini_batch_size = len(batch)
+    cfg.generator.n_samples_per_prompt = 1
     # 0 learning rate and wd so we can optimizer step to free gradients but still check results are the same
     getattr(cfg.trainer, worker_type).optimizer_config.lr = 0
     getattr(cfg.trainer, worker_type).optimizer_config.weight_decay = 0
@@ -524,8 +528,9 @@ async def test_megatron_offload_memory_and_correctness(ray_init_fixture, worker_
     actor_group.backload_to_gpu()
     get_rank_0_memory(actor_group, "Before training")
 
-    batch = get_test_training_batch()
     results = ray.get(actor_group.async_run_ray_method("pass_through", "ppo_train", batch))
+    for result in results:
+        assert result.metadata["train_status"]["policy_update_steps"] == 1
 
     after_training = get_rank_0_memory(actor_group, "After training")
 
@@ -576,6 +581,7 @@ async def test_megatron_offload_memory_and_correctness(ray_init_fixture, worker_
 
     for i, result in enumerate(results):
         result_backload = results_backload[i]
+        assert result_backload.metadata["train_status"]["policy_update_steps"] == 1
         for k, v in result.items():
             assert k in result_backload
             assert v == result_backload[k], f"Results mismatch for {k}: {v} != {result_backload[k]}"

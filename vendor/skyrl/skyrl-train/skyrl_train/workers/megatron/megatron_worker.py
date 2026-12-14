@@ -798,7 +798,6 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                                 pair_roles=experience.pair_roles,
                             )
                         )
-                        pbar.update()
 
                     if micro_buffer[0].ftpo is not None:
                         active = torch.stack([micro.loss_mask.sum() for micro in micro_buffer]).sum()
@@ -810,6 +809,8 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                         )
                         if active.item() == 0:
                             # Adam momentum/weight decay must not update an empty FTPO mini-batch.
+                            pbar.update(len(micro_buffer))
+                            del micro_buffer
                             continue
                     if self.cfg.trainer.policy.megatron_config.check_train_eval_parity:
                         self._log_train_eval_parity_probe(micro_buffer)
@@ -880,6 +881,8 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                     pbar.set_postfix(policy_progress_metrics(status_list[-1]))
 
                     policy_update_steps += int(step_result.applied)
+                    pbar.update(len(micro_buffer))
+                    del micro_buffer
 
         with timing.span("megatron_final_barrier"):
             torch.distributed.barrier()

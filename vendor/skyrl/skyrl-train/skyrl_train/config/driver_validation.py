@@ -82,9 +82,9 @@ def validate_batch_sizes(cfg: DictConfig):
     policy_mini_batch_size_per_gpu(cfg, policy_dp_size)
 
 
-def data_parallel_batch_alignment(rows: int, policy_dp_size: int, ref_dp_size: int | None) -> tuple[int, int]:
+def data_parallel_batch_alignment(rows: int, policy_multiple: int, ref_dp_size: int | None) -> tuple[int, int]:
     """Return the common replica multiple and the number of masked rows needed to reach it."""
-    multiple = policy_dp_size if ref_dp_size is None else math.lcm(policy_dp_size, ref_dp_size)
+    multiple = math.lcm(policy_multiple, ref_dp_size or 1)
     return multiple, -rows % multiple
 
 

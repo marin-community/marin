@@ -3,7 +3,7 @@
 
 """Check the contributions of each physical row to a Megatron optimizer step on CPU."""
 
-from itertools import chain
+from itertools import chain, count
 from types import SimpleNamespace
 
 import pytest
@@ -40,20 +40,27 @@ def batch_config(prompts, samples, mini, dp, ref_dp, micro):
 
 
 @pytest.mark.parametrize(
-    "prompts, samples, mini, dp, ref_dp, micro, steps",
+    "prompts, samples, mini, dp, ref_dp, micro, turns, steps",
     [
-        (128, 8, 128, 3, None, 1, 1),
-        (10, 2, 10, 3, None, 1, 1),
-        (11, 2, 11, 4, None, 2, 1),
-        (14, 1, 14, 2, 3, 1, 1),
-        (12, 2, 12, 3, None, 2, 1),
-        (12, 2, 6, 3, None, 2, 2),
+        (128, 8, 128, 3, None, 1, None, 1),
+        (10, 2, 10, 3, None, 1, None, 1),
+        (11, 2, 11, 4, None, 2, None, 1),
+        (14, 1, 14, 2, 3, 1, None, 1),
+        (12, 2, 12, 3, None, 2, None, 1),
+        (12, 2, 6, 3, None, 2, None, 2),
+        (8, 4, 8, 2, None, 4, 37, 1),  # Five second turns in a batch of 32 responses.
+        (8, 4, 8, 2, None, 4, 64, 2),  # Two complete windows already fit.
+        (8, 4, 4, 2, None, 4, 37, 2),
+        (5, 2, 5, 3, None, 1, 10, 1),
+        (12, 1, 4, 2, 3, 1, 12, 3),  # The reference sees all three mini-batches at once.
+        (12, 1, 4, 2, 3, 1, 17, 3),
     ],
 )
-def test_optimizer_uses_each_real_row_once(prompts, samples, mini, dp, ref_dp, micro, steps):
+def test_optimizer_uses_each_real_row_once(prompts, samples, mini, dp, ref_dp, micro, turns, steps):
     cfg = batch_config(prompts, samples, mini, dp, ref_dp, micro)
+    cfg.trainer.step_wise_training = turns is not None
     validate_batch_sizes(cfg)
-    rows = prompts * samples
+    rows = turns or prompts * samples
     width = 5
     ids = torch.arange(rows)
     mask = (torch.arange(width) <= (ids % width)[:, None]).double()
@@ -69,10 +76,14 @@ def test_optimizer_uses_each_real_row_once(prompts, samples, mini, dp, ref_dp, m
     batch.metadata = {"uids": (ids // samples).tolist(), "response_length": width}
     actors = replicas(dp)
     trainer = SimpleNamespace(
+        cfg=cfg,
         policy_model=SimpleNamespace(actor_infos=actors),
         ref_model=SimpleNamespace(actor_infos=replicas(ref_dp)) if ref_dp else None,
     )
     padded = RayPPOTrainer.pad_batch(trainer, batch)
+    # Find the first size that gives both meshes equal shards and every step full microbatches.
+    expected_rows = next(n for n in count(rows) if n % (ref_dp or 1) == 0 and n % (dp * steps * micro) == 0)
+    assert len(padded) == expected_rows
     # Give cloned rows their own parameters to expose any gradient from padding.
     padded["sequences"][rows:, 0] = torch.arange(rows, len(padded))
     settings = DispatchSettings(r3_transport=R3Transport.BY_VALUE, r3_dispatch_put_timeout_seconds=0)
@@ -109,8 +120,9 @@ def test_optimizer_uses_each_real_row_once(prompts, samples, mini, dp, ref_dp, m
     # Direct token means on the real rows, in rank order within each step.
     expected = torch.zeros_like(parameter)
     reference_tokens = []
-    groups = [ids] if steps == 1 else ids.reshape(dp, steps, -1).transpose(0, 1).flatten(1)
+    groups = torch.arange(expected_rows).reshape(dp, steps, -1).transpose(0, 1).flatten(1)
     for group in groups:
+        group = group[group < rows]
         weights = mask[group]
         reference_tokens.append(weights.sum().item())
         expected[group] = -weights / weights.sum()
@@ -133,17 +145,6 @@ def test_preflight_rejects_incomplete_optimizer_windows(prompts, mini, dp, ref_d
     cfg = batch_config(prompts, 1, mini, dp, ref_dp, micro)
     with pytest.raises(ValueError):
         validate_batch_sizes(cfg)
-
-
-def test_step_wise_training_can_repeat_complete_windows():
-    # The number of model turns becomes known only after rollout.
-    cfg = batch_config(prompts=5, samples=2, mini=5, dp=3, ref_dp=None, micro=1)
-    cfg.trainer.step_wise_training = True
-    validate_batch_sizes(cfg)
-    local_rows = policy_mini_batch_size_per_gpu(cfg, 3)
-    shard = TrainingInputBatch(sequences=torch.arange(8)[:, None])
-    loader = TrainingBatchIterator(shard, sample_batch_size=1)
-    assert len(list(loader.mini_batches(local_rows))) == 2
 
 
 def test_partial_shard_fails_before_the_first_optimizer_step():

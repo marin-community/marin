@@ -4,6 +4,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 import io as stdlib_io
 import json
+import math
 import os
 import pickle
 import shutil
@@ -27,7 +28,7 @@ from collections import defaultdict, deque
 import numpy as np
 from skyrl_train.dataset import PromptDataset
 from skyrl_train.utils.tracking import Tracking
-from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
+from skyrl_train.training_batch import STEP_WISE_MINI_BATCH_SIZE_KEY, TrainingInputBatch, TrainingOutputBatch
 from skyrl_train.rollouts.buffer import RolloutGroup
 from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
 from skyrl_train.trajectory_selection import trajectory_selector_from_config
@@ -119,7 +120,11 @@ from skyrl_train.utils.trainer_utils import (
     build_eval_dataloader,
 )
 from skyrl_train.utils.utils import configure_ray_worker_logging, policy_per_gpu_bundles_enabled, policy_force_cvd_mask_enabled
-from skyrl_train.config.driver_validation import data_parallel_batch_alignment, moe_router_replay_requested
+from skyrl_train.config.driver_validation import (
+    data_parallel_batch_alignment,
+    moe_router_replay_requested,
+    policy_mini_batch_size_per_gpu,
+)
 
 from skyrl_train.config.objective_spec import rollout_logprobs_required
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
@@ -2529,10 +2534,23 @@ class RayPPOTrainer:
             pickle.dump(data, destination)
 
     def pad_batch(self, training_input: TrainingInputBatch) -> TrainingInputBatch:
-        """Pad the batch to be divisible by dp size"""
+        """Pad for replica sharding and complete optimizer steps."""
         policy_dp_size = self.policy_model.actor_infos[0].rank.dp_size
         ref_dp_size = self.ref_model.actor_infos[0].rank.dp_size if self.ref_model is not None else None
-        _, pad_size = data_parallel_batch_alignment(training_input.batch_size, policy_dp_size, ref_dp_size)
+        rows = training_input.batch_size
+        _, pad_size = data_parallel_batch_alignment(rows, policy_dp_size, ref_dp_size)
+        if self.cfg.trainer.step_wise_training:
+            # A response can span several turns. Keep complete sets of updates that fit
+            # both meshes, and spread the remaining turns over those same updates.
+            mini_rows = policy_mini_batch_size_per_gpu(self.cfg, policy_dp_size) * policy_dp_size
+            group_rows = math.lcm(mini_rows, ref_dp_size or 1)
+            groups = max(1, (rows + pad_size) // group_rows)
+            updates = groups * (group_rows // mini_rows)
+            slots = updates * policy_dp_size
+            _, pad_size = data_parallel_batch_alignment(
+                rows, slots * self.cfg.trainer.micro_train_batch_size_per_gpu, ref_dp_size
+            )
+            training_input.metadata[STEP_WISE_MINI_BATCH_SIZE_KEY] = (rows + pad_size) // slots
         new_tensors = {}
         training_input.metadata["pad_size"] = pad_size
         if pad_size == 0:
