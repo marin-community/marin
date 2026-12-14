@@ -172,42 +172,39 @@ def _delayed_checkpoints():
     ]
 
 
-def _best_checkpoints():
+def _best_checkpoints(eval_steps: int):
     return [
-        {"type": "evaluation", "eval_steps": 5},
+        {"type": "evaluation", "eval_steps": eval_steps},
         {"type": "best_checkpoint", "initial_model_uri": "base-model", "expected_tasks": 1, "minimum_scored_tasks": 1},
     ]
 
 
 @pytest.mark.parametrize(
-    ("callbacks", "step", "interval"),
+    ("callbacks", "step", "unmarked_steps"),
     [
-        ([{"type": "checkpoint", "save_steps": 5}], 5, 5),
-        ([{"type": "checkpoint"}], 10, 10),
-        (_delayed_checkpoints(), 10, 10),
-        (_delayed_checkpoints(), 80, 5),
-        (_best_checkpoints(), 5, 5),
-        (_best_checkpoints(), 5, 15),
+        ([{"type": "checkpoint", "save_steps": 5}], 5, (10,)),
+        ([{"type": "checkpoint"}], 10, (20,)),
+        (_delayed_checkpoints(), 10, (20,)),
+        (_delayed_checkpoints(), 80, (85,)),
+        (_best_checkpoints(5), 5, (10,)),
+        (_best_checkpoints(5), 5, (20,)),
+        ([{"type": "checkpoint", "save_steps": 10}, *_best_checkpoints(1)], 5, (10, 11)),
     ],
-    ids=["preset", "default", "before-save-gate", "after-save-gate", "best", "best-after-plateau"],
+    ids=["preset", "default", "before-save-gate", "after-save-gate", "best", "best-after-plateau", "failed-then-best"],
 )
-def test_latest_resumes_committed_step_during_next_callback_save(tmp_path, trainer_factory, callbacks, step, interval):
+def test_latest_resumes_committed_step_after_unfinished_saves(tmp_path, trainer_factory, callbacks, step, unmarked_steps):
     writer = trainer_factory(tmp_path, callbacks=callbacks)
     writer.policy_model.update()
     committed = writer.policy_model.save(tmp_path, step)
-    policy = tmp_path / f"{GLOBAL_STEP_PREFIX}{step + interval}/policy"
-    policy.mkdir(parents=True)
-    (policy / "shard.distcp").write_bytes(b"partial")
+    for unfinished in unmarked_steps:
+        policy = tmp_path / f"{GLOBAL_STEP_PREFIX}{unfinished}/policy"
+        policy.mkdir(parents=True)
+        (policy / "shard.distcp").write_bytes(b"partial")
 
     retry = trainer_factory(tmp_path, callbacks=callbacks)
     assert retry.load_checkpoints() == (step, str(committed))
     assert next_prompt_index(retry) == 1
     torch.testing.assert_close(retry.policy_model.model.weight, writer.policy_model.model.weight)
-
-    # Writers drain the prior upload before staging another save.
-    (tmp_path / f"{GLOBAL_STEP_PREFIX}{step + 2 * interval}").mkdir()
-    with pytest.raises(ValueError):
-        retry.load_checkpoints()
 
 
 def test_latest_rejects_a_save_beyond_the_active_period(tmp_path, trainer_factory):

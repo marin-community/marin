@@ -80,16 +80,14 @@ def run_on_each_node(node_ids: List[str], fn: Callable, *args, **kwargs):
 def validate_consistency_for_latest_checkpoint(
     root_ckpt_folder: str, ckpt_iteration: int, latest_checkpoint_file: str, next_step_limit: int
 ):
-    """Allow one unfinished save after the marker within the active writers' limits."""
-    pending = [
-        step
-        for directory in list_checkpoint_dirs(root_ckpt_folder, strict=True)
-        if (step := extract_step_from_path(directory)) > ckpt_iteration
-    ]
-    if len(pending) > 1 or any(step > next_step_limit for step in pending):
+    """Allow unfinished saves within the active writers' limits."""
+    # Failed uploads leave directories behind even after the trainer drains them.
+    directories = list_checkpoint_dirs(root_ckpt_folder, strict=True)
+    newest = max(map(extract_step_from_path, directories), default=ckpt_iteration)
+    if newest > ckpt_iteration and newest > next_step_limit:
         raise ValueError(
             f"Inconsistent checkpoint folder. {latest_checkpoint_file} points to {ckpt_iteration}, "
-            f"but found later steps {pending}. Expected at most one pending save through step {next_step_limit}."
+            f"but found step {newest} beyond the next save limit of {next_step_limit}."
         )
 
 
