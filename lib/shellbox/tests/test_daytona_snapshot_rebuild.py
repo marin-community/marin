@@ -4,6 +4,9 @@
 """A failed snapshot build keeps its state until the snapshot is recreated."""
 
 import pytest
+
+pytest.importorskip("daytona")
+
 from daytona import Resources
 from daytona.common.errors import DaytonaNotFoundError
 from daytona_api_client_async import SnapshotState

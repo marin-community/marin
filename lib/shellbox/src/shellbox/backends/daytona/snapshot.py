@@ -218,13 +218,14 @@ async def _request_snapshot(client: AsyncDaytona, request: SnapshotRequest) -> S
     backoff = ExponentialBackoff(initial=1, maximum=10)
     for _ in range(SNAPSHOT_REQUEST_POLLS):
         try:
-            await client.snapshot.create(
+            record = await client.snapshot.create(
                 CreateSnapshotParams(name=name, image=daytona_image(request.source), resources=request.resources)
             )
         except DaytonaConflictError:
             # Another rollout is creating this image, or a delete is still landing.
-            pass
-        record = await _snapshot_record(client, name)
+            record = None
+        if record is None:
+            record = await _snapshot_record(client, name)
         if record is not None:
             return record
         await asyncio.sleep(backoff.next_interval())
