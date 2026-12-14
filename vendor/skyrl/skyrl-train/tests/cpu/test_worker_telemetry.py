@@ -11,11 +11,11 @@ def test_native_worker_delivers_exporter_health_on_failure(telemetry_endpoint):
         with process_telemetry(WORKER_ROLE):
             raise RuntimeError("step failed")
 
-    terminal, = [row for row in telemetry_endpoint.rows if row["name"] == "terminal"]
+    (terminal,) = [row for row in telemetry_endpoint.rows if row["name"] == "terminal"]
     assert terminal["body"]["status"] == "failed"
     assert terminal["resource"]["process_uid"] == f"{socket.gethostname()}:{os.getpid()}"
     for name in ("telemetry_lost_records", "telemetry_rejected_records"):
-        health, = [row for row in telemetry_endpoint.rows if row["name"] == name]
+        (health,) = [row for row in telemetry_endpoint.rows if row["name"] == name]
         assert health["resource"] == terminal["resource"]
         assert health["value"] == 0
 
