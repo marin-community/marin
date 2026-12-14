@@ -254,6 +254,10 @@ class TrainMix:
             raise ValueError(f"mix share must be in (0, 1], got {self.share}")
 
 
+# The components of a run on the base mix, alone or with a mix cache; `report` reads a run by them.
+RESERVED_COMPONENTS = frozenset({"train", "mix"})
+
+
 @dataclasses.dataclass(frozen=True)
 class RecipePhase:
     """The weight of each recipe component from ``start``, a fraction of the run's steps, until the next phase."""
@@ -273,6 +277,8 @@ class TrainRecipe:
     phases: tuple[RecipePhase, ...]
 
     def __post_init__(self):
+        if reserved := self.components.keys() & RESERVED_COMPONENTS:
+            raise ValueError(f"{sorted(reserved)} name the base mix and its mix cache, which a recipe replaces")
         if not self.phases or self.phases[0].start != 0.0:
             raise ValueError("a recipe's first phase starts at 0")
         starts = [p.start for p in self.phases]
@@ -295,15 +301,15 @@ class TrainRecipe:
         )
 
 
-def _recipe_component(name: str, cache_dirs: tuple[str, ...]) -> DatasetComponent | ConcatDatasetComponent:
-    def flat(cache_dir: str, tag: str) -> DatasetComponent:
-        return DatasetComponent(
-            source=None, cache_dir=cache_dir, format=TextLmDatasetFormat(), tags=[tag], flat_cache=True
-        )
+def _flat_component(cache_dir: str, tag: str) -> DatasetComponent:
+    return DatasetComponent(source=None, cache_dir=cache_dir, format=TextLmDatasetFormat(), tags=[tag], flat_cache=True)
 
+
+def _recipe_component(name: str, cache_dirs: tuple[str, ...]) -> DatasetComponent | ConcatDatasetComponent:
     if len(cache_dirs) == 1:
-        return flat(cache_dirs[0], name)
-    return ConcatDatasetComponent(children={f"{name}/{i}": flat(d, name) for i, d in enumerate(cache_dirs)}, tags=[name])
+        return _flat_component(cache_dirs[0], name)
+    children = {f"{name}/{i}": _flat_component(d, name) for i, d in enumerate(cache_dirs)}
+    return ConcatDatasetComponent(children=children, tags=[name])
 
 
 def block_step(fraction: float, num_steps: int, batch_size: int) -> int:
@@ -340,30 +346,19 @@ def _flat_cache_data_config(
     """Straight-through training on one pre-built flat cache, or two at constant shares (``mix``), or on a recipe's
     components instead (``recipe``).
 
-    Mirrors the Harrier config's validation wiring, with constant weights -- no mixture phases, no simulated
-    epoching. ``mix`` adds a second flat cache at a constant share of the batches; it repeats from its start if it
-    runs out. ``validation`` sets are folded in as zero-weight components (built as executor deps, tokenized with the
-    same ``tokenizer``).
+    Mirrors the Harrier config's validation wiring, with no simulated epoching. ``mix`` adds a second flat cache at a
+    constant share of the batches; it repeats from its start if it runs out. A recipe has constant weights, or phases
+    of weights from mixture-block boundaries. ``validation`` sets are folded in as zero-weight components (built as
+    executor deps, tokenized with the same ``tokenizer``).
     """
-    components = {
-        "train": DatasetComponent(
-            source=None,
-            cache_dir=train_cache_dir,
-            format=TextLmDatasetFormat(),
-            tags=["train"],
-            flat_cache=True,
-        )
-    }
-    weights: dict[str, float] = {"train": 1.0}
+    if recipe is not None and mix is not None:
+        raise ValueError("a recipe replaces the main cache and its mix; give one of them")
     if recipe is not None:
-        if mix is not None:
-            raise ValueError("a recipe replaces the main cache and its mix; give one of them")
         components = {name: _recipe_component(name, dirs) for name, dirs in recipe.components.items()}
-    if mix is not None:
-        components["mix"] = DatasetComponent(
-            source=None, cache_dir=mix.cache_dir, format=TextLmDatasetFormat(), tags=["mix"], flat_cache=True
-        )
-        weights = {"train": 1.0 - mix.share, "mix": mix.share}
+    else:
+        components = {"train": _flat_component(train_cache_dir, "train")}
+        if mix is not None:
+            components["mix"] = _flat_component(mix.cache_dir, "mix")
     if ctx.is_fingerprint:
         val_components = {item.name: _val_component(ctx.artifact_path(item)) for item in validation}
     else:
@@ -379,8 +374,10 @@ def _flat_cache_data_config(
             if isinstance(recipe_weights, dict)
             else [(start, {**w, **val_zero}) for start, w in recipe_weights]
         )
+    elif mix is not None:
+        train_weights = {"train": 1.0 - mix.share, "mix": mix.share, **val_zero}
     else:
-        train_weights = {**weights, **val_zero}
+        train_weights = {"train": 1.0, **val_zero}
     return LmDataConfig(
         tokenizer=tokenizer,
         cache_dir=None,
@@ -432,8 +429,8 @@ def build_h100_ladder_run(
     default to the final step, with one rolling hourly checkpoint on region-local temporary storage.
 
     ``stop_at`` stops the run at that fraction of its schedule (on a mixture-block boundary, where a recipe phase can
-    start) and saves a checkpoint there. ``resume_from`` is another run's checkpoint root: a run with no checkpoint of
-    its own continues from the newest checkpoint there, with the step, optimizer state and schedule of that run.
+    start) and saves a checkpoint there. ``resume_from`` is another run's output path: a run with no checkpoint of its
+    own continues from the newest checkpoint of that run, with its step, optimizer state and schedule.
     """
     if not run_id.strip():
         raise ValueError("run_id must not be empty")
@@ -539,7 +536,10 @@ def build_h100_ladder_run(
             use_explicit_mesh_axes=True,
             require_accelerator=True,
             allow_nondivisible_batch_size=False,
-            load_checkpoint_path=[*checkpoint_resume_paths(ctx.output_path), *([resume_from] if resume_from else [])],
+            load_checkpoint_path=[
+                *checkpoint_resume_paths(ctx.output_path),
+                *(checkpoint_resume_paths(resume_from) if resume_from else []),
+            ],
             checkpointer=CheckpointerConfig(
                 base_path=permanent_checkpoint_path,
                 temporary_base_path=temporary_checkpoint_path,
@@ -703,12 +703,13 @@ def _submit_to_cluster(
     "--stop-at",
     type=click.FloatRange(0, 1, min_open=True),
     default=None,
-    help="Stop at this fraction of the schedule (on a recipe phase boundary) and save a checkpoint there.",
+    help="Stop at the mixture-block boundary nearest this fraction of the schedule, where a recipe phase that starts "
+    "at the same fraction starts, and save a checkpoint there.",
 )
 @click.option(
     "--resume-from",
     default=None,
-    help="Checkpoint root of another run; a run with no checkpoint of its own continues from the newest one there.",
+    help="Output path of another run; a run with no checkpoint of its own continues from that run's newest one.",
 )
 @click.option(
     "--eval-policy-answer-bpb",

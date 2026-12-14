@@ -389,7 +389,8 @@ def train(
     tracking_category: str | None,
     tracking_gh_issue: str | None,
 ) -> None:
-    """Train one arm of the dense baseline: the control, or the base cache mixed with a prepared cache."""
+    """Train one arm of the dense baseline: the control, the base cache mixed with a prepared cache, or a recipe that
+    replaces the base mix. ``--stop-at`` and ``--resume-from`` split one run into two that share the first part."""
     # Without --tracking-category the launcher tags the run pre-training.
     flags = ["--eval-policy-answer-bpb", *_tracking_flags(tracking_category, tracking_gh_issue)]
     node = Accelerator(accelerator)
@@ -423,7 +424,7 @@ def train(
         run_id += f"-stop{round(stop_at * 100)}"
         flags += ["--stop-at", str(stop_at)]
     if resume_from is not None:
-        flags += ["--resume-from", prefix_join(prefix_join(_training_prefix(), RUNS_ROOT), f"{resume_from}/checkpoints")]
+        flags += ["--resume-from", prefix_join(prefix_join(_training_prefix(), RUNS_ROOT), resume_from)]
     command = train_command(rung, run_id, flags, seed, node)
     if not submit:
         click.echo(shlex.join(command))

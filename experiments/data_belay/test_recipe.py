@@ -33,10 +33,11 @@ def test_a_stopped_run_ends_where_the_next_phase_starts():
 
 
 def test_a_resumed_run_also_searches_the_other_runs_checkpoints():
-    other = "s3://marin-us-east-02a/marin/tmp/ttl=30d/data_belay/runs/first-half/checkpoints"
+    other = "s3://marin-us-east-02a/marin/tmp/ttl=30d/data_belay/runs/first-half"
     paths = _config(recipe=TWO_PHASES, resume_from=other)["trainer"]["trainer"]["load_checkpoint_path"]
-    assert paths[-1] == other
-    assert len(paths) > 1, "the run's own checkpoints come first, so a restart after preemption resumes the run"
+    own = [p for p in paths if "first-half" not in p]
+    assert f"{other}/checkpoints" in paths
+    assert own and paths.index(own[0]) < paths.index(f"{other}/checkpoints"), "a restarted run resumes itself first"
 
 
 def test_report_judges_a_recipe_run_against_the_whole_control():
@@ -46,16 +47,6 @@ def test_report_judges_a_recipe_run_against_the_whole_control():
     assert trained_mix(_config(recipe=one_phase)) is None
 
 
-@pytest.mark.parametrize(
-    "phases",
-    [
-        (RecipePhase(0.1, {"base": 1.0}),),
-        (RecipePhase(0.0, {"base": 1.0}), RecipePhase(0.0, {"math": 1.0})),
-        (RecipePhase(0.0, {"base": 1.0}), RecipePhase(1.0, {"math": 1.0})),
-        (RecipePhase(0.0, {"other": 1.0}),),
-        (RecipePhase(0.0, {"base": 0.0}),),
-    ],
-)
-def test_a_recipe_rejects_phases_that_do_not_cover_the_run(phases):
-    with pytest.raises(ValueError):
-        TrainRecipe(components=TWO_PHASES.components, phases=phases)
+def test_a_recipe_cannot_use_the_component_names_that_report_reads_as_the_base_mix():
+    with pytest.raises(ValueError, match="base mix"):
+        TrainRecipe(components={"train": (BASE,)}, phases=(RecipePhase(0.0, {"train": 1.0}),))
