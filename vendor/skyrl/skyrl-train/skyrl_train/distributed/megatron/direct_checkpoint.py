@@ -51,6 +51,7 @@ def _wait_for_staging(staging: Future[None], write: Future[Metadata]) -> None:
         finish_checkpoint_write(write)
 
 
+# Workaround for megatron-core 0.18.0. Remove when upgrading to 0.20.0 (Megatron-LM #7287).
 def _normalize_prepended_axes(grouped: ShardedStateDict) -> int:
     """Add regular prepended axes to local chunks and return the number of chunks changed."""
     count = 0
