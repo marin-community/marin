@@ -72,9 +72,11 @@ def test_scoring_context_waits_or_cancels_the_evaluation(monkeypatch, outcome):
     assert cancelled_jobs == ([] if outcome == "success" else [job_id])
 
 
-def _publish_result(step, run_ids, *, submitted_only=False):
+def _publish_result(step, run_ids, *, submitted_only=False, eval_names=None):
     path = step.path()
-    result = EvaluationResult(path=path, group_id="fixture", records_prefix="", run_ids=run_ids, results_paths=())
+    result = EvaluationResult(
+        path=path, group_id="fixture", records_prefix="", run_ids=run_ids, results_paths=(), eval_names=eval_names or {}
+    )
     if submitted_only:
         Path(path).mkdir(parents=True)
         (Path(path) / EVALUATION_SUBMISSION_FILE).write_text(result.model_dump_json())
@@ -135,7 +137,13 @@ def test_final_mini_lite_score_ranks_covered_results(
             ),
         }
     monkeypatch.setattr(rl_mini_scoring, "record_path", lambda _prefix, name: name)
-    monkeypatch.setattr(rl_mini_scoring, "read_record", records.__getitem__)
+
+    def read_record(path):
+        if path not in records:
+            raise FileNotFoundError(path)
+        return records[path]
+
+    monkeypatch.setattr(rl_mini_scoring, "read_record", read_record)
     monkeypatch.setattr(
         rl_mini_scoring,
         "ReadView",
@@ -161,7 +169,12 @@ def test_final_mini_lite_score_ranks_covered_results(
     score_root = checkpoint_scores_path(str(tmp_path))
     evaluation = ArtifactStep.adopt("eval", "fixture-dev", str(tmp_path / "eval"), kind=EvaluationResult, read_only=True)
     interrupted = second_scored < 5
-    _publish_result(evaluation, tuple(records), submitted_only=interrupted)
+    _publish_result(
+        evaluation,
+        (*records, "pending-run"),
+        submitted_only=interrupted,
+        eval_names={"pending-run": "pending-benchmark"},
+    )
 
     def score(step, *, rank=True):
         policy = Path(policy_export_path(export_root, step))
@@ -182,6 +195,7 @@ def test_final_mini_lite_score_ranks_covered_results(
     assert scores["short"]["value"] == 1
     assert scores["short"]["length_stop_fraction"] == 0.25
     assert final["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
+    assert scores.pop("pending-benchmark") == {"run_id": "pending-run", "record_path": "pending-run"}
     assert set(scores) == {"short", "long", "full-only", "ungraded-full-only"}
     assert scores["full-only"]["value"] == 1
     assert "value" not in scores["ungraded-full-only"]

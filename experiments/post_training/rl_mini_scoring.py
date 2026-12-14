@@ -17,7 +17,7 @@ from threading import Event, Thread
 from time import monotonic
 
 from connectrpc.errors import ConnectError
-from evalrecords.records import RLAttemptRef, RunStatus, read_record, record_path
+from evalrecords.records import CheckpointSamplingDefaults, RLAttemptRef, RunStatus, read_record, record_path
 from evalrecords.rollout_attempts import RUN_OBJECT
 from evalrecords.rollout_results import benchmark_scores, metric_trial_reduction, summarize_trials, terminal_attempts
 from finestore.reader import ReadView
@@ -38,6 +38,7 @@ from experiments.post_training.rl_mini import (
     MINI_VERSION,
     mini_steps,
 )
+from experiments.post_training.skyrl_evaluation import read_checkpoint_sampling_defaults
 from vendor.skyrl.marinskyrl.checkpoint_paths import checkpoint_scores_path, read_latest_checkpoint_step
 
 _POLL_SECONDS = 60
@@ -74,8 +75,8 @@ def _excused_outages(reader: ReadView) -> int:
 
 def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str | None) -> dict:
     """Read mini-lite primary metrics and their scoring provenance."""
-    generation = _read_json(StoragePath(export_path) / "generation_config.json") if export_path else {}
-    defaults = {name: generation.get(name) for name in ("temperature", "top_p")}
+    generation = read_checkpoint_sampling_defaults(export_path) if export_path else None
+    defaults = (generation or CheckpointSamplingDefaults()).model_dump()
     scores, eligible, settings, reductions = {}, {}, {}, {}
     for result in results:
         for run_id in result.run_ids:
@@ -83,6 +84,8 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str | Non
             try:
                 record = read_record(path)
             except FileNotFoundError:
+                if name := result.eval_names.get(run_id):
+                    scores[name] = dict(run_id=run_id, record_path=path)
                 continue
             name = record.evaluation.name
             benchmark_score = scores[name] = dict(run_id=run_id, record_path=path)

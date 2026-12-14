@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from evalrecords.records import RunStatus, record_path
+from evalrecords.records import RLAttemptRef, RunStatus, record_path
 from huggingface_hub import constants
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.runner import _record
@@ -28,7 +28,7 @@ from experiments.post_training.rl_tests.fixtures import write_skyrl_run_record
 from experiments.post_training.skyrl_evaluation import evaluate_model
 
 
-def evaluate_smoke(source, serving):
+def evaluate_smoke(source, serving, *, rl_attempt=None):
     return evaluate_model(
         source,
         serving,
@@ -37,6 +37,7 @@ def evaluate_smoke(source, serving):
         accelerator="H100x1",
         submission_cluster="marin",
         federated_cluster="cw-rno2a",
+        rl_attempt=rl_attempt,
     )
 
 
@@ -65,20 +66,21 @@ def test_evaluate_rejects_invalid_inputs_when_building_the_step(tmp_path, model_
         evaluate_smoke(source, ModelConfig(name="candidate", **{"location": "", **model_fields}))
 
 
-@pytest.mark.parametrize("source_kind", ["rl", "without-ids", "hf"])
+@pytest.mark.parametrize("source_kind", ["rl", "checkpoint", "without-ids", "hf"])
 def test_evaluate_preserves_model_and_attempt_metadata_on_read_and_reuse(tmp_path, monkeypatch, source_kind):
     root = tmp_path / "model"
     export = root / "policy"
     export.mkdir(parents=True)
     producer_receipt = root / RECORD_FILENAME
     version = "2026.10.26"
-    ids = {"run_id": "training-run", "attempt_id": "training-attempt"} if source_kind == "rl" else {}
+    ids = {"run_id": "training-run", "attempt_id": "training-attempt"} if source_kind in {"rl", "checkpoint"} else {}
+    (export / "generation_config.json").write_text('{"temperature": 0.6, "top_p": 0.95}')
     tokenizer = str(root / "pinned-tokenizer") if source_kind == "rl" else None
     if tokenizer is not None:
         Path(tokenizer).mkdir()
     tokenizer_revision = "tokenizer-commit" if tokenizer is not None else None
     export_uri = str(export)
-    if source_kind == "hf":
+    if source_kind in {"hf", "checkpoint"}:
         template = "{{ messages[0].content }}"
         backend = Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
         PreTrainedTokenizerFast(tokenizer_object=backend, chat_template=template).save_pretrained(export)
@@ -107,7 +109,7 @@ def test_evaluate_preserves_model_and_attempt_metadata_on_read_and_reuse(tmp_pat
     class Client:
         def submit(self, *, entrypoint, **_kwargs):
             _, (batch,), _ = entrypoint.resolve()
-            if source_kind == "hf":
+            if source_kind in {"hf", "checkpoint"}:
                 assert (
                     read_tool_chat_template(batch.model.tokenizer, batch.model.effective_tokenizer_revision) == template
                 )
@@ -117,7 +119,8 @@ def test_evaluate_preserves_model_and_attempt_metadata_on_read_and_reuse(tmp_pat
 
     monkeypatch.setattr(pipeline_module, "iris_ctx", lambda: SimpleNamespace(client=Client()))
     monkeypatch.setattr(launch_module, "CW_RECORDS_PREFIX", str(tmp_path / "records"))
-    evaluation = evaluate_smoke(source, ModelConfig(name="candidate", location=""))
+    reference = RLAttemptRef(**ids, step=100) if source_kind == "checkpoint" else None
+    evaluation = evaluate_smoke(source, ModelConfig(name="candidate", location=""), rl_attempt=reference)
     result = evaluation.run(materialized_config(evaluation, str(tmp_path)))
 
     assert len(result.run_ids) == 2
@@ -132,8 +135,13 @@ def test_evaluate_preserves_model_and_attempt_metadata_on_read_and_reuse(tmp_pat
         assert config["tokenizer"] == (tokenizer or export_uri)
         if tokenizer_revision is not None:
             assert config["tokenizer_revision"] == tokenizer_revision
-        if source_kind == "rl":
-            assert record_json["rl_attempt"] == {**ids, "step": 100}
+        assert result.eval_names[run_id] == record_json["eval"]["name"]
+        if ids:
+            assert record_json["rl_attempt"] == {
+                **ids,
+                "step": 100,
+                "sampling_defaults": {"temperature": 0.6, "top_p": 0.95},
+            }
         else:
             assert "rl_attempt" not in record_json
 

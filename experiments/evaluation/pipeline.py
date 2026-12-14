@@ -33,6 +33,7 @@ from marin.evaluation.model_config import ModelConfig
 from marin.execution.artifact import Artifact, is_mutable_version
 from marin.execution.lazy import ArtifactStep, StepContext, artifact_identity
 from marin.execution.step_runner import StepRunner
+from pydantic import Field
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.evaluation.evals import EvaluationDefinition, resolve_evaluations
@@ -87,6 +88,7 @@ class EvaluationResult(Artifact):
     records_prefix: str
     run_ids: tuple[str, ...]
     results_paths: tuple[str, ...]
+    eval_names: dict[str, str] = Field(default_factory=dict)
 
 
 def run_eval_pipeline_step(config: EvalStepConfig, *, timeout: float = float("inf")) -> EvaluationResult:
@@ -114,6 +116,7 @@ def run_eval_pipeline_step(config: EvalStepConfig, *, timeout: float = float("in
         records_prefix=submitted.records_prefix,
         run_ids=run_ids,
         results_paths=(),
+        eval_names={evaluation.run_id: evaluation.eval_name for evaluation in submitted.evaluations},
     )
     (StoragePath(config.artifact_path) / EVALUATION_SUBMISSION_FILE).write_text(result.model_dump_json())
     try:

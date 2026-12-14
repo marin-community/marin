@@ -738,6 +738,15 @@ class RepeatAggregate(BaseModel):
     source_coverage: TaskCoverage | None = None
 
 
+class CheckpointSamplingDefaults(BaseModel):
+    """Sampling defaults recorded in the evaluated checkpoint's generation configuration."""
+
+    model_config = ConfigDict(frozen=True)
+
+    temperature: float | None = None
+    top_p: float | None = None
+
+
 class RLAttemptRef(BaseModel):
     """The RL attempt that produced the evaluated model."""
 
@@ -746,6 +755,7 @@ class RLAttemptRef(BaseModel):
     run_id: str
     attempt_id: str
     step: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    sampling_defaults: CheckpointSamplingDefaults | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class EvalRunRecord(BaseModel):
