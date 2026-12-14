@@ -349,7 +349,7 @@ def _listing(entries: Iterable[tuple[dict, AttemptSummary | None]], *, tracker: 
 
 
 def _preset_choices(runs: list[dict]) -> list[tuple[str, str]]:
-    """List presets of the main control models in tracker menu order."""
+    """Return a stable preset order for selecting the landing chart."""
     models = {row.get("model") for row in runs if row.get("is_control") and row.get("branch") == "main"}
     choices = {
         (row["model"], row["series"])

@@ -809,8 +809,9 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
     speed = chart.get_by_role("group", name="Speed", exact=True)
     compute = chart.get_by_role("group", name="Compute", exact=True)
     point = chart.get_by_role("link", name="axis-first · 50.0%").locator("circle")
-    expect(heading.get_by_text("Main controls · bbbbbbb2", exact=True)).to_be_visible()
-    expect(heading.locator("strong .gate-count")).to_have_text("2/5")
+    controls = heading.locator(".tile").filter(has=page.locator(".gate-count"))
+    expect(controls.locator(".note")).to_contain_text("bbbbbbb2")
+    expect(controls.locator("strong .gate-count")).to_have_text("2/5")
     expect(heading.get_by_text(re.compile("No update times recorded"))).to_be_visible()
     expect(heading.locator(".tile").filter(has_text="Median control reserved H100-h").locator("strong")).to_have_text(
         "90"

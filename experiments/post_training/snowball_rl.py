@@ -539,7 +539,7 @@ _PRESETS = (
         guards=_SPEED_GUARDS,
         objectives=_SPEED_OBJECTIVES,
         budget="32 min; about 17 H100-h",
-        summary="Sustained speed: seconds per update over 20 updates",
+        summary="Sustained speed: median seconds, updates 3–20",
         purpose=(
             "Runs 20 asynchronous Snowball updates on 32 H100s with the speed-medium layout. "
             "Measures median seconds over updates 3 through 20 with a policy agreement guard. "
