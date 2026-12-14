@@ -10,8 +10,9 @@ model). The other half of the items (B) stays held out, and ``heldout`` scores r
 ``select`` scores each document of a random sample of one recipe unit's shards by its mean token loss under the prior
 model minus its loss under the conditional model, and writes three caches of the same token count: the top half by
 score, a random half, and the bottom half. ``rebuild`` writes more arms of a scored unit from the saved scores: by
-prior loss alone (low, middle or high), by length (short first), by the fit of the score on prior loss and length, or
-by the score with prior loss and length taken out.
+prior loss alone (low, middle or high), by length (short first), by the fit of the score on prior loss and length, by
+the score with prior loss and length taken out, or at random from all scored docs or from the bottom half. With a small
+``--fraction``, the two random arms repeat selected and unselected data the same number of times.
 """
 
 import contextlib
@@ -441,8 +442,8 @@ def _rebuild_orders(table: pa.Table) -> dict[str, np.ndarray]:
 @click.option("--fraction", type=float, default=HALF, help="Share of the scored tokens that each arm keeps.")
 @click.argument("arms", nargs=-1, required=True)
 def rebuild(root: str, unit: str, fraction: float, arms: tuple[str, ...]) -> None:
-    """Write more arms of a scored unit: by the score, by prior loss, by length, or by the fit of the score on prior loss
-    and length or its residual."""
+    """Write more arms of a scored unit: by the score, by prior loss, by length, by the fit of the score on prior loss
+    and length or its residual, or at random from all docs or from the bottom half."""
     table = pq.read_table(io.BytesIO(StoragePath(_scores_path(root, unit)).read_bytes()))
     orders = _rebuild_orders(table)
     unknown = set(arms) - set(orders)
