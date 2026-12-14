@@ -380,6 +380,7 @@ def _big_mochi_preset() -> Preset:
 
 _BIG_MOCHI = _big_mochi_preset()
 
+
 def long_context_preset(layout: Layout, entrypoint: RLEntrypoint) -> Preset:
     """Share the 262K learner and serving configuration with the single-turn comparison."""
     assert isinstance(layout.workload, Training)
@@ -459,6 +460,7 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         _levanter_preset("train-long-levanter", ONE_RACK),
         _levanter_preset("train-long-levanter-3rack", THREE_RACK),
+        _levanter_preset("train-long-levanter-10rack", _big_mochi_layout(10, _BIG_MOCHI_BATCH_BY_RACKS[10])),
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
         agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(

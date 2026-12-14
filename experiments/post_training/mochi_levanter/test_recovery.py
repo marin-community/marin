@@ -9,9 +9,11 @@ import numpy as np
 import pytest
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.devices import use_test_devices
+from safetensors import safe_open
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, Transformer
 from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
+from experiments.post_training.mochi_levanter import checkpoint_export
 from experiments.post_training.mochi_levanter.debug_node import copy_learner
 from experiments.post_training.mochi_levanter.learner import (
     LearnerConfig,
@@ -28,6 +30,8 @@ from experiments.post_training.mochi_levanter.recovery import (
     state_digest,
 )
 from experiments.post_training.mochi_levanter.replay import ReplayRow, pack_replay
+from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
+from vendor.skyrl.marinskyrl.model_manifest import ModelManifest
 
 pytestmark = [pytest.mark.multidevice, pytest.mark.timeout(180)]
 
@@ -85,6 +89,28 @@ def checkpoint(tmp_path):
             # Use a different policy signal for the batch admitted after the save.
             next_batch = placed._replace(advantages=-placed.advantages)
             yield ContinuationCheck(path, learner, provenance), state, next_batch, update
+
+
+def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
+    check, state, _, _ = checkpoint
+    destination = tmp_path / "hf"
+
+    def tokenizer_metadata(directory, **_):
+        (directory / "tokenizer.json").write_text("{}")
+        (directory / "generation_config.json").write_text('{"temperature":0.6,"top_p":0.95}')
+
+    monkeypatch.setattr(checkpoint_export, "write_tokenizer_metadata", tokenizer_metadata)
+    options = dict(
+        step=1, revision="a" * 40, tokenizer_uri="tokenizer", tokenizer_revision="b" * 40, model=state.params.config
+    )
+    checkpoint_export.export_checkpoint(check.path, str(destination), **options)
+    checkpoint_export.export_checkpoint(check.path, str(destination), **options)
+    index = json.loads((destination / "model.safetensors.index.json").read_text())["weight_map"]
+    key = "model.embed_tokens.weight"
+    with safe_open(destination / index[key], framework="flax") as shard:
+        np.testing.assert_array_equal(shard.get_tensor(key), state.params.token_embed.astype("bfloat16"))
+    manifest = ModelManifest.model_validate_json((destination / MODEL_MANIFEST_FILENAME).read_text())
+    assert set(index.values()) <= {entry.path for entry in manifest.files}
 
 
 def test_ppo_continues_bitwise_from_committed_offloaded_state(checkpoint, tmp_path):

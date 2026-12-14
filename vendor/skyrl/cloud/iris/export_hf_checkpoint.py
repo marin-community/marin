@@ -59,6 +59,7 @@ from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_
 from cloud.iris.submission import submission_client
 from marinskyrl.checkpoint_paths import (
     GLOBAL_STEP_PREFIX,
+    POLICY_CHECKPOINT_SUBDIRECTORY,
     policy_export_path,
     selected_export_checkpoint,
 )
@@ -124,6 +125,7 @@ class ExportJobSpec:
     allocation_gpus_per_node: int | None = None
     launch_config_path: str | None = None
     attempts_root: str | None = None
+    strategy: str = "megatron"
 
     @property
     def allocated_gpus_per_node(self) -> int:
@@ -237,6 +239,11 @@ def build_command(spec: ExportJobSpec, *, forward_env: tuple[str, ...] = ()) -> 
     """Return the config-native command for an export-only run."""
     if spec.launch_config_path is None:
         raise ValueError("checkpoint export requires a generated launch config")
+    if spec.strategy == "levanter":
+        return [
+            "uv", "run", "--frozen", "--package", "marin-core", "--extra", "cpu", "--extra", "dedup",
+            "--no-default-groups", "python", "-m", "experiments.post_training.mochi_levanter.checkpoint_export",
+        ]
     command = [
         sys.executable,
         "-m",
@@ -256,6 +263,8 @@ def _with_checkpoint_export_config(
     training_config_path: Path,
     spec: ExportJobSpec,
 ) -> ExportJobSpec:
+    if spec.strategy == "levanter":
+        return replace(spec, launch_config_path=str(training_config_path))
     launch_config_path = write_checkpoint_export_config(training_config_path, spec.request, spec)
     return replace(spec, launch_config_path=str(launch_config_path))
 
@@ -401,6 +410,9 @@ def manual_spec(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Ex
 
 
 def _run_export(spec: ExportJobSpec, command: list[str]) -> None:
+    if spec.strategy == "levanter":
+        _run_levanter_export(spec, command)
+        return
     print(
         f"[export-hf] policy geometry {spec.request.num_nodes}x{spec.request.gpus_per_node} GPU ranks, "
         f"allocation {spec.request.num_nodes}x{spec.allocated_gpus_per_node} GPUs"
@@ -412,6 +424,58 @@ def _run_export(spec: ExportJobSpec, command: list[str]) -> None:
     exit_code = subprocess.call(command, stdout=sys.stderr)
     if exit_code != 0:
         raise subprocess.CalledProcessError(exit_code, command)
+
+
+def _run_levanter_export(spec: ExportJobSpec, command: list[str]) -> None:
+    import torch  # noqa: PLC0415 - keep launcher imports Torch-free
+
+    from experiments.post_training.mochi_levanter.checkpoint_paths import learner_attempt_root  # noqa: PLC0415
+
+    assert spec.launch_config_path is not None and spec.cluster_config is not None
+    training = load_launch_config(Path(spec.launch_config_path))
+    request = spec.request
+    with io.open_file(join_resource_path(request.checkpoint_path, TRAINER_STATE_FILENAME), "rb") as source:
+        saved = torch.load(source, map_location="cpu", weights_only=False)
+    if saved["global_step"] != request.step or saved["config"]["trainer"]["strategy"] != "levanter":
+        raise ValueError(f"Trainer checkpoint does not describe Levanter step {request.step}")
+    policy = join_resource_path(request.checkpoint_path, POLICY_CHECKPOINT_SUBDIRECTORY)
+    writer = learner_attempt_root(policy, saved["config"]["runtime"]["attempt_id"])
+    model = training.inputs.model
+    argv = [
+        *command,
+        "--checkpoint", join_resource_path(writer, f"step-{request.step}"),
+        "--destination", policy_export_path(request.export_path, request.step),
+        "--step", str(request.step),
+        "--revision", str(training.run.index.source_revision),
+        "--tokenizer-uri", str(model.tokenizer_uri),
+        "--tokenizer-revision", str(model.tokenizer_revision),
+    ]
+    workspace = find_project_root(PROJECT_ROOT)
+    if workspace is None:
+        raise RuntimeError("Levanter export requires a Marin checkout")
+    with submission_client(
+        spec.cluster_config, spec.target_cluster, spec.parent_cluster_config, workspace
+    ) as (client, cluster_pin):
+        job = client.submit(
+            name=spec.job_name or f"levanter-export-{request.step}",
+            entrypoint=Entrypoint.from_command(*argv),
+            task_image=IRIS_TASK_IMAGE,
+            resources=ResourceSpec(cpu=16, memory="192GiB", disk="64GiB"),
+            environment=EnvironmentSpec(env_vars={"JAX_PLATFORMS": "cpu"}),
+            constraints=[cluster_pin] if cluster_pin is not None else [],
+            max_retries_failure=1,
+            max_task_failures=1,
+            priority_band=job_pb2.PriorityBand.Value(f"PRIORITY_BAND_{spec.priority.upper()}"),
+            timeout=Duration.from_seconds(spec.timeout),
+        )
+        print(f"[export-hf] CPU Levanter export: {job.job_id}", flush=True)
+        try:
+            status = job.wait(timeout=spec.timeout, raise_on_failure=False)
+        except BaseException:
+            job.cancel()
+            raise
+        if status.state is not JobState.SUCCEEDED:
+            raise ExportFailed(f"Levanter export job {job.job_id} ended in {status.state.name}")
 
 
 def _run_hub_upload(spec: ExportJobSpec) -> None:
@@ -508,6 +572,7 @@ def _export_job_spec(training_config: DictConfig, request: HFExportRequest) -> E
         memory=str(allocation.memory),
         disk=str(allocation.disk),
         allocation_gpus_per_node=int(allocation.gpus_per_node),
+        strategy=str(training_config.skyrl.trainer.strategy),
     )
 
 
@@ -522,6 +587,11 @@ def _training_export_request(training_config: DictConfig, step: int) -> HFExport
 
 def validate_checkpoint_export(training_config: DictConfig) -> None:
     """Validate the derived policy export without reading a checkpoint or submitting a job."""
+    if training_config.skyrl.trainer.strategy == "levanter":
+        model = training_config.inputs.model
+        if not model.tokenizer_uri or not model.tokenizer_revision:
+            raise ValueError("Levanter checkpoint export requires a pinned tokenizer")
+        return
     step = training_config.skyrl.trainer.max_steps
     request = _training_export_request(training_config, step if step is not None else 0)
     export = checkpoint_export_launch_config(training_config, request, _export_job_spec(training_config, request))

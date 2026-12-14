@@ -35,7 +35,7 @@ from experiments.post_training.mochi_levanter.initialization import MOCHI_MODEL
 from experiments.post_training.mochi_levanter.learner import LearnerConfig, initialize_learner
 from experiments.post_training.mochi_levanter.replay import PackedBatch
 
-_FORMAT = "mochi-learner-v1"
+LEARNER_CHECKPOINT_FORMAT = "mochi-learner-v1"
 _STAGE_BYTES = 512 * 1024**2
 # Four learners share a host with Ray. Each has a pinned optimizer and
 # activation arena. Keep staging small even after a long series of updates.
@@ -89,7 +89,7 @@ def state_digest(state: GrugTrainState) -> str:
 
 def _contract(model: GrugModelConfig, mesh: Mesh, provenance: Mapping[str, str]) -> dict:
     return {
-        "format": _FORMAT,
+        "format": LEARNER_CHECKPOINT_FORMAT,
         "model": digest(draccus.encode(model)),
         "mesh": dict(mesh.shape),
         "processes": jax.process_count(),

@@ -8,7 +8,6 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
 
 import numpy as np
 import ray
@@ -18,11 +17,13 @@ from marinskyrl.runtime_options import RayTeardownOwner
 from omegaconf import DictConfig, OmegaConf
 from skyrl_train.checkpoint_listing import cleanup_old_checkpoints
 from skyrl_train.entrypoints.main_base import TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT, BasePPOExp, run_ray_driver
+from skyrl_train.hf_export import protected_hf_export_steps
 from skyrl_train.io import io
 from skyrl_train.telemetry import critical_phase
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.utils import Timer
 
+from experiments.post_training.mochi_levanter.checkpoint_paths import learner_attempt_root
 from experiments.post_training.mochi_levanter.monitoring import policy_metrics
 from experiments.post_training.mochi_levanter.replay_online import (
     CONTEXT_LENGTH,
@@ -32,13 +33,6 @@ from experiments.post_training.mochi_levanter.replay_online import (
 )
 from experiments.post_training.mochi_levanter.training_group import LevanterPolicyGroup
 from experiments.post_training.mochi_levanter.validation import validate_learner
-
-
-def learner_attempt_root(policy_dir: str, attempt_id: str) -> str:
-    """Isolate writes abandoned before SkyRL commits its marker from the next attempt."""
-    if not attempt_id:
-        raise ValueError("Native checkpoints require a SkyRL attempt ID")
-    return join_resource_path(policy_dir, f"attempt-{quote(attempt_id, safe='')}")
 
 
 def _identity(section: DictConfig) -> str:
@@ -246,7 +240,8 @@ class MochiTrainer(RayPPOTrainer):
     def _cleanup_old_checkpoints(self, step: int) -> None:
         # The native checkpoint is shared S3 storage, so no per-host deletion RPCs are needed.
         if self.cfg.trainer.max_ckpts_to_keep > 0:
-            cleanup_old_checkpoints(self.cfg.trainer.ckpt_path, self.cfg.trainer.max_ckpts_to_keep, set())
+            root = self.cfg.trainer.ckpt_path
+            cleanup_old_checkpoints(root, self.cfg.trainer.max_ckpts_to_keep, protected_hf_export_steps(root))
 
     async def _teardown_model_workers(self) -> None:
         try:
