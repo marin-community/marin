@@ -5,8 +5,8 @@
 
 import pytest
 from daytona import Resources
-from daytona_api_client_async import SnapshotState
 from daytona.common.errors import DaytonaNotFoundError
+from daytona_api_client_async import SnapshotState
 from shellbox.backends.daytona.snapshot import (
     SNAPSHOT_BUILD_RETRIES,
     SnapshotRequest,

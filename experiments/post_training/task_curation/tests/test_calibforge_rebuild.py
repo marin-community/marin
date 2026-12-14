@@ -655,11 +655,44 @@ def test_cohort_bakes_share_one_uvx_build_per_base():
     commands = bakes[ubuntu].commands
     assert any("apt-get install -y --no-install-recommends" in command for command in commands)
     assert UV_INSTALL_COMMAND in commands
-    assert warm in commands
-    assert heavy_warm in commands
-    # The uvx warm itself is never version-pinned (its pytest command word is not a package).
-    warms = [command for command in commands if "uvx" in command]
-    assert all(command.endswith("pytest --version") for command in warms)
+    # Few warms ride the shared bake in one chained RUN: hardlinks keep the
+    # interpreter stored once instead of one image layer per warm.
+    warm_run = next(command for command in commands if "uvx" in command)
+    assert warm in warm_run and heavy_warm in warm_run
+    assert warm_run.endswith("pytest --version")
+    assert not bakes[ubuntu].uvx_batches and not bakes[ubuntu].task_batches
+
+
+def test_uvx_warms_split_into_batch_images_when_the_shared_bake_would_bloat():
+    """A base with many warm environments splits them; each task rides its batch."""
+    ubuntu = "ubuntu:24.04@x"
+    inputs = []
+    for index in range(30):
+        spec = f"-p 3.13 -w pytest==8.4.1 -w tool{index}==1.0.0 -w pytest-json-ctrf==0.3.5"
+        warm = f'"$HOME/.local/bin/uvx" {spec} pytest --version'
+        inputs.append(VerifierBakeInput(f"task{index}", ubuntu, grade_time_needs(_UVX_TEST_SH), uvx_warm_batch=(warm,)))
+    torch_warm = (
+        '"$HOME/.local/bin/uvx" -p 3.11 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5 '
+        "-w numpy==1.26.4 --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match "
+        "-w torch==2.2.0 pytest --version"
+    )
+    inputs.append(VerifierBakeInput("torch_task", ubuntu, grade_time_needs(_UVX_TEST_SH), uvx_warm_batch=(torch_warm,)))
+    bakes = cohort_offline_bakes(inputs)
+    bake = bakes[ubuntu]
+    assert not any("uvx" in command for command in bake.commands)
+    # The torch batch rides alone; the remaining 30 warms pack into one batch.
+    assert len(bake.uvx_batches) == 2
+    torch_key = next(key for key in bake.uvx_batches if any("torch" in warm for warm in key))
+    light_key = next(key for key in bake.uvx_batches if not any("torch" in warm for warm in key))
+    torch_commands = bake.uvx_batches[torch_key]
+    light_commands = bake.uvx_batches[light_key]
+    assert light_commands[2].count("uvx") == 30 and "torch" not in light_commands[2]
+    assert torch_commands[2] == torch_warm
+    assert bake.task_batches["torch_task"] == torch_key
+    for index in range(30):
+        assert bake.task_batches[f"task{index}"] == light_key
+    # Every batch image carries its riders' grade-time apt plus the uv bootstrap.
+    assert "apt-get install" in light_commands[0] and UV_INSTALL_COMMAND in light_commands[1]
 
 
 def test_cohort_bakes_merge_pip_packages_per_base_interpreter():

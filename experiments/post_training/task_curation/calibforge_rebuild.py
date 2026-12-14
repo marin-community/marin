@@ -96,6 +96,10 @@ EXCLUDED_PRE_SOLVED = "excluded_pre_solved"
 NORMALIZED_CPUS = 2
 NORMALIZED_MEMORY_MB = 4096
 NORMALIZED_STORAGE_MB = 10240
+UVX_BATCH_WARMS = 30
+"""Warm tool environments per batch image; one chained RUN stores the interpreter once."""
+SHARED_UVX_WARMS = 24
+"""Warm tool environments a shared bake may carry before they split into batch images."""
 """One machine shape for the rebuilt cohort.
 
 Snapshot identity includes the resource shape, so leaving each task's declared
@@ -578,6 +582,10 @@ class BaseBake:
     """Per-task dependency venvs (tb2 only); equal package sets share one venv."""
     dedicated: Mapping[str, VerifierVenv] = MappingProxyType({})
     """Per-task graded venvs that need their own image beside the shared bake."""
+    uvx_batches: Mapping[tuple[str, ...], tuple[str, ...]] = MappingProxyType({})
+    """Warm batch → its image's install commands (base prefix plus one chained warm RUN)."""
+    task_batches: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+    """Task id → the warm batch image it rides (absent when it rides the shared bake)."""
 
 
 @dataclass(frozen=True)
@@ -605,7 +613,10 @@ class _BaseNeeds:
     """
 
     apt: set[str] = field(default_factory=set)
-    uvx_warms: set[str] = field(default_factory=set)
+    uvx_tasks: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """Task id → the task's uvx warm commands, for routing to a batch image."""
+    uvx_apt: dict[str, set[str]] = field(default_factory=dict)
+    """Task id → the task's grade-time apt needs, carried onto its batch image."""
     interpreter_packages: dict[str, str] = field(default_factory=dict)
     agent_packages: dict[str, str] = field(default_factory=dict)
     system_packages: dict[str, str] = field(default_factory=dict)
@@ -625,7 +636,8 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
         if task.needs.installs_uv or task.needs.uvx_specs:
             base.needs_uv = True
         if task.uvx_warm_batch:
-            base.uvx_warms.update(task.uvx_warm_batch)
+            base.uvx_tasks[task.task_id] = task.uvx_warm_batch
+            base.uvx_apt[task.task_id] = set(task.needs.apt_packages)
         if (
             task.base_ref.startswith(TB2_BASE)
             and task.needs.targets_verifier_python
@@ -691,7 +703,11 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
         )
     if base.needs_uv:
         commands.append(UV_INSTALL_COMMAND)
-        commands.extend(sorted(base.uvx_warms))
+    warms = sorted({warm for batch in base.uvx_tasks.values() for warm in batch})
+    uvx_batches, task_batches = _uvx_batch_images(base, warms, batching=len(warms) > SHARED_UVX_WARMS)
+    if warms and not uvx_batches:
+        # One chained RUN: hardlinks keep the interpreter stored once per image.
+        commands.append(" && ".join(warms))
     if tb2_system:
         # --ignore-installed: the base's apt packages (pluggy et al) carry no pip
         # RECORD, so pip's uninstall step would fail the shared build.
@@ -714,8 +730,60 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
         commands.append(venv.install)
         task_venvs.update({task_id: venv for task_id in task_ids})
     return BaseBake(
-        commands=tuple(commands), task_venvs=MappingProxyType(task_venvs), dedicated=MappingProxyType(base.dedicated)
+        commands=tuple(commands),
+        task_venvs=MappingProxyType(task_venvs),
+        dedicated=MappingProxyType(base.dedicated),
+        uvx_batches=MappingProxyType(uvx_batches),
+        task_batches=MappingProxyType(task_batches),
     )
+
+
+def _uvx_batch_images(
+    base: _BaseNeeds, warms: list[str], *, batching: bool
+) -> tuple[dict[tuple[str, ...], tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    """The base's warm batch images and each task's route onto one.
+
+    Warm tool environments live in one image per batch: a chained single RUN keeps
+    the interpreter stored once, and the batches keep every image beside the
+    provider's snapshot cap. A warm that needs the torch index rides alone, and
+    each batch carries only the grade-time apt its riders declare.
+    """
+    if not batching:
+        return {}, {}
+    batches: list[tuple[str, ...]] = []
+    heavy = sorted({batch for batch in set(base.uvx_tasks.values()) if any("torch" in warm for warm in batch)})
+    light = sorted(set(base.uvx_tasks.values()) - set(heavy))
+    batches.extend(heavy)
+    grouped: list[tuple[str, ...]] = []
+    count = 0
+    for batch in light:
+        if grouped and count + len(batch) > UVX_BATCH_WARMS:
+            batches.append(tuple(warm for group in grouped for warm in group))
+            grouped, count = [], 0
+        grouped.append(batch)
+        count += len(batch)
+    if grouped:
+        batches.append(tuple(warm for group in grouped for warm in group))
+    images: dict[tuple[str, ...], tuple[str, ...]] = {}
+    for batch in batches:
+        riders = [task_id for task_id, warm_batch in base.uvx_tasks.items() if set(warm_batch) <= set(batch)]
+        apt: set[str] = set()
+        for task_id in riders:
+            apt |= base.uvx_apt.get(task_id, set())
+        merged = sorted(apt | {"curl", "ca-certificates"})
+        images[batch] = (
+            (
+                "DEBIAN_FRONTEND=noninteractive apt-get update && "
+                "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends " + " ".join(merged)
+            ),
+            UV_INSTALL_COMMAND,
+            " && ".join(sorted(batch)),
+        )
+    routes = {
+        task_id: next(batch for batch in images if set(warm_batch) <= set(batch))
+        for task_id, warm_batch in base.uvx_tasks.items()
+    }
+    return images, routes
 
 
 def cohort_offline_bakes(tasks: Iterable[VerifierBakeInput]) -> dict[str, BaseBake]:
@@ -724,11 +792,12 @@ def cohort_offline_bakes(tasks: Iterable[VerifierBakeInput]) -> dict[str, BaseBa
     Each base's build unions the grade-time needs of all its tasks: the apt packages,
     the uv bootstrap, every uvx tool environment (warmed at build time so the
     grade-time rerun hits the cache offline), and the interpreter's pip packages. A
-    task whose recipe installs dependencies at build time folds those packages in
-    instead of its start-time setup. Tasks whose tests need packages beyond the
-    interpreter's (the tb2 dependency tasks) get a dedicated venv in the same image;
-    the grader points at that venv's python and the isolation setup copies it for the
-    agent, so no task's environment conflicts with another's.
+    base with more warm environments than the shared bake may carry splits them into
+    batch images; each uvx task rides the batch holding its warm set. Tasks whose
+    tests need packages beyond the interpreter's (the tb2 dependency tasks) get a
+    dedicated venv in the same image; the grader points at that venv's python and
+    the isolation setup copies it for the agent, so no task's environment conflicts
+    with another's.
     """
     return {base_ref: _render_base_bake(base_ref, base) for base_ref, base in _collect_base_needs(tasks).items()}
 
@@ -1454,6 +1523,7 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
         bake = bakes.get(base_ref)
         dedicated = bake.dedicated.get(path) if bake is not None else None
         venv = dedicated if dedicated is not None else (bake.task_venvs.get(path) if bake is not None else None)
+        batch_key = bake.task_batches.get(path) if bake is not None else None
         isolate = base_ref.startswith(TB2_BASE)
         try:
             rebuilt = rebuild_task(raw, bake_dependencies=False, isolate_verifier=isolate, venv=venv)
@@ -1463,7 +1533,11 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
                 offline_bake=(
                     (UV_INSTALL_COMMAND, dedicated.install)
                     if dedicated is not None
-                    else (bake.commands if bake is not None else ())
+                    else (
+                        bake.uvx_batches[batch_key]
+                        if batch_key is not None and bake is not None
+                        else (bake.commands if bake is not None else ())
+                    )
                 ),
                 verifier_venv=venv,
                 isolate_verifier=isolate,
