@@ -281,12 +281,11 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
 
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
 _BIG_MOCHI_GROUPS = {
-    "calibforge": 6,
-    "goedel": 5,
-    "if_calendar": 4,
-    "ifeval": 4,
-    "polaris": 6,
-    "reasoning_gym": 4,
+    "calibforge": 7,
+    "if_calendar": 5,
+    "ifeval": 5,
+    "polaris": 7,
+    "reasoning_gym": 5,
     "stem_mcqa_rima": 3,
 }
 _BIG_MOCHI_BATCH_MIX = BatchMix(
