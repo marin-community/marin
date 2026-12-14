@@ -669,6 +669,13 @@ def _overflow_forward(
     return out
 
 
+class _ChunkCotangents(NamedTuple):
+    dispatch: Float[Array, "TK H"]
+    output_dot: Float[Array, "TK 1"] | None
+    dw13: Float[Array, "Estep H I2"]
+    dw2: Float[Array, "Estep I H"]
+
+
 def _backward_chunk(
     chunk: _ChunkResiduals,
     expert_mlp: _ExpertMlp,
@@ -678,7 +685,7 @@ def _backward_chunk(
     *,
     capacity: int,
     site: _TransportBufferSite,
-) -> tuple[Float[Array, "TK H"], Float[Array, "TK 1"] | None, Float[Array, "Estep H I2"], Float[Array, "Estep I H"]]:
+) -> _ChunkCotangents:
     """Write this chunk's input and optional gate cotangents to its original assignment slots."""
     plan, residuals = chunk
     dy = _dispatch_rows(returned_cotangent, plan, capacity=capacity, site=site)
@@ -688,7 +695,7 @@ def _backward_chunk(
         output_dot = jax.lax.ragged_all_to_all(
             row_output_dot[:, None], output_dot, *plan.return_params, axis_name="expert"
         )
-    return dispatch_cotangent, output_dot, dw13, dw2
+    return _ChunkCotangents(dispatch_cotangent, output_dot, dw13, dw2)
 
 
 def _overflow_backward(
@@ -700,7 +707,7 @@ def _overflow_backward(
     returned_cotangent: Float[Array, "TK H"],
     dispatch_cotangent: Float[Array, "TK H"],
     output_dot: Float[Array, "TK 1"] | None,
-) -> tuple[Float[Array, "TK H"], Float[Array, "TK 1"] | None, Float[Array, "Elocal H I2"], Float[Array, "Elocal I H"]]:
+) -> _ChunkCotangents:
     """Replay each round, accumulating only the expert weight gradients across rounds."""
     schedule = routing.overflow
     assert schedule is not None
@@ -714,7 +721,7 @@ def _overflow_backward(
         _, residuals = layout.expert_mlp.forward(
             x_dispatch, w13, w2, plan.physical_group_sizes, plan.active_group_sizes
         )
-        dx, dots, round_dw13, round_dw2 = _backward_chunk(
+        grads = _backward_chunk(
             _ChunkResiduals(plan, residuals),
             layout.expert_mlp,
             returned_cotangent,
@@ -723,7 +730,14 @@ def _overflow_backward(
             capacity=layout.overflow_capacity,
             site=_TransportBufferSite.OVERFLOW_RETURN_COTANGENT,
         )
-        return rounds_left - 1, sent, dx, dots, dw13 + round_dw13.astype(dw13.dtype), dw2 + round_dw2.astype(dw2.dtype)
+        return (
+            rounds_left - 1,
+            sent,
+            grads.dispatch,
+            grads.output_dot,
+            dw13 + grads.dw13.astype(dw13.dtype),
+            dw2 + grads.dw2.astype(dw2.dtype),
+        )
 
     with jax.named_scope("moe_overflow"):
         initial = (
@@ -735,7 +749,7 @@ def _overflow_backward(
             jnp.zeros_like(w2),
         )
         _, _, dx, dots, dw13, dw2 = jax.lax.while_loop(lambda carry: carry[0] > 0, body, initial)
-    return dx, dots, dw13, dw2
+    return _ChunkCotangents(dx, dots, dw13, dw2)
 
 
 # One chunk's expert MLP: its output, its residuals, and the value the next chunk's dispatch waits on.
@@ -919,13 +933,14 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
         returned_cotangent, overflow_cotangents = jax.lax.optimization_barrier(
             (returned_cotangent, overflow_cotangents)
         )
-        dispatch_cotangent, output_dot, overflow_dw13, overflow_dw2 = overflow_cotangents
+        dispatch_cotangent = overflow_cotangents.dispatch
+        output_dot = overflow_cotangents.output_dot
 
     moe_w13_cotangents = []
     moe_w2_cotangents = []
     for chunk_index in reversed(range(layout.chunks)):
         with jax.named_scope(f"moe_chunk_{chunk_index}"):
-            dispatch_cotangent, output_dot, w13_cotangent, w2_cotangent = _backward_chunk(
+            grads = _backward_chunk(
                 chunk_residuals[chunk_index],
                 layout.expert_mlp,
                 returned_cotangent,
@@ -934,8 +949,10 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
                 capacity=layout.chunk_capacity,
                 site=_TransportBufferSite.RETURN_COTANGENT,
             )
-            moe_w13_cotangents.append(w13_cotangent)
-            moe_w2_cotangents.append(w2_cotangent)
+            dispatch_cotangent = grads.dispatch
+            output_dot = grads.output_dot
+            moe_w13_cotangents.append(grads.dw13)
+            moe_w2_cotangents.append(grads.dw2)
 
     with jax.named_scope("combine"):
         if output_dot is not None:
@@ -964,8 +981,8 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
     dw13 = jnp.concatenate(moe_w13_cotangents[::-1], axis=0)
     dw2 = jnp.concatenate(moe_w2_cotangents[::-1], axis=0)
     if replay_inputs is not None:
-        dw13 = dw13 + overflow_dw13.astype(dw13.dtype)
-        dw2 = dw2 + overflow_dw2.astype(dw2.dtype)
+        dw13 = dw13 + overflow_cotangents.dw13.astype(dw13.dtype)
+        dw2 = dw2 + overflow_cotangents.dw2.astype(dw2.dtype)
     return dispatch_cotangent, weights_cotangent, dw13, dw2, None
 
 
