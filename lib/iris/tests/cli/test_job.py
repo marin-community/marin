@@ -82,16 +82,12 @@ def test_job_run_gates_legacy_secret_behind_opt_in_env(recorded_job_submissions,
     assert IRIS_ENABLE_INSECURE_SECRET_ENV in blocked.output
     assert value not in blocked.output
 
-    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "0")
-    still_blocked = _run_cli(["--secret", "arbitrary", "env:APPLICATION_CREDENTIAL"])
-    assert still_blocked.exit_code != 0
-    assert recorded_job_submissions == []
-
+    # Passing -e IRIS_ENABLE_INSECURE_SECRET 1 on the job does not unlock the submit-time guard.
     via_env_flag = _run_cli(
         ["-e", IRIS_ENABLE_INSECURE_SECRET_ENV, "1", "--secret", "arbitrary", "env:APPLICATION_CREDENTIAL"]
     )
-    assert via_env_flag.exit_code == 0, via_env_flag.output
-    assert recorded_job_submissions[0]["environment"].secrets == {"arbitrary": value}
+    assert via_env_flag.exit_code != 0
+    assert recorded_job_submissions == []
 
 
 def test_job_run_secret_refs_are_explicit_opt_in(recorded_job_submissions):
@@ -126,6 +122,7 @@ def test_job_run_secret_refs_are_explicit_opt_in(recorded_job_submissions):
 def test_job_run_rejects_credentials_before_launch_rpc(tmp_path, monkeypatch, args, remedy):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
     (tmp_path / "DEPLOY").write_text("ghp_" + "a" * 36)
 
     def unexpected_launch(*args, **kwargs):

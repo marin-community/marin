@@ -27,11 +27,14 @@ IRIS_ENABLE_INSECURE_SECRET=1 iris job run \
   --secret SERVICE_KEY file:/path/to/service-key -- python app.py
 ```
 
-Legacy plaintext `--secret` is gated behind `IRIS_ENABLE_INSECURE_SECRET=1` because it
-persists secret material in Iris job state. When set on the submitting client,
-`IRIS_ENABLE_INSECURE_SECRET` propagates into non-sandbox, non-isolated job environments so
-child jobs inherit it. On Kubernetes clusters with OpenBao configured, use OpenBao secret
-references below instead.
+Legacy plaintext `--secret`, `EnvironmentSpec.secrets`, and ambient
+`RIGGING_SECRETS_DIR` / `HF_TOKEN` / `WANDB_API_KEY` forwarding are gated behind
+`IRIS_ENABLE_INSECURE_SECRET=1` in the submitting environment because they
+persist secret material in Iris job state. When set on the submitting client,
+`IRIS_ENABLE_INSECURE_SECRET` propagates into non-sandbox, non-isolated job
+environments so child jobs inherit it. On Kubernetes clusters with OpenBao
+configured, use `--secret-behavior isolate` with OpenBao secret references below
+instead.
 
 In Python, pass explicit credentials through `EnvironmentSpec.secrets`.
 
@@ -112,13 +115,15 @@ iris --cluster=marin secret put wandb WANDB_API_KEY file:/path/to/wandb-key
 iris --cluster=marin secret list --keys
 ```
 
-`iris secret login` runs `bao login -method=oidc -role=human-s3` (`brew install openbao`)
-against the cluster's `auth.openbao_api_addr`. Once logged in, `put`, `list`, and `delete`
-talk directly to OpenBao over HTTPS using `BAO_TOKEN` or `~/.vault-token`. Pass bare key
-names to prompt interactively with hidden input, or use `KEY file:/path`, `KEY env:VAR`,
-`--from-file KEY=/path`, or `--stdin KEY` so secret values stay out of shell history. Add
-`--merge` to update individual keys without replacing other keys at the same path, or
-`--team <group>` for shared team secrets.
+`iris secret login` runs `bao login -no-print -method=oidc -role=human-s3`
+(`brew install openbao`) against the cluster's `auth.openbao_api_addr`. Once
+logged in, `put`, `list`, and `delete` talk directly to OpenBao over HTTPS using
+`BAO_TOKEN`, `~/.vault-token`, or `~/.bao-token`. Pass bare uppercase key names
+(such as `HF_TOKEN`) to prompt interactively with hidden input, or use
+`KEY file:/path`, `KEY env:VAR`, `--from-file KEY=/path`, or `--stdin KEY` so
+secret values stay out of shell history. Add `--merge` to update individual keys
+without replacing other keys at the same path. Shared team secrets under
+`secret/tasks/teams/<group>/*` are managed by operators via `bao`.
 
 Reference personal or shared team secrets when submitting a job:
 

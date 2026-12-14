@@ -44,6 +44,7 @@ from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.federation.manager import _TERMINAL_HANDOFF_CODES
 from iris.cluster.federation.router import SubmitDisposition, SubmitPlan
 from iris.cluster.fetch_secrets import fetch_and_materialize_task_secrets
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
 from iris.cluster.types import (
     LOCAL_ADMIN_SUBMITTER,
     Entrypoint,
@@ -421,6 +422,7 @@ def test_default_inherit_submissions_and_broker_creds_work_without_bao_token(
     """B3: enabling openbao_api_addr never breaks default INHERIT submissions, children, or broker S3 creds."""
     monkeypatch.delenv("BAO_TOKEN", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
     monkeypatch.setenv("HF_TOKEN", "hf_forwarded_default")
     monkeypatch.delenv("WANDB_API_KEY", raising=False)
     secrets_dir = tmp_path / "mounted-secrets"

@@ -63,7 +63,7 @@ uv run iris --cluster=marin job run --secret-behavior isolate \
   -- python app.py
 ```
 
-Submitting with `--secret-ref` requires no `bao` CLI or `BAO_TOKEN` on the submitting machine. Non-sandbox child jobs inherit `secret_refs` server-side unless `SecretBehavior.ISOLATE` is set. For inference serving, pass explicit refs (`marin-serve --secret-ref secret/tasks/users/me/hf ...`) because inference isolates workers from ambient parent secrets. Legacy plaintext `--secret` requires `IRIS_ENABLE_INSECURE_SECRET=1`; use local `RIGGING_SECRETS_DIR` / `--secret` only for local runs, sandboxes, or non-Kubernetes backends. See `lib/iris/docs/secrets.md#openbao-secret-references`.
+Submitting with `--secret-ref` requires no `bao` CLI or `BAO_TOKEN` on the submitting machine. Non-sandbox child jobs inherit `secret_refs` server-side unless `SecretBehavior.ISOLATE` is set. For inference serving, pass explicit refs (`marin-serve --secret-ref secret/tasks/users/me/hf ...`) because inference isolates workers from ambient parent secrets. Legacy plaintext `--secret`, `EnvironmentSpec.secrets`, and ambient `RIGGING_SECRETS_DIR` forwarding require `IRIS_ENABLE_INSECURE_SECRET=1`; use them only for local runs, sandboxes, or non-Kubernetes backends. See `lib/iris/docs/secrets.md#openbao-secret-references`.
 
 ## Temporary outputs
 

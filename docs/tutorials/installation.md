@@ -109,8 +109,10 @@ uv run iris --cluster=marin job run --secret-behavior isolate \
 For local runs, non-Kubernetes/legacy backends, sandboxes, or standalone
 workstation launchers that read local Rigging secrets, keep one file per shared
 credential in a private directory outside the checkout. Name each file after the
-credential and put only its value inside. Iris forwards every named file in this
-directory to ordinary jobs unless `--secret-behavior isolate` is set.
+credential and put only its value inside. Forwarding local `RIGGING_SECRETS_DIR`
+files, `HF_TOKEN`/`WANDB_API_KEY` env vars, or `--secret` into Iris jobs requires
+setting `IRIS_ENABLE_INSECURE_SECRET=1` in the submitting environment (unless
+`--secret-behavior isolate` is set with no plaintext secrets).
 
 Add this line to your shell startup file (for example, `~/.zshrc` for zsh).
 Running it at a prompt sets the path for the current session only.

@@ -5,7 +5,7 @@
 
 import hashlib
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from itertools import chain
 from pathlib import Path
 
@@ -40,17 +40,25 @@ def format_cluster_flag(cluster_name: str | None) -> str:
     return "--cluster=<cluster>"
 
 
-def format_insecure_secret_error(*, cluster_name: str | None = None) -> str:
-    """Return a concise migration message when legacy plaintext ``--secret`` is blocked."""
+def format_insecure_secret_error(
+    *,
+    cluster_name: str | None = None,
+    secret_names: Sequence[str] = (),
+) -> str:
+    """Return a concise migration message when legacy plaintext secrets are blocked."""
     cluster_flag = format_cluster_flag(cluster_name)
+    names_clause = f" ({', '.join(sorted(secret_names))})" if secret_names else ""
     return (
-        "Plaintext --secret is disabled by default because it persists secret values in Iris job state.\n"
+        f"Plaintext job secrets{names_clause} are disabled by default because they persist "
+        "secret values in Iris job state.\n"
         "Store secrets in OpenBao and reference them at task startup instead:\n"
         f"  iris {cluster_flag} secret login\n"
         f"  iris {cluster_flag} secret put <name> KEY\n"
         f"  iris {cluster_flag} job run --secret-behavior isolate --secret-ref secret/tasks/users/me/<name> -- <cmd>\n"
+        "Pass --secret-behavior isolate (or SecretBehavior.ISOLATE) to stop forwarding local RIGGING_SECRETS_DIR / "
+        "HF_TOKEN / WANDB_API_KEY values.\n"
         "To opt in temporarily (for example on local/non-Kubernetes clusters or sandboxes), "
-        f"re-run with {IRIS_ENABLE_INSECURE_SECRET_ENV}=1."
+        f"set {IRIS_ENABLE_INSECURE_SECRET_ENV}=1 in the submitting environment."
     )
 
 

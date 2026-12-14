@@ -1,11 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""OpenBao task secret management CLI helpers (`iris secret`).
+"""OpenBao personal task secret management CLI helpers (`iris secret`).
 
 Provides a first-class workflow for authenticating to OpenBao and managing KV v2
-secrets under ``secret/tasks/users/<email>/<name>`` and
-``secret/tasks/teams/<group>/<name>`` for use with ``iris job run --secret-ref``.
+secrets under ``secret/tasks/users/<email>/<name>`` for use with
+``iris job run --secret-ref``. Shared team secrets under
+``secret/tasks/teams/<group>/*`` are managed by operators via ``bao``.
 
 Once authenticated via ``iris secret login``, ``put``, ``list``, and ``delete``
 talk directly to OpenBao over HTTPS via :mod:`rigging.openbao` without invoking
@@ -13,6 +14,7 @@ the ``bao`` binary. Secret values and tokens are never logged or printed.
 """
 
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Sequence
@@ -32,11 +34,9 @@ from rigging.openbao import (
     validate_openbao_addr,
 )
 from rigging.openbao_secrets import (
-    TASK_TEAMS_REF_PREFIX,
     TASK_USER_ME_PREFIX,
     TASK_USERS_REF_PREFIX,
     validate_openbao_user_segment,
-    validate_secret_group,
     validate_secret_ref,
 )
 from rigging.secrets import (
@@ -53,7 +53,7 @@ from iris.cluster.secrets import format_cluster_flag
 BAO_ADDR_ENV = "BAO_ADDR"
 DEFAULT_OPENBAO_HUMAN_ROLE = "human-s3"
 
-_MAX_LIST_DEPTH = 8
+_SECRET_PUT_KEY_RE = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
 _CMDLINE_SECRET_WARNING = (
     "Warning: passing secret values on the command line can expose them in shell history. "
     "Prefer interactive prompts, --from-file, --stdin, or KEY file:/path."
@@ -66,28 +66,30 @@ def _login_command_hint(ctx: click.Context) -> str:
 
 
 def _resolve_openbao_addr(ctx: click.Context) -> str:
+    """Resolve OpenBao base URL: ``--openbao-addr`` > ``--cluster`` config > ``BAO_ADDR``."""
     obj = ctx.obj or {}
     explicit = obj.get("openbao_addr")
+    config = obj.get("config")
+    config_addr = config.auth.openbao_api_addr if config is not None and config.auth is not None else ""
+    env_addr = os.environ.get(BAO_ADDR_ENV, "").strip()
+
     if isinstance(explicit, str) and explicit.strip():
         raw_addr = explicit.strip()
-    elif env_addr := os.environ.get(BAO_ADDR_ENV, "").strip():
+    elif config_addr:
+        raw_addr = config_addr
+    elif env_addr:
         raw_addr = env_addr
+    elif config is not None:
+        cluster_name = obj.get("cluster_name") or config.name or "selected"
+        raise click.ClickException(
+            f"Cluster {cluster_name!r} does not configure auth.openbao_api_addr. "
+            f"Pass --openbao-addr or set {BAO_ADDR_ENV}."
+        )
     else:
-        config = obj.get("config")
-        config_addr = config.auth.openbao_api_addr if config is not None and config.auth is not None else ""
-        if config_addr:
-            raw_addr = config_addr
-        elif config is not None:
-            cluster_name = obj.get("cluster_name") or config.name or "selected"
-            raise click.ClickException(
-                f"Cluster {cluster_name!r} does not configure auth.openbao_api_addr. "
-                f"Pass --openbao-addr or set {BAO_ADDR_ENV}."
-            )
-        else:
-            raise click.ClickException(
-                "No OpenBao address configured. Pass --cluster=<cluster> "
-                f"(for example, --cluster=marin), --openbao-addr, or set {BAO_ADDR_ENV}."
-            )
+        raise click.ClickException(
+            "No OpenBao address configured. Pass --cluster=<cluster> "
+            f"(for example, --cluster=marin), --openbao-addr, or set {BAO_ADDR_ENV}."
+        )
 
     try:
         return validate_openbao_addr(raw_addr)
@@ -104,15 +106,26 @@ def _resolve_openbao_token(ctx: click.Context) -> str:
         return token
 
     raise click.ClickException(
-        f"Not logged in to OpenBao (no {BAO_TOKEN_ENV} or ~/.vault-token). Run `{_login_command_hint(ctx)}`."
+        f"Not logged in to OpenBao (no {BAO_TOKEN_ENV}, ~/.vault-token, or ~/.bao-token). "
+        f"Run `{_login_command_hint(ctx)}`."
     )
 
 
-def _translate_openbao_error(ctx: click.Context, exc: OpenBaoError, *, target: str) -> click.ClickException:
+def _translate_openbao_error(
+    ctx: click.Context,
+    exc: OpenBaoError,
+    *,
+    bao_addr: str,
+    token: str,
+    target: str,
+) -> click.ClickException:
     if exc.status_code == 403:
-        return click.ClickException(
-            f"OpenBao permission denied for {target}. If your token expired, run `{_login_command_hint(ctx)}`."
-        )
+        try:
+            lookup_self_token(bao_addr, token)
+        except OpenBaoError as lookup_exc:
+            if lookup_exc.status_code == 403:
+                return click.ClickException(f"OpenBao token is invalid or expired. Run `{_login_command_hint(ctx)}`.")
+        return click.ClickException(f"OpenBao policy denied access to {target}.")
     return click.ClickException(str(exc))
 
 
@@ -161,20 +174,9 @@ def _resolve_secret_scope(
     bao_addr: str,
     token: str,
     *,
-    team: str | None,
     user: str | None,
 ) -> tuple[str, str]:
-    """Return ``(kv_prefix_with_mount, display_ref_prefix)`` for user or team secrets."""
-    if team is not None and user is not None:
-        raise click.UsageError("Cannot combine --team and --user.")
-    if team is not None:
-        try:
-            validated_team = validate_secret_group(team)
-        except ValueError as exc:
-            raise click.UsageError(str(exc)) from None
-        prefix = f"{TASK_TEAMS_REF_PREFIX}{validated_team}/"
-        return prefix, prefix
-
+    """Return ``(kv_prefix_with_mount, display_ref_prefix)`` for user secrets."""
     owner, is_self = _resolve_user_identity(ctx, bao_addr, token, user)
     full_prefix = f"{TASK_USERS_REF_PREFIX}{owner}/"
     display_prefix = TASK_USER_ME_PREFIX if is_self else full_prefix
@@ -187,11 +189,10 @@ def _resolve_target_ref(
     token: str,
     *,
     name: str,
-    team: str | None,
     user: str | None,
 ) -> tuple[str, str]:
     """Return ``(full_ref, job_ref)`` after validating the full OpenBao secret ref."""
-    full_prefix, display_prefix = _resolve_secret_scope(ctx, bao_addr, token, team=team, user=user)
+    full_prefix, display_prefix = _resolve_secret_scope(ctx, bao_addr, token, user=user)
     try:
         full_ref = validate_secret_ref(f"{full_prefix}{name}")
     except ValueError as exc:
@@ -200,10 +201,14 @@ def _resolve_target_ref(
 
 
 def _validate_key(key: str) -> str:
+    if not _SECRET_PUT_KEY_RE.fullmatch(key):
+        raise click.UsageError(
+            "Invalid secret key name: expected uppercase letters, digits, and underscores (for example, HF_TOKEN)."
+        )
     try:
         validate_secret_name(key)
     except ValueError as exc:
-        raise click.UsageError(f"Invalid secret key {key!r}: {exc}") from None
+        raise click.UsageError(f"Invalid secret key name: {exc}") from None
     return key
 
 
@@ -219,7 +224,7 @@ def _add_secret_entry(entries: dict[str, str], key: str, value: str) -> None:
 def _read_secret_file(key: str, raw_path: str) -> str:
     path = Path(raw_path).expanduser()
     try:
-        return path.read_text(encoding="utf-8").strip()
+        return path.read_text(encoding="utf-8").rstrip("\n")
     except FileNotFoundError:
         raise click.ClickException(f"Secret file for {key!r} does not exist: {path}") from None
     except (OSError, UnicodeError):
@@ -227,13 +232,13 @@ def _read_secret_file(key: str, raw_path: str) -> str:
 
 
 def _resolve_source_reference(key: str, source: str) -> str:
-    normalized = source
     if source.startswith(FILE_SCHEME):
         raw_path = source.removeprefix(FILE_SCHEME)
-        if raw_path:
-            normalized = f"{FILE_SCHEME}{Path(raw_path).expanduser()}"
+        if not raw_path:
+            raise click.ClickException(f"Secret file reference for {key!r} has an empty path.")
+        return _read_secret_file(key, raw_path)
     try:
-        return resolve_secret_spec(normalized).value
+        return resolve_secret_spec(source).value
     except SecretResolutionError as exc:
         raise click.ClickException(f"Could not resolve secret {key!r}: {exc}") from None
 
@@ -265,7 +270,7 @@ def _parse_put_entries(
             if is_secret_reference(item):
                 raise click.UsageError(f"Unexpected secret source {item!r} without a preceding KEY name.")
             key = _validate_key(item)
-            value = click.prompt(f"Value for {key}", hide_input=True).strip()
+            value = click.prompt(f"Value for {key}", hide_input=True).rstrip("\n")
             _add_secret_entry(parsed, key, value)
             idx += 1
 
@@ -280,7 +285,7 @@ def _parse_put_entries(
 
     if stdin_key is not None:
         _validate_key(stdin_key)
-        stdin_value = click.get_text_stream("stdin").read().strip()
+        stdin_value = click.get_text_stream("stdin").read().rstrip("\n")
         _add_secret_entry(parsed, stdin_key, stdin_value)
 
     if not parsed:
@@ -297,18 +302,20 @@ def _list_kv_paths_recursive(
     mount: str,
     prefix: str,
     *,
-    depth: int = 0,
+    seen: set[str] | None = None,
 ) -> list[str]:
-    entries = kv_v2_list(bao_addr, token, mount, prefix)
+    visited = set() if seen is None else seen
+    normalized = prefix.strip("/")
+    if normalized in visited:
+        return []
+    visited.add(normalized)
+
     found: list[str] = []
-    for entry in sorted(entries):
+    for entry in sorted(kv_v2_list(bao_addr, token, mount, normalized)):
         if entry.endswith("/"):
-            if depth < _MAX_LIST_DEPTH:
-                child_prefix = f"{prefix.rstrip('/')}/{entry.rstrip('/')}"
-                for child in _list_kv_paths_recursive(bao_addr, token, mount, child_prefix, depth=depth + 1):
-                    found.append(f"{entry}{child}")
-            else:
-                found.append(entry)
+            child_prefix = f"{normalized}/{entry.rstrip('/')}" if normalized else entry.rstrip("/")
+            for child in _list_kv_paths_recursive(bao_addr, token, mount, child_prefix, seen=visited):
+                found.append(f"{entry}{child}")
         else:
             found.append(entry)
     return found
@@ -318,11 +325,11 @@ def _list_kv_paths_recursive(
 @click.option(
     "--openbao-addr",
     default=None,
-    help=f"OpenBao server URL (defaults to {BAO_ADDR_ENV} or the selected cluster's auth.openbao_api_addr).",
+    help=f"OpenBao server URL (defaults to the selected cluster's auth.openbao_api_addr, then {BAO_ADDR_ENV}).",
 )
 @click.pass_context
 def secret(ctx: click.Context, openbao_addr: str | None) -> None:
-    """Manage OpenBao task secrets for --secret-ref."""
+    """Manage personal OpenBao task secrets for --secret-ref."""
     ctx.ensure_object(dict)
     ctx.obj["openbao_addr"] = openbao_addr
 
@@ -342,19 +349,26 @@ def secret_login(ctx: click.Context, role: str) -> None:
     if bao_bin is None:
         raise click.ClickException("OpenBao CLI 'bao' not found on PATH. Install it with: brew install openbao")
 
+    if os.environ.get(BAO_TOKEN_ENV, "").strip():
+        click.echo(
+            f"Warning: {BAO_TOKEN_ENV} is set in your environment and takes precedence over ~/.vault-token. "
+            f"Run `unset {BAO_TOKEN_ENV}` so subsequent `iris secret` commands use the new login.",
+            err=True,
+        )
+
     env = {**os.environ, BAO_ADDR_ENV: bao_addr}
-    result = subprocess.run([bao_bin, "login", "-method=oidc", f"-role={role}"], env=env, check=False)
+    result = subprocess.run([bao_bin, "login", "-no-print", "-method=oidc", f"-role={role}"], env=env, check=False)
     if result.returncode != 0:
         raise click.ClickException(f"OpenBao login failed (exit code {result.returncode}).")
 
 
 @secret.command(
     "put",
-    help="""Write a KV v2 secret for Iris tasks.
+    help="""Write a personal KV v2 secret for Iris tasks.
 
-Writes to secret/tasks/users/<email>/<name> (or secret/tasks/teams/<group>/<name>
-with --team). By default replaces the secret at <name> with the supplied keys;
-pass --merge to keep existing keys and update only the supplied ones.
+Writes to secret/tasks/users/<email>/<name>. By default replaces the secret at
+<name> with the supplied keys; pass --merge to keep existing keys and update
+only the supplied ones.
 
 Examples:
 
@@ -374,7 +388,6 @@ Examples:
 )
 @click.argument("name")
 @click.argument("entries", nargs=-1)
-@click.option("--team", default=None, help="Write under secret/tasks/teams/<group>/<name> instead of your user vault.")
 @click.option("--user", default=None, help="Override the inferred OpenBao user email for secret/tasks/users/<email>.")
 @click.option(
     "--from-file",
@@ -401,16 +414,15 @@ def secret_put(
     ctx: click.Context,
     name: str,
     entries: tuple[str, ...],
-    team: str | None,
     user: str | None,
     from_files: tuple[str, ...],
     stdin_key: str | None,
     merge: bool,
 ) -> None:
-    """Write a KV v2 secret to OpenBao."""
+    """Write a personal KV v2 secret to OpenBao."""
     bao_addr = _resolve_openbao_addr(ctx)
     token = _resolve_openbao_token(ctx)
-    full_ref, job_ref = _resolve_target_ref(ctx, bao_addr, token, name=name, team=team, user=user)
+    full_ref, job_ref = _resolve_target_ref(ctx, bao_addr, token, name=name, user=user)
     new_values = _parse_put_entries(entries, from_files, stdin_key)
 
     mount, subpath = full_ref.split("/", 1)
@@ -420,17 +432,21 @@ def secret_put(
             existing = kv_v2_read(bao_addr, token, mount, subpath)
         except OpenBaoError as exc:
             if exc.status_code != 404:
-                raise _translate_openbao_error(ctx, exc, target=full_ref) from None
+                raise _translate_openbao_error(ctx, exc, bao_addr=bao_addr, token=token, target=full_ref) from None
         else:
             for existing_key, existing_value in existing.items():
-                if isinstance(existing_key, str) and isinstance(existing_value, str):
-                    payload[existing_key] = existing_value
+                if not isinstance(existing_key, str) or not isinstance(existing_value, str):
+                    raise click.ClickException(
+                        f"Existing secret at {full_ref} contains a non-string key or value for {existing_key!r}; "
+                        "cannot safely --merge."
+                    )
+                payload[existing_key] = existing_value
     payload.update(new_values)
 
     try:
         kv_v2_write(bao_addr, token, mount, subpath, payload)
     except OpenBaoError as exc:
-        raise _translate_openbao_error(ctx, exc, target=full_ref) from None
+        raise _translate_openbao_error(ctx, exc, bao_addr=bao_addr, token=token, target=full_ref) from None
 
     stored_keys = ", ".join(sorted(payload))
     click.echo(f"Stored {len(payload)} key(s) ({stored_keys}) at {full_ref}.")
@@ -438,7 +454,6 @@ def secret_put(
 
 
 @secret.command("list")
-@click.option("--team", default=None, help="List secrets under secret/tasks/teams/<group>/.")
 @click.option("--user", default=None, help="Override the inferred OpenBao user email.")
 @click.option(
     "--keys",
@@ -450,20 +465,19 @@ def secret_put(
 @click.pass_context
 def secret_list(
     ctx: click.Context,
-    team: str | None,
     user: str | None,
     show_keys: bool,
 ) -> None:
-    """List OpenBao task secret names under your user or team namespace."""
+    """List personal OpenBao task secret names under your user namespace."""
     bao_addr = _resolve_openbao_addr(ctx)
     token = _resolve_openbao_token(ctx)
-    full_prefix, display_prefix = _resolve_secret_scope(ctx, bao_addr, token, team=team, user=user)
+    full_prefix, display_prefix = _resolve_secret_scope(ctx, bao_addr, token, user=user)
 
     mount, subpath_prefix = full_prefix.rstrip("/").split("/", 1)
     try:
         names = _list_kv_paths_recursive(bao_addr, token, mount, subpath_prefix)
     except OpenBaoError as exc:
-        raise _translate_openbao_error(ctx, exc, target=full_prefix) from None
+        raise _translate_openbao_error(ctx, exc, bao_addr=bao_addr, token=token, target=full_prefix) from None
 
     if not names:
         click.echo(f"No secrets found under {full_prefix}")
@@ -473,14 +487,17 @@ def secret_list(
     for rel_name in names:
         secret_ref = f"{display_prefix}{rel_name}"
         if show_keys:
-            if rel_name.endswith("/"):
-                key_summary = ""
-            else:
-                try:
-                    data = kv_v2_read(bao_addr, token, mount, f"{subpath_prefix}/{rel_name}")
-                except OpenBaoError as exc:
-                    raise _translate_openbao_error(ctx, exc, target=f"{full_prefix}{rel_name}") from None
-                key_summary = ", ".join(sorted(str(k) for k in data))
+            try:
+                data = kv_v2_read(bao_addr, token, mount, f"{subpath_prefix}/{rel_name}")
+            except OpenBaoError as exc:
+                raise _translate_openbao_error(
+                    ctx,
+                    exc,
+                    bao_addr=bao_addr,
+                    token=token,
+                    target=f"{full_prefix}{rel_name}",
+                ) from None
+            key_summary = ", ".join(sorted(str(k) for k in data))
             rows.append([rel_name, secret_ref, key_summary])
         else:
             rows.append([rel_name, secret_ref])
@@ -491,23 +508,27 @@ def secret_list(
 
 @secret.command("delete")
 @click.argument("name")
-@click.option("--team", default=None, help="Delete from secret/tasks/teams/<group>/<name>.")
 @click.option("--user", default=None, help="Override the inferred OpenBao user email.")
+@click.option("-y", "--yes", is_flag=True, default=False, help="Skip the deletion confirmation prompt.")
 @click.pass_context
 def secret_delete(
     ctx: click.Context,
     name: str,
-    team: str | None,
     user: str | None,
+    yes: bool,
 ) -> None:
-    """Delete an OpenBao task secret and all of its versions."""
+    """Delete a personal OpenBao task secret and all of its versions."""
     bao_addr = _resolve_openbao_addr(ctx)
     token = _resolve_openbao_token(ctx)
-    full_ref, _ = _resolve_target_ref(ctx, bao_addr, token, name=name, team=team, user=user)
+    full_ref, _ = _resolve_target_ref(ctx, bao_addr, token, name=name, user=user)
+    if not yes and not click.confirm(f"Permanently delete {full_ref} and all of its versions?"):
+        click.echo("Aborted.")
+        return
+
     mount, subpath = full_ref.split("/", 1)
     try:
         kv_v2_delete_metadata(bao_addr, token, mount, subpath)
     except OpenBaoError as exc:
-        raise _translate_openbao_error(ctx, exc, target=full_ref) from None
+        raise _translate_openbao_error(ctx, exc, bao_addr=bao_addr, token=token, target=full_ref) from None
 
     click.echo(f"Deleted {full_ref}.")

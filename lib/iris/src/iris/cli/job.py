@@ -1191,9 +1191,12 @@ def run(
         )
 
     env_vars_dict = load_env_vars(env_vars)
-    if secret_sources and not (insecure_secret_enabled() or insecure_secret_enabled(env_vars_dict)):
+    if secret_sources and not insecure_secret_enabled():
         raise click.ClickException(
-            format_insecure_secret_error(cluster_name=ctx.obj.get("cluster_name") if ctx.obj else None)
+            format_insecure_secret_error(
+                cluster_name=ctx.obj.get("cluster_name") if ctx.obj else None,
+                secret_names=sorted(name for name, _ in secret_sources),
+            )
         )
     secrets = {name: resolve_secret_spec(source).value for name, source in secret_sources}
     bundle_exclude = re.compile("|".join(f"(?:{pattern})" for pattern in exclude)) if exclude else None

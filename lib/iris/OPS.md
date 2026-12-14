@@ -129,11 +129,13 @@ iris job cancel --prefix /user/prefix
 iris job complete /user/job            # records unfinished descendants as successful
 ```
 
-On Kubernetes/CoreWeave clusters, store credentials with `iris --cluster=<cluster> secret put`
-and pass `--secret-behavior isolate --secret-ref ...` to fetch credentials from OpenBao at
-task startup without forwarding local plaintext secrets or needing `bao` on the submitting
-machine; non-sandbox child jobs inherit `secret_refs` server-side unless isolated. Legacy
-plaintext `--secret` requires `IRIS_ENABLE_INSECURE_SECRET=1`. See
+On Kubernetes/CoreWeave clusters, store personal credentials with
+`iris --cluster=<cluster> secret put` and pass `--secret-behavior isolate --secret-ref ...`
+to fetch credentials from OpenBao at task startup without forwarding local
+plaintext secrets or needing `bao` on the submitting machine; non-sandbox child
+jobs inherit `secret_refs` server-side unless isolated. Legacy plaintext
+`--secret`, `EnvironmentSpec.secrets`, and ambient `RIGGING_SECRETS_DIR`
+forwarding require `IRIS_ENABLE_INSECURE_SECRET=1`. See
 [OpenBao secret references](docs/secrets.md#openbao-secret-references).
 
 | Resource | Inspection | Actions |
@@ -238,10 +240,10 @@ exit 137 and the word `ephemeral-storage` alone do not establish a task limit.
   `--reserve` constrains placement to obtained capacity; it does not attach devices.
 - A `uv sync` failure in BUILDING is setup failure. Use `--sync-package` to scope
   setup or `--no-sync` for a prepared image; see [Task Setup](AGENTS.md#task-setup).
-- On Kubernetes/CoreWeave, store secrets with `iris --cluster=<cluster> secret put`
+- On Kubernetes/CoreWeave, store personal secrets with `iris --cluster=<cluster> secret put`
   and pass `--secret-behavior isolate --secret-ref ...`
   ([OpenBao secret references](docs/secrets.md#openbao-secret-references)); use
-  local `RIGGING_SECRETS_DIR` or legacy `--secret` (gated behind
+  local `RIGGING_SECRETS_DIR` or legacy `--secret` (both gated behind
   `IRIS_ENABLE_INSECURE_SECRET=1`) only for local runs, sandboxes, or
   non-Kubernetes backends. The Marin hub issues temporary CoreWeave S3 keys to
   normal jobs.

@@ -31,7 +31,7 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from finelog.rpc import logging_pb2
 from rigging.credentials import ClientCredentials
-from rigging.secrets import SecretBehavior, forwarded_secrets
+from rigging.secrets import COREWEAVE_SECRET_NAMES, SecretBehavior, forwarded_secrets
 from rigging.timing import Deadline, Duration, ExponentialBackoff, Timestamp
 
 from iris.actor.resolver import ResolvedEndpoint, Resolver, ResolveResult
@@ -60,7 +60,11 @@ from iris.cluster.constraints import (
 )
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.log_keys import build_log_source
-from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV, insecure_secret_enabled
+from iris.cluster.secrets import (
+    IRIS_ENABLE_INSECURE_SECRET_ENV,
+    format_insecure_secret_error,
+    insecure_secret_enabled,
+)
 from iris.cluster.types import (
     MAX_JOB_DESCRIPTION_CHARS,
     CoschedulingConfig,
@@ -1103,31 +1107,32 @@ class IrisClient:
 
         # Convert to wire format
         resources_proto = resources.to_proto()
+        insecure_enabled = insecure_secret_enabled()
         if sandboxed:
             environment_proto = (environment or EnvironmentSpec()).to_sandbox_proto()
+            if environment_proto.secrets and not insecure_enabled:
+                raise ValueError(format_insecure_secret_error(secret_names=sorted(environment_proto.secrets)))
         else:
             environment = environment or EnvironmentSpec()
             environment_proto = environment.to_proto()
             if (
                 environment.secret_behavior != SecretBehavior.ISOLATE
                 and IRIS_ENABLE_INSECURE_SECRET_ENV not in environment_proto.env_vars
-                and insecure_secret_enabled()
+                and insecure_enabled
             ):
                 environment_proto.env_vars[IRIS_ENABLE_INSECURE_SECRET_ENV] = os.environ[IRIS_ENABLE_INSECURE_SECRET_ENV]
+            forwarded: dict[str, str] = {}
             if environment.secret_behavior == SecretBehavior.INHERIT:
                 supplied = set(environment_proto.secrets) | set(environment_proto.env_vars)
                 forwarded = forwarded_secrets(exclude=supplied)
-                if forwarded and parent_job_id is None and not insecure_secret_enabled(environment_proto.env_vars):
-                    names = ", ".join(sorted(forwarded))
-                    logger.warning(
-                        "Forwarding local plaintext secret(s) (%s) into Iris job state is deprecated. "
-                        "Store secrets in OpenBao with `iris secret put` and submit with "
-                        "`--secret-behavior isolate --secret-ref secret/tasks/users/me/<name>`, "
-                        "or set %s=1 to silence this warning.",
-                        names,
-                        IRIS_ENABLE_INSECURE_SECRET_ENV,
-                    )
                 environment_proto.secrets.update(forwarded)
+            # Child tasks inside OpenBao-only pods inherit controller-brokered CoreWeave S3
+            # credentials from /run/rigging/secrets; do not treat those brokered keys as
+            # user plaintext secrets on child submissions.
+            brokered_child_keys = set(COREWEAVE_SECRET_NAMES) if parent_job_id is not None else set()
+            guarded_secret_names = sorted(set(environment.secrets) | (set(forwarded) - brokered_child_keys))
+            if guarded_secret_names and not insecure_enabled:
+                raise ValueError(format_insecure_secret_error(secret_names=guarded_secret_names))
         constraints_proto = [c.to_proto() for c in constraints or []]
         coscheduling_proto = coscheduling.to_proto() if coscheduling else None
 

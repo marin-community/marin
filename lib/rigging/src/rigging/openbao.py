@@ -8,8 +8,11 @@ Provides:
   ``lib/rigging``, and ``infra/openbao-config``.
 - No-redirect, size-bounded, retryable JSON transport (``openbao_request``) that
   keeps tokens, JWTs, and secret payloads out of exception strings and retry logs.
-- Shared JWT login (``jwt_login_openbao``) and self-revocation (``revoke_self_token``)
-  used by both task-secret fetching and CoreWeave S3 OIDC brokering.
+- Shared JWT login (``jwt_login_openbao``), token lookup/revocation
+  (``lookup_self_token``, ``infer_openbao_token_user``, ``revoke_self_token``),
+  and local token resolution (``read_local_openbao_token``).
+- KV v2 secret helpers (``kv_v2_read``, ``kv_v2_write``, ``kv_v2_list``,
+  ``kv_v2_delete_metadata``) used by task-secret fetching and CLI management.
 """
 
 import http.client
@@ -44,7 +47,7 @@ _USER_AGENT = "marin-openbao/1.0"
 _AUTH_PATH_RE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 _KV_MOUNT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 _ROLE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
-_GENERIC_TOKEN_DISPLAY_NAMES = frozenset({"", "token", "root", "me"})
+_GENERIC_TOKEN_DISPLAY_NAMES = frozenset({"token", "root", "me"})
 _ERROR_SUMMARY_MAX_CHARS = 300
 MAX_RESPONSE_BYTES = 1024 * 1024
 _MAX_ERROR_BODY_BYTES = 4096
@@ -368,8 +371,10 @@ def read_local_openbao_token(*, home: Path | None = None) -> str | None:
             file_token = token_path.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
             continue
-        except (OSError, UnicodeError):
-            raise OpenBaoError(f"failed to read OpenBao token file {token_path}") from None
+        except OSError as exc:
+            raise OpenBaoError(f"failed to read OpenBao token file {token_path}: {exc}") from None
+        except UnicodeError:
+            raise OpenBaoError(f"OpenBao token file {token_path} is not valid UTF-8") from None
         if file_token:
             return file_token
     return None

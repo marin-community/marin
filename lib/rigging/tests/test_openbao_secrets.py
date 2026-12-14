@@ -308,7 +308,7 @@ def test_kv_v2_write_read_list_delete_round_trip(fake_openbao: FakeOpenBaoServer
     assert "never-echo-this-secret" not in str(forbidden.value)
 
 
-def test_lookup_self_token_and_infer_openbao_token_user(fake_openbao: FakeOpenBaoServer) -> None:
+def test_lookup_self_token_round_trip(fake_openbao: FakeOpenBaoServer) -> None:
     token = "hvs.human-oidc"
     fake_openbao.active_task_tokens[token] = {
         "user": "alice@openathena.ai",
@@ -319,11 +319,19 @@ def test_lookup_self_token_and_infer_openbao_token_user(fake_openbao: FakeOpenBa
 
     info = lookup_self_token(fake_openbao.url, token)
     assert infer_openbao_token_user(info) == "alice@openathena.ai"
-    assert infer_openbao_token_user({"display_name": "token", "meta": {"email": "bob@openathena.ai"}}) == (
-        "bob@openathena.ai"
-    )
-    assert infer_openbao_token_user({"display_name": "root", "path": "auth/token/root"}) is None
 
     with pytest.raises(OpenBaoError) as exc_info:
         lookup_self_token(fake_openbao.url, "hvs.expired")
     assert exc_info.value.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("token_info", "expected"),
+    [
+        ({"display_name": "oidc-alice@openathena.ai", "path": "auth/oidc/oidc/callback"}, "alice@openathena.ai"),
+        ({"display_name": "token", "meta": {"email": "bob@openathena.ai"}}, "bob@openathena.ai"),
+        ({"display_name": "root", "path": "auth/token/root"}, None),
+    ],
+)
+def test_infer_openbao_token_user_extracts_identity_or_none(token_info: dict[str, object], expected: str | None) -> None:
+    assert infer_openbao_token_user(token_info) == expected

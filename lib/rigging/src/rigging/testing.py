@@ -161,7 +161,7 @@ class FakeOpenBaoServer:
     """In-memory HTTP fake for OpenBao JWT login, token lookup/revoke, and KV v2 operations."""
 
     def __init__(self) -> None:
-        self.kv_data: dict[str, dict[str, str]] = {}
+        self.kv_data: dict[str, dict[str, Any]] = {}
         self.active_task_tokens: dict[str, dict[str, Any]] = {}
         self.revoked_tokens: list[str] = []
         self.login_requests: list[tuple[str, dict[str, Any]]] = []
@@ -193,13 +193,15 @@ class FakeOpenBaoServer:
                     return {}
                 return json.loads(self.rfile.read(length).decode("utf-8"))
 
-            def _authorized_for_subpath(self, meta: dict[str, Any], subpath: str) -> bool:
+            def _authorized_for_subpath(self, meta: dict[str, Any], subpath: str, *, write: bool = False) -> bool:
                 if meta.get("admin"):
                     return True
                 if subpath.startswith("tasks/users/"):
                     parts = subpath.split("/", 3)
                     return len(parts) >= 3 and parts[2] == meta["user"]
                 if subpath.startswith("tasks/teams/"):
+                    if write:
+                        return False
                     parts = subpath.split("/", 3)
                     return len(parts) >= 3 and parts[2] in meta.get("groups", set())
                 return False
@@ -254,7 +256,7 @@ class FakeOpenBaoServer:
                         self._send_json(403, {"errors": ["permission denied"]})
                         return
                     subpath = path[len("/v1/secret/data/") :]
-                    if not self._authorized_for_subpath(meta, subpath):
+                    if not self._authorized_for_subpath(meta, subpath, write=True):
                         self._send_json(403, {"errors": ["permission denied"]})
                         return
                     body = self._read_json()
@@ -277,7 +279,7 @@ class FakeOpenBaoServer:
                         self._send_json(403, {"errors": ["permission denied"]})
                         return
                     subpath = path[len("/v1/secret/metadata/") :]
-                    if not self._authorized_for_subpath(meta, subpath):
+                    if not self._authorized_for_subpath(meta, subpath, write=True):
                         self._send_json(403, {"errors": ["permission denied"]})
                         return
                     server_ref.kv_data.pop(subpath, None)
@@ -334,7 +336,7 @@ class FakeOpenBaoServer:
                         self._send_json(403, {"errors": ["permission denied"]})
                         return
                     prefix = path[len("/v1/secret/metadata/") :].strip("/")
-                    if not self._authorized_for_subpath(meta, prefix):
+                    if not self._authorized_for_subpath(meta, prefix, write=True):
                         self._send_json(403, {"errors": ["permission denied"]})
                         return
                     prefix_slash = f"{prefix}/"
@@ -360,7 +362,7 @@ class FakeOpenBaoServer:
                         self._send_json(403, {"errors": ["permission denied"]})
                         return
                     subpath = path[len("/v1/secret/data/") :]
-                    if not self._authorized_for_subpath(meta, subpath):
+                    if not self._authorized_for_subpath(meta, subpath, write=False):
                         self._send_json(403, {"errors": ["permission denied"]})
                         return
                     stored = server_ref.kv_data.get(subpath)
