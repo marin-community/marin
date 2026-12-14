@@ -58,6 +58,7 @@ from skyrl_train.utils.kl_controllers import get_kl_controller, FixedKLControlle
 from skyrl_train.utils.advantage_estimators import compute_advantages_and_returns
 from marinskyrl.runtime_options import PolicyLossType, reference_model_required
 from marinskyrl.distillation import (
+    levanter_score_width,
     DistillationObjectiveKind,
     DistillationRewardMode,
     compile_distillation_plan_from_config,
@@ -2146,7 +2147,7 @@ class RayPPOTrainer:
             trajectory_batch,
             pad_token_id=self.tokenizer.pad_token_id,
             algorithm=self.cfg.trainer.algorithm,
-            score_top_k=self.cfg.generator.sampling_params.logprobs if self.cfg.trainer.strategy == "levanter" else None,
+            score_top_k=levanter_score_width(self.cfg),
         )
         if self._training_metrics_enabled:
             self.all_metrics.update(
