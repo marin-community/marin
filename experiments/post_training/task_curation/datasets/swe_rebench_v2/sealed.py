@@ -29,6 +29,11 @@ from taskcompendium.runtime.resources import write_resources
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import ensure_base_only_setup
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_warmup import (
+    SOURCE_INPUT,
+    native_grader_test,
+    warmed_bash_setup,
+)
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -36,7 +41,7 @@ RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261211-v1"
 RELEASE_REVISION = "2e60e03b38381e916f7a57c05b25e4ce5d98de9c"
 SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
 SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
-RECIPE_VERSION = "2026.12.11.2"
+RECIPE_VERSION = "2026.12.11.3"
 COUNT = 7207
 """The published rows: the release holds 7,207 of the 7,484 sealed rows."""
 
@@ -55,7 +60,8 @@ def sealed_task(document: str) -> TaskSpec:
         setup = parse_task_config(package).environment.setup
         if setup is None:
             raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
-        repaired_command = ensure_base_only_setup(setup.command)
+        test = native_grader_test((package / SOURCE_INPUT).read_bytes())
+        repaired_command = warmed_bash_setup(ensure_base_only_setup(setup.command), test)
         if repaired_command != setup.command:
             manifest_path = package / "task.toml"
             manifest = tomlkit.parse(manifest_path.read_text(encoding="utf-8"))

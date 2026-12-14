@@ -12,7 +12,6 @@ Setup therefore runs the task's own test command once, as the grader with the
 grader's home, in a throwaway copy of the workspace.
 """
 
-import base64
 import json
 import re
 import shlex
@@ -52,10 +51,9 @@ class GraderTest:
     grader_uid: int
 
 
-def native_grader_test(task: dict) -> GraderTest:
-    """Return the task's native test environment, test command and grader uid from its bootstrap input."""
-    (resource,) = (r for r in task["resources"]["verifier"] if r["path"] == SOURCE_INPUT)
-    payload = json.loads(zlib.decompress(base64.b64decode(resource["source"]["content_base64"], validate=True)))
+def native_grader_test(source_input: bytes) -> GraderTest:
+    """Return the native test environment, test command and grader uid from a package's bootstrap input."""
+    payload = json.loads(zlib.decompress(source_input))
     script = bytes.fromhex(payload["tests"]["test.sh"]).decode()
     matches = list(TEST_COMMAND.finditer(script))
     if len(matches) != 1:
@@ -92,6 +90,8 @@ def warmed_bash_setup(command: str, test: GraderTest) -> str:
     script = _unwrap_bash_c(command)
     if script is None:
         raise ValueError("Expected the release's explicit bash -c setup")
+    if DELIMITER in script:
+        return command
     if script.count(BOOTSTRAP) != 1:
         raise ValueError("Expected exactly one shared-source bootstrap in the setup")
     return shlex.join(["bash", "-c", script.replace(BOOTSTRAP, warmup_script(test) + BOOTSTRAP)])

@@ -255,6 +255,7 @@ def test_sealed_task_lowers_legacy_wrapper_to_non_leaking_checkout(tmp_path, ups
     legacy_wrapper = _archived_task(upstream_fixture.base)
     lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
     (checkout_cmd,) = (cmd for cmd in lowered.environment_requirements.setup_commands if "git fetch" in cmd)
+    assert grader_warmup.warmup_script(grader_warmup.GraderTest("", "true", 10002)) in shlex.split(checkout_cmd)[2]
 
     repaired_checkout = tmp_path / "lowered-checkout"
     subprocess.run(
@@ -275,12 +276,7 @@ def test_sealed_task_lowers_already_repaired_wrapper_idempotently():
     lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
     repaired_row = repair_release.repaired_row(_release_row(legacy_wrapper))
     lowered_again = sealed.sealed_task(repaired_row["task_spec"])
-    test = grader_warmup.native_grader_test(legacy_wrapper)
-    warmed = tuple(
-        grader_warmup.warmed_bash_setup(c, test) if c.startswith("bash -c") else c
-        for c in lowered.environment_requirements.setup_commands
-    )
-    assert lowered_again.environment_requirements.setup_commands == warmed
+    assert lowered_again.environment_requirements.setup_commands == lowered.environment_requirements.setup_commands
 
 
 @pytest.mark.parametrize(
@@ -334,12 +330,11 @@ def test_grader_warmup_runs_the_test_command_as_the_grader_in_a_workspace_copy(t
     test_command = (
         f"""printf '%s|%s|%s|%s' "$HOME" "$(cat source)" "$TEST_ENV" 'quoted "$x"' > {report} && touch created"""
     )
-    content = _source_input(test_command, "export TEST_ENV='a b'\n")
-    task = {"resources": {"verifier": [{"path": grader_warmup.SOURCE_INPUT, "source": {"content_base64": content}}]}}
+    source_input = base64.b64decode(_source_input(test_command, "export TEST_ENV='a b'\n"))
     monkeypatch.setattr(grader_warmup, "TESTBED", str(workspace))
     # setpriv needs root; the stub drops its options and runs the command as the current user.
     stub = 'setpriv() { while [ "${1#--}" != "$1" ]; do shift; done; "$@"; }\nexport -f setpriv\n'
-    script = stub + grader_warmup.warmup_script(grader_warmup.native_grader_test(task))
+    script = stub + grader_warmup.warmup_script(grader_warmup.native_grader_test(source_input))
 
     cargo_home = tmp_path / "cargo"
     cargo_home.mkdir()
