@@ -517,7 +517,9 @@ def plan_launch(
                 run_ids={selection.name: to_submit[selection.name][1] for selection in group.evaluations},
                 provenance=provenance,
                 description=f"{policy.version} {'smoke' if limit is not None else 'full'} run of {model.name}",
-                max_infra_failure_fractions={selection.name: max_infra_by_eval[selection.name] for selection in group},
+                max_infra_failure_fractions={
+                    selection.name: max_infra_by_eval[selection.name] for selection in group.evaluations
+                },
             )
             batches.append(prepare_evaluation_batch(spec))
     return ModelLaunchPlan(
