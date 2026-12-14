@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
@@ -29,6 +30,7 @@ from daytona import (
     Image,
     Resources,
 )
+from daytona._async.object_storage import AsyncObjectStorage
 from daytona.common.snapshot import Snapshot
 from daytona_api_client_async import SnapshotState
 from rigging.timing import ExponentialBackoff
@@ -41,6 +43,39 @@ SNAPSHOT_PREFIX = "shellbox-"
 SNAPSHOT_STALE_AFTER = timedelta(hours=1)
 SNAPSHOT_PAGE_SIZE = 100
 FAILED_SNAPSHOT_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED, SnapshotState.INACTIVE})
+# Names the build-context key scheme below. Changing it re-uploads every context and
+# renames every Dockerfile snapshot, so snapshots built from older uploads are not reused.
+CONTEXT_KEY_VERSION = "shellbox-context-v1"
+
+
+def _context_key(path: Path, archive_path: str) -> str:
+    digest = hashlib.md5(usedforsecurity=False)
+    digest.update(f"{CONTEXT_KEY_VERSION}\0{archive_path}\0".encode())
+    entries = [path] if path.is_symlink() or not path.is_dir() else [path, *sorted(path.rglob("*"))]
+    for entry in entries:
+        digest.update(f"{entry.relative_to(path)}\0{entry.lstat().st_mode}\0".encode())
+        if entry.is_symlink():
+            digest.update(os.readlink(entry).encode())
+        elif entry.is_file():
+            digest.update(entry.read_bytes())
+    return digest.hexdigest()
+
+
+async def _context_hash(self: AsyncObjectStorage, path_str: str, archive_base_path: str | None = None) -> str:
+    """Key an uploaded build context by everything its tar records.
+
+    The SDK uploads ``{org}/{key}/context.tar`` only when no object has that key. Its
+    own key covers names and followed file bytes but not file type or mode, while the
+    tar stores symlinks as links. Any earlier upload with the same names and bytes
+    therefore stands in for our context, whatever entries its tar holds; such reuse
+    gave Harbor tasks empty input files. This key also covers type, mode and link
+    target, and the version keeps it apart from keys the stock SDK writes.
+    """
+    archive_path = archive_base_path if archive_base_path is not None else self.compute_archive_base_path(path_str)
+    return await asyncio.to_thread(_context_key, Path(path_str), archive_path)
+
+
+AsyncObjectStorage._compute_hash_for_path_md5 = _context_hash  # type: ignore[method-assign]
 
 
 @dataclass(frozen=True)
@@ -145,6 +180,8 @@ def snapshot_name(source: RegistryImage | DockerfileSource, resources: Resources
     A Docker build context is identified by its current contents.
     """
     identity = f"{image_source_key(source)}\0" f"{json.dumps(asdict(resources), sort_keys=True)}"
+    if isinstance(source, DockerfileSource):
+        identity += f"\0{CONTEXT_KEY_VERSION}"
     return f"{SNAPSHOT_PREFIX}{hashlib.sha256(identity.encode()).hexdigest()[:40]}"
 
 
