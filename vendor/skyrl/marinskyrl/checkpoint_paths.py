@@ -25,6 +25,12 @@ def policy_export_path(export_root: str, global_step: int) -> str:
     return join_resource_path(export_root, f"{GLOBAL_STEP_PREFIX}{global_step}", POLICY_CHECKPOINT_SUBDIRECTORY)
 
 
+def score_export_lease_path(checkpoint_path: str) -> str:
+    """Locate the scoring lease outside the directory it protects."""
+    root = StoragePath(checkpoint_path)
+    return str(root.parent / "score-export-leases" / f"{root.name}.json")
+
+
 def checkpoint_scores_path(run_output: str | StoragePath) -> StoragePath:
     """Return the checkpoint scoring directory within the training run."""
     return StoragePath(run_output) / CHECKPOINT_SCORES_DIRECTORY

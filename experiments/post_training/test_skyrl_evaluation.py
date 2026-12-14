@@ -172,6 +172,7 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, monkeypatch
     launched_settings = {}
 
     def capture_launch(batch, _client):
+        assert batch.submission_cluster == batch.accelerator.target_cluster == "cw-us-east-08a"
         launch_secrets.update(ref.removeprefix("secret:") for spec in batch.secret_env.values() for ref in spec)
         launched_settings.update(
             (item.identity.eval_ref.name, item.identity.eval_ref.curated.settings) for item in batch.evaluations

@@ -60,6 +60,8 @@ from cloud.iris.submission import submission_client
 from marinskyrl.checkpoint_paths import (
     GLOBAL_STEP_PREFIX,
     policy_export_path,
+    read_latest_checkpoint_step,
+    score_export_lease_path,
     selected_export_checkpoint,
 )
 from marinskyrl.resource_locator import ModelLocatorError
@@ -68,6 +70,7 @@ from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 from marinskyrl.model_manifest import ModelManifest
 from omegaconf import DictConfig, OmegaConf
 from rigging.filesystem.storage_path import StoragePath
+from skyrl_train.checkpoint_listing import ROLLOUT_STATE_FILENAME
 from skyrl_train.hf_export_schema import (
     DEFAULT_HF_EXPORT_TIMEOUT,
     DEFAULT_HF_HUB_REVISION,
@@ -583,8 +586,6 @@ def export_terminal_policy(
 
 def export_checkpoint_step(training_config_path: Path, step: int, output: str) -> str:
     """Export one retained checkpoint using its saved training geometry."""
-    from skyrl_train.hf_export import score_export_lease_path  # noqa: PLC0415 - keep launcher imports Torch-free
-
     training = load_launch_config(training_config_path)
     stock_root = str(training.artifacts.export_root)
     stock = policy_export_path(stock_root, step)
@@ -592,11 +593,8 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
         return stock
     request = replace(_training_export_request(training, step), export_path=output, hf_hub_repo_id=None)
     export = policy_export_path(output, step)
-    committed = StoragePath(request.checkpoint_path) / TRAINER_STATE_FILENAME
     if _has_completed_hf_model_export(export):
         return export
-    if not committed.exists():
-        raise ValueError(f"No committed checkpoint at {request.checkpoint_path}")
     spec = replace(
         _export_job_spec(training, request),
         priority="batch",
@@ -610,8 +608,15 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
         raise ExportFailed(f"Checkpoint score export for step {step} is already in progress")
     try:
         with lease_refresh(lease):
-            if not committed.exists():
-                raise ValueError(f"Checkpoint {request.checkpoint_path} was pruned before export started")
+            try:
+                latest = read_latest_checkpoint_step(request.checkpoint_base_path)
+            except FileNotFoundError:
+                latest = 0
+            checkpoint = StoragePath(request.checkpoint_path)
+            if not 0 < step <= latest or not all(
+                (checkpoint / name).exists() for name in (TRAINER_STATE_FILENAME, ROLLOUT_STATE_FILENAME)
+            ):
+                raise ValueError(f"No committed checkpoint at {request.checkpoint_path}")
             _run_export(resolved, command)
             _verify_hf_model_export(export)
     finally:

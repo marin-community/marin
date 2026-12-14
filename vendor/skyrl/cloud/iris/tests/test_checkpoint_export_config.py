@@ -352,14 +352,15 @@ def _write_verified_policy(export: Path) -> None:
     write_local_model_manifest(export)
 
 
-@pytest.mark.parametrize("outcome", ["success", "failure", "terminal-request", "terminal-export"])
+@pytest.mark.parametrize("outcome", ["success", "failure", "terminal-request", "terminal-export", "uncommitted"])
 def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, capsys, outcome):
     checkpoints, stock = tmp_path / "checkpoints", tmp_path / "stock" / "exports"
     for step in (17, 20):
         checkpoint = checkpoints / f"global_step_{step}"
         checkpoint.mkdir(parents=True)
         (checkpoint / "trainer_state.pt").write_bytes(b"complete")
-    (checkpoints / CHECKPOINT_MARKER_FILENAME).write_text("20")
+        (checkpoint / "data.pt").touch()
+    (checkpoints / CHECKPOINT_MARKER_FILENAME).write_text("16" if outcome == "uncommitted" else "20")
     checkpoint = str(checkpoints / "global_step_17")
     document = raw_launch_config()
     run_output = tmp_path / "training-run"
@@ -375,10 +376,12 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         _write_verified_policy(Path(policy_export_path(str(stock), 17)))
     stock_request = export_hf_checkpoint._training_export_request(load_launch_config(training), 17)
     if outcome == "success":
-        Path(score_export_lease_path(checkpoint)).write_text('{"worker_id":"abandoned","timestamp":0}')
+        lease = Path(score_export_lease_path(checkpoint))
+        lease.parent.mkdir()
+        lease.write_text('{"worker_id":"abandoned","timestamp":0}')
 
     def child_export(command, *, stdout):
-        assert outcome != "terminal-export"
+        assert outcome not in ("terminal-export", "uncommitted")
         config = load_launch_config(launch.create_parser().parse_args(command[3:]).config)
         assert config.skyrl.checkpoint_export.step == 17
         assert config.artifacts.export_root == output
@@ -404,6 +407,9 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     )
     if outcome == "failure":
         with pytest.raises(subprocess.CalledProcessError):
+            export_hf_checkpoint.main()
+    elif outcome == "uncommitted":
+        with pytest.raises(ValueError, match="No committed checkpoint"):
             export_hf_checkpoint.main()
     else:
         export_hf_checkpoint.main()
