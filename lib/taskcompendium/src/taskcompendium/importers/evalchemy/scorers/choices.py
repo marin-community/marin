@@ -4,8 +4,10 @@
 """GPQA and MMLU-Pro extraction from Marin's Evalchemy fork.
 
 GPQA's extraction was adapted there from QwenLM/Qwen2.5-Math (Apache-2.0).
-These protocols deliberately differ: GPQA takes the last A-D anywhere, while
-MMLU-Pro prioritizes the first answer marker before its case-sensitive fallback.
+These protocols deliberately differ: GPQA takes the last boxed A-D, else the
+first A-D after the last "answer is" or "choice is", else the last A-D anywhere,
+while MMLU-Pro prioritizes the first answer marker before its case-sensitive
+fallback.
 """
 
 import re
@@ -13,10 +15,28 @@ import re
 from verifyit.adapters.completion import final_text
 from verifyit.grade import Reward, scored
 
+GPQA_ANSWER_TRIGGERS = re.compile("choice is|answer is")
+GPQA_BOXED_LETTER = re.compile(r"\\boxed\{\s*(?:\\text\{)?\(?([A-D])\)?")
+
 
 def extract_gpqa_answer(response: str) -> str:
-    matches = re.findall(r"\b(A|B|C|D)\b", response.upper())
-    answer = matches[-1] if matches else response.strip().strip(".")
+    """Return the last boxed A-D, else the first A-D after the last answer trigger, else the last A-D.
+
+    The prompt asks for the letter in ``\\boxed{}``. Without a box this follows Qwen2.5-Math's
+    ``choice_answer_clean`` minus its few-shot first-paragraph split. With no A-D it returns the
+    stripped text after the last trigger, or the whole stripped reply if no trigger appears.
+    """
+    boxed = GPQA_BOXED_LETTER.findall(response)
+    if boxed:
+        return boxed[-1]
+    parts = GPQA_ANSWER_TRIGGERS.split(response.strip("\n"))
+    after_trigger = len(parts) > 1
+    text = parts[-1].strip("\n").rstrip(".").rstrip("/").strip(" ").lstrip(":")
+    matches = re.findall(r"\b(A|B|C|D)\b", text.upper())
+    if matches:
+        answer = matches[0] if after_trigger else matches[-1]
+    else:
+        answer = text.strip().strip(".")
     return answer.rstrip(".").rstrip("/")
 
 
