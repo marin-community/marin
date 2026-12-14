@@ -1563,6 +1563,8 @@ class Transformer(eqx.Module):
             "margin_min_per_layer": stacked_router_stats["margin_min"],
             "margin_max_per_layer": stacked_router_stats["margin_max"],
         }
+        if captured is not None:
+            router_metrics["replayed_tokens"] = jnp.sum(captured & _flatten_tokens(valid)[:, None], dtype=jnp.int32)
         hidden = self.final_gated_norm(self.final_norm(hidden))
         return hidden, router_metrics
 
