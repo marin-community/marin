@@ -54,8 +54,9 @@ Every finished evaluation attempt records a structured `Outcome` (`graded`, `sub
 | --- | --- | --- | --- | --- |
 | Normal completion (model stops or agent submits) | `GRADED` | Grader score (e.g., `0.0`–`1.0`) | No | Normal completed attempt evaluated by the task's verifier or judge. |
 | Single-turn reply hit `max_tokens` (`stop_reason="length"`) | `GRADED` | Grader score on truncated reply (`0.0` if `final_only` with unclosed reasoning) | No | Exhausting the reply cap is model behavior, not an infrastructure fault; excessive length stops trigger a compliance warning. |
-| Agent hit `total_turn_timeout`, `max_turns`, `max_total_tokens`, or ran out of context | `GRADED` | Grader score on work left in the workspace | No | Stops the agent and preserves completed edits so the verifier scores whatever the agent achieved. |
-| Provider rejected a *later* agent turn's content (HTTP `400`, `413`, `422` after ≥1 completed turn) | `GRADED` | Grader score on completed turns / workspace so far | No | Avoids discarding partial work or retrying an overgrown/invalid conversation. |
+| Agent hit `total_turn_timeout`, `max_turns`, `max_total_tokens`, or ran out of context | `GRADED` | Grader score on work left in the workspace | No | Stops the agent and preserves completed edits so the verifier scores whatever the agent achieved; excessive `total_turn_timeout` stops trigger a compliance warning. |
+| vLLM returned HTTP `400` with the known Pydantic `ValidatorIterator` serialization error during generation, including after a completed agent turn | `INFRA_ERROR` | `None` | Yes, from a fresh attempt | The endpoint failed to serialize the request. The attempt record preserves the provider error body. |
+| Provider rejected a *later* agent turn's content (HTTP `400`, `413`, `422` after ≥1 completed turn, excluding the vLLM serialization error above) | `GRADED` | Grader score on completed turns / workspace so far | No | Avoids discarding partial work or retrying an overgrown/invalid conversation. |
 | Model killed its own Terminus tmux session (`ModelInitiatedTmuxFailure`) or sent unencodable keystrokes (`MalformedModelResponseError`) | `GRADED` | Grader score on work left in the workspace | No | Model-caused termination; the engine grades whatever state remains rather than retrying. |
 | Agent filled task machine disk (`MachineDiskFull`) or broke command capture (`CommandOutputLost`) after startup | `SUBMISSION_FAILURE` | `0.0` | No | The agent corrupted its own sandbox environment; scored as a failed submission. |
 | Output file rejected during capture (`DownloadRejected`, e.g., oversized output) | `SUBMISSION_FAILURE` | `0.0` | No | The model produced an invalid or oversized submission artifact. |
@@ -67,7 +68,7 @@ Every finished evaluation attempt records a structured `Outcome` (`graded`, `sub
 | Verifier/grader infrastructure failure (lost verifier machine, `GRADER_EXIT`, missing/empty/unparseable reward file, LLM judge outage/timeout/incomplete or malformed verdict, or `Outcome.UNAVAILABLE` such as no model response) | `INFRA_ERROR` | `None` | Yes | Grading failed rather than the model's answer; kept unscored and eligible for retry. |
 | Likelihood scoring transport failure (`APIError`, `LikelihoodTransportError`, `TimeoutError`) | `INFRA_ERROR` | `None` | Yes | Transient serving or transport error during log-likelihood scoring. |
 | Unexpected post-start exception (outside `RETRYABLE_ERRORS`) | `INFRA_ERROR` | `None` | Yes (aborts pass if first `8` attempts repeat it) | Isolated unexpected errors retry without losing the pass, while systemic bugs abort early (`RepeatedAttemptError`). |
-| Permanent HTTP 4xx API rejection (`< 500` except `408`, `409`, `429`, incl. auth/404) on a single-turn, likelihood, or agent *first* request | `INFRA_ERROR` (pass aborted immediately) | `None` | No (fails fast) | Signals misconfigured serving, credentials, or request schema that every attempt would repeat. |
+| Permanent HTTP 4xx API rejection on a single-turn, likelihood, or agent *first* request (excludes `408`, `409`, `429`, and the vLLM generation error above) | `INFRA_ERROR` (pass aborted immediately) | `None` | No (fails fast) | Signals misconfigured serving, credentials, or request schema that every attempt would repeat. |
 | Task unsupported by harness (`UnsupportedTask`) or invalid likelihood request (`InvalidLikelihoodRequest`) | `INVALID_TASK` | `None` | No | Task cannot execute under this harness or scorer; recorded once as unscored so retries do not loop. |
 
 ## Retry Budgets, Backoff, and Saved-Response Reuse
@@ -166,8 +167,9 @@ When a benchmark protocol sets `enable_thinking=false` in `chat_template_kwargs`
 <!-- BEGIN GENERATED: runtime:thresholds -->
 | Threshold | Default | When it fires | Source |
 | --- | --- | --- | --- |
-| Reply-cap hit rate | `> 10%` | Flags compliant runs where more than 10% of scored attempts ended at `stop_reason="length"`. | [`schema.py#L24-L34`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/schema.py#L24-L34) |
-| Scored-attempt coverage | `< 95%` | Flags compliant runs where fewer than 95% of selected attempts finished with a scored outcome. | [`schema.py#L24-L34`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/schema.py#L24-L34) |
+| Reply-cap hit rate | `> 10%` | Flags compliant runs where more than 10% of scored attempts ended at `stop_reason="length"`. | [`schema.py#L24-L37`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/schema.py#L24-L37) |
+| Turn-timeout hit rate | `> 10%` | Flags compliant runs where more than 10% of scored attempts ended at `stop_reason="total_turn_timeout"`. | [`schema.py#L24-L37`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/schema.py#L24-L37) |
+| Scored-attempt coverage | `< 95%` | Flags compliant runs where fewer than 95% of selected attempts finished with a scored outcome. | [`schema.py#L24-L37`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/schema.py#L24-L37) |
 | Repeated unexpected errors | `8` attempts | Stops a worker pass early when its first 8 attempts (or all attempts of a smaller pass of at least 2) repeat the same unexpected exception in the same operation. | [`evaluation.py#L173`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L173) |
 <!-- END GENERATED: runtime:thresholds -->
 

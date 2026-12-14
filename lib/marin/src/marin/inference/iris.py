@@ -797,6 +797,7 @@ def prepare_inference(config: RemoteInferenceConfig) -> PreparedInference:
         setup_scripts=[default_setup_script(packages=["marin-core"])],
         env_vars=dict(config.iris.worker_environment.env_vars),
         secrets=dict(config.iris.worker_environment.secrets),
+        secret_refs=list(config.iris.worker_environment.secret_refs),
         secret_behavior=config.iris.worker_environment.secret_behavior,
     )
     try:
@@ -966,8 +967,11 @@ def _run_broker_worker(
 def _child_worker_environment(environment: EnvironmentConfig) -> EnvironmentConfig:
     """Return the environment for an inference job submitted from this task.
 
-    Inherited secrets become an explicit map without ``PARALLEL_API_KEY``, because the child job runs
-    model code that may come from the model repository. A dashboard in that child job has no web search.
+    Inherited plaintext secrets become an explicit map without ``PARALLEL_API_KEY``,
+    and ``secret_behavior`` is forced to ``ISOLATE`` so model-serving workers never
+    inherit ambient OpenBao refs (such as a parent's web-search credentials). Explicit
+    ``environment.secret_refs`` (for example an ``HF_TOKEN`` ref for gated weights)
+    are preserved.
     """
     if environment.secret_behavior is SecretBehavior.ISOLATE:
         return environment

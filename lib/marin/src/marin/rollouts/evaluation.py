@@ -131,7 +131,7 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.12.05"
+EVALUATION_EXECUTION_REVISION = "2026.12.14"
 
 
 # Time for a judge-graded attempt's grading beyond the time its grader declares.
@@ -264,6 +264,16 @@ def _permanent_api_error(error: BaseException | None) -> bool:
 
 def _rejected_request(error: BaseException | None) -> bool:
     return isinstance(error, APIStatusError) and error.status_code in REJECTED_REQUEST_STATUSES
+
+
+def _provider_serialization_failed(error: BaseException | None) -> bool:
+    """Recognize the vLLM preprocessor exception reported as HTTP 400."""
+    return (
+        isinstance(error, APIStatusError)
+        and error.status_code == 400
+        and isinstance(error.body, dict)
+        and error.body.get("message") == "cannot pickle 'pydantic_core._pydantic_core.ValidatorIterator' object"
+    )
 
 
 def _verifier_timed_out(grade: GradeResult) -> bool:
@@ -583,7 +593,11 @@ async def generation_turn(
     selection = operation.response_selection if isinstance(operation, ChatGeneration) else "combine"
     if refusal := turn.metadata.get("refusal"):
         raw_message["refusal"] = refusal
-    content = completion_text(raw_message, turn.stop_reason, selection)
+    graded_message = raw_message
+    if selection != "provider_response" and isinstance(operation, ChatGeneration):
+        # Reasoning parsers leave the template's think/answer separator (`</think>\n\n`) at the start of the content.
+        graded_message = {**raw_message, "content": (raw_message.get("content") or "").lstrip("\n")}
+    content = completion_text(graded_message, turn.stop_reason, selection)
     return dataclasses.replace(
         turn,
         message=(
@@ -643,8 +657,16 @@ def grader_runtime(
 
 
 def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
-    """Task limits over the protocol's; the run supplies only tool-turn and cleanup deadlines."""
-    return run.model_copy(update=operation.limits_for(inputs).model_dump())
+    """Task limits over the protocol's, extending finite model-turn deadlines with the run's."""
+    task = operation.limits_for(inputs)
+    update = task.model_dump()
+    if (
+        task.model_turn_timeout is not None
+        and run.model_turn_timeout is not None
+        and run.model_turn_timeout > task.model_turn_timeout
+    ):
+        update["model_turn_timeout"] = run.model_turn_timeout
+    return run.model_copy(update=update)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1036,13 +1058,17 @@ async def _score_rollout(
             failure_evidence = {"response": cause.response, "response_json": cause.response_json}
         elif isinstance(cause, APIError):
             failure_evidence = {"provider_error": cause.body}
+        provider_serialization_failed = _provider_serialization_failed(cause)
         graded_after_rejection = (
             isinstance(operation, AgentEpisode)
+            and not provider_serialization_failed
             and _rejected_request(cause)
             and any(conversation.steps for conversation in rollout.conversations)
         )
         verifier_ran = graded_after_rejection or error.operation is RolloutOperation.GRADE
-        if isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
+        if provider_serialization_failed:
+            grade = GradeResult(Outcome.INFRA_ERROR, None, "The model endpoint could not serialize the request")
+        elif isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
             failed_attempt = True
             grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"The task machine failed during the episode: {cause}")
         elif isinstance(cause, UnsupportedTask):

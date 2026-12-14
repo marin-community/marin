@@ -5,13 +5,19 @@
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from rigging.cw_oidc import TemporaryS3Credentials, mint_cw_s3_via_openbao
+from rigging.server_auth import VerifiedIdentity
 
 from iris.cluster.config import StorageCredentialsBrokerConfig
+from iris.cluster.controller import reads
+from iris.cluster.controller.auth import TASK_ROLE
+from iris.cluster.controller.db import ControllerDB
+from iris.cluster.types import JobName, is_task_finished
 from iris.rpc import controller_pb2
 from iris.rpc.auth import AuthzAction, authorize
 
@@ -32,11 +38,13 @@ class StorageCredentialMinter(Protocol):
         cw_endpoint: str = "https://api.coreweave.com",
         cw_org_id: str = "208261",
         duration_seconds: int = 3600,
+        sa_token_path: Path = ...,
     ) -> TemporaryS3Credentials: ...
 
 
 @dataclass(frozen=True, slots=True)
 class StorageCredsDependencies:
+    db: ControllerDB
     broker: StorageCredentialsBrokerConfig | None
     minter: StorageCredentialMinter = mint_cw_s3_via_openbao
 
@@ -76,6 +84,7 @@ def mint_storage_credentials_for_user(
             cw_endpoint=broker.cw_object_endpoint,
             cw_org_id=broker.cw_org_id,
             duration_seconds=effective_ttl,
+            sa_token_path=broker.sa_token_path,
         )
     except Exception as exc:
         logger.warning(
@@ -87,6 +96,32 @@ def mint_storage_credentials_for_user(
         raise ConnectError(Code.INTERNAL, f"Failed to mint storage credentials: {exc}") from exc
 
 
+def require_active_task_attempt(db: ControllerDB, identity: VerifiedIdentity) -> JobName:
+    """Refuse a task token unless the attempt it names is active and belongs to its job.
+
+    Task tokens stay valid for 30 days and cannot be revoked, and a finished job's
+    name can be reused. The attempt uid is unique, so checking its state and job
+    ownership bounds how long a task token can mint credentials.
+    """
+    if identity.audience is not None or identity.role != TASK_ROLE or not identity.job_id or not identity.attempt_uid:
+        raise ConnectError(
+            Code.PERMISSION_DENIED,
+            "task token must be bound to an active job_id and attempt_uid",
+        )
+    try:
+        job_id = JobName.from_wire(identity.job_id)
+    except ValueError as error:
+        raise ConnectError(Code.INVALID_ARGUMENT, f"Invalid task token job_id: {error}") from None
+    with db.read_snapshot() as snapshot:
+        attempt = reads.attempt_task_and_state_for_uid(snapshot, identity.attempt_uid)
+    if attempt is None or is_task_finished(attempt[1]) or attempt[0].parent != job_id:
+        raise ConnectError(
+            Code.PERMISSION_DENIED,
+            f"attempt {identity.attempt_uid} is not active for job {job_id}",
+        )
+    return job_id
+
+
 def mint_storage_credentials(
     dependencies: StorageCredsDependencies,
     request: controller_pb2.Controller.MintStorageCredentialsRequest,
@@ -95,6 +130,8 @@ def mint_storage_credentials(
     identity = authorize(AuthzAction.MINT_STORAGE_CREDENTIALS)
     if identity.audience is not None:
         raise ConnectError(Code.PERMISSION_DENIED, "endpoint-scoped token cannot mint storage credentials")
+    if identity.role == TASK_ROLE:
+        require_active_task_attempt(dependencies.db, identity)
 
     creds = mint_storage_credentials_for_user(
         dependencies,

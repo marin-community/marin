@@ -208,7 +208,7 @@ def _retain_terminal_checkpoints(config: DictConfig) -> None:
         return
     latest = terminal_checkpoint_step(root)
     best = best_checkpoint_step(root) if selection == "best" else None
-    selected = latest if best is None else best
+    selected = latest if best is None or best > latest else best
     kept = periodic_checkpoint_steps(root, trainer.get("checkpoint_keep_every"), latest, strict=True)
     if selected > 0:
         kept.add(selected)
@@ -220,7 +220,7 @@ def _retain_terminal_checkpoints(config: DictConfig) -> None:
     elif (newest := max(kept)) != latest:
         # Publish a retained checkpoint before deleting the former marker target.
         checkpoint_io.write_bytes_atomic(str(marker), str(newest).encode())
-    cleanup_old_checkpoints(root, 0, kept | protected)
+    cleanup_old_checkpoints(root, 0, kept | protected, latest_step=latest)
 
 
 def _result(

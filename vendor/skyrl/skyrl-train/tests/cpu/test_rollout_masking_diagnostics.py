@@ -57,7 +57,10 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     )
     payloads = ObjectStorePayloads(str(tmp_path)) if object_store else MemoryPayloads()
     loader = SimpleNamespace(record_disposition=lambda *args: None, observe=lambda judged: {})
-    context = TrainingContext(loader, config, actor, policy, None, None, payloads, rollout_spans=record_diagnostics)
+    context = TrainingContext(
+        loader, config, actor, policy, None, payloads,
+        samples_per_prompt=1, sampling_params={}, rollout_spans=record_diagnostics,
+    )
     # No dispatcher or Ray cluster is needed to read already completed remote work.
     context._failure = asyncio.get_running_loop().create_future()
     await context.publish(1)
@@ -173,7 +176,10 @@ async def test_rejected_trajectory_event_survives_empty_string_fields(delivered_
         record_diagnostics=True,
     )
     loader = SimpleNamespace(record_disposition=lambda *args: None, observe=lambda judged: {})
-    context = TrainingContext(loader, config, actor, policy, None, None, MemoryPayloads(), rollout_spans=True)
+    context = TrainingContext(
+        loader, config, actor, policy, None, MemoryPayloads(),
+        samples_per_prompt=1, sampling_params={}, rollout_spans=True,
+    )
     context._failure = asyncio.get_running_loop().create_future()
     await context.publish(1)
     first, rejected = [await buffer.acquire_lease() for _ in range(2)]
