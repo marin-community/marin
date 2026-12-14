@@ -680,7 +680,11 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
         commands.append(UV_INSTALL_COMMAND)
         commands.extend(sorted(base.uvx_warms))
     if base_ref.startswith(TB2_BASE) and base.system_packages:
-        commands.append("pip3 install --break-system-packages " + " ".join(sorted(base.system_packages.values())))
+        # --ignore-installed: the base's apt packages (pluggy et al) carry no pip
+        # RECORD, so pip's uninstall step would fail the shared build.
+        commands.append(
+            "pip3 install --break-system-packages --ignore-installed " + " ".join(sorted(base.system_packages.values()))
+        )
     if base.interpreter_packages:
         packages = tuple(sorted(base.interpreter_packages.values()))
         if base_ref.startswith(TB2_BASE):
