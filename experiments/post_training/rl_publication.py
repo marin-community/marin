@@ -227,6 +227,8 @@ def build_record(
         evidence.append("Stored RL inputs are unavailable; using the recorded preset.")
     if index is not None and (index.model != table.model or index.preset != inputs.preset_name):
         raise ValueError("Stored preset inputs disagree with the native run index identity")
+    if inputs.allowed_eval_overlap is not None:
+        evidence.append(f"Training overlap was allowed for {inputs.allowed_eval_overlap}.")
     preset = table.by_name[inputs.preset_name]
     if launch.max_steps is None:
         raise ValueError("Stored native max_steps is unavailable")

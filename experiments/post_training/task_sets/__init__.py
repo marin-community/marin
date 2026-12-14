@@ -37,6 +37,8 @@ class TaskSetLock(BaseModel):
     content_sha256: str | None = Field(default=None, pattern=_SHA256)
     sources: dict[str, SourcePin] = {}
     held_out: dict[str, str] = {}
+    development_holdout: str | None = None
+    allowed_eval_overlap: str | None = None
     skip_lists: tuple[str, ...] = ()
     rows: dict[str, NonNegativeInt] = {}
 

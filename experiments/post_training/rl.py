@@ -293,8 +293,15 @@ def build_experiment(
             "candidate tasks use a different development panel (recipe.heldout). "
             "Curate against the default task selection or record its full validation file in recipe.exclusions."
         )
-    if tasks is not None and preset.held_out_tasks is not None:
-        if not _full_validation_exclusions(summary, recipe.selection_artifact(preset.held_out_tasks)):
+    allowed_eval_overlap = None
+    if preset.held_out_tasks is not None:
+        if summary.get("recipe", {}).get("allowed_eval_overlap") == preset.held_out_tasks:
+            if preset.gated:
+                raise click.BadParameter("a gated preset requires an evaluation selection held out from training")
+            allowed_eval_overlap = preset.held_out_tasks
+        elif tasks is not None and not _full_validation_exclusions(
+            summary, recipe.selection_artifact(preset.held_out_tasks)
+        ):
             raise click.BadParameter("candidate tasks must record the full held-out selection in recipe.exclusions")
     initializer = recipe.stored_initializer(init, preset=preset) if init is not None else None
     spec = recipe.run_spec(
@@ -318,6 +325,8 @@ def build_experiment(
         changes["resume"] = resume.model_dump(mode="json", exclude_none=True)
     if sft_preset is not None:
         changes["sft_preset"] = sft_preset
+    if allowed_eval_overlap is not None:
+        changes["allowed_eval_overlap"] = allowed_eval_overlap
     options = RunOptions.from_preset(preset)
     if options != RunOptions.from_preset(table.by_name[preset.name]):
         changes["run_options"] = options.model_dump(mode="json")
@@ -333,6 +342,7 @@ def build_experiment(
         options=options,
         sft_preset=sft_preset,
         preset=preset,
+        allowed_eval_overlap=allowed_eval_overlap,
     )
     runs = []
     for replicate in range(replicates):

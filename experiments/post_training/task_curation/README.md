@@ -20,8 +20,10 @@ membership and reference-model measurements.
 ## Snowball training selections
 
 Snowball and Mochi read the Snowball 100K training lock and the EvalLite
-evaluation lock. The [mixed selection's release record](https://github.com/marin-community/marin/pull/11728)
-includes its run evidence.
+evaluation lock. The historical `snowball-100k-agentic@2026.11.19.2` release
+excludes `eval-lite@2026.11.17.1`. [Build and lock a mixed selection for the target preset](../../../docs/references/task-curation.md#build-for-an-rl-preset)
+to match its current EvalLite pin. See the
+[historical release record](https://github.com/marin-community/marin/pull/11728) for run evidence.
 
 ## Local conversion loop
 

@@ -28,7 +28,7 @@ from marin.rl.skyrl_records import (
     read_stored_skyrl_attempt,
     recorded_launch,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.grading_result import Outcome
@@ -246,6 +246,7 @@ class RunInputs(BaseModel, frozen=True):
     options: RunOptions | None = None
     sft_preset: str | None = None
     evaluation_profiles: tuple[StoredEvaluation, ...] | None = None
+    allowed_eval_overlap: str | None = Field(default=None, exclude_if=lambda release: release is None)
 
 
 def run_inputs(
@@ -259,6 +260,7 @@ def run_inputs(
     options: RunOptions | None = None,
     sft_preset: str | None = None,
     preset: presets.Preset | None = None,
+    allowed_eval_overlap: str | None = None,
 ) -> RunInputs:
     values = recipe.override_document(tuple(settings))
     return RunInputs(
@@ -271,6 +273,7 @@ def run_inputs(
         options=options,
         sft_preset=sft_preset,
         evaluation_profiles=_declared_evaluations(preset) if preset is not None else None,
+        allowed_eval_overlap=allowed_eval_overlap,
     )
 
 
@@ -536,6 +539,7 @@ def read_measurements(
     response_token_counts: set[int | None] = set()
     primary_answers = 0
     for index, evaluation in enumerate(profiles):
+        overlap_allowed = evaluation.held_out and inputs.allowed_eval_overlap is not None
         required_coverage = evaluation.requires_coverage
         recorded_tasks = recorded_task_sets[evaluation.name].task_ids
         recorded_answers = identities[evaluation.name][1]["n_samples_per_prompt"]
@@ -579,7 +583,7 @@ def read_measurements(
                 if statistic in ("mean", "family_mean") or family_slice:
                     final = metric_step == intended_step
                     comparison_digest = None
-                    if final and ids and ids == frozenset(recorded_tasks):
+                    if final and ids and ids == frozenset(recorded_tasks) and not overlap_allowed:
                         comparison_digest = hashlib.sha256(
                             json.dumps(
                                 (

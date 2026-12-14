@@ -16,6 +16,9 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training.mochi_rl import MOCHI
+from experiments.post_training.rl_presets import ModelPresets, Preset
+from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, content_version
 from experiments.post_training.task_curation.campaign import error_chain
 from experiments.post_training.task_curation.driver import corpus_sources, source_key
@@ -48,6 +51,7 @@ from experiments.post_training.task_sets import (
 
 Resolved = tuple[dict, Callable[[str], dict], dict]  # Lock inputs, versioned output fields, and version salt.
 _FILES = (FULL_VALIDATION_FILENAME, VALIDATION_FILENAME, TASK_MANIFEST_FILENAME)
+_MODEL_PRESETS: dict[str, ModelPresets] = {table.model: table for table in (SNOWBALL, MOCHI)}
 
 
 @dataclass(frozen=True)
@@ -59,13 +63,15 @@ class LockRequest:
     directory: Path
     root: StoragePath
     adopt: str | None
+    preset: Preset | None
+    allow_train_on_test: bool
 
 
 def _recipe[Recipe: SelectionRecipe | EvalLiteRecipe](
     name: str, version: str, document: dict, model: type[Recipe]
 ) -> Recipe:
-    if document.keys() & {"name", "version", "parent"}:
-        raise ValueError(f"{name} definition sets name, version or parent")
+    if reserved := document.keys() & {"name", "version", "parent", "allowed_eval_overlap"}:
+        raise ValueError(f"{name} definition sets reserved fields: {', '.join(sorted(reserved))}")
     ignored = ("kind", "held_out_sets") if model is SelectionRecipe else ("kind",)
     fields = {key: value for key, value in document.items() if key not in ignored}
     return canonical_recipe(model.model_validate({**fields, "name": name, "version": version}))
@@ -142,17 +148,50 @@ def _build(step: ArtifactStep, recipe: SelectionRecipe | EvalLiteRecipe, root: S
     return _stored(root, recipe, recipe.version, files)[0]
 
 
+def _preset_selection(recipe: SelectionRecipe, request: LockRequest) -> SelectionRecipe:
+    preset = request.preset
+    if preset is None:
+        return recipe
+    name, _, version = preset.tasks.partition("@")
+    default = request.root / SELECTION_PREFIX / name / version
+    summary = json.loads((default / "summary.json").read_text())
+    heldout = TypeAdapter(tuple[HeldoutSource, ...]).validate_python(summary["recipe"]["heldout"])
+    exclusions = recipe.exclusions
+    if preset.held_out_tasks is not None:
+        evaluation, _, _ = preset.held_out_tasks.partition("@")
+        panel = request.root / SELECTION_PREFIX / evaluation
+        exclusions = tuple(
+            item
+            for item in exclusions
+            if not (
+                (path := StoragePath(item.uri)).parent.parent == panel
+                and path.name in (FULL_VALIDATION_FILENAME, VALIDATION_FILENAME)
+            )
+        )
+    return recipe.model_copy(
+        update={
+            "heldout": heldout,
+            "exclusions": exclusions,
+            "allowed_eval_overlap": preset.held_out_tasks if request.allow_train_on_test else None,
+        }
+    )
+
+
 def _selection(request: LockRequest) -> Resolved:
     name, root, previous, adopt = request.name, request.root, request.previous, request.adopt
-    recipe = _recipe(name, "dev", request.document, SelectionRecipe)
+    recipe = _preset_selection(_recipe(name, "dev", request.document, SelectionRecipe), request)
+    release = request.preset.held_out_tasks if request.preset is not None else None
+    evaluation_name, _, evaluation_version = (release or "").partition("@")
     held_out, adopted_panels = {}, {}
     evaluations = TypeAdapter(tuple[str, ...]).validate_python(request.document.get("held_out_sets", ()))
     if name in evaluations or len(set(evaluations)) != len(evaluations):
         raise ValueError(f"{name} held_out_sets must contain distinct evaluation sets")
-    for evaluation in sorted(evaluations):
+    for evaluation in sorted(set(evaluations) - {evaluation_name}):
         if (lock := read_lock(evaluation, request.directory)).kind != "eval_lite":
             raise ValueError(f"held-out set {evaluation} has kind {lock.kind}. Expected an evaluation set")
         held_out[evaluation] = lock.version
+    if release is not None and not request.allow_train_on_test:
+        held_out[evaluation_name] = evaluation_version
     if adopt is None:
         carried = previous.sources if previous else {}
         pins = _pins(name, set(recipe.sources), request.corpora, carried, population="admitted")
@@ -178,7 +217,10 @@ def _selection(request: LockRequest) -> Resolved:
             if item in recipe.exclusions:
                 continue
             if item.format == PanelFormat.TASK_SPEC and panel in panels and filename == FULL_VALIDATION_FILENAME:
-                held_out[panels.pop(panel)] = item.version
+                evaluation = panels.pop(panel)
+                if evaluation == evaluation_name and item.version != evaluation_version:
+                    raise ValueError(f"Stored recipe excludes {evaluation}@{item.version}, expected {release}")
+                held_out[evaluation] = item.version
                 adopted_panels[panel] = item
             elif item.format == PanelFormat.TASK_DIGEST and panel == skip_root and filename == SKIP_FILENAME:
                 skips = (*skips, item)
@@ -211,7 +253,14 @@ def _selection(request: LockRequest) -> Resolved:
         rows = {"train": built["training_rows"], "skipped": len(skipped)}
         return {"rows": rows, "content_sha256": content_sha256(root / SELECTION_PREFIX / name / version)}
 
-    return {"sources": pins, "held_out": held_out, "skip_lists": [skip.version for skip in skips]}, build, {}
+    inputs = {
+        "sources": pins,
+        "held_out": held_out,
+        "skip_lists": [skip.version for skip in skips],
+        "development_holdout": request.preset.tasks if request.preset is not None else None,
+        "allowed_eval_overlap": recipe.allowed_eval_overlap,
+    }
+    return inputs, build, {}
 
 
 def _eval_lite(request: LockRequest) -> Resolved:
@@ -275,7 +324,15 @@ def lock_problems(directory: Path) -> list[str]:
 
 
 def lock_task_set(
-    name: str, corpora: tuple[str, ...], *, directory: Path, artifact_root: str, day: date, adopt: str | None = None
+    name: str,
+    corpora: tuple[str, ...],
+    *,
+    directory: Path,
+    artifact_root: str,
+    day: date,
+    adopt: str | None = None,
+    for_preset: str | None = None,
+    allow_train_on_test: bool = False,
 ) -> TaskSetLock:
     """Resolve one definition, build it when its inputs changed or adopt a stored build, and write its lock."""
     validate_task_set_name(name)
@@ -289,13 +346,26 @@ def lock_task_set(
         raise ValueError(f"{name} definition must declare kind as one of {sorted(_KINDS)}")
     if adopt is not None and (corpora or (previous is not None and previous.version != adopt)):
         raise ValueError("Adopt requires no corpus and cannot replace a different locked version")
-    request = LockRequest(name, document, corpora, previous, directory, StoragePath(artifact_root), adopt)
+    preset = None
+    if for_preset is not None:
+        model, _, preset_name = for_preset.partition("/")
+        table = _MODEL_PRESETS.get(model)
+        preset = table.by_name.get(preset_name) if table is not None else None
+        if kind != "selection" or preset is None or preset.tasks_input == "forbidden":
+            raise ValueError("--for-preset requires a training selection and a MODEL/PRESET accepting custom tasks")
+    if allow_train_on_test and (preset is None or preset.held_out is None or preset.gated):
+        raise ValueError("--allow-train-on-test requires --for-preset with an ungated preset that evaluates EvalLite")
+    request = LockRequest(
+        name, document, corpora, previous, directory, StoragePath(artifact_root), adopt, preset, allow_train_on_test
+    )
     inputs, build, salt = _KINDS[kind](request)
     identity = {"definition_sha256": canonical_sha256(document), **inputs}
     if adopt is None and previous and previous.model_dump(mode="json", include=set(identity)) == identity:
         click.echo(f"{name}@{previous.version} is up to date")
         return previous
-    version = adopt or content_version({**identity, **salt}, day)
+    version = adopt or content_version(
+        {**{key: value for key, value in identity.items() if value is not None}, **salt}, day
+    )
     lock = TaskSetLock(kind=kind, version=version, **build(version), **identity)
     document = lock.model_dump(mode="json", exclude_defaults=True)
     destination.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
@@ -307,7 +377,11 @@ def lock_task_set(
 @click.argument("name")
 @click.option("--corpus", "corpora", multiple=True)
 @click.option("--adopt", metavar="VERSION", help="Lock an existing stored set after checking its recipe.")
-def main(name: str, corpora: tuple[str, ...], adopt: str | None) -> None:
+@click.option("--for-preset", metavar="MODEL/PRESET", help="Derive holdouts from the target RL preset.")
+@click.option("--allow-train-on-test", is_flag=True, help="Allow overlap with the target preset's EvalLite release.")
+def main(
+    name: str, corpora: tuple[str, ...], adopt: str | None, for_preset: str | None, allow_train_on_test: bool
+) -> None:
     """Build and lock the named RL task set."""
     configure_coreweave_s3()
     if adopt is not None and not CALVER_RE.fullmatch(adopt):
@@ -319,6 +393,8 @@ def main(name: str, corpora: tuple[str, ...], adopt: str | None) -> None:
         artifact_root=CANONICAL_ARTIFACT_ROOT,
         day=datetime.now(UTC).date(),
         adopt=adopt,
+        for_preset=for_preset,
+        allow_train_on_test=allow_train_on_test,
     )
 
 

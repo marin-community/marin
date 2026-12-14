@@ -181,6 +181,8 @@ class SelectionRecipe(BaseModel):
         default_factory=dict, max_length=50, exclude_if=lambda skip: not skip
     )
 
+    allowed_eval_overlap: str | None = Field(default=None, exclude_if=lambda release: release is None)
+
 
 def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
     """Keep the serialized recipe shape of published local-grader selections."""
@@ -191,6 +193,8 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
         fields.pop("released")
     if not recipe.skip:
         fields.pop("skip")
+    if recipe.allowed_eval_overlap is None:
+        fields.pop("allowed_eval_overlap")
     recipe_type = type(recipe)
     return {"__repr__": f"{recipe_type.__module__}.{recipe_type.__qualname__}", "vars": fields}
 
