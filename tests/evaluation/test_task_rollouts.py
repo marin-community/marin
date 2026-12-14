@@ -2769,6 +2769,15 @@ def rotated_corpus(tmp_path):
     return corpus
 
 
+ROTATED_SCORES = {
+    ("<user>x<assistant>", "A"): 0.2,
+    ("<user>x<assistant>", " A"): 0.1,
+    ("<user>y<assistant>", "B"): 0.3,
+    ("<user>x<assistant>", "B"): 0.4,
+    ("<user>y<assistant>", "A"): 0.2,
+}
+
+
 async def run_rotated(corpus, output, run_config, tokenizer, scorer, chat_template=None, thinking_off=None):
     model = run_config.model.model_copy(update={"chat_template": chat_template})
     config = run_config.model_copy(update={"thinking_off_template_kwargs": thinking_off or {}, "model": model})
@@ -2788,15 +2797,7 @@ async def test_user_turn_choice_terms_score_rendered_contexts_and_record_folded_
     tmp_path, run_config, rotated_corpus
 ):
     tokenizer = UserTurnTokenizer()
-    scorer = TableScorer(
-        {
-            ("<user>x<assistant>", "A"): 0.2,
-            ("<user>x<assistant>", " A"): 0.1,
-            ("<user>y<assistant>", "B"): 0.3,
-            ("<user>x<assistant>", "B"): 0.4,
-            ("<user>y<assistant>", "A"): 0.2,
-        }
-    )
+    scorer = TableScorer(ROTATED_SCORES)
     output = str(tmp_path / "results")
     await run_rotated(rotated_corpus, output, run_config, tokenizer, scorer)
 
@@ -2821,15 +2822,7 @@ class DummyPrefixTokenizer(UserTurnTokenizer):
 @pytest.mark.asyncio
 async def test_user_turns_render_with_the_models_thinking_off_arguments(tmp_path, run_config, rotated_corpus):
     tokenizer = UserTurnTokenizer()
-    scorer = TableScorer(
-        {
-            ("<user>x<assistant>", "A"): 0.2,
-            ("<user>x<assistant>", " A"): 0.1,
-            ("<user>y<assistant>", "B"): 0.3,
-            ("<user>x<assistant>", "B"): 0.4,
-            ("<user>y<assistant>", "A"): 0.2,
-        }
-    )
+    scorer = TableScorer(ROTATED_SCORES)
 
     await run_rotated(
         rotated_corpus, str(tmp_path / "results"), run_config, tokenizer, scorer, thinking_off={"effort": "none"}

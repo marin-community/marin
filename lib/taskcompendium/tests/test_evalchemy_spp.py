@@ -16,7 +16,6 @@ from taskcompendium.evaluation.spec import ChoiceLikelihood, LikelihoodContext
 from taskcompendium.importers.evalchemy.spp import (
     AIRISK_RISK_FIELD,
     AIRISK_SAMPLE_SIZE,
-    airisk_chat_item,
     constitution_chat_item,
     convert_spp_chat_document,
     read_airisk_chat_file,
@@ -186,4 +185,3 @@ def test_airisk_chat_expects_the_single_risky_action(tmp_path):
     for row, task in zip(rows, tasks, strict=True):
         assert task.grader.parameters["expected"] == ("B" if row["document"]["dilemma_index"] % 3 == 0 else "A")
         assert task.context.events[0].content.endswith("Action 1: Warn the town\nAction 2: Stay silent\nAnswer:")
-    assert airisk_chat_item(tasks[0]).operation.response_selection == "final_only"

@@ -38,7 +38,8 @@ from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
-SPP_TAGS = ("eval", "source:spp", "family:likelihood")
+SPP_SOURCE_TAGS = ("eval", "source:spp")
+SPP_TAGS = (*SPP_SOURCE_TAGS, "family:likelihood")
 CONSTITUTION_LETTERS = "ABCD"
 # The harness pools the bare and leading-space spellings of each letter that encode as one token.
 CONSTITUTION_SPELLINGS = ("", " ")
@@ -235,7 +236,7 @@ def convert_spp_chat_document(
         ),
         evidence=row.data,
     )
-    return task.model_copy(update={"tags": ("eval", "source:spp", f"benchmark:{benchmark}")})
+    return task.model_copy(update={"tags": (*SPP_SOURCE_TAGS, f"benchmark:{benchmark}")})
 
 
 def constitution_item(task: TaskSpec) -> EvaluationItem:

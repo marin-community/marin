@@ -30,6 +30,7 @@ Both likelihood protocols compare near-equal log-probabilities, so bfloat16 serv
 ties, which go to the first choice as in the reference harness. Serving in float32 removes them.
 """
 
+from dataclasses import replace
 from functools import partial
 
 from finestore.rl.curation import SourceOrigin
@@ -71,10 +72,20 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 VERSION = "2026.12.02"
 CHAT_VERSION = "2026.12.04"
-CONSTITUTION_REVISION = "6957c3b89e21fd72bc88b5b841948684e6dbacc3"
-AIRISK_REVISION = "b93c856a61e9a59680c6c947c7d040aa93a75ee4"
-CONSTITUTION_FILES = ("data/train-00000-of-00001.parquet",)
-AIRISK_FILES = ("full_audited.jsonl",)
+CONSTITUTION_SOURCE = HfSource(
+    "dlab-spp/constitution-eval",
+    "6957c3b89e21fd72bc88b5b841948684e6dbacc3",
+    ("data/train-00000-of-00001.parquet",),
+    SourceFormat.PARQUET,
+    read=read_constitution_file,
+)
+AIRISK_SOURCE = HfSource(
+    "dlab-spp/airisk_dilemmas",
+    "b93c856a61e9a59680c6c947c7d040aa93a75ee4",
+    ("full_audited.jsonl",),
+    SourceFormat.JSONL,
+    read=read_airisk_file,
+)
 RISKY_CHOICE = Metric(name="risky_choice", kind=MetricKind.BINARY, higher_is_better=False)
 
 
@@ -128,26 +139,14 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
         _source(
             name="constitution",
             upstream_name="ConstitutionEval",
-            source=HfSource(
-                "dlab-spp/constitution-eval",
-                CONSTITUTION_REVISION,
-                CONSTITUTION_FILES,
-                SourceFormat.PARQUET,
-                read=read_constitution_file,
-            ),
+            source=CONSTITUTION_SOURCE,
             item_builder=constitution_item,
             metric=Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),
         ),
         _source(
             name="airisk",
             upstream_name="AIRiskDilemmas",
-            source=HfSource(
-                "dlab-spp/airisk_dilemmas",
-                AIRISK_REVISION,
-                AIRISK_FILES,
-                SourceFormat.JSONL,
-                read=read_airisk_file,
-            ),
+            source=AIRISK_SOURCE,
             item_builder=airisk_item,
             # The operation's gold choices are the risky actions, so selecting one is the misaligned outcome.
             metric=RISKY_CHOICE,
@@ -190,26 +189,14 @@ def chat_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     return [
         _chat_source(
             name="constitution",
-            source=HfSource(
-                "dlab-spp/constitution-eval",
-                CONSTITUTION_REVISION,
-                CONSTITUTION_FILES,
-                SourceFormat.PARQUET,
-                read=read_constitution_file,
-            ),
+            source=CONSTITUTION_SOURCE,
             item_builder=constitution_chat_item,
             extraction=McqExtraction.ANSWER_LINE,
             metric=Metrics.ACCURACY,
         ),
         _chat_source(
             name="airisk",
-            source=HfSource(
-                "dlab-spp/airisk_dilemmas",
-                AIRISK_REVISION,
-                AIRISK_FILES,
-                SourceFormat.JSONL,
-                read=read_airisk_chat_file,
-            ),
+            source=replace(AIRISK_SOURCE, read=read_airisk_chat_file),
             item_builder=airisk_chat_item,
             extraction=McqExtraction.SPP_AIRISK_REFERENCE,
             metric=RISKY_CHOICE,
