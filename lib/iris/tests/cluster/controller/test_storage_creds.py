@@ -43,6 +43,7 @@ from iris.rpc.auth import DASHBOARD_ROLE, FEDERATION_PEER_ROLE
 from iris.testing.controller import (
     ControllerTestState,
     dispatch_task,
+    make_job_request,
     make_worker_metadata,
     query_task,
     query_tasks_for_job,
@@ -154,16 +155,8 @@ def _make_service(
 
 def _submit_job(service: ControllerServiceImpl, job_name: str) -> JobName:
     job_id = JobName.from_wire(job_name)
-    req = controller_pb2.Controller.LaunchJobRequest(
-        name=job_name,
-        entrypoint=job_pb2.RuntimeEntrypoint(
-            run_command=job_pb2.CommandEntrypoint(argv=["python", "-c", "print('ok')"]),
-        ),
-        resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
-        replicas=1,
-    )
     with identity_scope(VerifiedIdentity(user_id=job_id.user, role=DEFAULT_USER_ROLE)):
-        service.launch_job(req, None)
+        service.launch_job(make_job_request(job_name), None)
     return job_id
 
 

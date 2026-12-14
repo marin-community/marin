@@ -10,10 +10,10 @@ from typing import Protocol
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from rigging.cw_oidc import DEFAULT_K8S_SA_TOKEN_PATH, TemporaryS3Credentials, mint_cw_s3_via_openbao
+from rigging.cw_oidc import TemporaryS3Credentials, mint_cw_s3_via_openbao
 from rigging.server_auth import VerifiedIdentity
 
-from iris.cluster.config import OPENBAO_SA_TOKEN_PATH, StorageCredentialsBrokerConfig
+from iris.cluster.config import StorageCredentialsBrokerConfig
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import TASK_ROLE
 from iris.cluster.controller.db import ControllerDB
@@ -84,7 +84,7 @@ def mint_storage_credentials_for_user(
             cw_endpoint=broker.cw_object_endpoint,
             cw_org_id=broker.cw_org_id,
             duration_seconds=effective_ttl,
-            sa_token_path=OPENBAO_SA_TOKEN_PATH if broker.k8s_auth_audience else DEFAULT_K8S_SA_TOKEN_PATH,
+            sa_token_path=broker.sa_token_path,
         )
     except Exception as exc:
         logger.warning(

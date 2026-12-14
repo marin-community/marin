@@ -28,7 +28,12 @@ from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, field_validator, model_validator
-from rigging.cw_oidc import DEFAULT_CW_OBJECT_ENDPOINT, DEFAULT_CW_ORG_ID, DEFAULT_CW_TTL_SECONDS
+from rigging.cw_oidc import (
+    DEFAULT_CW_OBJECT_ENDPOINT,
+    DEFAULT_CW_ORG_ID,
+    DEFAULT_CW_TTL_SECONDS,
+    DEFAULT_K8S_SA_TOKEN_PATH,
+)
 from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.secrets import (
     as_secret_spec,
@@ -686,6 +691,11 @@ class StorageCredentialsBrokerConfig(_Config):
     default_oidc_role: str = "cw-task-user"
     user_oidc_roles: dict[str, str] = Field(default_factory=dict)
     ttl_seconds: int = DEFAULT_CW_TTL_SECONDS
+
+    @property
+    def sa_token_path(self) -> Path:
+        """Service account token that the broker logs in to OpenBao with."""
+        return OPENBAO_SA_TOKEN_PATH if self.k8s_auth_audience else DEFAULT_K8S_SA_TOKEN_PATH
 
     @field_validator("ttl_seconds")
     @classmethod
