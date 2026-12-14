@@ -2819,16 +2819,29 @@ class DummyPrefixTokenizer(UserTurnTokenizer):
         return super().encode(text, add_special_tokens=add_special_tokens)
 
 
+class ReasoningTemplateTokenizer(UserTurnTokenizer):
+    def apply_chat_template(self, conversation, *, tokenize, add_generation_prompt, effort="high", **kwargs):
+        # Like a reasoning model's template, the generation prompt opens a thinking block unless effort is "none".
+        rendered = super().apply_chat_template(
+            conversation, tokenize=tokenize, add_generation_prompt=add_generation_prompt, **kwargs
+        )
+        return rendered if effort == "none" else rendered + "<think>"
+
+
 @pytest.mark.asyncio
 async def test_user_turns_render_with_the_models_thinking_off_arguments(tmp_path, run_config, rotated_corpus):
-    tokenizer = UserTurnTokenizer()
     scorer = TableScorer(ROTATED_SCORES)
 
     await run_rotated(
-        rotated_corpus, str(tmp_path / "results"), run_config, tokenizer, scorer, thinking_off={"effort": "none"}
+        rotated_corpus,
+        str(tmp_path / "results"),
+        run_config,
+        ReasoningTemplateTokenizer(),
+        scorer,
+        thinking_off={"effort": "none"},
     )
 
-    assert tokenizer.template_kwargs == [{"effort": "none"}] * 5
+    assert {context for context, _ in scorer.calls} == {"<user>x<assistant>", "<user>y<assistant>"}
 
 
 class ServedTemplateTokenizer(UserTurnTokenizer):
