@@ -169,6 +169,7 @@ def _benchmark_summary(
     attempts: dict[tuple[str, str, int], dict],
     samples: dict[tuple[str, str], dict],
     results_path: str,
+    primary_trials: dict[tuple[str, str, int], tuple[float, float]] | None,
 ) -> dict[str, float]:
     """Reduce one benchmark's declared metrics, with standard errors, per-group scores and length stops."""
     log_likelihoods = {metric.name for metric in protocol.likelihood_metrics if metric.scoring == "log_likelihood"}
@@ -186,7 +187,7 @@ def _benchmark_summary(
     group_values = defaultdict(lambda: defaultdict(list))
     stop_reasons: list[str | None] = []
     group_stop_reasons: defaultdict[str, list[str | None]] = defaultdict(list)
-    for attempt in attempts.values():
+    for key, attempt in attempts.items():
         if attempt["dataset"] not in datasets or attempt["outcome"] not in SCORED_OUTCOMES:
             continue
         sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
@@ -215,6 +216,8 @@ def _benchmark_summary(
             weight = weights.get(metric.name, 1) if protocol.summary is SummaryKind.WEIGHTED_MEAN else 1
             if weight <= 0:
                 raise ValueError(f"Non-positive metric weight for {metric.name}")
+            if primary_trials is not None and metric.name == protocol.primary_metric:
+                primary_trials[key] = (value, weight)
             datum = (attempt["dataset"] + ":" + attempt["source_row"], value, weight)
             values[metric.name].append(datum)
             for group, label in sample_groups.items():
@@ -322,9 +325,10 @@ class BenchmarkScores:
     datasets: tuple[str, ...]
     metrics: dict[str, float]
     coverage: TaskCoverage
+    primary_trials: dict[tuple[str, str, int], tuple[float, float]] | None = None
 
 
-def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
+def benchmark_scores(reader: ReadView, *, include_trials: bool = False) -> dict[str, BenchmarkScores]:
     """Reduce each benchmark's declared metrics over the latest finished attempt per logical trial.
 
     Each metric is reduced with its protocol's summary kind. The archive must hold a run descriptor.
@@ -348,11 +352,13 @@ def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
             other = protocols[dataset]
             if other.model_dump() != protocol.model_dump():
                 raise ValueError(f"Inconsistent summary protocols for benchmark {name}")
+        primary_trials = {} if include_trials else None
         scores[name] = BenchmarkScores(
             protocol,
             tuple(datasets),
-            _benchmark_summary(protocol, datasets, attempts, samples, reader.root),
+            _benchmark_summary(protocol, datasets, attempts, samples, reader.root, primary_trials),
             coverage[name],
+            primary_trials,
         )
     return scores
 

@@ -169,9 +169,13 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, mon
     assert agent_launch.max_concurrent == len(agent_launch.evals)
 
     launch_secrets = set()
+    launched_settings = {}
 
     def capture_launch(batch, _client):
         launch_secrets.update(ref.removeprefix("secret:") for spec in batch.secret_env.values() for ref in spec)
+        launched_settings.update(
+            (item.identity.eval_ref.name, item.identity.eval_ref.curated.settings) for item in batch.evaluations
+        )
         return SimpleNamespace(
             group_id="mini", records_prefix=str(tmp_path), evaluations=(), job=SimpleNamespace(wait=wait)
         )
@@ -193,10 +197,15 @@ def test_mini_resolves_two_servers_and_the_exported_policy(tmp_path, family, mon
         fast = materialized_config(step, str(tmp_path))
         assert tuple(entry.name for entry in fast.evals) == tuple(entry.name for entry in original.evals)
         assert all(0 < len(entry.run.source_rows) <= 12 for entry in fast.evals)
-        assert all(entry.run.max_attempts == 1 and entry.run.max_tokens <= 8192 for entry in fast.evals)
+        assert all(entry.run.max_attempts == 1 and entry.run.max_tokens <= 32_768 for entry in fast.evals)
         if step is checkpoint_agent:
             by_name = {entry.name: entry for entry in fast.evals}
             assert len(by_name["tb2"].run.source_rows) == len(by_name["ot-tblite"].run.source_rows) == 5
             assert all(entry.run.agent_timeout == 900 for entry in fast.evals)
         step.run(fast)
+        assert all(
+            (launched_settings[entry.name].agent_timeout, launched_settings[entry.name].max_attempts)
+            == (900 if step is checkpoint_agent else None, 1)
+            for entry in fast.evals
+        )
     assert waits == [19800] * 4 + [2700] * 2

@@ -19,7 +19,7 @@ from time import monotonic
 from connectrpc.errors import ConnectError
 from evalrecords.records import RLAttemptRef, RunStatus, read_record, record_path
 from evalrecords.rollout_attempts import RUN_OBJECT
-from evalrecords.rollout_results import benchmark_scores
+from evalrecords.rollout_results import benchmark_scores, terminal_attempts
 from finestore.reader import ReadView
 from finestore.rl.run_records import AttemptRecord, LaunchState
 from iris.client.client import iris_ctx
@@ -28,7 +28,7 @@ from marin.rl.skyrl import ArtifactHfModel, run_skyrl_cpu, skyrl_cpu_command
 from marin.rl.skyrl_records import attempt_owned_by, read_stored_skyrl_attempt
 from rigging.filesystem.step_status import STATUS_SUCCESS, read_step_status
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.grading_result import Outcome
+from taskcompendium.grading_result import Outcome, judge_provider_unavailable
 
 from experiments.evaluation.pipeline import EVALUATION_SUBMISSION_FILE, EvaluationResult
 from experiments.post_training.rl_mini import (
@@ -44,7 +44,34 @@ _MIN_TRIAL_COVERAGE = 0.8
 logger = logging.getLogger(__name__)
 
 
-def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str) -> dict:
+def _excused_outages(reader: ReadView) -> int:
+    blobs = [
+        attempt["result_blob"]
+        for attempt in terminal_attempts(reader).values()
+        if attempt["outcome"] == Outcome.INFRA_ERROR and attempt["result_blob"]
+    ]
+    excused = 0
+    for blob in reader.read_blobs(blobs).values():
+        raw = json.loads(blob)
+        failure, grade = raw.get("failure") or {}, raw.get("grade") or {}
+        operation = failure.get("operation")
+        if (
+            operation == "start"
+            or (
+                operation == "model"
+                and failure.get("exception_type") in {"APIConnectionError", "RateLimitError", "InternalServerError"}
+            )
+            or (
+                operation in (None, "grade")
+                and not grade.get("failure")
+                and judge_provider_unavailable(grade.get("detail"))
+            )
+        ):
+            excused += 1
+    return excused
+
+
+def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str, *, rank: bool = False) -> dict:
     """Read mini-lite primary metrics and their scoring provenance."""
     generation = _read_json(StoragePath(export_path) / "generation_config.json")
     defaults = {name: generation.get(name) for name in ("temperature", "top_p")}
@@ -71,7 +98,7 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str) -> d
             reader = ReadView(record.results_path)
             if record.status is not RunStatus.SUCCEEDED and reader.read_blob(RUN_OBJECT) is None:
                 continue
-            (benchmark,) = benchmark_scores(reader).values()
+            (benchmark,) = benchmark_scores(reader, include_trials=rank).values()
             metric = benchmark.protocol.primary_metric
             value = benchmark.metrics.get(metric)
             if value is None or not math.isfinite(value):
@@ -80,6 +107,7 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str) -> d
             expected = len(curated.settings.source_rows) * benchmark.protocol.trials.count
             counts = benchmark.coverage.model_dump(include={"n_scored", "n_attempted"})
             infra_errors = benchmark.coverage.errors.get(Outcome.INFRA_ERROR, 0)
+            excused = _excused_outages(reader) if infra_errors else 0
             scores[name] = dict(
                 run_id=run_id,
                 record_path=path,
@@ -87,15 +115,19 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str) -> d
                 value=value,
                 n_expected=expected,
                 n_infra_errors=infra_errors,
+                n_excused_outages=excused,
+                length_stop_fraction=benchmark.metrics.get("length_stop_fraction"),
                 **counts,
             )
-            if attempted == expected > 0 and (
-                (record.status is RunStatus.SUCCEEDED and scored == expected)
-                or (0 < infra_errors == expected - scored and scored >= _MIN_TRIAL_COVERAGE * expected)
-            ):
+            if rank:
+                assert benchmark.primary_trials is not None
+                scores[name]["trial_scores"] = {
+                    json.dumps(key): observation for key, observation in benchmark.primary_trials.items()
+                }
+            if attempted == expected > 0 and scored >= _MIN_TRIAL_COVERAGE * expected and scored + excused == expected:
                 eligible[name] = value
     pooled = mean(eligible.values()) if len(eligible) == len(MINI_LITE_EVALUATIONS) else None
-    identity = (settings, defaults, _MIN_TRIAL_COVERAGE)
+    identity = (settings, defaults)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest() if settings else None
     return dict(
         scores=scores,
@@ -153,28 +185,49 @@ def _read_scores(root: StoragePath) -> list[dict]:
 
 
 def _write_best(root: StoragePath, scores: list[dict], settings_key: str | None = None) -> None:
-    scored = [row for row in scores if row.get("settings_key") and row.get("pooled_score") is not None]
+    scored = [
+        row
+        for row in scores
+        if row.get("settings_key")
+        and row.get("pooled_score") is not None
+        and all(row.get("scores", {}).get(name, {}).get("trial_scores") for name in MINI_LITE_EVALUATIONS)
+    ]
     if settings_key is None:
         latest = max(scored, key=lambda row: row["step"], default={})
-        settings_key = _read_json(root / "best.json").get("settings_key") or latest.get("settings_key")
-    best = max(
-        (row for row in scored if row["settings_key"] == settings_key),
-        key=lambda row: (row["pooled_score"], -row["step"]),
-        default=None,
+        previous = _read_json(root / "best.json").get("settings_key")
+        settings_key = previous if any(row["settings_key"] == previous for row in scored) else latest.get("settings_key")
+    candidates = [row for row in scored if row["settings_key"] == settings_key]
+    if not candidates:
+        return
+    means = [[] for _ in candidates]
+    common_counts = {}
+    for name in MINI_LITE_EVALUATIONS:
+        trials = [row["scores"][name]["trial_scores"] for row in candidates]
+        common = sorted(set.intersection(*(set(row) for row in trials)))
+        if not common:
+            return
+        common_counts[name] = len(common)
+        for metrics, row in zip(means, trials, strict=True):
+            observations = [row[key] for key in common]
+            metrics.append(
+                math.fsum(value * weight for value, weight in observations)
+                / math.fsum(weight for _, weight in observations)
+            )
+    best, score = max(zip(candidates, map(mean, means), strict=True), key=lambda pair: (pair[1], -pair[0]["step"]))
+    choice = {name: best[name] for name in ("step", "attempt_id", "export_path", "settings_key")}
+    choice.update(
+        pooled_score=score,
+        common_trials=common_counts,
+        score_path=str(root / best["attempt_id"] / f"{best['step']}.json"),
     )
-    if best is not None:
-        choice = {name: best[name] for name in ("step", "attempt_id", "export_path", "pooled_score", "settings_key")}
-        choice["score_path"] = str(root / best["attempt_id"] / f"{best['step']}.json")
-        (root / "best.json").write_text(json.dumps(choice))
+    (root / "best.json").write_text(json.dumps(choice))
 
 
-def _record_step(root: StoragePath, candidate: dict, *, rank: bool = True) -> None:
+def _record_step(root: StoragePath, candidate: dict) -> None:
     path = root / candidate["attempt_id"] / f"{candidate['step']}.json"
     if candidate.get("pooled_score") is not None or _read_json(path).get("pooled_score") is None:
         path.parent.mkdirs()
         path.write_text(json.dumps(candidate))
-    if rank:
-        _write_best(root, _read_scores(root), candidate.get("settings_key"))
 
 
 def _run_native(attempt: AttemptRecord, module: str, *args: str, config_flag: str = "--launch-config") -> str:
@@ -198,21 +251,18 @@ def _prune_after_scoring(output: str, coordinator: str) -> None:
 
 @contextmanager
 def record_mini_round(
-    export_root: str,
+    root: StoragePath,
     attempt_id: str,
     step: int,
     export_path: str,
     evaluations: Sequence[ArtifactStep[EvaluationResult]],
     *,
-    rank: bool = True,
+    rank: bool = False,
 ) -> Iterator[None]:
     """Persist an incomplete score before evaluation and collect finished artifacts on exit."""
-    root = checkpoint_scores_path(export_root)
-    if not rank:
-        root /= "final"
     candidate = dict(attempt_id=attempt_id, step=step, export_path=export_path)
     started = monotonic()
-    _record_step(root, dict(candidate, seconds=0, **mini_lite_scores((), export_path)), rank=rank)
+    _record_step(root, dict(candidate, seconds=0, **mini_lite_scores((), export_path, rank=rank)))
     try:
         yield
     finally:
@@ -225,9 +275,10 @@ def record_mini_round(
                 with suppress(FileNotFoundError):
                     submitted = (StoragePath(path) / EVALUATION_SUBMISSION_FILE).read_text()
                     results.append(EvaluationResult.model_validate_json(submitted))
-        _record_step(
-            root, dict(candidate, seconds=monotonic() - started, **mini_lite_scores(results, export_path)), rank=rank
-        )
+        score = mini_lite_scores(results, export_path, rank=rank)
+        _record_step(root, dict(candidate, seconds=monotonic() - started, **score))
+        if rank and score["pooled_score"] is not None:
+            _write_best(root, _read_scores(root), score["settings_key"])
 
 
 def _score_checkpoint(
@@ -252,7 +303,7 @@ def _score_checkpoint(
         source, serving_key, "checkpoint", federated_cluster=config["iris"]["cluster"], rl_attempt=reference
     )
     evaluations = [replace(evaluation, output_path_prefix=str(score_dir)) for evaluation in steps]
-    with record_mini_round(config["artifacts"]["export_root"], attempt.attempt_id, step, export_path, evaluations):
+    with record_mini_round(score_dir.parent, attempt.attempt_id, step, export_path, evaluations, rank=True):
         if not cancelled.is_set():
             run(*evaluations, max_concurrent=len(evaluations))
 

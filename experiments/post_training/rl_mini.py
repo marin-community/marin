@@ -27,6 +27,7 @@ MINI_VERSION = "2026.11.30"
 # Two serial groups of either mini fit within the 12-hour storage key lifetime.
 MINI_TIMEOUT_SECONDS = 5 * 3600 + 1800
 CHECKPOINT_MINI_TIMEOUT_SECONDS = 45 * 60
+CHECKPOINT_MINI_MAX_TOKENS = 32_768
 MINI_CONFIG_DIR = Path(__file__).resolve().parents[1] / "evaluation/configs/mini_2026_11_30"
 MINI_LITE_EVALUATIONS = (
     "gpqa-diamond",
@@ -62,7 +63,7 @@ def _checkpoint_selection(evaluation: EvaluationSelection, *, agent: bool) -> Ev
     run = evaluation.run.model_copy(
         update={
             "source_rows": evaluation.run.source_rows[:rows],
-            "max_tokens": min(evaluation.run.max_tokens or 8192, 8192),
+            "max_tokens": min(evaluation.run.max_tokens or CHECKPOINT_MINI_MAX_TOKENS, CHECKPOINT_MINI_MAX_TOKENS),
             "agent_timeout": 15 * 60 if agent else None,
             "max_attempts": 1,
         }

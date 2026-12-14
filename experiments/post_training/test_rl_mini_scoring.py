@@ -89,9 +89,22 @@ def _publish_result(step, run_ids, *, submitted_only=False):
 
 
 @pytest.mark.parametrize(
-    ("second_scored", "infra_errors", "expected"), [(5, 0, 0.5), (4, 1, 0.5), (4, 0, None), (3, 2, None), (0, 0, None)]
+    ("second_scored", "infra_errors", "failure", "expected"),
+    [
+        (5, 0, None, 0.5),
+        (4, 1, "machine", 0.5),
+        (4, 1, "provider", 0.5),
+        (4, 1, "judge", 0.5),
+        (4, 1, "grader", None),
+        (4, 1, "timeout", None),
+        (4, 0, None, None),
+        (3, 2, "machine", None),
+        (0, 0, None, None),
+    ],
 )
-def test_final_mini_lite_score_ranks_covered_results(tmp_path, monkeypatch, second_scored, infra_errors, expected):
+def test_final_mini_lite_score_ranks_covered_results(
+    tmp_path, monkeypatch, second_scored, infra_errors, failure, expected
+):
     monkeypatch.setattr(rl_mini_scoring, "MINI_LITE_EVALUATIONS", ("short", "long"))
     records, benchmarks = {}, {}
     for name, value, scored, declared in (
@@ -110,10 +123,11 @@ def test_final_mini_lite_score_ranks_covered_results(tmp_path, monkeypatch, seco
         benchmarks[name] = {
             name: SimpleNamespace(
                 protocol=SimpleNamespace(primary_metric="accuracy", trials=SimpleNamespace(count=declared)),
-                metrics={"accuracy": value, "secondary": 1 - value} if scored else {},
+                metrics={"accuracy": value, "length_stop_fraction": 0.25} if scored else {},
                 coverage=TaskCoverage(
                     n_scored=scored, n_attempted=declared, errors={"infra_error": infra_errors if name == "long" else 0}
                 ),
+                primary_trials={(name, str(row), 0): (value, 1) for row in range(scored)},
             ),
         }
     monkeypatch.setattr(rl_mini_scoring, "record_path", lambda _prefix, name: name)
@@ -122,10 +136,25 @@ def test_final_mini_lite_score_ranks_covered_results(tmp_path, monkeypatch, seco
         rl_mini_scoring,
         "ReadView",
         lambda path: SimpleNamespace(
-            path=path, read_blob=lambda _: None if path == "long" and not second_scored else b"{}"
+            path=path,
+            read_blob=lambda _: None if path == "long" and not second_scored else b"{}",
+            read_blobs=lambda names: {name: json.dumps(evidence) for name in names},
         ),
     )
-    monkeypatch.setattr(rl_mini_scoring, "benchmark_scores", lambda reader: benchmarks[reader.path])
+    evidence = {
+        "machine": {"failure": {"operation": "start"}},
+        "provider": {"failure": {"operation": "model", "exception_type": "APIConnectionError"}},
+        "judge": {"grade": {"detail": {"transport_attempts": [{"outcome": "failed", "status": 503}]}}},
+        "grader": {"grade": {"failure": "missing_reward"}},
+        "timeout": {"failure": {"operation": "model", "exception_type": "TimeoutError"}},
+        None: {},
+    }[failure]
+    monkeypatch.setattr(
+        rl_mini_scoring,
+        "terminal_attempts",
+        lambda _reader: {index: {"outcome": "infra_error", "result_blob": str(index)} for index in range(infra_errors)},
+    )
+    monkeypatch.setattr(rl_mini_scoring, "benchmark_scores", lambda reader, **_: benchmarks[reader.path])
     export_root = str(tmp_path / "exports")
     score_root = checkpoint_scores_path(export_root)
     evaluation = ArtifactStep.adopt("eval", "fixture-dev", str(tmp_path / "eval"), kind=EvaluationResult, read_only=True)
@@ -140,11 +169,12 @@ def test_final_mini_lite_score_ranks_covered_results(tmp_path, monkeypatch, seco
         policy = Path(policy_export_path(export_root, step))
         policy.mkdir(parents=True, exist_ok=True)
         (policy / "generation_config.json").write_text(json.dumps({"temperature": temperature, "top_p": 0.95}))
-        path = (score_root if rank else score_root / "final") / "a123" / f"{step}.json"
+        root = score_root if rank else score_root / "final"
+        path = root / "a123" / f"{step}.json"
         timeout = pytest.raises(TimeoutError) if interrupted else nullcontext()
         with (
             timeout,
-            rl_mini_scoring.record_mini_round(export_root, "a123", step, str(policy), (evaluation,), rank=rank),
+            rl_mini_scoring.record_mini_round(root, "a123", step, str(policy), (evaluation,), rank=rank),
         ):
             if interrupted:
                 assert json.loads(path.read_text())["status"] == "incomplete"
@@ -155,17 +185,21 @@ def test_final_mini_lite_score_ranks_covered_results(tmp_path, monkeypatch, seco
     scores = final["scores"]
     assert scores["short"]["value"] == 1
     assert scores["short"]["record_path"] == "short"
+    assert scores["short"]["length_stop_fraction"] == 0.25
     assert final["sampling_defaults"] == {"temperature": 0.6, "top_p": 0.95}
-    assert final["min_trial_coverage"] == 0.8
     assert set(scores) == ({"short", "long"} if second_scored else {"short"})
     if second_scored:
         assert scores["long"]["n_infra_errors"] == infra_errors
+        assert scores["long"]["n_excused_outages"] == (
+            infra_errors if failure in {"machine", "provider", "judge"} else 0
+        )
     assert final["pooled_score"] == expected
     assert final["status"] == ("complete" if expected is not None else "incomplete")
     best = score_root / "best.json"
     assert best.exists() == (expected is not None)
     if expected is not None:
         benchmarks["short"]["short"].metrics["accuracy"] = 0.5
+        benchmarks["short"]["short"].primary_trials[("short", "0", 0)] = (0.5, 1)
         assert score(26)["settings_key"] == final["settings_key"]
         assert json.loads(best.read_text())["step"] == 25
         judge_settings.judge = judge_settings.judge.model_copy(
@@ -194,14 +228,43 @@ def test_final_mini_lite_score_ranks_covered_results(tmp_path, monkeypatch, seco
         assert not (score_root / "final" / "best.json").exists()
 
 
+def test_best_checkpoint_compares_only_shared_trials(tmp_path, monkeypatch):
+    monkeypatch.setattr(rl_mini_scoring, "MINI_LITE_EVALUATIONS", ("benchmark",))
+    root = checkpoint_scores_path(str(tmp_path / "exports"))
+    for step, raw_mean, values in ((5, 0.4, (1, 1, 0, 0, 0)), (10, 0.5, (1, 1, 0, 0))):
+        rl_mini_scoring._record_step(
+            root,
+            dict(
+                step=step,
+                attempt_id="a123",
+                pooled_score=raw_mean,
+                export_path=f"fixture/{step}",
+                settings_key="fixture",
+                scores={"benchmark": {"trial_scores": {str(row): [value, 1] for row, value in enumerate(values)}}},
+            ),
+        )
+
+    rl_mini_scoring._write_best(root, rl_mini_scoring._read_scores(root))
+    best = json.loads((root / "best.json").read_text())
+    assert (best["step"], best["pooled_score"], best["common_trials"]) == (5, 0.5, {"benchmark": 4})
+
+
 def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_path, monkeypatch):
+    monkeypatch.setattr(rl_mini_scoring, "MINI_LITE_EVALUATIONS", ("fixture",))
     export_root = str(tmp_path / "exports")
     marker = tmp_path / LATEST_CHECKPOINT_FILE
     marker.write_text("9")
     score_dir = Path(str(checkpoint_scores_path(export_root) / "a123"))
     score_dir.mkdir(parents=True)
     best = score_dir.parent / "best.json"
-    older = dict(step=4, attempt_id="a123", pooled_score=0.3, export_path="fixture/older", settings_key="fixture")
+    older = dict(
+        step=4,
+        attempt_id="a123",
+        pooled_score=0.3,
+        export_path="fixture/older",
+        settings_key="fixture",
+        scores={"fixture": {"trial_scores": {"row": [0.3, 1]}}},
+    )
     (score_dir / "4.json").write_text(json.dumps(older))
     config = {
         "run": {"id": "training", "attempt_id": "a123", "coordinator_iris_job_id": COORDINATOR},
@@ -258,9 +321,11 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
             scored.append(job.rl_attempt.step)
             _publish_result(step, (str(job.rl_attempt.step),))
 
-    def score(launches, _export_path):
+    def score(launches, _export_path, *, rank):
+        assert rank
         pooled = {"20": 0.8, "25": 0.4}[launches[0].run_ids[0]] if launches else None
-        return dict(scores={}, pooled_score=pooled, settings_key="fixture")
+        scores = {"fixture": {"trial_scores": {"row": [pooled, 1]}}} if pooled is not None else {}
+        return dict(scores=scores, pooled_score=pooled, settings_key="fixture")
 
     monkeypatch.setattr(rl_mini_scoring, "run_skyrl_cpu", export)
     monkeypatch.setattr(rl_mini_scoring, "run", evaluate)
@@ -278,6 +343,7 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
         "step": 20,
         "attempt_id": "a123",
         "pooled_score": 0.8,
+        "common_trials": {"fixture": 1},
         "export_path": policy_export_path(export_root, 20),
         "settings_key": "fixture",
         "score_path": str(score_dir / "20.json"),

@@ -103,6 +103,7 @@ from experiments.post_training.rl_measurements import (
 )
 from experiments.post_training.task_curation.selection import FULL_VALIDATION_FILENAME, PanelFormat
 from experiments.post_training.task_sets import task_set_ref
+from vendor.skyrl.marinskyrl.checkpoint_paths import checkpoint_scores_path
 
 _WANDB_ENTITY_ENV = "WANDB_ENTITY"
 _PUBLICATION_POLL_SECONDS = 60
@@ -969,12 +970,12 @@ def _run_command(
                                 continue
                             scoring.enter_context(
                                 record_mini_round(
-                                    str(StoragePath(step.path(prefix)) / EXPORTS_SUBDIRECTORY),
+                                    checkpoint_scores_path(str(StoragePath(step.path(prefix)) / EXPORTS_SUBDIRECTORY))
+                                    / "final",
                                     attempt.attempt_id,
                                     attempt.global_step,
                                     attempt.hf_model_uri,
                                     [evaluation for evaluation in minis if step in evaluation.deps],
-                                    rank=False,
                                 )
                             )
                     build_artifacts(*following, max_concurrent=max_concurrent)

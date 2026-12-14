@@ -554,13 +554,16 @@ Add `--mini full` or `--mini lite` to score a Snowball or Mochi RL export using 
 Lite keeps the original rows and settings for its selected evaluations. Both use the OpenRouter and Daytona evaluation keys.
 
 `--mini-during-run` requires periodic checkpoints and `--export latest`. It scores up to 12 pinned rows per lite
-evaluation, bounded by each agent evaluation's trial concurrency. It uses a single pass and a 15-minute agent budget.
+evaluation, bounded by each agent evaluation's trial concurrency. It allows up to 32,768 tokens per reply,
+uses a single pass and caps the agent budget at 15 minutes. Each score records the fraction of graded trials
+that stopped at the token limit when the archive has stop reasons.
 The final checkpoint's full mini writes its lite score to `checkpoint-scores/final/<attempt>/<step>.json`. A failed
 full mini runs again when you relaunch. During-training scores go to `checkpoint-scores/<attempt>/<step>.json`
 beside the export directory.
-Each benchmark needs at least 80% of its trials graded, with infrastructure errors recorded for the remaining trials.
-Among eligible during-training checkpoints under the current settings key,
-`checkpoint-scores/best.json` names the export with the highest unweighted mean of the lite primary metrics.
+Each benchmark needs at least 80% of its trials graded. The remaining trials need recorded machine-start failures
+or provider outages. Eligible checkpoints under the same settings key are compared on the trials graded by all
+candidates in each benchmark. `checkpoint-scores/best.json` records the winning export, the mean of its matched
+benchmark scores and the number of shared trials per benchmark.
 The key covers the benchmark selections, Marin revision, judge identities, and the export's sampling defaults.
 If the coordinator is killed during a scoring export, the checkpoint can stay protected until another attempt starts.
 
