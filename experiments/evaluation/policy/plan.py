@@ -347,8 +347,15 @@ def decide(
     return SubmitRun(attempt=newest.parsed.attempt)
 
 
-def server_groups(evaluations: Collection[EvaluationSelection]) -> tuple[tuple[EvaluationSelection, ...], ...]:
-    """Split evaluations across servers only when their judges require different API keys."""
+@dataclass(frozen=True)
+class ServerGroup:
+    """Evaluations sharing one inference server and whether they run agent episodes."""
+
+    evaluations: tuple[EvaluationSelection, ...]
+    agent: bool
+
+
+def _split_by_judge_key(evaluations: Collection[EvaluationSelection]) -> tuple[tuple[EvaluationSelection, ...], ...]:
     keyed: dict[tuple[str, ...], list[EvaluationSelection]] = {}
     for evaluation in evaluations:
         if evaluation.run.judge_api_key:
@@ -361,6 +368,21 @@ def server_groups(evaluations: Collection[EvaluationSelection]) -> tuple[tuple[E
         if not evaluation.run.judge_api_key or evaluation.name in first_group_names
     ]
     return tuple(tuple(part) for part in parts if part)
+
+
+def server_groups(
+    evaluations: Collection[EvaluationSelection],
+    *,
+    agent_evaluations: Collection[str] = (),
+) -> tuple[ServerGroup, ...]:
+    """Split evaluations across servers by agent vs. non-agent workload and distinct judge API keys."""
+    agent_names = set(agent_evaluations)
+    non_agent = [evaluation for evaluation in evaluations if evaluation.name not in agent_names]
+    agent = [evaluation for evaluation in evaluations if evaluation.name in agent_names]
+    return (
+        *(ServerGroup(group, agent=False) for group in _split_by_judge_key(non_agent)),
+        *(ServerGroup(group, agent=True) for group in _split_by_judge_key(agent)),
+    )
 
 
 def plan_launch(
@@ -417,10 +439,18 @@ def plan_launch(
             git_dirty=checkout.dirty,
             launch_host=socket.gethostname(),
         )
-        for group in server_groups([selection for selection, _ in to_submit.values()]):
+        agent_evals = {
+            item.name
+            for item in planned
+            if item.eval_ref.curated is not None and item.eval_ref.curated.agent is not None
+        }
+        for group in server_groups(
+            [selection for selection, _ in to_submit.values()],
+            agent_evaluations=agent_evals,
+        ):
             spec = LaunchSpec(
                 model=model,
-                evals=group,
+                evals=group.evaluations,
                 platform=platform,
                 accelerator=None,
                 limit=limit,
@@ -429,9 +459,9 @@ def plan_launch(
                 federated_cluster=federated_cluster,
                 priority_band=priority_band,
                 default_seed=None,
-                max_concurrent=policy.evaluations_per_server,
+                max_concurrent=policy.agent_evaluations_per_server if group.agent else policy.evaluations_per_server,
                 version=policy.version,
-                run_ids={selection.name: to_submit[selection.name][1] for selection in group},
+                run_ids={selection.name: to_submit[selection.name][1] for selection in group.evaluations},
                 provenance=provenance,
                 description=f"{policy.version} {'smoke' if limit is not None else 'full'} run of {model.name}",
             )

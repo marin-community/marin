@@ -847,6 +847,7 @@ def render_policy_summary(policy: Policy, root: Path, ref: str) -> str:
             f"scored `< {thresholds.min_scored_fraction:.0%}`",
         ),
         ("Evaluations per server", str(policy.evaluations_per_server)),
+        ("Agent evaluations per server", str(policy.agent_evaluations_per_server)),
         ("Smoke limit", str(policy.smoke_limit)),
         ("Definitions in code", f"{policy_py}, {evals_yaml}"),
     ]
