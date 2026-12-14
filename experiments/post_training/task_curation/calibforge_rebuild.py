@@ -184,6 +184,23 @@ VERIFIER_FAILURES = {
         "caps.txt line while the prompt gives no caps.txt format and the model split the pair "
         "across the two stock keys"
     ),
+    "contrastive_solver/software-engineering_20260508_045920_021": (
+        "verifier_failure: the prompt says applying ! to a number raises TypeError, but the tests "
+        'use numbers as truth values (evaluate("!5") == 0.0, evaluate("5 && 3") == 1.0), so the '
+        "stated rule fails 8 of the arithmetic cases"
+    ),
+    "contrastive_solver/software-engineering_20260604_193356_013": (
+        "verifier_failure: the prompt names the system grep -E as the correctness reference, and "
+        "grep -c with no match exits 1, but test_count_flag_no_matches demands exit 0"
+    ),
+    "multi_solver/data-processing_20260416_184513_001": (
+        "verifier_failure: the test sorts timestamps as text ('2025-01-15T10:23:17Z' != "
+        "'2025-01-15T10:23:17.111Z'), so the chronologically correct order scores 0"
+    ),
+    "contrastive_solver/scientific-computing_20260424_090344_005": (
+        "verifier_failure: the test wants more than 50 output time points and a point near "
+        "t = 100, while the prompt asks only for t = 0 to 500 with under 2,500 function evaluations"
+    ),
 }
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""
@@ -249,6 +266,9 @@ def isolation_setup(venv_prefix: str | None) -> tuple[str, ...]:
         f'      ln -sf {AGENT_PYTHON_ROOT}/bin/python3 "$link"',
         "    fi",
         "  done",
+        # The base ships a verifier smoke helper beside the agent's tools; the agent
+        # has no use for it.
+        "  rm -f /usr/local/bin/tb2-verifier-smoke",
         f"  chmod -R a-w {VERIFIER_TREE} {VERIFIER_DEPS_ROOT} {MANAGED_PYTHON_ROOT}",
         "fi",
     )

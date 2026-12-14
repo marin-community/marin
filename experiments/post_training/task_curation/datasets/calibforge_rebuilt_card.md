@@ -47,11 +47,11 @@ rebuild changes the environment and the staging mechanism, not the task.
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt and admitted | 1,337 |
+| Rebuilt and admitted | 1,333 |
 | Deferred | 732 |
 | Excluded by the decontamination list | 115 |
 | Excluded because its own setup fails | 1 |
-| Excluded because its verifier fails or grades correct work at zero | 19 |
+| Excluded because its verifier fails or grades correct work at zero | 23 |
 | Excluded because its untouched workspace already grades 1.0 | 1 |
 
 **Twelve** distinct snapshot identities: one shared offline bake per digest-pinned
@@ -112,12 +112,17 @@ silently reach the network at grade time.
 | `multi_solver/file-operations_20260414_211453_004` | `verifier_failure: the test requires dropping a fix when its GPRMC sentence is malformed while the GPGGA sentence at the same time is valid, a rule the prompt does not give` |
 | `contrastive_solver/system-administration_20260611_210349_004` | `verifier_failure: borderline, the test requires ServerSoftware=RetroMuseum/1.0 on one caps.txt line while the prompt gives no caps.txt format and the model split the pair across the two stock keys` |
 | `multi_solver/software-engineering_20260416_020953_009` | `pre_solved: the untouched workspace already grades 1.0` |
+| `contrastive_solver/software-engineering_20260508_045920_021` | `verifier_failure: the prompt says applying ! to a number raises TypeError, but the tests use numbers as truth values, so the stated rule fails 8 of the arithmetic cases` |
+| `contrastive_solver/software-engineering_20260604_193356_013` | `verifier_failure: the prompt names the system grep -E as the correctness reference (grep -c with no match exits 1), but the test demands exit 0` |
+| `multi_solver/data-processing_20260416_184513_001` | `verifier_failure: the test sorts timestamps as text, so the chronologically correct order scores 0` |
+| `contrastive_solver/scientific-computing_20260424_090344_005` | `verifier_failure: the test wants more than 50 output time points and a point near t = 100, while the prompt asks only for t = 0 to 500 with under 2,500 function evaluations` |
 
-The nine rollout-check exclusions (rows 12 through 20) come from a 100-task GLM-5.3
-rollout audit of the previous release: correct work graded 0 because of a requirement
-the task text never states, and one reference vector that contradicts the task's own
-protocol. A spec must fully describe the graded behavior, so these rows leave the
-cohort.
+Rows 12 through 20 come from a GLM-5.3 rollout audit of the previous release, rows 21
+through 24 from a 30-row audit of this release: correct work graded 0 because of a
+requirement the task text never states, one reference vector that contradicts the
+task's own protocol, and one test whose truth-value rule contradicts the prompt's
+stated error handling. A spec must fully describe the graded behavior, so these rows
+leave the cohort.
 
 ## Qualification
 
