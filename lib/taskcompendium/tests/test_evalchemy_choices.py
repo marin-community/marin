@@ -19,6 +19,7 @@ from taskcompendium.importers.evalchemy.scorers.choices import extract_gpqa_answ
         ("C.", "C"),
         ("The desired answer is a count of signals, which is 8 (Option C).\n\n\\boxed{C}", "C"),
         ("Option C is close, so the answer is C.\n\nOn reflection the final response is A.\n\n\\boxed{A}", "A"),
+        ("Option C is close, so the answer is C.\n\n\\boxed{\\mathrm{B}}", "B"),
     ],
     ids=[
         "boxed",
@@ -28,6 +29,7 @@ from taskcompendium.importers.evalchemy.scorers.choices import extract_gpqa_answ
         "bare_letter",
         "box_after_trigger_with_article",
         "box_overrides_earlier_trigger",
+        "mathrm_box_overrides_earlier_trigger",
     ],
 )
 def test_gpqa_answer_extraction(response, letter):

@@ -16,7 +16,7 @@ from verifyit.adapters.completion import final_text
 from verifyit.grade import Reward, scored
 
 GPQA_ANSWER_TRIGGERS = re.compile("choice is|answer is")
-GPQA_BOXED_LETTER = re.compile(r"\\boxed\{\s*(?:\\text\{)?\(?([A-D])\)?")
+GPQA_BOXED_LETTER = re.compile(r"\\boxed\{\s*(?:\\(?:text|mathrm)\{)?\(?([A-D])\)?")
 
 
 def extract_gpqa_answer(response: str) -> str:
