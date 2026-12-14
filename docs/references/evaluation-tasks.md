@@ -212,8 +212,10 @@ new result root.
 Agent episodes require a `task_machine` in the run configuration. Its resources
 are defaults for items that set none. The worker's `deployment` configures
 the Shellbox deployment used by both agents and verifiers.
-The episode's limits replace the run's turn, token, model, agent, verifier, and attempt
-limits; the run still supplies `tool_turn_timeout` and `cleanup_timeout`. Machine
+The episode's limits replace the run's turn, token, agent, verifier, and attempt
+limits; a finite protocol `model_turn_timeout` is extended to the run's larger
+`model_turn_timeout` (keeping `null` unlimited), and the run still supplies
+`tool_turn_timeout` and `cleanup_timeout`. Machine
 settings are part of the run identity, so changing the backend requires a new result
 root. The worker supports `local`, `docker`, `daytona`, and `shellsim` deployments.
 Daytona requires `deployment.options.daytona.api_key_env` in the run config.
