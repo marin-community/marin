@@ -402,6 +402,8 @@ def build_record(
     try:
         evals.extend(record_points(attempt_eval_records(run_output, attempt_id, eval_cache), attempt_id, attempt.run_id))
     except OSError:
+        if not terminal:
+            raise
         evidence.append("Checkpoint evaluation records are unavailable.")
     failed = list(measured.failed_facts)
     if interrupted:

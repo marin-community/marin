@@ -308,6 +308,7 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
             },
         )
         assert response.ok, response.text()
+        head_record = response.json()
     page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
     expect(page.get_by_role("combobox", name="Preset", exact=True)).to_have_value("mochi/big-mochi")
     full_url = re.compile(r"/api/evals\?.*ancestors=true&pooled=false$")
@@ -319,6 +320,11 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
     chart = logical.get_by_role("group", name="Evaluation scores across steps")
     expect(chart).to_be_visible()
     expect(logical.get_by_text("Loading benchmarks…")).to_be_visible()
+    for point in head_record["evals"]:
+        if point["step"] == 15 and point["benchmark"] is None:
+            point["value"] = 0.58
+    refreshed = page.request.post(api, data=head_record)
+    assert refreshed.ok, refreshed.text()
     pending.pop().continue_()
     page.unroute(full_url)
     expect(chart.locator(".attempt-strip")).to_have_count(3)
@@ -330,6 +336,14 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
         "href", "/evaldash/runs?view=runs&rl_run=logical%2Fmochi-2&rl_attempt=mochi-2&rl_step=15"
     )
     expect(logical.get_by_role("link", name="0.5", exact=True)).to_have_attribute("href", "/evaldash/runs/math-2")
+    expect(logical.locator(".tile").filter(has_text="Latest complete")).to_contain_text("58.0%")
+
+    duplicate = page.request.post(api, data=record | {"run_id": "duplicate-parent", "attempt_id": "mochi-1"})
+    assert duplicate.ok, duplicate.text()
+    page.goto(f"{journey.origin}/a/{APPLET_ID}/#run=duplicate-parent&attempt=mochi-1", wait_until="domcontentloaded")
+    expect(page.get_by_role("dialog").get_by_role("link", name="Open run page")).to_have_attribute(
+        "href", "#view=run&run=duplicate-parent&attempt=mochi-1"
+    )
 
 
 def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Journey) -> None:

@@ -107,7 +107,7 @@ _EVAL_CHAIN = text(
             SELECT 1 FROM rl_runs duplicate WHERE duplicate.attempt_id = r.attempt_id AND duplicate.run_id <> r.run_id
         )
     )
-    SELECT run_id, attempt_id, tracker,
+    SELECT run_id, attempt_id, tracker, CAST(imported_at AS text) AS revision,
         CASE WHEN :pooled THEN jsonb_path_query_array(analysis -> 'evals', '$[*] ? (!exists(@.benchmark))')
              ELSE record -> 'evals' END AS evals,
         record -> 'compute' AS compute, record -> 'optimizer_steps' AS optimizer_steps,
@@ -598,6 +598,7 @@ def create_api(services):
                 "attempt_id": row["attempt_id"],
                 "evals": row["evals"] or [],
                 "optimizer_steps": row["optimizer_steps"],
+                "revision": row["revision"],
             }
             if row["compute"] is not None:
                 item["compute"] = row["compute"]

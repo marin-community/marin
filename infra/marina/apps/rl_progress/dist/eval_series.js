@@ -69,7 +69,7 @@ function plotLines(chart, points, x, y, bottom, faded = false, spark = false) {
       commands.push(`${commands.length ? 'L' : 'M'}${position(point).toFixed(1)} ${y(point.value).toFixed(1)}`);
     }
     flush();
-    const marked = group.filter((point) => !point.abandoned && (!spark || !complete(point)));
+    const marked = group.filter((point) => !point.abandoned && (!spark || group.length === 1 || !complete(point)));
     for (const [mark, rows] of groupBy(marked, (point) => complete(point) ? 'complete' : 'eval-hollow')) {
       const rings = rows.map((point) => {
         const left = position(point) - 3, cy = Number.isFinite(point.value) ? y(point.value) : bottom - 4;
@@ -145,9 +145,16 @@ export function drawSeries(container, chains, options = {}) {
   render();
   return (full) => {
     const byAttempt = new Map(full.map((attempt) => [attempt.attempt_id, attempt]));
-    for (const attempt of chains[0]) attempt.evals = byAttempt.get(attempt.attempt_id)?.evals ?? attempt.evals;
+    const changed = chains[0].length !== full.length
+      || chains[0].some((attempt) => byAttempt.get(attempt.attempt_id)?.revision !== attempt.revision);
     pending = false;
-    showBenchmarks?.();
+    if (changed) {
+      chains = [full];
+      render();
+    } else {
+      for (const attempt of chains[0]) attempt.evals = byAttempt.get(attempt.attempt_id).evals;
+      showBenchmarks?.();
+    }
   };
 
   function render() {
@@ -155,7 +162,7 @@ export function drawSeries(container, chains, options = {}) {
     const segments = project(chains, axis, benchmark);
     const primary = segments.filter((segment) => !segment.index);
     const summary = primary.flatMap(({ points }) => points.filter(pooled));
-    const displayed = segments.flatMap(({ points }) => points.filter((point) => Number.isFinite(point.x)));
+    const displayed = segments.flatMap(({ points }) => points.filter((point) => !point.abandoned && Number.isFinite(point.x)));
     if (!displayed.length) {
       figures.replaceChildren(element('p', 'No evaluation scores recorded for this axis.', { class: 'note' }));
       return;
@@ -187,8 +194,8 @@ export function drawSeries(container, chains, options = {}) {
           'data-tooltip': `Resumed from step ${parent.step} · attempt ${parent.attempt_id}${pause >= 0 ? ` · ${fmt.oneDecimal(pause)} min paused` : ''}` }));
       }
       if (options.expanded && points.length) {
-        const start = x(Math.min(...points.map(({ x }) => x).filter(Number.isFinite)));
-        const end = x(Math.max(...points.map(({ x }) => x).filter(Number.isFinite)));
+        const positions = points.filter((point) => !point.abandoned && Number.isFinite(point.x)).map(({ x }) => x);
+        const start = x(Math.min(...positions)), end = x(Math.max(...positions));
         if (Number.isFinite(start) && Number.isFinite(end)) {
           const tooltip = `Attempt ${attempt.attempt_id} · ${attempt.diagnostics?.failure ?? attempt.status}`;
           const link = svg('a', { href: options.attemptLink(attempt), 'aria-label': tooltip, 'data-tooltip': tooltip });

@@ -309,7 +309,7 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
     native_run_id = read_stored_skyrl_attempts(str(root))[1]["live"].run_id
     (path / "0.json").write_text('{"scores": null}')
 
-    def receipt(step, scored):
+    def receipt(step, scored, *, missing=False):
         scores = {}
         for index, count in enumerate(scored):
             name = f"bench-{index}"
@@ -319,7 +319,7 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
                     "group_id": f"eval-{step}",
                     "created_at": "2026-12-01T00:00:00Z",
                     "user": "test",
-                    "version": "panel",
+                    "version": "panel" if index < 2 else "other",
                     "rl_attempt": {"run_id": native_run_id, "attempt_id": "live", "step": step},
                     "eval": {
                         "name": name,
@@ -338,7 +338,12 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
                     "provenance": {"git_sha": "fixture", "launch_host": "fixture"},
                 }
             )
-            scores[name] = {"record_path": write_record(record, str(root / "eval-records")), "score": 9.0}
+            record_path = (
+                str(root / "missing-record")
+                if missing and index == 2
+                else write_record(record, str(root / "eval-records"))
+            )
+            scores[name] = {"record_path": record_path, "score": 9.0}
         (path / f"{step}.json").write_text(json.dumps({"scores": scores}))
 
     receipt(1, (4, 2))
@@ -348,7 +353,7 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
     assert (first.value, first.n_scored, first.n_expected, first.complete) == (0.25, 1, 2, False)
     assert any(point.record == "eval-1-0" and point.truncated == 0.1 for point in one)
     assert any(point.step == 0 and point.value is None for point in one)
-    receipt(2, (4, 4))
+    receipt(2, (4, 4, 4))
     publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
     assert len(marina.history) == 2
     second = next(
@@ -358,6 +363,15 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
     )
     assert (second.value, second.complete) == (0.5, True)
     assert first.comparability != second.comparability
+    receipt(3, (4, 4, 4), missing=True)
+    publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
+    pools = {point.suite: point for point in marina.history[-1].evals if point.step == 3 and point.benchmark is None}
+    assert pools["panel"].complete
+    assert not pools["other"].complete and pools["other"].n_expected == 1
+
+    monkeypatch.setattr(publication, "attempt_eval_records", Mock(side_effect=OSError("temporary read failure")))
+    publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
+    assert len(marina.history) == 3
 
 
 def test_concurrent_issue_claims_keep_one_lineage_issue(tmp_path, monkeypatch):

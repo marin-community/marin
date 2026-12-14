@@ -217,8 +217,14 @@ async function showDetails(run) {
   const actions = element('div', null, { class: 'actions' });
   const seen = new Set([run.attempt_id]);
   let head = run;
-  for (const row of newestFirst(runs.filter((attempt) => attempt.resumed_from)).reverse()) {
-    if (seen.has(row.resumed_from?.attempt_id)) { seen.add(row.attempt_id); head = row; }
+  const resumed = runs.filter((attempt) => attempt.resumed_from);
+  const parents = new Set(resumed.map((attempt) => attempt.resumed_from.attempt_id));
+  const counts = new Map();
+  for (const attempt of runs) if (parents.has(attempt.attempt_id))
+    counts.set(attempt.attempt_id, (counts.get(attempt.attempt_id) ?? 0) + 1);
+  for (const row of newestFirst(resumed).reverse()) {
+    const parent = row.resumed_from.attempt_id;
+    if (seen.has(parent) && counts.get(parent) === 1) { seen.add(row.attempt_id); head = row; }
   }
   actions.append(element('a', 'Open run page', { href: runPageLink(head) }));
   const compareWith = element('button', 'Compare with…');

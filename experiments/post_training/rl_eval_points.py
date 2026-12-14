@@ -160,6 +160,7 @@ def record_points(rounds: Iterable[EvalRound], attempt_id: str, native_run_id: s
     missing = {}
     for step, final, records in rounds:
         unplaced = set()
+        observed = set()
         for name, record in records.items():
             ref = record.rl_attempt if record else None
             if ref is None or (ref.run_id, ref.attempt_id, ref.step) != (native_run_id, attempt_id, step):
@@ -167,22 +168,29 @@ def record_points(rounds: Iterable[EvalRound], attempt_id: str, native_run_id: s
                 continue
             assert record is not None
             point = _record_point(record, final)
+            observed.add(point.suite)
             groups.setdefault((point.suite, final), {}).setdefault(step, {})[record.evaluation.name] = point
-        missing[step, final] = unplaced
+        missing[step, final] = unplaced, observed
 
     points = []
+    known_members = {(final, name) for (_, final), steps in groups.items() for rows in steps.values() for name in rows}
     for (suite, final), steps in groups.items():
-        for step, finished in missing:
-            if finished == final:
-                steps.setdefault(step, {})
         # Carry each member's last observed protocol across incomplete steps.
         identities = {
             name: point.comparability for _, rows in sorted(steps.items(), reverse=True) for name, point in rows.items()
         }
-        for (_, finished), absent in missing.items():
-            if finished == final:
+        panel_suites = {name for name, finished in groups if finished == final}
+        for (step, finished), (absent, observed) in missing.items():
+            if finished != final:
+                continue
+            permitted = observed or panel_suites
+            named = absent & identities.keys()
+            if named or not observed or suite in observed:
+                steps.setdefault(step, {})
+            if permitted == {suite}:
                 for name in absent:
-                    identities.setdefault(name, None)
+                    if (final, name) not in known_members:
+                        identities.setdefault(name, None)
         for step, rows in sorted(steps.items()):
             points.extend(rows.values())
             complete = [point.value for point in rows.values() if point.complete and point.value is not None]
