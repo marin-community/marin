@@ -221,9 +221,9 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
       port 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is never permitted.
     - `iris-hub`: controller port 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
     - `finelog-hub`: port 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
-    - `grafana`: ingress port 8080 only from `traefik`; egress allows DNS (53 to `kube-system`),
-      `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, and public HTTPS (443 excluding
-      RFC1918 and link-local ranges).
+    - `grafana`: ingress port 8080 only from `traefik`; default-deny egress. The
+      CiliumNetworkPolicy `grafana-egress-allowlist` in `infra/grafana/k8s/cw-us-east-02a.yaml`
+      is the only egress allow policy.
     - `loom`: ingress on `loom_port` only from `traefik`; egress allows DNS (53 to
       `kube-system`), public internet (`0.0.0.0/0` excluding RFC1918 and link-local),
       `openbao:8200`, and `iris-hub:10000` — blocking K8s API server and `iris` pods.
@@ -373,6 +373,9 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
         },
     ]
 
+    # Egress comes only from the CiliumNetworkPolicy grafana-egress-allowlist in
+    # infra/grafana/k8s/cw-us-east-02a.yaml. Cilium joins allow rules, so an egress
+    # rule here would cancel the DNS-name and FQDN filters of that allowlist.
     grafana_policies = [
         _default_deny_policy(GRAFANA_NAMESPACE, policy_types=["Ingress", "Egress"]),
         _acme_http01_solver_policy(GRAFANA_NAMESPACE),
@@ -392,43 +395,6 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                         "from": [_namespace_peer(TRAEFIK_NAMESPACE)],
                         "ports": [{"protocol": "TCP", "port": GRAFANA_PORT}],
                     }
-                ],
-            },
-        },
-        # HTTPS egress comes only from the CiliumNetworkPolicy grafana-egress-allowlist
-        # in infra/grafana/k8s/cw-us-east-02a.yaml. Cilium joins allow rules, so an
-        # ipBlock rule for port 443 here would cancel that FQDN allowlist.
-        {
-            "apiVersion": "networking.k8s.io/v1",
-            "kind": "NetworkPolicy",
-            "metadata": {
-                "name": "grafana-allow-egress",
-                "namespace": GRAFANA_NAMESPACE,
-                "labels": {PLANE_LABEL_KEY: PLANE_LABEL_VALUE},
-            },
-            "spec": {
-                "podSelector": {},
-                "policyTypes": ["Egress"],
-                "egress": [
-                    {
-                        "to": [_namespace_peer(KUBE_SYSTEM_NAMESPACE)],
-                        "ports": [
-                            {"protocol": "UDP", "port": DNS_PORT},
-                            {"protocol": "TCP", "port": DNS_PORT},
-                        ],
-                    },
-                    {
-                        "to": [_namespace_peer(OPENBAO_NAMESPACE)],
-                        "ports": [{"protocol": "TCP", "port": OPENBAO_API_PORT}],
-                    },
-                    {
-                        "to": [_namespace_peer(IRIS_HUB_NAMESPACE)],
-                        "ports": [{"protocol": "TCP", "port": IRIS_HUB_PORT}],
-                    },
-                    {
-                        "to": [_namespace_peer(FINELOG_HUB_NAMESPACE)],
-                        "ports": [{"protocol": "TCP", "port": FINELOG_HUB_PORT}],
-                    },
                 ],
             },
         },

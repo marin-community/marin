@@ -212,25 +212,9 @@ def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
     }
     assert "iris" not in grafana_sources[GRAFANA_PORT]
 
-    grafana_egress = next(p for p in grafana_policies if p["metadata"]["name"] == "grafana-allow-egress")
-    egress_rules = grafana_egress["spec"]["egress"]
-    ns_egress_ports: dict[str, set[tuple[str, int]]] = {}
-    for rule in egress_rules:
-        for peer in rule.get("to", []):
-            if "namespaceSelector" in peer:
-                target_ns = peer["namespaceSelector"]["matchLabels"][K8S_NAMESPACE_NAME_LABEL]
-                for port in rule.get("ports", []):
-                    ns_egress_ports.setdefault(target_ns, set()).add((port["protocol"], port["port"]))
-
-    assert ns_egress_ports["kube-system"] == {("UDP", DNS_PORT), ("TCP", DNS_PORT)}
-    assert ns_egress_ports[OPENBAO_NAMESPACE] == {("TCP", OPENBAO_API_PORT)}
-    assert ns_egress_ports[IRIS_HUB_NAMESPACE] == {("TCP", IRIS_HUB_PORT)}
-    assert ns_egress_ports[FINELOG_HUB_NAMESPACE] == {("TCP", FINELOG_HUB_PORT)}
-    assert "iris" not in ns_egress_ports
-
-    # Cilium joins allow rules, so an ipBlock rule here would cancel the FQDN
-    # allowlist in infra/grafana/k8s/cw-us-east-02a.yaml.
-    assert not any("ipBlock" in peer for rule in egress_rules for peer in rule.get("to", []))
+    # Cilium joins allow rules, so a Grafana egress rule here would cancel the DNS-name
+    # and FQDN filters of the CiliumNetworkPolicy in infra/grafana/k8s/cw-us-east-02a.yaml.
+    assert not any(policy["spec"].get("egress") for policy in grafana_policies)
 
 
 def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egress() -> None:
