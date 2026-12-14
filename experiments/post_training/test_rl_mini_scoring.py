@@ -6,6 +6,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from subprocess import CompletedProcess
 from threading import Event
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
@@ -168,14 +169,9 @@ def test_final_mini_lite_score_ranks_covered_results(
         (policy / "generation_config.json").write_text('{"temperature": 0.6, "top_p": 0.95}')
         root = score_root if rank else score_root / "final"
         path = root / "a123" / f"{step}.json"
-        timeout = pytest.raises(TimeoutError) if interrupted else nullcontext()
-        with (
-            timeout,
-            rl_mini_scoring.record_mini_round(root, "a123", step, str(policy), (evaluation,)),
-        ):
-            if interrupted:
-                assert json.loads(path.read_text())["status"] == "incomplete"
-                raise TimeoutError("evaluation worker timed out")
+        rl_mini_scoring.record_mini_receipt(
+            root, dict(attempt_id="a123", step=step, export_path=str(policy)), (evaluation,), monotonic()
+        )
         receipt = json.loads(path.read_text())
         if rank and receipt["pooled_score"] is not None:
             rl_mini_scoring._write_best(root, rl_mini_scoring._read_scores(root), receipt["settings_key"])

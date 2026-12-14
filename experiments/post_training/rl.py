@@ -21,7 +21,7 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import ExitStack, nullcontext, redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import partial, wraps
@@ -960,24 +960,27 @@ def _run_command(
             serving_key = context.meta.get("serving_key")
             attempts = _run_graph(rl_handles, max_concurrent, prefix, str(coordinator.job_id), serving_key=serving_key)
             if following := handles[count:]:
-                with ExitStack() as scoring:
+                started = time.monotonic()
+                try:
+                    build_artifacts(*following, max_concurrent=max_concurrent)
+                finally:
                     if serving_key is not None:
-                        from experiments.post_training.rl_mini_scoring import record_mini_round  # noqa: PLC0415
+                        from experiments.post_training.rl_mini_scoring import record_mini_receipt  # noqa: PLC0415
 
                         minis = following[len(attempts) :] if preset.then is not None else following
                         for step, attempt in zip(_from_handles(rl_handles).runs, attempts, strict=True):
                             if attempt.attempt_id is None or attempt.global_step is None or attempt.hf_model_uri is None:
                                 continue
-                            scoring.enter_context(
-                                record_mini_round(
-                                    checkpoint_scores_path(step.path(prefix)) / "final",
-                                    attempt.attempt_id,
-                                    attempt.global_step,
-                                    attempt.hf_model_uri,
-                                    [evaluation for evaluation in minis if step in evaluation.deps],
-                                )
+                            record_mini_receipt(
+                                checkpoint_scores_path(step.path(prefix)) / "final",
+                                dict(
+                                    attempt_id=attempt.attempt_id,
+                                    step=attempt.global_step,
+                                    export_path=attempt.hf_model_uri,
+                                ),
+                                [evaluation for evaluation in minis if step in evaluation.deps],
+                                started,
                             )
-                    build_artifacts(*following, max_concurrent=max_concurrent)
             return
         launch_issue = context.meta.get("rl_launch_issue")
         job, cached_attempts = _submit_from_launcher(

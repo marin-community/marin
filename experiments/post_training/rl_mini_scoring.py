@@ -266,35 +266,21 @@ def _prune_after_scoring(output: str, coordinator: str) -> None:
         logger.exception("Could not reconcile scored checkpoints in %s", output)
 
 
-@contextmanager
-def record_mini_round(
-    root: StoragePath,
-    attempt_id: str,
-    step: int,
-    export_path: str | None = None,
-    evaluations: Sequence[ArtifactStep[EvaluationResult]] = (),
-) -> Iterator[dict]:
-    """Write a pending receipt and collect the available scores when the round ends."""
-    receipt: dict = dict(attempt_id=attempt_id, step=step, export_path=export_path)
-    started = monotonic()
-    _record_step(root, dict(receipt, seconds=0, **mini_lite_scores((), export_path)))
-    try:
-        yield receipt
-    except Exception as error:
-        receipt["error"] = type(error).__name__
-        raise
-    finally:
-        results = []
-        for evaluation in evaluations:
-            path = evaluation.path()
-            if read_step_status(path) == STATUS_SUCCESS:
-                results.append(EvaluationResult.raw_load(path))
-            else:
-                with suppress(FileNotFoundError):
-                    submitted = (StoragePath(path) / EVALUATION_SUBMISSION_FILE).read_text()
-                    results.append(EvaluationResult.model_validate_json(submitted))
-        score = mini_lite_scores(results, receipt["export_path"])
-        _record_step(root, dict(receipt, seconds=monotonic() - started, **score))
+def record_mini_receipt(
+    root: StoragePath, receipt: dict, evaluations: Sequence[ArtifactStep[EvaluationResult]], started: float
+) -> None:
+    """Write the available results of a checkpoint or final Mini round."""
+    results = []
+    for evaluation in evaluations:
+        path = evaluation.path()
+        if read_step_status(path) == STATUS_SUCCESS:
+            results.append(EvaluationResult.raw_load(path))
+        else:
+            with suppress(FileNotFoundError):
+                submitted = (StoragePath(path) / EVALUATION_SUBMISSION_FILE).read_text()
+                results.append(EvaluationResult.model_validate_json(submitted))
+    score = mini_lite_scores(results, receipt["export_path"])
+    _record_step(root, dict(receipt, seconds=monotonic() - started, **score))
 
 
 def _score_checkpoint(
@@ -302,8 +288,11 @@ def _score_checkpoint(
 ) -> None:
     config = attempt.native.config
     root = score_dir.parent
-    evaluations: list[ArtifactStep[EvaluationResult]] = []
-    with record_mini_round(root, attempt.attempt_id, step, evaluations=evaluations) as receipt:
+    evaluations = []
+    receipt: dict = dict(attempt_id=attempt.attempt_id, step=step, export_path=None)
+    started = monotonic()
+    _record_step(root, dict(receipt, seconds=0, status="incomplete", scores={}, pooled_score=None))
+    try:
         export_path = _run_native(
             attempt, "export_hf_checkpoint", "--checkpoint-step", str(step), "--export_path", str(score_dir / "exports")
         )
@@ -322,9 +311,14 @@ def _score_checkpoint(
         steps = mini_steps(
             source, serving_key, "checkpoint", federated_cluster=config["iris"]["cluster"], rl_attempt=reference
         )
-        evaluations.extend(replace(step, output_path_prefix=str(score_dir)) for step in steps)
+        evaluations = [replace(step, output_path_prefix=str(score_dir)) for step in steps]
         if not cancelled.is_set():
             run(*evaluations, max_concurrent=len(evaluations))
+    except Exception as error:
+        receipt["error"] = type(error).__name__
+        raise
+    finally:
+        record_mini_receipt(root, receipt, evaluations, started)
 
 
 def watch_checkpoints(output: str, serving_key: str, coordinator: str, finished: Event, cancelled: Event) -> None:
