@@ -25,6 +25,15 @@ class EntrypointOperation(StrEnum):
     GENERATE = "generate"
 
 
+def dispatch_window(max_staleness_steps: int, dispatch_batches: int | None) -> int:
+    """How many batches can have outstanding groups, counting the batch being trained."""
+    if dispatch_batches is None:
+        return max_staleness_steps + 1
+    if type(dispatch_batches) is not int or not 1 <= dispatch_batches <= max_staleness_steps + 1:
+        raise ValueError("trainer.rollout_buffer.dispatch_batches must be between 1 and max_staleness_steps + 1")
+    return dispatch_batches
+
+
 def validate_groups_per_family(cfg: DictConfig) -> dict[str, int]:
     """Read the groups per family in each batch and validate the training settings."""
     groups_per_family = OmegaConf.select(cfg, GROUPS_PER_FAMILY_KEY, default={})
@@ -47,15 +56,13 @@ def validate_groups_per_family(cfg: DictConfig) -> dict[str, int]:
     return dict(groups_per_family)
 
 
-def minimum_family_pool_sizes(groups_per_family: Mapping[str, int], max_staleness_steps: int) -> dict[str, int]:
+def minimum_family_pool_sizes(groups_per_family: Mapping[str, int], batches: int) -> dict[str, int]:
     """Return the minimum distinct prompt count for each family, including one spare."""
-    return {
-        family: (max_staleness_steps + 1) * count + SPARE_PROMPTS_PER_POOL for family, count in groups_per_family.items()
-    }
+    return {family: batches * count + SPARE_PROMPTS_PER_POOL for family, count in groups_per_family.items()}
 
 
 def validate_family_pools(
-    groups_per_family: Mapping[str, int], family_counts: Mapping[str | None, int], max_staleness_steps: int
+    groups_per_family: Mapping[str, int], family_counts: Mapping[str | None, int], batches: int
 ) -> None:
     """Check that every family can fill its open batches and keep one spare."""
     if family_counts.get(None, 0) or family_counts.get("", 0):
@@ -65,7 +72,7 @@ def validate_family_pools(
             f"{GROUPS_PER_FAMILY_KEY} names {sorted(groups_per_family)}, "
             f"but training rows have families {sorted(map(str, family_counts))}"
         )
-    for family, needed in minimum_family_pool_sizes(groups_per_family, max_staleness_steps).items():
+    for family, needed in minimum_family_pool_sizes(groups_per_family, batches).items():
         available = family_counts[family]
         if available < needed:
             raise ValueError(

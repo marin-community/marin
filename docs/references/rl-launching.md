@@ -315,8 +315,17 @@ parallelism. An omitted or null ETP inherits the role's TP before these checks.
 Context-parallel ranks participate in the expert grid, so EP need not divide dense
 data parallelism.
 
-A rollout window holds `max_staleness_steps + 1` batches. The training pool needs a distinct
-prompt for each group slot in the window and one spare after dataset preparation.
+The rollout window limits outstanding groups, including the current training batch. By default it
+holds `max_staleness_steps + 1` batches. Set `trainer.rollout_buffer.dispatch_batches` between 1 and
+that default to limit how far ahead workers can start prompts. The training pool needs one distinct
+prompt per slot in the window and one spare after dataset preparation.
+
+For example, at 32 groups per batch, `dispatch_batches: 2` allows 64 outstanding groups. If
+`max_in_flight: 32`, at most 32 of them can generate at once. With rolling admission and
+`max_staleness_steps: 8`, a group can still train up to eight updates after dispatch. Faster groups
+can fill earlier batches while it runs. A one-batch window needs all slots to finish.
+When resuming, the window must fit all saved groups. With `full_batch`, it must also reach the last
+saved batch starting from the next training step.
 
 Set `trainer.rollout_buffer.groups_per_family` for fixed numbers of prompt groups per task family in
 each training batch. Each Parquet training row supplies its `family`. The counts must sum to

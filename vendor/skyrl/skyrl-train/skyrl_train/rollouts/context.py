@@ -203,6 +203,7 @@ class TrainingContext:
             batch_size=batch_size,
             max_in_flight=config.trainer.rollout_buffer.max_in_flight,
             max_staleness_steps=config.trainer.rollout_buffer.max_staleness_steps,
+            dispatch_batches=config.trainer.rollout_buffer.get("dispatch_batches"),
             batch_policy=BatchPolicy(config.trainer.rollout_buffer.batch_policy),
             dynamic_sampling=selection.sampling_type,
             max_candidate_groups=max_sample_batches * batch_size if max_sample_batches > 0 else None,
@@ -214,9 +215,7 @@ class TrainingContext:
                 raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires a {FAMILY_COLUMN} column in the training rows")
             column = dataset.dataframe.with_format(None)[FAMILY_COLUMN]
             families = {dataset.uid(index): family for index, family in enumerate(column)}
-            validate_family_pools(
-                groups_per_family, collections.Counter(families.values()), buffer_config.max_staleness_steps
-            )
+            validate_family_pools(groups_per_family, collections.Counter(families.values()), buffer_config.window)
         plan = compile_distillation_plan_from_config(config)
         admission = GroupAdmissionPolicy(
             GroupAdvantageInvariant.from_config(algorithm.resolved_group_advantage),
@@ -242,7 +241,7 @@ class TrainingContext:
                 max_stale_retries=config.trainer.rollout_buffer.max_stale_retries,
                 max_unusable_groups=config.trainer.rollout_buffer.max_unusable_groups,
                 families=families,
-                family_minimums=minimum_family_pool_sizes(groups_per_family, buffer_config.max_staleness_steps),
+                family_minimums=minimum_family_pool_sizes(groups_per_family, buffer_config.window),
             ),
             buffer_config,
             start_rollout_buffer(buffer_config),
