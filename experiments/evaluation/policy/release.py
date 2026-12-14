@@ -209,6 +209,8 @@ def release_candidate(
         baselines=policy.baselines,
         evaluations=policy_eval_specs(policy),
         runs=tuple(runs),
+        max_chat_infra_failure_fraction=policy.thresholds.max_chat_infra_failure_fraction,
+        max_agent_infra_failure_fraction=policy.thresholds.max_agent_infra_failure_fraction,
     )
     return ReleaseCandidate(release=release, missing=tuple(missing), warnings=tuple(warnings), changes=changes)
 

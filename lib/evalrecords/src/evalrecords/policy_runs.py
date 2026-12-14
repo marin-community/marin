@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from evalrecords.records import EvalRunRecord, RunStatus
+from evalrecords.records import EvalRunRecord, RunStatus, TaskCoverage
 
 _MAX_VALUE_CHARS = 60
 _MISSING = object()
@@ -179,6 +179,15 @@ def effective_served_window(record: EvalRunRecord) -> int | None:
     return window if window is not None and window > 0 else None
 
 
+def infra_error_limit_exceeded(coverage: TaskCoverage, max_infra_failure_fraction: float) -> bool:
+    """Return whether ``coverage`` has ``infra_error`` attempts exceeding ``max_infra_failure_fraction``."""
+    infra_errors = coverage.errors.get("infra_error", 0)
+    if not infra_errors:
+        return False
+    attempted = coverage.n_attempted
+    return attempted is None or attempted <= 0 or infra_errors / attempted > max_infra_failure_fraction
+
+
 def curated_archive_problems(
     record: EvalRunRecord,
     *,
@@ -188,6 +197,7 @@ def curated_archive_problems(
     expected_results_path: str | None = None,
     step_succeeded: bool | None = None,
     require_archive_window: bool = False,
+    max_infra_failure_fraction: float = 0.0,
 ) -> list[str]:
     """Check archive ownership, completion status, served context window, and trial coverage."""
     problems: list[str] = []
@@ -222,6 +232,12 @@ def curated_archive_problems(
             problems.append(f"{task}: selection admitted no trials")
         if unfinished := coverage.errors.get("unfinished", 0):
             problems.append(f"{task}: {unfinished} selected trials never finished")
+        if infra_error_limit_exceeded(coverage, max_infra_failure_fraction):
+            infra_errors = coverage.errors.get("infra_error", 0)
+            problems.append(
+                f"{task}: {infra_errors} of {coverage.n_attempted} attempts ended in infra_error "
+                f"(exceeds limit {max_infra_failure_fraction:.1%})"
+            )
         if full_run and coverage.n_undecided > 0:
             problems.append(f"{task}: selection left {coverage.n_undecided} items undecided")
     return problems

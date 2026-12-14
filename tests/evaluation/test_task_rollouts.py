@@ -1847,6 +1847,120 @@ async def test_an_error_in_every_attempt_stops_the_run_after_the_first_repeated_
 
 
 @pytest.mark.asyncio
+async def test_final_pass_seals_partial_archive_within_infra_limit_and_retry_tail_does_not_abort(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, tuple(f"episode/{index}" for index in range(8)), PiAgent())
+    failing = {"episode/6", "episode/7"}
+
+    async def run_pi(context, complete):
+        if context.task.context.events[0].content in failing:
+            raise TypeError("persistent task-specific bug")
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    model, arguments = pi_run(run_pi)
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+
+    # Pass 1 (non-final) still raises even when within budget so retries always run first.
+    with pytest.raises(EvaluationInfrastructureError) as pass1:
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=False, max_infra_failure_fraction=0.25
+        )
+    assert (pass1.value.attempts, pass1.value.failures) == (8, 2)
+    assert not ReadView(output).is_sealed()
+
+    # Under strict 0.0 tolerance, a retry pass whose attempts all fail with one unexpected error still stops early.
+    with pytest.raises(RepeatedAttemptError):
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.0
+        )
+    assert not ReadView(output).is_sealed()
+
+    # With a positive tolerance, the 2-item retry tail does not abort on RepeatedAttemptError,
+    # still rejects when 2/8 (25%) exceeds a 10% cap, and seals once within a 25% cap.
+    with pytest.raises(EvaluationInfrastructureError) as too_tight:
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.10
+        )
+    assert (too_tight.value.attempts, too_tight.value.failures) == (2, 2)
+    assert not ReadView(output).is_sealed()
+
+    await run_evaluation((corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.25)
+    assert ReadView(output).is_sealed()
+    assert sorted(row["outcome"] for row in terminal_attempts(ReadView(output)).values()) == (
+        ["graded"] * 6 + ["infra_error"] * 2
+    )
+
+
+@pytest.mark.asyncio
+async def test_final_pass_rejects_chat_archive_exceeding_infra_limit_and_seals_within_limit(tmp_path, run_config):
+    corpus = publish_policy_corpus(tmp_path, [{"prompt": "p0"}, {"prompt": "p1"}, {"prompt": "p2"}, {"prompt": "p3"}])
+
+    async def flaky_model(request):
+        if request.messages[-1]["content"] == "p3":
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://solver.test/v1/chat/completions"))
+        return ModelTurn({"role": "assistant", "content": r"\boxed{2}"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    config = run_config.model_copy(
+        update={"concurrency": 1, "source_limit": None, "verifier_machine": machine_runtime()}
+    )
+    factory = ShellSimMachineFactory()
+    output = str(tmp_path / "results")
+
+    # 1 of 4 (25%) exceeds 10% cap -> still fails on final pass without sealing.
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation(
+            (corpus,), output, config, flaky_model, factory=factory, final_pass=True, max_infra_failure_fraction=0.10
+        )
+    assert not ReadView(output).is_sealed()
+
+    # Same archive with 25% cap seals cleanly on final pass.
+    await run_evaluation(
+        (corpus,), output, config, flaky_model, factory=factory, final_pass=True, max_infra_failure_fraction=0.25
+    )
+    assert ReadView(output).is_sealed()
+    assert sorted(row["outcome"] for row in terminal_attempts(ReadView(output)).values()) == [
+        "graded",
+        "graded",
+        "graded",
+        "infra_error",
+    ]
+
+
+def test_execute_with_retries_sets_final_pass_only_on_last_attempt(monkeypatch, run_config):
+    calls: list[tuple[bool, float]] = []
+
+    async def fake_execute(
+        _datasets,
+        _output,
+        _config,
+        _endpoint,
+        _api_key,
+        _judge_connection,
+        *,
+        responses_from=None,
+        final_pass=False,
+        max_infra_failure_fraction=0.0,
+    ):
+        calls.append((final_pass, max_infra_failure_fraction))
+        if not final_pass:
+            raise EvaluationInfrastructureError(4, 1, 0)
+
+    monkeypatch.setattr(task_worker, "execute", fake_execute)
+    monkeypatch.setattr(task_worker.time, "sleep", lambda _seconds: None)
+    task_worker.execute_with_retries(
+        ("corpus",),
+        "/tmp/out",
+        run_config,
+        "http://solver.test",
+        "key",
+        None,
+        max_attempts=3,
+        max_infra_failure_fraction=0.05,
+    )
+    assert calls == [(False, 0.05), (False, 0.05), (True, 0.05)]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("judge_endpoint", "transient", "wait"),
     [("always-503", 3, "OUTAGE_WAIT"), ("always-400", 0, "RETRY_WAIT"), ("always-408", 0, "RETRY_WAIT")],

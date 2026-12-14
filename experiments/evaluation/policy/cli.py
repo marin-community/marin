@@ -73,6 +73,7 @@ from experiments.evaluation.policy.verify import (
     find_record,
     latest_attempts_by_checkout,
     newest_compliant,
+    partial_coverage_warnings,
 )
 from experiments.evaluation.policy.versions import POLICIES
 
@@ -358,7 +359,7 @@ def _verify_released_record(release_manifest: PolicyRelease, record: EvalRunReco
     origin = RecordOrigin(records_prefix=records_prefix, record_sha256=record_sha256(records_prefix, record.run_id))
     problems = release_violations(scored, release_manifest, origin=origin, require_archive_window=True)
     verdict = Verdict.INVALID if problems else Verdict.VALID
-    return RunCheck(record=scored, verdict=verdict, problems=problems, warnings=())
+    return RunCheck(record=scored, verdict=verdict, problems=problems, warnings=partial_coverage_warnings(scored))
 
 
 @click.group()

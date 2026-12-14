@@ -32,6 +32,7 @@ from experiments.evaluation.policy.plan import (
     select_evaluations,
     server_groups,
 )
+from experiments.evaluation.policy.schema import ComplianceThresholds
 from experiments.evaluation.policy.tests.support import (
     EVALUATIONS,
     HEAD_CHECKOUT,
@@ -45,6 +46,34 @@ from experiments.evaluation.policy.tests.support import (
     write_policy_record,
 )
 from experiments.evaluation.policy.verify import check_record, newest_compliant
+
+
+def test_plan_launch_threads_chat_and_agent_infra_limits_without_changing_inputs_digest(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    policy = replace(
+        POLICY,
+        thresholds=ComplianceThresholds(max_chat_infra_failure_fraction=0.01, max_agent_infra_failure_fraction=0.05),
+    )
+    strict_planned = plan_for(qwen, {"math500", "ds-1000-local"}, records_prefix=records, policy=POLICY)
+    tolerant_planned = plan_for(qwen, {"math500", "ds-1000-local"}, records_prefix=records, policy=policy)
+    assert strict_planned["math500"].inputs_digest == tolerant_planned["math500"].inputs_digest
+    assert strict_planned["ds-1000-local"].inputs_digest == tolerant_planned["ds-1000-local"].inputs_digest
+
+    launch_plan = plan_launch(
+        policy,
+        qwen,
+        baseline=True,
+        checkout=HEAD_CHECKOUT,
+        evaluations={"math500", "ds-1000-local"},
+        records_prefix=records,
+    )
+    limits = {
+        evaluation.identity.eval_ref.name: evaluation.executor.keywords["max_infra_failure_fraction"]
+        for batch in launch_plan.batches
+        for evaluation in batch.evaluations
+        if isinstance(evaluation.executor, partial)
+    }
+    assert limits == {"math500": 0.01, "ds-1000-local": 0.05}
 
 
 def test_baseline_below_benchmark_window_requires_exclusion(qwen):

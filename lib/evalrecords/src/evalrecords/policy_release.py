@@ -117,6 +117,8 @@ class PolicyRelease(BaseModel):
     baselines: tuple[str, ...] = ()
     evaluations: dict[str, PolicyEvalSpec] = Field(default_factory=dict)
     runs: tuple[ReleasedRun, ...] = ()
+    max_chat_infra_failure_fraction: float = Field(default=0.0, ge=0.0, le=1.0)
+    max_agent_infra_failure_fraction: float = Field(default=0.0, ge=0.0, le=1.0)
 
     def content(self) -> bytes:
         return self.model_dump_json(indent=2).encode()
@@ -189,6 +191,11 @@ def _release_record_violations(
         actual_identity = strip_agent_budgets(evaluation_identity(record.evaluation))
         reasons.extend(json_differences(format_spec.identity, actual_identity, "eval"))
 
+    max_infra = (
+        release.max_agent_infra_failure_fraction
+        if curated.agent is not None
+        else release.max_chat_infra_failure_fraction
+    )
     reasons.extend(
         curated_archive_problems(
             record,
@@ -197,6 +204,7 @@ def _release_record_violations(
             full_run=True,
             step_succeeded=(record.step_status == STATUS_SUCCESS),
             require_archive_window=require_archive_window,
+            max_infra_failure_fraction=max_infra,
         )
     )
     served_window = effective_served_window(record)
