@@ -166,26 +166,6 @@ def test_invalid_task_prevents_release_publication(tmp_path, monkeypatch):
     assert not destination.exists()
 
 
-def test_legacy_setup_exposes_reference_fix_blob(tmp_path, upstream_fixture: UpstreamFixture):
-    task = _archived_task(upstream_fixture.base)
-    leaked_checkout = tmp_path / "leaked"
-    legacy_cmd = task["environment_requirements"]["setup_commands"][0].replace("/testbed", '"$CHECKOUT"')
-    subprocess.run(
-        ["sh", "-c", legacy_cmd],
-        env={**upstream_fixture.env_base, "CHECKOUT": str(leaked_checkout)},
-        check=True,
-    )
-    assert not (leaked_checkout / "day5" / "problem.go").exists()
-    assert (
-        subprocess.check_output(["git", "cat-file", "-p", upstream_fixture.fixed_blob], cwd=leaked_checkout)
-        == upstream_fixture.reference_bytes
-    )
-    assert (
-        upstream_fixture.future_commit
-        in _git("rev-list", "--all", "--reflog", f"^{upstream_fixture.base}", cwd=leaked_checkout).splitlines()
-    )
-
-
 def test_repaired_row_updates_manifest_and_checksum(upstream_fixture: UpstreamFixture):
     task = _archived_task(upstream_fixture.base)
     row = repair_release.repaired_row(_release_row(task))
@@ -252,41 +232,71 @@ def test_repaired_setup_blocks_reference_fix_and_preserves_base_ancestry(tmp_pat
     assert _git("diff", "--name-only", cwd=repaired_checkout) == "README.md"
 
 
-def test_sealed_task_enforces_base_only_checkout_and_fails_closed():
+def test_sealed_task_lowers_legacy_wrapper_to_non_leaking_checkout(tmp_path, upstream_fixture: UpstreamFixture):
+    legacy_wrapper = _archived_task(upstream_fixture.base)
+    lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
+    (checkout_cmd,) = (cmd for cmd in lowered.environment_requirements.setup_commands if "git fetch" in cmd)
+
+    repaired_checkout = tmp_path / "lowered-checkout"
+    subprocess.run(
+        ["sh", "-c", checkout_cmd.replace("/testbed", '"$CHECKOUT"')],
+        env={**upstream_fixture.env_base, "CHECKOUT": str(repaired_checkout)},
+        check=True,
+    )
+    assert _git("rev-parse", "HEAD", cwd=repaired_checkout) == upstream_fixture.base
+    assert not (repaired_checkout / "day5" / "problem.go").exists()
+    assert _git("rev-list", "--all", "--reflog", f"^{upstream_fixture.base}", cwd=repaired_checkout) == ""
+    for obj in (upstream_fixture.future_commit, upstream_fixture.future_tree, upstream_fixture.fixed_blob):
+        assert subprocess.run(["git", "cat-file", "-e", obj], cwd=repaired_checkout).returncode != 0
+
+
+def test_sealed_task_lowers_already_repaired_wrapper_idempotently():
     base = "c75c744ad55327777ab60d4eb2f44abeea91207a"
     legacy_wrapper = _archived_task(base)
     lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
-    cmds = lowered.environment_requirements.setup_commands
-    assert cmds
-    assert all("git clone" not in cmd for cmd in cmds)
-    expected_fetch = f"git fetch --no-write-fetch-head --no-recurse-submodules {PROJECT_URL} {base}:refs/heads/base"
-    assert any(expected_fetch in cmd for cmd in cmds)
-
-    # Already-repaired wrappers lower idempotently with identical setup commands.
     repaired_row = repair_release.repaired_row(_release_row(legacy_wrapper))
     lowered_again = sealed.sealed_task(repaired_row["task_spec"])
     assert lowered_again.environment_requirements.setup_commands == lowered.environment_requirements.setup_commands
 
-    # Unrecognized git clone targeting /testbed fails closed.
-    unknown_clone = _archived_task(base, setup_command=shlex.join(["bash", "-c", f"git clone {PROJECT_URL} /testbed"]))
-    with pytest.raises(ValueError, match="Unrecognized git clone"):
-        sealed.sealed_task(json.dumps(unknown_clone))
 
-    # Malformed shell quoting fails closed instead of bypassing checkout enforcement.
-    with pytest.raises(ValueError):
-        checkout.ensure_base_only_setup("bash -c 'unterminated")
+@pytest.mark.parametrize(
+    ("setup_command", "error_match"),
+    [
+        (
+            shlex.join(["bash", "-c", f"git clone {PROJECT_URL} /testbed"]),
+            "Unrecognized git clone",
+        ),
+        (
+            "bash -c 'unterminated",
+            "No closing quotation",
+        ),
+        (
+            shlex.join(
+                [
+                    "bash",
+                    "-c",
+                    shlex.split(_legacy_setup_command("c75c744ad55327777ab60d4eb2f44abeea91207a"))[2]
+                    + f"\ngit clone {PROJECT_URL} /tmp/extra",
+                ]
+            ),
+            "still contains a git clone",
+        ),
+    ],
+    ids=["unrecognized-testbed-clone", "malformed-shell-quoting", "secondary-target-repo-clone"],
+)
+def test_sealed_task_fails_closed_on_unsafe_setup(setup_command: str, error_match: str):
+    wrapper = _archived_task("c75c744ad55327777ab60d4eb2f44abeea91207a", setup_command=setup_command)
+    with pytest.raises(ValueError, match=error_match):
+        sealed.sealed_task(json.dumps(wrapper))
 
-    # A second git clone of the target repo elsewhere in a script also fails closed.
-    extra_clone = _legacy_setup_command(base)
-    args = shlex.split(extra_clone)
-    args[2] += f"\ngit clone {PROJECT_URL} /tmp/extra"
-    with pytest.raises(ValueError, match="still contains a git clone"):
-        checkout.repaired_bash_setup(shlex.join(args))
 
-    # A secondary git clone of an unrelated third-party test fixture (e.g. w3c/qt3tests) is preserved.
-    dep_clone = _legacy_setup_command(base)
-    args = shlex.split(dep_clone)
+def test_repaired_bash_setup_preserves_unrelated_fixture_clone():
+    base = "c75c744ad55327777ab60d4eb2f44abeea91207a"
+    args = shlex.split(_legacy_setup_command(base))
     args[2] += "\n( git clone https://github.com/w3c/qt3tests.git test/assets/qt3tests ) || true"
     repaired_with_dep = checkout.repaired_bash_setup(shlex.join(args))
     assert "w3c/qt3tests.git" in repaired_with_dep
-    assert expected_fetch in repaired_with_dep
+    assert (
+        f"git fetch --no-write-fetch-head --no-recurse-submodules {PROJECT_URL} {base}:refs/heads/base"
+        in repaired_with_dep
+    )

@@ -6,12 +6,12 @@
 import re
 import shlex
 
-# Match the archived setup verbatim so a changed checkout recipe requires review.
 TESTBED = "/testbed"
 _CLEANUP = f"cd / && rm -rf {TESTBED} && mkdir -p {TESTBED}"
 _REPO_URL_PATTERN = r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 _SHA_PATTERN = r"[a-f0-9]{40}"
 
+# Match the archived setup verbatim so a changed checkout recipe requires review.
 CHECKOUT = re.compile(
     rf"^(?P<cleanup>{re.escape(_CLEANUP)})\n"
     rf"git clone -o origin (?P<url>{_REPO_URL_PATTERN}) {re.escape(TESTBED)}\n"
@@ -36,19 +36,24 @@ def _render_base_only_checkout(cleanup: str, url: str, base: str, *, checkout_re
     )
 
 
-BASE_ONLY_CHECKOUT = re.compile(
-    "^"
-    + _render_base_only_checkout(
-        re.escape(_CLEANUP),
-        f"(?P<url>{_REPO_URL_PATTERN})",
-        f"(?P<base>{_SHA_PATTERN})",
-        checkout_ref="(?P=base)",
+_SENTINELS = {
+    "__CLEANUP__": re.escape(_CLEANUP),
+    "__URL__": f"(?P<url>{_REPO_URL_PATTERN})",
+    "__BASE__": f"(?P<base>{_SHA_PATTERN})",
+    "__CHECKOUT_REF__": "(?P=base)",
+}
+
+
+def _compile_base_only_pattern() -> re.Pattern[str]:
+    pattern = re.escape(
+        _render_base_only_checkout("__CLEANUP__", "__URL__", "__BASE__", checkout_ref="__CHECKOUT_REF__")
     )
-    .replace("||", r"\|\|")
-    .replace("a+rwX", r"a\+rwX")
-    + "$",
-    re.MULTILINE,
-)
+    for sentinel, regex in _SENTINELS.items():
+        pattern = pattern.replace(re.escape(sentinel), regex)
+    return re.compile(f"^{pattern}$", re.MULTILINE)
+
+
+BASE_ONLY_CHECKOUT = _compile_base_only_pattern()
 
 
 def _unwrap_bash_c(command: str) -> str | None:

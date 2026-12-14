@@ -4,9 +4,9 @@
 """Sealed SWE-rebench-V2.1 repaired cohort declaration.
 
 Each published row wraps a Harbor package that only a Harbor trial grades: the package rides as
-verifier resources and the task has no grader. The import lowers the package, as Harbor runs it, into
-a task Marin runs and grades: the package's setup files go to the agent's machine and
-``tests/test.sh`` grades on that machine.
+verifier resources and the task has no grader. The import rewrites legacy full-clone solver
+checkouts to base-only checkouts before lowering the package into a task Marin runs and grades:
+the package's setup files go to the agent's machine and ``tests/test.sh`` grades on that machine.
 """
 
 # Build provenance: the atlas-env-audit branch at 71f91c2cd0 builds and seals this cohort through
