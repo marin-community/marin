@@ -20,6 +20,7 @@ from typing import Any
 from evalrecords.policy_release import release_tag
 from evalrecords.policy_runs import agent_token_budgets, reply_token_budget
 from evalrecords.records import EvaluationSelection
+from evalrecords.rollout_results import LENGTH_STOP_REASON, TIMEOUT_STOP_REASON
 from marin.evaluation.model_config import ModelConfig, ServeBackend, prompt_format
 from marin.evaluation.task_worker import (
     DEFAULT_MAX_ATTEMPTS,
@@ -329,12 +330,21 @@ def render_runtime_thresholds(root: Path, ref: str) -> str:
     defaults = ComplianceThresholds()
     thresholds_link = symbol_link("experiments.evaluation.policy.schema:ComplianceThresholds", root, ref)
     length_pct = f"{defaults.max_length_stop_fraction:.0%}"
+    timeout_pct = f"{defaults.max_timeout_stop_fraction:.0%}"
     scored_pct = f"{defaults.min_scored_fraction:.0%}"
     rows = [
         (
             "Reply-cap hit rate",
             f"`> {length_pct}`",
-            f'Flags compliant runs where more than {length_pct} of scored attempts ended at `stop_reason="length"`.',
+            f"Flags compliant runs where more than {length_pct} of scored attempts ended at "
+            f'`stop_reason="{LENGTH_STOP_REASON}"`.',
+            thresholds_link,
+        ),
+        (
+            "Turn-timeout hit rate",
+            f"`> {timeout_pct}`",
+            f"Flags compliant runs where more than {timeout_pct} of scored attempts ended at "
+            f'`stop_reason="{TIMEOUT_STOP_REASON}"`.',
             thresholds_link,
         ),
         (
@@ -844,6 +854,7 @@ def render_policy_summary(policy: Policy, root: Path, ref: str) -> str:
         (
             "Warning thresholds",
             f"length stops `> {thresholds.max_length_stop_fraction:.0%}`, "
+            f"timeout stops `> {thresholds.max_timeout_stop_fraction:.0%}`, "
             f"scored `< {thresholds.min_scored_fraction:.0%}`",
         ),
         ("Evaluations per server", str(policy.evaluations_per_server)),

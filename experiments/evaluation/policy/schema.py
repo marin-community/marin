@@ -26,12 +26,15 @@ class ComplianceThresholds:
 
     max_length_stop_fraction: float = 0.10
     min_scored_fraction: float = 0.95
+    max_timeout_stop_fraction: float = 0.10
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.max_length_stop_fraction <= 1.0:
             raise ValueError(f"max_length_stop_fraction must be in [0, 1], got {self.max_length_stop_fraction}")
         if not 0.0 <= self.min_scored_fraction <= 1.0:
             raise ValueError(f"min_scored_fraction must be in [0, 1], got {self.min_scored_fraction}")
+        if not 0.0 <= self.max_timeout_stop_fraction <= 1.0:
+            raise ValueError(f"max_timeout_stop_fraction must be in [0, 1], got {self.max_timeout_stop_fraction}")
 
 
 @dataclass(frozen=True)
