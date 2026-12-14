@@ -75,9 +75,9 @@ def _timeout() -> int:
     return TIMEOUT if threading.current_thread() is threading.main_thread() else 0
 
 
-BASED_LOG_ARGUMENT = re.compile(r"(\\log\s*_\s*\{\s*\d+\s*\})\s*(\d{2,})(?=\s*(?:=|$))")
-
 _DANGLING_OPERATOR = re.compile(r"(?:[<>=+\-*/^]|\\(?:leq?|geq?|lt|gt|neq?|cdot|times))\s*$")
+UNBRACED_LOG_INTEGER = re.compile(r"(\\log\s*_\s*\{\s*\d+\s*\})\s*(\d{2,})(?=\s*(?:=|$))")
+BRACED_LOG_INTEGER = r"\1{\2}"
 PERCENT_SUFFIX = re.compile(r"(?:\\?%|\s+percent)$", re.IGNORECASE)
 CURRENCY_AMOUNT = re.compile(rf"\$\s*({LITERAL.pattern})")
 PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)")
@@ -183,7 +183,7 @@ def _parse(text: str, strip_units: bool) -> list:
     if not strip_units:
         latex = replace(latex, normalization_config=replace(latex.normalization_config, units=False))
     extraction_config = [latex, ExprExtractionConfig()]
-    value = BASED_LOG_ARGUMENT.sub(r"\1{\2}", strip_math_delimiters(text))
+    value = UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, strip_math_delimiters(text))
     return _math_verify_parse(
         f"${value}$",
         extraction_config=extraction_config,
@@ -220,7 +220,7 @@ def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, b
 
     value = strip_math_delimiters(text)
     # Keep the full integer argument when the LaTeX normalizer repairs adjacent operators.
-    value = BASED_LOG_ARGUMENT.sub(r"\1{\2}", value)
+    value = UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, value)
     # Normalization would otherwise leave a dangling exponent before an ordinal text group.
     value = ORDINAL_SUFFIX.sub(r"\1", value)
     text_groups = list(NON_CONNECTOR_TEXT_GROUP.finditer(value))
@@ -380,7 +380,7 @@ def _compare_equations(gold: object, target: object) -> bool | None:
                 for term in reduced.atoms(acos)
                 if isinstance(argument := term.args[0], Rational)
                 and argument.is_negative
-                and (argument + 1).is_nonnegative
+                and Add(argument, 1).is_nonnegative
             }
             if reflections and simplify(reduced.xreplace(reflections), doit=False).is_zero is True:
                 return True
