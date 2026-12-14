@@ -665,6 +665,78 @@ async def test_pi_harness_fails_the_attempt_with_the_error_of_a_failed_tokenizer
     assert machine.answers[-1].status_code == 502
 
 
+@pytest.mark.parametrize("recovers", [False, True])
+async def test_pi_harness_fails_the_attempt_when_the_host_rejects_pis_last_request(recovers):
+    """Pi resends a request that it gave up on while the host still runs it, so the host rejects the second one."""
+    running, release = asyncio.Event(), asyncio.Event()
+
+    class ResendingPi(SimulatedPiMachine):
+        async def run(self, command: Command) -> Result:
+            result = await super().run(command)
+            if "pi --print" not in command.argv[4]:
+                return result
+            messages = [
+                {"role": "user", "content": "Say done."},
+                {"role": "assistant", "content": "Done."},
+                {"role": "user", "content": "?"},
+            ]
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{self.port}", timeout=30) as client:
+
+                async def send() -> httpx.Response:
+                    return await client.post("/v1/chat/completions", json={"model": MODEL, "messages": messages})
+
+                # An earlier host failure must not hide the rejection, which is the last one.
+                self.answers.append(await client.post("/tokenize", json={"model": MODEL, "messages": messages}))
+                async with asyncio.TaskGroup() as requests:
+                    requests.create_task(send())
+                    await running.wait()
+                    self.answers.append(await send())
+                    # The first request completes after the rejection, and Pi no longer waits for it.
+                    release.set()
+                if recovers:
+                    self.answers.append(await send())
+            return result
+
+    async def model(request: ModelRequest) -> ModelTurn:
+        if len(request.messages) > 1 and not release.is_set():
+            running.set()
+            await release.wait()
+        return turn({"role": "assistant", "content": "Done."})
+
+    async def tokenize(payload: dict[str, Any]) -> Any:
+        if len(payload["messages"]) > 1:
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://vllm.test/tokenize"))
+        return {"count": 2, "tokens": [1, 2]}
+
+    machine = ResendingPi(available_port(), 1)
+    options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=8192,
+        relay_port=machine.port,
+    )
+    attempt = harness_rollout(
+        pi_harness(options, tokenize),
+        task(),
+        model,
+        limits=rollout_limits(max_turns=None),
+        machine=machine,
+        trace=TraceMode.MESSAGES,
+    )
+
+    if recovers:
+        rollout = await attempt
+        assert rollout.failure is None
+        assert [answer.status_code for answer in machine.answers[2:]] == [502, 502, 200]
+        return
+    with pytest.raises(RolloutInterrupted) as interrupted:
+        await attempt
+    assert interrupted.value.rollout.conversations
+    assert "one model request at a time" in str(interrupted.value.__cause__)
+    assert machine.answers[-1].status_code == 502
+
+
 @pytest.mark.parametrize(
     ("providers", "error"),
     [
