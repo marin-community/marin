@@ -2,7 +2,6 @@
 
 import ctypes
 import os
-from importlib.metadata import version
 from pathlib import Path
 
 
@@ -14,7 +13,7 @@ def shared_nccl_path(maps: str) -> str:
     return paths.pop()
 
 
-def nccl_runtime() -> dict:
+def nccl_runtime(*, expected_version: str) -> dict[str, str]:
     """Read the loaded ABI without loading another copy. Torch reports its build headers."""
     path = shared_nccl_path(Path("/proc/self/maps").read_text())
     library = ctypes.CDLL(path, mode=os.RTLD_NOLOAD)
@@ -25,7 +24,6 @@ def nccl_runtime() -> dict:
     major, remainder = divmod(code.value, 10000)
     minor, patch = divmod(remainder, 100)
     actual = f"{major}.{minor}.{patch}"
-    expected = version("nvidia-nccl-cu13")
-    if actual != expected:
-        raise RuntimeError(f"Loaded NCCL {actual} at {path}, expected {expected}")
+    if actual != expected_version:
+        raise RuntimeError(f"Loaded NCCL {actual} at {path}, expected {expected_version}")
     return {"version": actual, "path": path}
