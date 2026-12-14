@@ -80,7 +80,7 @@ async def commit_group(buffer: RolloutBuffer, lease: RolloutLease) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("age", [1, 2])
-async def test_rolling_dispatch_window_does_not_expire_slow_group(age):
+async def test_rolling_expiry_follows_age_at_fixed_dispatch_window(age):
     """A two-batch window can train a group two steps late only if the age limit allows it."""
     buffer = RolloutBuffer(
         RolloutBufferConfig(
@@ -140,14 +140,13 @@ async def test_resume_requires_space_for_saved_groups_and_their_full_batch_ids()
 
         small = RolloutBuffer(replace(config, dispatch_batches=1))
         with pytest.raises(ValueError, match="dispatch window"):
-            await small.restore(saved)
+            await small.restore(saved, next_step=2)
         # Even a single saved group may be assigned to a later batch.
-        await small.restore(replace(saved, ready=saved.ready[-1:]))
         with pytest.raises(ValueError, match="dispatch window"):
-            await small.publish(2)
+            await small.restore(replace(saved, ready=saved.ready[-1:]), next_step=2)
 
         resumed = RolloutBuffer(replace(config, dispatch_batches=2))
-        await resumed.restore(saved)
+        await resumed.restore(saved, next_step=2)
         for step in (2, 3):
             await resumed.publish(step)
             assert (await resumed.admit(1)).selection is not None

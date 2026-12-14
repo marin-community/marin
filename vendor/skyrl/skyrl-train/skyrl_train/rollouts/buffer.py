@@ -670,11 +670,6 @@ class RolloutBuffer:
                 raise ValueError(f"policy step must advance past {self._policy_step}, got {policy_step}")
             if self._policy_step and not self._batch_taken:
                 raise RuntimeError("cannot publish a new policy step before taking the current batch")
-            # The step of the first publish anchors the restored full batches.
-            if self.config.batch_policy is BatchPolicy.FULL_BATCH and any(
-                row.batch_id >= policy_step + self.config.window for row in self._ready
-            ):
-                raise ValueError("Checkpoint rollout batch falls outside the dispatch window")
             self._admitted.pop(self._policy_step, None)
             self._policy_step = policy_step
             self._unreported = list(self._admitted[policy_step])
@@ -792,13 +787,17 @@ class RolloutBuffer:
             ready=[*admitted, *self._ready], retries=list(self._retries), leases=frozenset(self._leases)
         )
 
-    async def restore(self, snapshot: BufferSnapshot) -> None:
+    async def restore(self, snapshot: BufferSnapshot, *, next_step: int) -> None:
         """Load a checkpoint's groups into an unpublished, empty buffer."""
         async with self._changed:
             if self._policy_step or self._leases or self._ready or self._retries or any(self._admitted.values()):
                 raise RuntimeError("a rollout buffer can only be restored before training starts")
             if len(snapshot.ready) > self.config.max_untrained_groups:
                 raise ValueError("Checkpoint rollout groups exceed the dispatch window")
+            if self.config.batch_policy is BatchPolicy.FULL_BATCH and any(
+                row.batch_id >= next_step + self.config.window for row in snapshot.ready
+            ):
+                raise ValueError("Checkpoint rollout batch falls outside the dispatch window")
             if self.config.groups_per_family:
                 occupied = collections.Counter((row.batch_id, row.prompt.get(FAMILY_COLUMN)) for row in snapshot.ready)
                 if any(

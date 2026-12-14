@@ -1011,8 +1011,6 @@ def test_composed_launch_rejects_tis_selectors(tmp_path: Path, key: str, value) 
             {"rollout_buffer.groups_per_family": {"math": 8}, "rollout_buffer.batch_policy": "rolling"},
             "requires batch_policy=full_batch",
         ),
-        ({"rollout_buffer.dispatch_batches": True}, "dispatch_batches"),
-        ({"rollout_buffer.dispatch_batches": 2}, "dispatch_batches"),
         ({"rollout_buffer.groups_per_family": {"math": 7}}, "sums to 7, expected train_batch_size=8"),
         (
             {"rollout_buffer.groups_per_family": {"math": 8}, "data.sampling.kind": "domain-weighted"},

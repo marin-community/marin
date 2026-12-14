@@ -1259,7 +1259,7 @@ class RayPPOTrainer:
                 self.global_step, self.loaded_checkpoint_path = self.load_checkpoints()
             logger.info(f"Resumed training from global_step {self.global_step}")
             if self._restored_rollout_state is not None:
-                await self.context.load_state_dict(self._restored_rollout_state)
+                await self.context.load_state_dict(self._restored_rollout_state, next_step=self.global_step + 1)
                 self._restored_rollout_state = None
                 restored_data = True
 

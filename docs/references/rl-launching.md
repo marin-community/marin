@@ -324,6 +324,9 @@ For example, at 32 groups per batch, `dispatch_batches: 2` allows 64 outstanding
 `max_in_flight: 32`, at most 32 of them can generate at once. With rolling admission and
 `max_staleness_steps: 8`, a group can still train up to eight updates after dispatch. Faster groups
 can fill earlier batches while it runs. A one-batch window needs all slots to finish.
+With `full_batch`, groups keep their assigned batch, so the window also limits their age to
+`dispatch_batches - 1` updates.
+
 When resuming, the window must fit all saved groups. With `full_batch`, it must also reach the last
 saved batch starting from the next training step.
 

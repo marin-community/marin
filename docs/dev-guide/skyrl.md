@@ -414,8 +414,9 @@ execution = replace(execution, role_topology=RoleTopologyMode.NVLINK_DOMAIN)
 ```
 
 The 128-group admission limit is separate from the trainer batch. The native
-buffer also bounds untrained groups by `(staleness + 1) * batch_size`: at
-staleness three, a six-group batch admits at most 24 groups. The 128-sequence
+buffer allows up to `(staleness + 1) * batch_size` untrained groups by default.
+At staleness three, a six-group batch admits at most 24 groups.
+Set `trainer.rollout_buffer.dispatch_batches` to limit the number of outstanding batches further. The 128-sequence
 limit applies to each vLLM DP worker, which uses one GPU in this layout. To keep a smoke
 run's admission cap at two groups, use
 `inference = inference.with_settings(("trainer.rollout_buffer.max_in_flight=2",))`
