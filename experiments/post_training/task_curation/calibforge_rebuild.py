@@ -91,6 +91,7 @@ EXCLUDED_DECONTAMINATION = "excluded_decontamination"
 EXCLUDED_SETUP_FAILURE = "excluded_setup_failure"
 EXCLUDED_VERIFIER_FAILURE = "excluded_verifier_failure"
 EXCLUDED_PRE_SOLVED = "excluded_pre_solved"
+EXCLUDED_SNAPSHOT_CAP = "excluded_snapshot_cap"
 
 
 NORMALIZED_CPUS = 2
@@ -183,6 +184,15 @@ VERIFIER_FAILURES = {
 }
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""
+
+SNAPSHOT_CAP_EXCLUSIONS = {
+    "contrastive_solver/model-training_20260611_205750_001": (
+        "snapshot_cap: the verifier venv torch==2.5.1+cpu cannot fit the provider's "
+        "5 GB snapshot cap beside the shared base bakes"
+    ),
+}
+"""Tasks excluded because their packages cannot fit a shared base image within the
+provider's per-snapshot size cap."""
 
 PRE_SOLVED = {
     "multi_solver/software-engineering_20260416_020953_009": "pre_solved: the untouched workspace already grades 1.0",
@@ -1318,7 +1328,7 @@ class TaskEvidence:
         """The manifest row: only the fields this task's status carries."""
         if self.status in (EXCLUDED_DECONTAMINATION, EXCLUDED_PRE_SOLVED):
             return {"task_id": self.task_id, "status": self.status}
-        if self.status in (EXCLUDED_SETUP_FAILURE, EXCLUDED_VERIFIER_FAILURE, DEFERRED):
+        if self.status in (EXCLUDED_SETUP_FAILURE, EXCLUDED_VERIFIER_FAILURE, EXCLUDED_SNAPSHOT_CAP, DEFERRED):
             return {"task_id": self.task_id, "status": self.status, "reason": self.reason}
         return {
             "task_id": self.task_id,
@@ -1378,6 +1388,8 @@ def _exclusion_status(path: str, excluded: set[str]) -> TaskEvidence | None:
         return TaskEvidence(task_id=path, status=EXCLUDED_VERIFIER_FAILURE, reason=VERIFIER_FAILURES[path])
     if path in PRE_SOLVED:
         return TaskEvidence(task_id=path, status=EXCLUDED_PRE_SOLVED, reason=PRE_SOLVED[path])
+    if path in SNAPSHOT_CAP_EXCLUSIONS:
+        return TaskEvidence(task_id=path, status=EXCLUDED_SNAPSHOT_CAP, reason=SNAPSHOT_CAP_EXCLUSIONS[path])
     return None
 
 
@@ -1483,6 +1495,7 @@ def _evidence_manifest(
         "setup_failure_count": sum(1 for row in evidence if row.status == EXCLUDED_SETUP_FAILURE),
         "verifier_failure_count": sum(1 for row in evidence if row.status == EXCLUDED_VERIFIER_FAILURE),
         "pre_solved_count": sum(1 for row in evidence if row.status == EXCLUDED_PRE_SOLVED),
+        "snapshot_cap_count": sum(1 for row in evidence if row.status == EXCLUDED_SNAPSHOT_CAP),
         "rebuilt_count": len(records),
         "deferred_count": sum(1 for row in evidence if row.status == DEFERRED),
         # The Atlas counter measures the snapshot identities from these refs; the
