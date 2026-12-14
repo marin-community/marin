@@ -13,7 +13,7 @@ from types import MappingProxyType
 
 from marin.datakit.chat_normalize import normalize_chat_step
 from marin.datakit.download.huggingface import download_hf_step
-from marin.datakit.download.nemotron_lean_upgrade import load_lean_upgrade
+from marin.datakit.download.nemotron_lean_upgrade import LEAN_UPGRADE_VERSION, load_lean_upgrade
 from marin.datakit.download.nemotron_sft_v3 import (
     NEMOTRON_SFT_V3_REPOSITORIES,
     SOURCE_CHAT_SCHEMA,
@@ -107,7 +107,12 @@ def audited_lean_source() -> DatakitChatSource:
             partition_name=_LEAN_PARTITION,
             lean_upgrade=load_lean_upgrade(upgrade.output_path, LEAN_UPGRADE_FILE),
         ),
-        hash_attrs={"family": _LEAN_FAMILY, "partition": _LEAN_PARTITION, "version": TRANSFORM_VERSION},
+        hash_attrs={
+            "family": _LEAN_FAMILY,
+            "partition": _LEAN_PARTITION,
+            "version": TRANSFORM_VERSION,
+            "lean_upgrade": LEAN_UPGRADE_VERSION,
+        },
     )
     normalized = normalize_chat_step(
         name=f"normalized-chat/{LEAN_SOURCE}",

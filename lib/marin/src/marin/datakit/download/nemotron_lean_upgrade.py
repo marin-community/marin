@@ -26,6 +26,8 @@ from zephyr.readers import load_jsonl
 UNCHANGED_PROOF_VERIFICATIONS = frozenset({"as_is", "retry_120s"})
 # Passes after verified renames such as `div_le_iff` to `div_le_iff₀` and `∑ x in s` to `∑ x ∈ s`.
 RENAMED_PROOF_VERIFICATION = "mechanical"
+# Change when the rows kept or the text carried into them change, so steps that apply the upgrade rehash.
+LEAN_UPGRADE_VERSION = "2026.12.07.v1"
 
 _LEAN_BLOCK = re.compile(r"```lean4?\n(.*?)```", re.S)
 _COMMENT = re.compile(r"/-.*?-/|--[^\n]*", re.S)
@@ -63,10 +65,11 @@ def load_lean_upgrade(upgrade_path: str, upgrade_file: str) -> LeanUpgrade:
     unchanged: set[str] = set()
     renamed: dict[str, RenamedProof] = {}
     for proof in load_jsonl(prefix_join(upgrade_path, upgrade_file)):
-        if proof["verified_by"] in UNCHANGED_PROOF_VERIFICATIONS:
-            unchanged.add(proof["uuid"])
-        elif proof["verified_by"] == RENAMED_PROOF_VERIFICATION:
-            renamed[proof["uuid"]] = RenamedProof(theorem_name=proof["name"], lean=proof["lean"])
+        uuid, verified_by = proof["uuid"], proof["verified_by"]
+        if verified_by in UNCHANGED_PROOF_VERIFICATIONS:
+            unchanged.add(uuid)
+        elif verified_by == RENAMED_PROOF_VERIFICATION:
+            renamed[uuid] = RenamedProof(theorem_name=proof["name"], lean=proof["lean"])
     return LeanUpgrade(unchanged=frozenset(unchanged), renamed=renamed)
 
 
@@ -212,7 +215,7 @@ def upgrade_messages(messages: Sequence[dict], proof: RenamedProof) -> list[dict
             content, ported = result
             copies += ported
             message = {**message, "content": _rewrite_prose(content, renames, binder_in)}
-        upgraded.append(_with_prose_rewritten(message, _REASONING_FIELD, renames, binder_in))
+        upgraded.append(_with_reasoning_rewritten(message, renames, binder_in))
     if copies == 0:
         return None
 
@@ -226,12 +229,12 @@ def upgrade_messages(messages: Sequence[dict], proof: RenamedProof) -> list[dict
             + _rewrite_prose(content[block.end(1) :], renames, binder_in)
         ),
     }
-    upgraded.append(_with_prose_rewritten(answer, _REASONING_FIELD, renames, binder_in))
+    upgraded.append(_with_reasoning_rewritten(answer, renames, binder_in))
     return upgraded
 
 
-def _with_prose_rewritten(message: dict, field: str, renames: Mapping[str, str], binder_in: bool) -> dict:
-    value = message.get(field)
-    if not isinstance(value, str):
+def _with_reasoning_rewritten(message: dict, renames: Mapping[str, str], binder_in: bool) -> dict:
+    reasoning = message.get(_REASONING_FIELD)
+    if not isinstance(reasoning, str):
         return dict(message)
-    return {**message, field: _rewrite_prose(value, renames, binder_in)}
+    return {**message, _REASONING_FIELD: _rewrite_prose(reasoning, renames, binder_in)}
