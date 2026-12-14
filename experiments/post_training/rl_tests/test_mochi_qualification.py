@@ -107,7 +107,7 @@ def test_local_tools_bind_both_turn_limits_and_keep_balanced_batches(selection, 
     root = StoragePath(training["uri"])
     root.mkdirs()
     write_training_families(root, {"agentic": 128, "nonagentic": 128})
-    (document,) = compose_configs([str(path)])
+    (document,) = compose_configs([str(path)], validate_driver=True)
     recipe = document["skyrl"]
     sessions = recipe["environment"]["task_sessions"]
     assert not resources.required_env_vars
