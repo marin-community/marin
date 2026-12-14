@@ -59,6 +59,9 @@ SCORE_ROWS = 32
 FLUSH_TOKENS = 64 * SCORE_ROWS * SEQ_LEN
 EXEMPLAR = {"input_ids": np.zeros((0,), dtype=np.int32)}
 ARMS = ("top", "random", "bottom")
+# Share of a unit's scored tokens that an arm keeps, unless `rebuild --fraction` sets another.
+HALF = 0.5
+CONDITIONAL_FILE = "conditional.eqx"
 # The batch axis of the grug mesh; the backward pass needs its inputs sharded on it.
 BATCH_SPEC = P(("replica_dcn", "data", "expert"), None)
 
@@ -212,14 +215,14 @@ def finetune(run_output: str, rung: str, out: str, lr: float, steps: int) -> Non
     logger.info("best A2 %.4f at step %d", best[0], best[1])
     buffer = io.BytesIO()
     eqx.tree_serialise_leaves(buffer, best[2])
-    StoragePath(prefix_join(out, "conditional.eqx")).write_bytes(buffer.getvalue())
+    StoragePath(prefix_join(out, CONDITIONAL_FILE)).write_bytes(buffer.getvalue())
     StoragePath(prefix_join(out, "finetune_log.json")).write_text(
         json.dumps({"run_output": run_output, "lr": lr, "best_step": best[1], "log": log}, indent=1)
     )
 
 
 def _load_conditional(out: str, like):
-    with StoragePath(prefix_join(out, "conditional.eqx")).open("rb") as f:
+    with StoragePath(prefix_join(out, CONDITIONAL_FILE)).open("rb") as f:
         return eqx.tree_deserialise_leaves(io.BytesIO(f.read()), like)
 
 
@@ -231,16 +234,27 @@ def _token_losses(params, static, tokens):
     return model.next_token_loss(tokens, weights, mask=AttentionMask.causal(), reduction="none")
 
 
-def _shards(cell: str) -> list[tuple[str, int, int, int]]:
-    """(cell, first doc, docs, tokens) of each shard, in the cell's doc order."""
+@dataclasses.dataclass(frozen=True)
+class Shard:
+    cell: str
+    first_doc: int
+    docs: int
+    tokens: int
+
+
+def _shards(cell: str) -> list[Shard]:
+    """The shards of a cell, in its doc order. Reads the per-shard token counts that the tokenize pipeline writes."""
     ledger = CacheLedger.load(cell)
     out, start = [], 0
     for shard in ledger.finished_shards:
         docs = ledger.shard_rows[shard]
-        tokens = ledger.field_counts_by_shard[shard]["input_ids"]
-        out.append((cell, start, docs, tokens))
+        out.append(Shard(cell, start, docs, ledger.field_counts_by_shard[shard]["input_ids"]))
         start += docs
     return out
+
+
+def _scores_path(root: str, unit: str) -> str:
+    return prefix_join(root, f"scores/{unit}.parquet")
 
 
 @dataclasses.dataclass
@@ -268,11 +282,11 @@ def _score_docs(prior, conditional, static, docs: list[np.ndarray]) -> tuple[np.
         n = len(chunk)
         if n < SCORE_ROWS:
             chunk = np.concatenate([chunk, np.zeros((SCORE_ROWS - n, SEQ_LEN), dtype=np.int32)])
-        lp = np.asarray(_token_losses(prior, static, _on_mesh(chunk)))[:n].reshape(-1)
-        lc = np.asarray(_token_losses(conditional, static, _on_mesh(chunk)))[:n].reshape(-1)
-        sl = slice(start * SEQ_LEN, start * SEQ_LEN + n * SEQ_LEN)
-        diff[sl] = lp - lc
-        base[sl] = lp
+        prior_losses = np.asarray(_token_losses(prior, static, _on_mesh(chunk)))[:n].reshape(-1)
+        conditional_losses = np.asarray(_token_losses(conditional, static, _on_mesh(chunk)))[:n].reshape(-1)
+        span = slice(start * SEQ_LEN, start * SEQ_LEN + n * SEQ_LEN)
+        diff[span] = prior_losses - conditional_losses
+        base[span] = prior_losses
     # Position t predicts token t + 1, which belongs to doc_of[t + 1].
     target_doc = np.concatenate([doc_of[1:], [-1]])
     keep = valid[: len(stream)] & (target_doc >= 0)
@@ -283,7 +297,7 @@ def _score_docs(prior, conditional, static, docs: list[np.ndarray]) -> tuple[np.
         return score / counts, prior_loss / counts
 
 
-def _head(order: np.ndarray, tokens: np.ndarray, fraction: float = 0.5) -> list[int]:
+def _head(order: np.ndarray, tokens: np.ndarray, fraction: float = HALF) -> list[int]:
     """The docs at the head of ``order`` that hold ``fraction`` of all tokens, in doc order."""
     budget = tokens.sum() * fraction
     kept, kept_tokens = [], 0
@@ -308,6 +322,55 @@ def _write_cache(path: str, docs: list[np.ndarray]) -> None:
             writer.write_batch([{"input_ids": d} for d in docs[start : start + 4096]])
 
 
+def _sample_shards(cells: Sequence[str], unit: str, tokens: int) -> list[Shard]:
+    """Random shards of the unit's cells that hold at least ``tokens`` tokens; the unit name seeds the order."""
+    shards = [s for cell in cells for s in _shards(cell)]
+    random.Random(f"select-{unit}").shuffle(shards)
+    picked, total = [], 0
+    for shard in shards:
+        if total >= tokens:
+            break
+        picked.append(shard)
+        total += shard.tokens
+    logger.info("%s: %d of %d shards, %d tokens", unit, len(picked), len(shards), total)
+    return picked
+
+
+def _score_shards(
+    shards: Sequence[Shard], prior, conditional, static, unit: str
+) -> tuple[list[Scored], list[np.ndarray]]:
+    """The score of each doc of the shards with a finite score, and its token ids, packed FLUSH_TOKENS at a time."""
+    caches = {cell: TreeCache.load(cell, EXEMPLAR) for cell in {s.cell for s in shards}}
+    scored: list[Scored] = []
+    docs: list[np.ndarray] = []
+    pending: list[tuple[str, int, np.ndarray]] = []
+    for i, shard in enumerate(shards):
+        rows = caches[shard.cell].get_batch_sync(slice(shard.first_doc, shard.first_doc + shard.docs))
+        pending.extend(
+            (shard.cell, shard.first_doc + d, np.asarray(row["input_ids"], dtype=np.int32)) for d, row in enumerate(rows)
+        )
+        if sum(len(ids) for _, _, ids in pending) < FLUSH_TOKENS and i < len(shards) - 1:
+            continue
+        score, prior_loss = _score_docs(prior, conditional, static, [ids for _, _, ids in pending])
+        for (cell, doc, ids), s, p in zip(pending, score, prior_loss, strict=True):
+            if np.isfinite(s):
+                scored.append(Scored(cell, doc, len(ids), float(s), float(p)))
+                docs.append(ids)
+        logger.info("%s: scored %d docs", unit, len(scored))
+        pending.clear()
+    return scored, docs
+
+
+def _write_arm(root: str, arm: str, unit: str, order: np.ndarray, docs: Sequence[np.ndarray], fraction: float) -> None:
+    """Write the head of ``order`` that holds ``fraction`` of the tokens; an arm with another fraction than half is
+    named <arm>-f<percent>."""
+    tokens = np.array([len(d) for d in docs])
+    kept = _head(order, tokens, fraction)
+    name = arm if fraction == HALF else f"{arm}-f{round(fraction * 100)}"
+    _write_cache(prefix_join(root, f"{name}/{unit}"), [docs[i] for i in kept])
+    logger.info("%s %s: %d docs, %d tokens", unit, name, len(kept), tokens[kept].sum())
+
+
 @cli.command()
 @click.option("--run-output", required=True, help="The prior run's output dir.")
 @click.option("--rung", required=True)
@@ -319,55 +382,22 @@ def _write_cache(path: str, docs: list[np.ndarray]) -> None:
 def select(run_output: str, rung: str, conditional: str, unit: str, recipe: str, tokens: int, out: str) -> None:
     """Score a random sample of the unit's shards and write its top, random and bottom halves."""
     cells = json.loads(StoragePath(recipe).read_text())["components"][unit]
-    shards = [s for cell in cells for s in _shards(cell)]
-    random.Random(f"select-{unit}").shuffle(shards)
-    picked, total = [], 0
-    for shard in shards:
-        if total >= tokens:
-            break
-        picked.append(shard)
-        total += shard[3]
-    logger.info("%s: %d of %d shards, %d tokens", unit, len(picked), len(shards), total)
-    caches = {cell: TreeCache.load(cell, EXEMPLAR) for cell in cells}
+    shards = _sample_shards(cells, unit, tokens)
     mesh = compact_grug_mesh(expert_axis_size=1, replica_axis_size=1)
-    scored: list[Scored] = []
-    docs: list[np.ndarray] = []
     with jax.set_mesh(mesh):
         prior, static = _load_prior(run_output, rung, mesh)
-        cond = _load_conditional(conditional, prior)
-        pending: list[tuple[str, int, np.ndarray]] = []
-
-        def flush() -> None:
-            score, prior_loss = _score_docs(prior, cond, static, [d for _, _, d in pending])
-            for (cell, doc, tokens), s, p in zip(pending, score, prior_loss, strict=True):
-                if np.isfinite(s):
-                    scored.append(Scored(cell, doc, len(tokens), float(s), float(p)))
-                    docs.append(tokens)
-            logger.info("%s: scored %d docs", unit, len(scored))
-            pending.clear()
-
-        for cell, first, n, _ in picked:
-            rows = caches[cell].get_batch_sync(slice(first, first + n))
-            pending.extend((cell, first + d, np.asarray(row["input_ids"], dtype=np.int32)) for d, row in enumerate(rows))
-            if sum(len(d) for _, _, d in pending) >= FLUSH_TOKENS:
-                flush()
-        if pending:
-            flush()
+        scored, docs = _score_shards(shards, prior, _load_conditional(conditional, prior), static, unit)
     by_score = np.argsort([-s.score for s in scored])
     orders = {"top": by_score, "bottom": by_score[::-1], "random": np.random.default_rng(0).permutation(len(scored))}
-    tokens_of = np.array([s.tokens for s in scored])
     for arm in ARMS:
-        kept = _head(orders[arm], tokens_of)
-        _write_cache(prefix_join(out, f"{arm}/{unit}"), [docs[i] for i in kept])
-        logger.info("%s %s: %d docs, %d tokens", unit, arm, len(kept), tokens_of[kept].sum())
-    table = pa.Table.from_pylist([dataclasses.asdict(s) for s in scored])
+        _write_arm(out, arm, unit, orders[arm], docs, HALF)
     sink = io.BytesIO()
-    pq.write_table(table, sink)
-    StoragePath(prefix_join(out, f"scores/{unit}.parquet")).write_bytes(sink.getvalue())
+    pq.write_table(pa.Table.from_pylist([dataclasses.asdict(s) for s in scored]), sink)
+    StoragePath(_scores_path(out, unit)).write_bytes(sink.getvalue())
 
 
 def _rebuild_orders(table: pa.Table) -> dict[str, np.ndarray]:
-    """Doc orders of the arms that `rebuild` writes; each arm keeps the first half of the tokens."""
+    """Doc orders of the arms that `rebuild` writes; an arm keeps the head of its order."""
     score = table["score"].to_numpy()
     prior_loss = table["prior_loss"].to_numpy()
     tokens = table["tokens"].to_numpy()
@@ -387,14 +417,14 @@ def _rebuild_orders(table: pa.Table) -> dict[str, np.ndarray]:
 
 
 @cli.command()
-@click.option("--root", required=True, help="The `select` --out root; reads <root>/scores/<unit>.parquet.")
+@click.option("--root", required=True, help="The `select` --out root, which holds the unit's saved scores.")
 @click.option("--unit", required=True)
-@click.option("--fraction", type=float, default=0.5, help="Share of the scored tokens that each arm keeps.")
+@click.option("--fraction", type=float, default=HALF, help="Share of the scored tokens that each arm keeps.")
 @click.argument("arms", nargs=-1, required=True)
 def rebuild(root: str, unit: str, fraction: float, arms: tuple[str, ...]) -> None:
-    """Write more arms of a scored unit (by the score, by prior loss, or by the score with prior loss and length taken
-    out). An arm that keeps another fraction than half is written as <arm>-f<percent>."""
-    table = pq.read_table(io.BytesIO(StoragePath(prefix_join(root, f"scores/{unit}.parquet")).read_bytes()))
+    """Write more arms of a scored unit: by the score, by prior loss, by length, or by the fit of the score on prior loss
+    and length or its residual."""
+    table = pq.read_table(io.BytesIO(StoragePath(_scores_path(root, unit)).read_bytes()))
     orders = _rebuild_orders(table)
     unknown = set(arms) - set(orders)
     if unknown:
@@ -409,21 +439,17 @@ def rebuild(root: str, unit: str, fraction: float, arms: tuple[str, ...]) -> Non
         cache = TreeCache.load(cell, EXEMPLAR)
         wanted = np.array(sorted(rows, key=lambda r: doc_ids[r]))
         wanted_ids = doc_ids[wanted]
-        for _, first, n, _ in _shards(cell):
-            lo, hi = np.searchsorted(wanted_ids, [first, first + n])
+        for shard in _shards(cell):
+            lo, hi = np.searchsorted(wanted_ids, [shard.first_doc, shard.first_doc + shard.docs])
             if lo == hi:
                 continue
-            batch = cache.get_batch_sync(slice(first, first + n))
+            batch = cache.get_batch_sync(slice(shard.first_doc, shard.first_doc + shard.docs))
             for r in wanted[lo:hi]:
-                docs[r] = np.asarray(batch[doc_ids[r] - first]["input_ids"], dtype=np.int32)
+                docs[r] = np.asarray(batch[doc_ids[r] - shard.first_doc]["input_ids"], dtype=np.int32)
         logger.info("%s: read %d docs of %s", unit, len(rows), cell)
     assert all(d is not None for d in docs), "a scored doc is missing from its cell"
-    tokens = table["tokens"].to_numpy()
     for arm in arms:
-        kept = _head(orders[arm], tokens, fraction)
-        name = arm if fraction == 0.5 else f"{arm}-f{round(fraction * 100)}"
-        _write_cache(prefix_join(root, f"{name}/{unit}"), [docs[i] for i in kept])
-        logger.info("%s %s: %d docs, %d tokens", unit, arm, len(kept), tokens[kept].sum())
+        _write_arm(root, arm, unit, orders[arm], docs, fraction)
 
 
 def split_values(model: Transformer, prompt_format: PromptFormat) -> dict[str, dict[str, float]]:
