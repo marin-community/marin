@@ -11,6 +11,7 @@ output path — end-to-end through the real ``StepRunner``, plus the ``apply`` s
 import os
 from dataclasses import dataclass
 
+import cloudpickle
 import pytest
 from fray.current_client import current_client, set_current_client
 from fray.types import ResourceConfig
@@ -342,6 +343,16 @@ def test_apply_with_remote_fn_records_the_job_result(tmp_path, monkeypatch):
     assert record is not None
     assert record.result == result.result_payload()
     assert Ckpt.raw_load(out) == result
+
+
+def test_apply_out_resolves_after_the_step_is_pickled_for_a_remote_job(tmp_path):
+    """A remote step ships its config builder to the job by pickle; ``OUT`` must still resolve there."""
+    step = apply(
+        "checkpoints/pickled", remote(_make_ckpt_kwargs), version="2026.12.14", out=OUT, data="gs://d", lr=3e-3, steps=10
+    )
+    build_config = cloudpickle.loads(cloudpickle.dumps(step.build_config))
+    ctx = StepContext.for_run(str(tmp_path), str(tmp_path))
+    assert build_config(ctx) == {"out": str(tmp_path), "data": "gs://d", "lr": 3e-3, "steps": 10}
 
 
 def test_apply_rejects_inputs_the_remote_fn_cannot_bind():
