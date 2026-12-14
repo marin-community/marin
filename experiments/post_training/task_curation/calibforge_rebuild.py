@@ -649,14 +649,9 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
             )
             packages = _tb2_package_pins(named.values())
             if packages:
+                venv = VerifierVenv(name=_venv_name(packages), packages=packages)
                 if any(package.partition("==")[0] in DEDICATED_IMAGE_PACKAGES for package in packages):
-                    base.dedicated[task.task_id] = (
-                        UV_INSTALL_COMMAND,
-                        f"uv venv {VERIFIER_DEPS_ROOT}/"
-                        + (venv_name := _venv_name(packages))
-                        + f" && uv pip install --python {VERIFIER_DEPS_ROOT}/{venv_name}/bin/python "
-                        + " ".join(packages),
-                    )
+                    base.dedicated[task.task_id] = (UV_INSTALL_COMMAND, venv.install)
                 else:
                     base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
             continue
