@@ -749,7 +749,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                 chunk.zero_grad_buffer()
         return publish()
 
-    def _ppo_train_impl(self, train_data, timing: PhaseBreakdown) -> "TrainingOutputBatch":
+    def _ppo_train_impl(self, train_data, timing: PhaseBreakdown, mini_batch_size: int) -> "TrainingOutputBatch":
         """Train through Megatron Core's pipeline scheduler."""
         self._drain_r3_decentral_stagger(train_data)
         if self.model.router_replay is not None and train_data.routed_experts is None:
@@ -770,7 +770,7 @@ class MegatronPolicyWorkerBase(MegatronWorker, PolicyWorkerBase):
                 desc=f"Policy Train epoch [{epoch + 1}/{self.cfg.trainer.update_epochs_per_batch}]",
                 disable=not self.strategy.is_rank_0(),
             ) as pbar:
-                for mini_batch in dataloader.mini_batches(self.policy_mini_batch_size_per_gpu):
+                for mini_batch in dataloader.mini_batches(mini_batch_size):
                     micro_buffer = []
                     for experience in mini_batch:
                         experience.to_device(torch.cuda.current_device())

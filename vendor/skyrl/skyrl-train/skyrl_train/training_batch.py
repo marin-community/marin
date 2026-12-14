@@ -468,7 +468,6 @@ class TrainingBatchIterator(Iterator[Experience]):
         if sample_batch_size < 1:
             raise ValueError(f"sample_batch_size must be positive, got {sample_batch_size}")
         self._batch_size = data.batch_size
-        self._step_wise_rows = (data.metadata or {}).get(STEP_WISE_MINI_BATCH_SIZE_KEY)
         self._micro_batch_size = sample_batch_size
         self._chunks = data.chunk(sample_batch_size)
         self._iterator = iter(self._chunks)
@@ -481,9 +480,7 @@ class TrainingBatchIterator(Iterator[Experience]):
         return self._chunks[start:stop]
 
     def accumulation_steps(self, per_rank_mini_batch_size: int) -> int:
-        """Check the shard using the driver's actual size for step-wise batches."""
-        if self._step_wise_rows is not None:
-            per_rank_mini_batch_size = self._step_wise_rows
+        """Validate the whole shard before yielding the first optimizer update."""
         steps, remainder = divmod(per_rank_mini_batch_size, self._micro_batch_size)
         if steps < 1 or remainder:
             raise ValueError(

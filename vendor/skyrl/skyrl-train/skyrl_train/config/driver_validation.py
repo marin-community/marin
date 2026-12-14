@@ -54,7 +54,7 @@ def validate_batch_sizes(cfg: DictConfig):
 
     Use the response count after trajectory selection. Each policy shard must
     hold complete updates made of full microbatches. For step-wise training,
-    the driver also accounts for the observed turn count after rollout.
+    the driver packs those updates after observing the actual turn count.
     """
     assert cfg.trainer.train_batch_size >= cfg.trainer.policy_mini_batch_size
     assert cfg.trainer.policy_mini_batch_size > 0, "policy_mini_batch_size must be greater than 0"
@@ -85,11 +85,8 @@ def data_parallel_batch_alignment(rows: int, policy_multiple: int, ref_dp_size: 
     return multiple, -rows % multiple
 
 
-def policy_mini_batch_size_per_gpu(cfg: DictConfig, policy_dp_size: int) -> int:
-    """Return the configured rows per policy replica per update, including DP padding.
-
-    For step-wise training, the driver adjusts this size to the actual number of turns.
-    """
+def policy_mini_batch_size_per_gpu(cfg: DictConfig, policy_dp_size: int) -> int | None:
+    """Return the fixed local update size, or None when the driver must count turns first."""
     trainer = cfg.trainer
     samples = optimization_samples_per_prompt(cfg)
     if samples < 1 or policy_dp_size < 1:
@@ -110,6 +107,10 @@ def policy_mini_batch_size_per_gpu(cfg: DictConfig, policy_dp_size: int) -> int:
             "This ensures that the data parallel size is an integer."
         )
         ref_dp_size = ref_world_size // (pp * cp * tp)
+
+    if trainer.step_wise_training:
+        # Each scoring pass and each policy update can be padded separately.
+        return None
 
     lcm_dp_size, padding = data_parallel_batch_alignment(train_rows, policy_dp_size, ref_dp_size)
     assert cfg.trainer.train_batch_size >= lcm_dp_size, (

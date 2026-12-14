@@ -224,25 +224,32 @@ The driver builds batches by default. Recipes that support policy-worker slicing
 | Objectives and credit | Reference objectives, DPO/FTPO, distillation, unsupported estimators, trajectory selection, step-wise training, advantage normalization, loop advantage credit or marker-target penalties |
 | Placement and output | Colocation, MoE ETP (or its TP fallback) greater than one, rows requiring DP padding, dense batch dumps |
 
-The driver pads the batch with zero-weight rows to divide it evenly across
-policy and reference replicas. For one update per epoch with one row per
-response, set `trainer.policy_mini_batch_size` equal to `trainer.train_batch_size`.
+With one row per response, the driver pads the batch with zero-weight rows
+to divide it evenly across policy and reference replicas. For one update per
+epoch, set `trainer.policy_mini_batch_size` equal to `trainer.train_batch_size`.
 Each policy replica accumulates its full shard. For example, 1,024 responses on
 three replicas give 342 rows per replica. Choose a
 `trainer.micro_train_batch_size_per_gpu` that divides the padded row count
 per replica for each update.
 
-For multiple configured mini-batches, choose sizes that avoid padding after
-trajectory selection. The batch must divide evenly across both sets of replicas.
+For multiple fixed mini-batches, choose sizes that avoid padding after trajectory
+selection. The batch must divide evenly across both sets of replicas.
 Each mini-batch must divide evenly across policy replicas. The driver pads only
 the end of the batch, so it cannot pad each mini-batch separately.
 
-Step-wise training produces one row per model turn. The driver keeps each
-complete set of updates that fits both sets of replicas. It distributes any
-extra turns across those updates and pads to full microbatches. For example,
-with 32 responses per update, two policy replicas and four rows per microbatch,
-37 turns give one update with 20 rows per replica. With 64 turns, each replica
-takes two updates of 16 rows.
+Step-wise training produces one row per model turn. The driver pads each
+scoring pass separately and discards the extra scores before computing
+advantages. The global target for one update is the configured policy
+mini-batch size in prompts times the number of responses per prompt.
+To count updates, divide the number of real turns by this target and round
+down, with a minimum of one update per batch. The driver spreads the turns
+evenly across those updates and pads each replica's share to full microbatches.
+
+For example, with a target of 16 rows, 37 turns give two updates of 18 and
+19 real rows. On two policy replicas with four rows per microbatch, each
+replica processes 12 rows per update, including padding. With a target of
+ten rows, 18 turns give one update even on three replicas. Padding for
+reference scoring never adds a policy update.
 
 Outcome estimators and SFT/uniform support scalar and per-turn token rewards. Unexpected loop, teacher or route metadata reports its group uid. Worker mismatch metrics omit p95/p99/p999, ESS, KL/chi-square and collapse-tail statistics, plus rollout/train probability-difference standard deviation. Two-phase payload sharing precedes rank reads and assembly (`timing/load_worker_batch`). Resume rebuilds per-row summaries with bounded parallel reads for either builder. Checkpoints work in either mode.
 
