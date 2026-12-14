@@ -150,12 +150,13 @@ TWO_RESPONSE_SEPARATOR = re.compile(r"(?<!\*)\*{6}(?!\*)")
 DOTS = ".\uff0e\ufe52\u2024\u2025\u2026"
 # Markdown emphasis or straight double quotes around the whole answer, as in "**My answer is yes.**".
 ANSWER_WRAPPING = re.compile(r'^(\*{1,2}|")(.*)\1$', re.DOTALL)
-# Abbreviations whose dot ends no sentence in detectable_format:sentence_hyphens. "No.", "Fig." and
+# Abbreviations whose dot ends no sentence, such as "Dr." or the "al." of "et al.". "No.", "Fig." and
 # "Vol." are ones only before a number, as in "No. 5", since "no", "fig" and "vol" are also words.
-ABBREVIATIONS = frozenset({"mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "vs", "etc", "cf", "approx", "ph"})
+ABBREVIATIONS = frozenset(
+    {"mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "vs", "etc", "cf", "approx", "ph", "al"}
+)
 NUMBER_ABBREVIATIONS = frozenset({"no", "fig", "vol"})
-# Letters joined by dots, such as "e.g", "U.S" or "9a.m"; in detectable_format:sentence_hyphens the dot
-# after such a token ends no sentence.
+# Letters joined by dots, such as "e.g", "U.S" or "9a.m"; the dot after such a token ends no sentence.
 DOTTED_TOKEN = re.compile(r"\d*[^\W\d_]+(?:\.[^\W\d_]+)+")
 
 # Closed-class words that are cheap evidence a response is in the requested language. Languages with
@@ -214,11 +215,15 @@ def between_dividers(text: str, divider: re.Pattern[str]) -> list[str]:
 
 
 def sentences(text: str) -> list[str]:
-    """The sentences of the text: a line break ends one, and a part with no word, such as a divider, does not count."""
+    """The sentences of the text: a line break ends one, the dot of an abbreviation such as "Dr." or "et al." does
+    not, and a part with no word, such as a divider, does not count."""
     found = []
     for line in text.splitlines():
         start = 0
         for end in SENTENCE_END.finditer(line):
+            following = line[end.end() :].lstrip()[:1]
+            if end.group(1) == "." and abbreviation_dot(token_before(line, end.start()), following):
+                continue
             found.append(line[start : end.end()])
             start = end.end()
         found.append(line[start:])
