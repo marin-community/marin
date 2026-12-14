@@ -226,10 +226,10 @@ def sources() -> list[RlDataSource]:
         _rebuilt_cohort(
             config=PrebuiltCohort(
                 name="calibforge-v1-rebuilt",
-                version="2026.12.11.1",
+                version="2026.12.13.1",
                 repo="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209",
-                revision="69c7e1a2f189321671081dbca062c405b36e95b8",
-                expected_rows=1346,
+                revision="d97f819024804d873cb8368991e5023115c747a6",
+                expected_rows=1337,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -241,12 +241,12 @@ def sources() -> list[RlDataSource]:
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
-                daytona_snapshot_count=15,
+                daytona_snapshot_count=12,
                 daytona_count_basis=(
-                    "production snapshot_request_for_spec/snapshot_name over the 2026.12.11.1 lowered task specs "
-                    "at the pinned revision: 1,346 specs, fifteen distinct identities (seven digest-pinned "
-                    "registry bases plus the eight verifier-dependency image builds), zero measurement failures "
-                    "(release README)"
+                    "production snapshot_request_for_spec/snapshot_name over the 2026.12.13.1 lowered task specs "
+                    "at the pinned revision: 1,337 specs, twelve distinct identities (seven shared per-base "
+                    "bakes, four ubuntu uvx warm-batch images, one dedicated tb2 torch venv image), zero "
+                    "measurement failures (release README)"
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.VERIFIER_EXECUTED,
@@ -254,27 +254,31 @@ def sources() -> list[RlDataSource]:
                     campaign="Snowball Smartie RL",
                     recipe_revision=(
                         "experiments/post_training/task_curation/calibforge_rebuild.py @ "
-                        "42658fb90f449e0d365c3874c7c9dc57207223e2 (PR #12973)"
+                        "b23c6daab835e0f6e5a066aa32540e39e2b9a856 (PR #12973)"
                     ),
                     verification=(
-                        "Release README qualification: 43 of 43 stratified untouched workspaces graded through the "
-                        "rollout engine with Daytona machines scored exactly 0 with 491 executed tests recorded "
-                        "through the artifact path, zero pristine 1.0s; the policy leg produced graded 1.0s with "
-                        "tool calls and byte-diffed workspaces. The eight verifier-dependency tasks bake their "
-                        "packages into their image builds and re-qualified offline with machine network denied: "
-                        "8 of 8 graded 0 with executed-test receipts. Eleven defect tasks excluded."
+                        "Offline qualification with machine network denied: 37 of 37 sampled untouched workspaces "
+                        "across every qualifiable snapshot identity graded exactly 0 with exit 0 and 414 executed "
+                        "tests recorded through the artifact path (seed 20261213). Grade-time uvx invocations are "
+                        "rewritten to --offline after measuring that uv revalidates stale PyPI index responses and "
+                        "reaches the network during grading even with a warm cache; warm tool environments are "
+                        "baked into per-base shared bakes and ubuntu warm-batch images. On the tb2 verifier base "
+                        "the agent PATH drops /opt/verifier/bin and each task's setup shields the verifier tree "
+                        "behind a read-only private interpreter copy, closing the rollout check's grader-placement "
+                        "finding. Nine rollout-defect tasks excluded and recorded in the release README."
                     ),
-                    reviewed=1346,
-                    admitted=1346,
+                    reviewed=1337,
+                    admitted=1337,
                     level=OversightLevel.NONE,
                 ),
                 notes=(
-                    "1,346 CalibForge rebuilt tasks (2026.12.11.1 lowered TaskCompendium release, "
+                    "1,337 CalibForge rebuilt tasks (2026.12.13.1 lowered TaskCompendium release, "
                     "importer_revision 6) updating smartie-calibforge-rebuilt-v1 in place. The rebuild excludes "
-                    "the ten defect tasks that kept V1 out of the mix plus one pre-solved task, and the eight "
-                    "tasks whose archived verifier installs packages at grade time carry those packages pinned "
-                    "in their environment_requirements.docker_build image builds (with their recipe's own "
-                    "dependency installs), so grading works under the controls' denied network."
+                    "19 verifier-failure tasks (nine from the rollout check), 1 pre-solved task, 1 setup-failure "
+                    "task and the 115-task decontamination list, and defers 732 tasks whose recipes the lowering "
+                    "cannot express. Grading runs offline: every grade-time download is baked (apt, uv bootstrap, "
+                    "system pip pins, warmed uvx tool environments split into ubuntu warm-batch images), recipe "
+                    "installs stay in the start-time setup, and grade-time uvx runs --offline."
                 ),
             ),
         ),

@@ -54,28 +54,38 @@ rebuild changes the environment and the staging mechanism, not the task.
 | Excluded because its verifier fails or grades correct work at zero | 19 |
 | Excluded because its untouched workspace already grades 1.0 | 1 |
 
-**Seven** distinct snapshot identities — one shared offline bake per digest-pinned
-base. Every task on a base runs that base's single image build, which unions the
-grade-time needs of all the base's graders (see Qualification).
+**Twelve** distinct snapshot identities: one shared offline bake per digest-pinned
+base, four uvx warm-batch images for the ubuntu base (its 62 warm tool environments
+would exceed the provider's snapshot cap in a single image), and one dedicated image
+for the tb2 task whose graded interpreter needs torch. Every task on a base runs that
+base's single image build, which unions the grade-time needs of the base's graders;
+each uvx task rides the warm-batch image holding its tool environments (see
+Qualification).
 
 ### Deferred tasks, by reason
 
 | Reason | Count |
 | --- | --- |
-| Unsupported `RUN` step | 615 |
-| Multi-stage pipeline | 64 |
-| Environment too large for the normalized shape | 18 |
+| Unsupported `RUN` step | 609 |
+| Multi-stage pipeline | 49 |
+| Environment variables the lowering cannot express | 18 |
+| Grade-time downloads no offline bake can serve | 18 |
 | Machine shape larger than 2 CPU / 4 GiB / 10 GiB | 17 |
 | Dynamic `COPY` source | 8 |
 | Unsupported `COPY` flags | 6 |
+| Grade-time pins that conflict on the shared interpreter | 3 |
 | Heredoc | 2 |
-| Unreadable instruction | 1 |
+| Unsupported instruction | 1 |
 | Missing source file | 1 |
 
-Within the unsupported `RUN` steps: python3 build scripts 220, verifier interpreters 51,
-`uv` 40, `gcc` 32, `useradd` 24, `cd` 23, and others. A step the lowering cannot
-express defers the task instead of approximating it, because running a task in an
-environment other than the one it specifies is not admissible.
+Within the unsupported `RUN` steps: `python3` invocations 218, verifier-interpreter
+references 76, `uv` 40, `gcc` 32, `useradd` 24, `cd` 23, `chown` 22, `python` 18,
+`make` 18, `bash` 17, and others. A step the lowering cannot express defers the task
+instead of approximating it, because running a task in an environment other than the
+one it specifies is not admissible. The grade-time-download deferrals name the exact
+download (`requires_offline_bake_support:…`): an offline bake can pre-run only
+downloads it can parse, and a grader whose verifier fetches something unparsed would
+silently reach the network at grade time.
 
 ### Excluded tasks
 
@@ -115,23 +125,37 @@ The cohort ships no oracle solutions, so execution is qualified without one:
 
 - **Payload preservation** — every file the native recipe copies appears in the
   rebuilt setup payload with identical bytes and mode.
-- **Setup execution** — each task's own setup command runs in its base's shared
-  offline bake image and reproduces the native recipe's files at their native
-  destinations. A task whose recipe installed dependencies at build time folds those
-  packages into the shared bake instead of its start-time setup.
+- **Setup execution** — each task's own recipe runs at start time: the rebuilt task
+  keeps the recipe's own apt and pip installs in its `setup_commands`, exactly as the
+  native task ran them (with network), and stages its fixtures through the task
+  resources. The shared bake serves only grade-time needs, so one task's recipe pins
+  can never poison another task's interpreter.
 - **Offline grading** — each base's image build executes every grade-time download
   its graders declare: the apt packages, the astral uv bootstrap, the pip packages of
-  the system interpreter, and one warmed uvx tool environment per package combination
-  (an in-region validation showed a warmed uvx environment reruns its exact command
-  with machine network denied, and that a cold one fails). The five tb2 tasks whose
-  tests need packages beyond the verifier base get dedicated venvs in the same image;
-  their graders point at the venv's python. Grading runs with machine network denied,
-  matching the Stage 6 controls, and fails closed when a grader still needs the
-  network.
+  the system interpreter, and the warmed uvx tool environments (an in-region
+  validation showed a warmed uvx environment reruns its exact command with machine
+  network denied, and that a cold one fails). Bases whose graders warm more tool
+  environments than one image can carry split them into warm-batch images; a base
+  with more warm environments than the shared bake may carry chains them into one
+  `RUN` per batch image, and each uvx task's spec carries its batch's build. The five
+  tb2 tasks whose tests need packages beyond the verifier base get dedicated venvs in
+  the same image; their graders point at the venv's python. Grade-time `uvx`
+  invocations are rewritten to `uvx --offline`: uv revalidates stale PyPI index
+  responses (their freshness TTL is minutes), so an online uv would reach the network
+  during grading even with a warm cache — measured in-region: 7 of 10 sampled uvx
+  tasks graded offline before the rewrite, and every later machine failed. Grading
+  runs with machine network denied, matching the Stage 6 controls, and fails closed
+  when a grader still needs the network.
 - **Verifier liveness** — `verify_empty_submissions` provisions each sampled task's
   `AgentMachine`, stages its resources, runs `setup_commands`, and grades the untouched
   machine in place via `grade_empty_in_agent_machine`, requiring exit code 0, reward
   below 1.0, and a positive CTRF executed-test count, with machine network denied.
+  The offline run samples every snapshot identity that can grade offline: 37 tasks
+  across the six images whose tasks need no start-time network (the other images ride
+  only tasks whose recipe installs dependencies in its start-time setup, which needs
+  the rollout's network; their graders share the same offline rewrite, so their
+  offline property is verified by construction and by the sampled tasks on sibling
+  images).
 - **Grader isolation** — on the tb2 verifier base the machine PATH drops
   `/opt/verifier/bin` and each task's setup makes the verifier tree read-only behind a
   private copy of the verifier environment (the task's dependency venv when it has
@@ -152,9 +176,9 @@ with the rest of this repository.
 `tasks.parquet` holds one row per admitted task: `task_spec` (the TaskCompendium spec
 the rollout consumes) and `task_sha256`. Each spec carries the instruction as its
 context, the fixtures as `all` resources, and `environment_requirements.docker_build`:
-the base's shared offline bake image, whose Dockerfile unions the base's graders'
-grade-time downloads, plus `environment_requirements.setup_commands` that stage the
-fixtures.
+the image the task rides — its base's shared offline bake, or the warm-batch image
+holding its uvx tool environments — whose Dockerfile executes that image's grade-time
+downloads, plus `environment_requirements.setup_commands` that stage the fixtures.
 
 Graders run in place in the agent's machine (`placement=AgentMachine()`,
 `answer_type=WORKSPACE_STATE`, `importer_revision="6"`) so system-state deliverables
