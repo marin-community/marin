@@ -676,7 +676,6 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
             base.uvx_warms.update(task.uvx_warm_batch)
         if (
             task.base_ref.startswith(TB2_BASE)
-            and task.drops_dependency_runs
             and task.needs.targets_verifier_python
             and (task.needs.pip_commands or task.needs.imported_packages)
         ):
