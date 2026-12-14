@@ -128,7 +128,7 @@ def drop_records(plan: CachePlan, removal_list: str) -> tuple[CachePlan, Dropped
         if not drop:
             files.append(path)
             continue
-        filtered_path = prefix_join(cache_path, f"files/{i:05d}-{path.rsplit('/', 1)[-1]}")
+        filtered_path = prefix_join(cache_path, f"files/{i:05d}-{StoragePath(path).name}")
         if not StoragePath(filtered_path).exists():
             _write_without(path, filtered_path, drop)
         files.append(filtered_path)
