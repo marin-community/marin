@@ -35,7 +35,7 @@ cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 
 Mochi RL starts from the production SFT step-400407 export and its pinned Hugging Face tokenizer.
 Use `--sft PRESET` to build a starting model or `--init NAME@VERSION` to use a published model.
-Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn long presets run 120 and the agentic long presets run 30, each inside a 48-hour job.
+Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn and Levanter long presets run 120 and the Megatron agentic long presets run 30, each inside a 48-hour job.
 A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-checkpoint-eval` adds agent episodes to checkpoint evaluation.
 
 | Mochi preset | When to use it | Layout | Ran on GPU |
@@ -44,8 +44,22 @@ A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-chec
 | `train-medium-agentic` | Short mixed run with tool-using and one-turn tasks. | 15 nodes × 4 GB200s, one rack | [Ran with reduced batches and checkpointing enabled](https://github.com/marin-community/marin/pull/11728) |
 | `train-long` | One-turn training with held-out evaluation. | 15 nodes × 4 GB200s, one rack | CPU plan only |
 | `train-long-3rack` | One-turn training with dedicated racks for training and inference. | 48 nodes × 4 GB200s, three racks | CPU plan only |
+| `train-long-levanter` | Mixed Big Mochi training with Levanter and live EvalLite. | 48 training and 16 inference GB200s, one rack | CPU plan only |
+| `train-long-levanter-3rack` | Same mix with eight inference engines. | 64 training and 128 inference GB200s, three racks | CPU plan only |
 | `train-long-agentic` | Mixed training and held-out evaluation with a single-rack allocation. | 15 nodes × 4 GB200s, one rack | CPU plan only |
 | `train-long-agentic-3rack` | Mixed training and held-out evaluation across three racks. | 48 nodes × 4 GB200s, three racks | CPU plan only |
+
+Both Levanter presets pin the native step-400407 weights and use the locked `big-mochi`
+selection by default. They exclude Goedel from training and keep 32 prompt groups of
+eight samples per update. The 262,144-token context includes tool results and all turns.
+CalibForge requires `DAYTONA_RL_API_KEY` in the
+[job secrets directory](../tutorials/installation.md#credentials-for-iris-jobs).
+The [Levanter guide](https://github.com/marin-community/marin/blob/codex/mochi-levanter-integration/experiments/post_training/mochi_levanter/README.md)
+also covers a single-turn comparison without Daytona.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl --preset train-long-levanter --version dev --plan
+```
 
 Mochi saves no checkpoint or HF export by default. Scheduled evaluation scores the live policy.
 Enable checkpointing if you need to resume. The default Mochi run path is under the cluster's
@@ -75,7 +89,7 @@ on the machine that submits the run.
 
 ### Task selection and native resume
 
-Pass `--tasks NAME` for a mixed preset. Both task families must be present,
+Pass `--tasks NAME` for a mixed preset without a default selection. All configured families must be present,
 and training rows must be disjoint from the held-out evaluation. The
 [selection README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections)
 links to the mixed selection recipe and release record; the published manifest
@@ -310,13 +324,13 @@ Use `--set generator.speculative_decoding.num_speculative_tokens=N` to sweep pro
 With an alternate initializer, set the complete `generator.speculative_decoding` block to use its
 compatible draft. Online draft training remains EAGLE3-only.
 
-Mochi one-rack presets using the pinned step-400407 initializer default to a
+Mochi one-rack Megatron presets using the pinned step-400407 initializer default to a
 766M two-layer DSpark draft with four proposals. An alternate initializer can
 supply a compatible draft through `generator.speculative_decoding`. The
 one-rack vLLM memory fraction of 0.775 gave
 about 119,400 KV tokens per inference GPU in the five-update trial. Use `--set generator.speculative_decoding=null`
 to run plain decoding. Also set `--set generator.gpu_memory_utilization=0.75` to
-reproduce the previous one-rack serving budget. Three-rack presets use plain decoding.
+reproduce the previous one-rack serving budget. Levanter and three-rack presets use plain decoding.
 
 Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published version of that locked set.
 Custom selections must use the default development panel (`recipe.heldout`) or record the default selection's

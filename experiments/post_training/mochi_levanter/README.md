@@ -1,7 +1,7 @@
 # Mochi on Levanter and vLLM
 
-Start with the two-update, one-rack job below. [Qualification](qualification.py) runs
-single-turn Snowball training and held-out Eval Lite through SkyRL. Levanter trains the
+Use [Mochi RL](../mochi_rl.py) for mixed training or [qualification](qualification.py)
+for matched single-turn Snowball runs with held-out EvalLite. Levanter trains the
 policy and publishes weights to separate compiled vLLM engines. See the
 [migration tracker](https://github.com/marin-community/marin/issues/13305) for the comparison with Megatron.
 
@@ -13,7 +13,7 @@ policy and publishes weights to separate compiled vLLM engines. See the
 Each engine uses TP1, PP1 and DP16 with EP16. Keep CUDA graphs and compilation enabled.
 By default these runs use FlashInfer with prefix caching and speculative decoding off.
 Each update takes 32 complete prompt groups of eight samples. The 262,144-token window
-includes the prompt and up to 16,384 generated tokens. Check `rollout/full_context_rows`
+includes the prompt, tool results and all turns, with up to 16,384 new tokens per turn. Check `rollout/full_context_rows`
 before interpreting a run as a long-context benchmark. Packing several shorter trajectories
 into a row changes the attention workload.
 
@@ -32,9 +32,31 @@ The [worker bootstrap](../../../vendor/skyrl/cloud/iris/setup_task_runtime.sh) s
 `marin-us-east-02a`. [vLLM](../mochi_assets.py) loads the corresponding BF16 export
 `step-400407/2af3f828aa-cpu-a1` in `marin-us-east-08a`. The tokenizer is
 `marin-community/marin-tokenizer-tools@3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09`.
-Check that the plan resolves `snowball-100k` and `eval-lite` at `2026.11.25.1`, seed `20261020`.
+Both paths use seed `20261020` and the held-out `eval-lite` panel.
 
-## Plan and submit
+## Mixed training
+
+```bash
+uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long-levanter --version dev --plan
+uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long-levanter-3rack --version dev --plan
+```
+
+Both presets use the [Big Mochi lock](../task_sets/big-mochi.lock.json).
+The source contains Goedel. The training loader excludes it before sampling.
+Each update takes seven groups each from CalibForge and Polaris, five each from calendar,
+IFEval and Reasoning Gym, and three from STEM MCQA. The presets run 120 updates with
+EvalLite before training and every ten updates. A run samples from the pool and covers
+3,840 prompt groups at that schedule.
+
+Set `DAYTONA_RL_API_KEY` for CalibForge and `WANDB_API_KEY` for logging in the
+[job secrets directory](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
+To submit, replace `--plan` with `--run` and choose a fresh version.
+See [RL experiments](../../../docs/recipes/rl-experiments.md) for checkpoint settings.
+
+## Single-turn qualification
+
+Check that the plan resolves `snowball-100k` and `eval-lite` at `2026.11.25.1`.
+Start with the two-update, one-rack job below.
 
 Use Bash, [Iris hub access](../../../lib/iris/OPS.md), permission for privileged sandbox
 graders and a job identity that can read and list the inputs in both buckets and write

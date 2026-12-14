@@ -9,7 +9,8 @@ from pathlib import Path
 
 from marin.execution.lazy import ArtifactStep
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
-from skyrlrecipe import ContextBudget, RecipePatch, sections
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
+from skyrlrecipe import ContextBudget, RecipePatch, RLEntrypoint, sections
 from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.locality import RoleTopologyMode
 from skyrlrecipe.sampling import EvalSamplingParams
@@ -293,6 +294,90 @@ _BIG_MOCHI_BATCH_MIX = BatchMix(
     {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
 )
 
+
+# Redistribute Goedel's five slots proportionally, rounding by largest remainder.
+_LEVANTER_GROUPS = {
+    "calibforge": 7,
+    "if_calendar": 5,
+    "ifeval": 5,
+    "polaris": 7,
+    "reasoning_gym": 5,
+    "stem_mcqa_rima": 3,
+}
+_LEVANTER_BATCH_MIX = BatchMix(
+    {family: Fraction(groups, sum(_LEVANTER_GROUPS.values())) for family, groups in _LEVANTER_GROUPS.items()},
+    excluded_families=frozenset({"goedel"}),
+)
+
+
+def long_context_preset(layout: Layout, entrypoint: RLEntrypoint) -> Preset:
+    """Share the 262K learner and serving configuration with the single-turn comparison."""
+    assert isinstance(layout.workload, Training)
+    plan = replace(
+        layout.workload.plan,
+        inference_engine_expert_parallel_size=16,
+        inference_engine_data_parallel_size=16,
+        entrypoint=entrypoint.value,
+    )
+    layout = replace(layout, workload=Training(plan, policy_strict_spread_pg=True), priority="batch")
+    config = _TRAIN_LONG_3RACK.recipe.config.merge(
+        RecipePatch(
+            trainer=sections.Trainer(
+                strategy=entrypoint.strategy,
+                training_metrics=True,
+                model_load_retry=sections.ModelLoadRetry(max_retries=0),
+                distributed=sections.Distributed(
+                    placement_group_timeout_seconds=900, worker_collective_timeout_seconds=1800
+                ),
+                batch_builder="driver",
+            ),
+            generator=sections.Generator(
+                r3_transport="by_value",
+                model_loading="stream",
+                inference_stats_interval=1,
+                engine_init_kwargs={"enable_return_routed_experts": True},
+            ),
+        )
+    )
+    return replace(
+        _TRAIN_LONG_3RACK,
+        recipe=replace(_TRAIN_LONG_3RACK.recipe, layout=layout, config=config),
+        model=replace(_MODEL, step=replace(_MODEL.step, read_only=True)),
+        accepts_init=False,
+        evaluations=(replace(_EVALUATION, at_start=True, every=10),),
+    )
+
+
+def _levanter_preset(name: str, layout: Layout) -> Preset:
+    base = long_context_preset(layout, RLEntrypoint.LEVANTER_TRAIN)
+    mixed = agentic_preset(base, name=name, limits=_AGENTIC_LIMITS)
+    config = mixed.recipe.config
+    assert config.context_budget is not None
+    config = config.merge(
+        RecipePatch(
+            environment=sections.Environment(
+                task_sessions={
+                    "task_spec": {
+                        "max_turns_by_dataset": {"smartie-calibforge-rebuilt": config.context_budget.max_turns}
+                    }
+                }
+            ),
+            generator=sections.Generator(
+                gpu_memory_utilization=0.80,
+                error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
+            ),
+        )
+    )
+    return replace(
+        mixed,
+        tasks=task_set_ref("big-mochi"),
+        tasks_input="optional",
+        batch_mix=_LEVANTER_BATCH_MIX,
+        recipe=replace(mixed.recipe, config=config),
+        checkpoint_evaluation=(),
+    )
+
+
 MOCHI = ModelPresets(
     model="mochi",
     presets=(
@@ -301,6 +386,8 @@ MOCHI = ModelPresets(
         _TRAIN_MEDIUM,
         _TRAIN_LONG,
         _TRAIN_LONG_3RACK,
+        _levanter_preset("train-long-levanter", ONE_RACK),
+        _levanter_preset("train-long-levanter-3rack", THREE_RACK),
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
         replace(_TRAIN_LONG_AGENTIC, name="train-long-agentic-big-mochi", batch_mix=_BIG_MOCHI_BATCH_MIX),

@@ -38,6 +38,19 @@ def test_evaluation_options_override_settings_in_the_same_backend_order():
     }
 
 
+def test_family_exclusion_patch_preserves_quotas_and_unset_defaults(base_recipe):
+    quotas = sections.RolloutBuffer(groups_per_family={"math": 2})
+    recipe = base_recipe.merge(schema.RecipePatch(trainer=sections.Trainer(rollout_buffer=quotas)))
+    updated = recipe.merge(
+        schema.RecipePatch(trainer=sections.Trainer(rollout_buffer=sections.RolloutBuffer(excluded_families=("code",))))
+    )
+    assert recipe.to_skyrl()["trainer"]["rollout_buffer"] == {"groups_per_family": {"math": 2}}
+    assert updated.to_skyrl()["trainer"]["rollout_buffer"] == {
+        "groups_per_family": {"math": 2},
+        "excluded_families": ["code"],
+    }
+
+
 def test_recipe_round_trip_preserves_immutable_containers_and_mapping_order():
     context = ContextBudget(request_window_tokens=256, max_new_tokens_per_turn=64, max_turns=2)
     supplied = {

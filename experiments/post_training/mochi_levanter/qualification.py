@@ -7,7 +7,6 @@ from dataclasses import replace
 from enum import StrEnum
 
 import click
-import yaml
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep
 from marin.rl.cli import rl_build_options
@@ -15,7 +14,7 @@ from marin.rl.skyrl import SkyRLRun, SkyRLSpec, skyrl_step
 from skyrlrecipe import RecipePatch, RLEntrypoint, sections
 
 from experiments.post_training.mochi_levanter.launch import Mode, Workload, execution
-from experiments.post_training.mochi_rl import _DSPARK, _MODEL, _TRAIN_LONG_3RACK, ONE_RACK, THREE_RACK
+from experiments.post_training.mochi_rl import _DSPARK, ONE_RACK, THREE_RACK, long_context_preset
 from experiments.post_training.rl_compose import run_spec
 from experiments.post_training.rl_presets import Preset, Training
 
@@ -53,46 +52,25 @@ def matched_preset(
         raise ValueError("The DSpark and four-rack probes require the Levanter learner")
     if score_top_k and backend is not Backend.LEVANTER:
         raise ValueError("Score centering requires the Levanter learner")
-    source = _TRAIN_LONG_3RACK.with_updates(updates)
-    layout = _LAYOUTS[racks]
-    assert isinstance(layout.workload, Training)
     entrypoint = RLEntrypoint.LEVANTER_TRAIN if backend is Backend.LEVANTER else RLEntrypoint.TASKCOMPENDIUM
-    plan = replace(
-        layout.workload.plan,
-        inference_engine_expert_parallel_size=16,
-        inference_engine_data_parallel_size=16,
-        entrypoint=entrypoint.value,
-    )
-    layout = replace(layout, workload=Training(plan))
+    source = long_context_preset(_LAYOUTS[racks], entrypoint).with_updates(updates)
+    workload = source.recipe.layout.workload
+    assert isinstance(workload, Training)
     # Pipelined runs inherit Mochi's full-batch leases and concurrency window.
     buffer = sections.RolloutBuffer()
     if rollouts is Rollouts.SYNCHRONOUS:
         buffer = sections.RolloutBuffer(
-            batch_policy="full_batch", max_staleness_steps=0, max_in_flight=plan.train_batch_size
+            batch_policy="full_batch", max_staleness_steps=0, max_in_flight=workload.plan.train_batch_size
         )
     draft = None
     if dspark_tokens:
         draft = sections.SpeculativeDecoding(method="dspark", model=_DSPARK, num_speculative_tokens=dspark_tokens)
     config = source.recipe.config.merge(
         RecipePatch(
-            trainer=sections.Trainer(
-                strategy=entrypoint.strategy,
-                training_metrics=True,
-                model_load_retry=sections.ModelLoadRetry(max_retries=0),
-                distributed=sections.Distributed(
-                    placement_group_timeout_seconds=900, worker_collective_timeout_seconds=1800
-                ),
-                logger=("console", "records"),
-                batch_builder="driver",
-                rollout_buffer=buffer,
-            ),
+            trainer=sections.Trainer(logger=("console", "records"), rollout_buffer=buffer),
             generator=sections.Generator(
-                r3_transport="by_value",
                 speculative_decoding=draft,
-                model_loading="stream",
-                inference_stats_interval=1,
                 sampling_params=sections.SamplingParams(logprobs=score_top_k),
-                engine_init_kwargs={"enable_return_routed_experts": True},
             ),
         )
     )
@@ -102,9 +80,7 @@ def matched_preset(
     interval = 5 if updates == 10 else min(updates, 10)
     return replace(
         source,
-        recipe=replace(source.recipe, layout=layout, config=config),
-        model=replace(_MODEL, step=replace(_MODEL.step, read_only=True)),
-        speculative_decoding_model=None,
+        recipe=replace(source.recipe, config=config),
         evaluations=(replace(evaluation, at_start=True, every=interval),),
     )
 
@@ -124,12 +100,7 @@ def matched_spec(
     preset = matched_preset(
         backend, updates, racks=racks, rollouts=rollouts, score_top_k=score_top_k, dspark_tokens=dspark_tokens
     )
-    spec = run_spec(preset, name=name)
-    # Placement is owned by the runner and cannot be set in the source preset.
-    config = RecipePatch.from_document(yaml.safe_load(spec.config_yaml)).merge(
-        RecipePatch(trainer=sections.Trainer(placement=sections.Placement(policy_strict_spread_pg=True)))
-    )
-    return replace(spec, version=version, config_yaml=yaml.safe_dump(config.to_skyrl(), sort_keys=False))
+    return replace(run_spec(preset, name=name), version=version)
 
 
 @click.command(help=__doc__)

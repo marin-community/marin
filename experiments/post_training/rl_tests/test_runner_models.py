@@ -23,7 +23,7 @@ from rigging.filesystem.storage_path import StoragePath
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.documents import set_path
 
-from experiments.post_training import rl, rl_compose, rl_gate
+from experiments.post_training import rl, rl_compose, rl_gate, task_sets
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_measurements import read_run_inputs
 from experiments.post_training.rl_presets import BatchMix
@@ -31,8 +31,11 @@ from experiments.post_training.rl_tests.fixtures import (
     SELECTION_IDENTITY,
     fake_s3,
     printed_status,
+    write_fixture_selection_manifest,
+    write_json,
     write_published_artifact,
 )
+from experiments.post_training.skyrl_test_support import selection_summary, write_training_families
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE
 from tests.rl.micro210_fixture import policy_fixture_reference
@@ -588,3 +591,40 @@ def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
     (run,) = status["runs"]
     assert status["output"]["root"] == str(scratch)
     assert f"rl-data/task-health/attempts/by-run/{run['name']}@{run['version']}" in resolved
+
+
+@pytest.mark.parametrize(
+    "name,learner_hosts,engines", [("train-long-levanter", 12, 1), ("train-long-levanter-3rack", 16, 8)]
+)
+def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenance, name, learner_hosts, engines):
+    preset = MOCHI.by_name[name]
+    panel = StoragePath(rl_compose.selection_artifact(task_sets.task_set_ref("big-mochi")).path())
+    counts = json.loads((task_sets.TASK_SETS_DIRECTORY / "big-mochi.json").read_text())["family_limits"]
+    summary = dict(selection_summary(0), training_family_counts=counts, training_rows=sum(counts.values()))
+    write_json(Path(str(panel)) / "summary.json", summary)
+    write_training_families(panel, counts)
+    write_fixture_selection_manifest("big-mochi", panel)
+
+    experiment = rl.build_experiment(preset, table=MOCHI, validate_plan=True)
+    config = experiment.nominal_config
+    assert config is not None
+    assert config["inputs"]["train_data"][0]["uri"] == str(panel)
+    recipe = config["skyrl"]
+    trainer = recipe["trainer"]
+    generator = recipe["generator"]
+    assert trainer["strategy"] == "levanter"
+    assert trainer["placement"]["policy_num_nodes"] == learner_hosts
+    assert generator["num_inference_engines"] == engines
+    assert generator["inference_engine_expert_parallel_size"] == 16
+    assert generator["engine_init_kwargs"]["max_model_len"] == 262_144
+    task_spec = recipe["environment"]["task_sessions"]["task_spec"]
+    assert task_spec["max_turns_by_dataset"]["smartie-calibforge-rebuilt"] == generator["max_turns"] == 128
+    buffer = trainer["rollout_buffer"]
+    assert buffer["excluded_families"] == ["goedel"]
+    groups = buffer["groups_per_family"]
+    assert set(groups) == counts.keys() - {"goedel"}
+    assert sum(groups.values()) == trainer["train_batch_size"] == 32
+    assert generator["n_samples_per_prompt"] == 8
+    (step,) = experiment.runs
+    execution = skyrl_execution(step)
+    assert execution is not None and "DAYTONA_RL_API_KEY" in execution.required_env_vars

@@ -1,6 +1,6 @@
 """Validate launch requirements for the shared task rollout engine."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 
 from omegaconf import DictConfig, OmegaConf
@@ -9,6 +9,7 @@ from marinskyrl.distillation import compile_distillation_plan_from_config
 from marinskyrl.runtime_options import WeightSyncTransport
 
 GROUPS_PER_FAMILY_KEY = "trainer.rollout_buffer.groups_per_family"
+EXCLUDED_FAMILIES_KEY = "trainer.rollout_buffer.excluded_families"
 FAMILY_COLUMN = "family"
 SPARE_PROMPTS_PER_POOL = 1
 
@@ -25,6 +26,16 @@ class EntrypointOperation(StrEnum):
     GENERATE = "generate"
 
 
+def excluded_training_families(cfg: DictConfig) -> frozenset[str]:
+    """Return the explicitly excluded training families shared by preflight and dataset selection."""
+    names = OmegaConf.select(cfg, EXCLUDED_FAMILIES_KEY, default=[])
+    if isinstance(names, str) or not isinstance(names, Sequence) or any(
+        not isinstance(name, str) or not name for name in names
+    ):
+        raise ValueError(f"{EXCLUDED_FAMILIES_KEY} requires a list of nonempty family names")
+    return frozenset(names)
+
+
 def validate_groups_per_family(cfg: DictConfig) -> dict[str, int]:
     """Read the groups per family in each batch and validate the training settings."""
     groups_per_family = OmegaConf.select(cfg, GROUPS_PER_FAMILY_KEY, default={})
@@ -33,6 +44,11 @@ def validate_groups_per_family(cfg: DictConfig) -> dict[str, int]:
         for family, count in groups_per_family.items()
     ):
         raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires family names and positive integer counts")
+    excluded = excluded_training_families(cfg)
+    if excluded and not groups_per_family:
+        raise ValueError(f"{EXCLUDED_FAMILIES_KEY} requires {GROUPS_PER_FAMILY_KEY}")
+    if overlap := excluded.intersection(groups_per_family):
+        raise ValueError(f"{EXCLUDED_FAMILIES_KEY} overlaps {GROUPS_PER_FAMILY_KEY} for {sorted(overlap)}")
     if groups_per_family:
         if cfg.trainer.rollout_buffer.batch_policy != BatchPolicy.FULL_BATCH:
             raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires batch_policy={BatchPolicy.FULL_BATCH}")
