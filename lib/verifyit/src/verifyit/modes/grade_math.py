@@ -75,6 +75,8 @@ def _timeout() -> int:
     return TIMEOUT if threading.current_thread() is threading.main_thread() else 0
 
 
+BASED_LOG_ARGUMENT = re.compile(r"(\\log\s*_\s*\{\s*\d+\s*\})\s*(\d{2,})(?=\s*(?:=|$))")
+
 _DANGLING_OPERATOR = re.compile(r"(?:[<>=+\-*/^]|\\(?:leq?|geq?|lt|gt|neq?|cdot|times))\s*$")
 PERCENT_SUFFIX = re.compile(r"(?:\\?%|\s+percent)$", re.IGNORECASE)
 CURRENCY_AMOUNT = re.compile(rf"\$\s*({LITERAL.pattern})")
@@ -181,8 +183,9 @@ def _parse(text: str, strip_units: bool) -> list:
     if not strip_units:
         latex = replace(latex, normalization_config=replace(latex.normalization_config, units=False))
     extraction_config = [latex, ExprExtractionConfig()]
+    value = BASED_LOG_ARGUMENT.sub(r"\1{\2}", strip_math_delimiters(text))
     return _math_verify_parse(
-        f"${strip_math_delimiters(text)}$",
+        f"${value}$",
         extraction_config=extraction_config,
         parsing_timeout=timeout,
         raise_on_error=True,
@@ -215,8 +218,11 @@ def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, b
     from latex2sympy2_extended import normalize_latex  # noqa: PLC0415
     from math_verify.parser import LatexExtractionConfig  # noqa: PLC0415
 
+    value = strip_math_delimiters(text)
+    # Keep the full integer argument when the LaTeX normalizer repairs adjacent operators.
+    value = BASED_LOG_ARGUMENT.sub(r"\1{\2}", value)
     # Normalization would otherwise leave a dangling exponent before an ordinal text group.
-    value = ORDINAL_SUFFIX.sub(r"\1", strip_math_delimiters(text))
+    value = ORDINAL_SUFFIX.sub(r"\1", value)
     text_groups = list(NON_CONNECTOR_TEXT_GROUP.finditer(value))
     symbolic_text_group = False
     if re.search(r"(?<!\\)\$", value) or any(delimiter in value for delimiter in (r"\(", r"\)", r"\[", r"\]")):
@@ -338,7 +344,7 @@ def _verify(expected: Any, candidate: Any, allow_set_relation_comp: bool = False
 def _compare_equations(gold: object, target: object) -> bool | None:
     """Compare a pair of equations, returning None for other pairs."""
     from math_verify.utils import timeout  # noqa: PLC0415
-    from sympy import Add, Eq, Expr, simplify  # noqa: PLC0415
+    from sympy import Add, Eq, Expr, Rational, acos, pi, simplify  # noqa: PLC0415
 
     if not isinstance(gold, Eq) or not isinstance(target, Eq):
         return None
@@ -364,7 +370,21 @@ def _compare_equations(gold: object, target: object) -> bool | None:
             gold_gap = gold_gap.as_content_primitive()[1]
             target_gap = target_gap.as_content_primitive()[1]
         differences = (Add(gold_gap, -target_gap), Add(gold_gap, target_gap))
-        return any(simplify(difference, doit=False).is_zero is True for difference in differences)
+        for difference in differences:
+            reduced = simplify(difference, doit=False)
+            if reduced.is_zero is True:
+                return True
+            # Principal arccos reflects across pi/2 on its real domain [-1, 1].
+            reflections = {
+                term: pi - acos(-argument)
+                for term in reduced.atoms(acos)
+                if isinstance(argument := term.args[0], Rational)
+                and argument.is_negative
+                and (argument + 1).is_nonnegative
+            }
+            if reflections and simplify(reduced.xreplace(reflections), doit=False).is_zero is True:
+                return True
+        return False
 
     return compare()
 

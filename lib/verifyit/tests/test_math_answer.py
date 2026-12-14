@@ -241,6 +241,14 @@ def test_math_typed_answers_use_their_comparison(tmp_path, expected, math_type, 
         ("2017=2017", "2017=2016", 0),
         ("2017=2017", "2017=12+10+1995", 1),
         ("y=2x+1", "2y-4x=2", 1),
+        (
+            r"\,V=\frac{\sqrt2}{12}+\sqrt3+\frac{13\pi}{3}-3\arccos\!\frac13\;",
+            r"\,V=\frac{\sqrt2}{12}+\sqrt3+3\arccos\!\left(-\frac13\right)+\frac{4\pi}{3}\,",
+            1,
+        ),
+        (r"V=\pi-\arccos(1/3)", r"V=\arccos(-1/3)+\frac{1}{1000}", 0),
+        (r"\log_{13} 52 = \frac{\log 52}{\log 13}", r"\frac{\log 52}{\log 13}=\log_{13} 52", 1),
+        (r"\log_{13} 52 = \frac{\log 52}{\log 13}", r"\frac{\log 52}{\log 13}=\log_{13} 7", 0),
     ],
 )
 def test_math_equations_compare_both_sides(reference, candidate, reward):
