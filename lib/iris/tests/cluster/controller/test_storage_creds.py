@@ -37,9 +37,18 @@ from iris.cluster.controller.codec import reconstruct_launch_job_request
 from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.service import ControllerServiceImpl
-from iris.cluster.types import JobName
+from iris.cluster.types import JobName, WorkerId
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.auth import DASHBOARD_ROLE, FEDERATION_PEER_ROLE
+from iris.testing.controller import (
+    ControllerTestState,
+    dispatch_task,
+    make_worker_metadata,
+    query_task,
+    query_tasks_for_job,
+    register_worker,
+    transition_task,
+)
 from rigging.credentials import ClientCredentials
 from rigging.cw_oidc import DEFAULT_K8S_SA_TOKEN_PATH, TemporaryS3Credentials
 from rigging.server_auth import VerifiedIdentity, identity_scope
@@ -158,6 +167,18 @@ def _submit_job(service: ControllerServiceImpl, job_name: str) -> JobName:
     return job_id
 
 
+def _start_attempt(state: ControllerTestState, service: ControllerServiceImpl, job_name: str) -> tuple[JobName, str]:
+    """Submit ``job_name``, run its task, and return the job and the running attempt's uid."""
+    job_id = _submit_job(service, job_name)
+    worker_id = register_worker(state, "storage-creds-worker", "127.0.0.1:1", make_worker_metadata())
+    task = query_tasks_for_job(state, job_id)[0]
+    dispatch_task(state, task, WorkerId(worker_id))
+    with state._db.read_snapshot() as snapshot:
+        attempt_uid = reads.attempt_uid_for(snapshot, task.task_id, query_task(state, task.task_id).current_attempt_id)
+    assert attempt_uid is not None
+    return job_id, attempt_uid
+
+
 def _post_connect_json(
     dashboard: ControllerDashboard,
     path: str,
@@ -268,30 +289,33 @@ def test_mint_storage_credentials_selects_user_oidc_role_override(
     assert minter.calls[0].oidc_role == "cw-task-belay"
 
 
-def test_mint_storage_credentials_serves_task_tokens_only_while_their_job_is_active(
+def test_mint_storage_credentials_serves_task_tokens_only_while_their_attempt_is_active(
     state,
     mock_controller,
     log_client,
     tmp_path: Path,
 ) -> None:
-    minter = _RecordingMinter()
-    service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
-    job_id = _submit_job(service, "/alice/train-run")
-    minter.calls.clear()
-    task_identity = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_id.to_wire())
+    """A finished run's token stays refused after another run reuses the job name."""
+    service, _ = _make_service(
+        state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=_RecordingMinter()
+    )
+    request = controller_pb2.Controller.MintStorageCredentialsRequest()
+    job_id, first_attempt = _start_attempt(state, service, "/alice/train-run")
+    first_run = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=first_attempt)
+    with identity_scope(first_run):
+        assert service.mint_storage_credentials(request, None).access_key_id == "AKIA-cw-task-user"
 
-    with identity_scope(task_identity):
-        active = service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
-    assert active.access_key_id == "AKIA-cw-task-user"
+    transition_task(state, job_id.task(0), job_pb2.TASK_STATE_SUCCEEDED)
+    _, second_attempt = _start_attempt(state, service, "/alice/train-run")
+    second_run = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=second_attempt)
 
-    with identity_scope(VerifiedIdentity(user_id="alice", role=DEFAULT_USER_ROLE)):
-        service.terminate_job(controller_pb2.Controller.TerminateJobRequest(job_id=job_id.to_wire()), None)
-    unknown_job = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id="/alice/never-submitted")
-    for identity in (task_identity, unknown_job, VerifiedIdentity(user_id="alice", role=TASK_ROLE)):
+    with identity_scope(second_run):
+        assert service.mint_storage_credentials(request, None).access_key_id == "AKIA-cw-task-user"
+    unbound = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_id.to_wire())
+    for identity in (first_run, unbound):
         with identity_scope(identity), pytest.raises(ConnectError) as exc:
-            service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
+            service.mint_storage_credentials(request, None)
         assert exc.value.code == Code.PERMISSION_DENIED
-    assert len(minter.calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -435,7 +459,7 @@ def test_mint_storage_credentials_connect_endpoint_enforces_token_roles(
     assert worker_resp.status_code == 403
 
     # Task token for `belay` succeeds and mints the mapped `cw-task-belay` OIDC role.
-    task_token = auth.jwt_manager.create_task_token(_submit_job(service, "/belay/train-run"))
+    task_token = auth.jwt_manager.create_task_token(*_start_attempt(state, service, "/belay/train-run"))
     ok_resp = _post_connect_json(
         dashboard,
         rpc_path,
@@ -469,7 +493,7 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
     )
     assert auth.jwt_manager is not None
     dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
-    task_token = auth.jwt_manager.create_task_token(_submit_job(service, "/belay/train-run"))
+    task_token = auth.jwt_manager.create_task_token(*_start_attempt(state, service, "/belay/train-run"))
     captured_urls: list[str] = []
 
     class _AsgiRpcClient:

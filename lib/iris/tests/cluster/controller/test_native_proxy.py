@@ -32,6 +32,7 @@ from iris.cluster.controller.auth import (
     VERIFIED_IDENTITY_HEADER,
     NativeProxyAuthConfig,
     NativeProxyAuthMode,
+    NativeProxyIdentityAuthenticator,
     create_controller_auth,
 )
 from iris.cluster.controller.budget import reconcile_user_budget_tiers
@@ -43,6 +44,7 @@ from iris.cluster.types import JobName
 from iris.managed_thread import ThreadContainer
 from iris.rpc import job_pb2
 from rigging import telemetry
+from rigging.server_auth import AuthRequest
 from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
@@ -742,8 +744,8 @@ def test_iap_principal_resolution_enforces_personal_batch_access(make_controller
             id="user",
         ),
         pytest.param(
-            lambda jwt: jwt.create_task_token(JobName.from_wire("/alice/train")),
-            {"user_id": "alice", "role": "task", "audience": None, "job_id": "/alice/train"},
+            lambda jwt: jwt.create_task_token(JobName.from_wire("/alice/train"), attempt_uid="attempt-7"),
+            {"user_id": "alice", "role": "task", "audience": None, "job_id": "/alice/train", "attempt_uid": "attempt-7"},
             id="task",
         ),
     ],
@@ -795,6 +797,10 @@ def test_native_listener_stamps_controller_identity_and_strips_caller_credential
         assert payload["iap_assertion"] is None
         assert payload["decision_secret"] == "controller-handoff-secret"
         assert json.loads(unquote(payload["verified_identity"])) == expected_identity
+        stamped = NativeProxyIdentityAuthenticator().authenticate(
+            AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: payload["verified_identity"]})
+        )
+        assert stamped.identity == auth.jwt_manager.verify(token)
         proxy.stop()
     finally:
         threads.stop()
