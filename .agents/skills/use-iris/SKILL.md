@@ -50,16 +50,20 @@ Only root jobs federate; their whole tree stays on the peer. Parent `job describ
 
 ## Job secrets
 
-When running `iris job run` on CoreWeave, prefer OpenBao secret references with `--secret-behavior isolate` instead of forwarding local plaintext credentials:
+When running `iris job run` on CoreWeave, store credentials in OpenBao with `iris secret` and reference them with `--secret-behavior isolate --secret-ref` instead of forwarding local plaintext credentials:
 
 ```bash
+uv run iris --cluster=marin secret login
+uv run iris --cluster=marin secret put hf HF_TOKEN
+uv run iris --cluster=marin secret list --keys
+
 uv run iris --cluster=marin job run --secret-behavior isolate \
   --secret-ref secret/tasks/users/me/hf \
   --secret-ref secret/tasks/teams/research/wandb \
   -- python app.py
 ```
 
-Submitting with `--secret-ref` requires no `bao` CLI or `BAO_TOKEN` on the submitting machine. Non-sandbox child jobs inherit `secret_refs` server-side unless `SecretBehavior.ISOLATE` is set. For inference serving, pass explicit refs (`marin-serve --secret-ref secret/tasks/users/me/hf ...`) because inference isolates workers from ambient parent secrets. Use local `RIGGING_SECRETS_DIR` / `--secret` only for local runs, sandboxes, or non-Kubernetes backends. See `lib/iris/docs/secrets.md#openbao-secret-references`.
+Submitting with `--secret-ref` requires no `bao` CLI or `BAO_TOKEN` on the submitting machine. Non-sandbox child jobs inherit `secret_refs` server-side unless `SecretBehavior.ISOLATE` is set. For inference serving, pass explicit refs (`marin-serve --secret-ref secret/tasks/users/me/hf ...`) because inference isolates workers from ambient parent secrets. Legacy plaintext `--secret` requires `IRIS_ENABLE_INSECURE_SECRET=1`; use local `RIGGING_SECRETS_DIR` / `--secret` only for local runs, sandboxes, or non-Kubernetes backends. See `lib/iris/docs/secrets.md#openbao-secret-references`.
 
 ## Temporary outputs
 

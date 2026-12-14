@@ -16,7 +16,6 @@ import logging
 import os
 import re
 import secrets
-import urllib.parse
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -28,7 +27,7 @@ from rigging.openbao import (
     has_control_or_whitespace,
     iris_jwt_auth_path,
     jwt_login_openbao,
-    openbao_request,
+    kv_v2_read,
     revoke_self_token,
     validate_openbao_addr,
 )
@@ -129,12 +128,6 @@ def secret_groups_for_refs(refs: Sequence[str]) -> tuple[str, ...]:
     return tuple(sorted(groups))
 
 
-def _kv_v2_data_api_path(secret_ref: str) -> str:
-    validated = validate_secret_ref(secret_ref)
-    mount, subpath = validated.split("/", 1)
-    return f"/v1/{mount}/data/{urllib.parse.quote(subpath, safe='/@+')}"
-
-
 def _extract_string_secret_map(raw_data: object, *, label: str) -> dict[str, str]:
     if not isinstance(raw_data, dict):
         raise OpenBaoSecretError(f"OpenBao response for {label} did not contain a secret map")
@@ -161,15 +154,9 @@ def fetch_openbao_secrets(
         raise ValueError("secret_refs must be non-empty")
     merged: dict[str, str] = {}
     for ref in secret_refs:
-        response = openbao_request(
-            bao_addr,
-            _kv_v2_data_api_path(ref),
-            method="GET",
-            token=token,
-            timeout=timeout,
-        )
-        outer = response.get("data")
-        inner = outer.get("data") if isinstance(outer, dict) else None
+        validated = validate_secret_ref(ref)
+        mount, subpath = validated.split("/", 1)
+        inner = kv_v2_read(bao_addr, token, mount, subpath, timeout=timeout)
         merged.update(_extract_string_secret_map(inner, label=ref))
     return merged
 

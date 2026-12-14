@@ -13,6 +13,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rigging.openbao import (
+    OpenBaoError,
+    infer_openbao_token_user,
+    kv_v2_delete_metadata,
+    kv_v2_list,
+    kv_v2_read,
+    kv_v2_write,
+    lookup_self_token,
+)
 from rigging.openbao_secrets import (
     IRIS_TASK_OPENBAO_ROLE,
     MAX_RESPONSE_BYTES,
@@ -119,6 +128,51 @@ class _FakeOpenBaoServer:
                     self._send_json(204, None)
                     return
 
+                if path.startswith("/v1/secret/data/"):
+                    token = self.headers.get("X-Vault-Token", "")
+                    meta = server_ref.active_task_tokens.get(token)
+                    if meta is None:
+                        self._send_json(403, {"errors": ["permission denied"]})
+                        return
+                    subpath = path[len("/v1/secret/data/") :]
+                    if not self._authorized_for_subpath(meta, subpath):
+                        self._send_json(403, {"errors": ["permission denied"]})
+                        return
+                    body = self._read_json()
+                    data = body.get("data")
+                    if not isinstance(data, dict):
+                        self._send_json(400, {"errors": ["missing data map"]})
+                        return
+                    server_ref.kv_data[subpath] = {str(k): str(v) for k, v in data.items()}
+                    self._send_json(200, {"data": {"version": 1}})
+                    return
+
+                self._send_json(404, {"errors": ["not found"]})
+
+            def _authorized_for_subpath(self, meta: dict[str, Any], subpath: str) -> bool:
+                if subpath.startswith("tasks/users/"):
+                    parts = subpath.split("/", 3)
+                    return len(parts) >= 3 and parts[2] == meta["user"]
+                if subpath.startswith("tasks/teams/"):
+                    parts = subpath.split("/", 3)
+                    return len(parts) >= 3 and parts[2] in meta["groups"]
+                return False
+
+            def do_DELETE(self) -> None:
+                path = urllib.parse.unquote(self.path)
+                if path.startswith("/v1/secret/metadata/"):
+                    token = self.headers.get("X-Vault-Token", "")
+                    meta = server_ref.active_task_tokens.get(token)
+                    if meta is None:
+                        self._send_json(403, {"errors": ["permission denied"]})
+                        return
+                    subpath = path[len("/v1/secret/metadata/") :]
+                    if not self._authorized_for_subpath(meta, subpath):
+                        self._send_json(403, {"errors": ["permission denied"]})
+                        return
+                    server_ref.kv_data.pop(subpath, None)
+                    self._send_json(204, None)
+                    return
                 self._send_json(404, {"errors": ["not found"]})
 
             def do_GET(self) -> None:
@@ -141,7 +195,54 @@ class _FakeOpenBaoServer:
                     self._send_json(503, {"errors": ["transient leader failover"]})
                     return
 
-                path = urllib.parse.unquote(self.path)
+                parsed = urllib.parse.urlsplit(self.path)
+                path = urllib.parse.unquote(parsed.path)
+                query = urllib.parse.parse_qs(parsed.query)
+
+                if path == "/v1/auth/token/lookup-self":
+                    token = self.headers.get("X-Vault-Token", "")
+                    meta = server_ref.active_task_tokens.get(token)
+                    if meta is None:
+                        self._send_json(403, {"errors": ["permission denied"]})
+                        return
+                    self._send_json(
+                        200,
+                        {
+                            "data": {
+                                "display_name": meta.get("display_name", f"oidc-{meta['user']}"),
+                                "path": meta.get("path", "auth/oidc/oidc/callback"),
+                                "meta": meta.get("token_meta", {"role": "human-s3"}),
+                            }
+                        },
+                    )
+                    return
+
+                if path.startswith("/v1/secret/metadata/") and query.get("list") == ["true"]:
+                    token = self.headers.get("X-Vault-Token", "")
+                    meta = server_ref.active_task_tokens.get(token)
+                    if meta is None:
+                        self._send_json(403, {"errors": ["permission denied"]})
+                        return
+                    prefix = path[len("/v1/secret/metadata/") :].strip("/")
+                    if not self._authorized_for_subpath(meta, prefix):
+                        self._send_json(403, {"errors": ["permission denied"]})
+                        return
+                    prefix_slash = f"{prefix}/"
+                    children: set[str] = set()
+                    for stored_path in server_ref.kv_data:
+                        if not stored_path.startswith(prefix_slash):
+                            continue
+                        rest = stored_path[len(prefix_slash) :]
+                        if "/" in rest:
+                            children.add(rest.split("/", 1)[0] + "/")
+                        elif rest:
+                            children.add(rest)
+                    if not children:
+                        self._send_json(404, {"errors": []})
+                        return
+                    self._send_json(200, {"data": {"keys": sorted(children)}})
+                    return
+
                 if path.startswith("/v1/secret/data/"):
                     token = self.headers.get("X-Vault-Token", "")
                     meta = server_ref.active_task_tokens.get(token)
@@ -149,17 +250,7 @@ class _FakeOpenBaoServer:
                         self._send_json(403, {"errors": ["permission denied"]})
                         return
                     subpath = path[len("/v1/secret/data/") :]
-                    if subpath.startswith("tasks/users/"):
-                        owner = subpath.split("/", 3)[2]
-                        if owner != meta["user"]:
-                            self._send_json(403, {"errors": ["permission denied"]})
-                            return
-                    elif subpath.startswith("tasks/teams/"):
-                        team = subpath.split("/", 3)[2]
-                        if team not in meta["groups"]:
-                            self._send_json(403, {"errors": ["permission denied"]})
-                            return
-                    else:
+                    if not self._authorized_for_subpath(meta, subpath):
                         self._send_json(403, {"errors": ["permission denied"]})
                         return
                     stored = server_ref.kv_data.get(subpath)
@@ -404,3 +495,70 @@ def test_forwarded_secrets_excludes_openbao_managed_names_while_preserving_base_
     monkeypatch.setenv("WANDB_API_KEY", "stale_env_wandb")
 
     assert forwarded_secrets() == {"CW_KEY_ID": "broker-id", "CW_KEY_SECRET": "broker-secret"}
+
+
+def test_kv_v2_write_read_list_delete_round_trip(fake_openbao: _FakeOpenBaoServer) -> None:
+    token = "hvs.human-alice"
+    fake_openbao.active_task_tokens[token] = {"user": "alice@openathena.ai", "groups": {"research"}}
+
+    assert kv_v2_list(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai") == ()
+
+    kv_v2_write(
+        fake_openbao.url,
+        token,
+        "secret",
+        "tasks/users/alice@openathena.ai/hf",
+        {"HF_TOKEN": "hf_secret_123"},
+    )
+    kv_v2_write(
+        fake_openbao.url,
+        token,
+        "secret",
+        "tasks/users/alice@openathena.ai/env/wandb",
+        {"WANDB_API_KEY": "wandb_secret_456"},
+    )
+
+    assert kv_v2_read(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai/hf") == {
+        "HF_TOKEN": "hf_secret_123"
+    }
+    assert kv_v2_list(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai") == ("env/", "hf")
+    assert kv_v2_list(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai/env") == ("wandb",)
+
+    kv_v2_delete_metadata(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai/hf")
+    assert kv_v2_list(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai") == ("env/",)
+
+    with pytest.raises(OpenBaoError) as exc_info:
+        kv_v2_read(fake_openbao.url, token, "secret", "tasks/users/alice@openathena.ai/hf")
+    assert exc_info.value.status_code == 404
+
+    with pytest.raises(OpenBaoError) as forbidden:
+        kv_v2_write(
+            fake_openbao.url,
+            token,
+            "secret",
+            "tasks/users/bob@openathena.ai/hf",
+            {"HF_TOKEN": "never-echo-this-secret"},
+        )
+    assert forbidden.value.status_code == 403
+    assert "never-echo-this-secret" not in str(forbidden.value)
+
+
+def test_lookup_self_token_and_infer_openbao_token_user(fake_openbao: _FakeOpenBaoServer) -> None:
+    token = "hvs.human-oidc"
+    fake_openbao.active_task_tokens[token] = {
+        "user": "alice@openathena.ai",
+        "groups": set(),
+        "display_name": "oidc-alice@openathena.ai",
+        "path": "auth/oidc/oidc/callback",
+    }
+
+    info = lookup_self_token(fake_openbao.url, token)
+    assert infer_openbao_token_user(info) == "alice@openathena.ai"
+    assert infer_openbao_token_user({"display_name": "token", "meta": {"email": "bob@openathena.ai"}}) == (
+        "bob@openathena.ai"
+    )
+    assert infer_openbao_token_user({"display_name": "root", "path": "auth/token/root"}) is None
+
+    with pytest.raises(OpenBaoError) as exc_info:
+        lookup_self_token(fake_openbao.url, "hvs.expired")
+    assert exc_info.value.status_code == 403

@@ -16,13 +16,22 @@ filename as the secret name and forwards every named file there to ordinary jobs
 You can replace one key at a time and use it without exporting its value in
 your shell.
 
-To give a job a single application credential, keep its file outside the shared
-directory and pass its path at submission. The job receives it as
+To give a job a single application credential without OpenBao (for example on local runs,
+non-Kubernetes backends, or sandboxes), keep its file outside the shared directory and pass
+its path at submission with `IRIS_ENABLE_INSECURE_SECRET=1`. The job receives it as
 `/run/rigging/secrets/SERVICE_KEY`.
 
 ```bash
-iris job run --secret-behavior isolate --secret SERVICE_KEY file:/path/to/service-key -- python app.py
+IRIS_ENABLE_INSECURE_SECRET=1 iris job run \
+  --secret-behavior isolate \
+  --secret SERVICE_KEY file:/path/to/service-key -- python app.py
 ```
+
+Legacy plaintext `--secret` is gated behind `IRIS_ENABLE_INSECURE_SECRET=1` because it
+persists secret material in Iris job state. When set on the submitting client,
+`IRIS_ENABLE_INSECURE_SECRET` propagates into non-sandbox, non-isolated job environments so
+child jobs inherit it. On Kubernetes clusters with OpenBao configured, use OpenBao secret
+references below instead.
 
 In Python, pass explicit credentials through `EnvironmentSpec.secrets`.
 
@@ -93,14 +102,23 @@ On Kubernetes clusters configured with OpenBao workload identity, tasks can fetc
 secrets directly from OpenBao at startup without storing plaintext secret values
 in Iris job state.
 
-Store personal credentials under `secret/tasks/users/<email>/<name>` using the
-OpenBao CLI:
+Store personal credentials under `secret/tasks/users/<email>/<name>` using
+`iris secret` (or the `bao` CLI directly):
 
 ```bash
-export BAO_ADDR=https://openbao.oa.dev
-bao login -method=oidc -role=human-s3
-bao kv put secret/tasks/users/<your-email>/hf HF_TOKEN=hf_...
+iris --cluster=marin secret login
+iris --cluster=marin secret put hf HF_TOKEN
+iris --cluster=marin secret put wandb WANDB_API_KEY file:/path/to/wandb-key
+iris --cluster=marin secret list --keys
 ```
+
+`iris secret login` runs `bao login -method=oidc -role=human-s3` (`brew install openbao`)
+against the cluster's `auth.openbao_api_addr`. Once logged in, `put`, `list`, and `delete`
+talk directly to OpenBao over HTTPS using `BAO_TOKEN` or `~/.vault-token`. Pass bare key
+names to prompt interactively with hidden input, or use `KEY file:/path`, `KEY env:VAR`,
+`--from-file KEY=/path`, or `--stdin KEY` so secret values stay out of shell history. Add
+`--merge` to update individual keys without replacing other keys at the same path, or
+`--team <group>` for shared team secrets.
 
 Reference personal or shared team secrets when submitting a job:
 

@@ -61,14 +61,18 @@ for team groups, inheritance rules, and access boundaries.
 #### OpenBao secret references (recommended for CoreWeave Iris jobs)
 
 Store personal credentials once under `secret/tasks/users/<your-email>/<name>`
-using the OpenBao CLI (`brew install openbao`):
+using `iris secret` (`iris secret login` uses the `bao` CLI via `brew install openbao`;
+`put`, `list`, and `delete` talk directly to OpenBao over HTTPS):
 
 ```bash
-export BAO_ADDR=https://openbao.oa.dev
-bao login -method=oidc -role=human-s3
-bao kv put secret/tasks/users/<your-email>/hf HF_TOKEN=hf_...
-bao kv put secret/tasks/users/<your-email>/wandb WANDB_API_KEY=...
+uv run iris --cluster=marin secret login
+uv run iris --cluster=marin secret put hf HF_TOKEN
+uv run iris --cluster=marin secret put wandb WANDB_API_KEY
+uv run iris --cluster=marin secret list --keys
 ```
+
+Bare key names prompt with hidden input so values stay out of shell history; you
+can also pass `KEY file:/path`, `--from-file KEY=/path`, or `--stdin KEY`.
 
 Pass `--secret-ref` when submitting jobs (neither `bao` nor `BAO_TOKEN` is
 needed on the submitting machine). Include `--secret-behavior isolate` so local
@@ -135,10 +139,11 @@ Local Hugging Face tools can read the same token file. Set
 `export HF_TOKEN_PATH="$RIGGING_SECRETS_DIR/HF_TOKEN"` before running them.
 
 To pass a single local file to one job (including sandbox jobs, which always
-require explicit secrets), use `--secret NAME file:/path`:
+require explicit secrets), set `IRIS_ENABLE_INSECURE_SECRET=1` and use
+`--secret NAME file:/path`:
 
 ```bash
-uv run iris --cluster=marin job run --secret-behavior isolate \
+IRIS_ENABLE_INSECURE_SECRET=1 uv run iris --cluster=marin job run --secret-behavior isolate \
   --secret TOGETHER_API_KEY file:/path/to/key -- test -s /run/rigging/secrets/TOGETHER_API_KEY
 ```
 

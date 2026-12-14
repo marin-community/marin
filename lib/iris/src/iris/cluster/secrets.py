@@ -22,6 +22,29 @@ from iris.rpc import job_pb2
 WORKER_SECRETS_ROOT = Path(f"/dev/shm/iris-secrets-{os.getuid()}")
 VM_WORKER_SECRETS_ROOT = Path("/dev/shm/iris-secrets-0")
 AWS_STORAGE_CREDENTIALS_FILENAME = ".aws-storage-credentials"
+IRIS_ENABLE_INSECURE_SECRET_ENV = "IRIS_ENABLE_INSECURE_SECRET"
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes"})
+
+
+def insecure_secret_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Return True when ``IRIS_ENABLE_INSECURE_SECRET`` is set to a truthy value."""
+    source = os.environ if env is None else env
+    raw = source.get(IRIS_ENABLE_INSECURE_SECRET_ENV, "")
+    return raw.strip().lower() in _TRUTHY_ENV_VALUES
+
+
+def format_insecure_secret_error(*, cluster_name: str | None = None) -> str:
+    """Return a concise migration message when legacy plaintext ``--secret`` is blocked."""
+    cluster_flag = f"--cluster={cluster_name}" if cluster_name and cluster_name != "default" else "--cluster=<cluster>"
+    return (
+        "Plaintext --secret is disabled by default because it persists secret values in Iris job state.\n"
+        "Store secrets in OpenBao and reference them at task startup instead:\n"
+        f"  iris {cluster_flag} secret login\n"
+        f"  iris {cluster_flag} secret put <name> KEY\n"
+        f"  iris {cluster_flag} job run --secret-behavior isolate --secret-ref secret/tasks/users/me/<name> -- <cmd>\n"
+        "To opt in temporarily (for example on local/non-Kubernetes clusters or sandboxes), "
+        f"re-run with {IRIS_ENABLE_INSECURE_SECRET_ENV}=1."
+    )
 
 
 def validate_task_credentials(env_vars: Mapping[str, str], secrets: Mapping[str, str]) -> None:
@@ -30,7 +53,10 @@ def validate_task_credentials(env_vars: Mapping[str, str], secrets: Mapping[str,
         raise ValueError("Classic GitHub PATs are prohibited. Use a fine-grained token or a GitHub App.")
     for name, value in env_vars.items():
         if is_credential_env_var(name, value):
-            raise ValueError(f"Credential in env var {name!r}. Use --secret NAME SOURCE or EnvironmentSpec.secrets.")
+            raise ValueError(
+                f"Credential in env var {name!r}. Use --secret-ref (OpenBao) or EnvironmentSpec.secret_refs "
+                f"(or legacy --secret NAME SOURCE with {IRIS_ENABLE_INSECURE_SECRET_ENV}=1)."
+            )
 
 
 def task_secret_values(environment: job_pb2.EnvironmentConfig) -> dict[str, str]:

@@ -38,7 +38,9 @@ OPENBAO_TASK_JWT_TTL_SECONDS = 300
 _RETRYABLE_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 _USER_AGENT = "marin-openbao/1.0"
 _AUTH_PATH_RE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
+_KV_MOUNT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 _ROLE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
+_GENERIC_TOKEN_DISPLAY_NAMES = frozenset({"", "token", "root", "me"})
 _ERROR_SUMMARY_MAX_CHARS = 300
 MAX_RESPONSE_BYTES = 1024 * 1024
 _MAX_ERROR_BODY_BYTES = 4096
@@ -47,6 +49,10 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 class OpenBaoError(SecretResolutionError):
     """Raised when an OpenBao HTTP or token operation fails."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def has_control_or_whitespace(value: str) -> bool:
@@ -171,7 +177,7 @@ def _decode_openbao_response(
     if len(raw_body) > MAX_RESPONSE_BYTES:
         raise OpenBaoError(f"OpenBao {method} {clean_path} response exceeded maximum size of {MAX_RESPONSE_BYTES} bytes")
     if status is not None and not (200 <= status < 300):
-        raise OpenBaoError(f"OpenBao {method} {clean_path} failed with HTTP {status}")
+        raise OpenBaoError(f"OpenBao {method} {clean_path} failed with HTTP {status}", status_code=status)
     if not raw_body.strip():
         if allow_empty_response or status == 204:
             return {}
@@ -243,7 +249,10 @@ def openbao_request(
         finally:
             exc.close()
         suffix = f": {detail}" if detail else ""
-        raise OpenBaoError(f"OpenBao {method} {clean_path} failed with HTTP {exc.code}{suffix}") from None
+        raise OpenBaoError(
+            f"OpenBao {method} {clean_path} failed with HTTP {exc.code}{suffix}",
+            status_code=exc.code,
+        ) from None
     except urllib.error.URLError as exc:
         raise OpenBaoError(f"OpenBao {method} {clean_path} failed: {exc.reason}") from None
     except TimeoutError:
@@ -305,6 +314,185 @@ def revoke_self_token(
         bao_addr,
         "/v1/auth/token/revoke-self",
         method="POST",
+        token=token,
+        timeout=timeout,
+        allow_empty_response=True,
+        allow_http=allow_http,
+    )
+
+
+def lookup_self_token(
+    bao_addr: str,
+    token: str,
+    *,
+    timeout: float = DEFAULT_REQUEST_TIMEOUT,
+    allow_http: bool = False,
+) -> dict[str, object]:
+    """Return metadata for ``token`` via ``GET /v1/auth/token/lookup-self``."""
+    response = openbao_request(
+        bao_addr,
+        "/v1/auth/token/lookup-self",
+        method="GET",
+        token=token,
+        timeout=timeout,
+        allow_http=allow_http,
+    )
+    data = response.get("data")
+    if not isinstance(data, dict):
+        raise OpenBaoError("OpenBao auth/token/lookup-self response omitted data object")
+    return data
+
+
+def infer_openbao_token_user(token_info: Mapping[str, object]) -> str | None:
+    """Infer the user identity (typically email) from ``auth/token/lookup-self`` data."""
+    meta = token_info.get("meta")
+    if isinstance(meta, Mapping):
+        for key in ("email", "username"):
+            raw = meta.get(key)
+            if isinstance(raw, str):
+                candidate = raw.strip()
+                if candidate and candidate not in _GENERIC_TOKEN_DISPLAY_NAMES:
+                    return candidate
+
+    display_name = token_info.get("display_name")
+    if not isinstance(display_name, str):
+        return None
+    cleaned = display_name.strip()
+    if not cleaned:
+        return None
+
+    mount_prefix: str | None = None
+    path = token_info.get("path")
+    if isinstance(path, str) and path.startswith("auth/"):
+        parts = path.split("/")
+        if len(parts) >= 2 and parts[1]:
+            mount_prefix = f"{parts[1]}-"
+
+    if mount_prefix and cleaned.startswith(mount_prefix):
+        candidate = cleaned[len(mount_prefix) :]
+        if candidate not in _GENERIC_TOKEN_DISPLAY_NAMES:
+            return candidate
+    if cleaned.startswith("oidc-"):
+        candidate = cleaned[len("oidc-") :]
+        if candidate not in _GENERIC_TOKEN_DISPLAY_NAMES:
+            return candidate
+    if "@" in cleaned and cleaned not in _GENERIC_TOKEN_DISPLAY_NAMES:
+        return cleaned
+    return None
+
+
+def _kv_v2_api_path(mount: str, kind: str, subpath: str, *, list_keys: bool = False) -> str:
+    clean_mount = mount.strip("/")
+    if not _KV_MOUNT_RE.fullmatch(clean_mount):
+        raise ValueError(f"invalid OpenBao KV mount {mount!r}")
+    if has_control_or_whitespace(subpath) or "?" in subpath or "#" in subpath:
+        raise ValueError(f"invalid OpenBao KV path {subpath!r}")
+    clean_subpath = subpath.strip("/")
+    if not clean_subpath:
+        if not list_keys:
+            raise ValueError("OpenBao KV subpath must be non-empty")
+        return f"/v1/{clean_mount}/{kind}?list=true"
+    segments = clean_subpath.split("/")
+    if any(seg in {"", ".", ".."} for seg in segments):
+        raise ValueError(f"invalid OpenBao KV path {subpath!r}: empty or traversal segments are not permitted")
+    quoted = urllib.parse.quote(clean_subpath, safe="/@+")
+    suffix = "?list=true" if list_keys else ""
+    return f"/v1/{clean_mount}/{kind}/{quoted}{suffix}"
+
+
+def kv_v2_read(
+    bao_addr: str,
+    token: str,
+    mount: str,
+    subpath: str,
+    *,
+    timeout: float = DEFAULT_REQUEST_TIMEOUT,
+    allow_http: bool = False,
+) -> dict[str, object]:
+    """Read the latest KV v2 secret data map at ``<mount>/<subpath>``."""
+    response = openbao_request(
+        bao_addr,
+        _kv_v2_api_path(mount, "data", subpath),
+        method="GET",
+        token=token,
+        timeout=timeout,
+        allow_http=allow_http,
+    )
+    outer = response.get("data")
+    inner = outer.get("data") if isinstance(outer, dict) else None
+    if not isinstance(inner, dict):
+        raise OpenBaoError(f"OpenBao response for {mount}/{subpath.strip('/')} did not contain a secret map")
+    return inner
+
+
+def kv_v2_write(
+    bao_addr: str,
+    token: str,
+    mount: str,
+    subpath: str,
+    data: Mapping[str, str],
+    *,
+    timeout: float = DEFAULT_REQUEST_TIMEOUT,
+    allow_http: bool = False,
+) -> dict[str, object]:
+    """Write a KV v2 secret version at ``<mount>/<subpath>`` and return version metadata."""
+    response = openbao_request(
+        bao_addr,
+        _kv_v2_api_path(mount, "data", subpath),
+        method="POST",
+        token=token,
+        payload={"data": dict(data)},
+        timeout=timeout,
+        allow_http=allow_http,
+    )
+    metadata = response.get("data")
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def kv_v2_list(
+    bao_addr: str,
+    token: str,
+    mount: str,
+    prefix: str = "",
+    *,
+    timeout: float = DEFAULT_REQUEST_TIMEOUT,
+    allow_http: bool = False,
+) -> tuple[str, ...]:
+    """List KV v2 secret keys under ``<mount>/<prefix>`` (returns empty tuple on 404)."""
+    try:
+        response = openbao_request(
+            bao_addr,
+            _kv_v2_api_path(mount, "metadata", prefix, list_keys=True),
+            method="GET",
+            token=token,
+            timeout=timeout,
+            allow_http=allow_http,
+        )
+    except OpenBaoError as exc:
+        if exc.status_code == 404:
+            return ()
+        raise
+    data = response.get("data")
+    keys = data.get("keys") if isinstance(data, dict) else None
+    if not isinstance(keys, list) or any(not isinstance(item, str) for item in keys):
+        raise OpenBaoError(f"OpenBao list response for {mount}/{prefix.strip('/')} omitted keys list")
+    return tuple(keys)
+
+
+def kv_v2_delete_metadata(
+    bao_addr: str,
+    token: str,
+    mount: str,
+    subpath: str,
+    *,
+    timeout: float = DEFAULT_REQUEST_TIMEOUT,
+    allow_http: bool = False,
+) -> None:
+    """Permanently delete a KV v2 secret's metadata and all versions at ``<mount>/<subpath>``."""
+    openbao_request(
+        bao_addr,
+        _kv_v2_api_path(mount, "metadata", subpath),
+        method="DELETE",
         token=token,
         timeout=timeout,
         allow_empty_response=True,

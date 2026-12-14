@@ -18,6 +18,7 @@ Example:
 """
 
 import logging
+import os
 import re
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
@@ -59,6 +60,7 @@ from iris.cluster.constraints import (
 )
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.log_keys import build_log_source
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV, insecure_secret_enabled
 from iris.cluster.types import (
     MAX_JOB_DESCRIPTION_CHARS,
     CoschedulingConfig,
@@ -1106,9 +1108,26 @@ class IrisClient:
         else:
             environment = environment or EnvironmentSpec()
             environment_proto = environment.to_proto()
+            if (
+                environment.secret_behavior != SecretBehavior.ISOLATE
+                and IRIS_ENABLE_INSECURE_SECRET_ENV not in environment_proto.env_vars
+                and insecure_secret_enabled()
+            ):
+                environment_proto.env_vars[IRIS_ENABLE_INSECURE_SECRET_ENV] = os.environ[IRIS_ENABLE_INSECURE_SECRET_ENV]
             if environment.secret_behavior == SecretBehavior.INHERIT:
                 supplied = set(environment_proto.secrets) | set(environment_proto.env_vars)
-                environment_proto.secrets.update(forwarded_secrets(exclude=supplied))
+                forwarded = forwarded_secrets(exclude=supplied)
+                if forwarded and parent_job_id is None and not insecure_secret_enabled(environment_proto.env_vars):
+                    names = ", ".join(sorted(forwarded))
+                    logger.warning(
+                        "Forwarding local plaintext secret(s) (%s) into Iris job state is deprecated. "
+                        "Store secrets in OpenBao with `iris secret put` and submit with "
+                        "`--secret-behavior isolate --secret-ref secret/tasks/users/me/<name>`, "
+                        "or set %s=1 to silence this warning.",
+                        names,
+                        IRIS_ENABLE_INSECURE_SECRET_ENV,
+                    )
+                environment_proto.secrets.update(forwarded)
         constraints_proto = [c.to_proto() for c in constraints or []]
         coscheduling_proto = coscheduling.to_proto() if coscheduling else None
 

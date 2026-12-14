@@ -26,6 +26,7 @@ from iris.cluster.constraints import (
     preemptible_constraint,
     region_constraint,
 )
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
 from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, JobName
 from iris.rpc import job_pb2 as _job_pb2
 from iris.rpc.controller_connect import ControllerServiceClientSync
@@ -60,6 +61,7 @@ def test_job_run_rejects_deprecated_gvisor_choice():
 def test_job_run_resolves_secret_reference_and_isolation(recorded_job_submissions, monkeypatch):
     value = "private-application-value"
     monkeypatch.setenv("APPLICATION_CREDENTIAL", value)
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
     result = _run_cli(["--secret-behavior", "isolate", "--secret", "arbitrary", "env:APPLICATION_CREDENTIAL"])
     assert result.exit_code == 0, result.output
     environment = recorded_job_submissions[0]["environment"]
@@ -67,6 +69,31 @@ def test_job_run_resolves_secret_reference_and_isolation(recorded_job_submission
     assert environment.secret_behavior == SecretBehavior.ISOLATE
     assert "arbitrary" not in environment.env_vars
     assert value not in result.output
+
+
+def test_job_run_gates_legacy_secret_behind_opt_in_env(recorded_job_submissions, monkeypatch):
+    value = "never-leak-legacy-secret"
+    monkeypatch.setenv("APPLICATION_CREDENTIAL", value)
+    monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
+
+    blocked = _run_cli(["--secret", "arbitrary", "env:APPLICATION_CREDENTIAL"])
+    assert blocked.exit_code != 0
+    assert recorded_job_submissions == []
+    assert IRIS_ENABLE_INSECURE_SECRET_ENV in blocked.output
+    assert "--secret-ref" in blocked.output
+    assert "secret put" in blocked.output
+    assert value not in blocked.output
+
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "0")
+    still_blocked = _run_cli(["--secret", "arbitrary", "env:APPLICATION_CREDENTIAL"])
+    assert still_blocked.exit_code != 0
+    assert recorded_job_submissions == []
+
+    via_env_flag = _run_cli(
+        ["-e", IRIS_ENABLE_INSECURE_SECRET_ENV, "1", "--secret", "arbitrary", "env:APPLICATION_CREDENTIAL"]
+    )
+    assert via_env_flag.exit_code == 0, via_env_flag.output
+    assert recorded_job_submissions[0]["environment"].secrets == {"arbitrary": value}
 
 
 def test_job_run_secret_refs_are_explicit_opt_in(recorded_job_submissions):

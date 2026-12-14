@@ -10,6 +10,7 @@ vars like TPU_NAME or PATH that happen to be in os.environ.
 The parent's resolved setup is inherited via IRIS_JOB_SETUP_SCRIPTS.
 """
 
+import logging
 from dataclasses import dataclass, field
 from unittest.mock import patch
 
@@ -17,6 +18,7 @@ import pytest
 from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, get_job_info, set_job_info
 from iris.cluster.constraints import Constraint, ConstraintOp, WellKnownAttribute, any_region_constraint
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobName, ResourceSpec
 from iris.preemption import TERMINATION_GRACE_ENV
 from iris.rpc import job_pb2
@@ -357,3 +359,57 @@ def test_submit_does_not_forward_shell_cw_credentials(capturing_client, monkeypa
     assert "CW_KEY_ID" not in stub.captured_env
     assert "CW_KEY_SECRET" not in stub.captured_env
     assert stub.captured_secrets.get("HF_TOKEN") == "shell-hf"
+
+
+def test_insecure_secret_env_propagates_unless_isolated_or_sandboxed(capturing_client, monkeypatch):
+    client, stub = capturing_client
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
+    entrypoint = Entrypoint.from_command("true")
+    resources = ResourceSpec(cpu=1, memory="1g")
+
+    client.submit(entrypoint, "inherit", resources)
+    assert stub.captured_env.get(IRIS_ENABLE_INSECURE_SECRET_ENV) == "1"
+
+    client.submit(
+        entrypoint,
+        "explicit-override",
+        resources,
+        environment=EnvironmentSpec(env_vars={IRIS_ENABLE_INSECURE_SECRET_ENV: "0"}),
+    )
+    assert stub.captured_env.get(IRIS_ENABLE_INSECURE_SECRET_ENV) == "0"
+
+    client.submit(
+        entrypoint,
+        "isolated",
+        resources,
+        environment=EnvironmentSpec(secret_behavior=SecretBehavior.ISOLATE),
+    )
+    assert IRIS_ENABLE_INSECURE_SECRET_ENV not in stub.captured_env
+
+    client.submit(
+        entrypoint,
+        "sandbox",
+        resources,
+        container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
+    )
+    assert IRIS_ENABLE_INSECURE_SECRET_ENV not in stub.captured_env
+
+
+def test_ambient_plaintext_forwarding_warns_without_leaking_values(capturing_client, monkeypatch, caplog):
+    client, _ = capturing_client
+    secret_val = "hf_super_secret_token_value"
+    monkeypatch.setenv("HF_TOKEN", secret_val)
+    monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
+
+    with caplog.at_level(logging.WARNING, logger="iris.client.client"):
+        client.submit(Entrypoint.from_command("true"), "warn-job", ResourceSpec(cpu=1, memory="1g"))
+
+    warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert any("HF_TOKEN" in msg and "--secret-ref" in msg for msg in warnings)
+    assert all(secret_val not in msg for msg in warnings)
+
+    caplog.clear()
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
+    with caplog.at_level(logging.WARNING, logger="iris.client.client"):
+        client.submit(Entrypoint.from_command("true"), "quiet-job", ResourceSpec(cpu=1, memory="1g"))
+    assert caplog.records == []

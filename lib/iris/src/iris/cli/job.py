@@ -49,6 +49,11 @@ from iris.cluster.constraints import (
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_level
 from iris.cluster.redaction import redact_submit_argv
+from iris.cluster.secrets import (
+    IRIS_ENABLE_INSECURE_SECRET_ENV,
+    format_insecure_secret_error,
+    insecure_secret_enabled,
+)
 from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
     CoschedulingConfig,
@@ -905,7 +910,8 @@ Examples:
     multiple=True,
     type=(str, str),
     help=(
-        "Set environment variables for the job (KEY VALUE). Can be repeated. " "Use --secret for secret file delivery."
+        "Set environment variables for the job (KEY VALUE). Can be repeated. "
+        "Use --secret-ref (preferred) for secret file delivery."
     ),
 )
 @click.option(
@@ -913,7 +919,10 @@ Examples:
     "secret_sources",
     multiple=True,
     type=(str, str),
-    help="Deliver a named secret as a file (NAME SOURCE), e.g. --secret SERVICE_KEY file:/path/to/key. Can be repeated.",
+    help=(
+        "Legacy plaintext secret file delivery (NAME SOURCE), e.g. --secret SERVICE_KEY file:/path/to/key. "
+        f"Requires {IRIS_ENABLE_INSECURE_SECRET_ENV}=1; prefer `iris secret put` with --secret-ref."
+    ),
 )
 @click.option(
     "--secret-behavior",
@@ -1182,6 +1191,10 @@ def run(
         )
 
     env_vars_dict = load_env_vars(env_vars)
+    if secret_sources and not (insecure_secret_enabled() or insecure_secret_enabled(env_vars_dict)):
+        raise click.ClickException(
+            format_insecure_secret_error(cluster_name=ctx.obj.get("cluster_name") if ctx.obj else None)
+        )
     secrets = {name: resolve_secret_spec(source).value for name, source in secret_sources}
     bundle_exclude = re.compile("|".join(f"(?:{pattern})" for pattern in exclude)) if exclude else None
 
