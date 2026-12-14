@@ -60,8 +60,11 @@ def sealed_task(document: str) -> TaskSpec:
         setup = parse_task_config(package).environment.setup
         if setup is None:
             raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
-        test = native_grader_test((package / SOURCE_INPUT).read_bytes())
-        repaired_command = warmed_bash_setup(ensure_base_only_setup(setup.command), test)
+        repaired_command = ensure_base_only_setup(setup.command)
+        # Only packages graded by the shared-source bootstrap carry the input the warm-up reads.
+        source_input = package / SOURCE_INPUT
+        if source_input.exists():
+            repaired_command = warmed_bash_setup(repaired_command, native_grader_test(source_input.read_bytes()))
         if repaired_command != setup.command:
             manifest_path = package / "task.toml"
             manifest = tomlkit.parse(manifest_path.read_text(encoding="utf-8"))

@@ -27,6 +27,10 @@ from experiments.post_training.task_curation.datasets.swe_rebench_v2 import (
 )
 
 PROJECT_URL = "https://github.com/vaskoz/dailycodingproblem-go"
+# The fixture's native test command, which leaves a marker when the grader warm-up runs it.
+WARMUP_MARKER_COMMAND = '[ -z "${WARMUP_MARKER:-}" ] || touch "$WARMUP_MARKER"'
+# setpriv needs root; the stub drops its options and runs the command as the current user.
+SETPRIV_STUB = 'setpriv() { while [ "${1#--}" != "$1" ]; do shift; done; "$@"; }\nexport -f setpriv\n'
 IMAGE = "cr.hf.co/open-athena/swe-rebench-go@sha256:" + "1" * 64
 
 
@@ -101,7 +105,7 @@ def _archived_task(base: str, *, setup_command: str | None = None) -> dict:
         },
         {
             "path": grader_warmup.SOURCE_INPUT,
-            "source": {"kind": "inline_file", "content_base64": _source_input("true")},
+            "source": {"kind": "inline_file", "content_base64": _source_input(WARMUP_MARKER_COMMAND)},
         },
     ]
     return {
@@ -255,14 +259,15 @@ def test_sealed_task_lowers_legacy_wrapper_to_non_leaking_checkout(tmp_path, ups
     legacy_wrapper = _archived_task(upstream_fixture.base)
     lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
     (checkout_cmd,) = (cmd for cmd in lowered.environment_requirements.setup_commands if "git fetch" in cmd)
-    assert grader_warmup.warmup_script(grader_warmup.GraderTest("", "true", 10002)) in shlex.split(checkout_cmd)[2]
 
     repaired_checkout = tmp_path / "lowered-checkout"
+    marker = tmp_path / "warmup-ran"
     subprocess.run(
-        ["sh", "-c", checkout_cmd.replace("/testbed", '"$CHECKOUT"')],
-        env={**upstream_fixture.env_base, "CHECKOUT": str(repaired_checkout)},
+        ["bash", "-c", SETPRIV_STUB + checkout_cmd.replace("/testbed", '"$CHECKOUT"')],
+        env={**upstream_fixture.env_base, "CHECKOUT": str(repaired_checkout), "WARMUP_MARKER": str(marker)},
         check=True,
     )
+    assert marker.exists()
     assert _git("rev-parse", "HEAD", cwd=repaired_checkout) == upstream_fixture.base
     assert not (repaired_checkout / "day5" / "problem.go").exists()
     assert _git("rev-list", "--all", "--reflog", f"^{upstream_fixture.base}", cwd=repaired_checkout) == ""
@@ -332,9 +337,7 @@ def test_grader_warmup_runs_the_test_command_as_the_grader_in_a_workspace_copy(t
     )
     source_input = base64.b64decode(_source_input(test_command, "export TEST_ENV='a b'\n"))
     monkeypatch.setattr(grader_warmup, "TESTBED", str(workspace))
-    # setpriv needs root; the stub drops its options and runs the command as the current user.
-    stub = 'setpriv() { while [ "${1#--}" != "$1" ]; do shift; done; "$@"; }\nexport -f setpriv\n'
-    script = stub + grader_warmup.warmup_script(grader_warmup.native_grader_test(source_input))
+    script = SETPRIV_STUB + grader_warmup.warmup_script(grader_warmup.native_grader_test(source_input))
 
     cargo_home = tmp_path / "cargo"
     cargo_home.mkdir()
