@@ -91,8 +91,9 @@ The GPU child has a two-hour limit for two updates and six hours for longer runs
 mochi_job run 1 qualification --updates 2 --rollouts synchronous
 ```
 
-Synchronous runs admit up to 32 prompt groups in flight with zero policy lag.
-Pipelined runs admit up to 128 groups while training and allow three updates of lag.
+Synchronous runs (the default) admit up to 32 groups of eight trajectories with zero
+policy lag. Pipelined runs admit up to 128 groups of eight while training and allow
+three updates of lag.
 `--score-top-k 8` requests behavior candidates for score centering. It leaves the
 sampling distribution unchanged. Omit it for the control. Choose one configuration,
 plan it, then repeat with `run` in place of `plan` after checking the output.
@@ -190,31 +191,51 @@ final update, input staging and compilation. Compare runs with the same `top_k`.
 Exit code 0 means at least 145,000 input tokens/s, 1 means below target and 2
 means the receipt cannot qualify.
 
-## Reference measurements
+## Measure online learner duty
 
-The [historical 64+128 pipelined control](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-levanter-3rack-pipelined-20-1213-01)
-trained 25,971,596 loss tokens over 2,139.79 seconds on updates 2–20, or 12,137 loss tokens/s.
-The denominator sums `timing/step` minus `timing/step_wall/evaluation`. It includes later
-compilation and excludes startup and gaps between steps. Generation waits took 78.8%
-of this time. Full sync took 5.14 s median and 5.57 s p95 across 19 updates.
-The learner spent 268.55 seconds on updates, or 12.55% of the same time.
-This control predates the integration branch and ran with score centering disabled.
+For the 20-update qualification, use `read_attempt_metrics(export_root, attempt_id)`
+as in [learning_curves.py](learning_curves.py). Require all 19 rows for steps 2–20.
+Check `metric_attempt_ids` for values inherited from an earlier attempt. Sum each
+timer over the same steps.
+Keep rollout waits, compilation after step 1 and weight sync in the denominator.
+Report both windows because [SkyRL](../../../vendor/skyrl/skyrl-train/skyrl_train/trainer.py)
+finishes in-flight training rollouts inside its evaluation timer.
 
-The [historical top-8 run](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-levanter-3rack-sc8-20-1213-01)
-([measured source with storage locations parameterized](https://github.com/marin-community/marin-logbooks/tree/7ff14c68266c911ce0313e35825d8a807ded965c))
-used the same dependency locks and an additional receiver fingerprint after initial sync.
-The integration path retains the installed-byte comparison and omits that extra receipt.
-Its worker telemetry and multi-turn credit metrics also differ. Use the integration
-commit and attempt ID when reporting fresh results. The top-8 run trained 26,232,949 loss
-tokens in 2,254.24 seconds under the same accounting. Its held-out macro score improved
-11.65 percentage points versus 5.52 for the control. The paired task bootstrap interval for
-the difference in gains spans zero. See the [paired analysis](https://github.com/marin-community/marin-logbooks/blob/4dc385ea565787b813b2a417d52cf345051b6f06/logbooks/140-mochi-levanter/notebook.md#L328).
+- **Excluding evaluation** uses `timing/step` minus `timing/step_wall/evaluation`.
+- **Including rollout drain** adds back `timing/eval_drain` on evaluation steps.
+  Require this timer at steps 10 and 20. Both windows exclude startup,
+  gaps between steps and teardown.
 
-In the [decode-only sweep](https://github.com/marin-community/marin-logbooks/issues/140#issuecomment-7693978059),
-two, four and eight proposals took 287.1, 318.6 and 459.4 seconds respectively to emit
-684,645 tokens on 16 GB200s. The replay forced recorded lengths and excluded router
-capture, action scores, learner work and weight sync. Use it to choose proposal counts
-for online tests. Measure trained tokens per GPU-hour separately.
+Divide total `policy/update_seconds` by each window for duty. For trained tokens per
+GPU-hour, multiply total `policy/trained_tokens` by 3,600 and divide by the window
+in seconds and the combined learner and inference GPU count. Report total job
+GPU-hours separately. Check `policy/nonpadding` per update second at a matched
+length mix. Compare held-out gains to check that higher duty preserves learning quality.
+
+| Historical 64+128 run | Duty excluding evaluation | Duty including rollout drain | Drain |
+| --- | ---: | ---: | ---: |
+| [Control](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-levanter-3rack-pipelined-20-1213-01) | 12.55% | 9.28% | 753 s |
+| [Top-8 score centering](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-levanter-3rack-sc8-20-1213-01) | 11.90% | 8.71% | 825 s |
+
+The [timing audit](https://github.com/marin-community/marin-logbooks/issues/140#issuecomment-7700351203)
+covers both runs. In the control, learner updates took 268.55 s of the 2,139.79 s
+excluding evaluation. Adding 753 s of rollout drain lowers duty from 12.55% to 9.28%.
+The control trained 25,971,596 loss tokens. Full sync took 5.14 s median and 5.57 s p95. The
+[paired evaluation](https://github.com/marin-community/marin-logbooks/blob/4dc385ea565787b813b2a417d52cf345051b6f06/logbooks/140-mochi-levanter/notebook.md#L328)
+could not establish a difference in learning gains. The [archived top-8 source](https://github.com/marin-community/marin-logbooks/tree/7ff14c68266c911ce0313e35825d8a807ded965c)
+used the same dependency locks and an extra receiver fingerprint after initial sync.
+This branch keeps installed-byte verification, omits that fingerprint and changes worker
+telemetry and multi-turn credit metrics.
+
+For 64+192, report both online windows against the 50% duty target. The
+[standalone serving test](https://github.com/marin-community/marin-logbooks/issues/140#issuecomment-7700650196)
+measured 5,603 generated tokens/s on one 16-GPU engine with sampled scores and expert
+routes. It kept 192 requests active by replacing each completed request immediately.
+Repeating that load on 12 engines would need 2,304 active requests. Across all engines,
+the synchronous preset admits at most 256 trajectories and the pipelined preset 1,024.
+Active counts can be lower. The [DSpark sweep](https://github.com/marin-community/marin-logbooks/issues/140#issuecomment-7693978059)
+favored two proposals over four or eight on fixed lengths without scores or routes.
+Neither test measured online learner duty.
 
 ## Check recovery separately
 
@@ -263,7 +284,9 @@ reports actions from later turns. Keep the single-turn baseline separate.
 
 This branch combines the training and measurement paths for
 [#13305](https://github.com/marin-community/marin/issues/13305). Review changes in
-the linked contributions. Use the [research logbook](https://github.com/marin-community/marin-logbooks/issues/140)
+the linked contributions. Keep pooled routing until the shared overflow candidate
+passes the [multi-update gradient comparison](https://github.com/marin-community/marin-logbooks/blob/c21561401d6d3a9ea4b9b7fbcf7293006ea2bb3a/logbooks/140-mochi-levanter/notebook.md#2026-12-14-1044-utc--single-combine-routing-variants).
+Use the [research logbook](https://github.com/marin-community/marin-logbooks/issues/140)
 for frozen sources, unsuccessful configurations and inference measurements.
 
 | Component | Review and tracking |
@@ -271,7 +294,7 @@ for frozen sources, unsuccessful configurations and inference measurements.
 | Recorded expert routing | [#13368](https://github.com/marin-community/marin/pull/13368), merged |
 | Scheduler pause and shutdown | [#13316](https://github.com/marin-community/marin/pull/13316) |
 | Attention halos and deterministic backward | [#13277](https://github.com/marin-community/marin/pull/13277) and [#13407](https://github.com/marin-community/marin/pull/13407) |
-| Shared overflow candidate | [#13408](https://github.com/marin-community/marin/pull/13408) on [#12771](https://github.com/marin-community/marin/pull/12771), tracked in [#13308](https://github.com/marin-community/marin/issues/13308) |
+| Shared overflow candidate | [#13408](https://github.com/marin-community/marin/pull/13408) on [#12771](https://github.com/marin-community/marin/pull/12771) and [#13421](https://github.com/marin-community/marin/pull/13421) on #13408, tracked in [#13308](https://github.com/marin-community/marin/issues/13308) |
 | Packed replay, PPO and score centering | [#13401](https://github.com/marin-community/marin/pull/13401), [#13400](https://github.com/marin-community/marin/pull/13400) and [#13402](https://github.com/marin-community/marin/pull/13402) |
 | Context-sharded learner | [#13410](https://github.com/marin-community/marin/pull/13410) |
 | RunAI checkpoint credentials | [#13411](https://github.com/marin-community/marin/pull/13411) |
