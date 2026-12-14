@@ -106,7 +106,8 @@ class TaskKeyCache:
             try:
                 minted = mint()
             except ConnectError as error:
-                entry.failure = _MintFailure(error.code, error.message, now.add(MINT_FAILURE_HOLD))
+                # The hold starts when the mint fails, so a mint that fails slowly still holds its error.
+                entry.failure = _MintFailure(error.code, error.message, Timestamp.now().add(MINT_FAILURE_HOLD))
                 raise
             entry.failure = None
             # A key without an expiration cannot be checked for reuse, so it is not kept.

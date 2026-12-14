@@ -5,6 +5,7 @@
 
 import json
 import os
+import tempfile
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -66,6 +67,15 @@ def controller_stub() -> Iterator[_ControllerStub]:
         thread.join()
 
 
+@pytest.fixture(autouse=True)
+def _temporary_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The helper keeps its failure marker in the temporary directory.
+    directory = tmp_path / "tmp"
+    directory.mkdir()
+    monkeypatch.setenv("TMPDIR", str(directory))
+    monkeypatch.setattr(tempfile, "tempdir", str(directory))
+
+
 def _expiring_in(delta: timedelta) -> str:
     return (datetime.now(UTC) + delta).isoformat()
 
@@ -101,7 +111,7 @@ def test_aws_profile_serves_the_delivered_broker_key_while_it_has_time_left(tmp_
     assert credentials.get_frozen_credentials().access_key == "AKIA_DELIVERED"
 
 
-def test_helper_replaces_a_key_near_expiry_after_temporary_controller_failures(
+def test_helper_retries_temporary_failures_after_the_delivered_key_expires(
     tmp_path, monkeypatch, capsys, controller_stub
 ):
     # 500 is a failed broker mint, and 503 is a controller restart.
@@ -110,7 +120,7 @@ def test_helper_replaces_a_key_near_expiry_after_temporary_controller_failures(
     monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", controller_stub.address)
     monkeypatch.setenv("IRIS_TASK_TOKEN", "task-token")
 
-    assert s3_credential_refresh.main(["helper", str(_write_payload(tmp_path, timedelta(minutes=5)))]) == 0
+    assert s3_credential_refresh.main(["helper", str(_write_payload(tmp_path, -timedelta(minutes=5)))]) == 0
 
     assert json.loads(capsys.readouterr().out) == {
         "Version": 1,
@@ -119,6 +129,25 @@ def test_helper_replaces_a_key_near_expiry_after_temporary_controller_failures(
         "Expiration": "2099-01-01T00:00:00Z",
     }
     assert controller_stub.requests == [(s3_credential_refresh.MINT_STORAGE_CREDENTIALS_PATH, "Bearer task-token")] * 3
+
+
+def test_helper_serves_the_delivered_key_during_an_outage_while_the_key_is_valid(
+    tmp_path, monkeypatch, capsys, controller_stub
+):
+    controller_stub.failures = [500] * 10
+    monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", controller_stub.address)
+    monkeypatch.setenv("IRIS_TASK_TOKEN", "task-token")
+    payload_path = _write_payload(tmp_path, timedelta(minutes=12))
+
+    # The SDK runs the helper again on later S3 calls near expiry.
+    served = []
+    for _ in range(3):
+        assert s3_credential_refresh.main(["helper", str(payload_path)]) == 0
+        served.append(json.loads(capsys.readouterr().out)["AccessKeyId"])
+
+    assert served == ["AKIA_DELIVERED"] * 3
+    # The later runs are inside the failure backoff, so they do not ask the controller.
+    assert len(controller_stub.requests) == 1
 
 
 def test_helper_does_not_repeat_a_request_that_the_controller_refused(tmp_path, monkeypatch, controller_stub):

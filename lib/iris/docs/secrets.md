@@ -221,7 +221,9 @@ Secret, VM worker files, and the OpenBao `fetch-secrets` init container. The
 helper prints the delivered key until shortly before it expires. After that, it
 calls `MintStorageCredentials` with the task's `IRIS_TASK_TOKEN`. The
 controller mints one new key for each job and gives it to all tasks of that
-job. Thus a task keeps S3 access for as long as its attempt runs.
+job. Thus a task keeps S3 access for as long as its attempt runs. If the
+controller has a temporary failure, the helper prints the delivered key until
+that key expires, and then retries.
 
 Some tasks cannot get a new key, so they do not get `CW_KEY_EXPIRATION` and
 keep the delivered key until it expires:

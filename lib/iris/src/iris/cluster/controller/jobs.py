@@ -1152,7 +1152,7 @@ def _provision_storage_credentials(
     key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
     updated.environment.secrets[key_id_name] = creds.access_key_id
     updated.environment.secrets[key_secret_name] = creds.secret_access_key
-    if creds.expiration and task_isolation(updated.container_profile, updated.egress_policy).supports_openbao_secrets:
+    if creds.expiration and task_isolation(updated.container_profile, updated.egress_policy).reaches_controller:
         updated.environment.secrets[COREWEAVE_KEY_EXPIRATION_SECRET_NAME] = creds.expiration
     return updated
 
@@ -1185,7 +1185,7 @@ def launch_job(
         if error:
             raise ConnectError(Code.INVALID_ARGUMENT, error)
     if request.environment.secret_refs:
-        if not task_isolation(request.container_profile, request.egress_policy).supports_openbao_secrets:
+        if not task_isolation(request.container_profile, request.egress_policy).reaches_controller:
             raise ConnectError(
                 Code.INVALID_ARGUMENT,
                 "OpenBao secret_refs require a non-SANDBOX profile with CLUSTER or ALLOWLIST egress "
@@ -1256,7 +1256,7 @@ def mint_openbao_token(
     secret_refs = list(env.secret_refs)
     if not secret_refs:
         raise ConnectError(Code.FAILED_PRECONDITION, f"Job {job_id} has no OpenBao secret_refs")
-    if not task_isolation(job.container_profile, job.egress_policy).supports_openbao_secrets:
+    if not task_isolation(job.container_profile, job.egress_policy).reaches_controller:
         raise ConnectError(
             Code.FAILED_PRECONDITION,
             f"Job {job_id} isolation policy does not permit OpenBao secret fetching",

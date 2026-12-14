@@ -1199,7 +1199,7 @@ def _build_pod_manifest(
     cluster_env = config.task_env if isolation.include_cluster_env else {}
     job_secrets = task_secret_values(run_req.environment)
     has_openbao = bool(run_req.environment.secret_refs)
-    if has_openbao and not isolation.supports_openbao_secrets:
+    if has_openbao and not isolation.reaches_controller:
         raise PodManifestError("OpenBao secret_refs require a non-SANDBOX profile with CLUSTER or ALLOWLIST egress")
     job_env = dict(run_req.environment.env_vars)
     combined = {**cluster_env, **job_env, **iris_env}

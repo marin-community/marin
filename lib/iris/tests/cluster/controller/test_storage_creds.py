@@ -3,10 +3,12 @@
 
 """Tests for MintStorageCredentials RPC, broker config, and `iris auth cw-s3-creds`."""
 
-import asyncio
 import json
 import os
 import threading
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,7 +43,7 @@ from iris.cluster.controller.codec import reconstruct_launch_job_request
 from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.service import ControllerServiceImpl
-from iris.cluster.controller.storage_creds import StorageCredentialMinter
+from iris.cluster.controller.storage_creds import MINT_FAILURE_HOLD, StorageCredentialMinter, TaskKeyCache
 from iris.cluster.secrets import task_credential_helper
 from iris.cluster.types import JobName, WorkerId
 from iris.managed_thread import ThreadContainer
@@ -57,12 +59,14 @@ from iris.testing.controller import (
     register_worker,
     transition_task,
 )
+from iris.testing.journeys.world import ManualClock
 from rigging.credentials import ClientCredentials
 from rigging.cw_oidc import DEFAULT_K8S_SA_TOKEN_PATH, TemporaryS3Credentials
 from rigging.secrets import secret_file_contents, secret_file_environment
 from rigging.server_auth import VerifiedIdentity, identity_scope
-from rigging.timing import Duration, ExponentialBackoff
+from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
+from starlette.testclient import TestClient
 
 
 @dataclass
@@ -218,24 +222,21 @@ def _start_attempt(state: ControllerTestState, service: ControllerServiceImpl, j
     return job_id, attempt_uid
 
 
+@contextmanager
+def _connect_client(dashboard: ControllerDashboard) -> Iterator[TestClient]:
+    # The context runs the app lifespan, whose shutdown stops the dashboard's RPC thread pools.
+    with TestClient(dashboard.app, base_url="http://controller.test", client=("203.0.113.10", 50000)) as client:
+        yield client
+
+
 def _post_connect_json(
-    dashboard: ControllerDashboard,
+    client: TestClient,
     path: str,
     payload: dict[str, object],
     *,
     headers: dict[str, str] | None = None,
-    client_ip: str = "203.0.113.10",
 ) -> httpx.Response:
-    async def _send() -> httpx.Response:
-        transport = httpx.ASGITransport(app=dashboard.app, client=(client_ip, 50000))
-        async with httpx.AsyncClient(transport=transport, base_url="http://controller.test") as client:
-            return await client.post(
-                path,
-                json=payload,
-                headers={"content-type": "application/json", **(headers or {})},
-            )
-
-    return asyncio.run(_send())
+    return client.post(path, json=payload, headers={"content-type": "application/json", **(headers or {})})
 
 
 def test_storage_credentials_broker_config_loads_from_yaml(tmp_path: Path) -> None:
@@ -485,26 +486,22 @@ def test_mint_storage_credentials_connect_endpoint_enforces_token_roles(
     assert auth.jwt_manager is not None
     dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
     rpc_path = "/iris.cluster.ControllerService/MintStorageCredentials"
-
-    unauthed = _post_connect_json(dashboard, rpc_path, {})
-    assert unauthed.status_code == 401
-
     endpoint_token = auth.jwt_manager.create_endpoint_token("/serve/foo", key_id="ep1")
-    ep_resp = _post_connect_json(dashboard, rpc_path, {}, headers={"authorization": f"Bearer {endpoint_token}"})
-    assert ep_resp.status_code == 403
-
     worker_token = mint_worker_token(auth.jwt_manager)
-    worker_resp = _post_connect_json(dashboard, rpc_path, {}, headers={"authorization": f"Bearer {worker_token}"})
-    assert worker_resp.status_code == 403
-
     # Task token for `belay` succeeds and mints the mapped `cw-task-belay` OIDC role.
     task_token = auth.jwt_manager.create_task_token(*_start_attempt(state, service, "/belay/train-run"))
-    ok_resp = _post_connect_json(
-        dashboard,
-        rpc_path,
-        {"durationSeconds": 3600},
-        headers={"authorization": f"Bearer {task_token}"},
-    )
+
+    with _connect_client(dashboard) as client:
+        unauthed = _post_connect_json(client, rpc_path, {})
+        ep_resp = _post_connect_json(client, rpc_path, {}, headers={"authorization": f"Bearer {endpoint_token}"})
+        worker_resp = _post_connect_json(client, rpc_path, {}, headers={"authorization": f"Bearer {worker_token}"})
+        ok_resp = _post_connect_json(
+            client, rpc_path, {"durationSeconds": 3600}, headers={"authorization": f"Bearer {task_token}"}
+        )
+
+    assert unauthed.status_code == 401
+    assert ep_resp.status_code == 403
+    assert worker_resp.status_code == 403
     assert ok_resp.status_code == 200
     assert ok_resp.json() == {
         "accessKeyId": "AKIA-cw-task-belay",
@@ -550,7 +547,7 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
             self, request: controller_pb2.Controller.MintStorageCredentialsRequest
         ) -> controller_pb2.Controller.MintStorageCredentialsResponse:
             response = _post_connect_json(
-                dashboard,
+                client,
                 "/iris.cluster.ControllerService/MintStorageCredentials",
                 json_format.MessageToDict(request),
                 headers=self._headers,
@@ -562,10 +559,12 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
     monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", "http://iris-controller.iris.svc.cluster.local:10000")
     monkeypatch.setenv("IRIS_TASK_TOKEN", task_token)
 
-    result = CliRunner().invoke(iris_cli, ["auth", "cw-s3-creds", "--duration", "3600"])
+    with _connect_client(dashboard) as client:
+        result = CliRunner().invoke(iris_cli, ["auth", "cw-s3-creds", "--duration", "3600"])
     assert result.exit_code == 0, result.output
     assert captured_urls == ["http://iris-controller.iris.svc.cluster.local:10000"]
-    assert json.loads(result.output) == {
+    # The credential_process contract is JSON on stdout. Log lines go to stderr.
+    assert json.loads(result.stdout) == {
         "Version": 1,
         "AccessKeyId": "AKIA-cw-task-belay",
         "SecretAccessKey": "secret-cw-task-belay-1800",
@@ -760,6 +759,8 @@ def test_task_aws_profile_gets_a_new_key_from_the_controller_before_the_delivere
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", f"http://127.0.0.1:{unused_tcp_port}")
     monkeypatch.setenv("IRIS_TASK_TOKEN", auth.jwt_manager.create_task_token(job_id, attempt_uid))
+    # The helper keeps its failure marker in the temporary directory.
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
 
     dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
     server = uvicorn.Server(
@@ -781,22 +782,36 @@ def test_task_aws_profile_gets_a_new_key_from_the_controller_before_the_delivere
     assert minter.thread_names[1].startswith("rpc-storage-creds")
 
 
-def test_tasks_of_a_job_get_one_failed_mint_instead_of_one_mint_each(
-    state,
-    mock_controller,
-    log_client,
-    tmp_path: Path,
+def test_tasks_waiting_on_a_slow_failed_mint_get_its_error_without_minting_again(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    minter = _ExpiringMinter(timedelta(minutes=5), RuntimeError("OpenBao is unavailable"))
-    service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
-    job_id, attempt_uid = _start_attempt(state, service, "/alice/broker-outage")
+    clock = ManualClock()
+    monkeypatch.setattr(Timestamp, "now", classmethod(lambda cls: clock.now()))
+    cache = TaskKeyCache()
+    job_id = JobName.from_wire("/alice/broker-outage")
+    minting = threading.Event()
+    release = threading.Event()
+    mints: list[int] = []
 
-    for _ in range(3):
-        with pytest.raises(ConnectError) as error:
-            _refresh_task_key(service, job_id, attempt_uid)
-        assert error.value.code == Code.INTERNAL
+    def slow_failing_mint() -> TemporaryS3Credentials:
+        mints.append(1)
+        minting.set()
+        release.wait(timeout=10)
+        # OpenBao and CoreWeave timeouts make the mint fail after more than the failure hold.
+        clock.advance(MINT_FAILURE_HOLD.to_seconds() + 5)
+        raise ConnectError(Code.INTERNAL, "OpenBao timed out")
 
-    assert minter.minted == 2
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        first = pool.submit(cache.get_or_mint, job_id, slow_failing_mint)
+        assert minting.wait(timeout=10)
+        waiters = [pool.submit(cache.get_or_mint, job_id, slow_failing_mint) for _ in range(7)]
+        release.set()
+        for request in [first, *waiters]:
+            with pytest.raises(ConnectError) as error:
+                request.result(timeout=10)
+            assert error.value.code == Code.INTERNAL
+
+    assert len(mints) == 1
 
 
 def test_finelog_token_provider_mints_finelog_audience_jwt() -> None:
