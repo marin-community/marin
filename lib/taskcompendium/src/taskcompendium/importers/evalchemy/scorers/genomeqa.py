@@ -6,28 +6,34 @@
 import re
 
 from verifyit.grade import Reward, scored
-from verifyit.modes.grade_mcq import WRAPPERS, answer_letters
 
 MACRO_METRIC = "genomeqa_macro"
-# A final line that leads with the chosen letter: "B", "B. No", "Option B — text", "**B**", or a Chinese "回答" line.
-LEADING_LETTER = re.compile(r"^(?:(?i:option)\s+|(?:回答|答案)\s*[:\uff1a]\s*)?([A-Z])(?:[.:]|\s+[-\u2013\u2014]|$)")
+ANSWER_WRAPPER = re.compile(r"<answer>(.*?)</answer>", re.IGNORECASE | re.DOTALL)
+ANSWER_LINE = re.compile(r"Answer:\s*([A-D])", re.IGNORECASE)
+STANDALONE_LETTER = re.compile(r"(?<![a-zA-Z])([A-D])(?![a-zA-Z])")
 
 
-def _final_line_answer(selected: str) -> str:
-    lines = [line for line in selected.splitlines() if line.strip()]
-    if not lines:
-        return ""
-    final = WRAPPERS.sub("", lines[-1]).strip()
-    match = LEADING_LETTER.match(final)
-    return match.group(1) if match else final
+def extract_final_option(text: str, options: str) -> str:
+    """Return the chosen option letter, or "" when none is found.
+
+    Ports ``extract_final_option`` from ai4nucleome/GenomeQA run.py at 7ccc230e, the commit the prompt is pinned to:
+    keep the text inside ``<answer>`` tags if present, then the text after the last ``### Answer``; take the first
+    ``Answer: X``, else the last standalone capital A-D.
+    """
+    content = text.strip()
+    wrapped = ANSWER_WRAPPER.search(content)
+    if wrapped:
+        content = wrapped.group(1).strip()
+    section = content.split("### Answer")[-1]
+    explicit = ANSWER_LINE.search(section)
+    if explicit and explicit.group(1).upper() in options:
+        return explicit.group(1).upper()
+    letters = [letter for letter in STANDALONE_LETTER.findall(section) if letter in options]
+    return letters[-1] if letters else ""
 
 
 def grade_genomeqa(expected: str, options: str, cell_weight: float, response: str) -> Reward:
-    # The upstream prompt puts a choice after the last heading, sometimes as a bare letter.
-    selected = response.rsplit("### Answer", 1)[-1].strip()
-    declarations = answer_letters(selected)
-    candidate = (declarations[-1] if declarations else _final_line_answer(selected)).upper()
-    answer = candidate if candidate in tuple(options) else ""
+    answer = extract_final_option(response, options)
     correct = float(answer == expected)
     return scored(
         correct,
