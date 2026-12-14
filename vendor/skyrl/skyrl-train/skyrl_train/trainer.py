@@ -58,6 +58,7 @@ from skyrl_train.utils.kl_controllers import get_kl_controller, FixedKLControlle
 from skyrl_train.utils.advantage_estimators import compute_advantages_and_returns
 from marinskyrl.runtime_options import PolicyLossType, reference_model_required
 from marinskyrl.distillation import (
+    levanter_score_width,
     DistillationObjectiveKind,
     DistillationRewardMode,
     compile_distillation_plan_from_config,
@@ -1393,11 +1394,19 @@ class RayPPOTrainer:
                 for phase, seconds in (await self._expert_block_sync.prepare()).items():
                     self.all_startup_timings[f"expert_block_sync/{phase}"] = seconds
 
+    def _policy_parallelism(self) -> dict[str, int | None]:
+        megatron = self.cfg.trainer.policy.get("megatron_config", {})
+        return {
+            "policy_tp": megatron.get("tensor_model_parallel_size"),
+            "policy_pp": megatron.get("pipeline_model_parallel_size"),
+            "policy_cp": megatron.get("context_parallel_size"),
+            "policy_ep": megatron.get("expert_model_parallel_size"),
+        }
+
     def _record_run_configuration(self) -> None:
         if not self._training_metrics_enabled:
             return
         placement = self.cfg.trainer.placement
-        megatron = self.cfg.trainer.policy.get("megatron_config", {})
         buffer = self.context.config
         # The field names are the ones the async dashboard reads.
         record_event(
@@ -1406,10 +1415,7 @@ class RayPPOTrainer:
                 "strategy": self.cfg.trainer.strategy,
                 "policy_nodes": placement.policy_num_nodes,
                 "policy_gpus_per_node": placement.policy_num_gpus_per_node,
-                "policy_tp": megatron.get("tensor_model_parallel_size"),
-                "policy_pp": megatron.get("pipeline_model_parallel_size"),
-                "policy_cp": megatron.get("context_parallel_size"),
-                "policy_ep": megatron.get("expert_model_parallel_size"),
+                **self._policy_parallelism(),
                 # The dashboard's name for the most groups generating at once.
                 "generation_workers": buffer.max_concurrent_rollouts,
                 "mini_batch_size": buffer.batch_size,
@@ -2141,6 +2147,7 @@ class RayPPOTrainer:
             trajectory_batch,
             pad_token_id=self.tokenizer.pad_token_id,
             algorithm=self.cfg.trainer.algorithm,
+            score_top_k=levanter_score_width(self.cfg),
         )
         if self._training_metrics_enabled:
             self.all_metrics.update(
@@ -3040,14 +3047,7 @@ class RayPPOTrainer:
 
         # 3. Load policy checkpoint
         logger.info(f"Loading policy checkpoint from {policy_ckpt_dir}")
-        _ = ray.get(
-            self.policy_model.async_run_ray_method(
-                "pass_through",
-                "load_checkpoint",
-                ckpt_dir=policy_ckpt_dir,
-                load_training_state=True,
-            )
-        )
+        self._restore_policy_checkpoint(policy_ckpt_dir, global_step)
         logger.info("Successfully loaded policy checkpoint")
 
         logger.info(f"Successfully loaded complete checkpoint state from global_step_{global_step}")
@@ -3057,6 +3057,13 @@ class RayPPOTrainer:
             logger.info("Resetting the trainer step to 0 at the explicit stage boundary")
             global_step = 0
         return global_step, str(checkpoint_path)
+
+    def _restore_policy_checkpoint(self, policy_ckpt_dir: str, global_step: int) -> None:
+        ray.get(
+            self.policy_model.async_run_ray_method(
+                "pass_through", "load_checkpoint", ckpt_dir=policy_ckpt_dir, load_training_state=True
+            )
+        )
 
     def handle_hf_export(self) -> None:
         """Persist a request for out-of-band policy checkpoint conversion."""

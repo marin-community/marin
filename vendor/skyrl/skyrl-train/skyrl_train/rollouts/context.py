@@ -18,7 +18,11 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from marinskyrl.environment_contract import TrainingType
 from marinskyrl.runtime_options import PolicyLossType
-from marinskyrl.distillation import DistillationObjectiveKind, compile_distillation_plan_from_config
+from marinskyrl.distillation import (
+    DistillationObjectiveKind,
+    compile_distillation_plan_from_config,
+    levanter_score_width,
+)
 from skyrl_train.config.rollout_validation import (
     FAMILY_COLUMN,
     GROUPS_PER_FAMILY_KEY,
@@ -228,7 +232,7 @@ class TrainingContext:
                 if algorithm.policy_loss_type == PolicyLossType.FTPO
                 else plan.teachers[0].top_k
                 if plan is not None and plan.objective is DistillationObjectiveKind.STUDENT_TOPK_POLICY_SURROGATE
-                else None
+                else levanter_score_width(config)
             ),
         )
         object_store_root = config.trainer.rollout_buffer.object_store_root

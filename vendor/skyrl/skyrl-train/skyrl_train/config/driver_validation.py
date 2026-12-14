@@ -64,6 +64,12 @@ def validate_batch_sizes(cfg: DictConfig):
     assert cfg.trainer.policy_mini_batch_size > 0, "policy_mini_batch_size must be greater than 0"
     assert cfg.trainer.micro_train_batch_size_per_gpu > 0, "micro_train_batch_size_per_gpu must be greater than 0"
     assert cfg.trainer.micro_forward_batch_size_per_gpu > 0, "micro_forward_batch_size_per_gpu must be greater than 0"
+    if cfg.trainer.strategy == "levanter":
+        # Levanter packs complete trajectories onto expert shards after computing credit.
+        # It accumulates their global token-normalized gradient in one optimizer update.
+        if cfg.trainer.train_batch_size != cfg.trainer.policy_mini_batch_size or cfg.trainer.update_epochs_per_batch != 1:
+            raise ValueError("Levanter requires exactly one update per rollout batch")
+        return
 
     # Validate policy mini batch size
     policy_world_size = cfg.trainer.placement.policy_num_nodes * cfg.trainer.placement.policy_num_gpus_per_node
@@ -335,7 +341,8 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
 
     validate_generation_logprobs(cfg)
 
-    validate_megatron_config(cfg)
+    if cfg.trainer.strategy == "megatron":
+        validate_megatron_config(cfg)
 
     # Validate inference engine parallelism.
     ep_size = cfg.generator.inference_engine_expert_parallel_size
