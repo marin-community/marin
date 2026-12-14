@@ -16,7 +16,7 @@ from rigging.server_auth import VerifiedIdentity
 from iris.cluster.config import StorageCredentialsBrokerConfig
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import TASK_ROLE
-from iris.cluster.controller.db import ControllerDB
+from iris.cluster.controller.db import ControllerDB, Tx
 from iris.cluster.types import JobName, is_task_finished
 from iris.rpc import controller_pb2
 from iris.rpc.auth import AuthzAction, authorize
@@ -96,6 +96,32 @@ def mint_storage_credentials_for_user(
         raise ConnectError(Code.INTERNAL, f"Failed to mint storage credentials: {exc}") from exc
 
 
+def require_active_attempt_uid(
+    tx: Tx,
+    attempt_uid: str,
+    *,
+    expected_job_id: JobName | None = None,
+    expected_user_id: str | None = None,
+) -> None:
+    """Refuse a task token unless ``attempt_uid`` is active and matches the claimed job and user."""
+    attempt = reads.attempt_task_and_state_for_uid(tx, attempt_uid)
+    if attempt is None:
+        raise ConnectError(Code.PERMISSION_DENIED, f"attempt {attempt_uid} is not active")
+    attempt_task_id, state = attempt
+    if is_task_finished(state):
+        raise ConnectError(Code.PERMISSION_DENIED, f"attempt {attempt_uid} is not active")
+    if expected_job_id is not None and attempt_task_id.parent != expected_job_id:
+        raise ConnectError(
+            Code.PERMISSION_DENIED,
+            f"attempt {attempt_uid} does not belong to job {expected_job_id}",
+        )
+    if expected_user_id is not None and attempt_task_id.user != expected_user_id:
+        raise ConnectError(
+            Code.PERMISSION_DENIED,
+            f"attempt {attempt_uid} does not belong to user {expected_user_id}",
+        )
+
+
 def require_active_task_attempt(db: ControllerDB, identity: VerifiedIdentity) -> JobName:
     """Refuse a task token unless the attempt it names is active and belongs to its job.
 
@@ -113,11 +139,11 @@ def require_active_task_attempt(db: ControllerDB, identity: VerifiedIdentity) ->
     except ValueError as error:
         raise ConnectError(Code.INVALID_ARGUMENT, f"Invalid task token job_id: {error}") from None
     with db.read_snapshot() as snapshot:
-        attempt = reads.attempt_task_and_state_for_uid(snapshot, identity.attempt_uid)
-    if attempt is None or is_task_finished(attempt[1]) or attempt[0].parent != job_id:
-        raise ConnectError(
-            Code.PERMISSION_DENIED,
-            f"attempt {identity.attempt_uid} is not active for job {job_id}",
+        require_active_attempt_uid(
+            snapshot,
+            identity.attempt_uid,
+            expected_job_id=job_id,
+            expected_user_id=identity.user_id,
         )
     return job_id
 

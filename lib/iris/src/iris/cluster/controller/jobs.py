@@ -55,6 +55,7 @@ from iris.cluster.controller.storage_creds import (
     StorageCredsDependencies,
     broker_configured,
     mint_storage_credentials_for_user,
+    require_active_attempt_uid,
     require_active_task_attempt,
 )
 from iris.cluster.egress import MAX_EGRESS_RULES, format_egress_rule, parse_egress_rules, validate_egress_rules
@@ -637,6 +638,52 @@ def _validate_launch_request(
     return JobName.from_wire(request.name)
 
 
+def _authorize_task_launch(
+    dependencies: JobDependencies,
+    identity: VerifiedIdentity,
+    requested_job_id: JobName,
+) -> None:
+    """Restrict a task token's LaunchJob calls to descendants of its active job and attempt.
+
+    Task tokens stay valid for 30 days and cannot be revoked, and a finished job's
+    name can be reused. Requiring subtree containment, a non-terminal caller job,
+    and an active attempt_uid (when present, or unconditionally on Kubernetes and
+    broker-configured clusters) prevents a finished task from launching root or
+    unrelated jobs or triggering fresh storage credential mints.
+    """
+    if not identity.job_id:
+        raise ConnectError(Code.PERMISSION_DENIED, "task token does not name a job")
+    try:
+        caller_job_id = JobName.from_wire(identity.job_id)
+    except ValueError as exc:
+        raise ConnectError(Code.PERMISSION_DENIED, f"task token has invalid job_id {identity.job_id!r}") from exc
+
+    if not caller_job_id.is_ancestor_of(requested_job_id, include_self=False):
+        raise ConnectError(
+            Code.PERMISSION_DENIED,
+            f"task token for {caller_job_id} may only launch descendant jobs, not {requested_job_id}",
+        )
+
+    attempt_uid = identity.attempt_uid
+    require_attempt_uid = dependencies.runtime.backend.descriptor.kind == BackendKind.KUBERNETES or broker_configured(
+        dependencies.storage_creds
+    )
+    if attempt_uid is None and require_attempt_uid:
+        raise ConnectError(Code.PERMISSION_DENIED, "task token does not name an attempt")
+
+    with dependencies.db.read_snapshot() as snapshot:
+        caller_state = reads.get_job_state(snapshot, caller_job_id)
+        if caller_state is None or caller_state in TERMINAL_JOB_STATES:
+            raise ConnectError(Code.PERMISSION_DENIED, f"task token job {caller_job_id} is not active")
+        if attempt_uid is not None:
+            require_active_attempt_uid(
+                snapshot,
+                attempt_uid,
+                expected_job_id=caller_job_id,
+                expected_user_id=identity.user_id,
+            )
+
+
 def _authorize_launch(
     dependencies: JobDependencies,
     identity: VerifiedIdentity | None,
@@ -647,6 +694,8 @@ def _authorize_launch(
 ) -> None:
     if received_handoff and dependencies.auth.provider:
         _authorize_federation_handoff(dependencies, identity, request, requested_job_id)
+    if dependencies.auth.provider and not received_handoff and identity is not None and identity.role == TASK_ROLE:
+        _authorize_task_launch(dependencies, identity, requested_job_id)
     if requested_job_id.is_root and context is not None and not received_handoff:
         _check_client_freshness(request.client_revision_date, client_revision_date(), date.today())
 
