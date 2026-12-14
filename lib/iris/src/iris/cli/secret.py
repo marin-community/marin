@@ -13,12 +13,13 @@ import re
 import shutil
 import subprocess
 from collections.abc import Sequence
-from pathlib import Path
 
 import click
 from rigging.openbao import (
     BAO_ADDR_ENV,
     BAO_TOKEN_ENV,
+    DEFAULT_OPENBAO_HUMAN_ROLE,
+    OpenBaoAddrMissingError,
     OpenBaoClient,
     OpenBaoError,
     OpenBaoTokenMissingError,
@@ -27,21 +28,14 @@ from rigging.openbao import (
 from rigging.openbao_secrets import (
     TASK_USER_ME_PREFIX,
     TASK_USERS_REF_PREFIX,
+    extract_string_secret_map,
     validate_openbao_user_segment,
     validate_secret_ref,
 )
-from rigging.secrets import (
-    FILE_SCHEME,
-    SecretResolutionError,
-    is_secret_reference,
-    resolve_secret_spec,
-    validate_secret_name,
-)
+from rigging.secrets import FILE_SCHEME, SecretResolutionError, is_secret_reference, resolve_secret_spec
 from tabulate import tabulate
 
-from iris.cluster.secrets import format_cluster_flag
-
-DEFAULT_OPENBAO_HUMAN_ROLE = "human-s3"
+from iris.cli.connect import format_cluster_flag
 
 _SECRET_PUT_KEY_RE = re.compile(r"[A-Z_][A-Z0-9_]*\Z")
 _CMDLINE_SECRET_WARNING = (
@@ -57,22 +51,21 @@ def _login_command_hint(ctx: click.Context) -> str:
 
 def _openbao_addr(ctx: click.Context) -> str:
     obj = ctx.obj or {}
-    explicit = obj.get("openbao_addr")
     config = obj.get("config")
     config_addr = config.auth.openbao_api_addr if config is not None and config.auth is not None else None
-    if not (explicit or config_addr or os.environ.get(BAO_ADDR_ENV, "").strip()):
+    try:
+        return resolve_openbao_addr(explicit=obj.get("openbao_addr"), config_addr=config_addr)
+    except OpenBaoAddrMissingError:
         if config is not None:
             cluster_name = obj.get("cluster_name") or config.name or "selected"
             raise click.ClickException(
                 f"Cluster {cluster_name!r} does not configure auth.openbao_api_addr. "
                 f"Pass --openbao-addr or set {BAO_ADDR_ENV}."
-            )
+            ) from None
         raise click.ClickException(
             "No OpenBao address configured. Pass --cluster=<cluster> "
             f"(for example, --cluster=marin), --openbao-addr, or set {BAO_ADDR_ENV}."
-        )
-    try:
-        return resolve_openbao_addr(explicit=explicit, config_addr=config_addr)
+        ) from None
     except ValueError as exc:
         raise click.ClickException(str(exc)) from None
 
@@ -165,15 +158,10 @@ def _validate_key(key: str) -> str:
         raise click.UsageError(
             "Invalid secret key name: expected uppercase letters, digits, and underscores (for example, HF_TOKEN)."
         )
-    try:
-        validate_secret_name(key)
-    except ValueError as exc:
-        raise click.UsageError(f"Invalid secret key name: {exc}") from None
     return key
 
 
 def _add_secret_entry(entries: dict[str, str], key: str, value: str) -> None:
-    _validate_key(key)
     if key in entries:
         raise click.UsageError(f"Duplicate secret key {key!r}.")
     if not value:
@@ -181,22 +169,7 @@ def _add_secret_entry(entries: dict[str, str], key: str, value: str) -> None:
     entries[key] = value
 
 
-def _read_secret_file(key: str, raw_path: str) -> str:
-    path = Path(raw_path).expanduser()
-    try:
-        return path.read_text(encoding="utf-8").rstrip("\n")
-    except FileNotFoundError:
-        raise click.ClickException(f"Secret file for {key!r} does not exist: {path}") from None
-    except (OSError, UnicodeError):
-        raise click.ClickException(f"Could not read secret file for {key!r}: {path}") from None
-
-
-def _resolve_source_reference(key: str, source: str) -> str:
-    if source.startswith(FILE_SCHEME):
-        raw_path = source.removeprefix(FILE_SCHEME)
-        if not raw_path:
-            raise click.ClickException(f"Secret file reference for {key!r} has an empty path.")
-        return _read_secret_file(key, raw_path)
+def _resolve_source_value(key: str, source: str) -> str:
     try:
         return resolve_secret_spec(source).value
     except SecretResolutionError as exc:
@@ -215,7 +188,8 @@ def _parse_put_entries(
     while idx < len(raw_entries):
         item = raw_entries[idx]
         if "=" in item:
-            key, value = item.split("=", 1)
+            raw_key, value = item.split("=", 1)
+            key = _validate_key(raw_key)
             if not warned_cmdline:
                 click.echo(_CMDLINE_SECRET_WARNING, err=True)
                 warned_cmdline = True
@@ -223,7 +197,7 @@ def _parse_put_entries(
             idx += 1
         elif idx + 1 < len(raw_entries) and is_secret_reference(raw_entries[idx + 1]):
             key = _validate_key(item)
-            _add_secret_entry(parsed, key, _resolve_source_reference(key, raw_entries[idx + 1]))
+            _add_secret_entry(parsed, key, _resolve_source_value(key, raw_entries[idx + 1]))
             idx += 2
         else:
             if is_secret_reference(item):
@@ -235,15 +209,15 @@ def _parse_put_entries(
     for spec in from_files:
         if "=" not in spec:
             raise click.UsageError(f"--from-file expects KEY=PATH, got {spec!r}.")
-        key, raw_path = spec.split("=", 1)
+        raw_key, raw_path = spec.split("=", 1)
         if not raw_path:
-            raise click.UsageError(f"--from-file for {key!r} requires a non-empty file path.")
-        _validate_key(key)
-        _add_secret_entry(parsed, key, _read_secret_file(key, raw_path))
+            raise click.UsageError(f"--from-file for {raw_key!r} requires a non-empty file path.")
+        key = _validate_key(raw_key)
+        _add_secret_entry(parsed, key, _resolve_source_value(key, f"{FILE_SCHEME}{raw_path}"))
 
     if stdin_key is not None:
-        _validate_key(stdin_key)
-        _add_secret_entry(parsed, stdin_key, click.get_text_stream("stdin").read().rstrip("\n"))
+        key = _validate_key(stdin_key)
+        _add_secret_entry(parsed, key, click.get_text_stream("stdin").read().rstrip("\n"))
 
     if not parsed:
         raise click.UsageError(
@@ -342,13 +316,10 @@ def secret_put(
             if exc.status_code != 404:
                 raise _translate_openbao_error(ctx, exc, client=client, target=full_ref) from None
         else:
-            for existing_key, existing_value in existing.items():
-                if not isinstance(existing_key, str) or not isinstance(existing_value, str):
-                    raise click.ClickException(
-                        f"Existing secret at {full_ref} contains a non-string key or value for {existing_key!r}; "
-                        "cannot safely --merge."
-                    )
-                payload[existing_key] = existing_value
+            try:
+                payload.update(extract_string_secret_map(existing, label=full_ref))
+            except (OpenBaoError, ValueError) as exc:
+                raise click.ClickException(f"Cannot safely --merge {full_ref}: {exc}") from None
     payload.update(new_values)
 
     try:

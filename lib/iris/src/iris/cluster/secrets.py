@@ -33,20 +33,12 @@ def insecure_secret_enabled(env: Mapping[str, str] | None = None) -> bool:
     return raw.strip().lower() in _TRUTHY_ENV_VALUES
 
 
-def format_cluster_flag(cluster_name: str | None) -> str:
-    """Format a ``--cluster=<name>`` CLI hint flag, using a placeholder when unset or default."""
-    if isinstance(cluster_name, str) and cluster_name and cluster_name != "default":
-        return f"--cluster={cluster_name}"
-    return "--cluster=<cluster>"
-
-
 def format_insecure_secret_error(
     *,
-    cluster_name: str | None = None,
     secret_names: Sequence[str] = (),
+    cluster_flag: str = "--cluster=<cluster>",
 ) -> str:
     """Return a concise migration message when legacy plaintext secrets are blocked."""
-    cluster_flag = format_cluster_flag(cluster_name)
     names_clause = f" ({', '.join(sorted(secret_names))})" if secret_names else ""
     return (
         f"Plaintext job secrets{names_clause} are disabled by default because they persist "
@@ -60,6 +52,14 @@ def format_insecure_secret_error(
         "To opt in temporarily (for example on local/non-Kubernetes clusters or sandboxes), "
         f"set {IRIS_ENABLE_INSECURE_SECRET_ENV}=1 in the submitting environment."
     )
+
+
+class InsecureSecretError(ValueError):
+    """Raised when plaintext secrets are submitted without ``IRIS_ENABLE_INSECURE_SECRET``."""
+
+    def __init__(self, secret_names: Sequence[str] = (), *, cluster_flag: str = "--cluster=<cluster>") -> None:
+        self.secret_names = tuple(sorted(secret_names))
+        super().__init__(format_insecure_secret_error(secret_names=self.secret_names, cluster_flag=cluster_flag))
 
 
 def validate_task_credentials(env_vars: Mapping[str, str], secrets: Mapping[str, str]) -> None:

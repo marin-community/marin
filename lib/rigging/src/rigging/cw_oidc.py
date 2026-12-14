@@ -12,7 +12,6 @@ workflows (existing OpenBao token in ``BAO_TOKEN`` or ``~/.vault-token`` /
 import argparse
 import json
 import logging
-import os
 import shlex
 import time
 import urllib.error
@@ -26,12 +25,16 @@ from pathlib import Path
 from rigging.openbao import (
     DEFAULT_OPENBAO_ADDR,
     OpenBaoClient,
-    OpenBaoError,
     OpenBaoTokenMissingError,
-    jwt_login_openbao,
     resolve_openbao_addr,
 )
-from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME, render_aws_credential_process_ini
+from rigging.secrets import (
+    AWS_CREDENTIAL_PROCESS_FILENAME,
+    COREWEAVE_KEY_ID_SECRET_NAME,
+    COREWEAVE_KEY_SECRET_SECRET_NAME,
+    atomic_write_secret_file,
+    render_aws_credential_process_ini,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -141,70 +144,6 @@ def _first_nonempty_str(mapping: Mapping[str, object], keys: tuple[str, ...]) ->
     return None
 
 
-def k8s_login_openbao(
-    role: str,
-    *,
-    bao_addr: str = DEFAULT_OPENBAO_ADDR,
-    mount: str = DEFAULT_K8S_AUTH_MOUNT,
-    jwt_token: str | None = None,
-    sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH,
-    timeout: float = 10.0,
-) -> str:
-    """Authenticate to OpenBao using a Kubernetes service account JWT.
-
-    Args:
-        role: OpenBao Kubernetes auth role name.
-        bao_addr: Base URL of the OpenBao server.
-        mount: Kubernetes auth mount path in OpenBao.
-        jwt_token: Explicit JWT to submit instead of reading ``sa_token_path``.
-        sa_token_path: Path to the mounted Kubernetes service account token.
-        timeout: HTTP request timeout in seconds.
-
-    Returns:
-        OpenBao client token from ``auth.client_token``.
-    """
-    token = jwt_token.strip() if jwt_token is not None else _read_token_file(sa_token_path, label="Kubernetes SA token")
-    if not token:
-        raise RuntimeError("Kubernetes service account JWT is empty")
-
-    try:
-        return jwt_login_openbao(
-            bao_addr,
-            auth_path=mount,
-            jwt_token=token,
-            role=role,
-            timeout=timeout,
-            allow_http=True,
-        )
-    except OpenBaoError as exc:
-        raise RuntimeError(str(exc)) from exc
-
-
-def fetch_openbao_oidc_token(
-    oidc_role: str,
-    *,
-    bao_addr: str = DEFAULT_OPENBAO_ADDR,
-    bao_token: str,
-    timeout: float = 10.0,
-) -> str:
-    """Fetch a signed OIDC identity JWT from OpenBao.
-
-    Args:
-        oidc_role: OpenBao identity OIDC role name.
-        bao_addr: Base URL of the OpenBao server.
-        bao_token: OpenBao client token sent in ``X-Vault-Token``.
-        timeout: HTTP request timeout in seconds.
-
-    Returns:
-        Signed OIDC JWT from ``data.token``.
-    """
-    try:
-        client = OpenBaoClient(bao_addr, bao_token, timeout=timeout, allow_http=True)
-        return client.oidc_token(oidc_role)
-    except OpenBaoError as exc:
-        raise RuntimeError(str(exc)) from exc
-
-
 def exchange_oidc_for_cw_s3(
     oidc_token: str,
     *,
@@ -279,13 +218,15 @@ def _resolve_openbao_client(
         return OpenBaoClient(bao_addr, bao_token.strip(), timeout=10.0, allow_http=True)
 
     if k8s_role:
-        token = k8s_login_openbao(
-            k8s_role,
-            bao_addr=bao_addr,
-            mount=k8s_mount,
-            sa_token_path=sa_token_path,
+        sa_jwt = _read_token_file(sa_token_path, label="Kubernetes SA token")
+        return OpenBaoClient.from_jwt(
+            bao_addr,
+            auth_path=k8s_mount,
+            jwt_token=sa_jwt,
+            role=k8s_role,
+            timeout=10.0,
+            allow_http=True,
         )
-        return OpenBaoClient(bao_addr, token, timeout=10.0, allow_http=True)
 
     try:
         return OpenBaoClient.from_local_token(bao_addr, timeout=10.0, allow_http=True)
@@ -294,8 +235,6 @@ def _resolve_openbao_client(
             "No OpenBao token found. Run 'bao login -method=oidc' or set BAO_TOKEN "
             "(or pass k8s_role when running inside Kubernetes)."
         ) from exc
-    except OpenBaoError as exc:
-        raise RuntimeError(str(exc)) from exc
 
 
 def mint_cw_s3_via_openbao(
@@ -338,10 +277,7 @@ def mint_cw_s3_via_openbao(
         k8s_mount=k8s_mount,
         sa_token_path=sa_token_path,
     )
-    try:
-        oidc_token = client.oidc_token(oidc_role)
-    except OpenBaoError as exc:
-        raise RuntimeError(str(exc)) from exc
+    oidc_token = client.oidc_token(oidc_role)
     return exchange_oidc_for_cw_s3(
         oidc_token,
         endpoint=cw_endpoint,
@@ -354,26 +290,12 @@ def _format_env_exports(creds: TemporaryS3Credentials) -> str:
     pairs = [
         ("AWS_ACCESS_KEY_ID", creds.access_key_id),
         ("AWS_SECRET_ACCESS_KEY", creds.secret_access_key),
-        ("CW_KEY_ID", creds.access_key_id),
-        ("CW_KEY_SECRET", creds.secret_access_key),
+        (COREWEAVE_KEY_ID_SECRET_NAME, creds.access_key_id),
+        (COREWEAVE_KEY_SECRET_SECRET_NAME, creds.secret_access_key),
     ]
     if creds.session_token is not None:
         pairs.append(("AWS_SESSION_TOKEN", creds.session_token))
     return "\n".join(f"export {name}={shlex.quote(value)}" for name, value in pairs)
-
-
-def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f"{path.name}.tmp")
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            os.fchmod(handle.fileno(), 0o600)
-            handle.write(content)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    os.replace(tmp_path, path)
 
 
 def write_aws_credentials_file(creds: TemporaryS3Credentials, path: Path, *, profile: str = "default") -> Path:
@@ -384,8 +306,8 @@ def write_aws_credentials_file(creds: TemporaryS3Credentials, path: Path, *, pro
     never see a dangling ``credential_process`` reference.
     """
     cred_json_path = path.parent / AWS_CREDENTIAL_PROCESS_FILENAME
-    _atomic_write_text(cred_json_path, json.dumps(creds.to_credential_process_dict()) + "\n")
-    _atomic_write_text(path, render_aws_credential_process_ini(cred_json_path, profile=profile))
+    atomic_write_secret_file(cred_json_path, json.dumps(creds.to_credential_process_dict()) + "\n", mode=0o600)
+    atomic_write_secret_file(path, render_aws_credential_process_ini(cred_json_path, profile=profile), mode=0o600)
     return cred_json_path
 
 

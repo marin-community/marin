@@ -11,14 +11,14 @@ its own.
 import json
 import threading
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 
 import pytest
 
 from rigging import telemetry
-from rigging.openbao import IRIS_TASK_OPENBAO_ROLE, MAX_RESPONSE_BYTES
+from rigging.openbao import DEFAULT_OPENBAO_HUMAN_ROLE, IRIS_TASK_OPENBAO_ROLE, MAX_RESPONSE_BYTES
 from rigging.server_auth import VerifiedIdentity
 
 
@@ -160,8 +160,13 @@ def nccl_ras_payload() -> dict[str, object]:
 class FakeOpenBaoServer:
     """In-memory HTTP fake for OpenBao JWT login, token lookup/revoke, and KV v2 operations."""
 
-    def __init__(self) -> None:
-        self.kv_data: dict[str, dict[str, Any]] = {}
+    def __init__(
+        self,
+        *,
+        kv_data: dict[str, dict[str, Any]] | None = None,
+        jwt_verifier: Callable[[str, str], tuple[str, set[str]]] | None = None,
+    ) -> None:
+        self.kv_data: dict[str, dict[str, Any]] = dict(kv_data) if kv_data is not None else {}
         self.active_task_tokens: dict[str, dict[str, Any]] = {}
         self.revoked_tokens: list[str] = []
         self.login_requests: list[tuple[str, dict[str, Any]]] = []
@@ -169,6 +174,7 @@ class FakeOpenBaoServer:
         self.redirect_next: bool = False
         self.oversized_next: bool = False
         self.revoke_fails: bool = False
+        self._jwt_verifier = jwt_verifier
         self._token_counter = 0
 
         server_ref = self
@@ -192,6 +198,14 @@ class FakeOpenBaoServer:
                 if length <= 0:
                     return {}
                 return json.loads(self.rfile.read(length).decode("utf-8"))
+
+            def _require_token(self) -> dict[str, Any] | None:
+                token = self.headers.get("X-Vault-Token", "")
+                meta = server_ref.active_task_tokens.get(token)
+                if meta is None:
+                    self._send_json(403, {"errors": ["permission denied"]})
+                    return None
+                return meta
 
             def _authorized_for_subpath(self, meta: dict[str, Any], subpath: str, *, write: bool = False) -> bool:
                 if meta.get("admin"):
@@ -228,11 +242,21 @@ class FakeOpenBaoServer:
                     if role != IRIS_TASK_OPENBAO_ROLE:
                         self._send_json(400, {"errors": [f"role {role!r} could not be found"]})
                         return
-                    if not isinstance(jwt_val, str) or not jwt_val.startswith("valid-jwt:"):
+                    if not isinstance(jwt_val, str):
                         self._send_json(403, {"errors": ["invalid jwt signature"]})
                         return
-                    _, user, raw_groups = jwt_val.split(":", 2)
-                    groups = {g for g in raw_groups.split(",") if g}
+                    if server_ref._jwt_verifier is not None:
+                        try:
+                            user, groups = server_ref._jwt_verifier(auth_path, jwt_val)
+                        except ValueError:
+                            self._send_json(403, {"errors": ["invalid jwt signature"]})
+                            return
+                    else:
+                        if not jwt_val.startswith("valid-jwt:"):
+                            self._send_json(403, {"errors": ["invalid jwt signature"]})
+                            return
+                        _, user, raw_groups = jwt_val.split(":", 2)
+                        groups = {g for g in raw_groups.split(",") if g}
                     server_ref._token_counter += 1
                     client_token = f"hvs.task-{server_ref._token_counter:04d}"
                     server_ref.active_task_tokens[client_token] = {"user": user, "role": role, "groups": groups}
@@ -250,10 +274,8 @@ class FakeOpenBaoServer:
                     return
 
                 if path.startswith("/v1/secret/data/"):
-                    token = self.headers.get("X-Vault-Token", "")
-                    meta = server_ref.active_task_tokens.get(token)
+                    meta = self._require_token()
                     if meta is None:
-                        self._send_json(403, {"errors": ["permission denied"]})
                         return
                     subpath = path[len("/v1/secret/data/") :]
                     if not self._authorized_for_subpath(meta, subpath, write=True):
@@ -273,10 +295,8 @@ class FakeOpenBaoServer:
             def do_DELETE(self) -> None:
                 path = urllib.parse.unquote(self.path)
                 if path.startswith("/v1/secret/metadata/"):
-                    token = self.headers.get("X-Vault-Token", "")
-                    meta = server_ref.active_task_tokens.get(token)
+                    meta = self._require_token()
                     if meta is None:
-                        self._send_json(403, {"errors": ["permission denied"]})
                         return
                     subpath = path[len("/v1/secret/metadata/") :]
                     if not self._authorized_for_subpath(meta, subpath, write=True):
@@ -312,10 +332,8 @@ class FakeOpenBaoServer:
                 query = urllib.parse.parse_qs(parsed.query)
 
                 if path == "/v1/auth/token/lookup-self":
-                    token = self.headers.get("X-Vault-Token", "")
-                    meta = server_ref.active_task_tokens.get(token)
+                    meta = self._require_token()
                     if meta is None:
-                        self._send_json(403, {"errors": ["permission denied"]})
                         return
                     self._send_json(
                         200,
@@ -323,17 +341,15 @@ class FakeOpenBaoServer:
                             "data": {
                                 "display_name": meta.get("display_name", f"oidc-{meta['user']}"),
                                 "path": meta.get("path", "auth/oidc/oidc/callback"),
-                                "meta": meta.get("token_meta", {"role": "human-s3"}),
+                                "meta": meta.get("token_meta", {"role": DEFAULT_OPENBAO_HUMAN_ROLE}),
                             }
                         },
                     )
                     return
 
                 if path.startswith("/v1/secret/metadata/") and query.get("list") == ["true"]:
-                    token = self.headers.get("X-Vault-Token", "")
-                    meta = server_ref.active_task_tokens.get(token)
+                    meta = self._require_token()
                     if meta is None:
-                        self._send_json(403, {"errors": ["permission denied"]})
                         return
                     prefix = path[len("/v1/secret/metadata/") :].strip("/")
                     if not self._authorized_for_subpath(meta, prefix, write=True):
@@ -356,10 +372,8 @@ class FakeOpenBaoServer:
                     return
 
                 if path.startswith("/v1/secret/data/"):
-                    token = self.headers.get("X-Vault-Token", "")
-                    meta = server_ref.active_task_tokens.get(token)
+                    meta = self._require_token()
                     if meta is None:
-                        self._send_json(403, {"errors": ["permission denied"]})
                         return
                     subpath = path[len("/v1/secret/data/") :]
                     if not self._authorized_for_subpath(meta, subpath, write=False):
@@ -377,6 +391,12 @@ class FakeOpenBaoServer:
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()
+
+    def __enter__(self) -> "FakeOpenBaoServer":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     @property
     def url(self) -> str:

@@ -25,11 +25,10 @@ from rigging.cw_oidc import (
     DEFAULT_OPENBAO_ADDR,
     TemporaryS3Credentials,
     exchange_oidc_for_cw_s3,
-    fetch_openbao_oidc_token,
-    k8s_login_openbao,
     main,
     mint_cw_s3_via_openbao,
 )
+from rigging.openbao import OpenBaoClient, OpenBaoError
 
 
 @dataclass(frozen=True)
@@ -89,50 +88,65 @@ def _install_fake_http(
     return recorded
 
 
-def test_k8s_login_openbao_reads_sa_token_and_returns_client_token(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def test_k8s_sa_login_via_mint_cw_s3_reads_sa_token_and_fetches_oidc_jwt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
     sa_token_file = tmp_path / "token"
     sa_token_file.write_text("  k8s-sa-jwt-value\n", encoding="utf-8")
 
-    requests = _install_fake_http(
-        monkeypatch,
-        lambda _req: (200, {"auth": {"client_token": "s.openbao-client-token"}}),
-    )
+    def handler(req: RecordedRequest) -> tuple[int, object]:
+        if req.url.endswith("/login"):
+            return 200, {"auth": {"client_token": "s.openbao-client-token"}}
+        if "/v1/identity/oidc/token/" in req.url:
+            return 200, {"data": {"token": "eyJhbGciOiJSUzI1NiJ9.payload.sig"}}
+        return 200, {
+            "access_key_id": "CW_AKIA_K8S",
+            "secret_access_key": "k8s-secret",
+            "expiration": "2026-12-07T21:30:00Z",
+        }
 
-    token = k8s_login_openbao(
-        "iris-worker",
+    requests = _install_fake_http(monkeypatch, handler)
+
+    creds = mint_cw_s3_via_openbao(
+        "cw-iris-spoke",
         bao_addr="https://openbao.example.com/",
-        mount="kubernetes-cw",
+        k8s_role="iris-worker",
+        k8s_mount="kubernetes-cw",
         sa_token_path=sa_token_file,
     )
 
-    assert token == "s.openbao-client-token"
-    assert len(requests) == 1
+    assert creds.access_key_id == "CW_AKIA_K8S"
     assert requests[0].method == "POST"
     assert requests[0].url == "https://openbao.example.com/v1/auth/kubernetes-cw/login"
     assert requests[0].body == {"role": "iris-worker", "jwt": "k8s-sa-jwt-value"}
+    assert requests[1].url == "https://openbao.example.com/v1/identity/oidc/token/cw-iris-spoke"
+    assert requests[1].headers["x-vault-token"] == "s.openbao-client-token"
 
 
-def test_k8s_login_openbao_http_error_includes_status_and_body(monkeypatch: pytest.MonkeyPatch):
+def test_openbao_client_from_jwt_http_error_includes_status_and_body(monkeypatch: pytest.MonkeyPatch):
     _install_fake_http(
         monkeypatch,
         lambda _req: (403, {"errors": ["permission denied"]}),
     )
 
-    with pytest.raises(RuntimeError, match=r"HTTP 403.*permission denied"):
-        k8s_login_openbao("iris-worker", jwt_token="some-jwt")
+    with pytest.raises(OpenBaoError, match=r"HTTP 403.*permission denied"):
+        OpenBaoClient.from_jwt(
+            DEFAULT_OPENBAO_ADDR,
+            auth_path="kubernetes",
+            role="iris-worker",
+            jwt_token="some-jwt",
+            allow_http=True,
+        )
 
 
-def test_fetch_openbao_oidc_token_sends_vault_header_and_extracts_jwt(monkeypatch: pytest.MonkeyPatch):
+def test_openbao_client_oidc_token_sends_vault_header_and_extracts_jwt(monkeypatch: pytest.MonkeyPatch):
     requests = _install_fake_http(
         monkeypatch,
         lambda _req: (200, {"data": {"token": "eyJhbGciOiJSUzI1NiJ9.payload.sig"}}),
     )
 
-    oidc_jwt = fetch_openbao_oidc_token(
-        "cw-human",
-        bao_addr="https://openbao.example.com",
-        bao_token="s.client-token",
-    )
+    client = OpenBaoClient("https://openbao.example.com", "s.client-token")
+    oidc_jwt = client.oidc_token("cw-human")
 
     assert oidc_jwt == "eyJhbGciOiJSUzI1NiJ9.payload.sig"
     assert len(requests) == 1
@@ -141,11 +155,12 @@ def test_fetch_openbao_oidc_token_sends_vault_header_and_extracts_jwt(monkeypatc
     assert requests[0].headers["x-vault-token"] == "s.client-token"
 
 
-def test_fetch_openbao_oidc_token_missing_token_raises(monkeypatch: pytest.MonkeyPatch):
+def test_openbao_client_oidc_token_missing_token_raises(monkeypatch: pytest.MonkeyPatch):
     _install_fake_http(monkeypatch, lambda _req: (200, {"data": {}}))
 
-    with pytest.raises(RuntimeError, match=r"data\.token"):
-        fetch_openbao_oidc_token("cw-human", bao_token="s.client-token")
+    client = OpenBaoClient(DEFAULT_OPENBAO_ADDR, "s.client-token")
+    with pytest.raises(OpenBaoError, match=r"data\.token"):
+        client.oidc_token("cw-human")
 
 
 @pytest.mark.parametrize(

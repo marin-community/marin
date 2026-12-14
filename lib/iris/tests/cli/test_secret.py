@@ -117,7 +117,7 @@ def test_secret_put_merge_creates_on_404_preserves_existing_and_rejects_non_stri
     server.kv_data["tasks/users/alice@openathena.ai/mixed"] = {"STRUCTURED": {"nested": True}}
     mixed_res = _invoke_secret(["put", "mixed", "--merge", "--from-file", f"HF_TOKEN={first_file}"], config=config)
     assert mixed_res.exit_code != 0
-    assert "non-string" in mixed_res.output
+    assert "must be a string" in mixed_res.output
     assert server.kv_data["tasks/users/alice@openathena.ai/mixed"] == {"STRUCTURED": {"nested": True}}
 
 

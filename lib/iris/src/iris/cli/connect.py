@@ -116,6 +116,13 @@ def resolve_cluster_name(
     return "default"
 
 
+def format_cluster_flag(cluster_name: str | None) -> str:
+    """Format a ``--cluster=<name>`` CLI hint flag, using a placeholder when unset or default."""
+    if isinstance(cluster_name, str) and cluster_name and cluster_name != "default":
+        return f"--cluster={cluster_name}"
+    return "--cluster=<cluster>"
+
+
 def _cluster_auth_from_config(auth: AuthConfig) -> ClusterAuth:
     """Adapt iris's ``AuthConfig`` to rigging's shared credential vocabulary."""
     provider = auth.provider_kind()

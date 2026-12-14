@@ -90,6 +90,24 @@ def test_job_run_gates_legacy_secret_behind_opt_in_env(recorded_job_submissions,
     assert recorded_job_submissions == []
 
 
+def test_job_run_formats_ambient_insecure_secret_error_as_click_exception(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    monkeypatch.setenv("HF_TOKEN", "hf_ambient_should_not_leak")
+    monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
+
+    result = CliRunner().invoke(
+        run,
+        ["--no-wait", "--", "echo", "ok"],
+        obj={"controller_url": "http://controller.test", "config": None, "cluster_name": "marin", "credentials": None},
+    )
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "--cluster=marin" in result.output
+    assert IRIS_ENABLE_INSECURE_SECRET_ENV in result.output
+    assert "hf_ambient_should_not_leak" not in result.output
+
+
 def test_job_run_secret_refs_are_explicit_opt_in(recorded_job_submissions):
     config = IrisClusterConfig(auth=AuthConfig(openbao_api_addr="https://openbao.oa.dev"))
 

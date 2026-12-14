@@ -27,7 +27,7 @@ from rigging.secrets import SecretBehavior, resolve_secret_spec
 from rigging.timing import Duration, Timestamp
 from tabulate import tabulate
 
-from iris.cli.connect import iris_client_for_ctx, require_controller_url
+from iris.cli.connect import format_cluster_flag, iris_client_for_ctx, require_controller_url
 from iris.cli.logs import echo_workload_logs, workload_log_options
 from iris.cli.targets import collect_resource_ids
 from iris.cli.tracking import description_option, tracking_options
@@ -51,6 +51,7 @@ from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_
 from iris.cluster.redaction import redact_submit_argv
 from iris.cluster.secrets import (
     IRIS_ENABLE_INSECURE_SECRET_ENV,
+    InsecureSecretError,
     format_insecure_secret_error,
     insecure_secret_enabled,
 )
@@ -1191,11 +1192,12 @@ def run(
         )
 
     env_vars_dict = load_env_vars(env_vars)
+    cluster_flag = format_cluster_flag(ctx.obj.get("cluster_name") if ctx.obj else None)
     if secret_sources and not insecure_secret_enabled():
         raise click.ClickException(
             format_insecure_secret_error(
-                cluster_name=ctx.obj.get("cluster_name") if ctx.obj else None,
-                secret_names=sorted(name for name, _ in secret_sources),
+                secret_names=[name for name, _ in secret_sources],
+                cluster_flag=cluster_flag,
             )
         )
     secrets = {name: resolve_secret_spec(source).value for name, source in secret_sources}
@@ -1247,6 +1249,10 @@ def run(
             ),
             description=description,
         )
+    except InsecureSecretError as exc:
+        raise click.ClickException(
+            format_insecure_secret_error(secret_names=exc.secret_names, cluster_flag=cluster_flag)
+        ) from None
     except Exception:
         bundle = ctx.obj.get("provider_bundle")
         if bundle is not None:

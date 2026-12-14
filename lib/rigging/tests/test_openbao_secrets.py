@@ -9,13 +9,14 @@ from pathlib import Path
 
 import pytest
 from rigging.openbao import (
+    OpenBaoAddrMissingError,
     OpenBaoClient,
     OpenBaoError,
     infer_openbao_token_user,
     resolve_openbao_addr,
+    validate_openbao_addr,
 )
 from rigging.openbao_secrets import (
-    OpenBaoSecretError,
     expand_user_secret_ref,
     fetch_and_materialize_with_jwt,
     fetch_openbao_secrets,
@@ -23,7 +24,6 @@ from rigging.openbao_secrets import (
     read_secret_dir,
     secret_groups_for_refs,
     user_owner_for_secret_ref,
-    validate_openbao_addr,
     validate_openbao_user_segment,
     validate_secret_ref,
 )
@@ -173,7 +173,7 @@ def test_jwt_login_fetch_merge_and_revoke_round_trip(fake_openbao: FakeOpenBaoSe
 
     client.revoke_self()
     assert client.token in fake_openbao.revoked_tokens
-    with pytest.raises(OpenBaoSecretError, match="HTTP 403"):
+    with pytest.raises(OpenBaoError, match="HTTP 403"):
         fetch_openbao_secrets(client, [user_ref])
 
 
@@ -194,11 +194,11 @@ def test_http_client_refuses_redirects_retries_503_and_caps_response_size(
     assert client.token.startswith("hvs.task-")
 
     fake_openbao.redirect_next = True
-    with pytest.raises(OpenBaoSecretError, match="redirect"):
+    with pytest.raises(OpenBaoError, match="redirect"):
         fetch_openbao_secrets(client, ["secret/tasks/users/alice@openathena.ai/env/1"])
 
     fake_openbao.oversized_next = True
-    with pytest.raises(OpenBaoSecretError, match="maximum size"):
+    with pytest.raises(OpenBaoError, match="maximum size"):
         fetch_openbao_secrets(client, ["secret/tasks/users/alice@openathena.ai/env/1"])
 
 
@@ -227,7 +227,7 @@ def test_fetch_and_materialize_with_jwt_merges_and_revokes_even_on_fetch_failure
     assert not fake_openbao.active_task_tokens
 
     # Even when fetching a missing secret fails, the ephemeral 5m token is revoked in finally.
-    with pytest.raises(OpenBaoSecretError, match="HTTP 404"):
+    with pytest.raises(OpenBaoError, match="HTTP 404"):
         fetch_and_materialize_with_jwt(
             fake_openbao.url,
             auth_path="iris-jwt-cw-rno2a",
@@ -315,7 +315,7 @@ def test_resolve_openbao_addr_precedence(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.delenv("BAO_ADDR", raising=False)
     assert resolve_openbao_addr(default="https://default.openbao.example") == "https://default.openbao.example"
-    with pytest.raises(ValueError, match="No OpenBao address configured"):
+    with pytest.raises(OpenBaoAddrMissingError):
         resolve_openbao_addr()
 
 

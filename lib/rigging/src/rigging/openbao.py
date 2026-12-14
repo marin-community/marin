@@ -6,8 +6,8 @@
 Provides:
 - Canonical Iris-to-OpenBao JWT contract constants shared by ``lib/iris``,
   ``lib/rigging``, and ``infra/openbao-config``.
-- No-redirect, size-bounded, retryable JSON transport (``openbao_request``) that
-  keeps tokens, JWTs, and secret payloads out of exception strings and retry logs.
+- No-redirect, size-bounded, retryable JSON transport that keeps tokens, JWTs,
+  and secret payloads out of exception strings and retry logs.
 - Address and local token resolution (``resolve_openbao_addr``,
   ``validate_openbao_addr``, ``read_local_openbao_token``, ``infer_openbao_token_user``).
 - :class:`OpenBaoClient` for authenticated KV v2, token lifecycle, and Identity
@@ -24,6 +24,7 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from rigging.secrets import SecretResolutionError
 from rigging.timing import ExponentialBackoff, retry_with_backoff
@@ -34,6 +35,7 @@ DEFAULT_RETRY_BACKOFF = ExponentialBackoff(initial=0.25, maximum=2.0, factor=2.0
 BAO_ADDR_ENV = "BAO_ADDR"
 BAO_TOKEN_ENV = "BAO_TOKEN"
 DEFAULT_OPENBAO_ADDR = "https://openbao.oa.dev"
+DEFAULT_OPENBAO_HUMAN_ROLE = "human-s3"
 OPENBAO_TOKEN_FILENAMES: tuple[str, ...] = (".vault-token", ".bao-token")
 
 # Canonical Iris↔OpenBao workload-identity JWT contract.
@@ -66,6 +68,10 @@ class OpenBaoError(SecretResolutionError):
 
 class OpenBaoTokenMissingError(OpenBaoError):
     """Raised when no local OpenBao token is configured in the environment or token files."""
+
+
+class OpenBaoAddrMissingError(ValueError):
+    """Raised when no OpenBao server address is configured."""
 
 
 def has_control_or_whitespace(value: str) -> bool:
@@ -133,7 +139,7 @@ def resolve_openbao_addr(
     candidates = (explicit, config_addr, os.environ.get(BAO_ADDR_ENV), default)
     raw_addr = next((item.strip() for item in candidates if isinstance(item, str) and item.strip()), "")
     if not raw_addr:
-        raise ValueError("No OpenBao address configured")
+        raise OpenBaoAddrMissingError("No OpenBao address configured")
     return validate_openbao_addr(raw_addr, allow_http=allow_http)
 
 
@@ -296,7 +302,7 @@ def _decode_openbao_response(
     return parsed_body
 
 
-def openbao_request(
+def _openbao_request(
     bao_addr: str,
     api_path: str,
     *,
@@ -391,7 +397,7 @@ def jwt_login_openbao(
         raise ValueError(f"invalid OpenBao JWT role {role!r}")
     if not jwt_token or has_control_or_whitespace(jwt_token):
         raise OpenBaoError("OpenBao JWT is empty or contains invalid characters")
-    response = openbao_request(
+    response = _openbao_request(
         bao_addr,
         f"/v1/auth/{clean_auth_path}/login",
         method="POST",
@@ -426,7 +432,7 @@ def _quote_kv_v2_subpath(subpath: str) -> str:
     return urllib.parse.quote(clean_subpath, safe="/@+")
 
 
-def split_kv_ref(ref: str) -> tuple[str, str]:
+def _split_kv_ref(ref: str) -> tuple[str, str]:
     """Split ``<mount>/<subpath>`` into validated ``(mount, subpath)``."""
     cleaned = ref.strip("/")
     if "/" not in cleaned:
@@ -445,20 +451,12 @@ def _split_kv_prefix(prefix: str) -> tuple[str, str]:
     return _validate_kv_v2_mount(mount), subpath
 
 
-def _kv_v2_data_path(mount: str, subpath: str) -> str:
+def _kv_v2_path(mount: str, subpath: str, kind: Literal["data", "metadata"]) -> str:
     clean_mount = _validate_kv_v2_mount(mount)
     quoted = _quote_kv_v2_subpath(subpath)
     if not quoted:
         raise ValueError("OpenBao KV subpath must be non-empty")
-    return f"/v1/{clean_mount}/data/{quoted}"
-
-
-def _kv_v2_metadata_path(mount: str, subpath: str) -> str:
-    clean_mount = _validate_kv_v2_mount(mount)
-    quoted = _quote_kv_v2_subpath(subpath)
-    if not quoted:
-        raise ValueError("OpenBao KV subpath must be non-empty")
-    return f"/v1/{clean_mount}/metadata/{quoted}"
+    return f"/v1/{clean_mount}/{kind}/{quoted}"
 
 
 def _kv_v2_list_path(mount: str, prefix: str) -> str:
@@ -531,7 +529,7 @@ class OpenBaoClient:
         allow_empty_response: bool = False,
     ) -> dict[str, object]:
         """Send an authenticated JSON request to OpenBao."""
-        return openbao_request(
+        return _openbao_request(
             self.addr,
             api_path,
             method=method,
@@ -570,8 +568,9 @@ class OpenBaoClient:
 
     def oidc_token(self, role: str) -> str:
         """Fetch a signed OpenBao Identity OIDC JWT for ``role``."""
-        quoted_role = urllib.parse.quote(role, safe="")
-        api_path = f"/v1/identity/oidc/token/{quoted_role}"
+        if not _ROLE_NAME_RE.fullmatch(role):
+            raise ValueError(f"invalid OpenBao OIDC role {role!r}")
+        api_path = f"/v1/identity/oidc/token/{role}"
         response = self.request(api_path, method="GET")
         data = response.get("data")
         oidc_jwt = data.get("token") if isinstance(data, dict) else None
@@ -581,19 +580,19 @@ class OpenBaoClient:
 
     def kv_read(self, ref: str) -> dict[str, object]:
         """Read the latest KV v2 secret data map at ``<mount>/<subpath>``."""
-        mount, subpath = split_kv_ref(ref)
-        response = self.request(_kv_v2_data_path(mount, subpath), method="GET")
+        mount, subpath = _split_kv_ref(ref)
+        response = self.request(_kv_v2_path(mount, subpath, "data"), method="GET")
         outer = response.get("data")
         inner = outer.get("data") if isinstance(outer, dict) else None
         if not isinstance(inner, dict):
             raise OpenBaoError(f"OpenBao response for {mount}/{subpath.strip('/')} did not contain a secret map")
         return inner
 
-    def kv_write(self, ref: str, data: Mapping[str, str]) -> dict[str, object]:
+    def kv_write(self, ref: str, data: Mapping[str, object]) -> dict[str, object]:
         """Write a KV v2 secret version at ``<mount>/<subpath>`` and return version metadata."""
-        mount, subpath = split_kv_ref(ref)
+        mount, subpath = _split_kv_ref(ref)
         response = self.request(
-            _kv_v2_data_path(mount, subpath),
+            _kv_v2_path(mount, subpath, "data"),
             method="POST",
             payload={"data": dict(data)},
         )
@@ -638,5 +637,5 @@ class OpenBaoClient:
 
     def kv_delete(self, ref: str) -> None:
         """Permanently delete a KV v2 secret's metadata and all versions at ``<mount>/<subpath>``."""
-        mount, subpath = split_kv_ref(ref)
-        self.request(_kv_v2_metadata_path(mount, subpath), method="DELETE", allow_empty_response=True)
+        mount, subpath = _split_kv_ref(ref)
+        self.request(_kv_v2_path(mount, subpath, "metadata"), method="DELETE", allow_empty_response=True)

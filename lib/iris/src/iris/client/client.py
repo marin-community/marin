@@ -62,7 +62,7 @@ from iris.cluster.egress import parse_egress_rules
 from iris.cluster.log_keys import build_log_source
 from iris.cluster.secrets import (
     IRIS_ENABLE_INSECURE_SECRET_ENV,
-    format_insecure_secret_error,
+    InsecureSecretError,
     insecure_secret_enabled,
 )
 from iris.cluster.types import (
@@ -1111,7 +1111,7 @@ class IrisClient:
         if sandboxed:
             environment_proto = (environment or EnvironmentSpec()).to_sandbox_proto()
             if environment_proto.secrets and not insecure_enabled:
-                raise ValueError(format_insecure_secret_error(secret_names=sorted(environment_proto.secrets)))
+                raise InsecureSecretError(list(environment_proto.secrets))
         else:
             environment = environment or EnvironmentSpec()
             environment_proto = environment.to_proto()
@@ -1127,12 +1127,13 @@ class IrisClient:
                 forwarded = forwarded_secrets(exclude=supplied)
                 environment_proto.secrets.update(forwarded)
             # Child tasks inside OpenBao-only pods inherit controller-brokered CoreWeave S3
-            # credentials from /run/rigging/secrets; do not treat those brokered keys as
+            # credentials from /run/rigging/secrets (including via explicit isolated child
+            # environments such as inference workers); do not treat those brokered keys as
             # user plaintext secrets on child submissions.
             brokered_child_keys = set(COREWEAVE_SECRET_NAMES) if parent_job_id is not None else set()
-            guarded_secret_names = sorted(set(environment.secrets) | (set(forwarded) - brokered_child_keys))
+            guarded_secret_names = (set(environment.secrets) | set(forwarded)) - brokered_child_keys
             if guarded_secret_names and not insecure_enabled:
-                raise ValueError(format_insecure_secret_error(secret_names=guarded_secret_names))
+                raise InsecureSecretError(list(guarded_secret_names))
         constraints_proto = [c.to_proto() for c in constraints or []]
         coscheduling_proto = coscheduling.to_proto() if coscheduling else None
 
