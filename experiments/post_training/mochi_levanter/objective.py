@@ -47,6 +47,10 @@ def _bounded(value, low, high):
     return jnp.where(value < low, low, jnp.where(value > high, high, value))
 
 
+def _tis_weights(old, behavior, config: PolicyConfig):
+    return jnp.exp(jnp.minimum(old - behavior, math.log(config.tis_cap)))
+
+
 def _centered_term(head: HeadScores, advantages, valid, config: PolicyConfig):
     """Collapse the omitted tail using its measured mass and the zero mean of the policy score."""
     fill = -math.log(head.current.shape[-1] + 1)
@@ -61,12 +65,14 @@ def _centered_term(head: HeadScores, advantages, valid, config: PolicyConfig):
         return jnp.where(total <= 1 + _MASS_TOLERANCE, jnp.maximum(1 - total, _TAIL_FLOOR), jnp.nan)
 
     pt, ot, qt = map(tail, (p, o, q))
-    # The log-ratio bound limits the detached coefficients.
-    # Only the directional PPO clip removes a candidate from the correction.
-    ratio = jnp.exp(jnp.clip(current - old, -_LOG_RATIO_BOUND, _LOG_RATIO_BOUND))
-    tis = jnp.minimum(jnp.exp(jnp.clip(old - behavior, -_LOG_RATIO_BOUND, _LOG_RATIO_BOUND)), config.tis_cap)
+    delta = current - old
+    ratio = jnp.exp(_bounded(delta, -_LOG_RATIO_BOUND, _LOG_RATIO_BOUND))
+    tis = _tis_weights(old, behavior, config)
     low, high = 1 - config.eps_clip_low, 1 + config.eps_clip_high
     active = jnp.where(advantages[..., None] >= 0, ratio <= high, ratio >= low)
+    # Match the sampled clamp's unit derivative at both endpoints and zero outside.
+    # The tail floor keeps the modeled tail log ratio within the bounds.
+    active &= jnp.abs(delta) <= _LOG_RATIO_BOUND
     tail_active = jnp.where(advantages >= 0, pt / ot <= high, pt / ot >= low)
     tail_coeff = qt / pt * jnp.minimum(ot / qt, config.tis_cap) * (pt / ot) * tail_active
     coeff = lax.stop_gradient(q * tis * ratio * active - tail_coeff[..., None] * p)
@@ -97,7 +103,7 @@ def policy_loss_sum(
     old = lax.stop_gradient(current if old_logprobs is None else jnp.where(valid, old_logprobs, 0))
     if correction_weights is None:
         behavior = jnp.where(valid, rollout_logprobs, 0)
-        correction_weights = jnp.exp(jnp.minimum(old - behavior, math.log(config.tis_cap)))
+        correction_weights = _tis_weights(old, behavior, config)
     weights = lax.stop_gradient(jnp.where(valid, correction_weights, 0))
     ratio = jnp.exp(_bounded(current - old, -_LOG_RATIO_BOUND, _LOG_RATIO_BOUND))
     clipped = _bounded(ratio, 1 - config.eps_clip_low, 1 + config.eps_clip_high)
