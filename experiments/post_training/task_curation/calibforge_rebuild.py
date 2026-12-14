@@ -91,7 +91,6 @@ EXCLUDED_DECONTAMINATION = "excluded_decontamination"
 EXCLUDED_SETUP_FAILURE = "excluded_setup_failure"
 EXCLUDED_VERIFIER_FAILURE = "excluded_verifier_failure"
 EXCLUDED_PRE_SOLVED = "excluded_pre_solved"
-EXCLUDED_SNAPSHOT_CAP = "excluded_snapshot_cap"
 
 
 NORMALIZED_CPUS = 2
@@ -184,15 +183,6 @@ VERIFIER_FAILURES = {
 }
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""
-
-SNAPSHOT_CAP_EXCLUSIONS = {
-    "contrastive_solver/model-training_20260611_205750_001": (
-        "snapshot_cap: the verifier venv torch==2.5.1+cpu cannot fit the provider's "
-        "5 GB snapshot cap beside the shared base bakes"
-    ),
-}
-"""Tasks excluded because their packages cannot fit a shared base image within the
-provider's per-snapshot size cap."""
 
 PRE_SOLVED = {
     "multi_solver/software-engineering_20260416_020953_009": "pre_solved: the untouched workspace already grades 1.0",
@@ -570,6 +560,11 @@ class VerifierVenv:
         return f"uv venv {self.prefix} && {_tb2_install(self.packages, python=self.python)}"
 
 
+DEDICATED_IMAGE_PACKAGES = frozenset({"torch"})
+"""Packages too heavy for a shared base image: tasks whose graded venv carries one
+get a dedicated image (one per package set) instead of riding the shared bake."""
+
+
 def _venv_name(packages: tuple[str, ...]) -> str:
     return "deps-" + hashlib.sha256(" ".join(packages).encode()).hexdigest()[:12]
 
@@ -581,6 +576,8 @@ class BaseBake:
     commands: tuple[str, ...]
     task_venvs: Mapping[str, VerifierVenv]
     """Per-task dependency venvs (tb2 only); equal package sets share one venv."""
+    dedicated: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+    """Per-task RUN commands for tasks whose graded venv needs its own image."""
 
 
 @dataclass(frozen=True)
@@ -612,6 +609,8 @@ class _BaseNeeds:
     system_packages: dict[str, str] = field(default_factory=dict)
     """Grade-time pins for tb2 graders that resolve the base's system python."""
     venvs: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
+    dedicated: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """Per-task bake RUN commands for venvs too heavy for the shared image."""
     needs_uv: bool = False
 
 
@@ -650,7 +649,16 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
             )
             packages = _tb2_package_pins(named.values())
             if packages:
-                base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
+                if any(package.partition("==")[0] in DEDICATED_IMAGE_PACKAGES for package in packages):
+                    base.dedicated[task.task_id] = (
+                        UV_INSTALL_COMMAND,
+                        f"uv venv {VERIFIER_DEPS_ROOT}/"
+                        + (venv_name := _venv_name(packages))
+                        + f" && uv pip install --python {VERIFIER_DEPS_ROOT}/{venv_name}/bin/python "
+                        + " ".join(packages),
+                    )
+                else:
+                    base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
             continue
         recipe_packages = pip_packages_of(task.dependency_commands) if task.drops_dependency_runs else ()
         for package in recipe_packages:
@@ -710,7 +718,9 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
         venv = VerifierVenv(name=_venv_name(packages), packages=packages)
         commands.append(venv.install)
         task_venvs.update({task_id: venv for task_id in task_ids})
-    return BaseBake(commands=tuple(commands), task_venvs=MappingProxyType(task_venvs))
+    return BaseBake(
+        commands=tuple(commands), task_venvs=MappingProxyType(task_venvs), dedicated=MappingProxyType(base.dedicated)
+    )
 
 
 def cohort_offline_bakes(tasks: Iterable[VerifierBakeInput]) -> dict[str, BaseBake]:
@@ -1328,7 +1338,7 @@ class TaskEvidence:
         """The manifest row: only the fields this task's status carries."""
         if self.status in (EXCLUDED_DECONTAMINATION, EXCLUDED_PRE_SOLVED):
             return {"task_id": self.task_id, "status": self.status}
-        if self.status in (EXCLUDED_SETUP_FAILURE, EXCLUDED_VERIFIER_FAILURE, EXCLUDED_SNAPSHOT_CAP, DEFERRED):
+        if self.status in (EXCLUDED_SETUP_FAILURE, EXCLUDED_VERIFIER_FAILURE, DEFERRED):
             return {"task_id": self.task_id, "status": self.status, "reason": self.reason}
         return {
             "task_id": self.task_id,
@@ -1388,8 +1398,6 @@ def _exclusion_status(path: str, excluded: set[str]) -> TaskEvidence | None:
         return TaskEvidence(task_id=path, status=EXCLUDED_VERIFIER_FAILURE, reason=VERIFIER_FAILURES[path])
     if path in PRE_SOLVED:
         return TaskEvidence(task_id=path, status=EXCLUDED_PRE_SOLVED, reason=PRE_SOLVED[path])
-    if path in SNAPSHOT_CAP_EXCLUSIONS:
-        return TaskEvidence(task_id=path, status=EXCLUDED_SNAPSHOT_CAP, reason=SNAPSHOT_CAP_EXCLUSIONS[path])
     return None
 
 
@@ -1450,14 +1458,17 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             continue
         base_ref = first.base_ref
         bake = bakes.get(base_ref)
+        dedicated = bake.dedicated.get(path) if bake is not None else None
         venv = bake.task_venvs.get(path) if bake is not None else None
         isolate = base_ref.startswith(TB2_BASE)
         try:
-            rebuilt = rebuild_task(raw, bake_dependencies=True, isolate_verifier=isolate, venv=venv)
+            rebuilt = rebuild_task(
+                raw, bake_dependencies=first.drops_dependency_runs, isolate_verifier=isolate, venv=venv
+            )
             spec = lowered_task_spec(
                 path,
                 rebuilt.task_binary,
-                offline_bake=bake.commands if bake is not None else (),
+                offline_bake=dedicated if dedicated is not None else (bake.commands if bake is not None else ()),
                 verifier_venv=venv,
                 isolate_verifier=isolate,
             )
@@ -1495,7 +1506,6 @@ def _evidence_manifest(
         "setup_failure_count": sum(1 for row in evidence if row.status == EXCLUDED_SETUP_FAILURE),
         "verifier_failure_count": sum(1 for row in evidence if row.status == EXCLUDED_VERIFIER_FAILURE),
         "pre_solved_count": sum(1 for row in evidence if row.status == EXCLUDED_PRE_SOLVED),
-        "snapshot_cap_count": sum(1 for row in evidence if row.status == EXCLUDED_SNAPSHOT_CAP),
         "rebuilt_count": len(records),
         "deferred_count": sum(1 for row in evidence if row.status == DEFERRED),
         # The Atlas counter measures the snapshot identities from these refs; the
