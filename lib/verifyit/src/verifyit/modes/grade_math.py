@@ -53,7 +53,7 @@ from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
 SET_TYPES = frozenset({MathType.SET, MathType.INTERVAL})
 
 CLOSERS = {"(": ")", "[": "]", "{": "}"}
-SIZE_COMMANDS = ("\\left", "\\right", "\\big", "\\Big", "\\bigg", "\\Bigg")
+STRETCH_COMMANDS = ("\\left", "\\right")
 DELIMITER_SIZE = re.compile(r"\\(?:big|Big|bigg|Bigg)[lrm]?(?![A-Za-z])")
 """A fixed delimiter size such as ``\\Big(`` or ``\\bigl[``. The size is presentation only, and the
 LaTeX parser rejects it, so a parse removes it first. Operators such as ``\\bigcup`` keep their name."""
@@ -423,8 +423,8 @@ def _split_members(text: str) -> list[str]:
     character: ``[1, 2], [3, 4]`` keeps both bracketed members, and ``(1,2),(3,4)`` keeps both
     parenthesized pairs.
     """
-    value = strip_math_delimiters(text)
-    for command in SIZE_COMMANDS:
+    value = DELIMITER_SIZE.sub("", strip_math_delimiters(text))
+    for command in STRETCH_COMMANDS:
         value = value.replace(command, "")
     value = value.strip()
     spans, first_close = _scan_brackets(value)
