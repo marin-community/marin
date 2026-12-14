@@ -1,10 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Mochi token-mean PPO with truncated importance sampling."""
+"""Mochi token-mean PPO and the optional score-centering correction for truncated importance sampling."""
 
 import math
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -14,6 +15,8 @@ from levanter.grug.sharding import _current_mesh, _reshard_for_shard_map, keep_r
 from levanter.sharding import partition_spec_of
 
 _LOG_RATIO_BOUND = 20.0
+_TAIL_FLOOR = 1e-6
+_MASS_TOLERANCE = 1e-4
 _PROJECTION_ROWS = 1024
 
 
@@ -31,9 +34,43 @@ class PolicyConfig:
             raise ValueError("Invalid PPO/TIS parameters")
 
 
+class HeadScores(NamedTuple):
+    """Log probabilities of the same candidates under the current, behavior and optional old policies."""
+
+    current: jax.Array
+    behavior: jax.Array
+    old: jax.Array | None = None
+
+
 def _bounded(value, low, high):
     # Match torch.clamp's unit derivative exactly at the bounds.
     return jnp.where(value < low, low, jnp.where(value > high, high, value))
+
+
+def _centered_term(head: HeadScores, advantages, valid, config: PolicyConfig):
+    """Collapse the omitted tail using its measured mass and the zero mean of the policy score."""
+    fill = -math.log(head.current.shape[-1] + 1)
+    current = jnp.where(valid[..., None], head.current, fill)
+    old = lax.stop_gradient(current if head.old is None else jnp.where(valid[..., None], head.old, fill))
+    behavior = lax.stop_gradient(jnp.where(valid[..., None], head.behavior, fill))
+    p, o, q = (jnp.exp(scores) for scores in (current, old, behavior))
+
+    def tail(mass):
+        total = mass.sum(-1)
+        # Invalid heads invalidate the update even under jit, where Python exceptions are unavailable.
+        return jnp.where(total <= 1 + _MASS_TOLERANCE, jnp.maximum(1 - total, _TAIL_FLOOR), jnp.nan)
+
+    pt, ot, qt = map(tail, (p, o, q))
+    # The log-ratio bound limits the detached coefficients.
+    # Only the directional PPO clip removes a candidate from the correction.
+    ratio = jnp.exp(jnp.clip(current - old, -_LOG_RATIO_BOUND, _LOG_RATIO_BOUND))
+    tis = jnp.minimum(jnp.exp(jnp.clip(old - behavior, -_LOG_RATIO_BOUND, _LOG_RATIO_BOUND)), config.tis_cap)
+    low, high = 1 - config.eps_clip_low, 1 + config.eps_clip_high
+    active = jnp.where(advantages[..., None] >= 0, ratio <= high, ratio >= low)
+    tail_active = jnp.where(advantages >= 0, pt / ot <= high, pt / ot >= low)
+    tail_coeff = qt / pt * jnp.minimum(ot / qt, config.tis_cap) * (pt / ot) * tail_active
+    coeff = lax.stop_gradient(q * tis * ratio * active - tail_coeff[..., None] * p)
+    return advantages * (coeff * current).sum(-1)
 
 
 def policy_loss_sum(
@@ -45,11 +82,14 @@ def policy_loss_sum(
     old_logprobs: jax.Array | None,
     correction_weights: jax.Array | None,
     config: PolicyConfig,
+    head: HeadScores | None = None,
 ) -> jax.Array:
     """Sum one partition's numerator. Divide once by global mask weight across the whole optimizer batch.
 
     A single forward can supply the detached old scores when one optimizer update sees the entire
     batch with frozen routes. With separate scoring, SkyRL supplies the old scores and TIS weights.
+    When centering with a candidate head, supplied correction weights must use the same
+    truncated old-to-behavior probability ratio and cap as the candidate scores.
     """
     valid = loss_mask > 0
     current = jnp.where(valid, current, 0)
@@ -62,6 +102,10 @@ def policy_loss_sum(
     ratio = jnp.exp(_bounded(current - old, -_LOG_RATIO_BOUND, _LOG_RATIO_BOUND))
     clipped = _bounded(ratio, 1 - config.eps_clip_low, 1 + config.eps_clip_high)
     values = jnp.maximum(-advantages * ratio, -advantages * clipped) * weights
+    if head is not None:
+        if (old_logprobs is None) != (head.old is None):
+            raise ValueError("Sampled and candidate old scores must come from the same forward pass")
+        values += _centered_term(head, advantages, valid, config)
     return jnp.sum(values * lax.stop_gradient(loss_mask))
 
 
