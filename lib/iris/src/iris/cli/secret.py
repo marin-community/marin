@@ -258,7 +258,7 @@ def secret_login(ctx: click.Context, role: str) -> None:
         )
 
     env = {**os.environ, BAO_ADDR_ENV: bao_addr}
-    result = subprocess.run([bao_bin, "login", "-no-print", "-method=oidc", f"-role={role}"], env=env, check=False)
+    result = subprocess.run([bao_bin, "login", "-no-print", "-method=oidc", f"role={role}"], env=env, check=False)
     if result.returncode != 0:
         raise click.ClickException(f"OpenBao login failed (exit code {result.returncode}).")
 

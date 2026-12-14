@@ -252,6 +252,8 @@ def test_secret_login_passes_no_print_warns_on_bao_token_and_handles_failures(
     res = _invoke_secret(["login"], config=config)
     assert res.exit_code == 0, res.output
     assert "-no-print" in captured["argv"]
+    assert "role=human-s3" in captured["argv"]
+    assert "-role=human-s3" not in captured["argv"]
     assert captured["bao_addr"] == "https://openbao.oa.dev"
     assert "unset BAO_TOKEN" in res.output
 

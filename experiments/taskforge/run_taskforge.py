@@ -32,6 +32,13 @@ def main() -> None:
     parser.add_argument("--ranks")
     parser.add_argument("--resume-held", action="store_true", help="Resume published held workpieces")
     parser.add_argument(
+        "--secret-ref",
+        dest="secret_refs",
+        action="append",
+        default=[],
+        help="OpenBao secret ref to deliver with --secret-behavior isolate (repeatable).",
+    )
+    parser.add_argument(
         "--tracking-gh-issue",
         help="GitHub issue the drivers are for, as its URL or <owner>/<repo>#<n>. Copied to Finelog.",
     )
@@ -42,10 +49,15 @@ def main() -> None:
     endpoint = tuple(key for key in ("GLM_RELAY_JOB", "GLM_BASE_URL") if os.environ.get(key))
     if len(endpoint) != 1:
         raise ValueError("Set exactly one of GLM_RELAY_JOB and GLM_BASE_URL")
-    require_secret("GLM_API_KEY")
-    credentials = ["--secret", "GLM_API_KEY", "secret:GLM_API_KEY"]
-    if get_secret("PARALLEL_API_KEY"):
-        credentials.extend(["--secret", "PARALLEL_API_KEY", "secret:PARALLEL_API_KEY"])
+    if args.secret_refs:
+        credentials = ["--secret-behavior", "isolate"]
+        for ref in args.secret_refs:
+            credentials.extend(["--secret-ref", ref])
+    else:
+        require_secret("GLM_API_KEY")
+        credentials = ["--secret", "GLM_API_KEY", "secret:GLM_API_KEY"]
+        if get_secret("PARALLEL_API_KEY"):
+            credentials.extend(["--secret", "PARALLEL_API_KEY", "secret:PARALLEL_API_KEY"])
     credentials += ["-e", endpoint[0], os.environ[endpoint[0]]]
     options = {
         "target-cluster": args.target_cluster,

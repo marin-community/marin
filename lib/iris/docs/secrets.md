@@ -117,7 +117,7 @@ iris --cluster=marin secret put wandb WANDB_API_KEY file:/path/to/wandb-key
 iris --cluster=marin secret list --keys
 ```
 
-`iris secret login` runs `bao login -no-print -method=oidc -role=human-s3`
+`iris secret login` runs `bao login -no-print -method=oidc role=human-s3`
 (`brew install openbao`) against the cluster's `auth.openbao_api_addr`. Once
 logged in, `put`, `list`, and `delete` talk directly to OpenBao over HTTPS using
 `BAO_TOKEN`, `~/.vault-token`, or `~/.bao-token`. Pass bare uppercase key names
