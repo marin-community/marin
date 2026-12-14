@@ -57,8 +57,8 @@ CACHE_TTL = 120.0
 # A lazily-loaded trajectory is capped so one request cannot pull an unbounded object into memory.
 # Trajectories run tens of KB to a few MB; 16 MiB leaves headroom while refusing a pathological file.
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
-# An attempt's evidence repeats the conversation on every step, so it is far larger than the
-# transcript served from it; evidence past this size is refused before it is read.
+# Older archived attempt evidence repeated the conversation on every step, so blobs can be far
+# larger than the transcript served from them; evidence past this size is refused before reading.
 MAX_EVIDENCE_BYTES = 256 * 1024 * 1024
 
 # The finestore reference scheme a migrated sample uses for its trajectory.
@@ -593,11 +593,7 @@ def _resolve_archive_artifact(results_path: str, uri: str, max_bytes: int) -> Ar
 
 
 def _resolve_attempt_trajectory(results_path: str, uri: str, max_bytes: int) -> ArtifactResponse:
-    """Resolve an ``evaluation-attempt://`` reference to the attempt's conversation as a trajectory.
-
-    The cap applies to the trajectory: evidence repeats the conversation on every step, so the blob
-    is far larger than what is served.
-    """
+    """Resolve an ``evaluation-attempt://`` reference to the attempt's conversation as a trajectory."""
     name = uri.removeprefix(_ATTEMPT_URI_PREFIX)
     try:
         reader = _archive_view(results_path)

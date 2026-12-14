@@ -311,6 +311,13 @@ def test_scorer_failure_clears_reward_files_and_records_infrastructure_error(tes
     assert not (logs_dir / "reward.txt").exists()
 
 
+@pytest.mark.parametrize("dataset", ["countdown", "advanced_geometry"])
+@pytest.mark.parametrize("text", ["", "   \n"])
+def test_blank_reply_scores_zero_where_the_scorer_credits_any_reply(dataset, text):
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=42)[0]
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, text) == 0.0
+
+
 @pytest.mark.parametrize("text", [None, "", "   \n"])
 def test_absent_or_blank_output_scores_zero_with_no_output(tests_dir, workspace, text):
     if text is not None:
@@ -485,6 +492,23 @@ def test_reply_written_as_code_never_runs_in_a_scorer_that_evaluates_text(datase
 def test_answer_of_a_scorer_that_evaluates_text_scores_one(dataset):
     entry = reasoning_gym.create_dataset(dataset, size=1, seed=7)[0]
     assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, entry["answer"]) == 1.0
+
+
+@pytest.mark.parametrize("dataset", ["intermediate_integration", "simple_integration"])
+@pytest.mark.parametrize(
+    "reply", ["Integral({integrand}, {variable})", "Integral({integrand}, ({variable}, 0, {variable}))"]
+)
+def test_integral_of_the_question_left_unevaluated_scores_zero(dataset, reply):
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=7)[0]
+    restated = reply.format(**entry["metadata"])
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, restated) == 0.0
+
+
+@pytest.mark.parametrize("sympy_class", ["Poly", "PurePoly"])
+def test_product_of_the_question_wrapped_in_a_polynomial_class_scores_zero(sympy_class):
+    entry = reasoning_gym.create_dataset("polynomial_multiplication", size=1, seed=7)[0]
+    wrapped = f"{sympy_class}({entry['metadata']['polynomial_expr']})"
+    assert grade_reasoning_gym.score_reasoning_gym_answer("polynomial_multiplication", entry, wrapped) == 0.0
 
 
 def test_n_queens_board_written_as_a_python_list_keeps_partial_credit():

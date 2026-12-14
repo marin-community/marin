@@ -28,6 +28,7 @@ from iris.cluster.constraints import (
 )
 from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, JobName
 from iris.rpc import job_pb2 as _job_pb2
+from iris.rpc.controller_connect import ControllerServiceClientSync
 from rigging.secrets import SecretBehavior
 from rigging.timing import Duration
 
@@ -66,6 +67,28 @@ def test_job_run_resolves_secret_reference_and_isolation(recorded_job_submission
     assert environment.secret_behavior == SecretBehavior.ISOLATE
     assert "arbitrary" not in environment.env_vars
     assert value not in result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "remedy"),
+    [
+        (["--secret-behavior", "isolate", "-e", "SERVICE_API_KEY", "example-key"], "--secret"),
+        ([], "fine-grained"),
+    ],
+    ids=["explicit-env", "inherited-classic-pat"],
+)
+def test_job_run_rejects_credentials_before_launch_rpc(tmp_path, monkeypatch, args, remedy):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "DEPLOY").write_text("ghp_" + "a" * 36)
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("The client sent a prohibited credential to the controller")
+
+    monkeypatch.setattr(ControllerServiceClientSync, "launch_job", unexpected_launch)
+    result = _run_cli(args)
+    assert isinstance(result.exception, ValueError)
+    assert remedy in str(result.exception)
 
 
 def test_job_run_sends_tags_only_when_given(recorded_job_submissions):

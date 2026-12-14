@@ -188,6 +188,9 @@ class ArtifactsConfig:
     attempts_root: str = MISSING
     resolved_config_uri: str = MISSING
     terminal_manifest_uri: str = MISSING
+    # Optional so launch documents written before judge traces existed still load;
+    # only judging requires it (the translation layer raises when it is absent).
+    trace_jobs_root: str | None = None
     resume_checkpoint_count: int = 2
     draft_model_cache_ttl_days: int = DEFAULT_DRAFT_MODEL_CACHE_TTL_DAYS
 
@@ -277,6 +280,11 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
             ),
             "resume_checkpoint_count": int(config.artifacts.resume_checkpoint_count),
             "trajectory_root": join_resource_path(str(config.artifacts.attempts_root), "trajectories"),
+            **(
+                {"trace_jobs_root": str(config.artifacts.trace_jobs_root)}
+                if config.artifacts.trace_jobs_root is not None
+                else {}
+            ),
             "export_hf_artifact": bool(config.run.export_hf),
             "seed": int(config.run.seed),
         },

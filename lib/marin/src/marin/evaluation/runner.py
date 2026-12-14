@@ -5,6 +5,7 @@
 
 import contextvars
 import logging
+import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -43,7 +44,7 @@ from iris.client.client import Job, iris_ctx
 from iris.rpc.proto_display import job_state_friendly
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
-from rigging.secrets import SecretSpec
+from rigging.secrets import SecretSpec, get_secret
 from rigging.timing import retry_with_backoff
 
 from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys
@@ -218,6 +219,7 @@ class EvaluationIdentity:
 class LaunchProvenance:
     git_sha: str
     launch_host: str
+    git_dirty: bool = False
 
 
 @dataclass(frozen=True)
@@ -373,6 +375,7 @@ def _record(
         coverage=coverage or {},
         provenance=Provenance(
             git_sha=batch.provenance.git_sha,
+            git_dirty=batch.provenance.git_dirty,
             eval_runtime=identity.eval_runtime,
             launch_host=batch.provenance.launch_host,
         ),
@@ -629,40 +632,71 @@ def run_evaluation_steps(
     ):
         return
 
-    def run(execute: EvaluationStep) -> None:
-        StepRunner().run(build_steps(execute), max_concurrent=batch.max_concurrent)
-
     orchestrator_job_id = str(iris_ctx().job_id)
     runtime_env = env_vars_from_keys(EVAL_RUNTIME_ENV_KEYS)
     evaluation_env = {
         **runtime_env,
-        **env_vars_from_keys(tuple(batch.secret_env)),
+        **{name: value for name in batch.secret_env if (value := get_secret(name))},
     }
-    try:
-        prepared = _prepare_all(_inference_configs(batch, runtime_env))
-        with ExitStack() as stack:
-            session, judge = _open_sessions(stack, prepared)
-            run(
-                partial(
-                    run_evaluation_step,
-                    batch=batch,
-                    session=session,
-                    judge=judge,
-                    orchestrator_job_id=orchestrator_job_id,
-                    evaluation_env=evaluation_env,
-                )
-            )
-    except _RoleStartupError as failure:
-        run(
-            partial(
-                _record_startup_failure,
+
+    # Start every pending step immediately so StepRunner acquires all StatusFile leases before
+    # inference sessions open, while bounding concurrent evaluation work to batch.max_concurrent.
+    ready = threading.Event()
+    init_lock = threading.Lock()
+    slots = threading.Semaphore(batch.max_concurrent)
+    session_holder: list[tuple[RemoteInferenceSession, RemoteInferenceSession | None]] = []
+    startup_failure: list[_RoleStartupError] = []
+    unexpected_startup_error: list[BaseException] = []
+    open_stack = ExitStack()
+
+    def _ensure_sessions() -> None:
+        if ready.is_set():
+            return
+        with init_lock:
+            if ready.is_set():
+                return
+            try:
+                prepared = _prepare_all(_inference_configs(batch, runtime_env))
+                session_holder.append(_open_sessions(open_stack, prepared))
+            except _RoleStartupError as failure:
+                startup_failure.append(failure)
+            except BaseException as error:
+                unexpected_startup_error.append(error)
+            finally:
+                ready.set()
+
+    def execute(evaluation: Evaluation, output_path: str) -> dict[str, str]:
+        _ensure_sessions()
+        if unexpected_startup_error:
+            raise unexpected_startup_error[0]
+        if startup_failure:
+            failure = startup_failure[0]
+            return _record_startup_failure(
+                evaluation,
+                output_path,
                 batch=batch,
                 orchestrator_job_id=orchestrator_job_id,
                 exc=failure.error,
                 role=failure.role,
                 existing_jobs=failure.existing_jobs,
             )
-        )
+        session, judge = session_holder[0]
+        with slots:
+            return run_evaluation_step(
+                evaluation,
+                output_path,
+                batch=batch,
+                session=session,
+                judge=judge,
+                orchestrator_job_id=orchestrator_job_id,
+                evaluation_env=evaluation_env,
+            )
+
+    steps = build_steps(execute)
+    try:
+        StepRunner().run(steps, max_concurrent=len(steps))
+    finally:
+        open_stack.close()
 
 
 def _inference_configs(batch: EvaluationBatch, runtime_env: Mapping[str, str]) -> dict[str, RemoteInferenceConfig]:

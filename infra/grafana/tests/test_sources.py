@@ -6,13 +6,18 @@
 import json
 from datetime import UTC, datetime, timedelta
 
+import finelog_source as finelog_source_mod
 import httpx
+import iris_source as iris_source_mod
+import jwt
 import pyarrow as pa
 import pytest
-from config import ClusterTarget
+from config import CloudflareAccessCredentials, ClusterTarget, Ed25519FinelogAuth, StaticFinelogAuth
 from conftest import bridge_config
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from errors import FinelogUnavailableError, UpstreamError
 from finelog.errors import StatsError
 from finelog_health import FinelogRole
@@ -135,6 +140,84 @@ def test_finelog_relay_status_calls_connect_json_without_a_new_client_release():
     source._relay_address = "http://finelog:10001"
     source._relay_http = httpx.Client(transport=httpx.MockTransport(handler))
     assert source.relay_status()[0].cluster == "cw-a"
+
+
+def test_finelog_direct_url_skips_gce_discovery_and_sends_bearer_token(monkeypatch):
+    monkeypatch.setattr(
+        finelog_source_mod,
+        "resolve_internal_ip",
+        lambda *_args, **_kwargs: pytest.fail("GCE discovery should not run when finelog_url is set"),
+    )
+    direct = ClusterTarget(
+        name="marin",
+        project="p",
+        zone="z",
+        instance_filter="f",
+        controller_filter="c",
+        finelog_url="https://finelog.oa.dev/",
+    )
+    seen_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://finelog.oa.dev/finelog.stats.StatsService/ListRelayStatus"
+        seen_auth.append(request.headers.get("authorization"))
+        return httpx.Response(200, json={"senders": []})
+
+    source = FinelogSource(direct, timeout_ms=5_000, auth=StaticFinelogAuth("tok-123"))
+    source._relay_http = httpx.Client(transport=httpx.MockTransport(handler))
+
+    assert source._resolve_address("finelog-marin") == "https://finelog.oa.dev"
+    assert source.relay_status() == ()
+    assert seen_auth == ["Bearer tok-123"]
+
+    # Verify the Connect interceptor on LogClient injects the same bearer header.
+    class _FakeCtx:
+        def __init__(self) -> None:
+            self._headers: dict[str, str] = {}
+
+        def request_headers(self) -> dict[str, str]:
+            return self._headers
+
+    ctx = _FakeCtx()
+    (interceptor,) = source._client._interceptors
+    interceptor.on_start_sync(ctx)
+    assert ctx.request_headers()["authorization"] == "Bearer tok-123"
+
+
+def test_finelog_ed25519_auth_mints_verifiable_jwt_and_rejects_bad_pem():
+    private_key = Ed25519PrivateKey.generate()
+    private_pem = private_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode("utf-8")
+    direct = ClusterTarget(
+        name="marin",
+        project="p",
+        zone="z",
+        instance_filter="f",
+        controller_filter="c",
+        finelog_url="https://finelog.oa.dev",
+    )
+    tokens: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        header = request.headers["authorization"]
+        assert header.startswith("Bearer ")
+        tokens.append(header.removeprefix("Bearer "))
+        return httpx.Response(200, json={"senders": []})
+
+    source = FinelogSource(direct, timeout_ms=5_000, auth=Ed25519FinelogAuth(private_pem, issuer="grafana"))
+    source._relay_http = httpx.Client(transport=httpx.MockTransport(handler))
+    source.relay_status()
+
+    claims = jwt.decode(tokens[0], private_key.public_key(), algorithms=["EdDSA"], audience="finelog")
+    assert claims["iss"] == "grafana"
+    assert claims["sub"] == "grafana"
+    assert claims["exp"] > claims["iat"]
+
+    with pytest.raises(ValueError, match="FINELOG_SIGNING_KEY"):
+        FinelogSource(direct, timeout_ms=5_000, auth=Ed25519FinelogAuth("not-a-pem"))
 
 
 # --- IrisSource ------------------------------------------------------------
@@ -260,6 +343,67 @@ def test_controller_non_200_raises_upstream_error():
         _iris(lambda request: httpx.Response(503)).job_counts()
     assert excinfo.value.source == "iris"
     assert excinfo.value.status_code == 502
+
+
+def test_iris_direct_url_skips_gce_discovery_and_sends_cf_access_headers(monkeypatch):
+    monkeypatch.setattr(
+        iris_source_mod,
+        "resolve_internal_ip",
+        lambda *_args, **_kwargs: pytest.fail("GCE discovery should not run when iris_url is set"),
+    )
+    direct = ClusterTarget(
+        name="marin",
+        project="p",
+        zone="z",
+        instance_filter="f",
+        controller_filter="c",
+        iris_url="https://iris.oa.dev/",
+    )
+    seen: list[tuple[str, str | None, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                str(request.url),
+                request.headers.get("cf-access-client-id"),
+                request.headers.get("cf-access-client-secret"),
+            )
+        )
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, json={"peers": []})
+
+    source = IrisSource(
+        direct,
+        timeout=5.0,
+        cf_access=CloudflareAccessCredentials("852955793d8c6ddb3704dde1aff513eb.access", "cf-secret"),
+    )
+    source._client = httpx.Client(transport=httpx.MockTransport(handler), headers=source._client.headers)
+
+    assert source.peers() == []
+    assert source.health()[0]["reachable"] is True
+    assert seen == [
+        (
+            "https://iris.oa.dev/iris.cluster.ControllerService/ListPeers",
+            "852955793d8c6ddb3704dde1aff513eb.access",
+            "cf-secret",
+        ),
+        (
+            "https://iris.oa.dev/health",
+            "852955793d8c6ddb3704dde1aff513eb.access",
+            "cf-secret",
+        ),
+    ]
+
+    # Transport error on a static URL fails with 504 without falling back to GCE discovery.
+    def fail_transport(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    source._client = httpx.Client(transport=httpx.MockTransport(fail_transport), headers=source._client.headers)
+    with pytest.raises(UpstreamError) as excinfo:
+        source.peers()
+    assert excinfo.value.status_code == 504
+    assert source.health()[0]["reachable"] is False
 
 
 @pytest.mark.parametrize(

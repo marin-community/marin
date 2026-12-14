@@ -442,6 +442,22 @@ class Controller(_message.Message):
         expires_at: _time_pb2.Timestamp
         capability_url: str
         def __init__(self, token: _Optional[str] = ..., expires_at: _Optional[_Union[_time_pb2.Timestamp, _Mapping]] = ..., capability_url: _Optional[str] = ...) -> None: ...
+    class MintStorageCredentialsRequest(_message.Message):
+        __slots__ = ("duration_seconds",)
+        DURATION_SECONDS_FIELD_NUMBER: _ClassVar[int]
+        duration_seconds: int
+        def __init__(self, duration_seconds: _Optional[int] = ...) -> None: ...
+    class MintStorageCredentialsResponse(_message.Message):
+        __slots__ = ("access_key_id", "secret_access_key", "expiration", "session_token")
+        ACCESS_KEY_ID_FIELD_NUMBER: _ClassVar[int]
+        SECRET_ACCESS_KEY_FIELD_NUMBER: _ClassVar[int]
+        EXPIRATION_FIELD_NUMBER: _ClassVar[int]
+        SESSION_TOKEN_FIELD_NUMBER: _ClassVar[int]
+        access_key_id: str
+        secret_access_key: str
+        expiration: str
+        session_token: str
+        def __init__(self, access_key_id: _Optional[str] = ..., secret_access_key: _Optional[str] = ..., expiration: _Optional[str] = ..., session_token: _Optional[str] = ...) -> None: ...
     class RegisterEndpointResponse(_message.Message):
         __slots__ = ("endpoint_id", "lease_duration")
         ENDPOINT_ID_FIELD_NUMBER: _ClassVar[int]
@@ -871,11 +887,12 @@ class Controller(_message.Message):
         __slots__ = ()
         def __init__(self) -> None: ...
     class PeerSummary(_message.Message):
-        __slots__ = ("peer_id", "controller_address", "reachable", "last_contact_ms", "active_federated_jobs", "aggregate_spend_micros", "backends")
+        __slots__ = ("peer_id", "controller_address", "reachable", "last_contact_ms", "last_sync_ms", "active_federated_jobs", "aggregate_spend_micros", "backends")
         PEER_ID_FIELD_NUMBER: _ClassVar[int]
         CONTROLLER_ADDRESS_FIELD_NUMBER: _ClassVar[int]
         REACHABLE_FIELD_NUMBER: _ClassVar[int]
         LAST_CONTACT_MS_FIELD_NUMBER: _ClassVar[int]
+        LAST_SYNC_MS_FIELD_NUMBER: _ClassVar[int]
         ACTIVE_FEDERATED_JOBS_FIELD_NUMBER: _ClassVar[int]
         AGGREGATE_SPEND_MICROS_FIELD_NUMBER: _ClassVar[int]
         BACKENDS_FIELD_NUMBER: _ClassVar[int]
@@ -883,10 +900,11 @@ class Controller(_message.Message):
         controller_address: str
         reachable: bool
         last_contact_ms: int
+        last_sync_ms: int
         active_federated_jobs: int
         aggregate_spend_micros: int
         backends: _containers.RepeatedCompositeFieldContainer[Controller.BackendSummary]
-        def __init__(self, peer_id: _Optional[str] = ..., controller_address: _Optional[str] = ..., reachable: _Optional[bool] = ..., last_contact_ms: _Optional[int] = ..., active_federated_jobs: _Optional[int] = ..., aggregate_spend_micros: _Optional[int] = ..., backends: _Optional[_Iterable[_Union[Controller.BackendSummary, _Mapping]]] = ...) -> None: ...
+        def __init__(self, peer_id: _Optional[str] = ..., controller_address: _Optional[str] = ..., reachable: _Optional[bool] = ..., last_contact_ms: _Optional[int] = ..., last_sync_ms: _Optional[int] = ..., active_federated_jobs: _Optional[int] = ..., aggregate_spend_micros: _Optional[int] = ..., backends: _Optional[_Iterable[_Union[Controller.BackendSummary, _Mapping]]] = ...) -> None: ...
     class ListPeersResponse(_message.Message):
         __slots__ = ("peers",)
         PEERS_FIELD_NUMBER: _ClassVar[int]

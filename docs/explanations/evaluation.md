@@ -86,5 +86,7 @@ Harbor policies passed with `--harbor-config` still run through Harbor's own run
 using the shared inference lifecycle and record catalog. See
 [Harbor integration](../harbor-integration.md).
 
-Start with [running evaluations](../tutorials/run-lm-evals.md) for commands and
-[task rollouts](../references/task-rollouts.md) for single-task execution.
+Start with [running evaluations](../tutorials/run-lm-evals.md) for commands,
+[task rollouts](../references/task-rollouts.md) for single-task execution, and
+[eval policy](eval-policy.md) for commit-pinned policy matrices, release
+manifests, and verified EvalDash cohorts.

@@ -10,6 +10,7 @@ from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.step import StepHarness
 from rolloutengine.models import ContextWindowExceeded, Prompt, Transition
+from shellbox.context import ShellboxContext
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Command
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
@@ -80,7 +81,7 @@ async def test_native_step_harness_keeps_length_stopped_rollout():
             session_id="native",
         )
 
-    runner = RolloutEngine({}, {"native": StepHarness(lambda _context: Episode())})
+    runner = RolloutEngine(ShellboxContext(), {"native": StepHarness(lambda _context: Episode())})
     result = await runner.run_task(lowered_task(text_task(), session_name="native"), model)
     assert result.rollout.stop_reason == "length"
     assert len(result.rollout.conversations[0].steps) == 1
@@ -112,14 +113,14 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
         worker_config,
         WholeTaskProjection(worker_config, WorkerTokenizer()),
         ScriptedClient(replies),
-        {},
+        ShellboxContext(),
         agents=agent_harnesses(agent),
         retry=RetrySettings(jitter=0),
         shutdown_timeout=5,
     )
     try:
         (result,) = await worker.generate(request)
-        batch = worker.training_batch(request, [result])
+        batch = await worker.training_batch(request, [result])
     finally:
         await worker.shutdown()
     assert result.failure is None
@@ -155,20 +156,20 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
         }
     )
     request = TaskRequestBatch(
-        rows=(task_input(lowered_task(task, "pi", backend="shellsim", total_turn_timeout=0.1)),),
+        rows=(task_input(lowered_task(task, "pi", machine=True, total_turn_timeout=0.1)),),
     )
     worker = TaskRolloutWorker(
         worker_config,
         WholeTaskProjection(worker_config, WorkerTokenizer()),
         WaitingClient(),
-        {"shellsim": ShellSimMachineFactory()},
+        ShellboxContext((ShellSimMachineFactory(),)),
         agents=agent_harnesses(agent),
         retry=RetrySettings(jitter=0),
         shutdown_timeout=5,
     )
     try:
         (result,) = await worker.generate(request)
-        batch = worker.training_batch(request, [result])
+        batch = await worker.training_batch(request, [result])
     finally:
         await worker.shutdown()
 
@@ -206,7 +207,7 @@ async def test_training_machine_limit_leaves_inline_work_unblocked(agent_harness
             lowered_task(
                 text_task(task_id).model_copy(update={"environment_requirements": SHELL_ENVIRONMENT}),
                 "pi",
-                backend="shellsim",
+                machine=True,
             )
         )
         for task_id in ("machine-a", "machine-b")
@@ -216,7 +217,7 @@ async def test_training_machine_limit_leaves_inline_work_unblocked(agent_harness
         worker_config,
         WholeTaskProjection(worker_config, WorkerTokenizer()),
         ScriptedClient([sampled_reply()] * 3),
-        {"shellsim": machines},
+        ShellboxContext((machines,)),
         agents=agent_harnesses(agent),
         concurrent_training_machine_tasks=1,
         retry=RetrySettings(jitter=0),

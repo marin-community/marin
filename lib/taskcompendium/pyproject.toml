@@ -39,6 +39,12 @@ test = [
     "pytest-timeout",
     "marin-shellbox[shellsim]",
     { include-group = "pdbthink" },
+    # The IFBench and IFEval grader images' checker packages (experiments/evaluation/benchmarks/environments.py);
+    # the workspace constraint holds nltk at 3.10.4 or later, one patch past the image's 3.10.3.
+    "emoji==2.16.0",
+    "langdetect==1.0.9",
+    "nltk>=3.10.3",
+    "syllapy==0.8.0",
 ]
 
 [tool.hatch.build.targets.wheel]

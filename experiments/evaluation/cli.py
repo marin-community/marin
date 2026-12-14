@@ -15,13 +15,14 @@ import logging
 from pathlib import Path
 
 import click
-from evalrecords.records import RECORD_FILE, TaskEvidence, TaskMachineBackend, read_record
+from evalrecords.records import RECORD_FILE, TaskEvidence, read_record
 from fray.types import JobTags
 from iris.cli.connect import open_iris_client
 from iris.cli.tracking import tracking_options
 from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import PRIORITY_BAND_NAMES, priority_band_name, priority_band_value
+from marin.evaluation.dataset_evaluator import CURATED_IMAGE_BACKENDS
 from marin.evaluation.harbor.runner import canonical_served_name
 from marin.evaluation.hardware import Platform, default_platform
 from marin.evaluation.model_config import ModelConfig, load_model_config
@@ -29,7 +30,7 @@ from marin.evaluation.runner import EvaluationBatch, print_record, wait_and_repo
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
-from rigging.secrets import COREWEAVE_SECRET_NAMES, get_secret
+from shellbox.machine import Backend
 
 from experiments.evaluation.curated import load_evaluations
 from experiments.evaluation.evals import EvaluationDefinition, HarborDefinition, resolve_evaluations
@@ -111,19 +112,6 @@ def resolve_judge_model_config(model_key: str | None, config_path: Path | None) 
     )
 
 
-def _require_coreweave_credentials(batch: EvaluationBatch) -> None:
-    """Fail before submission when a CoreWeave target would reject the job for missing storage keys."""
-    if batch.accelerator.target_cluster is None:
-        return
-    missing = [name for name in COREWEAVE_SECRET_NAMES if not get_secret(name)]
-    if missing:
-        raise click.UsageError(
-            f"Target cluster {batch.accelerator.target_cluster} runs on CoreWeave, which requires your own "
-            f"object-storage credentials. Missing: {', '.join(missing)}. Export CW_KEY_ID and CW_KEY_SECRET "
-            "(see lib/iris/docs/secrets.md), or launch on GCP TPU with --platform tpu."
-        )
-
-
 def _print_plan(spec: LaunchSpec, batch: EvaluationBatch) -> None:
     geometry = batch.accelerator.geometry
     serving = geometry.label if geometry is not None else "worker-resolved"
@@ -154,7 +142,7 @@ def _print_plan(spec: LaunchSpec, batch: EvaluationBatch) -> None:
             assert curated.settings.task_machine is not None
             agent_context = (
                 f"agent={curated.agent.harness}@{curated.agent.revision}  "
-                f"task_machine={curated.settings.task_machine.backend.value}  "
+                f"task_machine={curated.settings.task_machine.backend}  "
                 f"max_input_tokens={curated.agent.max_input_tokens}  "
                 f"max_output_tokens={curated.agent.max_output_tokens}  "
             )
@@ -241,7 +229,7 @@ def cli() -> None:
 )
 @click.option(
     "--task-machine-backend",
-    type=click.Choice([backend.value for backend in TaskMachineBackend]),
+    type=click.Choice([backend.value for backend in CURATED_IMAGE_BACKENDS]),
     default=None,
     help="Run curated agent benchmarks' task machines on this backend. Default: each selection's, else daytona.",
 )
@@ -372,7 +360,7 @@ def launch(
         max_concurrent=max_concurrent,
         instances=instances,
         seed=seed,
-        task_machine_backend=TaskMachineBackend(task_machine_backend) if task_machine_backend is not None else None,
+        task_machine_backend=Backend(task_machine_backend) if task_machine_backend is not None else None,
         task_evidence=TaskEvidence(task_evidence) if task_evidence is not None else None,
         records_prefix=records_prefix,
         submission_cluster=EVALUATION_CONTROLLER_CLUSTER,
@@ -396,7 +384,6 @@ def launch(
         else:
             param_hint = "--evaluation-config/--harbor-config" if evaluation_config or harbor_config else "--evals"
         raise click.BadParameter(str(exc), param_hint=param_hint) from exc
-    _require_coreweave_credentials(batch)
     if dry_run:
         _print_plan(spec, batch)
         return

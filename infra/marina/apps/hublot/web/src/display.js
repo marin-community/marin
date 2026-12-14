@@ -32,6 +32,20 @@ export function shortName(runId) {
   return runId?.split('/').filter(Boolean).at(-1) ?? 'Execution';
 }
 
+export function toolArguments(stored) {
+  // Providers may pass a JSON string as the argument payload.
+  let args = stored;
+  try {
+    args = JSON.parse(stored);
+    if (typeof args === 'string') args = JSON.parse(args);
+  } catch {
+    return args;
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return JSON.stringify(args, null, 2);
+  return Object.entries(args).map(([name, value]) =>
+    name + ': ' + (typeof value === 'string' ? value : JSON.stringify(value, null, 2))).join('\n') || '{}';
+}
+
 export function cardSeries(id, series, includeContext = true) {
   const { series: direct, context = [] } = cards[id];
   const names = includeContext ? [...direct, ...context] : direct;
