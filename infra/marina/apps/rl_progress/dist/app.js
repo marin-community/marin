@@ -217,7 +217,7 @@ async function showDetails(run) {
   const actions = element('div', null, { class: 'actions' });
   const seen = new Set([run.attempt_id]);
   let head = run;
-  for (const row of [...runs].sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))) {
+  for (const row of newestFirst(runs.filter((attempt) => attempt.resumed_from)).reverse()) {
     if (seen.has(row.resumed_from?.attempt_id)) { seen.add(row.attempt_id); head = row; }
   }
   actions.append(element('a', 'Open run page', { href: runPageLink(head) }));
