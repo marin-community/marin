@@ -134,7 +134,8 @@ def _outside_braces(text: str) -> str:
 
 
 def unwrap_bold_answer(text: str) -> str:
-    """The text inside one ``**`` or ``__`` pair that encloses the whole stripped text, or the stripped text."""
+    """The text inside one ``**`` or ``__`` pair that encloses the whole stripped text, with an optional final
+    period after it, or else the stripped text."""
     value = text.strip()
     bold = _BOLD_ANSWER.fullmatch(value)
     return bold["value"].strip() if bold else value
