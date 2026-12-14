@@ -1265,18 +1265,22 @@ def pipeline_name(blend: str, path: str) -> str:
     return NAME_PREFIX + blend + "_" + re.sub(r"[^a-z0-9]+", "_", path.lower()).strip("_")
 
 
-# Build provenance: the rl-data-math-tir-slim image is built from
-# datasets/nemotron_ultra/math_tir_image/ (Dockerfile plus pinned requirements) at commit
-# 7a782db697 on the unmerged benfeuer/combined-105-115-main-sync branch, and
-# datasets/repair_releases.py on the unmerged atlas-env-audit branch re-images the 1,501-row
-# math_tir dedup release onto it and seals the cohort. Neither branch is merged, so no in-repo
-# producer revision can be pinned here.
+# Build provenance: this release is the QC pass over the build-recipe release
+# s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-build-recipe-20261211-v1
+# (the 1,501-row dedup release re-imaged per the build-recipe conversion, itself derived from
+# datasets/nemotron_ultra/math_tir_image/ at commit 7a782db697 on the unmerged
+# benfeuer/combined-105-115-main-sync branch and datasets/repair_releases.py on the unmerged
+# atlas-env-audit branch). The QC pass appends the boxed-only answer instruction to every task,
+# fixes or drops unparsable and wrong references, rewrites AMC option-letter references, and
+# drops open-ended rows; every row change and its reason is in the release manifest. Its builder
+# ran outside the repo, so no in-repo producer revision can be pinned here; the manifest in the
+# pinned release is the change record.
 MATHTIR_SLIM_COHORT = PrebuiltCohort(
     name=pipeline_name("rlvr1", "ultra_sft_step3200_math_tir"),
-    version="2026.12.07.1",
-    repo="open-athena/nemotron-ultra-rlvr1-math-tir-slim-20261207-v1",
-    revision="ab38e66bf15cdeb1fc4382b3d902cfbe72481fa1",
-    expected_rows=1501,
+    version="2026.12.13.1",
+    repo="open-athena/nemotron-ultra-rlvr1-math-tir-qc-20261213-v1",
+    revision="25ed7e631d65d352569eb3336618f9346137f0e2",
+    expected_rows=1412,
 )
 
 PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {

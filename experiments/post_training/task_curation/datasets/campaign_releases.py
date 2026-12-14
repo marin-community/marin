@@ -926,21 +926,25 @@ def sources() -> list[RlDataSource]:
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
-                    "1,501 de-duplicated math_tir tasks repinned to the slim multiarch (amd64+arm64, <5 GB) "
-                    "Daytona-qualified image "
-                    "ghcr.io/marin-community/rl-data-math-tir-slim@sha256:"
-                    "f9f8ca51cceca9114e7e7ed94efe4690755834914977e1ab6863bc9a9feeb81c "
-                    "(Daytona snapshot ACTIVE, real RolloutEngine stateful observations 19/23, reference grade 1.0). "
-                    "Replaces the prior amd64-only math_tir Boxed v11 dedup release "
+                    "1,412 of the 1,501 de-duplicated math_tir tasks, rebuilt from the build-recipe release "
+                    "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-build-recipe-20261211-v1 "
+                    "(rows carry the docker_build recipe from datasets/nemotron_ultra/math_tir_image/ instead of "
+                    "the private ghcr.io/marin-community/rl-data-math-tir-slim image, so Daytona builds snapshots "
+                    "from public bases). A read-every-zero QC pass over all 1,501 rows appended the boxed-only "
+                    "answer instruction to every task, rewrote 31 AMC option-letter references so the letter and "
+                    "the value both grade, corrected 15 wrong or unparsable references, and dropped 89 "
+                    "open-ended or unverifiable rows; every row change and its reason is in the release manifest, "
+                    "and every kept row grades its reference 1.0 while crafted wrong answers grade 0. Replaces "
+                    "the prior amd64-only math_tir Boxed v11 dedup release "
                     f"({MATHTIR_DEDUP_REPO} @ {MATHTIR_DEDUP_REVISION})."
                 ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.SOME_ISSUES,
-                    method="Daytona arm64+amd64 slim-image qualification (snapshot ACTIVE, RolloutEngine stateful "
-                    "observations 19/23, reference grade 1.0) plus parent v11 dedup verification; "
-                    "no independent model review of the task text",
+                    method="Offline verification of every kept row (reference grades 1.0, crafted wrong answers "
+                    "grade 0) plus a GLM-5.3 rollout sample on Daytona with every graded zero read; "
+                    "the task text is unchanged apart from the appended boxed-only instruction",
                     reviewed=MATHTIR_DEDUP_ROWS,
-                    admitted=MATHTIR_DEDUP_ROWS,
+                    admitted=1412,
                     evidence_url=_pinned_blob(mathtir_slim.dataset, "manifest.json"),
                 ),
             ),
