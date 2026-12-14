@@ -74,6 +74,7 @@ TYPES = MappingProxyType(
         "trainer.algorithm.kl_ctrl.type": 'Literal["fixed", "adaptive"]',
         "trainer.algorithm.off_policy_correction": _literal(("none", "custom", *CORRECTION_PRESETS)) + " | None",
         "trainer.algorithm.off_policy_correction_rules": "tuple[CorrectionRule, ...] | None",
+        "trainer.algorithm.score_centering_top_k": "PositiveInt",
         "trainer.algorithm.dynamic_sampling.type": _literal(DynamicSamplingType) + " | None",
         "trainer.algorithm.dynamic_sampling.informative_on": _literal(DynamicSamplingRewardSource),
         "trainer.algorithm.distillation": "Distillation | None",

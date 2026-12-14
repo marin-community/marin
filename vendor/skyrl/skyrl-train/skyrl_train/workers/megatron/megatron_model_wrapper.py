@@ -21,12 +21,18 @@ from skyrl_train.distributed.megatron.model_utils import (
 )
 from skyrl_train.distributed.megatron.megatron_utils import get_model_config
 from skyrl_train.ftpo import FTPOTargets, FTPOInputs, boundary_values, compact_boundary_logits, ftpo_counts
-from skyrl_train.distillation import TopKEvidence, compact_student_topk_logprobs
+from skyrl_train.distillation import (
+    TopKEvidence,
+    compact_student_topk_logprobs,
+    INVALID_TOPK_INDEX,
+)
 from skyrl_train.models.megatron_router_replay import MegatronRouterReplay
-from skyrl_train.config.objective_spec import topk_loss_params
+from skyrl_train.dataset.replay_buffer import CandidateEvidence
+from skyrl_train.config.objective_spec import topk_loss_params, score_centering_config
 from skyrl_train.config.ftpo import ftpo_config
 from skyrl_train.objective.objective import (
     FTPOAuxiliaryBatch,
+    CandidateScores,
     TopKTeacherBatch,
     build_objective_micro_batch,
     compute_policy_objective,
@@ -72,6 +78,13 @@ class MegatronForwardMicroBatch:
     rollout_routed_experts: Optional[torch.Tensor] = None
     ftpo_chosen_mask: torch.Tensor | None = None
     probe_row_indices: Optional[torch.Tensor] = None
+    score_topk_indices: Optional[torch.Tensor] = None
+
+
+@dataclass(frozen=True)
+class MegatronForwardResult:
+    scores: torch.Tensor
+    selected_logprobs: torch.Tensor | None = None
 
 
 @dataclass(frozen=True)
@@ -103,6 +116,7 @@ class MegatronPolicyMicroBatch:
     correction_weights: Optional[torch.Tensor] = None
     rollout_routed_experts: Optional[torch.Tensor] = None
     pair_roles: Optional[torch.Tensor] = None
+    score_evidence: CandidateEvidence | None = None
 
 
 class MegatronModelWrapper:
@@ -252,6 +266,86 @@ class MegatronModelWrapper:
             chunk_size=self._logprob_chunk_size,
         )
         return scatter_token_values(compact_logprobs, attention_mask, drop_last=True)
+
+    def _response_logprobs(
+        self,
+        logits: torch.Tensor,
+        sequences: torch.Tensor,
+        attention_mask: torch.Tensor,
+        num_actions: int,
+        packed_seq_params,
+        candidate_ids: torch.Tensor | None = None,
+    ) -> MegatronForwardResult:
+        """Return chosen [batch, response] and candidate [batch, response, K] scores.
+
+        Logits already include the scoring temperature. Candidate rows align with the
+        original padded response suffix; IDs index the vocabulary.
+        """
+        chosen = self._token_logprobs(logits, sequences, attention_mask.to(bool), packed_seq_params)[:, -num_actions:]
+        if candidate_ids is None:
+            return MegatronForwardResult(chosen, None)
+        if candidate_ids.ndim != 3 or candidate_ids.shape[:2] != chosen.shape:
+            raise ValueError("selected response IDs must align with chosen logprobs")
+        selected = self._candidate_logprobs(logits, sequences, attention_mask, chosen, candidate_ids)
+        return MegatronForwardResult(chosen, selected)
+
+    def _candidate_logprobs(
+        self,
+        logits: torch.Tensor,
+        sequences: torch.Tensor,
+        attention_mask: torch.Tensor,
+        chosen: torch.Tensor,
+        candidate_ids: torch.Tensor,
+    ) -> torch.Tensor:
+        """Return full-vocabulary logprobs aligned with candidate_ids, with NaN at padded IDs.
+
+        Each candidate uses the sampled token's normalizer at the same causal query.
+        """
+        num_actions = chosen.shape[1]
+        query_start = attention_mask.shape[1] - num_actions - 1
+        if query_start < 0:
+            raise ValueError("selected response IDs require at least one prompt token")
+        valid = candidate_ids != INVALID_TOPK_INDEX
+        valid_rows = valid.any(-1)
+        attended = attention_mask[:, query_start:].bool()
+        torch._assert_async(
+            (~valid_rows | (attended[:, :-1] & attended[:, 1:])).all(),
+            "selected response IDs refer to padded prompt or response positions",
+        )
+        torch._assert_async(
+            ((candidate_ids >= INVALID_TOPK_INDEX) & (candidate_ids < logits.shape[-1])).all(),
+            "selected token IDs are outside the student vocabulary",
+        )
+        # The query for response token t is one position to its left.
+        # Zero denotes padding and positive entries are candidate row indices plus one.
+        score_row_map = torch.zeros_like(sequences)
+        row_ids = torch.arange(1, valid_rows.numel() + 1, device=logits.device).view_as(valid_rows)
+        score_row_map[:, query_start:-1] = row_ids * valid_rows
+        if self.use_sample_packing:
+            local_score_rows, _ = preprocess_packed_seqs(score_row_map, attention_mask.bool(), pre_process=True)
+        else:
+            local_score_rows = compact_left_padded_tokens(score_row_map, attention_mask.bool())
+        local_rows, local_positions = local_score_rows.nonzero(as_tuple=True)
+        score_row_indices = local_score_rows[local_rows, local_positions] - 1
+        sampled_ids = sequences[:, -num_actions:].flatten()
+        token_ids = torch.cat(
+            (candidate_ids.flatten(0, 1)[score_row_indices].clamp_min(0), sampled_ids[score_row_indices, None]),
+            dim=-1,
+        ).long()
+        # Gather chosen and candidate logits together to need just one native-dtype
+        # vocabulary gradient buffer for this indexing operation.
+        candidate_and_chosen_logits = logits[local_rows[:, None], local_positions[:, None], token_ids].float()
+        local_logit_deltas = candidate_and_chosen_logits[:, :-1] - candidate_and_chosen_logits[:, -1:]
+        logit_deltas = local_logit_deltas.new_zeros((valid_rows.numel(), candidate_ids.shape[-1]))
+        logit_deltas = logit_deltas.index_copy(0, score_row_indices, local_logit_deltas)
+        if mpu.get_context_parallel_world_size() > 1:
+            gathered = logit_deltas.detach().clone()
+            torch.distributed.all_reduce(gathered, group=mpu.get_context_parallel_group())
+            # Every CP rank evaluates the replicated loss. Keep gradients only
+            # for its own logits; Megatron later sums parameter gradients over CP.
+            logit_deltas = logit_deltas + (gathered - logit_deltas.detach())
+        # Reuse the differentiable chosen normalizer; save no second FP32 vocabulary tensor.
+        return (chosen.unsqueeze(-1) + logit_deltas.view_as(candidate_ids)).masked_fill(~valid, torch.nan)
 
     def _token_entropies(self, logits: torch.Tensor, attention_mask: torch.Tensor, packed_seq_params) -> torch.Tensor:
         """Compute entropy before reconstructing only scalar token values."""
@@ -450,7 +544,7 @@ class MegatronModelWrapper:
         seq_len: int,
         micro_batch_size: int,
         temperature: float = 1.0,
-    ) -> torch.Tensor:
+    ) -> MegatronForwardResult:
         """
         Score response tokens, or return raw vocabulary logits at FTPO boundaries.
 
@@ -461,8 +555,8 @@ class MegatronModelWrapper:
             temperature: Optional temperature scaling for logits.
 
         Returns:
-            Concatenated response log-probabilities [B,T], or FTPO boundary logits [B,V].
-            Valid on the pipeline last stage only.
+            Response scores [B,T], or FTPO boundary logits [B,V], and optional
+            aligned selected log probabilities. Valid on the pipeline last stage only.
         """
         forward_backward_func = get_forward_backward_func()
 
@@ -478,12 +572,22 @@ class MegatronModelWrapper:
 
             if self._output_projection_chunk_size is not None:
                 token_logprobs, _ = self._unpack_statistics(logits, data.attention_mask.to(bool), packed_seq_params)
-                return token_logprobs.new_zeros(()), {"scores": token_logprobs}
+                return token_logprobs.new_zeros(()), {"scores": token_logprobs[:, -data.num_actions :]}
             if temperature != 1.0:
                 logits.div_(temperature)
 
-            token_logprobs = self._token_logprobs(logits, sequences, data.attention_mask.to(bool), packed_seq_params)
-            return torch.tensor(0.0, device=token_logprobs.device), {"scores": token_logprobs}
+            response = self._response_logprobs(
+                logits,
+                sequences,
+                data.attention_mask,
+                data.num_actions,
+                packed_seq_params,
+                data.score_topk_indices,
+            )
+            result = {"scores": response.scores}
+            if response.selected_logprobs is not None:
+                result["selected_logprobs"] = response.selected_logprobs
+            return response.scores.new_zeros(()), result
 
         def forward_step(batch_iter, model):
             batch = next(batch_iter)
@@ -521,16 +625,17 @@ class MegatronModelWrapper:
         if mpu.is_pipeline_last_stage(ignore_virtual=True):
             scores = [o["scores"] for o in output]
             scores = torch.cat(scores, dim=0)
-            # take last num_actions tokens per micro; concatenate later
-            # Assume all micros have same num_actions
-            num_actions = micro_batches[0].num_actions
-            if micro_batches[0].ftpo_chosen_mask is None:
-                scores = scores[:, -num_actions:]
+            selected_logprobs = (
+                torch.cat([o["selected_logprobs"] for o in output], dim=0)
+                if micro_batches[0].score_topk_indices is not None
+                else None
+            )
         else:
             # return dummy tensor for non-last pp stages
             device = micro_batches[0].sequences.device
             scores = torch.zeros(size=(1, 1), dtype=torch.bfloat16, device=device)
-        return scores
+            selected_logprobs = None
+        return MegatronForwardResult(scores, selected_logprobs)
 
     def _distillation_student_logprobs(
         self,
@@ -609,6 +714,8 @@ class MegatronModelWrapper:
             torch.distributed.get_world_size(mpu.get_data_parallel_group(with_context_parallel=False)),
         )
 
+        centering = score_centering_config(self.cfg.trainer.algorithm)
+
         def loss_func(logits, data, packed_seq_params):
             nonlocal completed_microbatches, log_ratio_monitor
             sequences = data.sequences
@@ -637,16 +744,29 @@ class MegatronModelWrapper:
             if self._output_projection_chunk_size is None and data.ftpo is None and temperature != 1.0:
                 logits.div_(temperature)
 
+            candidates = None
             if self._output_projection_chunk_size is not None:
                 token_logprobs, token_entropies = self._unpack_statistics(
                     logits, data.attention_mask.to(bool), packed_seq_params
                 )
                 if not self.cfg.trainer.algorithm.use_entropy_loss:
                     token_entropies = token_entropies.detach()
+                action_log_probs = token_logprobs[:, -num_actions:]
             else:
-                token_logprobs = self._token_logprobs(logits, sequences, data.attention_mask.to(bool), packed_seq_params)
-
-            action_log_probs = token_logprobs[:, -num_actions:]
+                evidence = data.score_evidence if centering is not None else None
+                response = self._response_logprobs(
+                    logits,
+                    sequences,
+                    data.attention_mask,
+                    num_actions,
+                    packed_seq_params,
+                    evidence.ids if evidence is not None else None,
+                )
+                action_log_probs = response.scores
+                if centering is not None:
+                    if response.selected_logprobs is None or evidence is None:
+                        raise ValueError("score centering requires aligned current, pre-update and behavior scores")
+                    candidates = CandidateScores(response.selected_logprobs, evidence.pre_update, evidence.behavior)
 
             structural = None
             if data.ftpo is not None and data.ftpo.weights is not None:
@@ -689,10 +809,12 @@ class MegatronModelWrapper:
                 ftpo=ftpo_inputs,
                 structural=structural,
                 pair_roles=data.pair_roles,
+                candidates=candidates,
             )
             objective = compute_policy_objective(
                 batch,
                 loss=self.policy_loss_fn,
+                centering=centering,
                 counts=counts,
                 config=self.cfg.trainer.algorithm,
                 loss_scale=scale,

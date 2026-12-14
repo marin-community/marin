@@ -427,6 +427,9 @@ class Algorithm(Section):
         None
     )
     off_policy_correction_rules: tuple[CorrectionRule, ...] | None = field(None)
+    score_centering_enabled: bool = field(False)
+    "Add PPO/TIS score centering. Candidate capture is independent of sampling top_k."
+    score_centering_top_k: PositiveInt = field(128)
     enable_token_reward_channel: bool = field(False)
     think_token_weight: int | float = field(1.0)
     sapo: Sapo = Field(default_factory=Sapo)

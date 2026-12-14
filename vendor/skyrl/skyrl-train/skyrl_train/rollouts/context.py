@@ -59,7 +59,10 @@ from skyrl_train.rollouts.workers import RolloutWorkers
 from skyrl_train.telemetry import record_generated_work, record_rollout_buffer
 from skyrl_train.trajectory_runners.trajectory_processing import prepare_trajectory_request
 from skyrl_train.trajectory_runners.types import TrajectoryRequestBatch
-from skyrl_train.config.objective_spec import rollout_logprobs_required
+from skyrl_train.config.objective_spec import (
+    rollout_logprobs_required,
+    score_centering_config,
+)
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
 
 _T = TypeVar("_T")
@@ -74,9 +77,13 @@ class RolloutRequestSpec:
 
     @classmethod
     def from_config(cls, config: DictConfig) -> RolloutRequestSpec:
+        sampling = get_sampling_params_for_backend(config.generator.backend, config.generator.sampling_params)
+        centering = score_centering_config(config.trainer.algorithm)
+        if centering is not None:
+            sampling["logprobs"] = centering.top_k
         return cls(
             samples_per_prompt=config.generator.n_samples_per_prompt,
-            sampling_params=get_sampling_params_for_backend(config.generator.backend, config.generator.sampling_params),
+            sampling_params=sampling,
         )
 
     def request(self, prompt: dict, policy_step: int) -> TrajectoryRequestBatch:
@@ -174,6 +181,7 @@ class TrainingContext:
         self._policy_step = 0
         self._buffer = buffer
         self._payloads = payloads
+        self._admission = content_policy.admission
         self._writer = payloads.writer(self._buffer, content_policy)
         self._in_flight: dict[str, RolloutTask] = {}
         self._live_uids: collections.Counter[str] = collections.Counter()
@@ -218,6 +226,7 @@ class TrainingContext:
                 groups_per_family, collections.Counter(families.values()), buffer_config.max_staleness_steps
             )
         plan = compile_distillation_plan_from_config(config)
+        centering = score_centering_config(algorithm)
         admission = GroupAdmissionPolicy(
             GroupAdvantageInvariant.from_config(algorithm.resolved_group_advantage),
             rollout_logprobs_required=rollout_logprobs_required(
@@ -228,6 +237,8 @@ class TrainingContext:
                 if algorithm.policy_loss_type == PolicyLossType.FTPO
                 else plan.teachers[0].top_k
                 if plan is not None and plan.objective is DistillationObjectiveKind.STUDENT_TOPK_POLICY_SURROGATE
+                else centering.top_k
+                if centering is not None
                 else None
             ),
         )
@@ -414,7 +425,7 @@ class TrainingContext:
                 f"keeps them in {self._payloads.object_store_root or 'memory'}; set "
                 "trainer.rollout_buffer.object_store_root to match"
             )
-        self.loader.load_state_dict(state.loader)
+        regenerate: dict[int, dict] = {}
         ready = [
             dataclasses.replace(rollout, payload=self._payloads.restore(rollout.payload)) for rollout in state.ready
         ]
@@ -426,16 +437,24 @@ class TrainingContext:
             ]
             groups = await self._payloads.fetch([ready[index].payload for index in indices])
             for index, group in zip(indices, groups, strict=True):
+                # A new objective or candidate width can make a saved group unusable.
+                # Replay its prompt rather than mixing sparse and dense evidence.
+                if not self._admission.has_required_candidates(group):
+                    regenerate[index] = group.prompt
+                    continue
                 verdict = dataclasses.replace(
                     ready[index].verdict, row_facts=RowFacts.from_batch(group.trajectory_batch)
                 )
                 ready[index] = dataclasses.replace(ready[index], verdict=verdict)
+        ready = [group for index, group in enumerate(ready) if index not in regenerate]
+        retries = [*regenerate.values(), *state.loader.retries]
+        self.loader.load_state_dict(dataclasses.replace(state.loader, retries=retries))
         await self._buffer.restore.remote(BufferSnapshot(ready=ready, retries=[], leases=frozenset()))
         self._live_uids.update(rollout.verdict.uid for rollout in ready)
         logger.info(
             "Restored rollout state: {} committed groups and {} prompts to regenerate",
             len(ready),
-            len(state.loader.retries),
+            len(retries),
         )
 
     async def _dispatch(self) -> None:

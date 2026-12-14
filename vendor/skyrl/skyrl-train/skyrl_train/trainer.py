@@ -122,7 +122,8 @@ from skyrl_train.utils.trainer_utils import (
 from skyrl_train.utils.utils import configure_ray_worker_logging, policy_per_gpu_bundles_enabled, policy_force_cvd_mask_enabled
 from skyrl_train.config.driver_validation import moe_router_replay_requested
 
-from skyrl_train.config.objective_spec import rollout_logprobs_required
+from skyrl_train.config.objective_spec import rollout_logprobs_required, score_centering_config
+from skyrl_train.objective.score_centering import collate_score_centering
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
 from skyrl_train.metric_names import PROMPTS_DROPPED_TOO_LONG_METRIC
 from skyrl_train.evaluation_profiles import (
@@ -2151,6 +2152,18 @@ class RayPPOTrainer:
         response_ids = trajectory_batch["response_ids"]
         loss_masks = trajectory_batch["loss_masks"]
         response_masks_tensor = training_input["response_mask"]
+        centering = score_centering_config(self.cfg.trainer.algorithm)
+        if centering is not None:
+            training_input.update(
+                collate_score_centering(
+                    trajectory_batch["student_topk_indices"],
+                    trajectory_batch["behavior_topk_logprobs"],
+                    response_ids,
+                    loss_masks,
+                    centering.top_k,
+                    sampled_logprobs=training_input["rollout_logprobs"],
+                )
+            )
         ftpo = ftpo_config(self.cfg.trainer.algorithm)
         rewards = trajectory_batch["rewards"]
         logprobs = trajectory_batch.get("rollout_logprobs")
@@ -2608,6 +2621,11 @@ class RayPPOTrainer:
         # original forward inputs. Compact routes are carried as a side field.
         data_fwd_pass = forward_input(training_input)
         data_fwd_pass.metadata["global_step"] = self.global_step
+        policy_fwd_pass = data_fwd_pass
+        if "score_topk_indices" in training_input:
+            policy_fwd_pass = forward_input(training_input)
+            policy_fwd_pass.metadata["global_step"] = self.global_step
+            policy_fwd_pass["score_topk_indices"] = training_input["score_topk_indices"]
 
         def collect_results(actor_infos, results, key):
             ret_outputs: TrainingOutputBatch = concatenate_outputs_after_mesh_dispatch(actor_infos, results)
@@ -2642,7 +2660,7 @@ class RayPPOTrainer:
         if self.colocate_all:
             self.policy_model.backload_to_gpu(backload_optimizer=False, backload_model=True)
 
-        action_log_probs_refs = self.policy_model.async_run_ray_method("mesh", "forward", data=data_fwd_pass)
+        action_log_probs_refs = self.policy_model.async_run_ray_method("mesh", "forward", data=policy_fwd_pass)
         if self.colocate_all:
             all_rank_action_log_probs: List[TrainingOutputBatch] = ray.get(action_log_probs_refs)
             action_log_probs = collect_results(self.policy_model.actor_infos, all_rank_action_log_probs, key="output")
@@ -2673,6 +2691,13 @@ class RayPPOTrainer:
         # NOTE (sumanthrh): The slicing is needed to make sure that the batch dimension doesn't change for the tensordict.
         reference_scores = reference_scores[: len(sequences_all)] if reference_scores is not None else None
         action_log_probs = action_log_probs[: len(sequences_all)]
+        if "score_topk_indices" in training_input:
+            old_selected = collect_results(
+                self.policy_model.actor_infos, all_rank_action_log_probs, key="score_old_logprobs"
+            )[: len(sequences_all)]
+            if old_selected.shape != training_input["score_behavior_logprobs"].shape:
+                raise ValueError("old-trainer top-K log probabilities must align with captured behavior evidence")
+            training_input["score_old_logprobs"] = old_selected
 
         if "ftpo_chosen_mask" in training_input:
             if reference_scores is None:

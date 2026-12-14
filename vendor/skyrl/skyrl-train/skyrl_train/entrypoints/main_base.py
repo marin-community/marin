@@ -25,6 +25,7 @@ from loguru import logger
 import asyncio
 import multiprocessing as mp
 
+from skyrl_train.config.objective_spec import score_centering_config
 from skyrl_train.config.placement_geometry import num_rollout_gpus
 from skyrl_train.config.driver_validation import validate_driver_config
 from skyrl_train.evaluation_profiles import EvaluationProfile, resolve_evaluation_profiles
@@ -184,6 +185,9 @@ def create_ray_wrapped_inference_engines_from_config(
             engine_init_kwargs["weight_transfer_config"] = {"backend": "runai_streamer"}
 
     requested_logprobs = [cfg.generator.sampling_params.logprobs, cfg.generator.eval_sampling_params.logprobs]
+    centering = score_centering_config(cfg.trainer.algorithm)
+    if centering is not None:
+        requested_logprobs.append(centering.top_k)
     requested_logprobs.extend(
         profile.sampling_params.logprobs if profile.sampling_params is not None else None
         for profile in (
@@ -191,12 +195,8 @@ def create_ray_wrapped_inference_engines_from_config(
         ).values()
     )
     requested_logprobs = [
-        value + 1
-        for value in requested_logprobs
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0
+        value for value in requested_logprobs if isinstance(value, int) and not isinstance(value, bool) and value > 0
     ]
-    # Chat capture requests K+1 candidates so the sampled token cannot displace
-    # a token from the natural top K. Reserve the actual request width in vLLM.
 
     role = InferenceEngineRoleConfig(
         pretrain=rollout_model_path,

@@ -1,7 +1,7 @@
 """Experience tensors consumed by the training batch iterator and workers."""
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Union
+from typing import NamedTuple, Any, Dict, List, Optional, Union
 from jaxtyping import Float, Integer
 
 import torch
@@ -29,6 +29,14 @@ def pin_memory(tensor: Union[torch.Tensor, List[torch.Tensor], BasicType]):
         return tensor.pin_memory()
     else:
         return tensor
+
+
+class CandidateEvidence(NamedTuple):
+    """Candidate IDs and frozen log probabilities, all [batch, response, K]."""
+
+    ids: torch.Tensor
+    pre_update: torch.Tensor
+    behavior: torch.Tensor
 
 
 @dataclass
@@ -72,6 +80,7 @@ class Experience:
     # DPO pairing evidence: +1 chosen / -1 rejected per row; present only for
     # static preference-pair batches.
     pair_roles: Optional[Float[torch.Tensor, "batch"]] = None  # noqa: F821
+    score_evidence: CandidateEvidence | None = None
 
     @torch.no_grad()
     def to_device(self, device: torch.device) -> None:
@@ -93,6 +102,8 @@ class Experience:
             self.correction_weights = to(self.correction_weights, device)
         if self.pair_roles is not None:
             self.pair_roles = to(self.pair_roles, device)
+        if self.score_evidence is not None:
+            self.score_evidence = CandidateEvidence(*(tensor.to(device) for tensor in self.score_evidence))
         if self.rollout_routed_experts is not None:
             self.rollout_routed_experts = to(self.rollout_routed_experts, device)
         if self.response_span_tags is not None:
@@ -121,6 +132,8 @@ class Experience:
             self.correction_weights = self.correction_weights.pin_memory()
         if self.pair_roles is not None:
             self.pair_roles = self.pair_roles.pin_memory()
+        if self.score_evidence is not None:
+            self.score_evidence = CandidateEvidence(*(tensor.pin_memory() for tensor in self.score_evidence))
         if self.rollout_routed_experts is not None:
             self.rollout_routed_experts = self.rollout_routed_experts.pin_memory()
         if self.response_span_tags is not None:

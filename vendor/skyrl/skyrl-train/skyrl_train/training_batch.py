@@ -10,7 +10,7 @@ import torch
 from jaxtyping import Float, Integer
 
 from skyrl_train.dataset.routed_expert_batch import RoutedExpertRows
-from skyrl_train.dataset.replay_buffer import Experience
+from skyrl_train.dataset.replay_buffer import CandidateEvidence, Experience
 from skyrl_train.ftpo import FTPOTargets
 from skyrl_train.distillation import distillation_input_from_tensors
 
@@ -351,6 +351,10 @@ class TrainingInput(TypedDict, total=False):
     rewards: Optional[Float[torch.Tensor, "batch_size seq_len"]]
     rollout_logprobs: Optional[Float[torch.Tensor, "batch_size seq_len"]]
     correction_weights: Optional[Float[torch.Tensor, "batch_size seq_len"]]
+    # Score centering is independent of the teacher/FTPO fields below.
+    score_topk_indices: Optional[Integer[torch.Tensor, "batch_size seq_len top_k"]]
+    score_old_logprobs: Optional[Float[torch.Tensor, "batch_size seq_len top_k"]]
+    score_behavior_logprobs: Optional[Float[torch.Tensor, "batch_size seq_len top_k"]]
     # Policy steps each response token is behind at consumption.
     rollout_staleness: Optional[Integer[torch.Tensor, "batch_size seq_len"]]
     teacher_action_log_probs: Optional[Float[torch.Tensor, "batch_size seq_len"]]
@@ -521,6 +525,11 @@ class TrainingBatchIterator(Iterator[Experience]):
             num_actions=batch.metadata["response_length"],
             rollout_logprobs=batch.get("rollout_logprobs"),
             correction_weights=batch.get("correction_weights"),
+            score_evidence=CandidateEvidence(
+                batch["score_topk_indices"], batch["score_old_logprobs"], batch["score_behavior_logprobs"]
+            )
+            if "score_topk_indices" in batch
+            else None,
             distillation=None
             if "ftpo_chosen_mask" in batch
             else distillation_input_from_tensors(
@@ -552,6 +561,12 @@ class TrainingBatchIterator(Iterator[Experience]):
 
 
 class TrainingOutputBatch(TensorBatch[Dict[str, torch.Tensor]]):
-    """Training output data"""
+    """Training output data."""
 
-    pass
+    @classmethod
+    def from_forward(cls, scores: torch.Tensor, selected_logprobs: torch.Tensor | None) -> "TrainingOutputBatch":
+        """Return CPU scores for mesh collection, including candidate scores only where available."""
+        output = cls({"output": scores.cpu()})
+        if selected_logprobs is not None:
+            output["score_old_logprobs"] = selected_logprobs.cpu()
+        return output
