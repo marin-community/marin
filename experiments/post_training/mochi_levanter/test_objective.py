@@ -109,27 +109,43 @@ def test_masked_candidate_sentinels_leave_loss_and_gradients_unchanged():
     assert jnp.linalg.norm(grad) > 0.01
 
 
-def test_centering_preserves_negative_advantage_beyond_log_ratio_bound():
-    # At the old policy the sampled head token was very unlikely. The opposite
-    # log-ratio bounds cancel in its detached coefficient. The modeled tail
-    # has a ratio of 1/2 and clips out for a negative advantage.
+@pytest.mark.parametrize(
+    "advantage,current,old,expected",
+    [
+        # Only the candidate can contribute. The tail clips out for this advantage sign.
+        (-1.0, -1.0, -20.99, -np.exp(-1.0)),
+        (-1.0, -1.0, -21.0, -np.exp(-1.0)),
+        (-1.0, -1.0, -21.01, 0.0),
+        (-1.0, np.log(0.5), -30.0, 0.0),
+        (1.0, -20.99, -1.0, np.exp(-20.99)),
+        (1.0, -21.0, -1.0, np.exp(-21.0)),
+        (1.0, -21.01, -1.0, 0.0),
+        # The candidate saturates but the tail stays active at a ratio of 0.9.
+        (-1.0, np.log(0.1), -30.0, 0.1),
+        # Both actions are active with identical old and current policies, even at tiny old/behavior.
+        (1.0, -30.0, -30.0, 0.0),
+    ],
+)
+def test_centering_gradient_at_log_ratio_bound(advantage, current, old, expected):
+    # With two equally likely behavior actions, TIS never truncates. An active
+    # candidate contributes A * p to the correction and an active tail subtracts A * p.
     behavior = jnp.log(jnp.array([[0.5]]))
-    old = jnp.array([[-30.0]])
+    scores = jnp.array([[current]])
+    old = jnp.array([[old]])
 
-    def loss(current):
+    def loss(candidate):
         return policy_loss_sum(
-            current,
-            advantages=-jnp.ones_like(current),
-            loss_mask=jnp.ones_like(current),
+            scores,
+            advantages=jnp.full_like(scores, advantage),
+            loss_mask=jnp.ones_like(scores),
             rollout_logprobs=behavior,
             old_logprobs=old,
-            correction_weights=jnp.exp(jnp.full_like(current, -20.0)),
+            correction_weights=None,
             config=PolicyConfig(temperature=1),
-            head=HeadScores(current[..., None], behavior[..., None], old[..., None]),
+            head=HeadScores(candidate[..., None], behavior[..., None], old[..., None]),
         )
 
-    # The sampled ratio itself saturates, so only the centering term contributes.
-    np.testing.assert_allclose(jax.grad(loss)(behavior), [[-0.5]], atol=1e-6)
+    np.testing.assert_allclose(jax.grad(loss)(scores), [[expected]], atol=1e-17, rtol=3e-6)
 
 
 def test_uneven_partitions_keep_global_normalization_and_directional_clipping():
