@@ -121,7 +121,12 @@ class PolicyRelease(BaseModel):
     max_agent_infra_failure_fraction: float = Field(default=0.0, ge=0.0, le=1.0)
 
     def content(self) -> bytes:
-        return self.model_dump_json(indent=2).encode()
+        exclude = (
+            {"max_chat_infra_failure_fraction", "max_agent_infra_failure_fraction"}
+            if self.max_chat_infra_failure_fraction == 0.0 and self.max_agent_infra_failure_fraction == 0.0
+            else None
+        )
+        return self.model_dump_json(indent=2, exclude=exclude).encode()
 
 
 def release_tag(version: str) -> str:

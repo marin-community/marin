@@ -573,8 +573,32 @@ def test_release_enforces_infra_limits_and_tighter_patch_does_not_carry_partial_
         violations = release_violations(scored, v1_release, require_archive_window=True)
         assert (violations == ()) is expected_valid
 
+    # Carrying a partial run into a patch with the same cap preserves its partial-coverage warning.
+    release.publish(v1_release, repo)
+    v1_same_cap = replace(mixed, version="marin-v1.0.1", base="marin-v1")
+    carried_candidate = release.release_candidate(v1_same_cap, repo, records_prefix=records)
+    assert any("math500" in warning and "partial coverage" in warning for warning in carried_candidate.warnings)
+
     # Tightening chat tolerance to 0.0 in a patch drops the partial math500 run while keeping clean ds-1000-local.
     v1_1 = replace(mixed, version="marin-v1.1", base="marin-v1", thresholds=ComplianceThresholds())
     v1_1_planned = plan_for(qwen, {"math500", "ds-1000-local"}, records_prefix=records, policy=v1_1)
     carried = release.carried_runs(v1_1, QWEN_NAME, v1_1_planned.values(), baseline=True, base_release=v1_release)
     assert set(carried) == {"ds-1000-local"}
+
+
+def test_zero_cap_release_manifest_preserves_legacy_bytes_and_digest():
+    legacy_json = (
+        "{\n"
+        '  "version": "marin-v0",\n'
+        '  "commit": "' + ("a" * 40) + '",\n'
+        '  "base": null,\n'
+        '  "baselines": [],\n'
+        '  "evaluations": {},\n'
+        '  "runs": []\n'
+        "}"
+    ).encode()
+    manifest = PolicyRelease.model_validate_json(legacy_json)
+    assert manifest.max_chat_infra_failure_fraction == 0.0
+    assert manifest.max_agent_infra_failure_fraction == 0.0
+    assert manifest.content() == legacy_json
+    assert hashlib.sha256(manifest.content()).hexdigest() == hashlib.sha256(legacy_json).hexdigest()
