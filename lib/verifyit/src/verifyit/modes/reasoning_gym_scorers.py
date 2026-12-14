@@ -171,15 +171,9 @@ def _score_game_of_life(answer: str, entry: dict) -> float:
         for row, expected_row in zip(grid, expected, strict=True)
     ):
         return 0.0
-    cells = sum(map(len, expected))
-    if not cells:
-        return 0.0
-    matches = sum(
-        cell == reference
-        for row, expected_row in zip(grid, expected, strict=True)
-        for cell, reference in zip(row, expected_row, strict=True)
-    )
-    return matches / cells
+    # Most cells of a reference grid are dead, so a per-cell fraction gives an all-dead grid about 0.97.
+    # Only the exact next grid scores.
+    return 1.0 if any(expected) and grid == expected else 0.0
 
 
 REPAIRED_SCORERS = types.MappingProxyType(

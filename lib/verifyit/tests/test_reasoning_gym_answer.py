@@ -77,6 +77,18 @@ def test_reasoning_gym_constant_reply_scores_zero_and_reference_scores_one(datas
     assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, reference) == 1.0
 
 
+def test_game_of_life_scores_only_the_exact_next_grid():
+    entry = reasoning_gym.create_dataset("game_of_life", size=1, seed=42)[0]
+    reference = json.loads(entry["answer"])
+    all_dead = [[0] * len(row) for row in reference]
+    one_cell_wrong = [row[:] for row in reference]
+    one_cell_wrong[0][0] = 1 - one_cell_wrong[0][0]
+    assert reference != all_dead
+    assert grade_reasoning_gym.score_reasoning_gym_answer("game_of_life", entry, json.dumps(all_dead)) == 0.0
+    assert grade_reasoning_gym.score_reasoning_gym_answer("game_of_life", entry, json.dumps(one_cell_wrong)) == 0.0
+    assert grade_reasoning_gym.score_reasoning_gym_answer("game_of_life", entry, entry["answer"]) == 1.0
+
+
 @pytest.mark.parametrize(
     ("reply", "reward"),
     [("1/8192", 1.0), ("0.0001221", 1.0), ("0.00012", 0.0)],
