@@ -1403,13 +1403,9 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             # Only tasks whose grader itself downloads fold their recipe's dependency
             # runs into the base bake (offline setup AND grading); other tasks keep
             # the recipe's start-time installs (v4 behavior) — the amendment covers
-            # grade-time downloads, and a start-time agent pin the verifier
-            # interpreter rejects would poison the base's shared build.
-            # A tb2 task whose tests import packages beyond the verifier base also
-            # folds: its venv is the graded interpreter, so setup must be offline too.
-            drops = needs.needs_bake or (
-                base_ref.startswith(TB2_BASE) and bool(needs.pip_commands or needs.imported_packages)
-            )
+            # grade-time downloads, and folding every recipe's apt union would blow
+            # the provider's 5 GB snapshot cap.
+            drops = needs.needs_bake
             if drops:
                 probe = rebuild_task(raw, bake_dependencies=True)
                 pip_packages_of(probe.dependency_commands)
