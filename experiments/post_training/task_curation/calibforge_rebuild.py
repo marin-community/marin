@@ -184,50 +184,6 @@ VERIFIER_FAILURES = {
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""
 
-HEAVY_RECIPE_APT_PACKAGES = frozenset(
-    {
-        "postgresql",
-        "postgresql-16",
-        "prometheus",
-        "prometheus-alertmanager",
-        "prometheus-node-exporter",
-        "nodejs",
-        "openbabel",
-        "default-jdk",
-        "qemu-user",
-        "dovecot-core",
-        "dovecot-imapd",
-        "dovecot-lmtpd",
-        "php-cli",
-        "netpbm",
-        "emboss",
-        "gnugo",
-        "valgrind",
-        "gdb",
-        "csvkit",
-        "postfix",
-        "slapd",
-        "bind9",
-        "bind9-utils",
-        "bind9-dnsutils",
-        "squid",
-        "atftp",
-        "tftpd-hpa",
-        "spawn-fcgi",
-        "fcgiwrap",
-    }
-)
-"""Recipe apt packages too heavy to fold into a shared base image beside the other bakes.
-A task whose folded recipe installs one of these cannot ride its base's shared bake."""
-
-HEAVY_DEFERRAL = "requires_heavy_recipe_apt:"
-
-
-def _heavy_recipe_packages(dependency_commands: tuple[str, ...]) -> frozenset[str]:
-    """The heavy system packages one folded recipe's apt RUN segments install."""
-    return frozenset(_apt_packages_of(dependency_commands) & HEAVY_RECIPE_APT_PACKAGES)
-
-
 PRE_SOLVED = {
     "multi_solver/software-engineering_20260416_020953_009": "pre_solved: the untouched workspace already grades 1.0",
 }
@@ -525,17 +481,6 @@ def pip_packages(command: str) -> tuple[str, ...]:
     return tuple(packages)
 
 
-def pip_packages_of(dependency_commands: tuple[str, ...]) -> tuple[str, ...]:
-    """The pip packages of one recipe's dependency RUN segments (apt segments drop out)."""
-    packages: list[str] = []
-    for command in dependency_commands:
-        if _APT_INSTALL.search(command) or "apt-get" in command:
-            continue
-        if _PIP_INSTALL.search(command):
-            packages.extend(pip_packages(command))
-    return tuple(packages)
-
-
 _APT_TRANSIENT_FLAGS = frozenset({"-qq", "-y"})
 """apt flags that carry no package and drop out of the bake's merged install."""
 
@@ -547,14 +492,6 @@ def _apt_install_packages(statement: str) -> set[str]:
         return set()
     segment = re.split(r"\s*(?:\|\||&&|;|#|>|$)", match.group(1), maxsplit=1)[0]
     return {token for token in segment.split() if token not in _APT_TRANSIENT_FLAGS and not token.startswith("--")}
-
-
-def _apt_packages_of(dependency_commands: tuple[str, ...]) -> set[str]:
-    """The apt packages of one recipe's dependency RUN segments."""
-    packages: set[str] = set()
-    for command in dependency_commands:
-        packages |= _apt_install_packages(command)
-    return packages
 
 
 _TB2_TORCH_CPU = "https://download.pytorch.org/whl/cpu"
@@ -1010,8 +947,10 @@ def _recipe_body(
             workdir = _enter_workdir(item, workdir, steps)
         elif item.command == "run":
             for segment in _run_commands(item, workdir, steps.copied_files):
-                if segment.is_dependency and bake_dependencies:
+                if segment.is_dependency:
                     steps.dependency_commands.append(segment.build)
+                    if not bake_dependencies:
+                        steps.commands.append(segment.setup)
                 else:
                     steps.commands.append(segment.setup)
         elif item.command == "copy":
@@ -1392,6 +1331,7 @@ class TaskEvidence:
             "payload_sha256": self.payload_sha256,
             "setup_sha256": self.setup_sha256,
             "archive_sha256": self.archive_sha256,
+            "setup_uses_network": self.setup_uses_network,
         }
 
 
