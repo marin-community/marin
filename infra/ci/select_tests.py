@@ -227,6 +227,7 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
         *DEPENDENCY_MANIFESTS,
     ),
     "skyrl-wheel": (
+        "experiments/post_training/mochi_levanter/",
         "lib/skyrlrecipe/",
         "vendor/skyrl/",
         "lib/finelog/",

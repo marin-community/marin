@@ -282,4 +282,4 @@ for frozen sources, unsuccessful configurations and inference measurements.
 | SkyRL telemetry and Grafana | [#13405](https://github.com/marin-community/marin/pull/13405) and [#13399](https://github.com/marin-community/marin/pull/13399) |
 | Distributed trainer and native checkpoints | [#13412](https://github.com/marin-community/marin/pull/13412) |
 | Trainer comparison and local tool checks | [#13413](https://github.com/marin-community/marin/pull/13413) |
-| Recovery qualification | [#13311](https://github.com/marin-community/marin/issues/13311) |
+| Recovery qualification | [#13414](https://github.com/marin-community/marin/pull/13414), tracked in [#13311](https://github.com/marin-community/marin/issues/13311) |

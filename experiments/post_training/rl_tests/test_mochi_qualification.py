@@ -97,6 +97,28 @@ def test_score_centering_changes_only_behavior_capture_on_pipelined_run(selectio
     assert centered == control
 
 
+def test_restart_uses_distinct_attempts_of_one_resumable_run(selection, tmp_path):
+    workload = Workload.SINGLE_TURN
+    spec = experiment_spec("2026.12.14.1", Mode.RESTART, top_k=0, workload=workload)
+    resources = execution(Mode.RESTART, workload)
+    paths = []
+    for name in ("inject", "resume"):
+        step = skyrl_step(spec, resources, export_hf=False)
+        path = tmp_path / f"{name}.yaml"
+        path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
+        paths.append(str(path))
+    first, second = compose_configs(paths, validate_driver=True)
+    assert first["run"]["id"] == second["run"]["id"] == "rl/mochi-levanter/restart-2026.12.14.1"
+    assert first["run"]["attempt_id"] != second["run"]["attempt_id"]
+    trainer = first["skyrl"]["trainer"]
+    assert trainer["ckpt_path"] == second["skyrl"]["trainer"]["ckpt_path"]
+    assert trainer["run_name"] == "mochi-levanter-restart-probe"
+    assert trainer["resume_mode"] == "latest" and trainer["restore_dataloader_state"]
+    assert not trainer["reset_global_step_on_resume"]
+    assert trainer["max_steps"] == 2 and trainer["ckpt_interval"] == 1
+    assert first["skyrl"]["generator"]["expert_block_sync"]["verify"]
+
+
 def test_local_tools_bind_both_turn_limits_and_keep_balanced_batches(selection, tmp_path):
     spec = experiment_spec("2026.12.13.1", Mode.SMOKE, top_k=0, workload=Workload.LOCAL_TOOLS)
     resources = execution(Mode.SMOKE, Workload.LOCAL_TOOLS)
