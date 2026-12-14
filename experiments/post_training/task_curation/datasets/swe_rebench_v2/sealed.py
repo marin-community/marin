@@ -36,7 +36,7 @@ RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261211-v1"
 RELEASE_REVISION = "2e60e03b38381e916f7a57c05b25e4ce5d98de9c"
 SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
 SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
-RECIPE_VERSION = "2026.12.11.1"
+RECIPE_VERSION = "2026.12.11.2"
 COUNT = 7207
 """The published rows: the release holds 7,207 of the 7,484 sealed rows."""
 

@@ -113,6 +113,8 @@ def upstream_fixture(tmp_path: Path) -> UpstreamFixture:
     _git("commit", "--allow-empty", "-qm", "release", cwd=upstream)
     _git("tag", "-a", "v1.0", "-m", "release v1.0", cwd=upstream)
     (upstream / "README.md").write_text("base\n")
+    (upstream / "run.sh").write_text("#!/bin/sh\necho ok\n")
+    (upstream / "run.sh").chmod(0o755)
     (upstream / "link").symlink_to("README.md")
     _git("add", ".", cwd=upstream)
     _git("commit", "-qm", "base", cwd=upstream)
@@ -229,6 +231,11 @@ def test_repaired_setup_blocks_reference_fix_and_preserves_base_ancestry(tmp_pat
     assert _git("write-tree", cwd=repaired_checkout) == upstream_fixture.tree
     assert not (repaired_checkout / "day5" / "problem.go").exists()
     assert (repaired_checkout / "link").is_symlink()
+    # Non-root solver agents (e.g. UID 10001) need write access to workspace files and .git without dirtying file modes.
+    for path in (repaired_checkout, repaired_checkout / ".git", repaired_checkout / "README.md"):
+        assert path.stat().st_mode & 0o002, f"Expected world-writable mode on {path}"
+    assert not ((repaired_checkout / "README.md").stat().st_mode & 0o111)
+    assert (repaired_checkout / "run.sh").stat().st_mode & 0o113 == 0o113
     assert _git("status", "--porcelain", cwd=repaired_checkout) == ""
     assert _git("remote", cwd=repaired_checkout) == ""
     assert _git("stash", "list", cwd=repaired_checkout) == ""

@@ -31,7 +31,8 @@ def _render_base_only_checkout(cleanup: str, url: str, base: str, *, checkout_re
         f"git init -q {TESTBED}\n"
         f"cd {TESTBED}\n"
         f"git fetch --no-write-fetch-head --no-recurse-submodules {url} {base}:refs/heads/base\n"
-        f"git checkout -q --detach {target}"
+        f"git checkout -q --detach {target}\n"
+        f"chmod -R a+rwX {TESTBED}"
     )
 
 
@@ -42,7 +43,9 @@ BASE_ONLY_CHECKOUT = re.compile(
         f"(?P<url>{_REPO_URL_PATTERN})",
         f"(?P<base>{_SHA_PATTERN})",
         checkout_ref="(?P=base)",
-    ).replace("||", r"\|\|")
+    )
+    .replace("||", r"\|\|")
+    .replace("a+rwX", r"a\+rwX")
     + "$",
     re.MULTILINE,
 )
