@@ -18,6 +18,7 @@ a task Marin runs and grades: the package's setup files go to the agent's machin
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import tomlkit
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from taskcompendium.importers.harbor.config import parse_task_config
@@ -27,6 +28,7 @@ from taskcompendium.runtime.resources import write_resources
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import ensure_base_only_setup
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -53,6 +55,12 @@ def sealed_task(document: str) -> TaskSpec:
         setup = parse_task_config(package).environment.setup
         if setup is None:
             raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
+        repaired_command = ensure_base_only_setup(setup.command)
+        if repaired_command != setup.command:
+            manifest_path = package / "task.toml"
+            manifest = tomlkit.parse(manifest_path.read_text(encoding="utf-8"))
+            manifest["environment"]["setup"]["command"] = repaired_command
+            manifest_path.write_text(manifest.as_string(), encoding="utf-8")
         # Every sealed package pins its images by digest, and lowering raises on an unpinned image.
         task = lower_package(
             package,
