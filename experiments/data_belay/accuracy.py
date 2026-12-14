@@ -8,9 +8,14 @@ over the choice's tokens. ``acc`` picks the most likely choice; ``acc_norm`` div
 first. ``choice_bits`` is the gold choice's loss relative to the alternatives, ``-log2 softmax(ll)[gold]``, averaged
 over questions: the verdict's metric for MMLU-Pro and TruthfulQA, which use the Eval Policy answer tasks' datasets,
 prompts and question samples. The other tasks are an accuracy check.
+
+It also scores every Eval Policy task again with the tasks' second prompt layout (``PromptFormat.ALT``): the choice
+bits of MMLU-Pro and TruthfulQA, and the answer BPB of the other answer tasks. The judge's layout guard compares a
+group's gain in that layout with its gain in the main one.
 """
 
 import dataclasses
+import json
 import logging
 import math
 from collections.abc import Callable, Sequence
@@ -30,13 +35,18 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.step_status import STATUS_SUCCESS
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-from experiments.data_belay.results import TaskScore, choice_path, scores_json
+from experiments.data_belay.results import TaskScore, choice_path, layout_path, scores_json
+from experiments.datasets.eval_policy_answer_bpb import (
+    TASKS as ANSWER_TASKS,
+)
 from experiments.datasets.eval_policy_answer_bpb import (
     TASKS_BY_NAME,
     AnswerExample,
+    PromptFormat,
     encode_example,
     mmlu_pro_prompt,
     sampled_rows,
+    task_examples,
     truthful_qa_prompt,
 )
 from experiments.grug.fast_track.launch import (
@@ -101,20 +111,28 @@ def _mmlu(row: dict) -> Question:
     return Question(f"Question: {row['question']}\nAnswer:", tuple(f" {c}" for c in row["choices"]), int(row["answer"]))
 
 
-# The Eval Policy answer tasks scored by choice loss, with their answer tasks' prompts.
-def _mmlu_pro(row: dict) -> Question:
-    return Question(mmlu_pro_prompt(row), tuple(f" {o}" for o in row["options"]), row["answer_index"])
-
-
-def _truthful_qa(row: dict) -> Question:
-    # MC1: one true answer among the dataset's false ones.
-    targets = row["mc1_targets"]
-    return Question(truthful_qa_prompt(row), tuple(f" {c}" for c in targets["choices"]), targets["labels"].index(1))
-
-
 def _eval_policy_task(name: str, to_question: Callable[[dict], Question], config: str | None = None) -> ChoiceTask:
     task = TASKS_BY_NAME[name]
     return ChoiceTask(name, task.repo, task.revision, config or task.config, task.split, to_question)
+
+
+def eval_policy_choice_tasks(prompt_format: PromptFormat) -> tuple[ChoiceTask, ChoiceTask]:
+    """The Eval Policy answer tasks scored by choice loss, MMLU-Pro and TruthfulQA (MC1), with their answer tasks'
+    prompts in *prompt_format*."""
+
+    def mmlu_pro(row: dict) -> Question:
+        return Question(mmlu_pro_prompt(row, prompt_format), tuple(f" {o}" for o in row["options"]), row["answer_index"])
+
+    def truthful_qa(row: dict) -> Question:
+        # MC1: one true answer among the dataset's false ones.
+        targets = row["mc1_targets"]
+        choices = tuple(f" {c}" for c in targets["choices"])
+        return Question(truthful_qa_prompt(row, prompt_format), choices, targets["labels"].index(1))
+
+    return (
+        _eval_policy_task("mmlu_pro", mmlu_pro),
+        _eval_policy_task("truthful_qa", truthful_qa, config="multiple_choice"),
+    )
 
 
 ARC = "allenai/ai2_arc", "210d026faf9955653af8916fad021475a3f00453"
@@ -130,8 +148,7 @@ TASKS = (
         "hellaswag", "Rowan/hellaswag", "218ec52e09a7e7462a5400043bb9a69a41d06b76", None, "validation", _hellaswag
     ),
     ChoiceTask("mmlu", "cais/mmlu", "c30699e8356da336a370243923dbaf21066bb9fe", "all", "test", _mmlu),
-    _eval_policy_task("mmlu_pro", _mmlu_pro),
-    _eval_policy_task("truthful_qa", _truthful_qa, config="multiple_choice"),
+    *eval_policy_choice_tasks(PromptFormat.MAIN),
 )
 
 
@@ -196,6 +213,28 @@ def score_rows(model: Transformer, rows: Sequence[tuple[list[int], list[float]]]
     return out
 
 
+def alt_layout_values(model: Transformer, tokenizer: MarinTokenizer) -> dict[str, float]:
+    """Each Eval Policy task's value with the prompts in ``PromptFormat.ALT``, keyed by task name.
+
+    MMLU-Pro and TruthfulQA, which the verdict judges by choice loss, get the mean choice bits of ``accuracies``. The
+    other answer tasks get the answer BPB over the examples that fit in SEQ_LEN, as in-run eval does.
+    """
+    values = {}
+    for task in eval_policy_choice_tasks(PromptFormat.ALT):
+        questions = task_questions(task)
+        logprobs = score_rows(model, choice_rows(tokenizer, questions), tokenizer.eos_token_id)
+        values[task.name] = accuracies(questions, logprobs).choice_bits
+    for task in ANSWER_TASKS:
+        if task.name in values:
+            continue
+        encoded = [(encode_example(tokenizer, e), e) for e in task_examples(task, PromptFormat.ALT)]
+        kept = [(row, example) for row, example in encoded if len(row[0]) <= SEQ_LEN]
+        logprobs = score_rows(model, [row for row, _ in kept], tokenizer.eos_token_id)
+        answer_bytes = sum(len(example.answer.encode("utf-8")) for _, example in kept)
+        values[task.name] = -sum(logprobs) / math.log(2) / answer_bytes
+    return values
+
+
 def final_checkpoint_path(run_output: str) -> str:
     """The latest checkpoint of a finished run, which training saves after its final eval."""
     if StatusFile(run_output, worker_id="data-belay-score").status != STATUS_SUCCESS:
@@ -214,9 +253,11 @@ def load_model(step_dir: str, config: GrugModelConfig, mesh: jax.sharding.Mesh) 
 @click.option("--rung", required=True, help="The runs' rung, e.g. d768.")
 @click.option("--runs-root", required=True, help="The directory that holds each run's output, named by run id.")
 @click.option("--choice-root", required=True, help="The directory to write each run's scores to.")
+@click.option("--layout-root", required=True, help="The directory to write each run's alt-layout task values to.")
 @click.argument("run_ids", nargs=-1, required=True)
-def main(rung: str, runs_root: str, choice_root: str, run_ids: tuple[str, ...]) -> None:
-    """Score each finished run's final checkpoint on every task, into ``results.choice_path(choice_root, run_id)``."""
+def main(rung: str, runs_root: str, choice_root: str, layout_root: str, run_ids: tuple[str, ...]) -> None:
+    """Score each finished run's final checkpoint on every task, into ``results.choice_path(choice_root, run_id)``,
+    and on the Eval Policy tasks in the alt prompt layout, into ``results.layout_path(layout_root, run_id)``."""
     logging.basicConfig(level=logging.INFO)
     configure_coreweave_s3()
     checkpoints = {run_id: final_checkpoint_path(prefix_join(runs_root, run_id)) for run_id in run_ids}
@@ -234,6 +275,9 @@ def main(rung: str, runs_root: str, choice_root: str, run_ids: tuple[str, ...]) 
             }
             logger.info("%s: %s", run_id, result)
             StoragePath(choice_path(choice_root, run_id)).write_text(scores_json(result))
+            layout = alt_layout_values(model, tokenizer)
+            logger.info("%s alt layout: %s", run_id, layout)
+            StoragePath(layout_path(layout_root, run_id)).write_text(json.dumps(layout, indent=2))
 
 
 if __name__ == "__main__":

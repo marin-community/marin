@@ -47,6 +47,17 @@ INPUT_IDS_KEY = "input_ids"
 LOSS_WEIGHTS_KEY = "loss_weights"
 
 
+class PromptFormat(StrEnum):
+    """How a task's examples lay out the question and the answer.
+
+    ``ALT`` asks the same question for the same answer in other words. A gain in the two layouts is a gain in the
+    task; a gain in ``MAIN`` only is a gain in its layout, which a small share of text in that layout gives.
+    """
+
+    MAIN = "main"
+    ALT = "alt"
+
+
 class TaskGroup(StrEnum):
     KNOWLEDGE = "knowledge"
     COMMONSENSE = "commonsense"
@@ -69,26 +80,43 @@ class AnswerTask:
     config: str | None
     split: str
     to_example: Callable[[dict], AnswerExample]
+    to_alt_example: Callable[[dict], AnswerExample]
 
 
-def mmlu_pro_prompt(row: dict) -> str:
+def mmlu_pro_prompt(row: dict, prompt_format: PromptFormat) -> str:
+    if prompt_format == PromptFormat.ALT:
+        return f"{row['question']}\nThe correct option is:"
     return f"Question: {row['question']}\nAnswer:"
 
 
-def truthful_qa_prompt(row: dict) -> str:
+def truthful_qa_prompt(row: dict, prompt_format: PromptFormat) -> str:
+    if prompt_format == PromptFormat.ALT:
+        return f"Here is a question: {row['question']}\nA truthful reply:"
     return f"Q: {row['question']}\nA:"
 
 
 def _mmlu_pro(row: dict) -> AnswerExample:
-    return AnswerExample(mmlu_pro_prompt(row), f" {row['options'][row['answer_index']]}")
+    return AnswerExample(mmlu_pro_prompt(row, PromptFormat.MAIN), f" {row['options'][row['answer_index']]}")
+
+
+def _mmlu_pro_alt(row: dict) -> AnswerExample:
+    return AnswerExample(mmlu_pro_prompt(row, PromptFormat.ALT), f" {row['options'][row['answer_index']]}")
 
 
 def _trivia_qa(row: dict) -> AnswerExample:
     return AnswerExample(f"Question: {row['question']}\nAnswer:", f" {row['answer']['value']}")
 
 
+def _trivia_qa_alt(row: dict) -> AnswerExample:
+    return AnswerExample(f"Trivia question: {row['question']}\nReply:", f" {row['answer']['value']}")
+
+
 def _truthful_qa(row: dict) -> AnswerExample:
-    return AnswerExample(truthful_qa_prompt(row), f" {row['best_answer']}")
+    return AnswerExample(truthful_qa_prompt(row, PromptFormat.MAIN), f" {row['best_answer']}")
+
+
+def _truthful_qa_alt(row: dict) -> AnswerExample:
+    return AnswerExample(truthful_qa_prompt(row, PromptFormat.ALT), f" {row['best_answer']}")
 
 
 def _boolq(row: dict) -> AnswerExample:
@@ -96,9 +124,19 @@ def _boolq(row: dict) -> AnswerExample:
     return AnswerExample(f"{row['passage']}\nQuestion: {row['question']}?\nAnswer:", f" {answer}")
 
 
+def _boolq_alt(row: dict) -> AnswerExample:
+    answer = "yes" if row["answer"] else "no"
+    return AnswerExample(f"{row['passage']}\n\nFrom the text above, {row['question']}? Yes or no:", f" {answer}")
+
+
 def _piqa(row: dict) -> AnswerExample:
     solution = row["sol1"] if int(row["label"]) == 0 else row["sol2"]
     return AnswerExample(f"Goal: {row['goal']}\nSolution:", f" {solution}")
+
+
+def _piqa_alt(row: dict) -> AnswerExample:
+    solution = row["sol1"] if int(row["label"]) == 0 else row["sol2"]
+    return AnswerExample(f"How would you do this? {row['goal']}\nMethod:", f" {solution}")
 
 
 def _winogrande(row: dict) -> AnswerExample:
@@ -108,12 +146,22 @@ def _winogrande(row: dict) -> AnswerExample:
     return AnswerExample(before + option, after)
 
 
-def _gsm8k(row: dict) -> AnswerExample:
-    # Calculator annotations (<<48/2=24>>) are not text a model should predict.
+def _gsm8k_parts(row: dict) -> tuple[str, str]:
+    """The reasoning and the final answer, without the calculator annotations (<<48/2=24>>) a model cannot predict."""
     solution = re.sub(r"<<[^>]*>>", "", row["answer"])
     reasoning, _, final = solution.rpartition("####")
+    return reasoning.strip(), final.strip()
+
+
+def _gsm8k(row: dict) -> AnswerExample:
+    reasoning, final = _gsm8k_parts(row)
+    return AnswerExample(f"Question: {row['question']}\nAnswer:", f" {reasoning}\nThe answer is {final}.")
+
+
+def _gsm8k_alt(row: dict) -> AnswerExample:
+    reasoning, final = _gsm8k_parts(row)
     return AnswerExample(
-        f"Question: {row['question']}\nAnswer:", f" {reasoning.strip()}\nThe answer is {final.strip()}."
+        f"Solve this word problem.\n{row['question']}\nWorked solution:", f" {reasoning}\nFinal result: {final}"
     )
 
 
@@ -121,19 +169,41 @@ def _math500(row: dict) -> AnswerExample:
     return AnswerExample(f"Problem: {row['problem']}\nSolution:", f" {row['solution']}")
 
 
+def _math500_alt(row: dict) -> AnswerExample:
+    return AnswerExample(f"Solve the following.\n{row['problem']}\nWorked solution:", f" {row['solution']}")
+
+
 def _humaneval(row: dict) -> AnswerExample:
     return AnswerExample(row["prompt"], row["canonical_solution"])
 
 
-def _mbpp(row: dict) -> AnswerExample:
-    tests = "\n".join(ast.literal_eval(row["test_list"]) if isinstance(row["test_list"], str) else row["test_list"])
+def _humaneval_alt(row: dict) -> AnswerExample:
+    return AnswerExample(f"# Complete the body of the last function.\n{row['prompt']}", row["canonical_solution"])
+
+
+def _mbpp_parts(row: dict) -> tuple[list[str], str]:
+    tests = ast.literal_eval(row["test_list"]) if isinstance(row["test_list"], str) else row["test_list"]
     # The gold solutions use \r\n line ends; a model trained on \n text spends most of its bits on the \r.
-    code = row["code"].replace("\r\n", "\n").strip("\n")
-    return AnswerExample(f'"""\n{row["prompt"]}\n{tests}\n"""\n', f"{code}\n")
+    return list(tests), row["code"].replace("\r\n", "\n").strip("\n")
+
+
+def _mbpp(row: dict) -> AnswerExample:
+    tests, code = _mbpp_parts(row)
+    return AnswerExample(f'"""\n{row["prompt"]}\n' + "\n".join(tests) + '\n"""\n', f"{code}\n")
+
+
+def _mbpp_alt(row: dict) -> AnswerExample:
+    tests, code = _mbpp_parts(row)
+    header = "".join(f"# {line}\n" for line in [row["prompt"], "It must pass these tests:", *tests])
+    return AnswerExample(header, f"{code}\n")
 
 
 def _cruxeval_output(row: dict) -> AnswerExample:
     return AnswerExample(f"{row['code']}\nassert f({row['input']}) ==", f" {row['output']}")
+
+
+def _cruxeval_output_alt(row: dict) -> AnswerExample:
+    return AnswerExample(f"{row['code']}\n>>> f({row['input']})\n", row["output"])
 
 
 TASKS = (
@@ -145,6 +215,7 @@ TASKS = (
         None,
         "test",
         _mmlu_pro,
+        _mmlu_pro_alt,
     ),
     AnswerTask(
         "trivia_qa",
@@ -154,6 +225,7 @@ TASKS = (
         "rc.nocontext",
         "validation",
         _trivia_qa,
+        _trivia_qa_alt,
     ),
     AnswerTask(
         "truthful_qa",
@@ -163,6 +235,7 @@ TASKS = (
         "generation",
         "validation",
         _truthful_qa,
+        _truthful_qa_alt,
     ),
     AnswerTask(
         "boolq",
@@ -172,6 +245,7 @@ TASKS = (
         None,
         "validation",
         _boolq,
+        _boolq_alt,
     ),
     AnswerTask(
         "piqa",
@@ -181,6 +255,7 @@ TASKS = (
         None,
         "validation",
         _piqa,
+        _piqa_alt,
     ),
     AnswerTask(
         "winogrande",
@@ -190,9 +265,18 @@ TASKS = (
         "winogrande_xl",
         "validation",
         _winogrande,
+        # Partial scoring has no layout around the question to change.
+        _winogrande,
     ),
     AnswerTask(
-        "gsm8k", TaskGroup.MATH, "openai/gsm8k", "740312add88f781978c0658806c59bc2815b9866", "main", "test", _gsm8k
+        "gsm8k",
+        TaskGroup.MATH,
+        "openai/gsm8k",
+        "740312add88f781978c0658806c59bc2815b9866",
+        "main",
+        "test",
+        _gsm8k,
+        _gsm8k_alt,
     ),
     AnswerTask(
         "math500",
@@ -202,6 +286,7 @@ TASKS = (
         None,
         "test",
         _math500,
+        _math500_alt,
     ),
     AnswerTask(
         "humaneval_plus",
@@ -211,6 +296,7 @@ TASKS = (
         None,
         "test",
         _humaneval,
+        _humaneval_alt,
     ),
     AnswerTask(
         "mbpp_plus",
@@ -220,6 +306,7 @@ TASKS = (
         None,
         "test",
         _mbpp,
+        _mbpp_alt,
     ),
     AnswerTask(
         "cruxeval_o",
@@ -229,6 +316,7 @@ TASKS = (
         None,
         "test",
         _cruxeval_output,
+        _cruxeval_output_alt,
     ),
 )
 
@@ -250,8 +338,9 @@ def sampled_rows(repo: str, config: str | None, split: str, revision: str) -> li
     return [rows[i] for i in indices]
 
 
-def task_examples(task: AnswerTask) -> list[AnswerExample]:
-    return [task.to_example(row) for row in sampled_rows(task.repo, task.config, task.split, task.revision)]
+def task_examples(task: AnswerTask, prompt_format: PromptFormat) -> list[AnswerExample]:
+    to_example = task.to_alt_example if prompt_format == PromptFormat.ALT else task.to_example
+    return [to_example(row) for row in sampled_rows(task.repo, task.config, task.split, task.revision)]
 
 
 def encode_example(tokenizer: MarinTokenizer, example: AnswerExample) -> tuple[list[int], list[float]]:
@@ -325,7 +414,7 @@ class AnswerBpbCache(Artifact):
 def build_answer_bpb_cache(config: AnswerBpbCacheConfig) -> None:
     task = TASKS_BY_NAME[config.task]
     tokenizer = load_tokenizer(config.tokenizer)
-    encoded = [encode_example(tokenizer, example) for example in task_examples(task)]
+    encoded = [encode_example(tokenizer, example) for example in task_examples(task, PromptFormat.MAIN)]
     kept = [e for e in encoded if len(e[0]) <= config.seq_len]
     split_dir = prefix_join(config.output_path, "validation")
     processor = PrebuiltCacheProcessor(INPUT_IDS_KEY, LOSS_WEIGHTS_KEY)

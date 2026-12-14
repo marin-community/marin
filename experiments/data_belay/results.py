@@ -7,14 +7,22 @@ import dataclasses
 import functools
 import json
 import statistics
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import wandb
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
-from experiments.data_belay.judge import CHOICE_METRIC_PREFIX, GROUP_METRICS, group_values
+from experiments.data_belay.judge import (
+    CHOICE_METRIC_PREFIX,
+    GROUP_METRICS,
+    LAYOUT_METRICS,
+    LayoutArm,
+    group_values,
+    layout_group_values,
+    main_task_values,
+)
 from experiments.grug.fast_track.launch import Accelerator
 
 # W&B projects of the runs, in lookup order. New runs log to the first. The runs of the Datakit sweep (#11582), which
@@ -55,6 +63,9 @@ DILUTION_REFERENCE_SOURCES = {
 # cluster's MARIN_PREFIX. Outside the runs' 30-day TTL root, so the verdicts can be recomputed after the checkpoints
 # are gone.
 CHOICE_DIR = "data_belay/choice"
+# Each Eval Policy task's value in the second prompt layout on a run's final checkpoint, one JSON per run id, keyed by
+# task name; `data-belay score` writes it with the choice loss, and the judge's layout guard reads it.
+LAYOUT_DIR = "data_belay/layout"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -104,6 +115,10 @@ def treatment_run_id(rung: str, candidate: str, seed: int) -> str:
 
 def choice_path(choice_root: str, run_id: str) -> str:
     return prefix_join(choice_root, f"{run_id}.json")
+
+
+def layout_path(layout_root: str, run_id: str) -> str:
+    return prefix_join(layout_root, f"{run_id}.json")
 
 
 def scores_json(scores: Mapping[str, TaskScore]) -> str:
@@ -193,9 +208,58 @@ def run_metrics(choice_root: str, run_id: str) -> dict[str, float]:
 def arm_metrics(choice_root: str, rung: str, accelerator: Accelerator, run_ids: list[str]) -> dict[str, list[float]]:
     """Per-group value of each run of one arm on ``accelerator`` at ``rung``, in ``run_ids`` order."""
     controls = [run_metrics(choice_root, run_id) for run_id in control_run_ids(rung, accelerator)]
+    return _arm_group_values([run_metrics(choice_root, run_id) for run_id in run_ids], controls, group_values)
+
+
+def _arm_group_values(
+    runs: Sequence[Mapping[str, float]],
+    controls: Sequence[Mapping[str, float]],
+    run_group_values: Callable[[Mapping[str, float], Mapping[str, float]], dict[str, float]],
+) -> dict[str, list[float]]:
+    """``run_group_values(run, control_means)`` of each of ``runs``, transposed to one list per group in ``runs``
+    order; ``control_means`` holds each key's mean over ``controls``."""
     control_means = {key: statistics.fmean(c[key] for c in controls) for key in controls[0]}
-    per_run = [group_values(run_metrics(choice_root, run_id), control_means) for run_id in run_ids]
-    return {group: [values[group] for values in per_run] for group in GROUP_METRICS}
+    per_run = [run_group_values(run, control_means) for run in runs]
+    return {group: [values[group] for values in per_run] for group in per_run[0]}
+
+
+def run_layout(layout_root: str, run_id: str) -> dict[str, float] | None:
+    """A run's alt-layout task values, or None when `data-belay score` has not written them."""
+    configure_coreweave_s3()
+    path = StoragePath(layout_path(layout_root, run_id))
+    if not path.exists():
+        return None
+    values = json.loads(path.read_text())
+    return {task: float(values[task]) for keys in LAYOUT_METRICS.values() for task in keys}
+
+
+def _run_layouts(layout_root: str, run_ids: list[str]) -> list[dict[str, float]] | None:
+    """Each run's alt-layout task values, or None when some run has none."""
+    out = []
+    for run_id in run_ids:
+        values = run_layout(layout_root, run_id)
+        if values is None:
+            return None
+        out.append(values)
+    return out
+
+
+def arm_layout(
+    choice_root: str, layout_root: str, rung: str, accelerator: Accelerator, run_ids: list[str]
+) -> LayoutArm | None:
+    """The layout guard's values of each run of one arm on ``accelerator`` at ``rung``, in ``run_ids`` order; None when
+    a run or a control seed has no alt-layout values."""
+    control_ids = control_run_ids(rung, accelerator)
+    control_alt = _run_layouts(layout_root, control_ids)
+    alt = _run_layouts(layout_root, run_ids)
+    if control_alt is None or alt is None:
+        return None
+    control_main = [main_task_values(run_metrics(choice_root, run_id)) for run_id in control_ids]
+    main = [main_task_values(run_metrics(choice_root, run_id)) for run_id in run_ids]
+    return LayoutArm(
+        _arm_group_values(main, control_main, layout_group_values),
+        _arm_group_values(alt, control_alt, layout_group_values),
+    )
 
 
 def dilution_references(candidate: str, share: float) -> tuple[str, ...]:
