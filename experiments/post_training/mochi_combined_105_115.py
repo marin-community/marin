@@ -75,6 +75,7 @@ _COMBINED_RUNTIME = RecipePatch(
             "factory_order": ["shellsim", "daytona", "local"],
             "task_spec": {
                 "session": {
+                    "attempt_timeout": 1800,
                     "model_turn_timeout": None,
                     "tool_turn_timeout": None,
                     "total_turn_timeout": None,
