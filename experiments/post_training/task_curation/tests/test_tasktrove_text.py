@@ -3,6 +3,7 @@
 
 """TaskTrove math, question-answering, instruction-following and judged-response declarations."""
 
+import importlib.util
 import io
 import json
 import tarfile
@@ -618,6 +619,30 @@ def test_calendar_runs_the_source_verifier_with_its_timeout_and_witness_golden()
 def test_calendar_without_a_witness_has_no_golden():
     task = task_of("tasktrove-if_calendar", ROWS["tasktrove-if_calendar"])
     assert calendar_sources.calendar_golden(task) is None
+
+
+@pytest.mark.parametrize(
+    "expected_name, answered_name",
+    [("Follow\u2011up Review", "Follow-up Review"), ("Follow-up Review", "Follow\u2014up Review")],
+)
+def test_calendar_verifier_matches_event_names_across_dash_variants(tmp_path, expected_name, answered_name):
+    files = fixture_files("calendar")
+    task = task_of("tasktrove-calendar", tasktrove_row(files))
+    data = json.loads(files["tests/verifier_data.json"])
+    (event,) = data["expected_events"].values()
+    event["event_name"] = expected_name
+    (answer,) = json.loads(files["solution/answer.json"])
+    answer["event_name"] = answered_name
+    (tmp_path / "verifier.py").write_bytes(verifier_files(task)["verifier.py"])
+    (tmp_path / "verifier_data.json").write_text(json.dumps(data))
+    (tmp_path / "answer.txt").write_text(json.dumps([answer]))
+    spec = importlib.util.spec_from_file_location("calendar_verifier", tmp_path / "verifier.py")
+    assert spec is not None and spec.loader is not None
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    verifier.DATA, verifier.ANSWER = tmp_path / "verifier_data.json", tmp_path / "answer.txt"
+    verifier.REWARD = tmp_path / "reward.txt"
+    assert verifier.main() == 1
 
 
 @pytest.mark.parametrize("events", [{}, {"x": {"duration": 30}}, {"0": {"duration": 0}}, {"0": {"duration": True}}])

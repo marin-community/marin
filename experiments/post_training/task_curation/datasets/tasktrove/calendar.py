@@ -5,10 +5,14 @@
 
 The archive's verifier (``tests/verifier.py``, run by ``tests/test.sh``) accepts any schedule that
 meets the final event constraints. It needs only the Python standard library (the source ran it in
-``python:3.11-slim``), so it runs as archived with the grader packages (``GRADER_PACKAGES``). The
+``python:3.11-slim``), so it runs with the grader packages (``GRADER_PACKAGES``). The
 archive asks for the calendar in ``/app/answer.txt``; the task asks for it in the reply, which the
 runtime writes to that file for the verifier. A source witness (``solution/answer.json``) is the
 golden control; an archive whose witness is not a nonempty JSON list of events is a source defect.
+
+The converter changes one line of the verifier: event names are compared after NFC normalization
+and after dashes are folded to ``-``. About a third of the if_calendar names use U+2011
+(non-breaking hyphen) or another dash, and the task text and the model use either form.
 """
 
 import json
@@ -16,6 +20,7 @@ from dataclasses import replace
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
+from shellbox.image import TaskResource
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.models import (
@@ -23,6 +28,7 @@ from taskcompendium.models import (
     ConversationInput,
     EnvironmentRequirements,
     PlainText,
+    ResourceGroups,
     TaskSpec,
     TextMessage,
 )
@@ -36,7 +42,7 @@ from taskcompendium.pipeline.models import (
     RawRow,
     Reply,
 )
-from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.spec import DEFAULT_OUTPUT
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
@@ -57,6 +63,13 @@ DELIVERY = (
     "return your final calendar as a JSON list in the assistant response",
 )
 REWRITE_REASON = "Adapt final calendar file delivery to the assistant response"
+VERIFIER = "verifier.py"
+"""The archived ``tests/verifier.py`` as mounted in the grader's resources."""
+NFC_NAME = b'normalized = " ".join(unicodedata.normalize("NFC", value).split())'
+DASH_FOLDED_NAME = (
+    b'normalized = " ".join(re.sub("[\\u2010-\\u2015\\u2212]", "-", unicodedata.normalize("NFC", value)).split())'
+)
+"""The verifier's event name normalization, before and after dash variants are folded to ``-``."""
 
 CALENDAR_RUBRIC = """
 Read the complete source conversation, including rescheduling, removals, and unrelated messages. The task requests the
@@ -120,6 +133,18 @@ def witness_defect(witness: bytes | None) -> str | None:
     return None
 
 
+def dash_folded_verifier(resources: ResourceGroups) -> ResourceGroups:
+    """Fold dash variants in the archived verifier's name comparison; other verifiers stay as archived."""
+    return resources.model_copy(update={"verifier": tuple(map(_dash_folded, resources.verifier))})
+
+
+def _dash_folded(resource: TaskResource) -> TaskResource:
+    if resource.path != VERIFIER:
+        return resource
+    source = resource_bytes(resource).replace(NFC_NAME, DASH_FOLDED_NAME)
+    return resource.model_copy(update={"source": inline_resource(resource.path, source).source})
+
+
 def convert_calendar(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     instruction, data = row.data["instruction"], row.data.get("verifier_data")
     if not instruction.strip() or not isinstance(data, dict):
@@ -140,7 +165,7 @@ def convert_calendar(row: RawRow, context: ConversionContext) -> TaskSpec | Norm
         source=row.source,
         context=ConversationInput(events=(TextMessage(role="user", content=instruction.replace(*DELIVERY)),)),
         environment_requirements=EnvironmentRequirements(),
-        resources=archive_resources(row.data),
+        resources=dash_folded_verifier(archive_resources(row.data)),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
         grader=grader,
@@ -206,7 +231,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name=name,
                 source=tasktrove_source(config),
                 convert=TaskTroveConverter(config, convert_calendar),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=rubric,
                 controls=Controls(golden=calendar_golden),
