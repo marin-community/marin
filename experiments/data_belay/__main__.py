@@ -64,11 +64,12 @@ from experiments.grug.fast_track.launch import (
 DATA_BELAY_RUNGS = ("d512", "d768", "d1024")
 # The rung whose control seeds set the harm limits at every rung: it has the most seeds.
 HARM_LIMIT_RUNG = "d512"
-# The cluster and Iris band of the runs. prepare's tokenize job runs there too, beside the caches it writes.
+# The cluster of the prepare and score jobs. Its MARIN_PREFIX holds the caches, the runs and the scores that
+# `report` reads. BAND is the Iris band of all Data Belay jobs.
 CLUSTER = "cw-us-east-02a"
 BAND = "batch"
-# The cluster that trains each accelerator's runs. Both set MARIN_PREFIX to CLUSTER's, so runs on either write to
-# the same RUNS_ROOT, and `score` and `report` read them in one place.
+# The cluster that trains each accelerator's runs. `train` refuses a cluster whose MARIN_PREFIX is not CLUSTER's, so
+# runs on each cluster write to the same RUNS_ROOT, and `score` and `report` read them in one place.
 TRAIN_CLUSTERS = {Accelerator.H100: CLUSTER, Accelerator.GB200: "cw-us-east-08a"}
 # The launcher's --version, which only the run step takes: the validation caches pin their own.
 LAUNCH_VERSION = "2026.09.25"
@@ -167,13 +168,18 @@ def _dataset_options(command):
     return command
 
 
-def _training_prefix() -> str:
-    """``MARIN_PREFIX`` that the training cluster sets for its tasks: the caches and evals that its runs read."""
-    config = load_config(resolve_cluster_config(CLUSTER, dirs=IRIS_CLUSTER_CONFIG_DIRS))
+def _cluster_prefix(cluster: str) -> str:
+    """``MARIN_PREFIX`` that ``cluster`` sets for its tasks."""
+    config = load_config(resolve_cluster_config(cluster, dirs=IRIS_CLUSTER_CONFIG_DIRS))
     prefix = config.defaults.task_env.get("MARIN_PREFIX")
     if prefix is None:
-        raise click.ClickException(f"cluster {CLUSTER} sets no MARIN_PREFIX in its task_env")
+        raise click.ClickException(f"cluster {cluster} sets no MARIN_PREFIX in its task_env")
     return prefix
+
+
+def _training_prefix() -> str:
+    """``MARIN_PREFIX`` of CLUSTER: the caches and evals that runs read, and the runs and scores that `report` reads."""
+    return _cluster_prefix(CLUSTER)
 
 
 def _choice_root() -> str:
@@ -361,6 +367,11 @@ def train(
     if num_steps is not None:
         run_id += f"-smoke{num_steps}"
         flags += ["--num-steps", str(num_steps)]
+    train_cluster = TRAIN_CLUSTERS[node]
+    if _cluster_prefix(train_cluster) != _training_prefix():
+        raise click.ClickException(
+            f"{train_cluster} sets another MARIN_PREFIX than {CLUSTER}, so `score` and `report` cannot find its runs"
+        )
     command = train_command(rung, run_id, flags, seed, node)
     if not submit:
         click.echo(shlex.join(command))

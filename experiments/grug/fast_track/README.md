@@ -125,7 +125,7 @@ uv run fast-track --submit --run-id probe-d1280 --size d1280 --num-steps 20 --no
 | `--num-steps N` | set the step budget explicitly (ignores `--match`) |
 | `--no-eval` | skip eval (clean MFU probes) |
 | `--save-checkpoints` | save a permanent final checkpoint to S3 (off by default) |
-| `--submit` | Submit as an Iris H100 job. Omit to print the plan locally. |
+| `--submit` | Submit as an Iris job on one `--accelerator` node. Omit to print the plan locally. |
 | `--target-cluster` | Select a specific Iris cluster for submission. Omit to let Iris select a cluster with the accelerator. |
 | `--accelerator` | `H100` (one 8-GPU node, default) or `GB200` (one 4-GPU node); the global batch and the steps do not change |
 | `--wandb-project` | W&B project in `marin-community` (default `marin_moe`) |

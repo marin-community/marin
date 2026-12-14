@@ -608,13 +608,13 @@ def _submit_to_cluster(
 @click.option(
     "--submit",
     is_flag=True,
-    help="Submit as an Iris H100 job (wraps this launcher in `iris job run`); without it the "
+    help="Submit as an Iris job on one --accelerator node (wraps this launcher in `iris job run`); without it the "
     "launcher builds/prints the plan locally.",
 )
 @click.option(
     "--target-cluster",
     default=None,
-    help="Pin the submitted job to this Iris cluster. Omit to let Iris select an H100 cluster.",
+    help="Pin the submitted job to this Iris cluster. Omit to let Iris select a cluster that has the --accelerator.",
 )
 @tracking_options
 @build_options
