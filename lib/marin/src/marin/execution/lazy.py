@@ -474,6 +474,10 @@ class _OutSentinel:
     def __repr__(self) -> str:
         return "OUT"
 
+    def __reduce__(self) -> str:
+        # Unpickle as the module's ``OUT`` so ``value is OUT`` holds inside a remote step.
+        return "OUT"
+
 
 OUT: Final = _OutSentinel()
 

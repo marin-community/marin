@@ -4,7 +4,7 @@
 """Build Mochi SFT training and export its final checkpoint for policy initialization."""
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -27,6 +27,7 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.grug.moe_hero_ep.expert_placement import ExpertPlacement
 from experiments.grug.moe_hero_ep.hero_recipe import HeroThroughputResult
 from experiments.grug.moe_hero_ep.launch_hero_sft import (
+    FinalTurnPasses,
     build_sft_run,
     checkpoint_step,
     permanent_checkpoint_dir,
@@ -74,6 +75,8 @@ class MochiSFT:
     """A published LM data manifest that replaces the Harrier store plan; requires ``updates``."""
     updates: int | None = None
     """The schedule length on ``prepared_data``, which defines no epoch."""
+    final_turn_caches: Sequence[FinalTurnPasses] = ()
+    """Pre-packed final-turn caches added to the store plan, each with its pass count."""
 
     def trained(
         self,
@@ -140,6 +143,7 @@ class MochiSFT:
             checkpoints=self.checkpoints,
             prepared_data=self.prepared_data,
             updates=self.updates,
+            final_turn_caches=self.final_turn_caches,
         )
         if prefix is None:
             return step
