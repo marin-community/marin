@@ -7,7 +7,10 @@ dashboard datasources exist. These files only otherwise fail inside a deployed
 Grafana, which is the most expensive place to find out."""
 
 import json
+import os
 import re
+import shutil
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,6 +18,7 @@ from urllib.parse import urlsplit
 import duckdb
 import httpx
 import pyarrow as pa
+import pytest
 import yaml
 from config import CLUSTERS, K8S_CLUSTERS, ClusterTarget
 from conftest import bridge_config, healthy_k8s_routes, k8s_api, make_k8s_source
@@ -35,6 +39,8 @@ from wandb_source import WANDB_GRAPHQL_URL, WandbSource
 ROOT = Path(__file__).resolve().parent.parent
 ALERTING = ROOT / "provisioning" / "alerting"
 DASHBOARDS = ROOT / "dashboards"
+PROMTOOL_CASES = Path(__file__).resolve().parent / "storage_rules_promtool.yaml"
+PROMTOOL_IMAGE = "prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c"
 
 EXPRESSION_UID = "__expr__"
 # Grafana's built-in fan-out datasource: the panel's targets each name a real one.
@@ -398,6 +404,32 @@ def test_storage_telemetry_alert_finds_each_zone_that_the_quota_alerts_cannot_di
         assert f"/ {quota}" in expr(uid), uid
     usage_zones = 'count by (zone, storage_class) (billing:object_storage_used_bytes:total{storage_class="STANDARD"})'
     assert f"{usage_zones} unless on (zone, storage_class) {quota}" in expr("coreweave-storage-telemetry-stale")
+
+
+def _storage_rules_as_prometheus_alerts() -> dict:
+    """Each coreweave-storage rule as a Prometheus alert: query A with the threshold of C."""
+    (group,) = [group for group in _load(ALERTING / "rules.yaml")["groups"] if group["name"] == "coreweave-storage"]
+    operators = {"gt": ">", "gte": ">="}
+    alerts = []
+    for rule in group["rules"]:
+        models = {node["refId"]: node["model"] for node in rule["data"]}
+        assert rule["condition"] == "C" and models["C"]["expression"] == "A", rule["uid"]
+        (condition,) = models["C"]["conditions"]
+        evaluator = condition["evaluator"]
+        expr = f"({models['A']['expr']}) {operators[evaluator['type']]} {evaluator['params'][0]}"
+        alerts.append({"alert": rule["title"], "expr": expr, "for": rule["for"]})
+    return {"groups": [{"name": group["name"], "rules": alerts}]}
+
+
+@pytest.mark.docker
+def test_storage_rules_fire_on_promtool_series(tmp_path: Path):
+    """Each storage rule fires only on the zone series that storage_rules_promtool.yaml expects."""
+    (tmp_path / "rules.yaml").write_text(yaml.safe_dump(_storage_rules_as_prometheus_alerts(), sort_keys=False))
+    shutil.copy(PROMTOOL_CASES, tmp_path / "test.yaml")
+    command = ["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}", "--volume", f"{tmp_path}:/work"]
+    command += ["--workdir", "/work", "--entrypoint", "promtool", PROMTOOL_IMAGE, "test", "rules", "test.yaml"]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=600, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_each_contact_point_posts_one_slack_message_with_the_environment_token():
