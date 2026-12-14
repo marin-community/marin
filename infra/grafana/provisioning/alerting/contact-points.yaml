@@ -15,7 +15,10 @@
 # warnings and the alerts that have no routing label. See policies.yaml.
 #
 # The bridge route /alerts/loom (Loom triage sessions) is not a receiver at this
-# time. Loom workload federation on CoreWeave comes back under ops#111.
+# time. Loom workload federation on CoreWeave comes back under ops#111. Then the
+# contact points route to /alerts/loom, and these native Slack receivers go: the
+# bridge posts the one Slack message for each alert, because the Loom session
+# needs its ts.
 apiVersion: 1
 
 # File provisioning does not delete receivers merely omitted from contactPoints.

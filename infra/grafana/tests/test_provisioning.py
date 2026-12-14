@@ -129,6 +129,23 @@ def test_egress_allowlist_admits_each_upstream_host():
     assert dns_names == https_names
 
 
+def test_image_build_starts_for_each_file_that_the_image_copies():
+    """A merge that changes an image input without a matching push path gives no new image."""
+    workflow = _load(ROOT.parents[1] / ".github" / "workflows" / "ops-docker-images.yaml")
+    paths = workflow[True]["push"]["paths"]  # YAML 1.1 reads the key `on` as True.
+    sources = [
+        source
+        for line in (ROOT / "Dockerfile").read_text().splitlines()
+        if line.startswith("COPY ") and "--from=" not in line
+        for source in line.split()[1:-1]
+    ]
+    for source in sources:
+        path = f"infra/grafana/{source}"
+        assert path in paths or any(
+            pattern.endswith("/**") and f"{path}/".startswith(pattern[:-2]) for pattern in paths
+        ), source
+
+
 def _rules() -> list[dict]:
     return [rule for group in _load(ALERTING / "rules.yaml")["groups"] for rule in group["rules"]]
 

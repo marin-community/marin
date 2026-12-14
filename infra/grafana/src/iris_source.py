@@ -4,12 +4,13 @@
 """The live Iris controller data the dashboard reads, as flat JSON rows.
 
 The bridge owns each query and its shape behind a fixed endpoint — the dashboard
-never sends raw SQL. ExecuteRawQuery is admin-only and works only because the marin
-controller runs null-auth (callers resolve to admin).
+never sends raw SQL. On CoreWeave, MARIN_IRIS_URL names the Iris hub
+(https://iris.oa.dev), and each call carries a Cloudflare Access service token.
+The hub gives Grafana the dashboard role. ExecuteRawQuery needs the admin role,
+so the hub rejects the ad-hoc query.
 
-The controller is reached by internal IP over Direct VPC egress, resolved from a GCE
-label and refreshed after a connection failure so a rebuilt controller is picked up
-without a restart. Calls carry no token (null-auth admits the VPC as admin).
+A target without iris_url resolves a GCE controller IP and resolves it again after
+a connection failure. No CoreWeave target uses that path.
 """
 
 import json

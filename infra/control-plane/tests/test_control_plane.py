@@ -188,7 +188,7 @@ def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
 
     iris_hub_sources = _allowed_ingress_sources_by_port(policies[IRIS_HUB_NAMESPACE])
     assert iris_hub_sources == {
-        IRIS_HUB_PORT: {"traefik", "loom", "iris-hub", "grafana"},
+        IRIS_HUB_PORT: {"traefik", "loom", "iris-hub"},
         ACME_HTTP01_SOLVER_PORT: {"traefik"},
     }
     assert "iris" not in iris_hub_sources[IRIS_HUB_PORT]

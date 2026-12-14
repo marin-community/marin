@@ -8,12 +8,21 @@ on:
   # to get evicted due to the "last N most recent images" retention policy.
   schedule:
     - cron: '0 2 * * 0'  # Weekly: Sundays at 2 AM UTC for Iris and finelog images
-  # A merge that changes Grafana builds only the Grafana image. The jobs for the
-  # other images run only on the manual and the scheduled triggers.
+  # A merge that changes a Grafana image input builds only the Grafana image. The
+  # jobs for the other images run only on the manual and the scheduled triggers.
+  # Keep these paths equal to the COPY sources in infra/grafana/Dockerfile.
   push:
     branches: [main]
     paths:
-      - 'infra/grafana/**'
+      - 'infra/grafana/Dockerfile'
+      - 'infra/grafana/entrypoint.sh'
+      - 'infra/grafana/nginx.conf'
+      - 'infra/grafana/pyproject.toml'
+      - 'infra/grafana/uv.lock'
+      - 'infra/grafana/src/**'
+      - 'infra/grafana/provisioning/**'
+      - 'infra/grafana/dashboards/**'
+      - 'infra/grafana/marin-infra-panel/**'
 
 permissions:
   contents: write
@@ -239,4 +248,4 @@ jobs:
             --tag "$image" \
             infra/grafana
           digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")"
-          echo "Pinned image: \`${image}@${digest}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Pinned image: \`${image}@${digest}\`" | tee -a "$GITHUB_STEP_SUMMARY"

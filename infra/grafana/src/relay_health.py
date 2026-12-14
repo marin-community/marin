@@ -93,12 +93,13 @@ def _relay_state(sender: RelaySenderStatus | None, namespace: str, now_ms: int) 
     status = next((status for status in sender.namespaces if status.namespace == namespace), None)
     if status is None:
         return "namespace_missing"
-    # A legacy local table publishes no object HEAD, so its sender always reports
-    # published_high_water 0. For that table, the forwarder sends rows from local
-    # durable segments, and the visible high-water mark is the forwarding target.
+    # A legacy local (version-0) table publishes no object HEAD, so its sender always
+    # reports published_high_water 0. For that table, the forwarder sends rows from
+    # local durable segments, and the visible high-water mark is the forwarding target.
     # The report does not give the table format. An object-backed table that has
     # not published its first HEAD also reports 0, so this check does not find
-    # that publication failure.
+    # that publication failure. Remove this case when no relay has a version-0
+    # table (#13280). Then a report of 0 means that the table did not publish.
     forwarding_target = status.published_high_water
     if forwarding_target == 0:
         forwarding_target = status.visible_high_water

@@ -693,12 +693,13 @@ causes. `severity=critical` routes to `ops-critical` (Slack `#marin-alerts`).
 matches the always-active `dashboard-only` mute timing: Grafana continues
 evaluating and displaying the alert, but creates no notification. Every rule
 sets explicit error and no-data behavior, and the alert endpoints return
-explicit zeros when healthy. Every rule alerts on invalid query results and
-other execution errors. Finelog alert endpoints convert only retryable service
-failures into valid non-firing results because `FinelogFleetUnhealthy` reports
-that shared failure. The CoreWeave storage rules stay normal when a successful
-query returns no data. A Prometheus API error fires them, but the daily headroom
-warning keeps its last state.
+explicit zeros when healthy. Each rule except the 3 CoreWeave quota rules
+alerts on invalid query results and other execution errors. Finelog alert
+endpoints convert only retryable service failures into valid non-firing results
+because `FinelogFleetUnhealthy` reports that shared failure. The CoreWeave
+storage rules stay normal when a successful query returns no data. A Prometheus
+API error fires only `CoreWeaveStorageTelemetryMissing`. The 3 quota rules keep
+their last state, so one API failure gives one warning.
 
 `FinelogSegmentBacklog` fires when a hub table's L0 segment count stays at or above
 `L0_SEGMENT_BACKLOG_THRESHOLD` in `src/segment_backlog.py` for 15 minutes. The bridge
@@ -862,21 +863,54 @@ owned by [`infra/control-plane`](../control-plane/README.md).
 The `grafana-image` job in `.github/workflows/ops-docker-images.yaml` builds the
 image from a clean checkout of `main`. It runs the image secret scan, then pushes
 `ghcr.io/marin-community/grafana:<short-sha>`. It starts on each push to `main`
-that changes `infra/grafana/**`, and it writes `image@digest` to the job summary.
-To deploy that image:
+that changes a file that the image copies (the `paths` list of the workflow).
+It prints `Pinned image: <image>@<digest>` in its log and its job summary. Most
+commits on `main` thus have no Grafana image.
 
-```bash
-export KUBECONFIG="${HOME}/.kube/coreweave-iris"
-SHA=$(git rev-parse --short origin/main)
-DIGEST=$(docker buildx imagetools inspect "ghcr.io/marin-community/grafana:$SHA" \
-  --format '{{json .Manifest.Digest}}' | tr -d '"')
-sed -i '' "s#image: ghcr.io/marin-community/grafana:.*#image: ghcr.io/marin-community/grafana:$SHA@$DIGEST#" \
-  infra/grafana/k8s/cw-us-east-02a.yaml
-kubectl --context marin-gpu_US-EAST-02A apply -f infra/grafana/k8s/cw-us-east-02a.yaml
-kubectl --context marin-gpu_US-EAST-02A -n grafana rollout status deploy/grafana --timeout=300s
-```
+To deploy:
 
-Then commit the new image pin in a pull request.
+1. Make sure that OpenBao has the 2 required secrets. Without them, the new pod
+   cannot start, and `strategy: Recreate` stops the old pod first.
+
+   ```bash
+   bao kv metadata get secret/grafana/cw-read-token >/dev/null
+   bao kv metadata get secret/grafana/coreweave-observe >/dev/null
+   ```
+
+2. Pin the image from the last successful `grafana-image` run on `main`, and
+   apply the manifest:
+
+   ```bash
+   export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+   RUN_ID=$(gh run list --workflow ops-docker-images.yaml --branch main --event push \
+     --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+   IMAGE=$(gh run view "$RUN_ID" --log \
+     | grep -oE 'ghcr\.io/marin-community/grafana:[0-9a-f]+@sha256:[0-9a-f]{64}' | head -1)
+   test -n "$IMAGE"
+   sed -i '' "s#image: ghcr.io/marin-community/grafana:.*#image: $IMAGE#" infra/grafana/k8s/cw-us-east-02a.yaml
+   kubectl --context marin-gpu_US-EAST-02A apply -f infra/grafana/k8s/cw-us-east-02a.yaml
+   kubectl --context marin-gpu_US-EAST-02A -n grafana rollout status deploy/grafana --timeout=300s
+   ```
+
+3. Wait 10 minutes (2 evaluations of the 5-minute rule groups). Then list each
+   rule whose last evaluation failed:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n grafana port-forward deploy/grafana 3000:8080 &
+   sleep 3
+   curl -sS http://localhost:3000/api/prometheus/grafana/api/v1/rules \
+     | jq -r '.data.groups[].rules[] | select(.health == "error") | "\(.name)\t\(.lastError)"'
+   kill %1
+   ```
+
+   The check passes when the output is empty. The 4 CoreWeave storage rules send
+   their PromQL to `observe.coreweave.com` with the live token. An error row for
+   a storage rule thus shows that the API rejected its query, for example a
+   subquery. The quota rules keep their last state on an error, so only this
+   check finds such a rejection. Do this check before the Slack token goes into
+   OpenBao. A `nodata` health is normal for the rules whose `noDataState` is `OK`.
+
+4. Commit the new image pin in a pull request.
 
 The Deployment uses `replicas: 1` and `strategy: Recreate` so alert evaluation
 never duplicates across parallel instances. Local SQLite state lives on an

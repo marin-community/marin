@@ -219,7 +219,8 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
     allow rules:
     - `openbao`: port 8200 only from control-plane callers, `cert-manager`, and `traefik`;
       port 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is never permitted.
-    - `iris-hub`: controller port 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
+    - `iris-hub`: controller port 10000 only from `traefik`, `loom`, and `iris-hub`. Grafana
+      reaches the hub through Cloudflare and `traefik`.
     - `finelog-hub`: port 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
     - `grafana`: ingress port 8080 only from `traefik`; default-deny egress. The
       CiliumNetworkPolicy `grafana-egress-allowlist` in `infra/grafana/k8s/cw-us-east-02a.yaml`
@@ -284,7 +285,6 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                             _namespace_peer(TRAEFIK_NAMESPACE),
                             _namespace_peer(LOOM_NAMESPACE),
                             _namespace_peer(IRIS_HUB_NAMESPACE),
-                            _namespace_peer(GRAFANA_NAMESPACE),
                         ],
                         "ports": [{"protocol": "TCP", "port": IRIS_HUB_PORT}],
                     }
