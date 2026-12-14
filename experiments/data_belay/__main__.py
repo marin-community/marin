@@ -519,7 +519,7 @@ class ArmData:
 
 
 def _arm_data(rung: str, candidate: str, seeds: list[int]) -> ArmData | None:
-    """What the candidate's runs at ``rung`` read; None for runs on the base mix alone."""
+    """What the candidate's runs at ``rung`` read; None for runs on the base mix alone or on a recipe."""
     mix = arm_mix([treatment_run_id(rung, candidate, s) for s in seeds])
     if mix is None:
         return None
@@ -530,7 +530,7 @@ def _arm_data(rung: str, candidate: str, seeds: list[int]) -> ArmData | None:
 def _data_line(rung: str, candidate: str, seeds: list[int]) -> str:
     arm = _arm_data(rung, candidate, seeds)
     if arm is None:
-        return f"data: {candidate} trains on the base mix alone"
+        return f"data: {candidate} trains on the base mix alone or on a recipe"
     share, cache, reading = arm.share, arm.cache, arm.reading
     return (
         f"data: {candidate} trained at a share of {share * 100:g}%: read {_tokens(reading.tokens)} tokens, "
