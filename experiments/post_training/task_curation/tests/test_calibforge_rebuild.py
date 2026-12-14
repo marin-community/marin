@@ -767,11 +767,10 @@ def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
             )
         ]
     )
-    (commands,) = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].dedicated.values()
-    assert commands == (
-        UV_INSTALL_COMMAND,
-        "uv venv /opt/verifier-deps/deps-dbae81a35bcd"
-        " && uv pip install --python /opt/verifier-deps/deps-dbae81a35bcd/bin/python"
+    (venv,) = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].dedicated.values()
+    assert venv.packages == ("pytest-json-ctrf==0.3.5", "pytest==8.4.1", "torch==2.5.1+cpu")
+    assert venv.install == (
+        f"uv venv {venv.prefix} && uv pip install --python {venv.python}"
         " --extra-index-url https://download.pytorch.org/whl/cpu"
-        " pytest-json-ctrf==0.3.5 pytest==8.4.1 torch==2.5.1+cpu",
+        " pytest-json-ctrf==0.3.5 pytest==8.4.1 torch==2.5.1+cpu"
     )

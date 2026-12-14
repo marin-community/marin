@@ -576,7 +576,8 @@ class BaseBake:
     commands: tuple[str, ...]
     task_venvs: Mapping[str, VerifierVenv]
     """Per-task dependency venvs (tb2 only); equal package sets share one venv."""
-    dedicated: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+    dedicated: Mapping[str, VerifierVenv] = MappingProxyType({})
+    """Per-task graded venvs that need their own image beside the shared bake."""
     """Per-task RUN commands for tasks whose graded venv needs its own image."""
 
 
@@ -609,7 +610,7 @@ class _BaseNeeds:
     system_packages: dict[str, str] = field(default_factory=dict)
     """Grade-time pins for tb2 graders that resolve the base's system python."""
     venvs: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
-    dedicated: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    dedicated: dict[str, VerifierVenv] = field(default_factory=dict)
     """Per-task bake RUN commands for venvs too heavy for the shared image."""
     needs_uv: bool = False
 
@@ -651,7 +652,7 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
             if packages:
                 venv = VerifierVenv(name=_venv_name(packages), packages=packages)
                 if any(package.partition("==")[0] in DEDICATED_IMAGE_PACKAGES for package in packages):
-                    base.dedicated[task.task_id] = (UV_INSTALL_COMMAND, venv.install)
+                    base.dedicated[task.task_id] = venv
                 else:
                     base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
             continue
@@ -1454,7 +1455,7 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
         base_ref = first.base_ref
         bake = bakes.get(base_ref)
         dedicated = bake.dedicated.get(path) if bake is not None else None
-        venv = bake.task_venvs.get(path) if bake is not None else None
+        venv = dedicated if dedicated is not None else (bake.task_venvs.get(path) if bake is not None else None)
         isolate = base_ref.startswith(TB2_BASE)
         try:
             rebuilt = rebuild_task(
@@ -1463,7 +1464,11 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             spec = lowered_task_spec(
                 path,
                 rebuilt.task_binary,
-                offline_bake=dedicated if dedicated is not None else (bake.commands if bake is not None else ()),
+                offline_bake=(
+                    (UV_INSTALL_COMMAND, dedicated.install)
+                    if dedicated is not None
+                    else (bake.commands if bake is not None else ())
+                ),
                 verifier_venv=venv,
                 isolate_verifier=isolate,
             )
