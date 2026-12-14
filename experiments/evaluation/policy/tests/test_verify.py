@@ -6,10 +6,12 @@
 from dataclasses import replace
 
 import pytest
+from evalrecords.policy_release import PolicyRelease, ReleasedRun, record_sha256
 from evalrecords.policy_runs import Verdict, json_differences
-from evalrecords.records import PromptFormat, RunStatus, evaluation_identity, read_record
+from evalrecords.records import PromptFormat, RunStatus, evaluation_identity
 from evalrecords.rollout_results import score_curated_record
 from marin.evaluation.dataset_evaluator import run_max_tokens
+from rigging.filesystem.factory import open_url as real_open_url
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import EvaluationCase, chat_item
 from taskcompendium.evaluation.selection import SelectionStatus, _context_decision
@@ -19,6 +21,7 @@ from taskcompendium.pipeline.models import RawRow
 from verifyit.spec import ExactSpec
 
 from experiments.evaluation.curated import selection_dataset
+from experiments.evaluation.policy.cli import _verify_released_record
 from experiments.evaluation.policy.identity import CheckoutState
 from experiments.evaluation.policy.plan import SubmitRun, plan_launch, record_model
 from experiments.evaluation.policy.schema import ComplianceThresholds
@@ -279,23 +282,22 @@ def test_curated_evaluation_identity_keeps_empty_tasks_key_before_and_after_scor
 
 
 def test_find_record_checks_later_prefixes_after_storage_error_and_fails_on_corrupt_json(qwen, tmp_path, monkeypatch):
-    class _FakeHttpError(Exception):
-        pass
-
     records = str(tmp_path / "records")
+    corrupt_records = tmp_path / "corrupt"
     planned = plan_for(qwen, {"aime24"}, records_prefix=records)["aime24"]
     record = write_policy_record(planned)
+    corrupt_file = corrupt_records / record.run_id / "record.json"
+    corrupt_file.parent.mkdir(parents=True)
+    corrupt_file.write_text("{not valid json")
 
-    def flaky_read(path: str):
-        if path.startswith("gs://forbidden/"):
+    def flaky_open(url: str, mode: str = "r", **kwargs):
+        if url.startswith("gs://forbidden/"):
             raise PermissionError("Forbidden")
-        if path.startswith("gs://expired/"):
-            raise _FakeHttpError("401 Invalid Credentials")
-        if path.startswith("gs://corrupt/"):
-            raise ValueError("Invalid JSON")
-        return read_record(path)
+        if url.startswith("gs://expired/"):
+            raise ValueError("Invalid token")
+        return real_open_url(url, mode, **kwargs)
 
-    monkeypatch.setattr("experiments.evaluation.policy.verify.read_record", flaky_read)
+    monkeypatch.setattr("experiments.evaluation.policy.verify.open_url", flaky_open)
     found, prefix = find_record(record.run_id, ("gs://forbidden/evals", "gs://expired/evals", records))
     assert found.run_id == record.run_id
     assert prefix == records
@@ -303,5 +305,37 @@ def test_find_record_checks_later_prefixes_after_storage_error_and_fails_on_corr
         find_record("missing-run", ("gs://forbidden/evals", "gs://expired/evals", records))
     assert "gs://forbidden/evals" in str(exc_info.value)
     assert "gs://expired/evals" in str(exc_info.value)
-    with pytest.raises(ValueError, match="Invalid JSON"):
-        find_record(record.run_id, ("gs://corrupt/evals", records))
+    with pytest.raises(ValueError):
+        find_record(record.run_id, (str(corrupt_records), records))
+
+
+def test_verify_released_record_rejects_pinned_run_from_wrong_prefix_or_stale_copy(qwen, tmp_path):
+    pinned_prefix = str(tmp_path / "pinned")
+    stale_prefix = str(tmp_path / "stale")
+    planned = plan_for(qwen, {"aime24"}, records_prefix=pinned_prefix)["aime24"]
+    good = write_policy_record(planned)
+    write_archive(good.results_path, EVALUATIONS["aime24"], context_window=qwen.serve.max_model_len)
+    stale_planned = plan_for(qwen, {"aime24"}, records_prefix=stale_prefix)["aime24"]
+    stale = write_policy_record(stale_planned, status=RunStatus.INFRA_FAILED, step_succeeded=False)
+    assert stale.run_id == good.run_id
+
+    manifest = PolicyRelease(
+        version=POLICY.version,
+        commit=HEAD_CHECKOUT.commit,
+        baselines=(qwen.name,),
+        runs=(
+            ReleasedRun(
+                model=qwen.name,
+                evaluation="aime24",
+                run_id=good.run_id,
+                records_prefix=pinned_prefix,
+                inputs_digest=planned.inputs_digest,
+                commit=HEAD_CHECKOUT.commit,
+                record_sha256=record_sha256(pinned_prefix, good.run_id),
+                archive_version="1",
+            ),
+        ),
+    )
+    assert _verify_released_record(manifest, good, pinned_prefix).verdict is Verdict.VALID
+    stale_check = _verify_released_record(manifest, stale, stale_prefix)
+    assert stale_check.verdict is Verdict.INVALID

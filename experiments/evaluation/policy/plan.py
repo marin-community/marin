@@ -173,7 +173,9 @@ def _incompatibility(model: ModelConfig, evaluation: EvaluationSelection) -> str
             )
             cap = min(run_cap, protocol_cap) if protocol_cap is not None else run_cap
             min_required = context_policy.output_budget.multiplier * context_policy.output_budget.minimum
-            if min_required > cap or min_required + context_policy.context_reserve >= effective_window:
+            if min_required > cap:
+                return f"output limit {min_required} exceeds reply cap {cap}"
+            if min_required + context_policy.context_reserve >= effective_window:
                 return f"output limit {min_required} does not fit in context {effective_window}"
         else:
             # Omit reply_token_budget's (served_window - 1) clamp so unset/full-window caps on

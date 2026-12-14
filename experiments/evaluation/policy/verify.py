@@ -20,10 +20,10 @@ from evalrecords.records import (
     RunStatus,
     evaluation_identity,
     model_identity,
-    read_record,
     record_path,
 )
 from evalrecords.rollout_results import score_curated_record
+from rigging.filesystem.factory import open_url
 from rigging.filesystem.storage_path import prefix_join
 
 from experiments.evaluation.launch import POLICY_RECORDS_PREFIXES
@@ -159,14 +159,15 @@ def find_record(run_id: str, prefixes: tuple[str, ...] = POLICY_RECORDS_PREFIXES
     read_errors: list[tuple[str, Exception]] = []
     for prefix in prefixes:
         try:
-            return read_record(record_path(prefix, run_id)), prefix
+            with open_url(record_path(prefix, run_id), "rb") as handle:
+                raw = handle.read()
         except FileNotFoundError:
             continue
-        except ValueError:
-            raise
         except Exception as error:
             logger.warning("Skipping unreadable records prefix %s for %s: %s", prefix, run_id, error)
             read_errors.append((prefix, error))
+            continue
+        return EvalRunRecord.model_validate_json(raw), prefix
     if read_errors:
         failed = ", ".join(f"{prefix} ({error})" for prefix, error in read_errors)
         raise FileNotFoundError(f"no record for {run_id} under {prefixes}; unreadable: {failed}") from read_errors[-1][1]
