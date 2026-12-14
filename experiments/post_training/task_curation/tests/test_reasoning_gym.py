@@ -194,6 +194,35 @@ def test_row_whose_reference_is_an_unevaluated_integral_is_rejected(recipe):
 
 @pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
 @pytest.mark.parametrize(
+    ("task_name", "index", "answer"),
+    [
+        # Entry 3 asks what Ava is to Eleanor. Ava is married to Eleanor's son, so Ava is Eleanor's daughter-in-law.
+        ("family_relationships", 3, "mother-in-law"),
+        # Entry 1 gives Susan's circle 5 women and James's 6, so Matilda has (5 - 1) + (6 - 1) + 1 = 10.
+        ("aiw", 1, "6"),
+    ],
+)
+def test_row_whose_generator_computes_a_wrong_reference_is_rejected(recipe, task_name, index, answer):
+    row = generated_row(task_name, index)
+    entry = row["entry"]
+    assert entry["answer"] == answer
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "wrong_reference")
+
+
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+@pytest.mark.parametrize(("task_name", "index", "answer"), [("family_relationships", 0, "brother"), ("aiw", 2, "6")])
+def test_other_family_relationships_and_aiw_rows_are_kept(recipe, task_name, index, answer):
+    row = generated_row(task_name, index)
+    entry = row["entry"]
+    assert entry["answer"] == answer
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
+    assert isinstance(result, TaskSpec | NormalizedTask)
+
+
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+@pytest.mark.parametrize(
     ("task_name", "comment"), [("intermediate_integration", "  # Integral"), ("polynomial_multiplication", "  # Poly")]
 )
 def test_reference_naming_the_class_only_in_a_comment_is_kept(recipe, task_name, comment):

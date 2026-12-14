@@ -265,9 +265,29 @@ JAILBREAK_POLICY_REQUIREMENTS = {
     ),
 }
 INVALID_REASONING_GYM_ROWS = {
-    "3fb53469-5bbd-4b76-b449-c0414766f760": (
-        "The stored tsumego move I10 captures no stones: the target white chain retains liberties I13 and J12"
-    )
+    # One tsumego entry under its rlvr1, rlvr2 and mopd uuids.
+    **dict.fromkeys(
+        (
+            "3fb53469-5bbd-4b76-b449-c0414766f760",
+            "2972c228-2726-4380-91d1-e707cabb5225",
+            "5c3835ec-bcea-400c-a0c1-32e87fe19fc1",
+        ),
+        "The stored tsumego move I10 captures no stones: the target white chain retains liberties I13 and J12",
+    ),
+    # One family_relationships entry under its rlvr1, rlvr2 and mopd uuids.
+    **dict.fromkeys(
+        (
+            "853fcbf6-5484-4620-92d9-422aa92febba",
+            "2d792eab-5635-4438-b4c6-0896e21f975f",
+            "898e656c-ee33-4947-bf28-79c5915e21b3",
+        ),
+        "The row asks what Elizabeth is to Lily and stores mother-in-law, Lily's relation to Elizabeth; Elizabeth is "
+        "married to Lily's son Harry, so she is Lily's daughter-in-law",
+    ),
+    "6fb6886c-3c12-44cf-8ef1-d6951e3f2560": (
+        "The row asks what Olivia is to Finn and stores father-in-law, Finn's relation to Olivia; Olivia is married to "
+        "Finn's son Harry, so she is Finn's daughter-in-law"
+    ),
 }
 INVALID_CODE_ROWS = {
     "2a48b444-3b6f-498c-ba55-b9d6be73a0ed": (

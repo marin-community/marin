@@ -12,7 +12,8 @@ wrong answer that earns full reward is also rejected.
 ``tasktrove-reasoning-gym`` uses ``ReasoningGymSpec`` to preserve fractional reward where applicable.
 Both run with the grader packages (``GRADER_PACKAGES``), including Marin's repairs to pinned scorers.
 Both also reject a row whose reference names a class that the repaired scorer scores 0, such as an
-``Integral`` the generator left unevaluated.
+``Integral`` the generator left unevaluated, and the ``family_relationships`` in-law and ``aiw``
+colleagues rows, whose references reasoning-gym computes wrongly up to 0.1.25.
 """
 
 import json
@@ -21,7 +22,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -99,6 +100,8 @@ TASKTROVE_CONFIG = "laion__nemotron-gym-reasoning-gym-v2"
 SCORER_TIMEOUT = 60.0
 ANSWER_FILE_NOTE = f"\nThe runtime writes your final assistant response to {DEFAULT_OUTPUT}."
 REWRITE_REASON = f"The grader reads the reply, which the runtime writes to {DEFAULT_OUTPUT}"
+INVERTED_IN_LAW_RELATIONSHIPS = frozenset({"mother-in-law", "father-in-law"})
+"""The only in-law relationships ``family_relationships`` generates up to 0.1.25."""
 
 GENERATED_RUBRIC = """
 Read the complete generated question and verify that every grid, rule, sequence, or example required to solve it is
@@ -266,6 +269,29 @@ def _task_solving_reference_defect(task_name: str, reference: str | None) -> Imp
     )
 
 
+def _wrong_reference_defect(task_name: str, metadata: Mapping[str, Any]) -> ImportRejection | None:
+    """Reject an entry whose reference reasoning-gym computes wrongly in every release up to 0.1.25.
+
+    ``family_relationships`` asks what person1 is to person2, but its in-law branch records person2's
+    relation to person1 (fixed by https://github.com/open-thought/reasoning-gym/pull/542). An ``aiw``
+    colleagues answer counts the female colleagues of only the first circle (fixed by
+    https://github.com/open-thought/reasoning-gym/pull/576); the metadata does not record the counts, so
+    every colleagues entry is rejected.
+    """
+    relationship = metadata.get("relationship")
+    if task_name == "family_relationships" and relationship in INVERTED_IN_LAW_RELATIONSHIPS:
+        return source_defect(
+            "wrong_reference",
+            f"The family_relationships reference {relationship!r} is person2's relation to person1, "
+            "but the question asks person1's relation to person2",
+        )
+    if task_name == "aiw" and metadata.get("task_type") == "colleagues":
+        return source_defect(
+            "wrong_reference", "The aiw colleagues reference counts the female colleagues of only the first circle"
+        )
+    return None
+
+
 def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     try:
         entry = row.data["entry"]
@@ -290,6 +316,8 @@ def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
         # The grader scores a blank reply 0, so a blank reference has no reply that earns full reward.
         return source_defect("invalid_entry", f"The {task_name} reference is blank")
     if rejection := _task_solving_reference_defect(task_name, entry["answer"]):
+        return rejection
+    if rejection := _wrong_reference_defect(task_name, entry["metadata"]):
         return rejection
     contract = {
         "task": task_name,
@@ -354,6 +382,8 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
         reference = extract_markdown_answer(reference) or reference
     if rejection := _task_solving_reference_defect(dataset, reference):
         return rejection
+    if rejection := _wrong_reference_defect(dataset, metadata):
+        return rejection
     package = verifyit_package(
         ReasoningGymSpec(dataset=dataset),
         (inline_resource("entry.json", json.dumps(data).encode()),),
@@ -409,7 +439,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     parts=GeneratedRows(GENERATOR_VERSION, EXCLUDED_GENERATORS, PYTHON_HASH_SEED, GENERATOR_PARTS),
                 ),
                 convert=convert_generated,
-                version="6",
+                version="7",
                 intended_use=IntendedUse.TRAIN,
                 rubric=GENERATED_RUBRIC,
                 controls=GENERATED_CONTROLS,
@@ -434,7 +464,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-reasoning-gym",
                 source=tasktrove_source(TASKTROVE_CONFIG),
                 convert=TaskTroveConverter(TASKTROVE_CONFIG, convert_tasktrove),
-                version="7",
+                version="8",
                 intended_use=IntendedUse.TRAIN,
                 rubric=TASKTROVE_RUBRIC,
                 controls=TASKTROVE_CONTROLS,
