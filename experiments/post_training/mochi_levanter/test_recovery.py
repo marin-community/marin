@@ -109,6 +109,11 @@ def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
     key = "model.embed_tokens.weight"
     with safe_open(destination / index[key], framework="flax") as shard:
         np.testing.assert_array_equal(shard.get_tensor(key), state.params.token_embed.astype("bfloat16"))
+    key = "model.layers.0.mlp.router.bias"
+    with safe_open(destination / index[key], framework="flax") as shard:
+        bias = shard.get_tensor(key)
+        assert bias.dtype == np.float32
+        np.testing.assert_array_equal(bias, state.params.stacked_blocks.stacked.mlp.router_bias[0])
     manifest = ModelManifest.model_validate_json((destination / MODEL_MANIFEST_FILENAME).read_text())
     assert set(index.values()) <= {entry.path for entry in manifest.files}
 

@@ -1293,6 +1293,11 @@ def command(
                 index = run_index_identity(
                     config, preset, table, provenance, user=username_segment(), control=bool(control)
                 )
+                if from_launcher and config["run"]["export_hf"] and config["skyrl"]["trainer"]["strategy"] == "levanter":
+                    revision = git_output(["rev-parse", "HEAD"], cwd=recipe.REPO_ROOT, timeout=4)
+                    if len(revision) != 40 or not revision.startswith(index.source_revision):
+                        raise click.BadParameter("Levanter export requires the full submission commit")
+                    index = index.model_copy(update={"source_revision": revision})
                 base_commit, base_version = _base_preset(_entry_module(entry_module), index)
                 index = index.model_copy(update={"base_commit": base_commit, "base_preset_version": base_version})
                 context.meta["rl_index"] = index

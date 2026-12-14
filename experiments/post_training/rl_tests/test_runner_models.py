@@ -757,6 +757,7 @@ def test_levanter_plans_use_big_mochi_without_goedel(
     task_spec = recipe["environment"]["task_sessions"]["task_spec"]
     assert task_spec["by_dataset"]["smartie-calibforge-rebuilt"]["max_turns"] == generator["max_turns"] == 128
     buffer = trainer["rollout_buffer"]
+    assert buffer["batch_policy"] == "full_batch" and buffer["max_staleness_steps"] == 3
     groups = buffer["groups_per_family"]
     assert set(groups) == counts.keys()
     assert "goedel" not in groups

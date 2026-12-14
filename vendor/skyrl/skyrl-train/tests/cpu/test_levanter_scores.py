@@ -13,9 +13,9 @@ from skyrl_train.config.utils import get_default_config
 from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.response_topk import select_response_topk
+from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.inference_engines.vllm.route_capture import response_routes
 from skyrl_train.rollouts.buffer import RolloutGroup
-from skyrl_train.rollouts.context import RolloutRequestSpec
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import _model_turn
 from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
@@ -91,7 +91,7 @@ def test_retry_preserves_natural_topk_routes_and_policy_steps_through_group_admi
         _model_turn(
             DirectModelClient(engine),
             ModelRequest(messages=(), options={}, prompt_token_ids=(1, 2)),
-            sampling_params=RolloutRequestSpec.from_config(config).sampling_params,
+            sampling_params=get_sampling_params_for_backend(config.generator.backend, config.generator.sampling_params),
             max_context_length=4,
             max_prompt_length=2,
             chat_template_kwargs={},

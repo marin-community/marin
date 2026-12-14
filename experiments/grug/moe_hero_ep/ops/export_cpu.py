@@ -50,6 +50,7 @@ from experiments.grug.moe_hero_ep.weights import (
 logger = logging.getLogger(__name__)
 BF16_BYTES = 2
 EXPERT_PATH = "/expert_mlp/"
+ROUTER_BIAS_PATH = "stacked_blocks/stacked/mlp/router_bias"
 DEFAULT_READ_HOST_BUDGET_BYTES = 96 * 1024**3
 DEFAULT_EXPORT_HOST_BUDGET_BYTES = 32 * 1024**3
 
@@ -107,7 +108,7 @@ class CpuCheckpointWeights:
     source block. This reader is called serially by the export's main thread.
     """
 
-    def __init__(self, config: CpuExportConfig):
+    def __init__(self, config: CpuExportConfig, *, use_stored_router_bias: bool = False):
         validate_checkpoint_metadata(config.checkpoint, config.metadata_digest)
         if not (StoragePath(config.checkpoint) / "manifest.ocdbt").exists():
             raise ValueError("CPU export requires an OCDBT checkpoint")
@@ -137,8 +138,8 @@ class CpuCheckpointWeights:
                 raise ValueError(f"Checkpoint array must have a zero origin: {path}")
         parent = self.weight_path.rpartition("/")[0]
         pending_path = f"{parent}/{PENDING_QB_BETAS_KEY}" if parent else PENDING_QB_BETAS_KEY
-        self.pending = self._open(pending_path)
-        if tuple(self.pending.shape) != (config.model.num_layers, config.model.num_experts):
+        self.pending = None if use_stored_router_bias else self._open(pending_path)
+        if self.pending is not None and tuple(self.pending.shape) != (config.model.num_layers, config.model.num_experts):
             raise ValueError("Pending router-bias shape differs from model config")
         self.ordinary_bytes, largest_block = _source_cache_bytes(
             {
@@ -187,17 +188,24 @@ class CpuCheckpointWeights:
     def _load_ordinary(self) -> dict[str, np.ndarray]:
         if self._ordinary is None:
             self._ordinary = {
-                path: self._read_bf16(store) for path, store in self.stores.items() if EXPERT_PATH not in path
+                path: self._read_bf16(store)
+                for path, store in self.stores.items()
+                if EXPERT_PATH not in path and path != ROUTER_BIAS_PATH
             }
+            pending = self.pending
+            store = self.stores[ROUTER_BIAS_PATH] if pending is None else pending
+            size = math.prod(store.shape) * np.dtype(store.dtype.numpy_dtype).itemsize
+            record_transfer(size, self.config.checkpoint)
+            self.read_bytes += size
+            if pending is None:
+                self._ordinary[ROUTER_BIAS_PATH] = ts.cast(store, ts.float32).read().result()
+                return self._ordinary
             # Match apply_qb_betas: use float32 centering before the BF16 cast.
-            pending_bytes = math.prod(self.pending.shape) * np.dtype(self.pending.dtype.numpy_dtype).itemsize
-            record_transfer(pending_bytes, self.config.checkpoint)
-            self.read_bytes += pending_bytes
-            pending = self.pending.read().result()
+            pending_bias = pending.read().result()
             with jax.default_device(jax.devices("cpu")[0]):
-                bias = -jnp.asarray(pending, dtype=jnp.float32)
+                bias = -jnp.asarray(pending_bias, dtype=jnp.float32)
                 bias = bias - jnp.mean(bias, axis=-1, keepdims=True)
-                self._ordinary["stacked_blocks/stacked/mlp/router_bias"] = np.asarray(bias.astype(jnp.bfloat16))
+                self._ordinary[ROUTER_BIAS_PATH] = np.asarray(bias.astype(jnp.bfloat16))
         return self._ordinary
 
     def _weight(self, spec: InferenceWeightSpec) -> np.ndarray:
@@ -233,7 +241,10 @@ class CpuCheckpointWeights:
 
     def shapes(self) -> dict[str, jax.ShapeDtypeStruct]:
         return {
-            name: jax.ShapeDtypeStruct(spec.output_shape(tuple(self.stores[spec.path].shape)), jnp.bfloat16)
+            name: jax.ShapeDtypeStruct(
+                spec.output_shape(tuple(self.stores[spec.path].shape)),
+                jnp.float32 if self.pending is None and spec.path == ROUTER_BIAS_PATH else jnp.bfloat16,
+            )
             for name, spec in self.specs.items()
         }
 
@@ -246,7 +257,7 @@ class CpuCheckpointWeights:
         return min((spec.path, int(spec.layer_index)) for spec in experts)
 
 
-def export(config: CpuExportConfig, *, accept_completed: bool = False) -> None:
+def export(config: CpuExportConfig, *, accept_completed: bool = False, use_stored_router_bias: bool = False) -> None:
     """Export the checkpoint or accept a matching committed manifest on retry."""
     hf_config = bf16_hf_config(config.model)
     encoded = draccus.encode(config)
@@ -256,6 +267,8 @@ def export(config: CpuExportConfig, *, accept_completed: bool = False) -> None:
         "config": artifact_config(encoded),
         "hf_config": hf_config,
     }
+    if use_stored_router_bias:
+        request["router_bias"] = "stored-float32"
     try:
         resume = prepare_export(config.destination, request)
     except FileExistsError:
@@ -265,7 +278,7 @@ def export(config: CpuExportConfig, *, accept_completed: bool = False) -> None:
         if json.loads(manifest.read_text()).get("export_id") != digest(request):
             raise FileExistsError(f"Completed export differs from the selected checkpoint: {manifest}") from None
         return
-    reader = CpuCheckpointWeights(config)
+    reader = CpuCheckpointWeights(config, use_stored_router_bias=use_stored_router_bias)
     shapes = reader.shapes()
     shards, _ = _shard_hf_checkpoint(shapes, max_shard_size=DEFAULT_MAX_SHARD_SIZE)
     ordered = dict(sorted(shards.items(), key=lambda item: reader.shard_order(tuple(item[1]))))

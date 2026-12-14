@@ -46,7 +46,11 @@ def export_checkpoint(
         or learner["model"] != digest(draccus.encode(model))
     ):
         raise ValueError(f"Checkpoint does not contain the requested Mochi model at step {step}: {checkpoint}")
-    export(CpuExportConfig(checkpoint, digest(metadata), model, destination, revision), accept_completed=True)
+    export(
+        CpuExportConfig(checkpoint, digest(metadata), model, destination, revision),
+        accept_completed=True,
+        use_stored_router_bias=True,
+    )
     root = StoragePath(destination)
     shards = json.loads((root / MANIFEST_FILENAME).read_text())["shards"]
     files = [ModelManifestFile(path=shard["filename"], size=shard["bytes"], sha256=shard["sha256"]) for shard in shards]

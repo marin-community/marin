@@ -11,11 +11,11 @@ from pathlib import Path
 
 import numpy as np
 import ray
-from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
+from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, learner_attempt_root
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import RayTeardownOwner
 from omegaconf import DictConfig, OmegaConf
-from skyrl_train.checkpoint_listing import cleanup_old_checkpoints
+from skyrl_train.checkpoint_listing import best_checkpoint_step, cleanup_old_checkpoints, periodic_checkpoint_steps
 from skyrl_train.entrypoints.main_base import TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT, BasePPOExp, run_ray_driver
 from skyrl_train.hf_export import protected_hf_export_steps
 from skyrl_train.io import io
@@ -23,7 +23,6 @@ from skyrl_train.telemetry import critical_phase
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.utils import Timer
 
-from experiments.post_training.mochi_levanter.checkpoint_paths import learner_attempt_root
 from experiments.post_training.mochi_levanter.monitoring import policy_metrics
 from experiments.post_training.mochi_levanter.replay_online import (
     CONTEXT_LENGTH,
@@ -239,9 +238,15 @@ class MochiTrainer(RayPPOTrainer):
 
     def _cleanup_old_checkpoints(self, step: int) -> None:
         # The native checkpoint is shared S3 storage, so no per-host deletion RPCs are needed.
-        if self.cfg.trainer.max_ckpts_to_keep > 0:
-            root = self.cfg.trainer.ckpt_path
-            cleanup_old_checkpoints(root, self.cfg.trainer.max_ckpts_to_keep, protected_hf_export_steps(root))
+        trainer = self.cfg.trainer
+        if trainer.max_ckpts_to_keep < 0:
+            return
+        root = trainer.ckpt_path
+        protected = protected_hf_export_steps(root)
+        if best := best_checkpoint_step(root):
+            protected.add(best)
+        protected.update(periodic_checkpoint_steps(root, trainer.get("checkpoint_keep_every"), step))
+        cleanup_old_checkpoints(root, trainer.max_ckpts_to_keep, protected, latest_step=step)
 
     async def _teardown_model_workers(self) -> None:
         try:

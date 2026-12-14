@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,7 @@ from cloud.iris.submission import submission_client
 from marinskyrl.checkpoint_paths import (
     GLOBAL_STEP_PREFIX,
     POLICY_CHECKPOINT_SUBDIRECTORY,
+    learner_attempt_root,
     policy_export_path,
     selected_export_checkpoint,
 )
@@ -221,12 +223,11 @@ def checkpoint_export_launch_config(
 
 
 def write_checkpoint_export_config(
-    training_config_path: Path,
+    training_config: DictConfig,
     request: HFExportRequest,
     spec: ExportJobSpec,
 ) -> Path:
     """Write one temporary config-only export document for the Iris CLI boundary."""
-    training_config = load_launch_config(training_config_path)
     config = checkpoint_export_launch_config(training_config, request, spec)
     content = OmegaConf.to_yaml(config, resolve=True).encode()
     digest = hashlib.sha256(content).hexdigest()[:16]
@@ -263,9 +264,11 @@ def _with_checkpoint_export_config(
     training_config_path: Path,
     spec: ExportJobSpec,
 ) -> ExportJobSpec:
-    if spec.strategy == "levanter":
-        return replace(spec, launch_config_path=str(training_config_path))
-    launch_config_path = write_checkpoint_export_config(training_config_path, spec.request, spec)
+    training = load_launch_config(training_config_path)
+    strategy = str(training.skyrl.trainer.strategy)
+    if strategy == "levanter":
+        return replace(spec, launch_config_path=str(training_config_path), strategy=strategy)
+    launch_config_path = write_checkpoint_export_config(training, spec.request, spec)
     return replace(spec, launch_config_path=str(launch_config_path))
 
 
@@ -429,8 +432,6 @@ def _run_export(spec: ExportJobSpec, command: list[str]) -> None:
 def _run_levanter_export(spec: ExportJobSpec, command: list[str]) -> None:
     import torch  # noqa: PLC0415 - keep launcher imports Torch-free
 
-    from experiments.post_training.mochi_levanter.checkpoint_paths import learner_attempt_root  # noqa: PLC0415
-
     assert spec.launch_config_path is not None and spec.cluster_config is not None
     training = load_launch_config(Path(spec.launch_config_path))
     request = spec.request
@@ -441,12 +442,13 @@ def _run_levanter_export(spec: ExportJobSpec, command: list[str]) -> None:
     policy = join_resource_path(request.checkpoint_path, POLICY_CHECKPOINT_SUBDIRECTORY)
     writer = learner_attempt_root(policy, saved["config"]["runtime"]["attempt_id"])
     model = training.inputs.model
+    revision = _levanter_export_revision(training)
     argv = [
         *command,
         "--checkpoint", join_resource_path(writer, f"step-{request.step}"),
         "--destination", policy_export_path(request.export_path, request.step),
         "--step", str(request.step),
-        "--revision", str(training.run.index.source_revision),
+        "--revision", revision,
         "--tokenizer-uri", str(model.tokenizer_uri),
         "--tokenizer-revision", str(model.tokenizer_revision),
     ]
@@ -461,7 +463,7 @@ def _run_levanter_export(spec: ExportJobSpec, command: list[str]) -> None:
             entrypoint=Entrypoint.from_command(*argv),
             task_image=IRIS_TASK_IMAGE,
             resources=ResourceSpec(cpu=16, memory="192GiB", disk="64GiB"),
-            environment=EnvironmentSpec(env_vars={"JAX_PLATFORMS": "cpu"}),
+            environment=EnvironmentSpec(env_vars={"JAX_PLATFORMS": "cpu"}, setup_scripts=[]),
             constraints=[cluster_pin] if cluster_pin is not None else [],
             max_retries_failure=1,
             max_task_failures=1,
@@ -469,6 +471,8 @@ def _run_levanter_export(spec: ExportJobSpec, command: list[str]) -> None:
             timeout=Duration.from_seconds(spec.timeout),
         )
         print(f"[export-hf] CPU Levanter export: {job.job_id}", flush=True)
+        if spec.no_wait:
+            return
         try:
             status = job.wait(timeout=spec.timeout, raise_on_failure=False)
         except BaseException:
@@ -572,7 +576,6 @@ def _export_job_spec(training_config: DictConfig, request: HFExportRequest) -> E
         memory=str(allocation.memory),
         disk=str(allocation.disk),
         allocation_gpus_per_node=int(allocation.gpus_per_node),
-        strategy=str(training_config.skyrl.trainer.strategy),
     )
 
 
@@ -591,11 +594,20 @@ def validate_checkpoint_export(training_config: DictConfig) -> None:
         model = training_config.inputs.model
         if not model.tokenizer_uri or not model.tokenizer_revision:
             raise ValueError("Levanter checkpoint export requires a pinned tokenizer")
+        if training_config.run.get("index") is not None:
+            _levanter_export_revision(training_config)
         return
     step = training_config.skyrl.trainer.max_steps
     request = _training_export_request(training_config, step if step is not None else 0)
     export = checkpoint_export_launch_config(training_config, request, _export_job_spec(training_config, request))
     validate_launch_config(export)
+
+
+def _levanter_export_revision(training_config: DictConfig) -> str:
+    revision = str(OmegaConf.select(training_config, "run.index.source_revision", default=""))
+    if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
+        raise ValueError("Levanter export requires the full source revision in the training launch")
+    return revision
 
 
 def _print_export_command(spec: ExportJobSpec, command: list[str]) -> None:

@@ -39,6 +39,7 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from skyrl_train.utils.tracking import Tracking
     from skyrl_train.weight_sync.expert_block.driver import ExpertBlockSync, SyncTimings
     from skyrl_train.workers.worker import PPORayActorGroup
+    from tests.cpu.task_specs import lowered_task, task_input, text_task
 
     from experiments.post_training.mochi_levanter.restart import RestartInjected, RestartTrainer
 else:
@@ -147,7 +148,9 @@ async def _attempt(root: Path, attempt: str, *, completed: int = 1):
         cfg.generator.expert_block_sync.verify = True
         cfg.trainer.algorithm.resolved_group_advantage = invariant.to_config()
 
-    dataset = _Dataset({"uid": f"task-{i}"} for i in range(8))
+    dataset = _Dataset(
+        {"uid": uid, "input": task_input(lowered_task(text_task(uid)))} for uid in (f"task-{i}" for i in range(8))
+    )
     loader = PromptLoader(
         dataset,
         SeededPasses(len(dataset), seed=0, shuffle=False),
@@ -193,9 +196,10 @@ async def _attempt(root: Path, attempt: str, *, completed: int = 1):
         RolloutContentPolicy(
             GroupAdmissionPolicy(invariant, rollout_logprobs_required=False), GroupSelectionPolicy(None)
         ),
-        SimpleNamespace(request=lambda prompt, step: None),
         SimpleNamespace(run_task=run_task),
         ObjectStorePayloads(str(root / "payloads" / attempt)),
+        samples_per_prompt=2,
+        sampling_params={},
         rollout_spans=False,
     )
     policy = _Policy()

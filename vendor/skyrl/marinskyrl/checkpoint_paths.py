@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import dataclass
+from urllib.parse import quote
 
 from rigging.filesystem.storage_path import StoragePath
 
@@ -23,6 +24,13 @@ def read_latest_checkpoint_step(checkpoint_root: str | StoragePath) -> int:
 def policy_export_path(export_root: str, global_step: int) -> str:
     """Return the durable policy export path for one trainer step."""
     return join_resource_path(export_root, f"{GLOBAL_STEP_PREFIX}{global_step}", POLICY_CHECKPOINT_SUBDIRECTORY)
+
+
+def learner_attempt_root(policy_dir: str, attempt_id: str) -> str:
+    """Locate the native Levanter policy written by one attempt."""
+    if not attempt_id:
+        raise ValueError("Native checkpoints require a SkyRL attempt ID")
+    return join_resource_path(policy_dir, f"attempt-{quote(attempt_id, safe='')}")
 
 
 def checkpoint_scores_path(run_output: str | StoragePath) -> StoragePath:
