@@ -36,16 +36,17 @@ from experiments.data_belay.prepare import (
 )
 from experiments.data_belay.results import (
     CHOICE_DIR,
-    CONTROL_SEEDS,
     DILUTION_REFERENCE_SOURCES,
     REFERENCE_SEEDS,
     WANDB_PROJECT,
+    arm_label,
     arm_metrics,
     arm_mix,
     arm_share,
-    control_run_id,
+    control_run_ids,
     dilution_arm,
     dilution_references,
+    label_accelerator,
     run_exists,
     run_scored,
     treatment_run_id,
@@ -107,12 +108,6 @@ def train_command(rung: str, run_id: str, flags: list[str], seed: int, accelerat
         *("--accelerator", accelerator.value, "--submit"),
         *("--target-cluster", TRAIN_CLUSTERS[accelerator], "--priority", BAND),
     ]
-
-
-def arm_label(label: str, accelerator: Accelerator) -> str:
-    """The run label of an arm on ``accelerator``. H100 runs keep the label; GB200 runs add ``-gb200``, so that
-    `report --candidate <label>-gb200` judges them as an arm of their own."""
-    return label if accelerator is Accelerator.H100 else f"{label}-{accelerator.value.lower()}"
 
 
 def _iris_job(job_name: str, resources: tuple[str, ...], module_args: list[str], tracking_flags: list[str]) -> list[str]:
@@ -415,7 +410,7 @@ def report(rung: str, candidate: str, seeds: str, against: str | None) -> None:
     baseline_name = against or "control"
     configure_coreweave_s3()
     choice_root = _choice_root()
-    limits = harm_limits(_control_values(choice_root, HARM_LIMIT_RUNG))
+    limits = harm_limits(_control_values(choice_root, HARM_LIMIT_RUNG, label_accelerator(candidate)))
     result, against_dilution = _rung_result(choice_root, rung, candidate, seed_list, against, limits)
     harm_name = "dilution" if against_dilution else baseline_name
     click.echo(f"{candidate} against {baseline_name} at {rung}: {result.verdict}")
@@ -490,6 +485,12 @@ def _rung_result(
     choice_root: str, rung: str, candidate: str, seeds: list[int], against: str | None, limits: dict[str, float]
 ) -> tuple[RungResult, bool]:
     """The candidate's result at ``rung``, and whether its harm is against the dilution references."""
+    accelerator = label_accelerator(candidate)
+    if against is not None and label_accelerator(against) is not accelerator:
+        raise click.ClickException(
+            f"{candidate} trained on {accelerator} and {against} on {label_accelerator(against)}; "
+            "compare arms on one accelerator"
+        )
     baseline_ids, treatment_ids = _arm_run_ids(rung, candidate, seeds, against)
     share = arm_share(treatment_ids)
     # Against another candidate, both arms give up the same share of the base mix, so the harm is against it too.
@@ -501,7 +502,8 @@ def _rung_result(
     if against is None:
         require_dilution_references(candidate, share, rung)
     dilution = dilution_arm(choice_root, rung, candidate, share) if against is None else None
-    baseline, treatment = arm_metrics(choice_root, rung, baseline_ids), arm_metrics(choice_root, rung, treatment_ids)
+    baseline = arm_metrics(choice_root, rung, accelerator, baseline_ids)
+    treatment = arm_metrics(choice_root, rung, accelerator, treatment_ids)
     return judge(baseline, treatment, limits, dilution), dilution is not None
 
 
@@ -530,7 +532,7 @@ def reference_commands(share: float) -> list[list[str]]:
 def _arm_run_ids(rung: str, candidate: str, seeds: list[int], against: str | None) -> tuple[list[str], list[str]]:
     """Run ids of the baseline arm (the shared control, or ``against``) and of the candidate at ``rung``."""
     if against is None:
-        baseline = [control_run_id(rung, s) for s in CONTROL_SEEDS[rung]]
+        baseline = control_run_ids(rung, label_accelerator(candidate))
     else:
         baseline = [treatment_run_id(rung, against, s) for s in seeds]
     return baseline, [treatment_run_id(rung, candidate, s) for s in seeds]
@@ -538,10 +540,12 @@ def _arm_run_ids(rung: str, candidate: str, seeds: list[int], against: str | Non
 
 @cli.command()
 @click.option("--rung", type=click.Choice(DATA_BELAY_RUNGS), required=True)
-def noise(rung: str) -> None:
-    """Seed spread of the control's group values, and the harm limits it sets; `report` uses those of the d512 rung."""
+@click.option("--accelerator", type=click.Choice([a.value for a in Accelerator]), required=True)
+def noise(rung: str, accelerator: str) -> None:
+    """Seed spread of the control's group values on ``accelerator``, and the harm limits it sets; `report` uses those
+    of the d512 rung."""
     configure_coreweave_s3()
-    control = _control_values(_choice_root(), rung)
+    control = _control_values(_choice_root(), rung, Accelerator(accelerator))
     limits = harm_limits(control)
     click.echo("| group | mean | seed SD | SD / mean | harm limit |")
     click.echo("|---|---:|---:|---:|---:|")
@@ -551,9 +555,9 @@ def noise(rung: str) -> None:
         click.echo(f"| {group} | {mean:.4f} | {sd:.4f} | {sd / mean:.3%} | {limits[group]:.2%} |")
 
 
-def _control_values(choice_root: str, rung: str) -> dict[str, list[float]]:
-    """Each group's value on each of the shared control's seeds at ``rung``."""
-    return arm_metrics(choice_root, rung, [control_run_id(rung, s) for s in CONTROL_SEEDS[rung]])
+def _control_values(choice_root: str, rung: str, accelerator: Accelerator) -> dict[str, list[float]]:
+    """Each group's value on each of the shared control's seeds on ``accelerator`` at ``rung``."""
+    return arm_metrics(choice_root, rung, accelerator, control_run_ids(rung, accelerator))
 
 
 if __name__ == "__main__":

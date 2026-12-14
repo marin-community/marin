@@ -15,6 +15,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from experiments.data_belay.judge import CHOICE_METRIC_PREFIX, GROUP_METRICS, group_values
+from experiments.grug.fast_track.launch import Accelerator
 
 # W&B projects of the runs, in lookup order. New runs log to the first. The runs of the Datakit sweep (#11582), which
 # include the shared control and the dilution references, are in the second.
@@ -23,12 +24,17 @@ WANDB_PROJECT = "belay-data"
 WANDB_PROJECTS = (f"{WANDB_ENTITY}/{WANDB_PROJECT}", f"{WANDB_ENTITY}/marin_moe")
 # Run ids start with this, apart from the runs that trained the Belay `vanilla` model.
 RUN_PREFIX = "dbelay-main"
-# Seeds of the shared control runs at each rung; every candidate at the rung is compared with all of them.
-CONTROL_SEEDS = {"d512": (0, 1, 2, 3, 4, 5), "d768": (0, 1, 2), "d1024": (0, 1, 2)}
+# Seeds of the shared control runs on each accelerator at each rung; every candidate on the accelerator at the rung is
+# compared with all of them. Each accelerator has its own controls: at d1024, CRUXEval-O is 4.4% lower on GB200.
+CONTROL_SEEDS = {
+    Accelerator.H100: {"d512": (0, 1, 2, 3, 4, 5), "d768": (0, 1, 2), "d1024": (0, 1, 2)},
+    Accelerator.GB200: {"d512": (20, 21, 22, 23, 24, 25), "d768": (0, 1, 2), "d1024": (0, 1, 2)},
+}
 # Candidates whose text no eval measures, in scripts the English evals do not share: Japanese web text (ClimbLab) and
 # Chinese, Thai and Arabic PDFs (FinePDFs), from the Datakit. Their cost against the control is what giving a
 # candidate that share of the base mix costs on its own, and the judge measures harm against them. Keyed by the share
-# that their runs trained at, which a candidate's runs must match.
+# that their runs trained at, which a candidate's runs must match. The H100 labels: a GB200 candidate is judged against
+# the references' GB200 runs (`arm_label`).
 DILUTION_REFERENCES = {
     0.2: (
         "dk-climblab-ja-p20-cb41c3",
@@ -73,8 +79,23 @@ class TaskScore:
     questions: int
 
 
-def control_run_id(rung: str, seed: int) -> str:
-    return f"{RUN_PREFIX}-{rung}-control-s{seed}"
+def arm_label(label: str, accelerator: Accelerator) -> str:
+    """The run label of an arm on ``accelerator``. H100 runs keep the label; GB200 runs add ``-gb200``, so that
+    `report --candidate <label>-gb200` judges them as an arm of their own."""
+    return label if accelerator is Accelerator.H100 else f"{label}-{accelerator.value.lower()}"
+
+
+def label_accelerator(label: str) -> Accelerator:
+    """The accelerator of an arm's runs, from the suffix that `arm_label` gives its label."""
+    return next(
+        (a for a in Accelerator if a is not Accelerator.H100 and label.endswith(f"-{a.value.lower()}")),
+        Accelerator.H100,
+    )
+
+
+def control_run_ids(rung: str, accelerator: Accelerator) -> list[str]:
+    """The shared control's runs on ``accelerator`` at ``rung``."""
+    return [treatment_run_id(rung, arm_label("control", accelerator), seed) for seed in CONTROL_SEEDS[accelerator][rung]]
 
 
 def treatment_run_id(rung: str, candidate: str, seed: int) -> str:
@@ -169,17 +190,20 @@ def run_metrics(choice_root: str, run_id: str) -> dict[str, float]:
     return metrics_from(run.summary, parse_scores(StoragePath(path).read_text()))
 
 
-def arm_metrics(choice_root: str, rung: str, run_ids: list[str]) -> dict[str, list[float]]:
-    """Per-group value of each run of one arm at ``rung``, in ``run_ids`` order."""
-    controls = [run_metrics(choice_root, control_run_id(rung, seed)) for seed in CONTROL_SEEDS[rung]]
+def arm_metrics(choice_root: str, rung: str, accelerator: Accelerator, run_ids: list[str]) -> dict[str, list[float]]:
+    """Per-group value of each run of one arm on ``accelerator`` at ``rung``, in ``run_ids`` order."""
+    controls = [run_metrics(choice_root, run_id) for run_id in control_run_ids(rung, accelerator)]
     control_means = {key: statistics.fmean(c[key] for c in controls) for key in controls[0]}
     per_run = [group_values(run_metrics(choice_root, run_id), control_means) for run_id in run_ids]
     return {group: [values[group] for values in per_run] for group in GROUP_METRICS}
 
 
 def dilution_references(candidate: str, share: float) -> tuple[str, ...]:
-    """The dilution references that ``candidate``, whose runs trained at ``share``, is judged against."""
-    return tuple(ref for ref in DILUTION_REFERENCES.get(share, ()) if ref != candidate)
+    """The labels of the dilution references that ``candidate``, whose runs trained at ``share``, is judged against:
+    their runs on the candidate's accelerator."""
+    accelerator = label_accelerator(candidate)
+    refs = (arm_label(ref, accelerator) for ref in DILUTION_REFERENCES.get(share, ()))
+    return tuple(ref for ref in refs if ref != candidate)
 
 
 def dilution_arm(choice_root: str, rung: str, candidate: str, share: float) -> dict[str, list[float]] | None:
@@ -200,5 +224,9 @@ def dilution_arm(choice_root: str, rung: str, candidate: str, share: float) -> d
     for ref in refs:
         if (ref_share := arm_share([treatment_run_id(rung, ref, s) for s in REFERENCE_SEEDS])) != share:
             raise ValueError(f"dilution reference {ref} trained at a share of {ref_share:g} at {rung}, not {share:g}")
-    arms = [arm_metrics(choice_root, rung, [treatment_run_id(rung, ref, s) for s in REFERENCE_SEEDS]) for ref in refs]
+    accelerator = label_accelerator(candidate)
+    arms = [
+        arm_metrics(choice_root, rung, accelerator, [treatment_run_id(rung, ref, s) for s in REFERENCE_SEEDS])
+        for ref in refs
+    ]
     return {group: [statistics.fmean(arm[group]) for arm in arms] for group in GROUP_METRICS}

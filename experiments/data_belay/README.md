@@ -46,8 +46,11 @@ uv run data-belay report --rung d512 --candidate <filtered label> --against <unf
 `train` launches `experiments.grug.fast_track.launch --dense` at Iris priority `batch`: on one 8×H100 node of
 `cw-us-east-02a`, or with `--accelerator GB200` on one 4×GB200 node of `cw-us-east-08a`. The two clusters share the
 `MARIN_PREFIX`, and a run trains the same steps and batch on either. A GB200 run's label ends in `-gb200`, so
-`report --candidate <label>-gb200` judges it as its own arm; at the same seeds, a GB200 arm read `no gain` against its
-H100 arm, with Paloma and Uncheatable within 0.07% on each seed. New runs log to the W&B project
+`report --candidate <label>-gb200` judges it as its own arm, against the GB200 control seeds and the GB200 runs of the
+dilution references (`results.CONTROL_SEEDS`). Keep all arms of one comparison on one accelerator: `report` refuses
+`--against` across accelerators. At d512 and d768 the two accelerators agree within seed noise, and Paloma and
+Uncheatable within 0.1%, but at d1024 CRUXEval-O is 4.4% lower on GB200 (all 3 GB200 seeds below all 4 H100 runs).
+New runs log to the W&B project
 `marin-community/belay-data`; `report` also reads the Datakit sweep's runs in `marin_moe`. `train` refuses a run id
 that W&B already has. Runs write under `tmp/ttl=30d/data_belay/runs/` in the cluster's
 `MARIN_PREFIX`. `score` refuses a run that has not finished training, and must run before the 30-day TTL deletes the
@@ -124,7 +127,7 @@ up the share, and the harm is what it costs beyond the dilution references.
 A group is `better` (gain interval below 0, and a gain of at least 1%), `worse` (harm interval above its harm limit),
 `neutral` (harm interval below the limit) or `unresolved`. The harm limit is 1%, or 2.5 seed SDs of the d512 control
 where the seeds vary more. `report` computes the limits from the current d512 control seeds, so they follow a change
-of model or base mix, and `noise --rung d512` prints them. The 1% floor holds for gains too. With the
+of model or base mix, and `noise --rung d512 --accelerator H100` prints them. The 1% floor holds for gains too. With the
 interval alone, a null arm's d512 rung reads yes 13.8% of the time whatever the seeds' spread (4,000 simulated arms);
 with the floor, 1.2% at this model's seed spread and 5.7% at the vanilla Track's. This model's null arm had math at
 −0.56% [−1.09%, −0.03%] at d512, `helps` without the floor. On the vanilla Track the floor changed one of the Datakit
@@ -137,7 +140,7 @@ sweep's 183 answers (Nemotron's wiki rewrite, from mixed to stop) and none of th
 | `hurts` | a group is worse |
 | `no gain` | no group is better and none is worse |
 
-`uv run data-belay noise --rung d512` prints the control's seed spread. See [`judge.py`](judge.py).
+`uv run data-belay noise --rung d512 --accelerator H100` prints the control's seed spread. See [`judge.py`](judge.py).
 
 ## Ladder
 

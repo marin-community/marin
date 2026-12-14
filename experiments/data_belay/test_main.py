@@ -12,6 +12,7 @@ from iris.cli import job as iris_job
 from experiments.data_belay.__main__ import (
     LAUNCH_VERSION,
     RUNS_ROOT,
+    _rung_result,
     cli,
     reference_commands,
     require_dilution_references,
@@ -62,6 +63,11 @@ def test_the_reference_commands_prepare_every_dilution_reference_at_the_share():
 
     assert {(p["label"], p["sources"]) for p in prepared} == {(k, (v,)) for k, v in DILUTION_REFERENCE_SOURCES.items()}
     assert all(p["share"] == 0.5 for p in prepared)
+
+
+def test_report_refuses_to_compare_arms_on_two_accelerators():
+    with pytest.raises(click.ClickException, match="one accelerator"):
+        _rung_result("", "d512", "finemath-4plus-p20-39c6d2-gb200", [0, 1, 2], "finemath-4plus-p20-39c6d2", {})
 
 
 def test_report_refuses_a_share_without_dilution_references():

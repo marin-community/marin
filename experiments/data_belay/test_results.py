@@ -41,6 +41,8 @@ def test_report_reads_choice_loss_in_the_format_the_scorer_writes():
         # No references at 50%, and none for the control, which gives up no share.
         ("fineweb-sample-10bt-p50-d497e2", 0.5, ()),
         ("control", 0.0, ()),
+        # A GB200 candidate is judged against the references' GB200 runs.
+        ("fineweb-edu-sample-10bt-p20-006b29-gb200", 0.2, tuple(f"{r}-gb200" for r in DILUTION_REFERENCES[0.2])),
     ],
 )
 def test_a_candidate_is_judged_against_the_dilution_references_at_the_share_its_runs_trained_at(
