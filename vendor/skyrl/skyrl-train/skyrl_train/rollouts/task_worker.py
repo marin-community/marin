@@ -69,6 +69,7 @@ from skyrl_train.config.rollout_validation import Refill
 from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
+from skyrl_train.rollouts.activity import ResponseActivity
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
@@ -427,12 +428,14 @@ def _unkeyed_trajectory_ids(task_ids: Sequence[str]) -> tuple[TrajectoryID, ...]
 
 async def _collect_responses(
     specs: Sequence[TaskRolloutSpec],
+    activity: ResponseActivity,
     run: Callable[[int, TaskRolloutSpec], Awaitable[TrainingRollout]],
     finish_response: Callable[[int], Awaitable[None]] | None,
 ) -> list[TrainingRollout]:
     """Release slots in completion order and return results in request order."""
     async def response(index: int, spec: TaskRolloutSpec) -> TrainingRollout:
-        result = await run(index, spec)
+        with activity.response(spec.task.source.dataset):
+            result = await run(index, spec)
         if finish_response is not None:
             await finish_response(index)
         return result
@@ -472,6 +475,7 @@ class TaskRolloutWorker:
         self.judge_connection = judge_connection
         self.training_machines = machines
         self.evaluation_machines = machines if evaluation_machines is None else evaluation_machines
+        self.activity = ResponseActivity()
         self.active_requests: set[asyncio.Task] = set()
         self.closing = False
         self.shutdown_timeout = shutdown_timeout
@@ -668,7 +672,7 @@ class TaskRolloutWorker:
                 attempt_id = f"{session_id}:retry-{retries}"
 
         with rollout_phase("collect"):
-            responses = await _collect_responses(lowered_tasks, run, finish_response)
+            responses = await _collect_responses(lowered_tasks, self.activity, run, finish_response)
             if evidence:
                 assert self.task_health_export is not None
                 await asyncio.to_thread(write_attempt_receipts, self.task_health_export, evidence)
