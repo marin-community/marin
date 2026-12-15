@@ -135,7 +135,7 @@ _PROOF_OPEN_LOOKBEHINDS = "|".join(rf"(?<=<{tag}>)" for tag in PROOF_WRAPPER_TAG
 _PROOF_LABEL_ALTERNATION = "|".join(re.escape(label) for label in PROOF_LABEL_SCORES)
 PROOF_VERDICT_PATTERN = (
     # Allow prose to name the tag, but stop before any complete points block.
-    r"\A(?:(?!<points>[^<]*</points>)[\s\S])*?"
+    r"\A(?:(?!<points>(?:(?!</?points>)[\s\S])*</points>)[\s\S])*?"
     # Each newline starts a new candidate. Scanning across blank lines here would be quadratic.
     rf"(?:(?<=\n)|{_PROOF_OPEN_LOOKBEHINDS}|(?<=\A))[^\S\n]*"
     rf"({_PROOF_LABEL_ALTERNATION})(?:\s*</(?:{_PROOF_WRAPPER_ALTERNATION})>)*\s*\Z"
