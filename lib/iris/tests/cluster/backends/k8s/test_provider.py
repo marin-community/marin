@@ -184,7 +184,7 @@ def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile
 
 
 @pytest.mark.parametrize("openbao", [False, True])
-def test_task_and_output_uploader_use_separate_storage_profiles(k8s, openbao):
+def test_task_and_output_uploader_share_only_the_current_key(k8s, openbao):
     provider = K8sTaskProvider(
         descriptor=k8s_backend_descriptor(),
         kubectl=k8s,
@@ -221,15 +221,23 @@ def test_task_and_output_uploader_use_separate_storage_profiles(k8s, openbao):
     files = storage_files(task)
     profile = ConfigParser(interpolation=None)
     profile.read_string(files[".aws-credentials"])
-    helper = PurePosixPath(shlex.split(profile["default"]["credential_process"])[-1])
-    assert helper.parent == PurePosixPath(env["AWS_CONFIG_FILE"]).parent
-    assert "task-token" not in files[helper.name]
+    command, payload = shlex.split(profile["default"]["credential_process"])
+    assert command == "cat"
+    key_dir = str(PurePosixPath(payload).parent)
+    writer = next(m for m in task["volumeMounts"] if m["mountPath"] == key_dir)
+    assert not writer.get("readOnly")
+    volume = next(v for v in spec["volumes"] if v["name"] == writer["name"])
+    assert volume["emptyDir"]["medium"] == "Memory"
 
     uploader = next(c for c in spec["containers"] if c["name"] == "output-uploader")
-    assert "IRIS_TASK_TOKEN" not in {entry["name"] for entry in uploader["env"]}
-    files = storage_files(uploader)
-    assert set(files) == {".aws-credentials", ".aws-credential-process.json"}
-    assert json.loads(files[".aws-credential-process.json"])["AccessKeyId"] == "launch-key"
+    uploader_env = {entry["name"]: entry.get("value") for entry in uploader["env"]}
+    assert "IRIS_TASK_TOKEN" not in uploader_env
+    assert uploader_env["AWS_SHARED_CREDENTIALS_FILE"] == env["AWS_SHARED_CREDENTIALS_FILE"]
+    assert storage_files(uploader) == {".aws-credentials": files[".aws-credentials"]}
+    reader = next(m for m in uploader["volumeMounts"] if m["mountPath"] == key_dir)
+    assert reader["name"] == writer["name"]
+    assert reader["readOnly"]
+    assert all(m["readOnly"] for m in uploader["volumeMounts"] if m["mountPath"] == "/run/rigging/storage-secrets")
 
 
 def test_redispatch_finishes_credential_delivery_after_pod_creation(provider, k8s):

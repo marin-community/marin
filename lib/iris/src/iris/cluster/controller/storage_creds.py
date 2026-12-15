@@ -4,10 +4,7 @@
 """Controller storage credential brokering via OpenBao OIDC -> CoreWeave WIF."""
 
 import logging
-import threading
-from collections.abc import Callable
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -15,23 +12,16 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from rigging.cw_oidc import TemporaryS3Credentials, mint_cw_s3_via_openbao
 from rigging.server_auth import VerifiedIdentity
-from rigging.timing import Duration, Timestamp
 
 from iris.cluster.config import StorageCredentialsBrokerConfig
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import TASK_ROLE
 from iris.cluster.controller.db import ControllerDB, Tx
-from iris.cluster.controller.lru_cache import LRUCache
 from iris.cluster.types import JobName, is_task_finished
 from iris.rpc import controller_pb2
 from iris.rpc.auth import AuthzAction, authorize
 
 logger = logging.getLogger(__name__)
-
-# Renew before the SDK's advisory refresh window.
-TASK_KEY_REUSE_MARGIN = Duration.from_minutes(30)
-MINT_FAILURE_HOLD = Duration.from_seconds(30)
-_MAX_CACHED_JOBS = 16384
 
 
 class StorageCredentialMinter(Protocol):
@@ -53,79 +43,14 @@ class StorageCredentialMinter(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class _CachedKey:
-    credentials: TemporaryS3Credentials
-    expires_at: Timestamp
-
-
-def _cacheable_key(credentials: TemporaryS3Credentials) -> _CachedKey | None:
-    try:
-        expires_at = Timestamp.from_seconds(datetime.fromisoformat(credentials.expiration).timestamp())
-    except ValueError:
-        logger.warning("CoreWeave returned a key without a valid expiration")
-        return None
-    if expires_at <= Timestamp.now():
-        logger.warning("CoreWeave returned an expired key")
-        return None
-    return _CachedKey(credentials, expires_at)
-
-
-@dataclass
-class _JobKey:
-    key: _CachedKey | None = None
-    retry_at: Timestamp | None = None
-    lock: threading.Lock = field(default_factory=threading.Lock)
-
-    def renew(self, mint: Callable[[], TemporaryS3Credentials]) -> None:
-        try:
-            key = _cacheable_key(mint())
-        except ConnectError as error:
-            if error.code != Code.INTERNAL:
-                raise
-        else:
-            if key is not None:
-                self.key = key
-                self.retry_at = None
-                return
-        # Start the hold after the broker call. A slow call can take longer than the hold.
-        self.retry_at = Timestamp.now().add(MINT_FAILURE_HOLD)
-
-
-class TaskKeyCache:
-    """Share one key per submission. A cache miss after eviction or restart mints a new key."""
-
-    def __init__(self) -> None:
-        self._jobs: LRUCache[reads.JobSubmission, _JobKey] = LRUCache(_MAX_CACHED_JOBS)
-
-    def seed(self, job: reads.JobSubmission, credentials: TemporaryS3Credentials) -> None:
-        self._jobs.put(job, _JobKey(_cacheable_key(credentials)))
-
-    def get_or_mint(
-        self, job: reads.JobSubmission, mint: Callable[[], TemporaryS3Credentials]
-    ) -> TemporaryS3Credentials:
-        entry = self._jobs.put(job, _JobKey())
-        with entry.lock:
-            now = Timestamp.now()
-            if entry.key and now.add(TASK_KEY_REUSE_MARGIN) < entry.key.expires_at:
-                return entry.key.credentials
-            if entry.retry_at is None or now >= entry.retry_at:
-                entry.renew(mint)
-            # A slow mint can outlast the previous key.
-            if entry.key and Timestamp.now() < entry.key.expires_at:
-                return entry.key.credentials
-            raise ConnectError(Code.INTERNAL, "Storage credential renewal temporarily unavailable")
-
-
-@dataclass(frozen=True, slots=True)
 class StorageCredsDependencies:
     db: ControllerDB
     broker: StorageCredentialsBrokerConfig | None
     minter: StorageCredentialMinter = mint_cw_s3_via_openbao
-    task_keys: TaskKeyCache = field(default_factory=TaskKeyCache)
 
 
 def broker_configured(dependencies: StorageCredsDependencies | None) -> bool:
-    """Return whether the controller can issue CoreWeave credentials."""
+    """Return True when the storage credential broker has OpenBao auth configured."""
     return dependencies is not None and dependencies.broker is not None and dependencies.broker.configured
 
 
@@ -226,31 +151,24 @@ def mint_storage_credentials(
     dependencies: StorageCredsDependencies,
     request: controller_pb2.Controller.MintStorageCredentialsRequest,
 ) -> controller_pb2.Controller.MintStorageCredentialsResponse:
-    """Mint short-lived CoreWeave S3 credentials for the verified caller.
-
-    A task that asks for the default lifetime gets its job's shared key from
-    ``TaskKeyCache``.
-    """
+    """Mint short-lived CoreWeave S3 credentials for the verified caller."""
     identity = authorize(AuthzAction.MINT_STORAGE_CREDENTIALS)
     if identity.audience is not None:
         raise ConnectError(Code.PERMISSION_DENIED, "endpoint-scoped token cannot mint storage credentials")
-
-    job = None
+    user_id = identity.user_id
     if identity.role == TASK_ROLE:
         with dependencies.db.read_snapshot() as snapshot:
             job_id = require_active_task_attempt(snapshot, identity)
-            job = reads.get_job_submission(snapshot, job_id)
-        if job is None:
-            raise ConnectError(Code.PERMISSION_DENIED, f"Job {job_id} is no longer active")
+            submitter = reads.get_job_submitting_user(snapshot, job_id)
+        if not submitter:
+            raise ConnectError(Code.PERMISSION_DENIED, f"Job {job_id} has no submitter")
+        user_id = submitter
 
-    def mint() -> TemporaryS3Credentials:
-        return mint_storage_credentials_for_user(
-            dependencies,
-            user_id=job.submitting_user if job else identity.user_id,
-            duration_seconds=request.duration_seconds,
-        )
-
-    creds = dependencies.task_keys.get_or_mint(job, mint) if job and request.duration_seconds == 0 else mint()
+    creds = mint_storage_credentials_for_user(
+        dependencies,
+        user_id=user_id,
+        duration_seconds=request.duration_seconds,
+    )
     return controller_pb2.Controller.MintStorageCredentialsResponse(
         access_key_id=creds.access_key_id,
         secret_access_key=creds.secret_access_key,

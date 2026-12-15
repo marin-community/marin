@@ -94,9 +94,6 @@ CONTROLLER_SHUTTING_DOWN = "Controller is shutting down"
 # independently of the controller's ordinary RPC handler pool.
 _EXEC_RPC_THREADS = 128
 _EXEC_RPC_PENDING = 1024
-# Tasks can renew together. A slow broker must leave threads free for other RPCs.
-_STORAGE_CREDS_RPC_THREADS = 16
-_STORAGE_CREDS_RPC_PENDING = 1024
 
 
 class _ControllerDrainingInterceptor:
@@ -233,11 +230,6 @@ class ControllerDashboard:
             max_pending=_EXEC_RPC_PENDING,
             thread_name_prefix="rpc-exec",
         )
-        self._storage_creds_executor = BoundedThreadExecutor(
-            max_workers=_STORAGE_CREDS_RPC_THREADS,
-            max_pending=_STORAGE_CREDS_RPC_PENDING,
-            thread_name_prefix="rpc-storage-creds",
-        )
         self._app = self._create_app()
 
     @property
@@ -267,13 +259,7 @@ class ControllerDashboard:
         controller_interceptors = [_ControllerDrainingInterceptor(self._draining), auth_interceptor, controller_timing]
         # AsyncServiceAdapter dispatches each sync handler to a thread.
         rpc_asgi_app = ControllerServiceASGIApplication(
-            service=AsyncServiceAdapter(
-                self._service,
-                isolated_methods={
-                    "exec_in_container": self._exec_executor,
-                    "mint_storage_credentials": self._storage_creds_executor,
-                },
-            ),
+            service=AsyncServiceAdapter(self._service, isolated_methods={"exec_in_container": self._exec_executor}),
             interceptors=controller_interceptors,
             compressions=IRIS_RPC_COMPRESSIONS,
         )
@@ -375,11 +361,10 @@ class ControllerDashboard:
         ]
         routes.append(static_files_mount())
 
-        async def shutdown_isolated_executors() -> None:
+        async def shutdown_exec_executor() -> None:
             self._exec_executor.shutdown()
-            self._storage_creds_executor.shutdown()
 
-        app = Starlette(routes=routes, lifespan=on_shutdown(shutdown_isolated_executors))
+        app = Starlette(routes=routes, lifespan=on_shutdown(shutdown_exec_executor))
         # Starlette's default trailing-slash redirect builds an absolute
         # Location from ``scope["server"]`` (or the request's Host header).
         # Behind GCP IAP / a load balancer whose backend Host is the internal

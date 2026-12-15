@@ -247,7 +247,7 @@ class _ProcessProfile:
     credentials: RefreshableCredentials | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def key_pair(self) -> tuple[str, str]:
+    def current(self) -> tuple[str, str, str | None]:
         # Serialize the first helper call. Botocore locks subsequent refreshes.
         with self.lock:
             credentials = self.credentials
@@ -256,7 +256,9 @@ class _ProcessProfile:
                 if isinstance(credentials, RefreshableCredentials):
                     self.credentials = credentials
         frozen = credentials.get_frozen_credentials()
-        return frozen.access_key, frozen.secret_key
+        if not frozen.access_key or not frozen.secret_key:
+            raise ValueError("The credential process returned incomplete S3 credentials")
+        return frozen.access_key, frozen.secret_key, frozen.token
 
 
 @lru_cache(maxsize=16)
@@ -312,12 +314,17 @@ def s3_auth_kwargs(store: StoreType) -> dict[str, str] | None:
     return {"key": key, "secret": secret}
 
 
-def s3_credentials(store: StoreType) -> tuple[str, str] | None:
-    """Resolve a current key pair for clients that require explicit credentials."""
+def _current_credentials(store: StoreType) -> tuple[str, str, str | None] | None:
     source = _coreweave_source() if store == StoreType.COREWEAVE else _static_s3_credentials(store) or _profile_source()
     if isinstance(source, _ProcessProfile):
-        return source.key_pair()
-    return source
+        return source.current()
+    return (*source, None) if source else None
+
+
+def s3_credentials(store: StoreType) -> tuple[str, str] | None:
+    """Resolve a current key pair for clients that require explicit credentials."""
+    credentials = _current_credentials(store)
+    return credentials[:2] if credentials else None
 
 
 def polars_s3_storage_options(url: str) -> dict[str, str]:
@@ -334,11 +341,14 @@ def polars_s3_storage_options(url: str) -> dict[str, str]:
     spec = data_buckets().get(urlparse(url).netloc)
     if spec is None or spec.store not in (StoreType.R2, StoreType.COREWEAVE):
         return {}
-    credentials = s3_credentials(spec.store)
+    credentials = _current_credentials(spec.store)
     if credentials is None:
         return {}
-    key, secret = credentials
-    return {"aws_access_key_id": key, "aws_secret_access_key": secret}
+    key, secret, token = credentials
+    options = {"aws_access_key_id": key, "aws_secret_access_key": secret}
+    if token:
+        options["aws_session_token"] = token
+    return options
 
 
 def s3_endpoint(store: StoreType) -> str:

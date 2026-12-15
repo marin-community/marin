@@ -5,11 +5,13 @@
 
 import functools
 import hashlib
+import json
 import os
 from collections.abc import Mapping
 from itertools import chain
 from pathlib import Path
 
+from rigging.cw_oidc import TemporaryS3Credentials
 from rigging.redaction import contains_classic_github_pat, is_credential_env_var
 from rigging.secrets import (
     AWS_CREDENTIAL_PROCESS_FILENAME,
@@ -25,17 +27,14 @@ from iris.rpc import job_pb2
 WORKER_SECRETS_ROOT = Path(f"/dev/shm/iris-secrets-{os.getuid()}")
 VM_WORKER_SECRETS_ROOT = Path("/dev/shm/iris-secrets-0")
 AWS_STORAGE_CREDENTIALS_FILENAME = ".aws-storage-credentials"
-AWS_TASK_PROFILE = ".aws-task-credentials"
 AWS_TASK_HELPER = ".aws-credential-refresh.py"
+CW_KEY_EXPIRATION = "CW_KEY_EXPIRATION"
+CW_SESSION_TOKEN = "CW_SESSION_TOKEN"
 
 
 @functools.cache
-def task_storage_profile(directory: Path) -> Mapping[str, str]:
-    """Return the profile and standalone helper for tasks with a storage broker."""
-    return {
-        AWS_TASK_PROFILE: render_coreweave_profile(["python3", "-I", str(directory / AWS_TASK_HELPER)]),
-        AWS_TASK_HELPER: Path(s3_credential_refresh.__file__).read_text(encoding="utf-8"),
-    }
+def _refresh_script() -> str:
+    return Path(s3_credential_refresh.__file__).read_text(encoding="utf-8")
 
 
 def validate_task_credentials(env_vars: Mapping[str, str], secrets: Mapping[str, str]) -> None:
@@ -59,13 +58,24 @@ def task_secret_values(environment: job_pb2.EnvironmentConfig) -> dict[str, str]
     }
 
 
-def task_secret_files(values: Mapping[str, str], *, storage_directory: Path | None = None) -> dict[str, str]:
-    """Prepare Secret files for a task container and optional isolated storage sidecar."""
+def task_secret_files(values: Mapping[str, str], *, storage_directory: Path, current_key: Path | None) -> dict[str, str]:
+    """Prepare the pod Secret and the storage profile for the output uploader."""
     files = secret_file_contents(values)
-    if storage_directory is not None and AWS_CREDENTIAL_PROCESS_FILENAME in files:
+    if AWS_CREDENTIAL_PROCESS_FILENAME not in files:
+        return files
+    if current_key is None:
         files[AWS_STORAGE_CREDENTIALS_FILENAME] = render_aws_credential_process_ini(
             storage_directory / AWS_CREDENTIAL_PROCESS_FILENAME
         )
+        return files
+
+    key, secret = COREWEAVE_SECRET_NAMES
+    launch = TemporaryS3Credentials(
+        values[key], values[secret], values.get(CW_KEY_EXPIRATION, ""), values.get(CW_SESSION_TOKEN)
+    )
+    files[AWS_CREDENTIAL_PROCESS_FILENAME] = json.dumps(launch.to_credential_process_dict())
+    files[AWS_STORAGE_CREDENTIALS_FILENAME] = render_coreweave_profile(current_key)
+    files[AWS_TASK_HELPER] = _refresh_script()
     return files
 
 

@@ -287,6 +287,7 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
                     "Version": 1,
                     "AccessKeyId": "AKIA_ROTATE_V2",
                     "SecretAccessKey": "SECRET_ROTATE_V2",
+                    "SessionToken": "SESSION_V2",
                     "Expiration": later,
                 }
             )
@@ -304,6 +305,7 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
             assert polars_s3_storage_options(f"s3://marin-cw/data/{shard}.parquet") == {
                 "aws_access_key_id": "AKIA_ROTATE_V2",
                 "aws_secret_access_key": "SECRET_ROTATE_V2",
+                "aws_session_token": "SESSION_V2",
             }
         assert len(runs.read_text().splitlines()) == 1
     finally:

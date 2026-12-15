@@ -206,32 +206,29 @@ the caller's `CW_KEY_ID` and `CW_KEY_SECRET`. It uses OpenBao OIDC to get a
 temporary CoreWeave key for each non-sandbox job, including child jobs.
 A spoke with a broker gets its own key when it accepts a job from the hub.
 
-Iris sets `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` to an AWS profile
-with `credential_process` and virtual-hosted S3 addressing. For Kubernetes
-tasks with a broker, a task token, and `CLUSTER` or `ALLOWLIST` egress, Iris
-mounts this profile separately from application secrets. The task image must
-provide `python3`.
+On Kubernetes, the task container renews its key if the controller has a
+broker and the task has an attempt token and `CLUSTER` or `ALLOWLIST` egress.
+The task image must supply `python3`. Before setup, a background process
+writes the launch key and its expiration to a memory-backed volume. If the
+launch key expired in the queue, the task waits for a new key.
 
-The AWS SDK runs the helper on first use and before the key expires. The
-helper calls `MintStorageCredentials` with `IRIS_TASK_TOKEN`. The controller
-checks the task attempt on each request. It shares the launch key across all
-tasks of that submission. When the key has 30 minutes or less left, the next
-request starts renewal. If renewal fails, the controller can return the
-cached key until it expires.
+For a 12-hour key, the process requests a new key 30 to 35 minutes before
+expiration. It calls `MintStorageCredentials` with `IRIS_TASK_TOKEN`. The
+controller verifies the active attempt and uses the original submitter's
+storage role. Each task retries temporary failures and keeps its last key
+until a new key is available. An authorization failure stops renewal.
 
-First use requires access to the controller. After a controller restart or
-cache eviction, the broker must get a new key. If OpenBao or CoreWeave
-cannot issue a key, the helper retries for up to 10 minutes. Then the new
-S3 client fails, even if the launch key on disk is still valid.
+Iris sets `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` to a read-only
+profile with virtual-hosted S3 addressing. The AWS SDK reads the current
+key through `credential_process`. New Polars scans use the SDK credentials.
+A scan keeps its initial key.
 
-Polars scans in the same process reuse the current key until the SDK
-renews it. A running scan keeps its initial key. Clients that read
-`CW_KEY_ID` and `CW_KEY_SECRET` directly always get the launch key.
+The output uploader has read-only access to the same key and profile.
+Only the task receives the task token. Renewal stops when the task exits.
+If the last key expires before the upload finishes, the upload can fail.
 
-VM tasks, tasks without a broker or task token, and tasks with `INTERNET` or
-`NONE` egress use the static profile. The output uploader also uses the static
-profile. It receives only the launch key and profile through a separate mount.
-It has no task token. Access with the launch key ends when that key expires.
+VM tasks and Kubernetes tasks without renewal keep the launch key.
+Clients that read `CW_KEY_ID` and `CW_KEY_SECRET` directly also keep that key.
 
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;
@@ -250,7 +247,7 @@ a development backend, without container isolation.
 Kubernetes creates an attempt Secret owned by the Pod. The task mounts it
 read-only with mode `0440` and a supplemental group. A required volume prevents
 startup before the Secret exists. Init containers and sidecars do not mount
-application secrets. The output uploader mounts only the derived storage file.
+application secrets. The output uploader mounts only the storage profile and key.
 Pod garbage collection and Iris cleanup remove the Secret.
 
 Secret values still travel through authenticated job RPCs and remain in the

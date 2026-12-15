@@ -169,16 +169,12 @@ def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS
 
 def render_aws_credential_process_ini(payload_path: Path, *, profile: str = "default") -> str:
     """Render an AWS shared-credentials INI block reading a ``credential_process`` JSON file."""
-    return _credential_process_ini(["cat", str(payload_path)], profile)
+    return f"[{profile}]\ncredential_process = cat {shlex.quote(str(payload_path))}\n"
 
 
-def _credential_process_ini(command: Sequence[str], profile: str) -> str:
-    return f"[{profile}]\ncredential_process = {shlex.join(command)}\n"
-
-
-def render_coreweave_profile(command: Sequence[str]) -> str:
-    """Set virtual-hosted addressing for a CoreWeave credential process."""
-    return _credential_process_ini(command, "default") + _VIRTUAL_HOSTED_S3_PROFILE_LINES
+def render_coreweave_profile(payload_path: Path) -> str:
+    """Set virtual-hosted addressing for a CoreWeave credential file."""
+    return render_aws_credential_process_ini(payload_path) + _VIRTUAL_HOSTED_S3_PROFILE_LINES
 
 
 def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS_DIR) -> dict[str, str]:
@@ -202,9 +198,7 @@ def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS
             "SecretAccessKey": values[COREWEAVE_KEY_SECRET_SECRET_NAME],
         }
         files[AWS_CREDENTIAL_PROCESS_FILENAME] = json.dumps(payload) + "\n"
-        files[AWS_CREDENTIALS_FILENAME] = render_coreweave_profile(
-            ["cat", str(directory / AWS_CREDENTIAL_PROCESS_FILENAME)]
-        )
+        files[AWS_CREDENTIALS_FILENAME] = render_coreweave_profile(directory / AWS_CREDENTIAL_PROCESS_FILENAME)
     return files
 
 
