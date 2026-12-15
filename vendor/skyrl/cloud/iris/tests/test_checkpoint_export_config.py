@@ -408,10 +408,11 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         saved = OmegaConf.create({"trainer": {"strategy": "levanter"}, "runtime": {"attempt_id": "saved-writer"}})
         torch.save({"global_step": 17, "config": saved}, Path(checkpoint) / "trainer_state.pt")
 
-        def submit(*, entrypoint, priority_band, **_):
+        def submit(*, entrypoint, priority_band, resources, **_):
             assert priority_band == job_pb2.PRIORITY_BAND_PRODUCTION
             argv = entrypoint.command
             options = dict(zip(argv[3::2], argv[4::2], strict=True))
+            assert 0 < int(options["--read-host-budget-bytes"]) < resources.to_proto().memory_bytes
             assert options["--checkpoint"] == f"{checkpoint}/policy/attempt-saved-writer/step-17"
             assert (options["--destination"], options["--step"], options["--source-revision"]) == (
                 str(policy), "17", "a" * 40,
