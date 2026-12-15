@@ -275,8 +275,8 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
         and environment.network is not NetworkPolicy.DENY
         and environment.required_backend is None
     ):
-        # Validate the cutoff before permitting online startup. A runtime without
-        # support for the handoff must reject the request during lowering.
+        # Setup runs online. The request asks for the network-cutoff capability, so only a
+        # backend that can cut a running machine before the first solver turn accepts it.
         setup = EnvironmentRequirements.model_validate(
             {**dict(environment), "network": NetworkPolicy.ALLOW, "offline_after_setup": True}
         )
