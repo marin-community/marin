@@ -6,7 +6,7 @@
 import functools
 import hashlib
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from itertools import chain
 from pathlib import Path
 
@@ -26,6 +26,43 @@ WORKER_SECRETS_ROOT = Path(f"/dev/shm/iris-secrets-{os.getuid()}")
 VM_WORKER_SECRETS_ROOT = Path("/dev/shm/iris-secrets-0")
 AWS_TASK_HELPER = ".aws-credential-refresh.py"
 AWS_STORAGE_CREDENTIALS_FILENAME = ".aws-storage-credentials"
+IRIS_ENABLE_INSECURE_SECRET_ENV = "IRIS_ENABLE_INSECURE_SECRET"
+DEFAULT_CLUSTER_FLAG = "--cluster=<cluster>"
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes"})
+
+
+def insecure_secret_enabled() -> bool:
+    """Return True when ``IRIS_ENABLE_INSECURE_SECRET`` is set to a truthy value."""
+    return os.environ.get(IRIS_ENABLE_INSECURE_SECRET_ENV, "").strip().lower() in _TRUTHY_ENV_VALUES
+
+
+def format_insecure_secret_error(
+    *,
+    secret_names: Sequence[str] = (),
+    cluster_flag: str = DEFAULT_CLUSTER_FLAG,
+) -> str:
+    """Return a concise migration message when legacy plaintext secrets are blocked."""
+    names_clause = f" ({', '.join(sorted(secret_names))})" if secret_names else ""
+    return (
+        f"Plaintext job secrets{names_clause} are disabled by default because they persist "
+        "secret values in Iris job state.\n"
+        "Store secrets in OpenBao and reference them at task startup instead:\n"
+        f"  iris {cluster_flag} secret login\n"
+        f"  iris {cluster_flag} secret put <entry> <KEY>   # prompts (hidden) for value; or --from-file KEY=/path\n"
+        f"  iris {cluster_flag} job run --secret-behavior isolate --secret-ref secret/tasks/users/me/<entry> -- <cmd>\n"
+        "Pass --secret-behavior isolate (or SecretBehavior.ISOLATE) to stop forwarding local RIGGING_SECRETS_DIR / "
+        "HF_TOKEN / WANDB_API_KEY values.\n"
+        "To opt in temporarily (for example on local or non-Kubernetes clusters), "
+        f"set {IRIS_ENABLE_INSECURE_SECRET_ENV}=1 in the submitting environment."
+    )
+
+
+class InsecureSecretError(ValueError):
+    """Raised when plaintext secrets are submitted without ``IRIS_ENABLE_INSECURE_SECRET``."""
+
+    def __init__(self, secret_names: Sequence[str] = ()) -> None:
+        self.secret_names = tuple(sorted(secret_names))
+        super().__init__(format_insecure_secret_error(secret_names=self.secret_names))
 
 
 def validate_task_credentials(env_vars: Mapping[str, str], secrets: Mapping[str, str]) -> None:
@@ -34,7 +71,10 @@ def validate_task_credentials(env_vars: Mapping[str, str], secrets: Mapping[str,
         raise ValueError("Classic GitHub PATs are prohibited. Use a fine-grained token or a GitHub App.")
     for name, value in env_vars.items():
         if is_credential_env_var(name, value):
-            raise ValueError(f"Credential in env var {name!r}. Use --secret NAME SOURCE or EnvironmentSpec.secrets.")
+            raise ValueError(
+                f"Credential in env var {name!r}. Use --secret-ref (OpenBao) or EnvironmentSpec.secret_refs "
+                f"(or legacy --secret NAME SOURCE with {IRIS_ENABLE_INSECURE_SECRET_ENV}=1)."
+            )
 
 
 def task_secret_values(environment: job_pb2.EnvironmentConfig) -> dict[str, str]:
