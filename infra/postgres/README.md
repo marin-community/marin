@@ -43,9 +43,12 @@ CoreWeave Object Storage (`https://cwobject.com`) via `plugin-barman-cloud`.
   Unix socket peer auth via `kubectl cnpg psql` or `kubectl exec`), `pg_hba` enforcing explicit
   `(database, role)` `cert` rules followed by a default `reject` fallback, Pulumi-protected
   `Cluster` and `Database` resources (`marina` with `pgvector`, `context`, and `grafana`), and
-  passwordless non-privileged roles (`marina`, `marina_public_ro`, `grafana`, `codehealth`,
-  `marina_human_ro` — no `SUPERUSER`, `CREATEROLE`, or `CREATEDB`). Only `postgres-barman-s3` syncs
-  from OpenBao KV via VSO (see `cluster.py`).
+  passwordless non-privileged login roles (`marina`, `marina_public_ro`, `grafana`, `codehealth`,
+  `marina_human_ro` — no `SUPERUSER`, `CREATEROLE`, or `CREATEDB`), plus the `NOLOGIN` group role
+  `marina_public_reader` (declared before `marina_public_ro` and inherited by `marina_public_ro`
+  via `inRoles`, holding only public-applet registry and schema read grants rather than
+  cluster-wide read roles). Only `postgres-barman-s3` syncs from OpenBao KV via VSO (see
+  `cluster.py`).
 
 ## Prerequisites
 

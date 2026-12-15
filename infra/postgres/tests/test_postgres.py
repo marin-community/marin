@@ -28,6 +28,7 @@ from cluster import (  # pyrefly: ignore[missing-import]
     CONTROL_PLANE_LABEL_VALUE,
     HOSTNAME_TOPOLOGY_KEY,
     K8S_NAMESPACE_NAME_LABEL,
+    MARINA_PUBLIC_READER_GROUP,
     OBJECT_STORE_NAME,
     POSTGRES_CLUSTER_NAME,
     POSTGRES_NAMESPACE,
@@ -193,15 +194,40 @@ def test_postgres_namespaced_dual_ca_issuers_and_passwordless_roles() -> pulumi.
         # Superuser network login is disabled; application roles are passwordless and non-privileged.
         assert cluster_spec["enableSuperuserAccess"] is False
         assert "superuserSecret" not in cluster_spec
-        roles_by_name = {role["name"]: role for role in cluster_spec["managed"]["roles"]}
-        assert set(roles_by_name.keys()) == {"marina", "marina_public_ro", "grafana", "codehealth", "marina_human_ro"}
-        for role in roles_by_name.values():
+        managed_roles = cluster_spec["managed"]["roles"]
+        role_names = [role["name"] for role in managed_roles]
+        roles_by_name = {role["name"]: role for role in managed_roles}
+        assert set(roles_by_name.keys()) == {
+            "marina",
+            MARINA_PUBLIC_READER_GROUP,
+            "marina_public_ro",
+            "grafana",
+            "codehealth",
+            "marina_human_ro",
+        }
+        # The NOLOGIN group role must precede `marina_public_ro` so CNPG creates it before applying `inRoles`.
+        assert role_names.index(MARINA_PUBLIC_READER_GROUP) < role_names.index("marina_public_ro")
+
+        for role in managed_roles:
             assert "passwordSecret" not in role
-            assert role["login"] is True
+            assert role["ensure"] == "present"
+            assert role["inherit"] is True
             assert role["superuser"] is False
             assert role["createrole"] is False
             assert role["createdb"] is False
             assert "pg_read_all_data" not in role.get("inRoles", [])
+            assert "pg_read_all_stats" not in role.get("inRoles", [])
+
+        public_reader_group = roles_by_name[MARINA_PUBLIC_READER_GROUP]
+        assert public_reader_group["login"] is False
+        assert "inRoles" not in public_reader_group
+
+        for login_role_name in ("marina", "marina_public_ro", "grafana", "codehealth", "marina_human_ro"):
+            assert roles_by_name[login_role_name]["login"] is True
+
+        assert roles_by_name["marina_public_ro"]["inRoles"] == [MARINA_PUBLIC_READER_GROUP]
+        for other_role_name in ("marina", "grafana", "codehealth", "marina_human_ro"):
+            assert "inRoles" not in roles_by_name[other_role_name]
 
     return pulumi.Output.all(
         stack.cluster.id,

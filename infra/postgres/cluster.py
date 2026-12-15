@@ -131,10 +131,12 @@ class VaultStaticSecretSpec:
 
 @dataclass(frozen=True)
 class ManagedRoleSpec:
-    """One passwordless least-privilege PostgreSQL login role authenticating via mTLS client certs."""
+    """One passwordless least-privilege PostgreSQL role managed by CloudNativePG."""
 
     name: str
     login: bool = True
+    inherit: bool = True
+    in_roles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -150,9 +152,14 @@ BARMAN_S3_STATIC_SECRET = VaultStaticSecretSpec(BARMAN_S3_SECRET_NAME, "postgres
 
 POSTGRES_STATIC_SECRETS: tuple[VaultStaticSecretSpec, ...] = (BARMAN_S3_STATIC_SECRET,)
 
+MARINA_PUBLIC_READER_GROUP = "marina_public_reader"
+
 POSTGRES_MANAGED_ROLES: tuple[ManagedRoleSpec, ...] = (
     ManagedRoleSpec(name="marina"),
-    ManagedRoleSpec(name="marina_public_ro"),
+    # NOLOGIN group role holding only public-applet registry/schema read grants;
+    # declared before `marina_public_ro` so CNPG creates it before applying `inRoles`.
+    ManagedRoleSpec(name=MARINA_PUBLIC_READER_GROUP, login=False, inherit=True),
+    ManagedRoleSpec(name="marina_public_ro", in_roles=(MARINA_PUBLIC_READER_GROUP,)),
     ManagedRoleSpec(name="grafana"),
     ManagedRoleSpec(name="codehealth"),
     ManagedRoleSpec(name="marina_human_ro"),
@@ -641,17 +648,20 @@ def build_object_store_manifest(
 
 def build_cluster_manifest(args: PostgresStackArgs) -> dict[str, Any]:
     """Build the `postgresql.cnpg.io/v1` `Cluster` manifest for `args.cluster_name`."""
-    managed_roles: list[dict[str, Any]] = [
-        {
+    managed_roles: list[dict[str, Any]] = []
+    for role in POSTGRES_MANAGED_ROLES:
+        role_manifest: dict[str, Any] = {
             "name": role.name,
             "ensure": "present",
             "login": role.login,
+            "inherit": role.inherit,
             "superuser": False,
             "createrole": False,
             "createdb": False,
         }
-        for role in POSTGRES_MANAGED_ROLES
-    ]
+        if role.in_roles:
+            role_manifest["inRoles"] = list(role.in_roles)
+        managed_roles.append(role_manifest)
 
     return {
         "apiVersion": "postgresql.cnpg.io/v1",
