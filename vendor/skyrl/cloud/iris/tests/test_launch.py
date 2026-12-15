@@ -292,7 +292,7 @@ class RetentionCase:
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker=None, expected_marker=None), id="no-marker"),
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker="invalid", expected_marker="invalid"), id="unreadable-marker"),
     pytest.param(RetentionCase((1, 2, 4), pending_exports=(2, 4), expected_marker="2"), id="pending-exports"),
-    pytest.param(RetentionCase((1, 2), pending_exports=(1,), marker="4", expected_marker="2", scoring_leases=True),
+    pytest.param(RetentionCase((1, 2), marker="4", expected_marker="2", scoring_leases=True),
                  id="scoring-leases"),
     pytest.param(
         RetentionCase((1, 2, 3, 4), keep_every=2, best_format="hf", inventory_error=True),
@@ -324,9 +324,9 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
             write_hf_export_request(HFExportRequest.from_trainer(
                 training.skyrl.trainer, step=step, checkpoint_root=str(root), export_root=training.artifacts.export_root
             ))
-        if case.scoring_leases:
-            lease = create_lock(score_export_lease_path(str(root / "global_step_2")))
-            assert lease.try_acquire()
+    if case.scoring_leases:
+        lease = create_lock(score_export_lease_path(str(root / "global_step_2")))
+        assert lease.try_acquire()
     if case.inventory_error:
         listing = launch.checkpoint_io.list_dir
 
