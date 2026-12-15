@@ -120,7 +120,11 @@ def _isolate_worker_runtime(tmp_path, monkeypatch, payload):
         lambda: (payload.python_version, payload.ray_version),
     )
     monkeypatch.setattr(task_runtime, "ray_start_worker", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(task_runtime, "wait_for_nodes", lambda *_args, **_kwargs: None)
+
+    def reject_driver(*_args, **_kwargs):
+        pytest.fail("Only the head may attach a Ray driver to check cluster membership")
+
+    monkeypatch.setattr(ray, "init", reject_driver)
     monkeypatch.setattr(task_runtime, "ray_stop", lambda: None)
     monkeypatch.setattr(
         task_runtime,
