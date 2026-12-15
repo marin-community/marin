@@ -20,6 +20,7 @@ from cloud.iris.export_hf_checkpoint import (
     ExportJobSpec,
     _run_export,
     checkpoint_export_launch_config,
+    write_checkpoint_export_config,
 )
 from cloud.iris.iris_backend import IrisBackend
 from marinskyrl.model_manifest import write_local_model_manifest
@@ -133,8 +134,8 @@ def test_checkpoint_export_config_carries_request_fields_as_data(tmp_path: Path,
     spec = export_hf_checkpoint.manual_spec(parser.parse_args(args), parser)
     request = spec.request
     training = load_launch_config(path)
-    command, _ = export_hf_checkpoint._resolve_export(training, spec)
-    config = load_launch_config(launch.create_parser().parse_args(command[3:]).config)
+    config_path = write_checkpoint_export_config(training, request, spec)
+    config = load_launch_config(config_path)
     topology = validate_launch_config(config)
     assert (topology.num_nodes, topology.gpus_per_node) == (request.num_nodes, request.gpus_per_node)
 
@@ -155,10 +156,10 @@ def test_checkpoint_export_config_carries_request_fields_as_data(tmp_path: Path,
     alternate = export_hf_checkpoint.manual_spec(
         parser.parse_args([*args, "--export_path", "s3://run/alternate-exports"]), parser
     )
-    alternate_command, _ = export_hf_checkpoint._resolve_export(training, alternate)
-    assert alternate_command != command
-    assert config.artifacts.export_root == request.export_path
-    assert load_launch_config(launch.create_parser().parse_args(alternate_command[3:]).config).artifacts.export_root == "s3://run/alternate-exports"
+    alternate_path = write_checkpoint_export_config(training, alternate.request, alternate)
+    assert alternate_path != config_path
+    assert load_launch_config(config_path).artifacts.export_root == request.export_path
+    assert load_launch_config(alternate_path).artifacts.export_root == "s3://run/alternate-exports"
 
 
 def test_checkpoint_export_config_preserves_saved_policy_geometry_on_whole_nodes() -> None:
@@ -360,7 +361,7 @@ def _write_verified_policy(export: Path) -> None:
 
 @pytest.mark.parametrize("outcome", [
     "success", "failure", "terminal-request", "terminal-export", "uncommitted",
-    "levanter", "levanter-terminal", "levanter-terminal-failure",
+    "levanter", "levanter-short-revision", "levanter-terminal", "levanter-terminal-failure",
 ])
 def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, capsys, outcome):
     levanter = outcome.startswith("levanter")
@@ -380,7 +381,7 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     )
     if levanter:
         document["iris"]["priority"] = "production"
-        document["run"]["index"] = {"source_revision": "a" * 40}
+        document["run"]["index"] = {"source_revision": "ab1234" if outcome == "levanter-short-revision" else "a" * 40}
         document["inputs"]["model"]["tokenizer_revision"] = "b" * 40
     training = tmp_path / "training.json"
     training.write_text(json.dumps(document))
@@ -481,6 +482,9 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     elif outcome == "uncommitted":
         with pytest.raises(ValueError, match="No committed checkpoint"):
             export_hf_checkpoint.main()
+    elif outcome == "levanter-short-revision":
+        with pytest.raises(ValueError, match="source_revision must be a 40-character"):
+            export_hf_checkpoint.main()
     else:
         export_hf_checkpoint.main()
         expected = policy_export_path(str(stock), 17) if outcome == "terminal-export" else str(policy)
@@ -497,18 +501,6 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     if outcome == "success":
         (Path(checkpoint) / "trainer_state.pt").unlink()
         assert export_hf_checkpoint.export_checkpoint_step(training, 17, output) == str(policy)
-
-
-def test_levanter_export_rejects_short_source_revision(tmp_path):
-    document = raw_levanter_launch_config()
-    document["run"].update(export_hf=False, index={"source_revision": "ab1234"})
-    document["artifacts"]["checkpoint_root"] = str(tmp_path)
-    path = tmp_path / "training.json"
-    path.write_text(json.dumps(document))
-    training = load_launch_config(path)
-    request = export_hf_checkpoint._training_export_request(training, 17)
-    with pytest.raises(ValueError, match="source_revision must be a 40-character"):
-        export_hf_checkpoint._resolve_export(training, _spec(request))
 
 
 @pytest.mark.parametrize(("selection", "expected_step", "private"), [("best", 15, False), ("latest", 20, True)])

@@ -280,7 +280,7 @@ class TrainingWorker:
         save_learner(path, self.state, step=step, provenance=self.provenance)
         if verify_continuation and step < self.config.total_steps:
             self.continuation = ContinuationCheck(path, self.config, self.provenance)
-        return {"rank": self.sender.rank, "step": step}
+        return {"rank": self.sender.rank, "step": int(self.state.step)}
 
     def _restore(self, path: str) -> dict:
         assert self.sender is not None and self.state is not None

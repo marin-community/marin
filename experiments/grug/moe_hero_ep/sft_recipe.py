@@ -163,11 +163,12 @@ class MochiSFT:
                 raise ValueError("A new Mochi SFT export requires the submission's source revision")
         if self.checkpoints == "final":
             # A final-only checkpoint can store a whole expert bank in one native chunk.
-            increment = 64 * 1024**3
+            gib = 1024**3
+            reservation_increment = 64 * gib
             cache_bytes = full_expert_bank_read_bytes(sft_model_config(self.capacity_factor, self.shadow_experts))
-            read_budget = (cache_bytes + increment - 1) // increment * increment
+            read_budget = (cache_bytes + reservation_increment - 1) // reservation_increment * reservation_increment
             host_bytes = read_budget + EXPORT_HOST_OVERHEAD_BYTES
-            export_resources = replace(export_resources, cpu=32, ram=f"{host_bytes // 1024**3}GiB")
+            export_resources = replace(export_resources, cpu=32, ram=f"{host_bytes // gib}GiB")
             export_fn = partial(_export_final_sft, read_host_budget_bytes=read_budget)
         export_step = apply(
             f"{step.name}-hf",
