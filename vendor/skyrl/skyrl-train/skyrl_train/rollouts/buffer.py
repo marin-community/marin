@@ -11,13 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import collections
-import json
 import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from itertools import repeat
-from typing import Literal, Protocol
+from typing import Literal, NamedTuple, Protocol
 
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy, Refill, dispatch_window
 from skyrl_train.dynamic_sampling import DynamicSamplingType, GroupSelectionPolicy, GroupSelectionResult
@@ -429,9 +428,16 @@ class AdmittedRollout:
     row_facts: RowFacts | None = None
 
 
-# Bound the work on the buffer actor and keep each string within Rigging's event limit.
+# Bound the work and the actor reply independently of the training configuration.
 _MAX_OBSERVED_GROUPS = 4096
-_MAX_FAMILY_BYTES = 4096
+_MAX_LABEL_CHARACTERS = 8192
+
+
+class FamilyCounts(NamedTuple):
+    quota: int
+    leased: int
+    # Assigned batch, policy at dispatch and number of groups.
+    completed: list[tuple[int, int, int]]
 
 
 @dataclass(frozen=True)
@@ -445,7 +451,7 @@ class BufferReading:
     step: int
     limit: int
     stale: int
-    families: str | None
+    families: dict[str, FamilyCounts] | None
 
 
 @dataclass(frozen=True)
@@ -799,7 +805,8 @@ class RolloutBuffer:
             refs.append(ref)
         return refs
 
-    def _family_counts(self, step: int) -> str | None:
+    def _family_counts(self, step: int) -> dict[str, FamilyCounts] | None:
+        """Count outstanding leases and groups awaiting training, or omit an oversized snapshot."""
         if self.config.max_untrained_groups > _MAX_OBSERVED_GROUPS:
             return None
         leased = collections.Counter(lease.family for lease in self._leases.values())
@@ -810,14 +817,15 @@ class RolloutBuffer:
             for group in groups:
                 family = group.prompt[FAMILY_COLUMN] if self.config.groups_per_family else None
                 counts[family][batch, group.policy_step] += 1
-        if sum(len(name) for name in self.config.groups_per_family) > _MAX_FAMILY_BYTES:
+        if sum(len(name) for name in self.config.groups_per_family) > _MAX_LABEL_CHARACTERS:
             return None
         families = {}
         for family, cells in counts.items():
             quota = self.config.groups_per_family[family] if family is not None else self.config.batch_size
-            families[family or "All groups"] = [quota, leased[family], [[*key, n] for key, n in cells.items()]]
-        encoded = json.dumps(families, separators=(",", ":"))
-        return encoded if len(encoded) <= _MAX_FAMILY_BYTES else None
+            families[family or "All groups"] = FamilyCounts(
+                quota, leased[family], [(batch, policy, n) for (batch, policy), n in cells.items()]
+            )
+        return families
 
     def _reading(self, stage: Literal["wait", "sample", "take"]) -> BufferReading:
         step = self._policy_step + int(self._batch_taken)

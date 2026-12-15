@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import dataclasses
+import json
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
@@ -20,6 +21,7 @@ from marinskyrl.environment_contract import TrainingType
 from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 from marinskyrl.runtime_options import PolicyLossType
 from marinskyrl.distillation import DistillationObjectiveKind, compile_distillation_plan_from_config
+from rigging.telemetry.serialization import MAX_STRING_LENGTH
 from skyrl_train.config.rollout_validation import (
     FAMILY_COLUMN,
     GROUPS_PER_FAMILY_KEY,
@@ -66,13 +68,15 @@ from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
 
 _T = TypeVar("_T")
 _BUFFER_INTERVAL = 15
+_buffer_read_failures = telemetry.counter("rollout_buffer_read_failures", unit="{read}")
 
 
 def _report_buffer(reading: BufferReading) -> None:
-    try:
-        record_event("rollout_buffer_snapshot", asdict(reading), attributes={"role": TRAINER_ROLE})
-    except Exception:
-        logger.exception("Could not publish rollout buffer snapshot")
+    fields = asdict(reading)
+    if reading.families is not None:
+        encoded = json.dumps(reading.families, separators=(",", ":"))
+        fields["families"] = encoded if len(encoded) <= MAX_STRING_LENGTH else None
+    record_event("rollout_buffer_snapshot", fields, attributes={"role": TRAINER_ROLE})
 
 
 
@@ -272,6 +276,7 @@ class TrainingContext:
             try:
                 reading = await self._buffer.sample.remote()
             except ray.exceptions.RayError as error:
+                _buffer_read_failures.add(1, attributes={"role": TRAINER_ROLE})
                 logger.warning("Buffer sample unavailable: {}", type(error).__name__)
                 continue
             if reading is not None:

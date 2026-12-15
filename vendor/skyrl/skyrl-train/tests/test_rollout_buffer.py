@@ -1,5 +1,4 @@
 import asyncio
-import json
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -197,7 +196,7 @@ async def test_rolling_fills_each_family_in_commit_order():
         partial = await buffer.admit(1, observe=True)
         [start] = partial.readings
         assert (start.stage, start.step) == ("wait", 1)
-        assert json.loads(start.families) == {"a": [2, 1, [[1, 1, 2], [2, 1, 1]]], "b": [2, 2, [[1, 1, 1]]]}
+        assert start.families == {"a": (2, 1, [(1, 1, 2), (2, 1, 1)]), "b": (2, 2, [(1, 1, 1)])}
         assert partial.selection is None
         assert [group.uid for group in partial.admitted] == [a2.lease_id, b2.lease_id, a1.lease_id]
         assert partial.ready_count == 1
@@ -208,11 +207,11 @@ async def test_rolling_fills_each_family_in_commit_order():
         assert admission.selection is not None
         [taken] = admission.readings
         assert (taken.stage, taken.step) == ("take", 1)
-        assert json.loads(taken.families)["b"] == [2, 2, [[1, 1, 2]]]
+        assert taken.families["b"] == (2, 2, [(1, 1, 2)])
         after = await buffer.sample()
         assert after.epoch == start.epoch and start.ordinal < taken.ordinal < after.ordinal
         assert after.step == 2
-        assert json.loads(after.families) == {"a": [2, 1, [[2, 1, 1]]], "b": [2, 2, []]}
+        assert after.families == {"a": (2, 1, [(2, 1, 1)]), "b": (2, 2, [])}
         assert buffer.payload_refs(1, range(4)) == [a2.lease_id, b2.lease_id, a1.lease_id, b3.lease_id]
 
         await commit(buffer, slow_b)
@@ -259,7 +258,7 @@ async def test_rolling_expires_slow_group_when_its_family_fills_the_window(age):
         assert batch.selection.metrics["async/rejected_count/stale"] == int(age == 1)
         sample = await buffer.sample()
         assert sample.stale == int(age == 1)
-        assert json.loads(sample.families)["a"][2] == ([] if age == 1 else [[3, 1, 1]])
+        assert sample.families["a"].completed == ([] if age == 1 else [(3, 1, 1)])
         assert buffer.payload_refs(2, range(3)) == [b3.lease_id, a3.lease_id, b4.lease_id]
 
 
