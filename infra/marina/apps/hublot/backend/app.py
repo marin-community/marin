@@ -36,7 +36,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 from . import archive, queries, rollouts
-from .project import driver_facts, run_facts, telemetry_rows
+from .project import driver_facts, response_activity, run_facts, telemetry_rows
 from .queries import Execution, Window
 from .query_contract import (
     BACKGROUND_READ_PAUSE_MS,
@@ -48,6 +48,7 @@ from .query_contract import (
     FLEET_CARD,
     INFERENCE_TAB_GROUPS,
     MAX_OVERVIEW_MS,
+    MAX_WINDOW_ROWS,
     METRIC_POINTS,
     MIN_SUMMARY_BUCKET_MS,
     MIN_WINDOW_MS,
@@ -79,7 +80,6 @@ SUMMARY_SCAN_MS = 4 * 60 * MINUTE_MS
 BACKGROUND_SUMMARY_SCAN_MS = 60 * MINUTE_MS
 INFERENCE_TAB_FIRST_PAGE_MS = 20 * MINUTE_MS
 INFERENCE_TAB_SCAN_MS = 120 * MINUTE_MS
-MAX_WINDOW_ROWS = 108_000
 MAX_PAGE_QUERIES = 24
 MAX_RESPONSE_BYTES = 24 * 1024 * 1024
 # Leave time for Marina to encode the response before Cloud Run's 60-second deadline.
@@ -138,6 +138,10 @@ class RunMatch:
     last_ms: int
     start_ms: int | None
     end_ms: int | None
+    observations: int | None = None
+    cursor_seq: int | None = None
+    appended: int | None = None
+    changed_ms: int | None = None
 
     @property
     def execution(self) -> Execution:
@@ -265,7 +269,7 @@ def _merge_runs(earlier: list[RunMatch], later: list[RunMatch]) -> list[RunMatch
             starts = [stamp for stamp in (previous.start_ms, match.start_ms) if stamp is not None]
             ends = [stamp for stamp in (previous.end_ms, match.end_ms) if stamp is not None]
             match = replace(
-                previous,
+                match,
                 run_id=match.run_id or previous.run_id,
                 first_ms=min(previous.first_ms, match.first_ms),
                 last_ms=max(previous.last_ms, match.last_ms),
@@ -276,7 +280,9 @@ def _merge_runs(earlier: list[RunMatch], later: list[RunMatch]) -> list[RunMatch
     return sorted(matches.values(), key=lambda match: match.last_ms, reverse=True)
 
 
-def _matches_with_activity(read: ReadRows, run: str, search: Window, lifecycle: list[RunMatch]) -> list[RunMatch]:
+def _matches_with_activity(
+    read: ReadRows, run: str, search: Window, lifecycle: list[RunMatch], after_seq: int = 0
+) -> list[RunMatch]:
     if len(lifecycle) > 1:
         return lifecycle
     if lifecycle:
@@ -286,15 +292,17 @@ def _matches_with_activity(read: ReadRows, run: str, search: Window, lifecycle: 
         run = match.execution.link_id
         if match.start_ms is not None:
             search = Window(max(search.start, match.start_ms), search.end)
-    activity = [RunMatch(**row) for row in read(queries.activity_sql(run, search), queries.CHOICE_LIMIT + 1)]
+    activity = [RunMatch(**row) for row in read(queries.activity_sql(run, search, after_seq), queries.CHOICE_LIMIT + 1)]
     return _merge_runs(lifecycle, activity) if lifecycle else activity
 
 
-def _matches_with_archive(read: ReadRows, run: str, recent: Window, lifecycle: list[RunMatch]) -> list[RunMatch]:
+def _matches_with_archive(
+    read: ReadRows, run: str, recent: Window, lifecycle: list[RunMatch], after_seq: int
+) -> list[RunMatch]:
     try:
         windows = _older_attempt_windows(read, run, recent)
     except (StatsError, ConnectError, OSError, RuntimeError, RunError) as error:
-        matches = _matches_with_activity(read, run, recent, lifecycle)
+        matches = _matches_with_activity(read, run, recent, lifecycle, after_seq)
         if not matches:
             raise
         logger.warning("Hublot archive lookup failed (%s). Using recent SkyRL records.", type(error).__name__)
@@ -304,13 +312,13 @@ def _matches_with_archive(read: ReadRows, run: str, recent: Window, lifecycle: l
     historical: list[RunMatch] = []
     for window in windows:
         historical = _merge_runs(historical, _lifecycle_matches(read, run, window))
-    matches = _matches_with_activity(read, run, windows[-1], _merge_runs(historical, lifecycle))
+    matches = _matches_with_activity(read, run, windows[-1], _merge_runs(historical, lifecycle), after_seq)
     if len(matches) == 1 and matches[0].end_ms is None and windows[-1].end < recent.end:
-        matches = _matches_with_activity(read, run, recent, matches)
+        matches = _matches_with_activity(read, run, recent, matches, after_seq)
     return matches
 
 
-def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None) -> RunMatch:
+def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None, after_seq: int = 0) -> RunMatch:
     exact = queries.is_execution_id(run)
     if exact and date_hint and search.end - search.start > DAY_MS:
         # A run that ended on its start date needs only one day of records.
@@ -324,9 +332,9 @@ def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str 
     lifecycle = _lifecycle_matches(read, run, search) if exact else []
     matches: list[RunMatch] = []
     if exact and date_hint is None and (not lifecycle or (len(lifecycle) == 1 and lifecycle[0].start_ms is None)):
-        matches = _matches_with_archive(read, run, search, lifecycle)
+        matches = _matches_with_archive(read, run, search, lifecycle, after_seq)
     if not matches:
-        matches = _matches_with_activity(read, run, search, lifecycle)
+        matches = _matches_with_activity(read, run, search, lifecycle, after_seq)
 
     if not matches:
         if date_hint:
@@ -420,8 +428,10 @@ def _read_driver(
     return driver_facts(rows)
 
 
-def _run_metadata(read: ReadRows, run: str, search: Window, date_hint: str | None) -> dict[str, Any]:
-    resolved = _resolve_execution(read, run, search, date_hint)
+def _run_metadata(
+    read: ReadRows, run: str, search: Window, date_hint: str | None, after_seq: int, overview: bool
+) -> dict[str, Any]:
+    resolved = _resolve_execution(read, run, search, date_hint, after_seq)
     execution = resolved.execution
     start, end = resolved.start_ms, resolved.end_ms
     first = start if start is not None else resolved.first_ms
@@ -430,7 +440,22 @@ def _run_metadata(read: ReadRows, run: str, search: Window, date_hint: str | Non
     newest = (end if end is not None else resolved.last_ms) + 1
     earliest = max(first, newest - MAX_OVERVIEW_MS)
     visible = Window(earliest, max(newest, earliest + MIN_WINDOW_MS))
+    activity = None
+    if overview and end is None:
+        now = int(time.time() * 1000)
+        recent = Window(now - 5 * MINUTE_MS, now)
+        try:
+            activity = response_activity(read(queries.response_activity_sql(execution, recent), 1))
+        except (StatsError, ConnectError, OSError, RunError) as error:
+            logger.warning("Could not read worker activity (%s)", type(error).__name__)
+            activity = {"unavailable": True}
     return {
+        "latest_ms": newest - 1,
+        "activity": activity,
+        "cursor": str(resolved.cursor_seq) if resolved.cursor_seq is not None else None,
+        "observations": resolved.observations,
+        "appended": resolved.appended,
+        "changed_ms": resolved.changed_ms,
         "deployment": "marin",
         "namespace": queries.NAMESPACE,
         "window": visible.as_dict(),
@@ -563,13 +588,20 @@ def _summary_rows(read: ReadRows, sql: str, max_rows: int) -> list[SummaryRow]:
 
 
 def _read_metrics(
-    read: ReadRows, execution: Execution, visible: Window, card: str, after: int | None, *, background: bool
+    read: ReadRows,
+    execution: Execution,
+    visible: Window,
+    card: str,
+    after: int | None,
+    *,
+    background: bool,
+    since: int | None,
 ) -> JSONResponse:
     duration = visible.end - visible.start
     summary_only = card == FLEET_CARD or card in INFERENCE_TAB_GROUPS
     if card == DISPATCH_DETAIL_CARD or (not summary_only and duration <= RAW_METRIC_WINDOW_MS and after is None):
         try:
-            result = _read_telemetry(read, execution, visible, card)
+            result = _read_telemetry(read, execution, Window(since, visible.end) if since is not None else visible, card)
             return _window_response({"rows": telemetry_rows(result.rows)})
         except RunError as error:
             if card != ROLLOUT_CARD or error.status != 422:
@@ -678,11 +710,13 @@ def hublot_api(
         return JSONResponse(payload, error.status, headers=headers)
 
     @api.get("/run")
-    def get_run(run: str = "", date: str | None = None) -> JSONResponse:
+    def get_run(
+        run: str = "", date: str | None = None, after_seq: int = Query(0, ge=0, le=2**64 - 1), overview: bool = False
+    ) -> JSONResponse:
         run = _validated_run_lookup(run)
         search = _search_window(date)
         with finelog_reader() as read:
-            return JSONResponse(_run_metadata(read, run, search, date), headers=NO_STORE)
+            return JSONResponse(_run_metadata(read, run, search, date, after_seq, overview), headers=NO_STORE)
 
     def resolve_archive_view(lookup: rollouts.RunLookup) -> ReadView | None:
         run, date, commit_id = lookup
@@ -738,6 +772,7 @@ def hublot_api(
     @api.get("/rollout-tasks")
     def get_rollout_tasks(
         lookup: Annotated[rollouts.RunLookup, Depends(_rollout_lookup)],
+        known_commit: str | None = Query(None, min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
         q: str = Query("", max_length=ROLLOUT_SEARCH_MAX_LENGTH),
         sort: RolloutTaskSort = RolloutTaskSort.FAILURES,
         order: Literal["asc", "desc"] = "desc",
@@ -747,6 +782,8 @@ def hublot_api(
         index = prepare_rollouts(lookup)
         if isinstance(index, JSONResponse):
             return index
+        if known_commit == index.commit_id:
+            return JSONResponse({"state": "unchanged"}, headers=NO_STORE)
         with _archive_errors():
             page = rollouts.task_page(index.path, term=q, sort=sort, order=order, offset=offset, limit=limit)
             return rollout_response(index, page)
@@ -757,6 +794,7 @@ def hublot_api(
         task: str | None = None,
         phase: Literal["train", "eval"] = "train",
         evaluation: str | None = None,
+        known_commit: str | None = Query(None, min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
         q: str = Query("", max_length=ROLLOUT_SEARCH_MAX_LENGTH),
         sort: RolloutSort = RolloutSort.FINISHED_AT_MS,
         order: Literal["asc", "desc"] = "desc",
@@ -766,6 +804,8 @@ def hublot_api(
         index = prepare_rollouts(lookup)
         if isinstance(index, JSONResponse):
             return index
+        if known_commit == index.commit_id:
+            return JSONResponse({"state": "unchanged"}, headers=NO_STORE)
         with _archive_errors():
             matches = None
             if term := q.casefold():
@@ -818,6 +858,7 @@ def hublot_api(
         end: str | None = Query(None, alias="to"),
         card: str | None = None,
         after: int | None = None,
+        since: int | None = None,
         run_start: int | None = None,
         run_end: int | None = None,
         background: bool = False,
@@ -825,12 +866,15 @@ def hublot_api(
         phase_cursor: str | None = None,
     ) -> JSONResponse:
         execution, visible = _metrics_scope(run, start, end, card)
+        if since is not None and not visible.start <= since < visible.end:
+            raise RunError(400, "Refresh from inside the selected window.")
         with finelog_reader(background=background) as read:
             if card is not None:
-                return _read_metrics(read, execution, visible, card, after, background=background)
+                return _read_metrics(read, execution, visible, card, after, background=background, since=since)
             phases = view == queries.PHASES_VIEW
             cursor = _phase_cursor(phase_cursor, visible) if phases and phase_cursor is not None else None
-            result = _read_telemetry(read, execution, visible, view if phases else None, cursor)
+            tail = Window(since, visible.end) if since is not None else visible
+            result = _read_telemetry(read, execution, tail, view if phases else None, cursor)
             payload: dict[str, Any] = {"rows": telemetry_rows(result.rows)}
             if phases:
                 payload["nextPhase"] = result.next_phase

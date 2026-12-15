@@ -334,17 +334,85 @@ def test_live_window_tracks_inference_until_training_ends(api: TestClient, telem
     assert window_end_after(70_000, "generation_tokens_total", "{}") == end
 
 
+def test_live_poll_finds_late_trials_without_advancing_the_clock(api: TestClient, telemetry: Table) -> None:
+    uid = "iris:incremental"
+    run = f"fixture@{uid}@{JOB}"
+    failure = Telemetry(
+        END,
+        "training_metric_value",
+        '{"metric":"generate/outcome/submission_failure","step":"3"}',
+        value=2,
+        execution_uid=uid,
+    )
+    telemetry.write(
+        [
+            Telemetry(START, "lifecycle", '{"role":"controller"}', '{"state":"started"}', execution_uid=uid),
+            replace(failure, timestamp_ms=START + 5000),
+            failure,
+        ]
+    )
+    telemetry.flush(timeout=10)
+    opened = api.get("/run", params={"run": run, "overview": True}).json()
+    assert opened["activity"] is None
+    poll = {"run": run, "after_seq": opened["cursor"], "overview": True}
+    assert api.get("/run", params=poll).json()["appended"] == 0
+
+    late = replace(
+        failure, timestamp_ms=END - 1000, value=8, attributes_json='{"metric":"generate/num_trials","step":"3"}'
+    )
+    telemetry.write([late, replace(late, job_id="/different-job", timestamp_ms=START)])
+    telemetry.flush(timeout=10)
+    update = api.get("/run", params=poll).json()
+    assert update["latest_ms"] == opened["latest_ms"] == END
+    assert update["appended"] == 1 and update["changed_ms"] == late.timestamp_ms
+    params = {"run": run, **opened["window"]}
+    tail = api.get("/window", params={**params, "since": update["changed_ms"]}).json()["rows"]
+    assert [row["value"] for row in tail] == [8, 2]
+    assert api.get("/window", params=params).json()["rows"][1:] == tail
+
+
+def test_latest_worker_snapshot_separates_idle_incomplete_and_unknown(api: TestClient, telemetry: Table) -> None:
+    uid = "iris:collecting"
+    run = {"run": f"fixture@{uid}@{JOB}", "overview": True}
+    stamp = int(time() * 1000) - 20_000
+    telemetry.write([Telemetry(stamp, "lifecycle", '{"role":"controller"}', '{"state":"started"}', execution_uid=uid)])
+
+    def sample(offset: int, reporting: int, families: str) -> dict | None:
+        body = json.dumps({"workers": 2, "reporting": reporting, "families": families, "unrelated": "private"})
+        telemetry.write([Telemetry(stamp + offset, "rollout_response_activity", "{}", body, execution_uid=uid)])
+        telemetry.flush(timeout=10)
+        result = api.get("/run", params=run).json()
+        assert result["latest_ms"] == stamp
+        return result["activity"]
+
+    assert sample(1, 2, '{"shell":[12,39000]}') == {
+        "workers": 2,
+        "reporting": 2,
+        "timestamp_ms": stamp + 1,
+        "families": [{"family": "shell", "count": 12, "oldest_ms": 39000}],
+    }
+    idle = sample(3, 2, "{}")
+    assert idle is not None and idle["families"] == []
+    assert sample(2, 2, '{"shell":[1,40000]}') == idle
+    assert sample(4, 1, "{}") == {"workers": 2, "reporting": 1, "timestamp_ms": stamp + 4}
+    assert sample(5, 2, '{"broken":[-1,0]}') is None
+
+
 def test_live_rollouts_reconcile_corrections_after_compaction(
     api: TestClient, saved_archive: SimulatedS3, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first = rollout_page(api, sort="generated_tokens", limit=50)
-    before = saved_archive.log.snapshot()
     assert rollout_page(api, sort="generated_tokens", limit=50) == first
+    before = saved_archive.log.snapshot()
+    assert rollout_page(api, sort="generated_tokens", limit=50, known_commit=first["commit_id"]) == {
+        "state": "unchanged"
+    }
+    assert rollout_page(api, "/rollout-tasks", known_commit=first["commit_id"]) == {"state": "unchanged"}
     assert saved_archive.log.delta(before).bytes_read < 1024
 
     with closing(RolloutLog(ARCHIVE)) as archive:
         archive.write([rollout_fixture("train", "late", size=0, task="Failed late")], {})
-    assert rollout_page(api)["total"] == first["total"] + 1
+    assert rollout_page(api, known_commit=first["commit_id"])["total"] == first["total"] + 1
     with closing(RolloutLog(ARCHIVE)) as archive:
         archive.write([rollout_fixture("eval", "shared", size=400, task="Regraded", eval_step=50)], {})
     monkeypatch.setattr(app.archive, "_LARGE_SHARD_BYTES", 0)
