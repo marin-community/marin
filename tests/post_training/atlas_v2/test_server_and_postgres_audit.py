@@ -10,7 +10,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from click.testing import CliRunner
 
 from experiments.post_training.atlas_v2.adapters.marina_release import (
     DistMeasurementAssetValidator,
@@ -22,13 +21,14 @@ from experiments.post_training.atlas_v2.clean_room import (
     LiveSourceSnapshot,
     recreate_catalog_clean_room,
 )
-from experiments.post_training.atlas_v2.cli import cli
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
     CompatProbeFailedError,
+    InfraActionItem,
     PostFlipSmokeFailedError,
     ReleaseStageName,
     SourceStatus,
+    StageName,
 )
 from experiments.post_training.atlas_v2.projection import (
     project_api_assessment,
@@ -37,6 +37,7 @@ from experiments.post_training.atlas_v2.projection import (
 )
 from experiments.post_training.atlas_v2.release.compat_probe import run_compat_probe
 from experiments.post_training.atlas_v2.release.flip_live import run_flip_live
+from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.runner import (
     ReleaseDeps,
     run_batch_pipeline,
@@ -51,6 +52,36 @@ from tests.post_training.atlas_v2.support import (
     make_per_source_deps,
     write_jsonl_fixture,
 )
+
+
+def test_snapshot_rekeys_when_only_open_actions_change(atlas_db: LocalAtlasDb) -> None:
+    source_id = "src/pending"
+    with atlas_db.transaction() as tx:
+        tx.upsert_registry_status(source_id=source_id, status=SourceStatus.PENDING)
+    sha = "a" * 40
+    old = run_snapshot_db(
+        db=atlas_db, specs=[], run_id=uuid4(), iris_job_id=None, stage_commit_sha=sha, main_commit_sha=sha
+    )
+    with atlas_db.transaction() as tx:
+        tx.record_ingest_action_items(
+            run_id=uuid4(),
+            source_id=source_id,
+            stage=StageName.RUNTIME_CHECK,
+            items=[InfraActionItem("worker-capacity", "Workers unavailable", 3)],
+            evidence_uri="file:///runtime-report.json",
+            evidence_sha256="b" * 64,
+        )
+
+    updated = run_snapshot_db(
+        db=atlas_db, specs=[], run_id=uuid4(), iris_job_id=None, stage_commit_sha=sha, main_commit_sha=sha
+    )
+
+    assert old.load_id != updated.load_id
+    assert project_api_status(atlas_db, old.load_id)["open_action_list"] == []
+    (action,) = project_api_status(atlas_db, updated.load_id)["open_action_list"]
+    assert action["signature"] == "worker-capacity"
+    assert action["affected_sources"] == [source_id]
+    assert action["total_affected_tasks"] == 3
 
 
 def test_real_localhost_http_release_pipeline_and_snapshot_immutability(
@@ -197,17 +228,6 @@ def test_real_origin_main_source_end_to_end_through_real_http_compat_probe(
     )
     assert atlas_db.get_atlas_current() is not None
     assert rel.snapshot_receipt.output_ref["available_sources"] == 1
-
-
-def test_cli_run_source_end_to_end() -> None:
-    runner = CliRunner()
-    res = runner.invoke(cli, ["run-source", "--source", "AI-MO:numina_math", "--no-playwright"])
-    assert res.exit_code == 0, res.output
-    payload = json.loads(res.stdout)
-    assert payload["source_id"] == "AI-MO:numina_math"
-    assert payload["final_status"] == "Available"
-    assert len(payload["executed_stages"]) == 9
-    assert payload["compat_probe_routes"] == ["/", "/status.html", "/difficulty.html", "/curriculum.html"]
 
 
 def _make_missing_source_http_get(

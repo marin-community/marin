@@ -38,6 +38,7 @@ from experiments.post_training.atlas_v2.models import (
     TaskSpec,
 )
 from experiments.post_training.atlas_v2.runner import run_batch_pipeline, run_source_pipeline
+from experiments.post_training.atlas_v2.stages.convert import ConversionResult
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import make_per_source_deps, make_source, write_jsonl_fixture
 
@@ -85,9 +86,9 @@ class _MathRowConverter:
         raw_rows: Sequence[Mapping[str, Any]],
         revision: str,
         stage_commit_sha: str,
-    ) -> list[TaskSpec]:
+    ) -> ConversionResult:
         _ = (source, revision, stage_commit_sha)
-        return [
+        tasks = [
             _make_atlas_math_task(
                 task_id=str(row["task_id"]),
                 problem=str(row["problem"]),
@@ -95,6 +96,7 @@ class _MathRowConverter:
             )
             for row in raw_rows
         ]
+        return ConversionResult(tasks=tasks, raw_rows=len(raw_rows), rejection_reasons={})
 
 
 def _seed_available_math_source(

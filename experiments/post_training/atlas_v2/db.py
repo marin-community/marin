@@ -8,6 +8,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -42,6 +43,7 @@ from experiments.post_training.atlas_v2.models import (
     CANONICAL_QC_RESULTS,
     DEFAULT_HEARTBEAT_INTERVAL,
     DEFAULT_LEASE_TTL,
+    OVERLAP_GROUP_PREFIX,
     AtlasCurrent,
     DeprecationEvent,
     DuplicateGroupMember,
@@ -59,6 +61,7 @@ from experiments.post_training.atlas_v2.models import (
     ReleaseReceipt,
     ReleaseStageName,
     RevocationEvent,
+    SnapshotInputs,
     SnapshotSourceInput,
     SourceLock,
     SourceStatus,
@@ -398,6 +401,18 @@ def _decode_action_item(row: RowMapping) -> InfraActionItem:
     )
 
 
+def _open_action_items(conn: Connection) -> list[InfraActionItem]:
+    action_items = TABLES["action_items"]
+    registry = TABLES["registry"]
+    rows = conn.execute(
+        select(action_items)
+        .join(registry, registry.c.source_id == action_items.c.source_id)
+        .where(registry.c.status == SourceStatus.PENDING.value, action_items.c.resolved_at.is_(None))
+        .order_by(action_items.c.created_at, action_items.c.item_id)
+    ).mappings()
+    return [_decode_action_item(row) for row in rows]
+
+
 # ---------------------------------------------------------------------------
 # Protocols
 # ---------------------------------------------------------------------------
@@ -516,12 +531,13 @@ class AtlasTx(Protocol):
 
     def release_source_lock(self, lock: SourceLock) -> None: ...
 
-    def query_snapshot_inputs(self) -> list[SnapshotSourceInput]: ...
+    def query_snapshot_inputs(self) -> SnapshotInputs: ...
 
     def create_immutable_load_snapshot(
         self,
         *,
         load_id: str,
+        snapshot_inputs: SnapshotInputs,
         main_commit_sha: str,
         run_id: UUID,
     ) -> dict[str, int]: ...
@@ -558,9 +574,9 @@ class AtlasTx(Protocol):
     def upsert_duplicate_group_members(
         self,
         members: Sequence[DuplicateGroupMember],
-        *,
-        replace_relation: str | None = None,
     ) -> None: ...
+
+    def replace_overlap_group_members(self, members: Sequence[DuplicateGroupMember]) -> None: ...
 
 
 class AtlasDb(Protocol):
@@ -1113,7 +1129,7 @@ class _SqlAtlasTx:
         t = TABLES["source_locks"]
         self._conn.execute(delete(t).where(and_(t.c.source_id == lock.source_id, t.c.run_id == str(lock.run_id))))
 
-    def _extract_dedup_grading(
+    def _extract_grading(
         self,
         receipts: Mapping[StageName, StageReceipt],
     ) -> tuple[str | None, str | None, dict[str, Any] | None]:
@@ -1123,6 +1139,11 @@ class _SqlAtlasTx:
         raw_grader = dedup.output_ref.get("grader_type")
         raw_shared = dedup.output_ref.get("shared_vs_separate_grader")
         raw_env = dedup.output_ref.get("grading_environment")
+        decontam = receipts.get(StageName.DECONTAMINATE)
+        if decontam is not None:
+            final_environment = decontam.output_ref.get("grading_environment")
+            if final_environment is not None or decontam.output_ref.get("remediated_uri"):
+                raw_env = final_environment
         grader_type = str(raw_grader) if isinstance(raw_grader, str) and raw_grader else None
         shared_vs_separate = str(raw_shared) if isinstance(raw_shared, str) and raw_shared else None
         grading_env = dict(raw_env) if isinstance(raw_env, dict) else None
@@ -1148,8 +1169,9 @@ class _SqlAtlasTx:
         qc_panel_sha256 = str(raw_sha) if isinstance(raw_sha, str) and raw_sha.strip() else None
         return qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256
 
-    def query_snapshot_inputs(self) -> list[SnapshotSourceInput]:
+    def query_snapshot_inputs(self) -> SnapshotInputs:
         reg_t = TABLES["registry"]
+        dup_t = TABLES["dup_groups"]
         rows = (
             self._conn.execute(
                 select(reg_t).where(reg_t.c.status != SourceStatus.REMOVED.value).order_by(reg_t.c.source_id.asc())
@@ -1157,11 +1179,18 @@ class _SqlAtlasTx:
             .mappings()
             .all()
         )
+        dup_rows = self._conn.execute(
+            select(dup_t).order_by(
+                dup_t.c.group_id.startswith(OVERLAP_GROUP_PREFIX).desc(), dup_t.c.computed_at, dup_t.c.group_id
+            )
+        ).mappings()
+        dup_by_source = {row["source_id"]: row for row in dup_rows}
         inputs: list[SnapshotSourceInput] = []
         for row in rows:
             sid = str(row["source_id"])
+            dup = dup_by_source.get(sid)
             receipts = self.get_valid_receipts(sid)
-            grader_type, shared_vs_separate, grading_env = self._extract_dedup_grading(receipts)
+            grader_type, shared_vs_separate, grading_env = self._extract_grading(receipts)
             qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256 = self._extract_qc_review(receipts)
             inputs.append(
                 SnapshotSourceInput(
@@ -1169,6 +1198,10 @@ class _SqlAtlasTx:
                     status=str(row["status"]),
                     exclusion_reason=row["exclusion_reason"],
                     replacement_source_id=row["replacement_source_id"],
+                    duplicate_group_id=dup["group_id"] if dup is not None else None,
+                    parent_source_id=dup["parent_source_id"] if dup is not None else row["parent_source_id"],
+                    overlap_fraction=float(dup["overlap_fraction"]) if dup is not None else None,
+                    relation=dup["relation"] if dup is not None else None,
                     final_tasks_uri=row["final_tasks_uri"],
                     final_tasks_sha256=row["final_tasks_sha256"],
                     final_task_count=row["final_task_count"],
@@ -1185,134 +1218,65 @@ class _SqlAtlasTx:
                     qc_panel_sha256=qc_panel_sha256,
                 )
             )
-        return inputs
+        return SnapshotInputs(tuple(inputs), tuple(_open_action_items(self._conn)))
 
     def create_immutable_load_snapshot(
         self,
         *,
         load_id: str,
+        snapshot_inputs: SnapshotInputs,
         main_commit_sha: str,
         run_id: UUID,
     ) -> dict[str, int]:
-        now_iso = _to_iso(self._now())
-        reg_t = TABLES["registry"]
-        dup_t = TABLES["dup_groups"]
-        act_t = TABLES["action_items"]
-        loads_t = TABLES["loads"]
-        load_src_t = TABLES["load_sources"]
-
-        rows = (
-            self._conn.execute(
-                select(reg_t).where(reg_t.c.status != SourceStatus.REMOVED.value).order_by(reg_t.c.source_id.asc())
-            )
-            .mappings()
-            .all()
-        )
-        dup_rows = self._conn.execute(select(dup_t)).mappings().all()
-        dup_by_source = {str(r["source_id"]): r for r in dup_rows}
-
-        open_action_rows = (
-            self._conn.execute(
-                select(act_t)
-                .join(reg_t, reg_t.c.source_id == act_t.c.source_id)
-                .where(and_(reg_t.c.status == SourceStatus.PENDING.value, act_t.c.resolved_at.is_(None)))
-                .order_by(act_t.c.created_at.asc())
-            )
-            .mappings()
-            .all()
-        )
-        frozen_actions = [
-            {
-                "signature": str(r["signature"]),
-                "diagnosis": str(r["diagnosis"]),
-                "affected_task_count": int(r["affected_task_count"]),
-                "source_id": str(r["source_id"]),
-                "stage": str(r["stage"]),
-                "evidence_uri": str(r["evidence_uri"]),
-                "evidence_sha256": str(r["evidence_sha256"]),
-            }
-            for r in open_action_rows
-        ]
-
-        available = sum(1 for r in rows if r["status"] == SourceStatus.AVAILABLE.value)
-        pending = sum(1 for r in rows if r["status"] == SourceStatus.PENDING.value)
-        excluded = sum(1 for r in rows if r["status"] == SourceStatus.EXCLUDED.value)
-        deprecated = sum(1 for r in rows if r["status"] == SourceStatus.DEPRECATED.value)
-        total_tasks = sum(int(r["final_task_count"] or 0) for r in rows if r["status"] == SourceStatus.AVAILABLE.value)
-
+        sources = snapshot_inputs.sources
+        counts = {
+            "available_sources": sum(source.status == SourceStatus.AVAILABLE for source in sources),
+            "pending_sources": sum(source.status == SourceStatus.PENDING for source in sources),
+            "excluded_sources": sum(source.status == SourceStatus.EXCLUDED for source in sources),
+            "deprecated_sources": sum(source.status == SourceStatus.DEPRECATED for source in sources),
+            "total_tasks": sum(
+                source.final_task_count or 0 for source in sources if source.status == SourceStatus.AVAILABLE
+            ),
+        }
         self._conn.execute(
-            insert(loads_t).values(
+            insert(TABLES["loads"]).values(
                 load_id=load_id,
                 main_commit_sha=main_commit_sha,
                 run_id=str(run_id),
-                available_sources=available,
-                pending_sources=pending,
-                excluded_sources=excluded,
-                deprecated_sources=deprecated,
-                total_tasks=total_tasks,
-                open_action_items_json=_to_json(frozen_actions),
-                created_at=now_iso,
+                open_action_items_json=_to_json([asdict(item) for item in snapshot_inputs.open_action_items]),
+                created_at=_to_iso(self._now()),
+                **counts,
             )
         )
 
-        for row in rows:
-            sid = str(row["source_id"])
-            status_val = str(row["status"])
-            receipts = self.get_valid_receipts(sid)
-            grader_type, shared_vs_separate, grading_env = self._extract_dedup_grading(receipts)
-            qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256 = self._extract_qc_review(receipts)
-            if status_val == SourceStatus.AVAILABLE.value and (grader_type is None or shared_vs_separate is None):
-                raise PrerequisiteMissingError(
-                    f"Available source {sid!r} cannot be snapshotted without Stage 4 dedup "
-                    f"grader_type and shared_vs_separate_grader "
-                    f"(got grader_type={grader_type!r}, shared_vs_separate_grader={shared_vs_separate!r})"
-                )
-            if status_val == SourceStatus.AVAILABLE.value and (
-                qc_result not in CANONICAL_QC_RESULTS
-                or qc_issue_rate is None
-                or qc_panel_uri is None
-                or qc_panel_sha256 is None
-            ):
-                raise PrerequisiteMissingError(
-                    f"Available source {sid!r} cannot be snapshotted without a valid Stage 7 qc_review "
-                    f"verdict, issue_rate, and panel_uri/sha256 "
-                    f"(got qc_result={qc_result!r}, qc_issue_rate={qc_issue_rate!r}, qc_panel_uri={qc_panel_uri!r})"
-                )
-            receipts_map = {s.value: str(r.receipt_id) for s, r in receipts.items()}
-            dup = dup_by_source.get(sid)
-            self._conn.execute(
-                insert(load_src_t).values(
-                    load_id=load_id,
-                    source_id=sid,
-                    status=status_val,
-                    exclusion_reason=row["exclusion_reason"],
-                    replacement_source_id=row["replacement_source_id"],
-                    duplicate_group_id=str(dup["group_id"]) if dup is not None else None,
-                    parent_source_id=dup["parent_source_id"] if dup is not None else row["parent_source_id"],
-                    overlap_fraction=float(dup["overlap_fraction"]) if dup is not None else None,
-                    relation=str(dup["relation"]) if dup is not None else None,
-                    final_tasks_uri=row["final_tasks_uri"],
-                    final_tasks_sha256=row["final_tasks_sha256"],
-                    final_task_count=row["final_task_count"],
-                    commit_receipt_id=str(row["commit_receipt_id"]) if row["commit_receipt_id"] else None,
-                    receipts_json=_to_json(receipts_map),
-                    grader_type=grader_type,
-                    shared_vs_separate_grader=shared_vs_separate,
-                    grading_environment_json=_to_json(grading_env) if grading_env is not None else None,
-                    qc_result=qc_result,
-                    qc_issue_rate=qc_issue_rate,
-                    qc_panel_uri=qc_panel_uri,
-                    qc_panel_sha256=qc_panel_sha256,
-                )
-            )
-
-        return {
-            "available_sources": available,
-            "pending_sources": pending,
-            "excluded_sources": excluded,
-            "deprecated_sources": deprecated,
-            "total_tasks": total_tasks,
-        }
+        load_sources = TABLES["load_sources"]
+        for source in sources:
+            if source.status == SourceStatus.AVAILABLE:
+                if source.grader_type is None or source.shared_vs_separate_grader is None:
+                    raise PrerequisiteMissingError(
+                        f"Available source {source.source_id!r} cannot be snapshotted without Stage 4 dedup "
+                        f"grader_type and shared_vs_separate_grader "
+                        f"(got grader_type={source.grader_type!r}, "
+                        f"shared_vs_separate_grader={source.shared_vs_separate_grader!r})"
+                    )
+                if (
+                    source.qc_result not in CANONICAL_QC_RESULTS
+                    or source.qc_issue_rate is None
+                    or source.qc_panel_uri is None
+                    or source.qc_panel_sha256 is None
+                ):
+                    raise PrerequisiteMissingError(
+                        f"Available source {source.source_id!r} cannot be snapshotted without a valid Stage 7 qc_review "
+                        f"verdict, issue_rate, and panel_uri/sha256 "
+                        f"(got qc_result={source.qc_result!r}, qc_issue_rate={source.qc_issue_rate!r}, "
+                        f"qc_panel_uri={source.qc_panel_uri!r})"
+                    )
+            row = source.to_dict()
+            row["receipts_json"] = _to_json(row.pop("valid_receipts"))
+            grading_environment = row.pop("grading_environment")
+            row["grading_environment_json"] = _to_json(grading_environment) if grading_environment is not None else None
+            self._conn.execute(insert(load_sources).values(load_id=load_id, **row))
+        return counts
 
     def get_valid_release_receipt(
         self,
@@ -1425,26 +1389,21 @@ class _SqlAtlasTx:
     def upsert_duplicate_group_members(
         self,
         members: Sequence[DuplicateGroupMember],
-        *,
-        replace_relation: str | None = None,
     ) -> None:
         t = TABLES["dup_groups"]
         now_iso = _to_iso(self._now())
-        if replace_relation is not None:
-            self._conn.execute(delete(t).where(t.c.relation.in_([replace_relation, "canonical_parent"])))
         for m in members:
-            # Remove any stale group assignment for this source_id before inserting its current membership.
-            self._conn.execute(delete(t).where(t.c.source_id == m.source_id))
             self._conn.execute(
-                insert(t).values(
-                    group_id=m.group_id,
-                    source_id=m.source_id,
-                    parent_source_id=m.parent_source_id,
-                    overlap_fraction=m.overlap_fraction,
-                    relation=m.relation,
-                    computed_at=now_iso,
-                )
+                delete(t).where(t.c.source_id == m.source_id, ~t.c.group_id.startswith(OVERLAP_GROUP_PREFIX))
             )
+            self._conn.execute(insert(t).values(**asdict(m), computed_at=now_iso))
+
+    def replace_overlap_group_members(self, members: Sequence[DuplicateGroupMember]) -> None:
+        t = TABLES["dup_groups"]
+        self._conn.execute(delete(t).where(t.c.group_id.startswith(OVERLAP_GROUP_PREFIX)))
+        if members:
+            now_iso = _to_iso(self._now())
+            self._conn.execute(insert(t), [dict(asdict(member), computed_at=now_iso) for member in members])
 
 
 class SqlAtlasDb:
@@ -1792,7 +1751,9 @@ class SqlAtlasDb:
                     excluded_sources=int(row["excluded_sources"]),
                     deprecated_sources=int(row["deprecated_sources"]),
                     total_tasks=int(row["total_tasks"]),
-                    open_action_items=_from_json(row["open_action_items_json"]) if row["open_action_items_json"] else [],
+                    open_action_items=[
+                        InfraActionItem(**item) for item in _from_json(row["open_action_items_json"] or "[]")
+                    ],
                     created_at=_from_iso(row["created_at"]),
                 )
 
@@ -1833,21 +1794,8 @@ class SqlAtlasDb:
                 ]
 
     def list_all_open_action_items(self) -> list[InfraActionItem]:
-        act_t = TABLES["action_items"]
-        reg_t = TABLES["registry"]
-        with self._mutex:
-            with self._engine.connect() as conn:
-                rows = (
-                    conn.execute(
-                        select(act_t)
-                        .join(reg_t, reg_t.c.source_id == act_t.c.source_id)
-                        .where(and_(reg_t.c.status == SourceStatus.PENDING.value, act_t.c.resolved_at.is_(None)))
-                        .order_by(act_t.c.created_at.asc())
-                    )
-                    .mappings()
-                    .all()
-                )
-                return [_decode_action_item(r) for r in rows]
+        with self._mutex, self._engine.connect() as conn:
+            return _open_action_items(conn)
 
     def list_source_audit_events(self, source_id: str | None = None) -> list[dict[str, Any]]:
         t = TABLES["source_audit_events"]
@@ -1888,6 +1836,8 @@ class PostgresAtlasDb(SqlAtlasDb):
         *,
         now_fn: Callable[[], datetime] = _utc_now,
     ) -> None:
+        if dsn.startswith("postgresql://"):
+            dsn = dsn.replace("postgresql://", "postgresql+pg8000://", 1)
         super().__init__(dsn, now_fn=now_fn)
 
 
@@ -1968,6 +1918,6 @@ def deprecate_source(
         )
 
 
-def compute_load_id(snapshot_inputs: Sequence[SnapshotSourceInput]) -> str:
+def compute_load_id(snapshot_inputs: SnapshotInputs) -> str:
     """Deterministic content-addressed load_id over current DB snapshot inputs."""
-    return sha256_json([item.to_dict() for item in snapshot_inputs])
+    return sha256_json(asdict(snapshot_inputs))

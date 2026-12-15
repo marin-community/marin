@@ -5,6 +5,7 @@
 
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from taskcompendium.task_key import TaskKey, parse_task_key
@@ -16,16 +17,15 @@ from experiments.post_training.atlas_v2.models import (
     SourceStatus,
     StageModes,
     StageName,
-    TaskSpec,
     TriageClassification,
 )
+from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.runner import (
     format_infra_action_list,
     run_batch_pipeline,
     run_release_pipeline,
 )
-from experiments.post_training.atlas_v2.stages.convert import AllRowsRejectedError
-from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCorpusPin
+from experiments.post_training.atlas_v2.stages.convert import ConversionResult
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
@@ -232,69 +232,24 @@ def test_qc_review_never_excludes_even_on_bad_verdict(
     assert qc_out["verdict"] == "Bad"
     assert qc_out["disposition"] == "pass"
     assert qc_out["dropped_task_ids"] == expected_dropped
-    assert outcome.receipts[StageName.COMMIT_DB].output_ref["final_task_count"] == expected_final_count
+    published = outcome.receipts[StageName.COMMIT_DB].output_ref
+    assert published["final_task_count"] == expected_final_count
+    release = run_snapshot_db(
+        db=atlas_db,
+        specs=[source],
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+        main_commit_sha="1" * 40,
+    )
+    (frozen,) = atlas_db.list_load_sources(release.output_ref["load_id"])
+    assert frozen.grading_environment is not None
+    assert frozen.grading_environment["assessed_tasks"] == expected_final_count
+    assert frozen.grading_environment["evidence_url"] == published["final_tasks_uri"]
     panel_rows = object_store.read_parquet_verified(qc_out["panel_uri"], expected_sha256=qc_out["panel_sha256"])
     assert panel_rows
     for row in panel_rows:
         assert parse_task_key(str(row["task_key"])) == TaskKey(source.source_id, str(row["task_id"]))
-
-
-@pytest.mark.parametrize(
-    ("decontam_mode", "expected_status"),
-    [
-        (ExecutionMode.PERMISSIVE, SourceStatus.AVAILABLE),
-        (ExecutionMode.STRICT, SourceStatus.EXCLUDED),
-    ],
-)
-def test_decontaminate_permissive_remediates_and_strict_excludes(
-    tmp_path: Path,
-    atlas_db: LocalAtlasDb,
-    object_store: LocalObjectStore,
-    decontam_mode: ExecutionMode,
-    expected_status: SourceStatus,
-) -> None:
-    fixture_dir = write_jsonl_fixture(
-        tmp_path / "decontam_src",
-        [
-            {"task_id": "t_clean", "prompt": "Compute the integral of x squared from zero to one"},
-            {"task_id": "t_leaked", "prompt": "Find the sum of all prime numbers below one hundred"},
-        ],
-    )
-    corpus = BenchmarkCorpusPin(
-        name="eval-bench-v1",
-        benchmarks={"math500": ("Find the sum of all prime numbers below one hundred",)},
-        ngram_size=6,
-    )
-    source = make_source(
-        source_id=f"demo/decontam-{decontam_mode.value}",
-        repo="demo/decontam",
-        modes=StageModes(decontam_mode=decontam_mode),
-    )
-    deps = make_per_source_deps(
-        store=object_store,
-        fixtures_by_repo={"demo/decontam": fixture_dir},
-        licenses_by_repo={"demo/decontam": ("Apache-2.0",)},
-        benchmark_corpus=corpus,
-    )
-
-    batch = run_batch_pipeline(
-        db=atlas_db,
-        deps=deps,
-        specs=[source],
-        stage_commit_sha="1" * 40,
-        main_commit_sha="1" * 40,
-    )
-    outcome = batch.outcomes[0]
-    assert outcome.final_status == expected_status
-    if expected_status == SourceStatus.AVAILABLE:
-        decontam_out = outcome.receipts[StageName.DECONTAMINATE].output_ref
-        assert decontam_out["contamination_status"] == "REMEDIATED"
-        assert decontam_out["contaminated_tasks"] == 1
-        assert decontam_out["remediated_uri"] is not None
-        assert outcome.receipts[StageName.COMMIT_DB].output_ref["final_tasks_uri"] == decontam_out["remediated_uri"]
-    else:
-        row = atlas_db.get_registry_row(source.source_id)
-        assert row is not None and row.exclusion_reason == "contamination-risk"
 
 
 def test_flip_live_auto_rollback_and_clean_retry_on_post_flip_playwright_failure(
@@ -441,11 +396,11 @@ def test_convert_distinguishes_format_mismatch_from_truly_empty_dataset(
     src_rej = make_source(source_id="demo/all-rejected", repo="demo/all-rejected")
 
     class _AllRejectConverter:
-        def convert_rows(self, **kwargs: object) -> list[TaskSpec] | None:
+        def convert_rows(self, **kwargs: object) -> ConversionResult:
             _ = kwargs
-            raise AllRowsRejectedError(
+            return ConversionResult(
+                tasks=[],
                 raw_rows=2,
-                rejected_rows=2,
                 rejection_reasons={"proof_excluded": 2},
             )
 

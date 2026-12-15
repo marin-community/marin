@@ -15,10 +15,9 @@ from types import MappingProxyType
 from typing import Any, TypeVar
 from uuid import UUID
 
-from taskcompendium.task_key import format_task_key
-
 _T = TypeVar("_T")
 TASKCOMPENDIUM_SPEC_KEY = "taskcompendium_spec"
+OVERLAP_GROUP_PREFIX = "overlap:"
 
 
 class SourceStatus(StrEnum):
@@ -430,10 +429,6 @@ class TaskSpec:
             return None
         return sha256_bytes(self.dockerfile.encode("utf-8"))
 
-    def composite_key(self, source_id: str) -> str:
-        """Return canonical globally unique ``<source_id>::<task_id>`` key."""
-        return format_task_key(source_id, self.task_id)
-
     def to_row(self) -> dict[str, Any]:
         return {
             "task_id": self.task_id,
@@ -468,13 +463,13 @@ class TaskSpec:
 @dataclass(frozen=True)
 class TaskFingerprint:
     task_id: str
-    prompt_sha256: str
+    normalized_prompt_sha256: str
     minhash: list[int]
 
     def to_row(self) -> dict[str, Any]:
         return {
             "task_id": self.task_id,
-            "prompt_sha256": self.prompt_sha256,
+            "normalized_prompt_sha256": self.normalized_prompt_sha256,
             "minhash": self.minhash,
         }
 
@@ -552,6 +547,10 @@ class SnapshotSourceInput:
     final_task_count: int | None
     commit_receipt_id: str | None
     valid_receipts: dict[str, str]
+    duplicate_group_id: str | None = None
+    parent_source_id: str | None = None
+    overlap_fraction: float | None = None
+    relation: str | None = None
     grader_type: str | None = None
     shared_vs_separate_grader: str | None = None
     grading_environment: dict[str, Any] | None = None
@@ -644,6 +643,12 @@ class InfraActionItem:
 
 
 @dataclass(frozen=True)
+class SnapshotInputs:
+    sources: tuple[SnapshotSourceInput, ...]
+    open_action_items: tuple[InfraActionItem, ...]
+
+
+@dataclass(frozen=True)
 class GroupedActionItem:
     signature: str
     diagnosis: str
@@ -690,7 +695,7 @@ class LoadMetadata:
     excluded_sources: int
     deprecated_sources: int
     total_tasks: int
-    open_action_items: list[dict[str, Any]]
+    open_action_items: list[InfraActionItem]
     created_at: datetime
 
 

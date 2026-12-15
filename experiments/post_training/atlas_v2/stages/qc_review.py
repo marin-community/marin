@@ -35,6 +35,8 @@ class QcPanelJudgment:
     defective_task_ids: list[str] = field(default_factory=list)
     defect_counts: dict[str, int] = field(default_factory=dict)
     rows: list[dict[str, Any]] = field(default_factory=list)
+    unavailable_count: int = 0
+    uncertain_count: int = 0
 
 
 class QcJudgeClient(Protocol):
@@ -99,7 +101,10 @@ def run_qc_review(
         judgment = judge.review_panel(panel)
         qc_result = normalize_qc_result(judgment.verdict)
         defective_unique = sorted(set(judgment.defective_task_ids))
-        issue_rate = round(len(defective_unique) / len(panel), 6)
+        reviewed = len(panel) - judgment.unavailable_count - judgment.uncertain_count
+        if reviewed <= 0 or len(defective_unique) > reviewed:
+            raise ValueError(f"Invalid QC review counts for {source_id!r}")
+        issue_rate = round(len(defective_unique) / reviewed, 6)
         raw_evidence_rows = judgment.rows or [
             {"task_id": t.task_id, "defective": t.task_id in defective_unique} for t in panel
         ]
@@ -144,6 +149,9 @@ def run_qc_review(
                     "issue_rate": issue_rate,
                     "judge_model": judge.model_id,
                     "panel_size": len(panel),
+                    "reviewed": reviewed,
+                    "unavailable_count": judgment.unavailable_count,
+                    "uncertain_count": judgment.uncertain_count,
                     "defect_counts": judgment.defect_counts,
                     "dropped_task_ids": dropped_ids,
                     "panel_uri": panel_uri,

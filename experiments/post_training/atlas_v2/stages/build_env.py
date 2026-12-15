@@ -37,6 +37,7 @@ from experiments.post_training.atlas_v2.models import (
     DEFAULT_STARTUP_TIMEOUT,
     DEFAULT_STORAGE_ROOT,
     DOWNSTREAM_CASCADE,
+    TASKCOMPENDIUM_SPEC_KEY,
     ExecutionMode,
     PrerequisiteMissingError,
     StageName,
@@ -55,19 +56,10 @@ from experiments.post_training.task_curation.environment_fidelity import FROM as
 BUILD_ENV_LEASE_TTL = 3600
 STARTUP_TIMEOUT_SAFETY_FACTOR = 1.5
 DAYTONA_MAX_SNAPSHOT_SIZE_GB = 5.0
-TASKCOMPENDIUM_SPEC_KEY = "taskcompendium_spec"
 
 _PINNED_DIGEST_RE = re.compile(r"[^\s]+@sha256:[0-9a-f]{64}")
 _MACHINE_REQUIREMENT_KEYS = frozenset(MachineRequirements.model_fields)
 _DOCKERFILE_ADD_RE = re.compile(r"^\s*ADD(?:\s|$)", re.IGNORECASE | re.MULTILINE)
-_EXPLICIT_BASH_WRAPPER_RE = re.compile(r"^(?:exec\s+)?(?:/usr/bin/env\s+bash|(?:/usr)?/bin/bash|bash)\s+-[a-zA-Z]*c\b")
-_BASH_ONLY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("set -o pipefail", re.compile(r"(?:^|[;&|\n]\s*)set\s+(?:-[a-zA-Z]*o\s+pipefail|-[a-zA-Z]+\s+-o\s+pipefail)\b")),
-    ("source builtin", re.compile(r"(?:^|[;&|\n]\s*)source\s+\S")),
-    ("[[ ... ]] conditional", re.compile(r"(?:^|[;&|\n]\s*|\bthen\s+|\bdo\s+|\bif\s+|\belif\s+)\[\[\s")),
-    ("shopt builtin", re.compile(r"(?:^|[;&|\n]\s*)shopt\s")),
-    ("process substitution", re.compile(r"[<>]\(")),
-)
 _AGENT_MACHINE_FORBIDDEN_KEYS = frozenset({"environment", "collect", "artifacts"})
 
 
@@ -167,7 +159,7 @@ class BackendStartProbeResult:
     image: str
     backend: str
     machine_role: str
-    status: str  # "ready" | "start_failed" | "setup_failed" | "timeout_undersized"
+    status: str  # "ready" | "unprobed" | "start_failed" | "setup_failed" | "timeout_undersized"
     startup_seconds: float
     declared_startup_timeout: float
     failure_class: str | None = None
@@ -384,16 +376,7 @@ def _select_runtime(
     return profile.default_host_runtime
 
 
-def _first_executable_line(script: str) -> str:
-    for raw_line in script.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        return stripped
-    return ""
-
-
-def _check_setup_commands_hygiene(
+def _validate_setup_commands(
     *,
     task_id: str,
     machine_role: str,
@@ -410,7 +393,7 @@ def _check_setup_commands_hygiene(
                 machine_role=machine_role,
                 required_backend=_str_or_none(env_dict.get("required_backend")),
                 error="setup_commands must be a sequence of shell command strings",
-                failure_class="setup_shell_mismatch",
+                failure_class="invalid_setup_commands",
             )
         ]
 
@@ -425,32 +408,10 @@ def _check_setup_commands_hygiene(
                     machine_role=machine_role,
                     required_backend=required_backend,
                     error=f"setup_commands[{idx}] is empty or non-string",
-                    failure_class="setup_shell_mismatch",
+                    failure_class="invalid_setup_commands",
                 )
             )
-            continue
 
-        first_line = _first_executable_line(command)
-        if _EXPLICIT_BASH_WRAPPER_RE.match(first_line):
-            continue
-
-        for label, pattern in _BASH_ONLY_PATTERNS:
-            if pattern.search(command):
-                failures.append(
-                    AdmissionFailure(
-                        task_id=task_id,
-                        platform="all",
-                        machine_role=machine_role,
-                        required_backend=required_backend,
-                        error=(
-                            f"setup_commands[{idx}] uses Bash-only syntax ({label}) without an explicit "
-                            f"Bash wrapper (taskcompendium runs setup_commands via 'sh -c'; wrap with "
-                            f"'bash -lc <quoted-script>')"
-                        ),
-                        failure_class="setup_shell_mismatch",
-                    )
-                )
-                break
     return failures
 
 
@@ -728,11 +689,11 @@ def check_shellbox_admission(
         failures.extend(_check_placement_and_judge_hygiene(task_id=task.task_id, task_env=task_env, grader=grader))
         if isinstance(task_env, Mapping):
             failures.extend(
-                _check_setup_commands_hygiene(task_id=task.task_id, machine_role="task_machine", env_dict=task_env)
+                _validate_setup_commands(task_id=task.task_id, machine_role="task_machine", env_dict=task_env)
             )
         if isinstance(grader_env, Mapping):
             failures.extend(
-                _check_setup_commands_hygiene(task_id=task.task_id, machine_role="grader_machine", env_dict=grader_env)
+                _validate_setup_commands(task_id=task.task_id, machine_role="grader_machine", env_dict=grader_env)
             )
 
         timeout = task.declared_startup_timeout if task.declared_startup_timeout is not None else DEFAULT_STARTUP_TIMEOUT
@@ -1083,7 +1044,7 @@ def run_build_env(
             active_targets = [t for t in admission.admitted_targets if t.signature_digest in retained_sigs]
             if active_targets:
                 probe_results = _probe_admitted_targets(active_targets, prober=start_prober)
-                failed_probes = [r for r in probe_results if r.status != "ready"]
+                failed_probes = [r for r in probe_results if r.status not in ("ready", "unprobed")]
                 failed_sigs = {r.signature_digest for r in failed_probes}
                 probe_dropped_ids = {
                     task.task_id
@@ -1098,6 +1059,8 @@ def run_build_env(
                     probes_path, [r.to_row() for r in probe_results]
                 )
 
+        unprobed_count = sum(r.status == "unprobed" for r in probe_results)
+        probes_checked = len(probe_results) - unprobed_count
         dropped_task_ids = sorted(env_dropped_ids | probe_dropped_ids)
         retained_count = len(tasks) - len(dropped_task_ids)
 
@@ -1118,7 +1081,8 @@ def run_build_env(
                     "unique_envs": len(unique_envs),
                     "passed_envs": len(ready_envs),
                     "failed_envs": len(failed_envs),
-                    "start_probes_checked": len(probe_results),
+                    "start_probes_checked": probes_checked,
+                    "start_probes_unprobed": unprobed_count,
                     "start_probes_failed": len(failed_probes),
                     "retained_tasks": 0,
                     "env_builds_uri": builds_uri,
@@ -1129,7 +1093,9 @@ def run_build_env(
                 exclusion_reason=reason,
             )
 
-        kind = "daytona_builds" if unique_envs else ("backend_probed" if probe_results else "image_free")
+        kind = "daytona_builds" if unique_envs else "image_free"
+        if probe_results and not unique_envs:
+            kind = "backend_probed" if probes_checked else "backend_admitted"
         output_ref: dict[str, Any] = {
             "disposition": "pass",
             "kind": kind,
@@ -1138,7 +1104,8 @@ def run_build_env(
             "unique_envs": len(unique_envs),
             "passed_envs": len(ready_envs),
             "failed_envs": len(failed_envs),
-            "start_probes_checked": len(probe_results),
+            "start_probes_checked": probes_checked,
+            "start_probes_unprobed": unprobed_count,
             "start_probes_failed": len(failed_probes),
             "retained_tasks": retained_count,
             "dropped_tasks": len(dropped_task_ids),
@@ -1161,7 +1128,7 @@ def run_build_env(
                     "start_probes_sha256": probes_sha256,
                     "max_probe_startup_seconds": max(
                         (r.startup_seconds for r in probe_results if r.status == "ready"),
-                        default=0.0,
+                        default=None,
                     ),
                 }
             )

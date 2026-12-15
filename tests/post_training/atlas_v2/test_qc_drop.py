@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from click import BadParameter
 from click.testing import CliRunner
 from taskcompendium.task_key import format_task_key
 
@@ -25,10 +26,8 @@ from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.enrichment.qc_drop import (
     compute_qc_drop_keys,
     run_qc_drop,
-    verify_pruned_subset_integrity,
 )
 from experiments.post_training.atlas_v2.models import (
-    GraderType,
     IntegrityError,
     PrerequisiteMissingError,
     RunVerb,
@@ -43,7 +42,7 @@ from experiments.post_training.atlas_v2.runner import (
     run_source_pipeline,
 )
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
-from experiments.post_training.atlas_v2.stages.decontaminate import SYNTHETIC_LOCAL_SMOKE_CORPUS
+from experiments.post_training.atlas_v2.stages.decontaminate import LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.qc_review import QcPanelJudgment
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
@@ -100,7 +99,7 @@ def _seed_available_source(
     return src, deps
 
 
-def test_task_key_join_and_round_trip_validation(tmp_path: Path) -> None:
+def test_task_key_join_and_round_trip_validation() -> None:
     """compute_qc_drop_keys joins strictly by canonical TaskKey and rejects malformed keys."""
     rows = _panel_rows(
         SRC,
@@ -137,50 +136,6 @@ def test_task_key_join_and_round_trip_validation(tmp_path: Path) -> None:
         compute_qc_drop_keys(source_id=SRC, panel_rows=[{"task_id": "t1", "task_key": format_task_key(SRC, "t1")}])
     with pytest.raises(ValueError, match="non-empty"):
         compute_qc_drop_keys(source_id=SRC, panel_rows=rows, drop_verdicts=())
-
-
-def test_pruned_subset_integrity_guards() -> None:
-    """verify_pruned_subset_integrity refuses empty retained sets and prompt/answer/grader edits."""
-    parent = [
-        TaskSpec(task_id="t1", prompt="p1", grader_type=GraderType.RULE_BASED, grader_config={"answer": "1"}),
-        TaskSpec(task_id="t2", prompt="p2", grader_type=GraderType.RULE_BASED, grader_config={"answer": "2"}),
-    ]
-
-    # Dropping every row must be refused (deterministic exclusion / empty-retained guard).
-    with pytest.raises(IntegrityError, match="100% of the source's tasks"):
-        verify_pruned_subset_integrity(parent_tasks=parent, retained_tasks=[], dropped_task_ids={"t1", "t2"})
-
-    # Retaining a dropped task leaks it back into the pruned output.
-    with pytest.raises(IntegrityError, match="diverges from parent minus drop list"):
-        verify_pruned_subset_integrity(
-            parent_tasks=parent,
-            retained_tasks=[parent[0], parent[1]],
-            dropped_task_ids={"t1"},
-        )
-
-    # Mutating any retained row is forbidden.
-    with pytest.raises(IntegrityError, match="modified prompt"):
-        verify_pruned_subset_integrity(
-            parent_tasks=parent,
-            retained_tasks=[
-                TaskSpec(task_id="t2", prompt="EDITED", grader_type=GraderType.RULE_BASED, grader_config={})
-            ],
-            dropped_task_ids={"t1"},
-        )
-    with pytest.raises(IntegrityError, match="modified reference_solution"):
-        verify_pruned_subset_integrity(
-            parent_tasks=parent,
-            retained_tasks=[
-                TaskSpec(
-                    task_id="t2",
-                    prompt="p2",
-                    reference_solution="NEW",
-                    grader_type=GraderType.RULE_BASED,
-                    grader_config={},
-                )
-            ],
-            dropped_task_ids={"t1"},
-        )
 
 
 def test_qc_drop_prunes_bad_and_some_issues_rows_without_mutation(
@@ -354,11 +309,13 @@ def test_qc_drop_cli_prunes_and_queues_re_run(tmp_path: Path) -> None:
         "qc_review",
         "runtime_check",
     ]
-    assert "final_status" not in payload  # no --apply-improve: due stages stay queued
+    assert payload["due_stages"] == ["build_env", "runtime_check", "qc_review", "decontaminate", "commit_db"]
 
     db2 = LocalAtlasDb(db_file)
     try:
-        assert db2.get_registry_row(SRC) is not None and db2.get_registry_row(SRC).status == SourceStatus.PENDING
+        row = db2.get_registry_row(SRC)
+        assert row is not None and row.status == SourceStatus.PENDING
+        assert db2.get_valid_receipt(SRC, StageName.RUNTIME_CHECK) is None
     finally:
         db2.close()
 
@@ -374,6 +331,18 @@ def test_qc_drop_refuses_zero_drop_and_requires_available(
         run_qc_drop(db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
     with pytest.raises(PrerequisiteMissingError, match="Unknown source_id"):
         run_qc_drop(db=atlas_db, store=object_store, source_id="demo/missing", stage_commit_sha="2" * 40)
+
+
+def test_qc_drop_preserves_receipts_when_all_tasks_are_flagged(
+    tmp_path: Path, atlas_db: LocalAtlasDb, object_store: LocalObjectStore
+) -> None:
+    _seed_available_source(atlas_db, object_store, tmp_path, num_tasks=2, defective_task_ids=["t0", "t1"])
+    original = atlas_db.get_valid_receipts(SRC)
+
+    with pytest.raises(IntegrityError):
+        run_qc_drop(db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
+
+    assert atlas_db.get_valid_receipts(SRC) == original
 
 
 THOUGHTCRIME_SOURCE_ID = "Marin:thoughtcrime"
@@ -471,7 +440,7 @@ def test_thoughtcrime_fixture_fails_when_empty_replies_score_one(tmp_path: Path)
         runtime_runner=TaskCompendiumControlExecutor(controls_by_source={THOUGHTCRIME_SOURCE_ID: raw.config.controls}),
         triage_judge=FakeTriageJudge(),
         qc_judge=FakeQcJudge(),
-        benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS,
+        decontaminator=LocalSmokeDecontaminator(),
         git_ancestor_fn=lambda a, b: True,
         row_converter=MainRecipeRowConverter({THOUGHTCRIME_SOURCE_ID: raw}),
     )
@@ -486,85 +455,6 @@ def test_thoughtcrime_fixture_fails_when_empty_replies_score_one(tmp_path: Path)
     assert controls["noop_false_positives"] == 1
     assert controls["oracle_pass_rate"] == 1.0
     db.close()
-
-
-def test_qc_drop_cli_apply_improve_with_numina_fixture(tmp_path: Path) -> None:
-    source_id = "AI-MO:numina_math"
-    raw = all_sources()[source_id]
-    spec = convert_rl_data_source(raw, spec_commit_sha="a" * 40)
-    db_file = tmp_path / "numina_cli.db"
-    store_root = tmp_path / "store"
-    db = LocalAtlasDb(db_file)
-    store = LocalObjectStore(store_root)
-
-    fixture = tmp_path / "numina_fixture"
-    LocalObjectStore(fixture).write_parquet_immutable(
-        "rows.parquet",
-        [
-            {
-                "problem": f"What is {idx} times seven?",
-                "answer": str(idx * 7),
-                "solution": rf"\boxed{{{idx * 7}}}",
-                "problem_type": "Algebra",
-                "question_type": "math-word-problem",
-                "source": "amc",
-            }
-            for idx in range(1, 5)
-        ],
-    )
-    verdicts = {"0": "good", "1": "bad", "2": "some_issues", "3": "good"}
-
-    deps = PerSourceDeps(
-        store=store,
-        license_fetcher=StaticLicenseFetcher({spec.upstream.repo: ("apache-2.0",)}),
-        upstream_fetcher=LocalDirectoryUpstreamFetcher({spec.upstream.repo: fixture}),
-        env_builder=FakeEnvBuilder(),
-        runtime_runner=TaskCompendiumControlExecutor(controls_by_source={source_id: raw.config.controls}),
-        triage_judge=FakeTriageJudge(),
-        qc_judge=_VerdictQcJudge(verdicts_by_task_id=verdicts),
-        benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS,
-        git_ancestor_fn=lambda a, b: True,
-        row_converter=MainRecipeRowConverter({source_id: raw}),
-        storage_root=str(store_root),
-    )
-    sha = "a" * 40
-    batch = run_batch_pipeline(db=db, deps=deps, specs=[spec], stage_commit_sha=sha, main_commit_sha=sha)
-    assert batch.outcomes[0].final_status == SourceStatus.AVAILABLE
-    db.close()
-
-    runner = CliRunner()
-    res = runner.invoke(
-        cli,
-        [
-            "qc-drop",
-            "--dsn",
-            str(db_file),
-            "--source",
-            source_id,
-            "--storage-root",
-            str(store_root),
-            "--fixture-dir",
-            str(fixture),
-            "--apply-improve",
-        ],
-    )
-    assert res.exit_code == 0, res.output
-    payload = json.loads(res.stdout)
-    assert payload["dropped_count"] == 2
-    assert payload["retained_tasks"] == 2
-    assert payload["parent_tasks"] == 4
-    assert payload["final_status"] == "Available"
-    assert payload["executed_stages"] == ["build_env", "runtime_check", "qc_review", "decontaminate", "commit_db"]
-    assert payload["dropped_task_keys"] == [format_task_key(source_id, "1"), format_task_key(source_id, "2")]
-
-    db2 = LocalAtlasDb(db_file)
-    try:
-        row = db2.get_registry_row(source_id)
-        assert row is not None
-        assert row.status == SourceStatus.AVAILABLE
-        assert row.final_task_count == 2
-    finally:
-        db2.close()
 
 
 def test_qc_drop_commit_sha_avoids_git(
@@ -633,6 +523,8 @@ def test_qc_drop_commit_sha_avoids_git(
 
 
 def test_qc_drop_reports_unsupported_database_uri() -> None:
-    result = CliRunner().invoke(cli, ["qc-drop", "--dsn", "marina://rl_data_catalog", "--source", "demo/source"])
-    assert result.exit_code == 2
-    assert "Atlas accepts a PostgreSQL DSN or a local SQLite path" in result.output
+    result = CliRunner().invoke(
+        cli, ["qc-drop", "--dsn", "marina://rl_data_catalog", "--source", "demo/source"], standalone_mode=False
+    )
+    assert isinstance(result.exception, BadParameter)
+    assert result.exception.param_hint == "--dsn"

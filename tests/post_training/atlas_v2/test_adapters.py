@@ -3,10 +3,11 @@
 
 """Tests for Atlas v2 production adapters (origin/main RLSource, S3, LLM judges, Daytona, Marina)."""
 
+import io
 import json
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -33,9 +34,9 @@ from experiments.post_training.atlas_v2.adapters.llm_judges import (
     RuntimeFailureTriageJudge,
 )
 from experiments.post_training.atlas_v2.adapters.main_converter import (
+    MainRecipeRowConverter,
     MainTaskGraderBackend,
     TaskCompendiumControlExecutor,
-    convert_raw_rows_with_main_recipe,
 )
 from experiments.post_training.atlas_v2.adapters.marina_release import (
     DistMeasurementAssetValidator,
@@ -44,8 +45,8 @@ from experiments.post_training.atlas_v2.adapters.marina_release import (
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
-    extract_spdx_licenses_from_tags,
-    extract_upstream_provenance_pins,
+    declaration_license_ids,
+    license_ids_from_tags,
 )
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -63,9 +64,15 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.projection import project_api_sources
 from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
+from experiments.post_training.atlas_v2.runner import run_batch_pipeline
 from experiments.post_training.atlas_v2.stages.build_env import (
     UniqueEnvSpec,
     static_check_dockerfile,
+)
+from experiments.post_training.atlas_v2.stages.license_check import (
+    LicenseDisposition,
+    LicenseEvidence,
+    evaluate_license_policy,
 )
 from experiments.post_training.atlas_v2.stages.runtime_check import (
     ControlFailure,
@@ -75,7 +82,7 @@ from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from experiments.post_training.task_curation.sources import all_sources
-from tests.post_training.atlas_v2.support import make_source
+from tests.post_training.atlas_v2.support import make_per_source_deps, make_source, write_jsonl_fixture
 
 
 class _FakeCompletionClient:
@@ -154,6 +161,22 @@ def test_s3_object_store_immutability_and_verified_roundtrip(tmp_path: Path) -> 
     pq_uri = f"file://{tmp_path}/tasks.parquet"
     pq_out, pq_sha = store.write_parquet_immutable(pq_uri, [{"task_id": "t1", "prompt": "2+2"}])
     assert store.read_parquet_verified(pq_out, pq_sha) == [{"task_id": "t1", "prompt": "2+2"}]
+
+    raw_path = tmp_path / "source.jsonl"
+    raw_uri = raw_path.as_uri()
+    raw = b'{"task_id":"source"}\n'
+    raw_sha = sha256_bytes(raw)
+    with pytest.raises(IntegrityError, match="SHA-256 mismatch"):
+        store.write_stream_immutable(raw_uri, io.BytesIO(raw), expected_sha256="f" * 64, expected_bytes=len(raw))
+    assert not raw_path.exists()
+    assert not list(tmp_path.glob("*.staging"))
+    assert store.write_stream_immutable(raw_uri, io.BytesIO(raw), expected_sha256=raw_sha, expected_bytes=len(raw)) == (
+        raw_sha,
+        len(raw),
+    )
+    with pytest.raises(IntegrityError, match="Immutable object conflict"):
+        store.write_stream_immutable(raw_uri, io.BytesIO(b"other"), expected_sha256=None, expected_bytes=None)
+    assert store.read_bytes_verified(raw_uri, raw_sha) == raw
 
 
 @pytest.mark.parametrize(
@@ -286,7 +309,7 @@ def _assess_task_response(
     task_id: str,
     verdict: str,
     explanation: str = "Checked evidence.",
-    evidence_ids: list[str] | None = None,
+    evidence_ids: list[str] | str | None = None,
 ) -> dict[str, Any]:
     args = {
         "task_id": task_id,
@@ -331,7 +354,9 @@ def test_qc_panel_judge_delegates_to_taskcompendium_assessment_review() -> None:
     # 1 issue out of 4 reviewed tasks => 10 * 1 > 4 and 2 * 1 < 4 => SOME_ISSUES via SourceQualityResult.
     transport = _PerTaskChatTransport(
         {
-            "t1": _assess_task_response(task_id="t1", verdict="some_issues", explanation="ambiguous wording"),
+            "t1": _assess_task_response(
+                task_id="t1", verdict="some_issues", explanation="ambiguous wording", evidence_ids="task"
+            ),
             "t2": _assess_task_response(task_id="t2", verdict="good"),
             "t3": _assess_task_response(task_id="t3", verdict="good"),
             "t4": _assess_task_response(task_id="t4", verdict="good"),
@@ -351,12 +376,52 @@ def test_qc_panel_judge_delegates_to_taskcompendium_assessment_review() -> None:
     assert judgment.verdict == "SOME_ISSUES"
     assert judgment.defective_task_ids == ["t1"]
     assert judgment.defect_counts == {"some_issues": 1}
-    assert all(
-        parse_task_key(str(row["task_key"])) == TaskKey("AI-MO:numina_math", str(row["task_id"]))
-        for row in judgment.rows
-    )
+    issue = next(row for row in judgment.rows if row["task_id"] == "t1")
+    assert issue["evidence_ids"] == ["task"]
+    assert issue["coercions"] == ["evidence_ids"]
     assert len(transport.seen_bodies) == 4
     assert transport.seen_bodies[0]["tool_choice"] == {"type": "function", "function": {"name": "assess_task"}}
+
+
+def test_qc_receipt_uses_conclusive_review_rate(
+    tmp_path: Path,
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    source = make_source(source_id="demo/qc", repo="demo/qc")
+    fixture = write_jsonl_fixture(
+        tmp_path / "fixture", [{"task_id": f"t{i}", "prompt": f"Compute square number {i}"} for i in range(1, 5)]
+    )
+    judge = QcPanelJudge(
+        _PerTaskChatTransport(
+            {
+                "t1": _assess_task_response(task_id="t1", verdict="bad"),
+                "t2": _assess_task_response(task_id="t2", verdict="good"),
+                "t3": _assess_task_response(task_id="t3", verdict="unknown"),
+                "t4": {"choices": []},
+            }
+        ),
+        model_id="qc-test-v1",
+    )
+    deps = make_per_source_deps(
+        store=object_store,
+        fixtures_by_repo={"demo/qc": fixture},
+        licenses_by_repo={"demo/qc": ("MIT",)},
+        qc_judge=judge,
+    )
+    outcomes = run_batch_pipeline(
+        db=atlas_db, deps=deps, specs=[source], stage_commit_sha="1" * 40, main_commit_sha="1" * 40
+    ).outcomes
+
+    receipt = outcomes[0].receipts[StageName.QC_REVIEW].output_ref
+    assert receipt["qc_result"] == "BAD"
+    assert receipt["issue_rate"] == 0.5
+    assert receipt["reviewed"] == 2
+    assert receipt["unavailable_count"] == receipt["uncertain_count"] == 1
+    panel = object_store.read_parquet_verified(receipt["panel_uri"], expected_sha256=receipt["panel_sha256"])
+    assert {parse_task_key(row["task_key"]) for row in panel} == {
+        TaskKey(source.source_id, f"t{i}") for i in range(1, 5)
+    }
 
 
 def test_dist_measurement_asset_validator_blocks_html_401_and_missing_keys(tmp_path: Path) -> None:
@@ -439,23 +504,30 @@ def test_hf_upstream_fetcher_resolves_sha_filters_subpath_and_bounds_files() -> 
     )
     fetcher = HuggingFaceUpstreamFetcher(
         api=_FakeHfApi(info),
-        downloader=lambda repo, fname, rev: payloads[fname],
-        max_files=1,
+        file_opener=lambda repo, filename, rev: io.BytesIO(payloads[filename]),
+        max_files=2,
         allowed_extensions=(".parquet",),
     )
     pin = UpstreamPin(host=UpstreamHost.HF, repo="org/ds", revision="main", subpath="data")
     resolved_sha, files = fetcher.resolve_and_list(pin)
     assert resolved_sha == sha
-    assert len(files) == 1
-    assert files[0].relpath == "part-000.parquet"
+    assert [file.relpath for file in files] == ["part-000.parquet", "part-001.parquet"]
     assert files[0].expected_sha256 == sha256_bytes(b"parquet-0")
+    with files[0].open() as reader:
+        assert reader.read() == payloads["data/part-000.parquet"]
+
+    bounded_fetcher = HuggingFaceUpstreamFetcher(api=_FakeHfApi(info), max_files=1)
+    with pytest.raises(IntegrityError, match="exceeds the 1 file limit"):
+        bounded_fetcher.resolve_and_list(pin)
 
     bad_fetcher = HuggingFaceUpstreamFetcher(api=_FakeHfApi(_FakeDatasetInfo(sha="not-a-sha", siblings=[])))
     with pytest.raises(IntegrityError):
         bad_fetcher.resolve_and_list(pin)
 
 
-def test_main_converter_and_verifyit_grader_roundtrip() -> None:
+def test_main_converter_and_verifyit_grader_roundtrip(
+    tmp_path: Path, atlas_db: LocalAtlasDb, object_store: LocalObjectStore
+) -> None:
     numina_source = next(s for s in skyrl_math.sources() if s.info.id == "AI-MO:numina_math")
     rows = [
         {
@@ -475,20 +547,37 @@ def test_main_converter_and_verifyit_grader_roundtrip() -> None:
             "source": "olympiads",
         },
     ]
-    converted = convert_raw_rows_with_main_recipe(
-        source=numina_source,
-        rows=rows,
-        revision="b" * 40,
-        importer_revision="test-rev",
+    sha = "a" * 40
+    source_id = numina_source.info.id
+    source = convert_rl_data_source(numina_source, spec_commit_sha=sha)
+    fixture = tmp_path / "numina"
+    LocalObjectStore(fixture).write_parquet_immutable("rows.parquet", rows)
+    deps = replace(
+        make_per_source_deps(
+            store=object_store,
+            fixtures_by_repo={source.upstream.repo: fixture},
+            licenses_by_repo={source.upstream.repo: ("Apache-2.0",)},
+        ),
+        row_converter=MainRecipeRowConverter({source_id: numina_source}),
     )
-    assert converted.raw_rows == 2
-    assert len(converted.tasks) == 1
-    assert converted.rejected_rows == 1
-    assert converted.tasks[0].reference_solution is not None
+    batch = run_batch_pipeline(
+        db=atlas_db, deps=deps, specs=[source], stage_commit_sha=sha, main_commit_sha=sha, stop_after=StageName.CONVERT
+    )
+    receipt = batch.outcomes[0].receipts[StageName.CONVERT].output_ref
+    assert receipt["raw_rows"] == 2
+    assert receipt["converted_rows"] == receipt["rejected_rows"] == 1
+    assert receipt["rejection_reasons"] == {"missing_final_answer": 1}
+    tasks = [
+        TaskSpec.from_row(row)
+        for row in object_store.read_parquet_verified(
+            receipt["converted_uri"], expected_sha256=receipt["converted_sha256"]
+        )
+    ]
+    assert tasks[0].reference_solution is not None
 
     executor = ConcurrentRuntimeControlExecutor(MainTaskGraderBackend())
     ctrl = executor.run_controls(
-        tasks=converted.tasks,
+        tasks=tasks,
         env_output={},
         backend="local",
         control_mode=ControlMode.NOOP_AND_ORACLE,
@@ -507,7 +596,7 @@ def test_main_converter_and_verifyit_grader_roundtrip() -> None:
         ),
     )
     tc_ctrl = tc_executor.run_controls(
-        tasks=converted.tasks,
+        tasks=tasks,
         env_output={},
         backend="local",
         control_mode=ControlMode.NOOP_AND_ORACLE,
@@ -606,14 +695,13 @@ def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -
         params_factory=lambda snap: type("_P", (), {"snapshot": snap})(),
         clock=lambda: 10.0,
     )
-    err_outcome = failing_backend.build_and_start(
-        env_digest="e" * 64,
-        dockerfile="FROM python:3.12-slim\n",
-        declared_startup_timeout=60.0,
-        push_ghcr=False,
-    )
-    assert err_outcome.ok is False
-    assert err_outcome.error is not None and "launch failed" in err_outcome.error
+    with pytest.raises(RuntimeError, match="launch failed"):
+        failing_backend.build_and_start(
+            env_digest="e" * 64,
+            dockerfile="FROM python:3.12-slim\n",
+            declared_startup_timeout=60.0,
+            push_ghcr=False,
+        )
 
 
 class _FakeChatTransport:
@@ -710,11 +798,13 @@ def test_projection_api_sources_matches_rl_data_catalog_frontend_contract(atlas_
     assert payload["sources"][0]["assessment"]["status"] == "complete"
 
 
-def test_license_check_subset_tag_and_upstream_url_provenance() -> None:
-    assert extract_spdx_licenses_from_tags(["lean", "license:check-subset", "license:other", "license:unknown"]) == ()
-    assert extract_spdx_licenses_from_tags(["license:check-subset", "license:apache-2.0"]) == ("apache-2.0",)
+def test_license_markers_require_review_even_beside_a_permissive_license() -> None:
+    licenses = license_ids_from_tags(["license:check-subset", "license:apache-2.0"])
+    verdict = evaluate_license_policy(LicenseEvidence(licenses, "https://example.invalid/license"))
+    assert verdict.disposition == LicenseDisposition.UNRESOLVED
 
-    raw = all_sources()
-    if "TaskTrove:tasktrove-taco-built-image" in raw:
-        pins = extract_upstream_provenance_pins(raw["TaskTrove:tasktrove-taco-built-image"], raw)
-        assert any(p.repo == "open-thoughts/TaskTrove" for p in pins)
+
+def test_internal_mirror_without_license_evidence_requires_review() -> None:
+    licenses = declaration_license_ids(all_sources()["Marin:thoughtcrime"])
+    verdict = evaluate_license_policy(LicenseEvidence(licenses, "https://example.invalid/license"))
+    assert verdict.disposition == LicenseDisposition.UNRESOLVED

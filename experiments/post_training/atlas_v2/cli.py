@@ -27,7 +27,7 @@ from experiments.post_training.atlas_v2.adapters.s3_store import open_object_sto
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
     current_git_sha,
-    extract_declaration_spdx_licenses,
+    declaration_license_ids,
     load_origin_main_sources,
 )
 from experiments.post_training.atlas_v2.clean_room import (
@@ -60,8 +60,6 @@ from experiments.post_training.atlas_v2.models import (
     DEFAULT_STORAGE_ROOT,
     PER_SOURCE_STAGES,
     ControlMode,
-    RLSource,
-    RunVerb,
     SourceFormat,
     StageName,
     TaskSpec,
@@ -79,18 +77,14 @@ from experiments.post_training.atlas_v2.runner import (
     format_infra_action_list,
     group_action_items,
     run_batch_pipeline,
-    run_source_pipeline,
 )
 from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
-from experiments.post_training.atlas_v2.stages.decontaminate import (
-    SYNTHETIC_LOCAL_SMOKE_CORPUS,
-    load_canonical_eval_corpus,
-)
+from experiments.post_training.atlas_v2.stages.decontaminate import LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlRunResult
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
-from experiments.post_training.atlas_v2.storage import LocalObjectStore, ObjectStore
+from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
 
@@ -141,99 +135,9 @@ def revoke_cmd(dsn: str, source_id: str, stage: str, reason: str) -> None:
     )
 
 
-def _build_local_source_deps(
-    *,
-    source_id: str,
-    fixture_dir: Path | None,
-    store: ObjectStore,
-    storage_root: str,
-    scratch_dir: Path,
-) -> tuple[PerSourceDeps, RLSource]:
-    """Build run-source-style deps for a local improve re-run of one real origin/main source."""
-    raw_map = all_sources()
-    if source_id not in raw_map:
-        raise click.ClickException(f"Unknown origin/main source_id: {source_id!r}")
-    raw_source = raw_map[source_id]
-    git_sha = current_git_sha()
-    spec = convert_rl_data_source(raw_source, spec_commit_sha=git_sha)
-    use_main_recipe = isinstance(raw_source.config, CurationRecipe)
-    use_real_grader = use_main_recipe and (fixture_dir is not None or source_id == "AI-MO:numina_math")
-    effective_fixture = (
-        fixture_dir
-        if fixture_dir is not None
-        else _write_sample_fixture(
-            scratch_dir / "fixture",
-            source_id=source_id,
-            source_format=spec.converter.source_format,
-            use_numina_schema=use_main_recipe and source_id == "AI-MO:numina_math",
-        )
-    )
-    deps = PerSourceDeps(
-        store=store,
-        license_fetcher=StaticLicenseFetcher({spec.upstream.repo: extract_declaration_spdx_licenses(raw_source)}),
-        upstream_fetcher=LocalDirectoryUpstreamFetcher({spec.upstream.repo: effective_fixture}),
-        env_builder=NoopEnvBuilder(),
-        runtime_runner=(
-            TaskCompendiumControlExecutor(
-                controls_by_source=(
-                    {source_id: raw_source.config.controls}
-                    if isinstance(raw_source.config, CurationRecipe) and raw_source.config.controls is not None
-                    else None
-                )
-            )
-            if use_real_grader
-            else _CleanRoomRuntimeRunner()
-        ),
-        triage_judge=NoopTriageJudge(),
-        qc_judge=NoopQcJudge(),
-        benchmark_corpus=(
-            load_canonical_eval_corpus()
-            if storage_root.startswith(("s3://", "gs://", "r2://"))
-            else SYNTHETIC_LOCAL_SMOKE_CORPUS
-        ),
-        git_ancestor_fn=lambda a, b: True,
-        row_converter=MainRecipeRowConverter({source_id: raw_source}) if use_real_grader else None,
-        storage_root=storage_root,
-    )
-    return deps, spec
-
-
-def _improve_local_or_report(
-    *,
-    db: AtlasDb,
-    dsn: str,
-    source_id: str,
-    fixture_dir: Path | None,
-    storage_root: str,
-) -> dict[str, Any]:
-    """Execute the due improve stages locally (SQLite only) or report them for the next worker pass."""
-    if dsn.startswith(POSTGRES_DSN_PREFIXES):
-        valid = db.get_valid_receipts(source_id)
-        due = [s.value for s in PER_SOURCE_STAGES if s not in valid]
-        return {"due_stages": due, "executed_stages": [], "note": "next iris-worker pass re-runs the due stages"}
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        store = open_object_store(storage_root)
-        deps, spec = _build_local_source_deps(
-            source_id=source_id,
-            fixture_dir=fixture_dir,
-            store=store,
-            storage_root=storage_root,
-            scratch_dir=Path(tmp_dir),
-        )
-        outcome = run_source_pipeline(
-            db=db,
-            deps=deps,
-            source=spec,
-            verb=RunVerb.IMPROVE,
-            stage_commit_sha=current_git_sha(),
-            main_commit_sha=current_git_sha(),
-            on_main=True,
-        )
-    return {
-        "due_stages": [],
-        "executed_stages": [s.value for s in outcome.executed_stages],
-        "final_status": outcome.final_status.value,
-    }
+def _due_stages(db: AtlasDb, source_id: str) -> list[str]:
+    valid = db.get_valid_receipts(source_id)
+    return [stage.value for stage in PER_SOURCE_STAGES if stage not in valid]
 
 
 @cli.command(name="improve")
@@ -247,33 +151,11 @@ def _improve_local_or_report(
     help="Earliest stage to revoke (cascades to dependent downstream stages).",
 )
 @click.option("--reason", required=True, help="Mandatory audit reason for the revocation.")
-@click.option(
-    "--storage-root",
-    default=DEFAULT_STORAGE_ROOT,
-    show_default=True,
-    help="Object storage root holding stage outputs (local execution only).",
-)
-@click.option(
-    "--fixture-dir",
-    type=click.Path(exists=True, path_type=Path),
-    default=None,
-    help="Optional local raw fixture directory for the local re-run.",
-)
-def improve_cmd(
-    dsn: str, source_id: str, from_stage: str, reason: str, storage_root: str, fixture_dir: Path | None
-) -> None:
-    """Revoke from --from-stage (selective downstream cascade) and re-queue the source through its remaining stages.
-
-    The prior frozen Available load keeps serving until the next release cut. Against a
-    PostgreSQL DSN the revocation stands and the due stages are picked up by the next
-    iris-worker pass; against a local SQLite DSN the due stages also execute locally.
-    """
+def improve_cmd(dsn: str, source_id: str, from_stage: str, reason: str) -> None:
+    """Revoke receipts and queue the source for reprocessing by the worker."""
     db = _open_db(dsn)
     event = revoke_source(
         db, source_id=source_id, stage=StageName(from_stage), reason=reason, revoked_by_stage="atlas-improve"
-    )
-    improve = _improve_local_or_report(
-        db=db, dsn=dsn, source_id=source_id, fixture_dir=fixture_dir, storage_root=storage_root
     )
     click.echo(
         json.dumps(
@@ -282,7 +164,7 @@ def improve_cmd(
                 "revoked_stages": [s.value for s in event.revoked_stages],
                 "reasons": event.reasons,
                 "demoted_from_available": event.demoted_from_available,
-                **improve,
+                "due_stages": _due_stages(db, source_id),
             },
             sort_keys=True,
         )
@@ -306,22 +188,10 @@ def improve_cmd(
     help="Comma-separated QC panel verdicts whose task rows are dropped (used with --approach qc_panel).",
 )
 @click.option(
-    "--apply-improve",
-    is_flag=True,
-    default=False,
-    help="Re-run the due stages 5..9 after pruning (local SQLite DSNs execute; Postgres stays queued).",
-)
-@click.option(
     "--storage-root",
     default=DEFAULT_STORAGE_ROOT,
     show_default=True,
     help="Object storage root holding the QC panel and tasks.parquet.",
-)
-@click.option(
-    "--fixture-dir",
-    type=click.Path(exists=True, path_type=Path),
-    default=None,
-    help="Optional local raw fixture directory for the --apply-improve re-run.",
 )
 @click.option(
     "--commit-sha",
@@ -333,12 +203,10 @@ def qc_drop_cmd(
     source_id: str,
     approach: str,
     drop_verdicts: str,
-    apply_improve: bool,
     storage_root: str,
-    fixture_dir: Path | None,
     commit_sha: str | None,
 ) -> None:
-    """Prune known-defective task rows via the selected drop-QC approach and hand off to atlas-improve."""
+    """Prune defective tasks and queue the remaining stages for the worker."""
     db = _open_db(dsn)
     store = open_object_store(storage_root)
     resolved_sha = commit_sha or current_git_sha()
@@ -361,13 +229,10 @@ def qc_drop_cmd(
         "drop_list_uri": result.drop_list_uri,
         "drop_list_sha256": result.drop_list_sha256,
         "revoked_stages": [s.value for s in result.revocation_event.revoked_stages],
+        "due_stages": _due_stages(db, source_id),
     }
     if result.check_failure_counts:
         payload["check_failure_counts"] = result.check_failure_counts
-    if apply_improve:
-        payload |= _improve_local_or_report(
-            db=db, dsn=dsn, source_id=source_id, fixture_dir=fixture_dir, storage_root=storage_root
-        )
     click.echo(json.dumps(payload, sort_keys=True))
 
 
@@ -546,7 +411,7 @@ def clean_room_recreate_cmd(dsn: str, reference_json: Path | None, applet_id: st
     help="Live Marina applet ID for read-only reference query.",
 )
 def verify_parity_cmd(dsn: str, reference_json: Path | None, applet_id: str) -> None:
-    """Recreate the catalog in a local clean-room DB and verify 100% status/reason parity + invariants."""
+    """Check that recorded source outcomes map into the local v2 catalog schema."""
     snapshots = (
         load_reference_json(reference_json)
         if reference_json is not None
@@ -723,8 +588,7 @@ def _write_sample_fixture(
 
 
 @cli.command(name="run-source")
-@click.option("--source", "source_id", required=True, help="Real origin/main source ID to run end-to-end.")
-@click.option("--dsn", default=":memory:", show_default=True, help="Isolated local SQLite path or :memory:.")
+@click.option("--source", "source_id", required=True, help="Source ID to exercise with local fixtures.")
 @click.option(
     "--fixture-dir",
     type=click.Path(exists=True, path_type=Path),
@@ -737,9 +601,9 @@ def _write_sample_fixture(
     show_default=True,
     help="Run real headless Chromium Playwright smoke during compat_probe.",
 )
-def run_source_cmd(source_id: str, dsn: str, fixture_dir: Path | None, playwright: bool) -> None:
-    """Run one real origin/main RlDataSource end-to-end through Stages 0..9 + snapshot_db + compat_probe."""
-    db = _open_local_clean_room_db(dsn)
+def run_source_cmd(source_id: str, fixture_dir: Path | None, playwright: bool) -> None:
+    """Smoke-test one source and its catalog preview with local fixtures and service stubs."""
+    db = LocalAtlasDb(":memory:")
     raw_map = all_sources()
     if source_id not in raw_map:
         raise click.ClickException(f"Unknown origin/main source_id: {source_id!r}")
@@ -747,7 +611,7 @@ def run_source_cmd(source_id: str, dsn: str, fixture_dir: Path | None, playwrigh
     git_sha = current_git_sha()
     raw_source = raw_map[source_id]
     spec = convert_rl_data_source(raw_source, spec_commit_sha=git_sha)
-    spdx_licenses = extract_declaration_spdx_licenses(raw_source)
+    spdx_licenses = declaration_license_ids(raw_source)
 
     use_main_recipe = isinstance(raw_source.config, CurationRecipe)
     use_real_grader = use_main_recipe and (fixture_dir is not None or source_id == "AI-MO:numina_math")
@@ -782,7 +646,7 @@ def run_source_cmd(source_id: str, dsn: str, fixture_dir: Path | None, playwrigh
             ),
             triage_judge=NoopTriageJudge(),
             qc_judge=NoopQcJudge(),
-            benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS,
+            decontaminator=LocalSmokeDecontaminator(),
             git_ancestor_fn=lambda a, b: True,
             row_converter=MainRecipeRowConverter({source_id: raw_source}) if use_real_grader else None,
         )

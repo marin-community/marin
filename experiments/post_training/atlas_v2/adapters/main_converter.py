@@ -5,7 +5,7 @@
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
@@ -40,20 +40,10 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     TaskSpec,
 )
-from experiments.post_training.atlas_v2.stages.convert import AllRowsRejectedError
+from experiments.post_training.atlas_v2.stages.convert import ConversionResult
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure, ControlRunResult
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.source import RlDataSource
-
-
-@dataclass(frozen=True)
-class MainConversionResult:
-    """Outcome of converting raw rows through an origin/main CurationRecipe."""
-
-    tasks: list[TaskSpec]
-    raw_rows: int
-    rejected_rows: int
-    rejection_reasons: dict[str, int]
 
 
 def _extract_prompt_text(tc_spec: TaskCompendiumSpec) -> str:
@@ -86,7 +76,7 @@ def convert_raw_rows_with_main_recipe(
     rows: Sequence[Mapping[str, Any]],
     revision: str,
     importer_revision: str,
-) -> MainConversionResult:
+) -> ConversionResult:
     """Convert raw dataset rows using origin/main's CurationRecipe.convert directly."""
     if not isinstance(source.config, CurationRecipe):
         raise ValueError(
@@ -136,10 +126,9 @@ def convert_raw_rows_with_main_recipe(
             )
         )
 
-    return MainConversionResult(
+    return ConversionResult(
         tasks=tasks,
         raw_rows=len(rows),
-        rejected_rows=sum(rejections.values()),
         rejection_reasons=dict(sorted(rejections.items())),
     )
 
@@ -157,23 +146,16 @@ class MainRecipeRowConverter:
         raw_rows: Sequence[Mapping[str, Any]],
         revision: str,
         stage_commit_sha: str,
-    ) -> list[TaskSpec] | None:
+    ) -> ConversionResult | None:
         raw_source = self._raw_sources.get(source.source_id)
         if raw_source is None or not isinstance(raw_source.config, CurationRecipe):
             return None
-        converted = convert_raw_rows_with_main_recipe(
+        return convert_raw_rows_with_main_recipe(
             source=raw_source,
             rows=raw_rows,
             revision=revision,
             importer_revision=stage_commit_sha,
         )
-        if not converted.tasks and converted.rejected_rows > 0:
-            raise AllRowsRejectedError(
-                raw_rows=len(raw_rows),
-                rejected_rows=converted.rejected_rows,
-                rejection_reasons=converted.rejection_reasons,
-            )
-        return converted.tasks
 
 
 class MainTaskGraderBackend:

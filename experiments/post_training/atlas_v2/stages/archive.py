@@ -3,11 +3,15 @@
 
 """Stage 2: archive (immutable raw mirror to object storage with inline SHA-256)."""
 
+import hashlib
 import re
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Protocol
+from functools import partial
+from pathlib import Path, PurePosixPath
+from typing import BinaryIO, Protocol
 from uuid import UUID
 
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -34,13 +38,13 @@ _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 @dataclass(frozen=True)
 class RemoteFile:
     relpath: str
-    data: bytes
+    open: Callable[[], AbstractContextManager[BinaryIO]]
     expected_sha256: str | None = None
     expected_bytes: int | None = None
 
 
 class UpstreamFetcher(Protocol):
-    """Resolves an upstream ref to an immutable 40-char SHA and file payloads."""
+    """Resolve an upstream revision and its readable files."""
 
     def resolve_and_list(self, upstream: UpstreamPin) -> tuple[str, list[RemoteFile]]: ...
 
@@ -61,13 +65,14 @@ class LocalDirectoryUpstreamFetcher:
         files: list[RemoteFile] = []
         for path in sorted(p for p in base.rglob("*") if p.is_file()):
             relpath = path.relative_to(base).as_posix()
-            data = path.read_bytes()
+            with path.open("rb") as reader:
+                digest = hashlib.file_digest(reader, "sha256").hexdigest()
             files.append(
                 RemoteFile(
                     relpath=relpath,
-                    data=data,
-                    expected_sha256=sha256_bytes(data),
-                    expected_bytes=len(data),
+                    open=partial(path.open, "rb"),
+                    expected_sha256=digest,
+                    expected_bytes=path.stat().st_size,
                 )
             )
 
@@ -85,23 +90,16 @@ class LocalDirectoryUpstreamFetcher:
 
 
 def _copy_one(remote: RemoteFile, raw_prefix: str, store: ObjectStore) -> dict[str, object]:
-    actual_bytes = len(remote.data)
-    actual_sha = sha256_bytes(remote.data)
-    if remote.expected_bytes is not None and actual_bytes != remote.expected_bytes:
-        raise IntegrityError(f"Size mismatch for {remote.relpath}: expected {remote.expected_bytes}, got {actual_bytes}")
-    if remote.expected_sha256 is not None and actual_sha != remote.expected_sha256:
-        raise IntegrityError(
-            f"SHA-256 mismatch for {remote.relpath}: expected {remote.expected_sha256}, got {actual_sha}"
+    dest_uri = prefix_join(raw_prefix, remote.relpath)
+    with remote.open() as reader:
+        digest, size = store.write_stream_immutable(
+            dest_uri, reader, expected_sha256=remote.expected_sha256, expected_bytes=remote.expected_bytes
         )
-    rel = remote.relpath.lstrip("/")
-    dest_uri = prefix_join(raw_prefix, rel)
-    if not store.exists_with_sha256(dest_uri, actual_sha):
-        store.write_bytes_immutable(dest_uri, remote.data, expected_sha256=actual_sha)
     return {
-        "relpath": rel,
+        "relpath": remote.relpath,
         "s3_uri": dest_uri,
-        "bytes": actual_bytes,
-        "sha256": actual_sha,
+        "bytes": size,
+        "sha256": digest,
     }
 
 
@@ -136,6 +134,19 @@ def run_archive(
             resolved_rev, remote_files = fetcher.resolve_and_list(source.upstream)
             if not _SHA40_RE.match(resolved_rev):
                 raise IntegrityError(f"resolved_revision must be 40-char hex SHA, got {resolved_rev!r}")
+
+            seen: set[str] = set()
+            for remote in remote_files:
+                name = PurePosixPath(remote.relpath)
+                if (
+                    name.is_absolute()
+                    or ".." in name.parts
+                    or str(name) != remote.relpath
+                    or str(name) in {".", "manifest.json"}
+                    or remote.relpath in seen
+                ):
+                    raise IntegrityError(f"Invalid or duplicate archive path {remote.relpath!r}")
+                seen.add(remote.relpath)
 
             raw_prefix = str(StoragePath.parse(storage_root) / "raw" / slug(source.source_id) / resolved_rev)
             if max_workers <= 1 or len(remote_files) <= 1:
