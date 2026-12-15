@@ -288,7 +288,7 @@ def build_config(policy: Policy, arm: str, machines: ShellboxContext) -> Taskfor
         default_review,
         band,
         budget,
-        transitions(arm, budget, policy),
+        transitions(arm, band, budget, policy),
     )
 
 

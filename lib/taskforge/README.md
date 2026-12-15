@@ -35,8 +35,10 @@ Both arms run the same stages; they differ in one transition table.
   conversation starts, seeded with the findings and the previous submission's files.
 - **T, validate as a tool.** The author's tool set gains `validate`. Calling it suspends the
   session, runs the validate stage, and returns a compact summary as the tool's reply; the full
-  result is written to `.validation/<n>.json` in the workspace. Submit then goes through review
-  as in S.
+  result is written to `.validation/<n>.json` in the workspace. When `arm_t.reuse_validation` is
+  enabled (the default) and the author submits the exact same draft unchanged after a single
+  complete `validate` call in the same session, submit reuses that validation and goes directly to
+  review; otherwise submit runs validation as in S.
 
 On every author entry, including revision rounds, the workspace holds the proposal (if there is one), the previous
 submission's `task.json`, `controls.json` and resources, and any validation results. A caller can add
@@ -203,9 +205,11 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
   that is *too easy* gets one hardening round and is then accepted with `accepted_with: too_easy`,
   reverting to the earlier submission if the hardening broke something.
 - **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`.
+- **Arm T transitions**: `arm_t.reuse_validation` (reuse a single complete tool validation on an unchanged Arm T submit; set `false` for unbiased S-vs-T arm comparisons).
 - **Adversary**: `adversary.roster` (names of adversary harnesses; empty by default),
   `adversary.image`. A finding is a demonstrated claim with a candidate and an expected grade;
-  the review counts only claims the grader confirms, re-graded on a fresh machine. An adversary
+  the review counts only claims the grader confirms, re-graded on a fresh verifier when the grader
+  uses a verifier machine or an LLM judge. An adversary
   whose context window or output budget runs out before it reports is `exhausted`: the task can
   still be accepted, and the Accept's reasons say the search budget ran out, not that it validated the task.
 - **Sandboxes**: `author.image`, `author.workdir`, `sandbox.memory_mb`, `sandbox.source_images`, `grader.timeout`,

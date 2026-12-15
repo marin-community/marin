@@ -19,8 +19,10 @@ from rolloutengine.test_support import arithmetic_task, rollout_spec
 from shellbox.context import ShellboxContext
 from shellbox.image import TaskResource
 from shellbox.machine import ExitReason, Result
+from shellbox.requirements import MachineRuntimeSpec, NetworkPolicy
+from taskcompendium.graders.verifyit import verifyit_package
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskSpec
+from taskcompendium.models import EnvironmentRequirements, JudgeSpec, TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.arms import decided, validated
@@ -1003,3 +1005,50 @@ async def test_adversary_window_exhaustion_passes_and_notes_only_an_accept(
     assert len(client.requests) == 1
     assert isinstance(bundle.envs, Environments) and bundle.envs.created[0].closed
     await ctx.drain()
+
+
+@pytest.mark.parametrize(
+    "mode,expected_fresh_flags",
+    [
+        ("deterministic_in_process", [False]),
+        ("llm_judge", [False, True]),
+        ("verifier_machine", [False, True]),
+    ],
+)
+async def test_claim_result_regrades_fresh_only_for_verifier_machine_or_judge(
+    mode: str, expected_fresh_flags: list[bool]
+) -> None:
+    task = arithmetic_task()
+    if mode == "llm_judge":
+        task = task.model_copy(
+            update={"grader": verifyit_package(JudgeSpec(references=("12",), exact_gate=False)).grader}
+        )
+    spec = rollout_spec(task)
+    if mode == "verifier_machine":
+        spec = spec.model_copy(
+            update={
+                "verifier_machine": MachineRuntimeSpec(
+                    network=NetworkPolicy.DENY,
+                    cpus=1,
+                    memory_mb=1024,
+                    storage_mb=None,
+                    gpus=0,
+                    startup_timeout=60.0,
+                    cleanup_timeout=30.0,
+                )
+            }
+        )
+    ctx = Context(log=EventLog())
+    bundle = resources(ctx)
+    seen: list[bool] = []
+
+    async def record_grade(event: GradeCandidate, grading: GradingResource) -> GradeResult:
+        seen.append(event.fresh_verifier)
+        return GradeResult(Outcome.GRADED, 1.0, passed=True)
+
+    ctx.handle(GradeCandidate, record_grade, uses=(bundle.grading,))
+    claim = AdversaryClaim("12 earns credit", Candidate("12"), RewardBand(Outcome.GRADED, 1, 1))
+    finding = await claim_result(ctx, spec, claim)
+    await ctx.drain()
+    assert finding.met
+    assert seen == expected_fresh_flags
