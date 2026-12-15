@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime
+from http.client import HTTPException
 from pathlib import Path
 
 _RPC_PATH = "/iris.cluster.ControllerService/MintStorageCredentials"
@@ -71,7 +72,9 @@ def refresh(launch: Path, current: Path) -> None:
         remaining = 0
     if remaining > 0:
         _publish(current, payload)
-        time.sleep(max(0, remaining - _REFRESH_MARGIN - random.uniform(0, _REFRESH_JITTER)))
+    # Even tasks that start with an expired key must stagger their requests.
+    first_delay = remaining - _REFRESH_MARGIN - random.uniform(0, _REFRESH_JITTER)
+    time.sleep(first_delay if first_delay > 0 else random.random())
 
     startup_deadline = time.monotonic() + _STARTUP_TIMEOUT
     delay = 1
@@ -81,15 +84,16 @@ def refresh(launch: Path, current: Path) -> None:
             remaining = _seconds_until_expiration(payload)
             if remaining <= 0:
                 raise ValueError("Expired S3 credentials")
-        except (OSError, ValueError, KeyError) as error:
+        except (HTTPException, OSError, ValueError, KeyError) as error:
             if isinstance(error, urllib.error.HTTPError):
                 error.close()
                 if error.code not in _RETRYABLE:
                     raise
             if not current.exists() and time.monotonic() >= startup_deadline:
                 raise RuntimeError("Could not get an initial S3 key") from error
-            print(f"S3 key renewal failed ({type(error).__name__}). Retry in {delay} seconds.", file=sys.stderr)
-            time.sleep(delay)
+            pause = random.uniform(delay / 2, delay)
+            print(f"S3 key renewal failed ({type(error).__name__}). Retry in {pause:.1f} seconds.", file=sys.stderr)
+            time.sleep(pause)
             delay = min(2 * delay, _MAX_RETRY_DELAY)
             continue
 

@@ -19,7 +19,13 @@ from rigging.openbao_secrets import (
     user_owner_for_secret_ref,
     validate_openbao_user_segment,
 )
-from rigging.secrets import COREWEAVE_SECRET_NAMES, CW_KEY_EXPIRATION, CW_SESSION_TOKEN, validate_secret_name
+from rigging.secrets import (
+    COREWEAVE_KEY_PAIR,
+    COREWEAVE_SECRET_NAMES,
+    CW_KEY_EXPIRATION,
+    CW_SESSION_TOKEN,
+    validate_secret_name,
+)
 from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity, require_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from sqlalchemy import Row, bindparam, func, select
@@ -1166,7 +1172,7 @@ def _provision_storage_credentials(
 
     updated = controller_pb2.Controller.LaunchJobRequest()
     updated.CopyFrom(request)
-    for name in (*COREWEAVE_SECRET_NAMES, CW_KEY_EXPIRATION, CW_SESSION_TOKEN):
+    for name in COREWEAVE_SECRET_NAMES:
         updated.environment.secrets.pop(name, None)
         updated.environment.env_vars.pop(name, None)
 
@@ -1177,7 +1183,7 @@ def _provision_storage_credentials(
         dependencies.storage_creds,
         user_id=launch.submitting_user,
     )
-    key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
+    key_id_name, key_secret_name = COREWEAVE_KEY_PAIR
     updated.environment.secrets[key_id_name] = creds.access_key_id
     updated.environment.secrets[key_secret_name] = creds.secret_access_key
     if creds.expiration:

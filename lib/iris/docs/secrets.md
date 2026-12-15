@@ -220,8 +220,9 @@ If all 16 workers are busy, it returns HTTP 429. Each task retries temporary
 failures and keeps its last key until a new key is available. An authorization
 failure stops renewal.
 
-Child jobs do not inherit the parent's key expiration or session token.
-The broker supplies these values with the child's key.
+When a child job inherits a CoreWeave key, it also gets the expiration
+and session token, if present. A controller with a broker replaces all
+these values with the child's own credentials.
 
 Iris sets `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` to a read-only
 profile with virtual-hosted S3 addressing. The AWS SDK reads the current

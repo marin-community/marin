@@ -20,7 +20,7 @@ from iris.cluster.constraints import Constraint, ConstraintOp, WellKnownAttribut
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobName, ResourceSpec
 from iris.preemption import TERMINATION_GRACE_ENV
 from iris.rpc import job_pb2
-from rigging.secrets import SecretBehavior, secret_file_contents
+from rigging.secrets import SecretBehavior
 
 
 def dummy_entrypoint():
@@ -102,19 +102,6 @@ def test_child_job_does_not_inherit_os_environ(capturing_client, parent_context)
     assert stub.captured_env["MY_VAR"] == "keep"
     assert "PATH" not in stub.captured_env
     assert "HOME" not in stub.captured_env
-
-
-def test_child_submission_omits_parent_key_expiration_and_session_token(capturing_client, parent_context, tmp_path):
-    client, stub = capturing_client
-    pair = {"CW_KEY_ID": "parent-id", "CW_KEY_SECRET": "parent-secret"}
-    parent = {**pair, "CW_KEY_EXPIRATION": "2099-01-01T00:00:00Z", "CW_SESSION_TOKEN": "parent-session"}
-    for name, value in secret_file_contents(parent, directory=tmp_path).items():
-        (tmp_path / name).write_text(value)
-
-    with iris_ctx_scope(parent_context):
-        client.submit(Entrypoint.from_command("true"), "child", ResourceSpec(cpu=1, memory="1g"))
-
-    assert stub.captured_secrets == pair
 
 
 def test_child_explicit_env_overrides_inherited(capturing_client, parent_context):

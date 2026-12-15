@@ -42,9 +42,10 @@ SECRETS_DIR = Path("/run/rigging/secrets")
 SECRETS_DIR_ENV = "RIGGING_SECRETS_DIR"
 COREWEAVE_KEY_ID_SECRET_NAME = "CW_KEY_ID"
 COREWEAVE_KEY_SECRET_SECRET_NAME = "CW_KEY_SECRET"
-COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
+COREWEAVE_KEY_PAIR = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
 CW_KEY_EXPIRATION = "CW_KEY_EXPIRATION"
 CW_SESSION_TOKEN = "CW_SESSION_TOKEN"
+COREWEAVE_SECRET_NAMES = frozenset((*COREWEAVE_KEY_PAIR, CW_KEY_EXPIRATION, CW_SESSION_TOKEN))
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
 AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
 OPENBAO_MANAGED_SECRET_NAMES_FILENAME = ".openbao-secret-names"
@@ -144,9 +145,8 @@ def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
     Secret names fetched from OpenBao (recorded in ``.openbao-secret-names``)
     are excluded so child jobs do not copy fetched OpenBao values back into
     Iris plaintext job state; the controller inherits ``secret_refs`` instead.
-    The broker supplies a new expiration and session token for each child job.
     """
-    excluded = set(exclude) | openbao_managed_secret_names() | {CW_KEY_EXPIRATION, CW_SESSION_TOKEN}
+    excluded = set(exclude) | openbao_managed_secret_names()
     return {
         name: value
         for name in dict.fromkeys((*list_secret_names(), *_FORWARDED_SECRET_NAMES))
@@ -162,7 +162,7 @@ def has_coreweave_secret_pair(values: Mapping[str, str]) -> bool:
 def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS_DIR) -> dict[str, str]:
     """Return nonsecret file locations understood by native credential clients."""
     env = {"HF_TOKEN_PATH": str(directory / "HF_TOKEN")} if "HF_TOKEN" in names else {}
-    if all(name in names for name in COREWEAVE_SECRET_NAMES):
+    if all(name in names for name in COREWEAVE_KEY_PAIR):
         profile_file = str(directory / AWS_CREDENTIALS_FILENAME)
         env[AWS_SHARED_CREDENTIALS_FILE_ENV] = profile_file
         # The AWS C++ SDK under pyarrow reads credential_process only from the config file.

@@ -315,8 +315,10 @@ def test_launch_job_with_task_token_guards_active_attempt_and_broker_mints(
     minter.calls.clear()
 
     first_run = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=first_attempt)
+    child = make_job_request("/alice/train-run/child")
+    child.environment.secrets.update({"CW_SESSION_TOKEN": "parent-token", "CW_KEY_EXPIRATION": "2000-01-01T00:00:00Z"})
     with identity_scope(first_run):
-        child_resp = service.launch_job(make_job_request("/alice/train-run/child"), None)
+        child_resp = service.launch_job(child, None)
     assert child_resp.job_id == "/alice/train-run/child"
     assert len(minter.calls) == 1
     with state._db.read_snapshot() as q:
@@ -325,6 +327,8 @@ def test_launch_job_with_task_token_guards_active_attempt_and_broker_mints(
     stored_child = reconstruct_launch_job_request(child_row, workdir_files={})
     assert stored_child.environment.secrets["CW_KEY_ID"] == "AKIA-cw-task-user"
     assert stored_child.environment.secrets["CW_KEY_SECRET"] == "secret-cw-task-user-43200"
+    assert stored_child.environment.secrets["CW_SESSION_TOKEN"] == "cw-sess-tok"
+    assert stored_child.environment.secrets["CW_KEY_EXPIRATION"] == "2026-12-07T22:00:00Z"
 
     minter.calls.clear()
     for disallowed_target in ("/alice/other-root", "/alice/train-run", "/alice/sibling/child"):
