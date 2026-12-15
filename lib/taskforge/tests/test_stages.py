@@ -23,12 +23,15 @@ from shellbox.requirements import MachineRuntimeSpec, NetworkPolicy
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     AssistantToolCalls,
     ConversationEvent,
     ConversationToolCall,
     EnvironmentRequirements,
+    GraderMachine,
     NoGrader,
+    ScriptGrader,
     TaskSpec,
     TextMessage,
     ToolResult,
@@ -1021,20 +1024,30 @@ async def test_adversary_window_exhaustion_passes_and_notes_only_an_accept(
 
 
 @pytest.mark.parametrize(
-    "mode,expected_fresh_flags",
+    "mode,expected_fresh_flags,second_passes,expected_met",
     [
-        ("deterministic_in_process", [False]),
-        ("llm_judge", [False, True]),
-        ("verifier_machine", [False, True]),
+        ("deterministic_in_process", [False], True, True),
+        ("llm_judge", [False, True], True, True),
+        ("agent_machine", [False, True], True, True),
+        ("agent_machine", [False, True], False, False),
+        ("verifier_machine", [False, True], True, True),
     ],
 )
-async def test_claim_result_regrades_fresh_only_for_verifier_machine_or_judge(
-    mode: str, expected_fresh_flags: list[bool]
+async def test_claim_result_skips_fresh_regrade_only_for_deterministic_in_process_graders(
+    mode: str, expected_fresh_flags: list[bool], second_passes: bool, expected_met: bool
 ) -> None:
     task = arithmetic_task()
     if mode == "llm_judge":
         task = task.model_copy(
             update={"grader": verifyit_package(JudgeSpec(references=("12",), exact_gate=False)).grader}
+        )
+    elif mode == "agent_machine":
+        task = task.model_copy(update={"grader": ScriptGrader(argv=("true",), placement=AgentMachine())})
+    elif mode == "verifier_machine":
+        task = task.model_copy(
+            update={
+                "grader": ScriptGrader(argv=("true",), placement=GraderMachine(environment=requirements(image=None)))
+            }
         )
     spec = rollout_spec(task)
     if mode == "verifier_machine":
@@ -1057,13 +1070,14 @@ async def test_claim_result_regrades_fresh_only_for_verifier_machine_or_judge(
 
     async def record_grade(event: GradeCandidate, grading: GradingResource) -> GradeResult:
         seen.append(event.fresh_verifier)
-        return GradeResult(Outcome.GRADED, 1.0, passed=True)
+        passed = True if not event.fresh_verifier else second_passes
+        return GradeResult(Outcome.GRADED, 1.0 if passed else 0.0, passed=passed)
 
     ctx.handle(GradeCandidate, record_grade, uses=(bundle.grading,))
     claim = AdversaryClaim("12 earns credit", Candidate("12"), RewardBand(Outcome.GRADED, 1, 1))
     finding = await claim_result(ctx, spec, claim)
     await ctx.drain()
-    assert finding.met
+    assert finding.met is expected_met
     assert seen == expected_fresh_flags
 
 
@@ -1126,6 +1140,8 @@ def _preservation_cases() -> list[tuple[str, TaskSpec, TaskSpec, str | None]]:
         ),
     )
     short_task = _with_prompt(arithmetic_task(), "Compute 5 + 7.")
+    short_figure_prompt = "Find the area of the shaded region in the figure. Give an exact answer."
+    short_figure_task = _with_prompt(arithmetic_task(), short_figure_prompt)
     long_sys_short_user = _with_events(short_task, (long_sys, TextMessage(role="user", content="Compute 5 + 7.")))
     cjk_task = _with_prompt(arithmetic_task(), "计算这个五乘四网格中可以组成的矩形总数并给出最终整数答案。")
     judge_grader = verifyit_package(JudgeSpec(references=("150",), exact_gate=False)).grader
@@ -1147,6 +1163,18 @@ def _preservation_cases() -> list[tuple[str, TaskSpec, TaskSpec, str | None]]:
             "short_prompt_format_append",
             short_task,
             _with_prompt(short_task, "Compute 5 + 7. Return your final answer in \\boxed{<answer>} format."),
+            None,
+        ),
+        (
+            "short_prompt_additive_context",
+            short_figure_task,
+            _with_prompt(
+                short_figure_task,
+                short_figure_prompt
+                + " The figure shows a 6 by 4 rectangle with corners A, B, C, D and a right triangle "
+                "of legs 3 and 4 removed from corner A, leaving the remaining polygonal region shaded in gray "
+                "with side lengths labeled along each outer boundary edge.",
+            ),
             None,
         ),
         (
@@ -1262,7 +1290,7 @@ def test_check_repair_preservation_cases(original: TaskSpec, revised: TaskSpec, 
     findings = check_repair_preservation(
         original,
         revised,
-        min_prompt_token_jaccard=0.35,
+        min_prompt_token_overlap=0.35,
         max_prompt_length_ratio=2.5,
         max_prompt_length_slack=600,
     )

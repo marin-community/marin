@@ -57,9 +57,10 @@ always gets *modify*, since controls are how review checks the grader. On *modif
 `author.system` rendered with `author.repair_mode`, `author.repair`, and the review findings. The workspace is seeded with
 `original_task.json` (the unmodified source task), the current `task.json`, its resources, and the validation evidence;
 there is no `proposal.json`. Later rounds run in the chosen arm with the same solver trials as generation, except
-repaired tasks accept directly when all solvers pass (`repair.harden_too_easy: false`) rather than running a
-hardening round, and `submit`/`validate` enforce preservation checks (`answer_type`, `capabilities`,
-deterministic-to-judge swaps, prompt expansion, and token overlap) against `original_task.json`. The modify after
+repaired tasks accept directly when above the configured solve-rate band (when `band.accept_too_easy` is enabled
+and `repair.harden_too_easy` is `false`) rather than running a hardening round, and `submit`/`validate` enforce
+preservation checks (`answer_type`, `capabilities`, deterministic-to-judge swaps, prompt expansion, and token
+overlap) against the source task held in `Workpiece.origin` (`original_task.json` is its workspace reference). The modify after
 the first review isn't charged against `budget.max_modify_rounds`, so a source task gets as many author sessions
 as a proposal, and when it asks for missing controls it also reports the measured solve rate.
 
@@ -207,14 +208,14 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
 - **Review band**: `band.low`/`band.high` on the solver pass rate; `solver.k` trials. A generated task
   that is *too easy* gets one hardening round and is then accepted with `accepted_with: too_easy`,
   reverting to the earlier submission if the hardening broke something. Repaired tasks skip hardening
-  unless `repair.harden_too_easy` is set, and enforce `repair.min_prompt_token_jaccard`,
+  unless `repair.harden_too_easy` is set, and enforce `repair.min_prompt_token_overlap`,
   `repair.max_prompt_length_ratio`, and `repair.max_prompt_length_slack` at `submit`/`validate`.
 - **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`, `budget.max_validate_calls` (`0` = unlimited executed Arm T `validate` calls per session).
 - **Arm T transitions**: `arm_t.reuse_validation` (reuse a single complete tool validation on an unchanged Arm T submit; set `false` for unbiased S-vs-T arm comparisons).
 - **Adversary**: `adversary.roster` (names of adversary harnesses; empty by default),
   `adversary.image`. A finding is a demonstrated claim with a candidate and an expected grade;
-  the review counts only claims the grader confirms, re-graded on a fresh verifier when the grader
-  uses a verifier machine or an LLM judge. An adversary
+  the review counts only claims the grader confirms, re-graded on a fresh verifier unless the grader
+  is deterministic and in-process. An adversary
   whose context window or output budget runs out before it reports is `exhausted`: the task can
   still be accepted, and the Accept's reasons say the search budget ran out, not that it validated the task.
 - **Sandboxes**: `author.image`, `author.workdir`, `sandbox.memory_mb`, `sandbox.source_images`, `grader.timeout`,

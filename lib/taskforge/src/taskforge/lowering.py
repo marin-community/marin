@@ -284,8 +284,8 @@ def check_candidates(task: TaskSpec, candidates: Sequence[Candidate]) -> None:
 # Unicode word tokens plus contiguous runs in unsegmented CJK (Chinese, Japanese, Korean) scripts.
 _CJK_RUN_PATTERN = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+")
 _WORD_TOKEN_PATTERN = re.compile(r"\w+", re.UNICODE)
-MIN_JACCARD_TOKENS = 6
-"""Skip token-overlap gating on very short prompts where one surgical token edit swings Jaccard sharply."""
+MIN_OVERLAP_TOKENS = 6
+"""Use character-sequence fallback alongside token recall on very short prompts where one token edit swings recall."""
 
 
 def _prompt_text(task: TaskSpec) -> str:
@@ -327,22 +327,22 @@ def _prompt_tokens(text: str) -> frozenset[str]:
     return frozenset(tokens)
 
 
-def prompt_token_jaccard(original: str, revised: str) -> float:
-    """Unicode-aware token Jaccard similarity between two task prompts."""
+def prompt_token_recall(original: str, revised: str) -> float:
+    """Fraction of original Unicode-aware prompt tokens retained in the revised prompt."""
     original_tokens = _prompt_tokens(original)
     revised_tokens = _prompt_tokens(revised)
     if not original_tokens and not revised_tokens:
         return 1.0
     if not original_tokens or not revised_tokens:
         return 0.0
-    return len(original_tokens & revised_tokens) / len(original_tokens | revised_tokens)
+    return len(original_tokens & revised_tokens) / len(original_tokens)
 
 
 def _prompt_overlap(original: str, revised: str) -> float:
-    """Overlap score using Jaccard for normal prompts and recall/sequence similarity for very short prompts."""
+    """Original-token retention score, with character-sequence fallback for very short prompts."""
     original_tokens = _prompt_tokens(original)
-    if len(original_tokens) >= MIN_JACCARD_TOKENS:
-        return prompt_token_jaccard(original, revised)
+    if len(original_tokens) >= MIN_OVERLAP_TOKENS:
+        return prompt_token_recall(original, revised)
     if not original_tokens:
         return 1.0 if not _prompt_tokens(revised) else 0.0
     revised_tokens = _prompt_tokens(revised)
@@ -352,7 +352,7 @@ def _prompt_overlap(original: str, revised: str) -> float:
 
 
 def _conversation_preservation_findings(
-    original: TaskSpec, revised: TaskSpec, *, min_prompt_token_jaccard: float
+    original: TaskSpec, revised: TaskSpec, *, min_prompt_token_overlap: float
 ) -> list[str]:
     orig_events = original.context.events
     rev_events = revised.context.events
@@ -370,12 +370,12 @@ def _conversation_preservation_findings(
         if isinstance(orig_event, TextMessage) and isinstance(rev_event, TextMessage):
             orig_content = orig_event.content.strip()
             rev_content = rev_event.content.strip()
-            if min_prompt_token_jaccard > 0 and orig_content != rev_content:
+            if min_prompt_token_overlap > 0 and orig_content != rev_content:
                 overlap = _prompt_overlap(orig_content, rev_content)
-                if overlap < min_prompt_token_jaccard:
+                if overlap < min_prompt_token_overlap:
                     findings.append(
                         f"Repair rewrote too much of the {orig_event.role} message "
-                        f"(overlap {overlap:.2f} < {min_prompt_token_jaccard:.2f}). "
+                        f"(overlap {overlap:.2f} < {min_prompt_token_overlap:.2f}). "
                         "Preserve the original task in original_task.json and make only the minimal surgical edit "
                         "needed to fix the defect."
                     )
@@ -388,7 +388,7 @@ def check_repair_preservation(
     original: TaskSpec,
     revised: TaskSpec,
     *,
-    min_prompt_token_jaccard: float,
+    min_prompt_token_overlap: float,
     max_prompt_length_ratio: float,
     max_prompt_length_slack: int,
 ) -> tuple[str, ...]:
@@ -412,7 +412,7 @@ def check_repair_preservation(
             "fix the original deterministic grader or reference answer instead."
         )
     findings.extend(
-        _conversation_preservation_findings(original, revised, min_prompt_token_jaccard=min_prompt_token_jaccard)
+        _conversation_preservation_findings(original, revised, min_prompt_token_overlap=min_prompt_token_overlap)
     )
     original_text = _prompt_text(original)
     revised_text = _prompt_text(revised)

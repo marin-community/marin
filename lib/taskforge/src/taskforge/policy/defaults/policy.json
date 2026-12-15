@@ -3,7 +3,7 @@
   "band.high": 0.75,
   "band.accept_too_easy": true,
   "repair.harden_too_easy": false,
-  "repair.min_prompt_token_jaccard": 0.35,
+  "repair.min_prompt_token_overlap": 0.35,
   "repair.max_prompt_length_ratio": 2.5,
   "repair.max_prompt_length_slack": 600,
   "solver.k": 3,

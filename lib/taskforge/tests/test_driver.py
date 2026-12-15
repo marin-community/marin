@@ -25,7 +25,6 @@ from taskforge.lowering import requirements
 from taskforge.model.proposal import Environment, TaskProposal, Verification
 from taskforge.policy import GRADER_BASE_IMAGE, load_policy
 from taskforge.policy.defaults import DEFAULTS_DIR
-from taskforge.resources.web import UnavailableWeb
 
 
 @pytest.mark.parametrize("verification", list(Verification))
@@ -146,7 +145,8 @@ async def test_iris_runtime_checks_its_deployment_without_probing_host(
         with pytest.raises(UnsupportedMachineSpec):
             resources.machines.check(MachineSpec(HostImage()))
     async with wiring.runtime(policy, "S", source, "") as (_, resources):
-        assert isinstance(resources.web, UnavailableWeb)
+        assert "unavailable" in (await resources.web.search("query")).lower()
+        assert "unavailable" in (await resources.web.fetch("https://example.org")).lower()
 
 
 @pytest.mark.parametrize("pool", ["high", "bulk"])

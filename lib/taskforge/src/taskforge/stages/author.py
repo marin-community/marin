@@ -201,7 +201,7 @@ def author_tools(base: Mapping[str, Tool[object]], origin: Origin, policy: Polic
         case Generated():
             return base
         case Repaired(source):
-            min_jaccard = policy.setting("repair.min_prompt_token_jaccard", float)
+            min_overlap = policy.setting("repair.min_prompt_token_overlap", float)
             max_ratio = policy.setting("repair.max_prompt_length_ratio", float)
             max_slack = policy.setting("repair.max_prompt_length_slack", int)
 
@@ -212,7 +212,7 @@ def author_tools(base: Mapping[str, Tool[object]], origin: Origin, policy: Polic
                         *check_repair_preservation(
                             source.task,
                             submission.task,
-                            min_prompt_token_jaccard=min_jaccard,
+                            min_prompt_token_overlap=min_overlap,
                             max_prompt_length_ratio=max_ratio,
                             max_prompt_length_slack=max_slack,
                         ),
