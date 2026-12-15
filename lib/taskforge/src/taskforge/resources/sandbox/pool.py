@@ -26,6 +26,15 @@ from taskforge.effects.issues import EnvironmentSetupFailed, Hold, Transient, de
 from taskforge.resources.env import ShellboxEnv, is_reset_safe_workdir, machine_issue
 from taskforge.resources.execution import Notify, close_resource
 
+_RECOVERABLE_RESET_ERRORS = (
+    MachineTerminated,
+    ExecSetupFailed,
+    MachineCancelled,
+    GuestHelperFailed,
+    TimeoutError,
+    ConnectionError,
+)
+
 
 class EnvMachinePool:
     """Workpiece-owned pool of idle resettable sandboxes for admitted base images.
@@ -140,7 +149,7 @@ class EnvMachinePool:
                 self._idle.pop(key, None)
             try:
                 resettable = await candidate.reset()
-            except Exception as error:
+            except _RECOVERABLE_RESET_ERRORS as error:
                 await self._note(f"Discarding pooled sandbox after reset failed: {describe_exception(error)}")
                 await close_resource(candidate_owned.aclose, self.notify, timeout=self.cleanup_timeout)
                 continue

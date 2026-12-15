@@ -22,6 +22,7 @@ from shellbox.machine import (
     Machine,
     MachineSpec,
     MachineTerminated,
+    MachineUnavailable,
     NetworkPolicy,
     Result,
 )
@@ -110,13 +111,13 @@ class FakeResettableMachine(Machine):
 class LocalFsResettableMachine(Machine):
     """Resettable fake backed by a real temp filesystem that executes the real resolver script."""
 
-    def __init__(self, spec: MachineSpec, root: Path) -> None:
+    def __init__(self, spec: MachineSpec, root: Path, *, has_python3: bool = True) -> None:
         self.spec = spec
         root.mkdir(parents=True, exist_ok=True)
         self.root = root.resolve()
         self.root_prefix = str(self.root)
+        self.has_python3 = has_python3
         self.resets = 0
-        self.probe_calls = 0
         self.closed = False
         for directory in ("app", "workspace", "tests", "tmp", "usr/local/lib"):
             (self.root / directory).mkdir(parents=True, exist_ok=True)
@@ -155,7 +156,8 @@ class LocalFsResettableMachine(Machine):
     async def run(self, command: Command) -> Result:
         argv = command.argv
         if len(argv) >= 3 and argv[0] == "python3" and argv[1] == "-c":
-            self.probe_calls += 1
+            if not self.has_python3:
+                return Result(127, b"", b"python3: not found", False, False, ExitReason.EXITED)
             mapped = [self._raw_host_path(arg) if arg.startswith("/") else arg for arg in argv[3:]]
             proc = subprocess.run([sys.executable, "-c", argv[2], *mapped], capture_output=True, check=False)
             stdout = proc.stdout
@@ -204,8 +206,9 @@ class LocalFsResettableMachine(Machine):
 
 
 class LocalFsMachineFactory(MachineFactory):
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, *, has_python3: bool = True) -> None:
         self.tmp_path = tmp_path
+        self.has_python3 = has_python3
         self.created: list[LocalFsResettableMachine] = []
 
     @property
@@ -220,7 +223,7 @@ class LocalFsMachineFactory(MachineFactory):
     @override
     async def create(self, spec: MachineSpec) -> Machine:
         root = self.tmp_path / f"machine-{len(self.created)}"
-        machine = LocalFsResettableMachine(spec, root)
+        machine = LocalFsResettableMachine(spec, root, has_python3=self.has_python3)
         self.created.append(machine)
         return machine
 
@@ -345,7 +348,10 @@ async def test_pool_discards_poisoned_machine_on_error_and_outside_reset_root_wr
     assert factory.created[2].closed
 
 
-@pytest.mark.parametrize("reset_error", [MachineTerminated("reset failed"), RuntimeError("disk full")])
+@pytest.mark.parametrize(
+    "reset_error",
+    [MachineTerminated("reset failed"), MachineUnavailable("controller lost"), TimeoutError("reset timed out")],
+)
 async def test_pool_discards_failed_idle_reset_and_notifies(reset_error: BaseException) -> None:
     notes: list[Event[None]] = []
     factory = FakeMachineFactory(fail_first_second_reset=True, reset_error=reset_error)
@@ -362,6 +368,25 @@ async def test_pool_discards_failed_idle_reset_and_notifies(reset_error: BaseExc
     assert factory.created[0].closed
     assert any(isinstance(event, Note) and "reset failed" in event.msg for event in notes)
     await env2.close()
+    await pool.close()
+
+
+async def test_pool_propagates_unexpected_idle_reset_error_after_closing() -> None:
+    bug = RuntimeError("unexpected reset bug")
+    factory = FakeMachineFactory(fail_first_second_reset=True, reset_error=bug)
+    machines = ShellboxContext((factory,))
+    pool = EnvMachinePool(cleanup_timeout=30.0, poolable_images=frozenset({GRADER_BASE_IMAGE}))
+    reqs = _clean_requirements()
+    rt = _runtime()
+
+    env1 = await pool.acquire(machines, rt, reqs, role="author")
+    await env1.close()
+
+    with pytest.raises(RuntimeError) as caught:
+        await pool.acquire(machines, rt, reqs, role="author")
+    assert caught.value is bug
+    assert len(factory.created) == 1
+    assert factory.created[0].closed
     await pool.close()
 
 
@@ -516,16 +541,18 @@ async def test_pool_isolation_blocks_symlink_escapes_and_preserved_tmp_writes(tm
     await pool.close()
 
 
-async def test_unpooled_shellbox_env_skips_symlink_probe(tmp_path: Path) -> None:
-    factory = LocalFsMachineFactory(tmp_path)
+async def test_unpooled_shellbox_env_writes_without_python3_helper(tmp_path: Path) -> None:
+    factory = LocalFsMachineFactory(tmp_path, has_python3=False)
     env = await ShellboxEnvFactory(ShellboxContext((factory,)), _runtime(), 30.0, lambda _: None).create(
         _clean_requirements(), role="author"
     )
-    await env.run("echo ok", timeout=5.0)
-    await env.write(PurePosixPath("/workspace/draft.txt"), b"ok")
-    await env.close()
-    assert len(factory.created) == 1
-    assert factory.created[0].probe_calls == 0
+    try:
+        await env.run("echo ok", timeout=5.0)
+        await env.write(PurePosixPath("/workspace/draft.txt"), b"ok")
+        assert await env.read(PurePosixPath("/workspace/draft.txt")) == b"ok"
+    finally:
+        await env.close()
+    assert factory.created[0].closed
 
 
 @pytest.mark.parametrize("role", ["author", "adversary:adversary"])
