@@ -319,12 +319,13 @@ _CALIBFORGE_FAMILY = "calibforge"
 _ONLINE_SETUP_FAMILIES = (_CALIBFORGE_FAMILY,)
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
 _BIG_MOCHI_GROUPS = {
-    _CALIBFORGE_FAMILY: 6,
-    "if_calendar": 5,
-    "ifeval": 5,
-    "polaris": 8,
-    "reasoning_gym": 5,
+    _CALIBFORGE_FAMILY: 4,
+    "if_calendar": 4,
+    "ifeval": 4,
+    "polaris": 12,
+    "reasoning_gym": 3,
     "stem_mcqa_rima": 3,
+    "taskforge": 2,
 }
 _BIG_MOCHI_BATCH_MIX = BatchMix(
     {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
@@ -346,6 +347,7 @@ def _big_mochi_preset() -> Preset:
                 },
                 "task_machine": {"network": "deny"},
                 "online_setup_families": list(_ONLINE_SETUP_FAMILIES),
+                "by_family": {"taskforge": {"session": {"max_turns": turn_limit}}},
             }
         }
     )
