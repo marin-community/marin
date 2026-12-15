@@ -2,6 +2,8 @@
 code_anchors:
 - target: experiments/evaluation/serve/models/IFM/K2-Horizon-375B-A23B.yaml
   sha256: 3e500b014be5191855d4f379ec737e4b41507d04fc9093dec9e540498a5ffd02
+- target: experiments/evaluation/serve/vllm_plugins/k2_horizon_any_think_end.py
+  sha256: d425703663fe7e6e2abde09612c97248f5601135e188fdb193740d13403a0861
 ---
 # K2 Horizon 375B-A23B
 

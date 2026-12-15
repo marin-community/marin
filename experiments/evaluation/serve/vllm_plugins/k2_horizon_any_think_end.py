@@ -36,20 +36,39 @@ class K2HorizonAnyThinkEndReasoningParser(K2HorizonReasoningParser):
             token_id for token in self._END_TOKENS if (token_id := self.vocab.get(token)) is not None
         )
 
-    def _find_end_token(self, text: str) -> tuple[int, str] | None:
+    def _split_at_boundary(self, text: str) -> tuple[str, str] | None:
         matches = ((pos, tag) for tag in self._END_TOKENS if (pos := text.find(tag)) != -1)
-        return min(matches, key=lambda match: match[0], default=None)
+        found = min(matches, key=lambda match: match[0], default=None)
+        if found is not None:
+            pos, tag = found
+            return text[:pos], text[pos + len(tag) :]
+        tool_start = text.find(self._TOOL_CALLS_START)
+        if tool_start != -1:
+            return text[:tool_start], text[tool_start:]
+        return None
 
     def _split_model_output(self, model_output: str) -> tuple[str, str | None]:
         output = self._without_generated_start(model_output)
-        found = self._find_end_token(output)
-        tool_start = output.find(self._TOOL_CALLS_START)
-        if found is not None and (tool_start == -1 or found[0] < tool_start):
-            pos, tag = found
-            return output[:pos], output[pos + len(tag) :] or None
-        if tool_start != -1:
-            return output[:tool_start], output[tool_start:]
+        split = self._split_at_boundary(output)
+        if split is not None:
+            reasoning, content = split
+            return reasoning, content or None
         return "", output or None
+
+    def count_reasoning_tokens(self, token_ids: Sequence[int]) -> int:
+        count = 0
+        depth = 0
+        for token_id in token_ids:
+            if token_id == self.start_token_id:
+                depth += 1
+                continue
+            if token_id in self._end_token_ids:
+                if depth > 0:
+                    depth -= 1
+                continue
+            if depth > 0:
+                count += 1
+        return count
 
     def is_reasoning_end(self, input_ids: Sequence[int]) -> bool:
         tokens = (self.start_token_id, *self._end_token_ids, self._tool_calls_start_id)
@@ -96,28 +115,21 @@ class K2HorizonAnyThinkEndReasoningParser(K2HorizonReasoningParser):
         if not self._strip_stream_start():
             return None
 
-        found = self._find_end_token(self._stream_buffer)
-        tool_start = self._stream_buffer.find(self._TOOL_CALLS_START)
-        if found is not None and (tool_start == -1 or found[0] < tool_start):
-            pos, tag = found
-            reasoning = self._stream_buffer[:pos]
-            content = self._stream_buffer[pos + len(tag) :]
-        elif tool_start != -1:
-            reasoning = self._stream_buffer[:tool_start]
-            content = self._stream_buffer[tool_start:]
-        else:
-            overlap = max(
-                *(partial_tag_overlap(self._stream_buffer, tag) for tag in self._END_TOKENS),
-                partial_tag_overlap(self._stream_buffer, self._TOOL_CALLS_START),
-            )
-            sendable_end = len(self._stream_buffer) - overlap
-            reasoning = self._stream_buffer[:sendable_end]
-            self._stream_buffer = self._stream_buffer[sendable_end:]
-            return DeltaMessage(reasoning=reasoning) if reasoning else None
+        split = self._split_at_boundary(self._stream_buffer)
+        if split is not None:
+            reasoning, content = split
+            self._stream_buffer = ""
+            self._stream_finished = True
+            return DeltaMessage(reasoning=reasoning, content=content or None)
 
-        self._stream_buffer = ""
-        self._stream_finished = True
-        return DeltaMessage(reasoning=reasoning, content=content or None)
+        overlap = max(
+            *(partial_tag_overlap(self._stream_buffer, tag) for tag in self._END_TOKENS),
+            partial_tag_overlap(self._stream_buffer, self._TOOL_CALLS_START),
+        )
+        sendable_end = len(self._stream_buffer) - overlap
+        reasoning = self._stream_buffer[:sendable_end]
+        self._stream_buffer = self._stream_buffer[sendable_end:]
+        return DeltaMessage(reasoning=reasoning) if reasoning else None
 
 
 ReasoningParserManager.register_module(
