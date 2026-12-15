@@ -82,6 +82,14 @@ def _token(key: rsa.RSAPrivateKey, *, audience: str = AUDIENCE, team_domain: str
     return jwt.encode(claims, key, algorithm="RS256", headers={"kid": KEY_ID})
 
 
+def _write_key_set(keys_dir: Path, signing_key: rsa.RSAPrivateKey) -> None:
+    """Write the public key as a JWK set that the container's grafana user can read."""
+    public_key = json.loads(RSAAlgorithm.to_jwk(signing_key.public_key()))
+    (keys_dir / "certs.json").write_text(json.dumps({"keys": [{**public_key, "kid": KEY_ID, "alg": "RS256"}]}))
+    keys_dir.chmod(0o755)
+    (keys_dir / "certs.json").chmod(0o644)
+
+
 @pytest.fixture(scope="module")
 def signing_key() -> rsa.RSAPrivateKey:
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -90,10 +98,7 @@ def signing_key() -> rsa.RSAPrivateKey:
 @pytest.fixture(scope="module")
 def grafana_url(signing_key: rsa.RSAPrivateKey, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     keys_dir = tmp_path_factory.mktemp("access-keys")
-    public_key = json.loads(RSAAlgorithm.to_jwk(signing_key.public_key()))
-    (keys_dir / "certs.json").write_text(json.dumps({"keys": [{**public_key, "kid": KEY_ID, "alg": "RS256"}]}))
-    keys_dir.chmod(0o755)
-    (keys_dir / "certs.json").chmod(0o644)
+    _write_key_set(keys_dir, signing_key)
 
     environment = {
         **_auth_environment(),
