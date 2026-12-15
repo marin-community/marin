@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import click
-from evalrecords.policy_release import PolicyRelease, release_tag, release_violations
+from evalrecords.policy_release import PolicyRelease, RecordOrigin, record_sha256, release_tag, release_violations
 from evalrecords.policy_runs import PolicyRunId, Verdict
 from evalrecords.records import EvalRunRecord, EvaluationSelection
 from evalrecords.rollout_results import score_curated_record
@@ -73,6 +73,7 @@ from experiments.evaluation.policy.verify import (
     find_record,
     latest_attempts_by_checkout,
     newest_compliant,
+    partial_coverage_warnings,
 )
 from experiments.evaluation.policy.versions import POLICIES
 
@@ -273,6 +274,7 @@ def _print_launch_plan(policy: Policy, plan: ModelLaunchPlan, checkout: Checkout
         click.echo(
             f"server {index}: {batch.accelerator.label} on {location}  "
             f"max_model_len={batch.model.serve.max_model_len}  "
+            f"max_concurrent={batch.max_concurrent}  "
             f"priority={priority_band_name(batch.priority_band)}"
         )
         for evaluation in batch.evaluations:
@@ -354,9 +356,10 @@ def _verify_record(policy: Policy, record: EvalRunRecord, records_prefix: str, c
 def _verify_released_record(release_manifest: PolicyRelease, record: EvalRunRecord, records_prefix: str) -> RunCheck:
     step_status = StatusFile(prefix_join(records_prefix, record.run_id), "policy-verify").status
     scored = score_curated_record(record).model_copy(update={"step_status": step_status})
-    problems = release_violations(scored, release_manifest, require_archive_window=True)
+    origin = RecordOrigin(records_prefix=records_prefix, record_sha256=record_sha256(records_prefix, record.run_id))
+    problems = release_violations(scored, release_manifest, origin=origin, require_archive_window=True)
     verdict = Verdict.INVALID if problems else Verdict.VALID
-    return RunCheck(record=scored, verdict=verdict, problems=problems, warnings=())
+    return RunCheck(record=scored, verdict=verdict, problems=problems, warnings=partial_coverage_warnings(scored))
 
 
 @click.group()

@@ -35,6 +35,7 @@ def _answer(workspace: Path, text: str) -> None:
         ("0.5", "\\boxed{2}", 0.0),
         ("2\\sqrt{3}", "\\boxed{2\\sqrt 3}", 1.0),
         ("2\\sqrt{3}", "\\boxed{3\\sqrt{2}}", 0.0),
+        ("2x+2", "\\boxed{2\\big(x+1\\big)}", 1.0),
         ("x^2+1", "\\boxed{1 + x^2}", 1.0),
         # No boxed expression: the last line is the answer.
         ("42", "First I add the parts.\nThe answer is 42\n", 1.0),
@@ -150,6 +151,11 @@ def test_math_scalar_answers_are_compared_symbolically(tmp_path, expected, text,
         (r"\textbf{(D)}\ 7", "**Final answer:** D because the total is 7.", 1.0),
         (r"\textbf{(D)}\ 7", r"The answer is (D) 7 \text{or 8}.", 0.0),
         ("7", "The answer is (D) 7", 0.0),
+        # Fixed delimiter sizes are presentation only.
+        (r"e^{-2\pi/z}", r"f(z)=\exp\!\Big(-\frac{2\pi}{z}\Big)", 1.0),
+        (r"2\tan x+2\sec x-2\cot x-2\csc x-2x", r"2\big(\tan x+\sec x-\cot x-\csc x-x\big)", 1.0),
+        ("2x+2", r"2\Bigl[x+1\Bigr]", 1.0),
+        ("2x+1", r"2\bigg(x+1\bigg)", 0.0),
     ],
 )
 def test_unboxed_math_grades_the_whole_final_answer(expected, text, reward):

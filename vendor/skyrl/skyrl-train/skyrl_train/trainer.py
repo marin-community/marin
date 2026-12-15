@@ -19,6 +19,7 @@ from finestore.rl.run_records import CheckpointReference
 import torch
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
+from skyrlrecipe.rules import static_preference_pairs_requested
 from ray.util.placement_group import PlacementGroup, placement_group
 from skyrl_train.utils.progress import tqdm
 from transformers import AutoTokenizer
@@ -109,13 +110,13 @@ from skyrl_train.checkpoint_listing import (
     best_checkpoint_step,
     cleanup_old_checkpoints,
     extract_step_from_path,
+    list_checkpoint_dirs,
     periodic_checkpoint_steps,
 )
 from skyrl_train.utils.trainer_utils import (
     async_step_metrics,
     run_on_each_node,
     get_node_ids,
-    validate_consistency_for_latest_checkpoint,
     ResumeMode,
     build_eval_dataloader,
 )
@@ -240,6 +241,54 @@ def batch_summary(plan: BatchPlan) -> BatchSummary:
 EVALUATION_TIMER_KEY = "eval"
 
 
+def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None:
+    """Identify the first difference in the inputs and settings that define the rollout cursor."""
+
+    def sources(config: DictConfig) -> list:
+        artifacts = OmegaConf.select(config, "runtime.input_artifacts") or {}
+        paths = OmegaConf.select(config, "data.train_data") or ()
+        return [artifacts.get(path) if isinstance(path, str) else None for path in paths]
+
+    pinned, previous = sources(current), sources(saved)
+    if any(not rows or any(not source or not source[1] for source in rows) for rows in (pinned, previous)):
+        return "no provenance"
+    if pinned != previous:
+        return "data.train_data"
+    pairs = static_preference_pairs_requested(current)
+    if pairs != static_preference_pairs_requested(saved):
+        return "environment.env_class"
+    keys = (
+        "trainer.seed",
+        "data.shuffle",
+        "data.sampling",
+        "trainer.train_batch_size",
+        "generator.n_samples_per_prompt",
+        "trainer.rollout_buffer.groups_per_family",
+        "trainer.step_wise_training",
+        "trainer.max_prompt_length",
+        "trainer.disable_fast_tokenizer",
+        "runtime.tokenizer_source",
+        "generator.chat_template",
+        "generator.chat_template_kwargs",
+        "environment.task_sessions.task_spec",
+    )
+    if pairs:
+        keys += ("data.preference_pair_format", "generator.sampling_params.max_generate_length")
+    for key in keys:
+        value, earlier = OmegaConf.select(current, key), OmegaConf.select(saved, key)
+        if key == "runtime.tokenizer_source" and (not value or not earlier):
+            return "no provenance"
+        if key == "environment.task_sessions.task_spec" and value is not None and earlier is not None:
+            value, earlier = dict(value), dict(earlier)
+            for settings in (value, earlier):
+                settings.pop("by_dataset", None)
+                settings.pop("max_tokens_by_dataset", None)
+                settings.pop("max_turns_by_dataset", None)
+        if value != earlier:
+            return key
+    return None
+
+
 class RayPPOTrainer:
     """The rollout-buffer training loop.
 
@@ -256,6 +305,8 @@ class RayPPOTrainer:
 
     _training_metrics_enabled: bool = False
     _rollout_spans_enabled: bool = False
+
+    _checkpoint_resume_step: int | None = None
 
     def __init__(
         self,
@@ -417,6 +468,7 @@ class RayPPOTrainer:
             is_epoch_end=(self.global_step % num_steps_per_epoch == 0) if num_steps_per_epoch > 0 else False,
             metrics=dict(self.all_metrics),
             timings=timings,
+            checkpoint_resume_step=self._checkpoint_resume_step,
         )
 
     def _get_ref_update_callback(self) -> Optional[RefModelUpdateCallback]:
@@ -1259,7 +1311,7 @@ class RayPPOTrainer:
                 self.global_step, self.loaded_checkpoint_path = self.load_checkpoints()
             logger.info(f"Resumed training from global_step {self.global_step}")
             if self._restored_rollout_state is not None:
-                await self.context.load_state_dict(self._restored_rollout_state)
+                await self.context.load_state_dict(self._restored_rollout_state, next_step=self.global_step + 1)
                 self._restored_rollout_state = None
                 restored_data = True
 
@@ -1410,8 +1462,8 @@ class RayPPOTrainer:
                 "policy_pp": megatron.get("pipeline_model_parallel_size"),
                 "policy_cp": megatron.get("context_parallel_size"),
                 "policy_ep": megatron.get("expert_model_parallel_size"),
-                # The dashboard's name for the most groups generating at once.
-                "generation_workers": buffer.max_concurrent_rollouts,
+                # The dashboard reports generation capacity in whole prompt groups.
+                "generation_workers": buffer.generation_capacity_groups,
                 "mini_batch_size": buffer.batch_size,
                 "max_staleness_steps": buffer.max_staleness_steps,
             },
@@ -2907,6 +2959,7 @@ class RayPPOTrainer:
                 self.cfg.trainer.ckpt_path,
                 max_ckpts,
                 protected_steps,
+                latest_step=step,
             )
         except ray.exceptions.RayError as e:
             # Best-effort: cleanup runs only after a successful checkpoint save,
@@ -2918,7 +2971,7 @@ class RayPPOTrainer:
 
         # Driver-side cleanup. For a shared ckpt_path (GPFS, S3) this alone
         # suffices; the per-node fan-out above only matters for node-local dirs.
-        cleanup_old_checkpoints(self.cfg.trainer.ckpt_path, max_ckpts, protected_steps)
+        cleanup_old_checkpoints(self.cfg.trainer.ckpt_path, max_ckpts, protected_steps, latest_step=step)
 
     def load_checkpoints(self) -> Tuple[int, str]:
         """
@@ -2939,21 +2992,21 @@ class RayPPOTrainer:
             return 0, None
         # first, let's get resume_path
         elif self.resume_mode == ResumeMode.LATEST:
-            latest_checkpoint_file = os.path.join(self.cfg.trainer.ckpt_path, LATEST_CHECKPOINT_FILE)
+            root = self.cfg.trainer.ckpt_path
+            latest_checkpoint_file = os.path.join(root, LATEST_CHECKPOINT_FILE)
+            ckpt_iteration = 0
             if io.exists(latest_checkpoint_file):
                 recovering_own_checkpoint = True
                 with io.open_file(latest_checkpoint_file, "r") as f:
                     ckpt_iteration = int(f.read().strip())
-                checkpoint_path = os.path.join(self.cfg.trainer.ckpt_path, f"{GLOBAL_STEP_PREFIX}{ckpt_iteration}")
-                # A corrupt or incomplete current-run checkpoint must still fail validation.
-                validate_consistency_for_latest_checkpoint(
-                    self.cfg.trainer.ckpt_path,
-                    ckpt_iteration,
-                    checkpoint_path,
-                    latest_checkpoint_file,
-                    self.cfg.trainer.ckpt_interval,
+                checkpoint_path = os.path.join(root, f"{GLOBAL_STEP_PREFIX}{ckpt_iteration}")
+            self._checkpoint_resume_step = ckpt_iteration
+            unfinished = [name for name in list_checkpoint_dirs(root) if extract_step_from_path(name) > ckpt_iteration]
+            if unfinished:
+                logger.warning(
+                    "Ignoring unfinished checkpoint folders in {} above step {}: {}", root, ckpt_iteration, unfinished
                 )
-            elif not self.cfg.trainer.get("resume_path"):
+            if not recovering_own_checkpoint and not self.cfg.trainer.get("resume_path"):
                 logger.warning(
                     f"resume_mode=latest found no checkpoint marker at {latest_checkpoint_file}; "
                     "starting training from global_step 0"
@@ -3018,8 +3071,12 @@ class RayPPOTrainer:
             logger.warning(f"Global step mismatch: path={global_step}, saved={saved_global_step}. Using path value.")
 
         # 2. Load rollout state if requested and available
+        reset_step = not recovering_own_checkpoint and self.cfg.trainer.get("reset_global_step_on_resume", False)
+        data_restart_reason = None
         if self.resume_mode == ResumeMode.LATEST and not recovering_own_checkpoint:
-            logger.info("Starting checkpoint imported; starting the configured dataset from the beginning")
+            data_restart_reason = "step reset" if reset_step else _rollout_data_mismatch(self.cfg, saved_config)
+        if data_restart_reason is not None:
+            logger.info("Starting the configured dataset from the beginning ({})", data_restart_reason)
         elif not self.cfg.trainer.restore_dataloader_state:
             logger.info("Rollout state restoration disabled; starting the configured dataset from the beginning")
         elif io.exists(rollout_state_path):
@@ -3053,7 +3110,7 @@ class RayPPOTrainer:
         logger.info(f"Successfully loaded complete checkpoint state from global_step_{global_step}")
         if recovering_own_checkpoint:
             self._last_saved_step = global_step
-        if not recovering_own_checkpoint and self.cfg.trainer.get("reset_global_step_on_resume", False):
+        if reset_step:
             logger.info("Resetting the trainer step to 0 at the explicit stage boundary")
             global_step = 0
         return global_step, str(checkpoint_path)
@@ -3085,7 +3142,7 @@ class RayPPOTrainer:
             export_root=self.cfg.trainer.export_path,
         )
         existing = read_hf_export_request(checkpoint_path)
-        if existing is not None:
+        if existing is not None and existing.export_path == request.export_path:
             if existing.status is HFExportStatus.COMPLETE:
                 logger.info(f"HF export for global_step_{export_step} is already complete")
                 return

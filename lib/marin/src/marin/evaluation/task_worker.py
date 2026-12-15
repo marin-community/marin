@@ -63,7 +63,7 @@ backs off between retries, and the session's model-turn timeout bounds them all.
 # parsing, tools or options change, and every revision when episode scoring changes, so runs get new identities
 # instead of resuming older episodes; chat runs do not carry them.
 EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
-    {"shell": "2026.12.04.4", "terminus-2": "2026.12.04.2", PI_HARNESS: "2026.12.04.2", "mini-swe-agent": "2026.12.04.2"}
+    {"shell": "2026.12.04.4", "terminus-2": "2026.12.14.1", PI_HARNESS: "2026.12.04.2", "mini-swe-agent": "2026.12.04.2"}
 )
 
 logger = logging.getLogger(__name__)
@@ -183,6 +183,8 @@ async def execute(
     judge_connection: JudgeConnection | None,
     *,
     responses_from: str | None = None,
+    final_pass: bool = False,
+    max_infra_failure_fraction: float = 0.0,
 ) -> None:
     """Evaluate the supplied corpora and persist raw results, retaining completed attempts on resume.
 
@@ -211,6 +213,8 @@ async def execute(
             tokenizer=tokenizer,
             judge_connection=judge_connection,
             reuse_from=responses_from,
+            final_pass=final_pass,
+            max_infra_failure_fraction=max_infra_failure_fraction,
         )
 
 
@@ -229,6 +233,7 @@ def execute_with_retries(
     *,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
+    max_infra_failure_fraction: float = 0.0,
 ) -> None:
     """Resume infrastructure failures with the same run identity, in up to ``max_attempts`` passes."""
     if max_attempts < 1:
@@ -236,7 +241,17 @@ def execute_with_retries(
     for passes_left in reversed(range(max_attempts)):
         try:
             asyncio.run(
-                execute(datasets, output, config, endpoint, api_key, judge_connection, responses_from=responses_from)
+                execute(
+                    datasets,
+                    output,
+                    config,
+                    endpoint,
+                    api_key,
+                    judge_connection,
+                    responses_from=responses_from,
+                    final_pass=passes_left == 0,
+                    max_infra_failure_fraction=max_infra_failure_fraction,
+                )
             )
             return
         except EvaluationInfrastructureError as failure:
@@ -253,6 +268,7 @@ def run_worker(
     config: EvaluationRunConfig,
     max_attempts: int,
     responses_from: str | None = None,
+    max_infra_failure_fraction: float = 0.0,
 ) -> None:
     """Execute the corpora and persist resumable raw results using Iris-provided connections."""
     logging.basicConfig(level=logging.INFO)
@@ -270,4 +286,5 @@ def run_worker(
         judge,
         max_attempts=max_attempts,
         responses_from=responses_from,
+        max_infra_failure_fraction=max_infra_failure_fraction,
     )

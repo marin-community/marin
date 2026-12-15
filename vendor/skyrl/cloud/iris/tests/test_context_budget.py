@@ -58,6 +58,25 @@ def test_context_budget_derives_all_hydra_length_arguments(context_config_path):
 
 
 @pytest.mark.parametrize(
+    ("limits", "message"),
+    [
+        ({"max_tokens": 131_072}, "max_tokens must be below 131072"),
+        ({"max_turns": True}, "max_turns must be a supported positive rollout limit"),
+        ({"attempt_timeout": 0}, "attempt_timeout must be a supported positive rollout limit"),
+    ],
+)
+def test_invalid_dataset_rollout_limits_are_rejected(context_config_path, limits, message):
+    from skyrl_train.config.driver_validation import validate_generator_cfg
+
+    parsed = parse_rl_config(OmegaConf.load(context_config_path))
+    cfg = compose_skyrl_config(parsed, {"job_name": "context-test", "num_nodes": 4}, _HPCStub()).config
+    cfg.environment.task_sessions.task_spec.by_dataset = {"proofs": limits}
+
+    with pytest.raises(ValueError, match=message):
+        validate_generator_cfg(cfg, check_runtime_resources=False)
+
+
+@pytest.mark.parametrize(
     ("max_turns", "expected_l_max", "expected_l_cache"),
     [(1, 4096, 1024), (30, 16384, 4096)],
 )
