@@ -46,12 +46,15 @@ A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-chec
 | `train-long-3rack` | One-turn training with dedicated racks for training and inference. | 48 nodes × 4 GB200s, three racks | CPU plan only |
 | `train-long-levanter` | Mixed Big Mochi training with Levanter and live EvalLite. | 48 training and 16 inference GB200s, one rack | CPU plan only |
 | `train-long-levanter-3rack` | Same mix with eight inference engines. | 64 training and 128 inference GB200s, three racks | CPU plan only |
+| `train-long-levanter-10rack` | Rolling family quotas, top-eight score centering and 36 inference engines. | 64 training and 576 inference GB200s, ten racks | CPU plan only |
 | `train-long-agentic` | Mixed training and held-out evaluation with a single-rack allocation. | 15 nodes × 4 GB200s, one rack | CPU plan only |
 | `train-long-agentic-3rack` | Mixed training and held-out evaluation across three racks. | 48 nodes × 4 GB200s, three racks | CPU plan only |
 
-Both Levanter presets pin the native step-400407 weights and use the locked `big-mochi`
-selection by default. They exclude Goedel from training and keep 32 prompt groups of
-eight samples per update. The 262,144-token context includes tool results and all turns.
+The Levanter presets pin the native step-400407 weights and use the locked `big-mochi`
+selection by default. They exclude Goedel from training. Each update takes 32 prompt groups
+on one or three racks and 128 groups on ten racks, with eight samples per group.
+The 262,144-token context includes tool results and all turns. The ten-rack preset allows
+49,152 new tokens per turn and refills generation capacity as responses finish.
 CalibForge requires `DAYTONA_RL_API_KEY` in the
 [job secrets directory](../tutorials/installation.md#credentials-for-iris-jobs).
 The [Levanter guide](https://github.com/marin-community/marin/blob/6d941e33a32792ad8fe7d24abba1968567dd6942/experiments/post_training/mochi_levanter/README.md#single-turn-qualification)
@@ -61,9 +64,11 @@ also covers a single-turn comparison without Daytona.
 uv run python -m experiments.post_training.mochi_rl --preset train-long-levanter --version dev --plan
 ```
 
-The two Levanter presets run 200 updates in a 120-hour job. They save native checkpoints in durable
+The Levanter presets run 200 updates in a 120-hour job. They save native checkpoints in durable
 run output every five updates and at training end. Training keeps the two most recent
-complete checkpoints. A successful run retains the latest one. HF export stays off.
+complete checkpoints. A successful run retains the latest one.
+Add `--export latest` for a final HF export. Add `--mini-during-run` as well to score
+intermediate checkpoints and run the full Mini evaluation at training end.
 To recover after interruption, repeat the same launch from the same checkout and
 login after the previous attempt stops. Keep the layout and settings unchanged.
 
@@ -72,7 +77,7 @@ dispatch and holds the evaluated weights fixed while active rollouts finish alon
 evaluation. The other presets in the table drain rollouts first and default to temporary
 output without checkpointing or HF export.
 
-Both Mochi layouts restrict NCCL to the `ibp` InfiniBand rails. The long presets evaluate the
+Mochi layouts restrict NCCL to the `ibp` InfiniBand rails. The long presets evaluate the
 EvalLite active set as `eval_lite_100`.
 
 | Snowball preset | When to use it | Layout | Checkpoints and export | Ran on GPU |

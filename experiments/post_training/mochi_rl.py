@@ -418,6 +418,31 @@ def _levanter_preset(name: str, layout: Layout) -> Preset:
     )
 
 
+def _ten_rack_levanter() -> Preset:
+    layout = _big_mochi_layout(10, _BIG_MOCHI_BATCH_BY_RACKS[10])
+    preset = _levanter_preset("train-long-levanter-10rack", layout)
+    config = preset.recipe.config
+    assert config.context_budget is not None
+    config = config.merge(
+        RecipePatch(
+            context_budget=config.context_budget.replace(max_new_tokens_per_turn=49_152),
+            # Checkpointing gathers the ready groups and their expert routes on the driver.
+            extra_env={"OT_AGENT_RAY_OBJECT_STORE_CAP_GIB": "96"},
+            trainer=sections.Trainer(
+                rollout_buffer=sections.RolloutBuffer(
+                    batch_policy="rolling",
+                    refill="completion",
+                    max_staleness_steps=8,
+                    dispatch_batches=4,
+                    max_in_flight=128,
+                )
+            ),
+            generator=sections.Generator(sampling_params=sections.SamplingParams(logprobs=8)),
+        )
+    )
+    return replace(preset, recipe=replace(preset.recipe, config=config))
+
+
 def _big_mochi_preset() -> Preset:
     base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
     turn_limit = base.recipe.config.context_budget.max_turns
@@ -468,7 +493,7 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         _levanter_preset("train-long-levanter", ONE_RACK),
         _levanter_preset("train-long-levanter-3rack", THREE_RACK),
-        _levanter_preset("train-long-levanter-10rack", _big_mochi_layout(10, _BIG_MOCHI_BATCH_BY_RACKS[10])),
+        _ten_rack_levanter(),
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
         agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(

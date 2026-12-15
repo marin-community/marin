@@ -9,18 +9,20 @@ policy and publishes weights to separate compiled vLLM engines. See the
 | --- | --- | --- | --- |
 | 1 | 16 | 48 GPUs, CP16, EP3 | 1 × 16 GPUs |
 | 3 | 48 | 64 GPUs, CP16, EP4 | 8 × 16 GPUs |
+| 10 | 160 | 64 GPUs, CP16, EP4 | 36 × 16 GPUs |
 
 Each engine uses TP1, PP1 and DP16 with EP16. Keep CUDA graphs and compilation enabled.
 By default these runs use FlashInfer with prefix caching and speculative decoding off.
-Each update takes 32 complete prompt groups of eight samples. The 262,144-token window
-includes the prompt, tool results and all turns, with up to 16,384 new tokens per turn. Check `rollout/full_context_rows`
+Each prompt group contains eight samples. The 262,144-token window
+includes the prompt, tool results and all turns. One and three racks allow 16,384 new tokens
+per turn. Ten racks allow 49,152. Check `rollout/full_context_rows`
 before interpreting a run as a long-context benchmark. Packing several shorter trajectories
 into a row changes the attention workload.
 
 ## Inputs and runtime
 
-Use a clean checkout of the [integration PR](https://github.com/marin-community/marin/pull/13398)
-and record the commit before submitting. Iris bundles the working tree.
+Use a clean checkout containing the selected preset and record the commit before
+submitting. Iris bundles the working tree.
 Use Python 3.12 and uv 0.13.5. The [worker bootstrap](../../../vendor/skyrl/cloud/iris/setup_task_runtime.sh)
 installs the [learner](../../../uv.lock) and [SkyRL](../../../vendor/skyrl/uv.lock) environments
 from their respective locks.
@@ -36,13 +38,21 @@ Both paths use seed `20261020` and the held-out `eval-lite` panel.
 ```bash
 uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long-levanter --version dev --plan
 uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long-levanter-3rack --version dev --plan
+uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long-levanter-10rack --version dev --plan
 ```
 
-Both presets use the [Big Mochi lock](../task_sets/big-mochi.lock.json).
+All three presets use the [Big Mochi lock](../task_sets/big-mochi.lock.json).
 The locked selection excludes Goedel and held-out Polaris tasks.
-Each update takes six groups from CalibForge, eight from Polaris, five each from calendar,
-IFEval and Reasoning Gym, and three from STEM MCQA. The presets run 200 updates
-with 6,400 prompt groups in total.
+On one or three racks each update takes 32 prompt groups, with six from CalibForge,
+eight from Polaris, five each from calendar, IFEval and Reasoning Gym, and three from
+STEM MCQA. Ten racks quadruple each quota to 128 groups per update. The presets
+run 200 updates, giving 6,400 groups on one or three racks and 25,600 on ten.
+
+The ten-rack preset trains on complete groups in commit order within each family.
+It permits 512 outstanding groups across four batches. Generation has room for 128 groups
+of eight responses. Every eight completions free capacity for another prompt, even when
+the responses belong to different groups. A group can train up to eight updates after
+dispatch. The learner uses the top eight behavior candidates for score centering.
 
 EvalLite runs before training and every ten updates. During evaluation the learner
 holds the policy fixed and stops dispatching new training groups. Active training
@@ -51,14 +61,19 @@ requests can finish alongside EvalLite on the same workers. Compare
 to check for contention. Set `--set trainer.overlap_eval_with_rollouts=false` to
 drain all training requests first.
 
-Both layouts save native checkpoints every five updates and at training end.
+All three layouts save native checkpoints every five updates and at training end.
 During training, durable run output holds the latest two complete checkpoints
 under `checkpoints/`. A successful run retains the latest one.
 After the old driver stops, repeat the original launch with the same checkout,
 version, inputs, settings, layout and login. Check that the new attempt loads the
 step in `latest_ckpt_global_step.txt`, restores the rollout ledger and publishes
 that policy version before training. In-flight prompts may regenerate. A normal
-retry needs no `--resume`. HF export stays off.
+retry needs no `--resume`.
+
+HF export is off by default. Use `--export latest --mini-during-run` for Mini-lite
+checkpoint scoring during training and full Mini on the final export. The CPU
+converter requests 448 GiB of RAM to read a full expert bank and write HF shards.
+See [RL experiments](../../../docs/recipes/rl-experiments.md) for scoring credentials, checkpoint settings and retries.
 
 The checkpoint can commit before EvalLite finishes. A retry from step 200 runs
 EvalLite again on the restored policy and exits without another optimizer update.
@@ -67,7 +82,6 @@ An uninterrupted run scores step 200 once.
 Set `DAYTONA_RL_API_KEY` for CalibForge and `WANDB_API_KEY` for logging in the
 [job secrets directory](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
 To submit, replace `--plan` with `--run` and choose a fresh version.
-See [RL experiments](../../../docs/recipes/rl-experiments.md) for checkpoint settings.
 
 ## Single-turn qualification
 
