@@ -43,16 +43,16 @@
     },
     {
       "format": "task_spec",
-      "rows": 1700,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris/2026.12.12.3876565/drops.parquet",
-      "version": "2026.12.12.3876565"
+      "rows": 2686,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3/2026.12.14.13213646/drops.parquet",
+      "version": "2026.12.14.13213646"
     }
   ],
   "family_limits": {
     "calibforge": 1283,
     "if_calendar": 5582,
     "ifeval": 9937,
-    "polaris": 46357,
+    "polaris": 45372,
     "reasoning_gym": 1838,
     "stem_mcqa_rima": 1955
   },
