@@ -18,14 +18,15 @@ from taskforge.effects.context import Context
 from taskforge.effects.events import Note
 from taskforge.effects.issues import EnvironmentSetupFailed
 from taskforge.harness.protocol import Tool
+from taskforge.harness.tools.submit import Gate, SubmitTool
 from taskforge.harness.tools.validate import ValidateTool
-from taskforge.lowering import host_requirements, lowering_settings, requirements
+from taskforge.lowering import check_repair_preservation, host_requirements, lowering_settings, requirements
 from taskforge.model.controls import CONTROL, CONTROLS
 from taskforge.model.llm import Message, Role
 from taskforge.model.proposal import render
 from taskforge.model.review import VALIDATION_RESULT, Modify
 from taskforge.model.stage import Exit
-from taskforge.model.workpiece import Conversation, Generated, Repaired, Workpiece
+from taskforge.model.workpiece import Conversation, Generated, Origin, Repaired, Submission, Workpiece
 from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_IMAGES, Policy
 from taskforge.resources.bundle import Resources
 from taskforge.resources.env import (
@@ -43,7 +44,7 @@ from taskforge.resources.execution import close_resource
 from taskforge.stages.summary import validation_path
 
 
-def system_prompt(policy: Policy, machine: EnvironmentRequirements) -> str:
+def system_prompt(policy: Policy, machine: EnvironmentRequirements, origin: Origin) -> str:
     """Render the author reference from the current task and control schemas, for the author's ``machine``."""
     reference = json.dumps(
         {"TaskSpec": TaskSpec.model_json_schema(), "Control": CONTROL.json_schema()},
@@ -69,7 +70,21 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements) -> str:
     environment = (
         "Python 3.12 Debian container" if image == GRADER_BASE_IMAGE else ("container" if image else "ShellSim")
     )
+    match origin:
+        case Generated():
+            mode_rules = policy.prompt("author.generate_mode").render(workdir=workdir)
+        case Repaired():
+            hardening_key = (
+                "author.repair_allow_harden"
+                if policy.setting("repair.harden_too_easy", bool)
+                else "author.repair_no_harden"
+            )
+            mode_rules = policy.prompt("author.repair_mode").render(
+                workdir=workdir,
+                hardening_rule=policy.prompt(hardening_key).template,
+            )
     return policy.prompt("author.system").render(
+        mode_rules=mode_rules,
         reference=reference,
         environment=environment,
         author_image=image or "none (ShellSim)",
@@ -180,6 +195,40 @@ async def author_machine(workpiece: Workpiece, policy: Policy, resources: Resour
         return AuthorMachine(await resources.envs.create(fallback, role="author"), fallback, str(error))
 
 
+def author_tools(base: Mapping[str, Tool[object]], origin: Origin, policy: Policy) -> Mapping[str, Tool[object]]:
+    """Wrap submit/validate gates with repair preservation checks for ``Repaired`` workpieces."""
+    match origin:
+        case Generated():
+            return base
+        case Repaired(source):
+            min_jaccard = policy.setting("repair.min_prompt_token_jaccard", float)
+            max_ratio = policy.setting("repair.max_prompt_length_ratio", float)
+            max_slack = policy.setting("repair.max_prompt_length_slack", int)
+
+            def wrap_gate(existing: Gate) -> Gate:
+                def checked(submission: Submission) -> tuple[str, ...]:
+                    return (
+                        *existing(submission),
+                        *check_repair_preservation(
+                            source.task,
+                            submission.task,
+                            min_prompt_token_jaccard=min_jaccard,
+                            max_prompt_length_ratio=max_ratio,
+                            max_prompt_length_slack=max_slack,
+                        ),
+                    )
+
+                return checked
+
+            wrapped: dict[str, Tool[object]] = {}
+            for name, tool in base.items():
+                if isinstance(tool, SubmitTool | ValidateTool):
+                    wrapped[name] = replace(tool, gate=wrap_gate(tool.gate))
+                else:
+                    wrapped[name] = tool
+            return wrapped
+
+
 def _apply_validate_budget(
     tools: Mapping[str, Tool[object]], used: int, limit: int | None
 ) -> Mapping[str, Tool[object]]:
@@ -224,14 +273,14 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
             match workpiece.origin:
                 case Generated(proposal):
                     origin_files = ((workdir / "proposal.json", render(proposal).encode()),)
-                case Repaired():
-                    origin_files = ()
+                case Repaired(source):
+                    origin_files = ((workdir / "original_task.json", source.task.model_dump_json().encode()),)
             writes.extend(origin_files)
             await ctx.emit(WriteFiles(tuple(writes)))
-            tools = config.tools["author"]
+            tools = author_tools(config.tools["author"], workpiece.origin, policy)
             session = workpiece.session or Conversation(
                 (
-                    Message(Role.SYSTEM, system_prompt(policy, machine)),
+                    Message(Role.SYSTEM, system_prompt(policy, machine, workpiece.origin)),
                     Message(Role.USER, opening_prompt(workpiece, policy)),
                 ),
                 tuple(tool.schema for tool in tools.values()),

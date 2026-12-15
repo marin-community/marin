@@ -53,12 +53,15 @@ from the source when it supplies them, and otherwise it has none. It starts at *
 than author, so its first round measures the task and any supplied controls as the source wrote them. A task whose
 controls meet their expected grades and whose solver pass rate is in the band is accepted without
 an author session. Review otherwise decides as for any task, and a source task without controls
-always gets *modify*, since controls are how review checks the grader. On *modify*, a new author session opens with the
-`author.repair` prompt and the review findings. The workspace is seeded with the task, its
-resources and the validation evidence; there is no `proposal.json`. Later rounds run as in the
-chosen arm, with the same band and solver trials as generation. The modify after the first
-review isn't charged against `budget.max_modify_rounds`, so a source task gets as many author
-sessions as a proposal, and when it asks for missing controls it also reports the measured solve rate.
+always gets *modify*, since controls are how review checks the grader. On *modify*, a new author session opens with
+`author.system` rendered with `author.repair_mode`, `author.repair`, and the review findings. The workspace is seeded with
+`original_task.json` (the unmodified source task), the current `task.json`, its resources, and the validation evidence;
+there is no `proposal.json`. Later rounds run in the chosen arm with the same solver trials as generation, except
+repaired tasks accept directly when all solvers pass (`repair.harden_too_easy: false`) rather than running a
+hardening round, and `submit`/`validate` enforce preservation checks (`answer_type`, `capabilities`,
+deterministic-to-judge swaps, prompt expansion, and token overlap) against `original_task.json`. The modify after
+the first review isn't charged against `budget.max_modify_rounds`, so a source task gets as many author sessions
+as a proposal, and when it asks for missing controls it also reports the measured solve rate.
 
 A workpiece's `origin` is `generated`, holding its `proposal`, or `repaired`, holding the task as
 its source delivered it in `source`; `workpiece.json` keeps it beside the latest `submission`. The
@@ -204,7 +207,8 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
 - **Review band**: `band.low`/`band.high` on the solver pass rate; `solver.k` trials. A generated task
   that is *too easy* gets one hardening round and is then accepted with `accepted_with: too_easy`,
   reverting to the earlier submission if the hardening broke something. Repaired tasks skip hardening
-  unless `repair.harden_too_easy` is set.
+  unless `repair.harden_too_easy` is set, and enforce `repair.min_prompt_token_jaccard`,
+  `repair.max_prompt_length_ratio`, and `repair.max_prompt_length_slack` at `submit`/`validate`.
 - **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`, `budget.max_validate_calls` (`0` = unlimited executed Arm T `validate` calls per session).
 - **Arm T transitions**: `arm_t.reuse_validation` (reuse a single complete tool validation on an unchanged Arm T submit; set `false` for unbiased S-vs-T arm comparisons).
 - **Adversary**: `adversary.roster` (names of adversary harnesses; empty by default),

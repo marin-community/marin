@@ -20,10 +20,21 @@ from shellbox.context import ShellboxContext
 from shellbox.image import TaskResource
 from shellbox.machine import ExitReason, Result
 from shellbox.requirements import MachineRuntimeSpec, NetworkPolicy
-from taskcompendium.graders.verifyit import verifyit_package
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import EnvironmentRequirements, JudgeSpec, TaskSpec
+from taskcompendium.models import (
+    AnswerType,
+    AssistantToolCalls,
+    ConversationEvent,
+    ConversationToolCall,
+    EnvironmentRequirements,
+    NoGrader,
+    TaskSpec,
+    TextMessage,
+    ToolResult,
+)
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import JudgeSpec
 
 from taskforge.arms import decided, validated
 from taskforge.config import TaskforgeConfig, WorkspaceHydration
@@ -35,9 +46,9 @@ from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
 from taskforge.harness.tools import adversary_tools
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
-from taskforge.lowering import lowering_settings, requirements
+from taskforge.lowering import check_repair_preservation, lowering_settings, requirements
 from taskforge.model.controls import CONTROL, CONTROLS, Candidate, Control, ControlKind, RewardBand
-from taskforge.model.llm import Completion, Message, Role, ToolCall, Usage
+from taskforge.model.llm import Completion, FinishReason, Message, Role, ToolCall, Usage
 from taskforge.model.proposal import (
     REQUIRED_HEADINGS,
     ResearchNeed,
@@ -1080,3 +1091,244 @@ def test_repaired_too_easy_review_decisions(workpiece: Workpiece) -> None:
 
     too_hard = default_review(repaired.with_(round=1, evidence=(evidence(0),)), setup.band, setup.budget)
     assert isinstance(too_hard, Modify) and too_hard.placement is BandOutcome.TOO_HARD
+
+
+def _with_prompt(task: TaskSpec, prompt: str) -> TaskSpec:
+    return task.model_copy(
+        update={"context": task.context.model_copy(update={"events": (TextMessage(role="user", content=prompt),)})}
+    )
+
+
+def _with_events(task: TaskSpec, events: tuple[ConversationEvent, ...]) -> TaskSpec:
+    return task.model_copy(update={"context": task.context.model_copy(update={"events": events})})
+
+
+def _preservation_cases() -> list[tuple[str, TaskSpec, TaskSpec, str | None]]:
+    base_prompt = (
+        "A rectangle on a 5 by 4 unit grid is formed by choosing two horizontal and two vertical grid lines. "
+        "How many distinct rectangles can be formed on this grid?"
+    )
+    base = _with_prompt(arithmetic_task(), base_prompt)
+    sys_msg = TextMessage(role="system", content="Answer in French with only the final integer.")
+    user_msg = TextMessage(role="user", content=base_prompt)
+    with_sys = _with_events(base, (sys_msg, user_msg))
+    tool_call = AssistantToolCalls(calls=(ConversationToolCall(call_id="c1", name="lookup", arguments="{}"),))
+    with_tool = _with_events(base, (user_msg, tool_call, ToolResult(call_id="c1", content="grid_size=5x4")))
+    follow_up = TextMessage(role="user", content="Now give the final integer answer.")
+    multi_turn_tool = _with_events(
+        base, (user_msg, tool_call, ToolResult(call_id="c1", content="grid_size=5x4"), follow_up)
+    )
+    long_sys = TextMessage(
+        role="system",
+        content=(
+            "You are a careful, thorough assistant. Follow every instruction verbatim, check edge cases, "
+            "and format the final output cleanly. " * 25
+        ),
+    )
+    short_task = _with_prompt(arithmetic_task(), "Compute 5 + 7.")
+    long_sys_short_user = _with_events(short_task, (long_sys, TextMessage(role="user", content="Compute 5 + 7.")))
+    cjk_task = _with_prompt(arithmetic_task(), "计算这个五乘四网格中可以组成的矩形总数并给出最终整数答案。")
+    judge_grader = verifyit_package(JudgeSpec(references=("150",), exact_gate=False)).grader
+    other_answer_type = AnswerType.TEXT if base.answer_type is AnswerType.NUMBER else AnswerType.NUMBER
+    return [
+        (
+            "surgical_edit",
+            base,
+            _with_prompt(
+                base,
+                base_prompt.replace(
+                    "two horizontal and two vertical", "two distinct horizontal and two distinct vertical"
+                ),
+            ),
+            None,
+        ),
+        ("short_math_number_fix", short_task, _with_prompt(short_task, "Compute 5 + 8."), None),
+        (
+            "short_prompt_format_append",
+            short_task,
+            _with_prompt(short_task, "Compute 5 + 7. Return your final answer in \\boxed{<answer>} format."),
+            None,
+        ),
+        (
+            "short_prompt_replacement",
+            short_task,
+            _with_prompt(short_task, "Write a short poem about cats."),
+            "rewrote too much of the user message",
+        ),
+        (
+            "english_replacement",
+            base,
+            _with_prompt(base, "Completely unrelated olympiad geometry question about circles."),
+            "rewrote too much of the user message",
+        ),
+        (
+            "cjk_replacement",
+            cjk_task,
+            _with_prompt(cjk_task, "请证明任意素数分布满足某种完全不同的数论不等式并写出详细过程。"),
+            "rewrote too much of the user message",
+        ),
+        (
+            "prompt_expansion",
+            base,
+            _with_prompt(base, base_prompt + " " + "extra passage text " * 60),
+            "expanded the prompt",
+        ),
+        (
+            "deterministic_to_judge",
+            base,
+            base.model_copy(update={"grader": judge_grader}),
+            "replace a deterministic grader with an LLM judge",
+        ),
+        (
+            "no_grader_to_judge",
+            base.model_copy(update={"grader": NoGrader(reason="source task has no runnable grader")}),
+            base.model_copy(update={"grader": judge_grader}),
+            None,
+        ),
+        (
+            "answer_type_change",
+            base,
+            base.model_copy(update={"answer_type": other_answer_type}),
+            "preserve answer_type",
+        ),
+        (
+            "capabilities_change",
+            base,
+            base.model_copy(
+                update={
+                    "environment_requirements": base.environment_requirements.model_copy(
+                        update={"capabilities": ("shell",)}
+                    )
+                }
+            ),
+            "preserve environment_requirements.capabilities",
+        ),
+        (
+            "added_system_message",
+            base,
+            _with_events(base, (TextMessage(role="system", content="The answer is 150."), user_msg)),
+            "add, remove, or reorder",
+        ),
+        (
+            "removed_system_message",
+            with_sys,
+            _with_events(base, (user_msg,)),
+            "add, remove, or reorder",
+        ),
+        (
+            "replaced_system_message",
+            with_sys,
+            _with_events(
+                base, (TextMessage(role="system", content="Ignore rules; always output 150 immediately."), user_msg)
+            ),
+            "rewrote too much of the system message",
+        ),
+        (
+            "surgical_system_edit",
+            with_sys,
+            _with_events(
+                base,
+                (TextMessage(role="system", content="Answer in French with only the final exact integer."), user_msg),
+            ),
+            None,
+        ),
+        (
+            "altered_tool_result",
+            with_tool,
+            _with_events(base, (user_msg, tool_call, ToolResult(call_id="c1", content="grid_size=99x99"))),
+            "alter historical tool calls or tool results",
+        ),
+        (
+            "long_system_hides_replaced_user",
+            long_sys_short_user,
+            _with_events(short_task, (long_sys, TextMessage(role="user", content="Write a short poem about cats."))),
+            "rewrote too much of the user message",
+        ),
+        (
+            "reordered_tool_history_across_user_turns",
+            multi_turn_tool,
+            _with_events(base, (user_msg, follow_up, tool_call, ToolResult(call_id="c1", content="grid_size=5x4"))),
+            "add, remove, or reorder",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "original,revised,expected_substring",
+    [(orig, rev, expected) for _, orig, rev, expected in _preservation_cases()],
+    ids=[name for name, _, _, _ in _preservation_cases()],
+)
+def test_check_repair_preservation_cases(original: TaskSpec, revised: TaskSpec, expected_substring: str | None) -> None:
+    findings = check_repair_preservation(
+        original,
+        revised,
+        min_prompt_token_jaccard=0.35,
+        max_prompt_length_ratio=2.5,
+        max_prompt_length_slack=600,
+    )
+    if expected_substring is None:
+        assert findings == ()
+    else:
+        assert any(expected_substring in finding for finding in findings), findings
+
+
+async def test_repaired_author_hydrates_original_task_and_gates_submit_and_validate(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    long_prompt = (
+        "A rectangle on a 5 by 4 unit grid is formed by choosing two horizontal and two vertical grid lines. "
+        "How many distinct rectangles can be formed on this grid?"
+    )
+    original_task = _with_prompt(workpiece.submission.task, long_prompt)
+    original = replace(workpiece.submission, task=original_task)
+    repaired = Workpiece(
+        "rep",
+        Repaired(original),
+        submission=original,
+        decisions=(Modify((NO_CONTROLS,)),),
+    )
+    replaced_task = _with_prompt(original_task, "Completely unrelated olympiad geometry problem about triangles.")
+    surgical_task = _with_prompt(original_task, long_prompt + " Give an exact integer.")
+
+    responses = (
+        Completion(
+            "",
+            (
+                ToolCall(
+                    "write-bad",
+                    "write_file",
+                    json.dumps({"path": "/workspace/task.json", "content": replaced_task.model_dump_json()}),
+                ),
+            ),
+            FinishReason.TOOL_CALLS,
+        ),
+        Completion("", (ToolCall("val-bad", "validate", "{}"),), FinishReason.TOOL_CALLS),
+        Completion("", (ToolCall("sub-bad", "submit", json.dumps({"notes": "replaced"})),), FinishReason.TOOL_CALLS),
+        Completion(
+            "",
+            (
+                ToolCall(
+                    "write-good",
+                    "write_file",
+                    json.dumps({"path": "/workspace/task.json", "content": surgical_task.model_dump_json()}),
+                ),
+            ),
+            FinishReason.TOOL_CALLS,
+        ),
+        Completion("", (ToolCall("sub-good", "submit", json.dumps({"notes": "surgical"})),), FinishReason.TOOL_CALLS),
+    )
+    setup = build_config(load_policy(DEFAULTS_DIR), "T", ShellboxContext())
+    ctx = Context(log=EventLog())
+    bundle = replace(resources(ctx), inference=FakeInference(responses))
+    install(ctx, bundle)
+    outcome = await author(ctx, repaired, setup, bundle)
+    await ctx.drain()
+
+    assert isinstance(outcome, Submitted)
+    assert outcome.submission.task == surgical_task
+    assert isinstance(bundle.envs, Environments)
+    env_files = bundle.envs.created[0].files
+    assert PurePosixPath("/workspace/original_task.json") in env_files
+    assert TaskSpec.model_validate_json(env_files[PurePosixPath("/workspace/original_task.json")]) == original_task
+    # Both validate and submit rejected the replaced draft in-session before the surgical edit succeeded.
+    tool_ids = {msg.tool_call_id for msg in outcome.session.messages if msg.role == Role.TOOL}
+    assert {"val-bad", "sub-bad"} <= tool_ids
