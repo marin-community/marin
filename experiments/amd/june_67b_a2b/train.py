@@ -419,7 +419,9 @@ def _make_train_step(
             kept = (state.params, state.opt_state, state.ema_params, state.pending_qb_betas, state.compute_params)
             no_updates = jax.tree.map(jnp.zeros_like, qb_params) if compute_watch else None
             no_update_norms = (
-                {} if norm_groups is None else _group_norms("update", jax.tree.map(jnp.zeros_like, qb_params), norm_groups)
+                {}
+                if norm_groups is None
+                else _group_norms("update", jax.tree.map(jnp.zeros_like, qb_params), norm_groups)
             )
             return kept, jnp.array(True), no_updates, no_update_norms
 
