@@ -189,10 +189,13 @@ items:
                   value: /var/lib/grafana/plugins
                 - name: GF_SERVER_ROOT_URL
                   value: https://grafana.oa.dev
-                - name: GF_AUTH_PROXY_HEADER_NAME
-                  value: Cf-Access-Authenticated-User-Email
-                - name: GF_AUTH_PROXY_HEADER_PROPERTY
-                  value: email
+                # The Cloudflare Access team and the audience of the Grafana Access
+                # application (control-plane stack output grafanaAccessAud).
+                # entrypoint.sh refuses to start until the audience is a real value.
+                - name: CF_ACCESS_TEAM_DOMAIN
+                  value: openathena-ai-pages.cloudflareaccess.com
+                - name: CF_ACCESS_AUDIENCE
+                  value: set-from-control-plane-output-grafanaAccessAud
                 - name: MARIN_FINELOG_URL
                   value: http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001
                 - name: MARIN_IRIS_URL
@@ -313,7 +316,8 @@ items:
   # - The Finelog hub and CloudNativePG Postgres cluster are in the cluster, so
   #   they need endpoint rules. toFQDNs admits only addresses outside the cluster.
   # - HTTPS: Iris through Cloudflare, the k8s API servers in K8S_CLUSTERS of
-  #   src/config.py, the CoreWeave Prometheus API, W&B, and Slack.
+  #   src/config.py, the CoreWeave Prometheus API, W&B, Slack, and the
+  #   Cloudflare Access signing keys that Grafana's JWT login fetches.
   # toFQDNs admits the IP addresses that DNS gives for these names. Cloudflare
   # also serves other names from some of these addresses.
   - apiVersion: cilium.io/v2
@@ -351,6 +355,7 @@ items:
                   - matchName: observe.coreweave.com
                   - matchName: api.wandb.ai
                   - matchName: slack.com
+                  - matchName: openathena-ai-pages.cloudflareaccess.com
         - toEndpoints:
             - matchLabels:
                 k8s:io.kubernetes.pod.namespace: finelog-hub
@@ -376,6 +381,7 @@ items:
             - matchName: observe.coreweave.com
             - matchName: api.wandb.ai
             - matchName: slack.com
+            - matchName: openathena-ai-pages.cloudflareaccess.com
           toPorts:
             - ports:
                 - port: "443"

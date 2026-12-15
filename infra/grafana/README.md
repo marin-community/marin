@@ -3,7 +3,8 @@
 > **Status:** Grafana runs on CoreWeave `cw-us-east-02a` (namespace `grafana`)
 > from [`k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). It has no public URL
 > at this time. To open it, run
-> `kubectl --context marin-gpu_US-EAST-02A -n grafana port-forward svc/grafana 8080:8080`.
+> `kubectl --context marin-gpu_US-EAST-02A -n grafana port-forward svc/grafana 8080:8080`
+> and send a Cloudflare Access token with each request (see [Sign-in](#sign-in)).
 > Slack delivery is off until the token in `secret/grafana/slack-alerts` exists.
 
 The Marin infra dashboard: Grafana plus a bridge that fronts four sources for its
@@ -836,9 +837,16 @@ cd marin-infra-panel
 npm ci
 npm run typecheck && npm run lint && npm run test:ci && npm run build
 docker build -t marin-grafana .
-docker run --rm -p 3000:8080 -e PORT=8080 marin-grafana
-# → http://localhost:3000 (without an IAP identity header, anonymous Viewer; panels need VPC access to finelog)
+docker run --rm -p 3000:8080 -e PORT=8080 \
+  -e CF_ACCESS_TEAM_DOMAIN=example.cloudflareaccess.com -e CF_ACCESS_AUDIENCE="$(printf '0%.0s' {1..64})" \
+  -e GF_AUTH_ANONYMOUS_ENABLED=true -e GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
+  marin-grafana
+# → http://localhost:3000 (anonymous Viewer for this local run only; panels need VPC access to finelog)
 ```
+
+The local run needs the two Access values to start, and nobody can sign in with
+the placeholders, so it turns anonymous viewing on for itself. Never set the
+anonymous settings in the deployment.
 
 No alerting credentials are needed to start.
 
@@ -869,6 +877,10 @@ commits on `main` thus have no Grafana image.
 
 To deploy:
 
+0. Make sure that the manifest has the audience of the Grafana Access application
+   in `CF_ACCESS_AUDIENCE` (see [Sign-in](#sign-in)). With the placeholder, the pod
+   does not start.
+
 1. Make sure that OpenBao has the 2 required secrets. Without them, the new pod
    cannot start, and `strategy: Recreate` stops the old pod first.
 
@@ -896,9 +908,11 @@ To deploy:
    rule whose last evaluation failed:
 
    ```bash
+   cloudflared access login https://grafana.oa.dev
    kubectl --context marin-gpu_US-EAST-02A -n grafana port-forward deploy/grafana 3000:8080 &
    sleep 3
-   curl -sS http://localhost:3000/api/prometheus/grafana/api/v1/rules \
+   curl -sS -H "Cf-Access-Jwt-Assertion: $(cloudflared access token -app=https://grafana.oa.dev)" \
+     http://localhost:3000/api/prometheus/grafana/api/v1/rules \
      | jq -r '.data.groups[].rules[] | select(.health == "error") | "\(.name)\t\(.lastError)"'
    kill %1
    ```
@@ -917,9 +931,30 @@ never duplicates across parallel instances. Local SQLite state lives on an
 `emptyDir` mounted at `GF_PATHS_DATA` (`/var/lib/grafana-data`) rather than NFS.
 Each restart thus removes silences and notification state.
 
-The container grants each request with a `Cf-Access-Authenticated-User-Email`
-header the `Editor` role, and anonymous users get `Viewer`. Thus keep Grafana
-private (port-forward only) until it verifies the Cloudflare Access JWT.
+### Sign-in
+
+Cloudflare Access gates `grafana.oa.dev`. After a login, Access adds a signed
+token in the `Cf-Access-Jwt-Assertion` header. Grafana's JWT login checks the
+token's signature against the team's signing keys, and its audience and issuer.
+The token's email becomes the Grafana user, with the `Editor` role. A request
+without a valid token gets no session: Grafana does not trust the
+`Cf-Access-Authenticated-User-Email` header, and anonymous access is off. This
+also holds for a request that reaches the pod without going through Access, such
+as a port-forward.
+
+`entrypoint.sh` builds the key set URL and the expected claims from 2 values in
+the manifest. It does not start Grafana when either is missing or malformed.
+
+| Manifest variable | Value | Source |
+|---|---|---|
+| `CF_ACCESS_TEAM_DOMAIN` | `openathena-ai-pages.cloudflareaccess.com` | The Cloudflare Zero Trust team, the same as `team_domain` in `lib/iris/config/marin.yaml` |
+| `CF_ACCESS_AUDIENCE` | 64 hex characters | `pulumi -C infra/control-plane stack output grafanaAccessAud --stack cw-us-east-02a` |
+
+The pod fetches the signing keys from the team domain, so that name is on the
+egress allowlist. To get a token for a port-forward, run
+`cloudflared access login https://grafana.oa.dev` once, then pass
+`cloudflared access token -app=https://grafana.oa.dev` in the header, as in the
+rule-health check above.
 
 *(The inactive GCP Cloud Run Pulumi project in `infra/grafana/Pulumi.yaml` keeps
 its state backend disabled.)*

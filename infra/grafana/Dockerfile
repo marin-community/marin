@@ -67,18 +67,18 @@ RUN mkdir -p /tmp/nginx/client-body /tmp/nginx/fastcgi /tmp/nginx/proxy /tmp/ngi
 
 USER grafana
 
-# Cloud Run injects PORT and routes to nginx. Nginx serves Grafana from loopback;
+# The deployment sets PORT and routes to nginx. Nginx serves Grafana from loopback;
 # the bridge also sits on loopback because Grafana fetches its backend datasources
 # server-side.
 #
-# Auth: IAP is the gate, and it stamps the caller's identity into
-# X-Goog-Authenticated-User-Email (value "accounts.google.com:<email>", so the
-# Grafana username carries that prefix). Nginx overwrites X-Grafana-Org-Role with
-# Editor, and auth.proxy synchronizes both headers onto a real Grafana user. Editor
-# includes alert-silence writes; entrypoint.sh upgrades accounts created as Viewer
-# by older revisions before Grafana starts. Trusting these headers is safe because
-# only the IAP service agent can invoke the Cloud Run service. Anonymous stays
-# enabled as a fallback: a request without IAP's identity header degrades to read-only.
+# Auth: Cloudflare Access is the gate. After a login it adds a signed RS256 token
+# in Cf-Access-Jwt-Assertion. Grafana's JWT login checks that token's signature
+# against the team's signing keys and its audience and issuer
+# (entrypoint.sh sets both from CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUDIENCE). The
+# email claim becomes the Grafana user, with the Editor role, which includes
+# alert-silence writes. A request without a valid token gets no session: the
+# plain Cf-Access-Authenticated-User-Email header is not trusted, and anonymous
+# access is off.
 #
 # SMTP: plain Gmail submission (smtp.gmail.com:587, STARTTLS), authenticated as
 # grafana@openathena.ai with an app password (GF_SMTP_PASSWORD from Secret Manager).
@@ -94,16 +94,15 @@ ENV GF_SMTP_HOST=smtp.gmail.com:587 \
 ENV GF_PATHS_PROVISIONING=/etc/grafana/provisioning \
     GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/etc/grafana/dashboards/home.json \
     GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=marin-infra-panel \
-    GF_AUTH_ANONYMOUS_ENABLED=true \
-    GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer \
+    GF_AUTH_ANONYMOUS_ENABLED=false \
     GF_AUTH_DISABLE_LOGIN_FORM=true \
-    GF_AUTH_PROXY_ENABLED=true \
-    GF_AUTH_PROXY_HEADER_NAME=X-Goog-Authenticated-User-Email \
-    GF_AUTH_PROXY_HEADER_PROPERTY=username \
-    GF_AUTH_PROXY_AUTO_SIGN_UP=true \
-    GF_AUTH_PROXY_ENABLE_LOGIN_TOKEN=false \
-    GF_AUTH_PROXY_HEADERS=Role:X-Grafana-Org-Role \
-    GF_AUTH_PROXY_SYNC_TTL=60 \
+    GF_AUTH_PROXY_ENABLED=false \
+    GF_AUTH_JWT_ENABLED=true \
+    GF_AUTH_JWT_HEADER_NAME=Cf-Access-Jwt-Assertion \
+    GF_AUTH_JWT_EMAIL_CLAIM=email \
+    GF_AUTH_JWT_USERNAME_CLAIM=email \
+    GF_AUTH_JWT_AUTO_SIGN_UP=true \
+    GF_AUTH_JWT_ROLE_ATTRIBUTE_PATH="'Editor'" \
     GF_USERS_AUTO_ASSIGN_ORG=true \
     GF_USERS_AUTO_ASSIGN_ORG_ROLE=Editor \
     GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION=true

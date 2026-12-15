@@ -123,6 +123,7 @@ def test_egress_allowlist_admits_each_upstream_host():
         urlsplit(observe["url"]).hostname,
         urlsplit(WANDB_GRAPHQL_URL).hostname,
         "slack.com",  # the native Slack contact points
+        env["CF_ACCESS_TEAM_DOMAIN"],  # the signing keys that Grafana's JWT login fetches
     }
 
     assert upstreams <= https_names
