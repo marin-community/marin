@@ -18,6 +18,7 @@ from shellbox.users import setup_user
 
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.runtime.checkout_guard import checkout_leak_check_command
 from taskcompendium.runtime.local import local_runtime
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
@@ -43,10 +44,11 @@ def setup_commands(
     timeout: float | None,
     env: dict[str, str] | None = None,
 ) -> Iterator[Command]:
-    """Build setup commands in the machine workspace with its setup identity."""
+    """Build setup commands in the machine workspace with its setup identity, followed by a Git leak check."""
     user = setup_user(spec)
     for script in requirements.setup_commands:
         yield Command(task_shell(script), cwd=spec.workdir or None, env=env or {}, timeout=timeout, user=user)
+    yield checkout_leak_check_command(spec, timeout=timeout, env=env)
 
 
 def environment_identity(requirements: EnvironmentRequirements) -> tuple[str | None, str | None]:
