@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from itertools import repeat
 from typing import Protocol
 
-from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy, Refill
+from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy, Refill, dispatch_window
 from skyrl_train.dynamic_sampling import DynamicSamplingType, GroupSelectionPolicy, GroupSelectionResult
 from skyrl_train.group_admission import (
     AdmissionRejection,
@@ -68,6 +68,7 @@ class RolloutBufferConfig:
     dynamic_sampling: DynamicSamplingType | None
     max_candidate_groups: int | None
     groups_per_family: dict[str, int] = field(default_factory=dict)
+    dispatch_batches: int | None = None
     refill: Refill = Refill.GROUP
     samples_per_prompt: int = 1
 
@@ -80,11 +81,16 @@ class RolloutBufferConfig:
             raise ValueError(f"max in-flight rollouts must be positive, got {self.max_in_flight}")
         if self.max_staleness_steps < 0:
             raise ValueError(f"max_staleness_steps must be non-negative, got {self.max_staleness_steps}")
+        dispatch_window(self.max_staleness_steps, self.dispatch_batches)
+
+    @property
+    def window(self) -> int:
+        return dispatch_window(self.max_staleness_steps, self.dispatch_batches)
 
     @property
     def max_untrained_groups(self) -> int:
-        """Groups leased, committed, or batched that the next ``max_staleness_steps + 1`` steps can train on."""
-        return (self.max_staleness_steps + 1) * self.batch_size
+        """Maximum number of leased, committed or batched groups still awaiting an update."""
+        return self.window * self.batch_size
 
     @property
     def generation_capacity_groups(self) -> int:
@@ -375,6 +381,9 @@ class PayloadReference:
 class ReadyRollout:
     """A committed group that no batch has taken yet.
 
+    ``batch_id`` starts as the lease's prediction. With family quotas, admission updates it to the assigned batch.
+    Without quotas, it keeps the prediction even if rolling admission moves the group to another batch.
+
     ``payload`` holds one reference to the ``RolloutGroup``; it is None when the verdict
     excludes the group.
     ``committed_at`` is the buffer process's monotonic time at commit, and None for a group restored from a
@@ -499,14 +508,15 @@ class _SelectionStats:
 class AsyncRolloutPolicy(Protocol):
     """Which batch a rollout generates for, and which batch it trains in once committed.
 
+    Each policy schedules one family, or the whole batch when quotas are unset.
     Batch ids are training steps: after ``publish(step)`` the trainer assembles batch ``step``.
     """
 
     def lease_batch(self, step: int, occupancy: collections.Counter[int]) -> int | None:
         """The batch a lease granted now generates for, or None when generation may not run further ahead.
 
-        ``occupancy`` counts the leased, committed, and admitted groups of each batch id, including the batch the
-        trainer has taken until the next publish.
+        ``occupancy`` counts outstanding leases and admitted groups by batch id for this policy.
+        It includes the batch the trainer has taken until the next publish.
         """
         ...
 
@@ -522,17 +532,18 @@ class AsyncRolloutPolicy(Protocol):
 class FullBatchRolloutPolicy:
     """Train each batch on exactly the groups leased for it.
 
-    Generation for the next ``max_staleness_steps`` batches runs while a batch completes, but a batch waits for its
+    Generation within the dispatch window runs while a batch completes, but a batch waits for its
     slowest group, and groups leased for later batches never join it. A lease opens only within the staleness window
     of its batch, so no group is ever too stale, and neither whether nor when a group trains depends on how long it
     took to generate.
     """
 
+    slots: int
     config: RolloutBufferConfig
 
     def lease_batch(self, step: int, occupancy: collections.Counter[int]) -> int | None:
-        for batch_id in range(step, step + self.config.max_staleness_steps + 1):
-            if occupancy[batch_id] < self.config.batch_size:
+        for batch_id in range(step, step + self.config.window):
+            if occupancy[batch_id] < self.slots:
                 return batch_id
         return None
 
@@ -550,36 +561,26 @@ class FullBatchRolloutPolicy:
 class RollingBatchPolicy:
     """Train groups in the order they commit.
 
-    A batch never waits for a slow group: it takes the first groups to commit after the previous batch filled. Groups
-    that generate quickly therefore train sooner and at lower staleness than slow ones, and a group that would train
-    more than ``max_staleness_steps`` after its lease's policy step is discarded and its prompt returned to the prompt
-    loader, which regenerates it up to ``max_stale_retries`` times in a row. A prompt whose rollouts outlast that
-    window never trains, and for others the regenerated groups that do train are the ones that happened to finish
-    quickly.
+    Each family fills its own slots, so a faster group can train ahead of a slower group in the same family.
+    If the earliest available slot is more than ``max_staleness_steps`` past the lease's policy step, the loader
+    regenerates the prompt up to ``max_stale_retries`` times in a row. This favors groups that finish quickly.
     """
 
+    slots: int
     config: RolloutBufferConfig
 
     def lease_batch(self, step: int, occupancy: collections.Counter[int]) -> int | None:
-        untrained = sum(occupancy.values())
-        if untrained >= self.config.max_untrained_groups:
-            return None
-        # The batch the group joins if groups commit in lease order.
-        return step + untrained // self.config.batch_size
+        # Lease order predicts the batch, but only commits claim slots.
+        ahead = sum(occupancy.values()) // self.slots
+        return step + ahead if ahead < self.config.window else None
 
     def train_batch(self, rollout: ReadyRollout, open_batch: int, admitted: collections.Counter[int]) -> int | None:
         batch_id = open_batch
-        while admitted[batch_id] >= self.config.batch_size:
+        while admitted[batch_id] >= self.slots:
             batch_id += 1
         if batch_id - rollout.policy_step > self.config.max_staleness_steps:
             return None
         return batch_id
-
-
-def async_rollout_policy(config: RolloutBufferConfig) -> AsyncRolloutPolicy:
-    if config.batch_policy is BatchPolicy.FULL_BATCH:
-        return FullBatchRolloutPolicy(config)
-    return RollingBatchPolicy(config)
 
 
 @dataclass
@@ -615,8 +616,8 @@ class RolloutBuffer:
 
     The trainer publishes each policy step after syncing its weights to inference. Leases open only after
     the first publish. Besides any ``max_in_flight`` cap, leases are bounded so that groups not yet trained (leased,
-    committed, or in the current batch) never exceed ``max_staleness_steps + 1`` batches: a group leased now
-    can only be trained within that many steps, so generating more would only produce stale work.
+    committed, or in the current batch) never exceed the dispatch window. With rolling admission, a slow group can
+    still train after the window moves past its predicted batch if it meets the staleness limit.
 
     Every commit is assigned to a batch by the batch policy and judged against it immediately: a group too stale for
     any batch returns its prompt for regeneration, a content rejection or duplicate UID is dropped, and dynamic
@@ -625,9 +626,14 @@ class RolloutBuffer:
 
     def __init__(self, config: RolloutBufferConfig):
         self.config = config
-        self._policy = async_rollout_policy(config)
         self._policy_step = 0
-        self._family_order = collections.deque(config.groups_per_family)
+        policy = FullBatchRolloutPolicy if config.batch_policy is BatchPolicy.FULL_BATCH else RollingBatchPolicy
+        self._policies: dict[str | None, AsyncRolloutPolicy] = {
+            family: policy(slots, config)
+            for family, slots in (config.groups_per_family or {None: config.batch_size}).items()
+        }
+        self._family_order = collections.deque(self._policies)
+        self._admitted_counts = {family: collections.Counter[int]() for family in self._policies}
         self._leases: dict[str, RolloutLease] = {}
         self._pending_responses: dict[str, set[int]] = {}
         self._partial_groups = 0
@@ -653,11 +659,21 @@ class RolloutBuffer:
             return active + size <= self.config.generation_capacity_groups * size
         return len(self._leases) < self.config.generation_capacity_groups
 
-    def _lease_batch(self) -> int | None:
-        occupancy = collections.Counter(lease.batch_id for lease in self._leases.values())
-        occupancy.update(rollout.batch_id for rollout in self._ready)
-        occupancy.update({batch_id: len(groups) for batch_id, groups in self._admitted.items()})
-        return self._policy.lease_batch(self._policy_step, occupancy)
+    def _lease_slot(self) -> tuple[int, str | None] | None:
+        # Publish and commit drain ready groups under the same lock before leasing can resume.
+        occupancy = {family: counts.copy() for family, counts in self._admitted_counts.items()}
+        for lease in self._leases.values():
+            occupancy[lease.family][lease.batch_id] += 1
+
+        # Fill the earliest batch first, rotating among families that can contribute to it.
+        slot = None
+        for family in self._family_order:
+            batch_id = self._policies[family].lease_batch(self._policy_step, occupancy[family])
+            if batch_id is not None and (slot is None or batch_id < slot[0]):
+                slot = batch_id, family
+        if slot is not None:
+            self._family_order.rotate(-self._family_order.index(slot[1]) - 1)
+        return slot
 
     async def acquire_lease(self) -> RolloutLease:
         """Wait for generation capacity and lease it at the current policy step."""
@@ -666,11 +682,11 @@ class RolloutBuffer:
             while True:
                 if not self._has_generation_capacity():
                     await self._generation_wait.wait(self._changed)
-                elif (batch_id := self._lease_batch()) is None:
+                elif (slot := self._lease_slot()) is None:
                     await self._window_wait.wait(self._changed)
                 else:
                     break
-            family = self._lease_family(batch_id) if self.config.groups_per_family else None
+            batch_id, family = slot
             lease = RolloutLease(uuid.uuid4().hex, self._policy_step, batch_id, family, self.config.refill)
             if lease.refill is Refill.COMPLETION:
                 self._pending_responses[lease.lease_id] = set(range(self.config.samples_per_prompt))
@@ -703,19 +719,6 @@ class RolloutBuffer:
             self._partial_groups_peak = self._partial_groups
         return metrics
 
-    def _lease_family(self, batch_id: int) -> str:
-        occupied = collections.Counter(
-            lease.family for lease in self._leases.values() if lease.batch_id == batch_id and lease.family is not None
-        )
-        occupied.update(group.prompt[FAMILY_COLUMN] for group in self._ready if group.batch_id == batch_id)
-        occupied.update(group.prompt[FAMILY_COLUMN] for group in self._admitted[batch_id])
-        for _ in range(len(self._family_order)):
-            family = self._family_order[0]
-            self._family_order.rotate(-1)
-            if occupied[family] < self.config.groups_per_family[family]:
-                return family
-        raise RuntimeError(f"No group slot remains for this family in rollout batch {batch_id}")
-
     async def commit(self, lease_id: str, prompt: dict, verdict: RolloutVerdict, payload: PayloadReference) -> None:
         """Record a written group and release its lease."""
         async with self._changed:
@@ -747,6 +750,8 @@ class RolloutBuffer:
             if self._policy_step and not self._batch_taken:
                 raise RuntimeError("cannot publish a new policy step before taking the current batch")
             self._admitted.pop(self._policy_step, None)
+            for counts in self._admitted_counts.values():
+                counts.pop(self._policy_step, None)
             self._policy_step = policy_step
             self._unreported = list(self._admitted[policy_step])
             self._batch_taken = False
@@ -864,12 +869,26 @@ class RolloutBuffer:
             ready=[*admitted, *self._ready], retries=list(self._retries), leases=frozenset(self._leases)
         )
 
-    async def restore(self, snapshot: BufferSnapshot) -> None:
+    async def restore(self, snapshot: BufferSnapshot, *, next_step: int) -> None:
         """Load a checkpoint's groups into an unpublished, empty buffer."""
         async with self._changed:
             if self._policy_step or self._leases or self._ready or self._retries or any(self._admitted.values()):
                 raise RuntimeError("a rollout buffer can only be restored before training starts")
+            if len(snapshot.ready) > self.config.max_untrained_groups:
+                raise ValueError("Checkpoint rollout groups exceed the dispatch window")
+            if self.config.batch_policy is BatchPolicy.FULL_BATCH:
+                occupied_batches = collections.Counter(row.batch_id for row in snapshot.ready)
+                if any(
+                    not next_step <= batch_id < next_step + self.config.window or count > self.config.batch_size
+                    for batch_id, count in occupied_batches.items()
+                ):
+                    raise ValueError("Checkpoint rollout assignments do not fit the dispatch window")
+                if any(row.batch_id - row.policy_step > self.config.max_staleness_steps for row in snapshot.ready):
+                    raise ValueError("Checkpoint rollout assignment exceeds the staleness limit")
             if self.config.groups_per_family:
+                counts = collections.Counter(row.prompt.get(FAMILY_COLUMN) for row in snapshot.ready)
+                if any(counts[family] > slots * self.config.window for family, slots in self.config.groups_per_family.items()):
+                    raise ValueError("Checkpoint family groups exceed the dispatch window")
                 occupied = collections.Counter((row.batch_id, row.prompt.get(FAMILY_COLUMN)) for row in snapshot.ready)
                 if any(
                     family is None or count > self.config.groups_per_family.get(family, 0)
@@ -928,10 +947,11 @@ class RolloutBuffer:
         if self._policy_step == 0:
             return
         open_batch = self._policy_step + int(self._batch_taken)
-        admitted = collections.Counter({batch_id: len(groups) for batch_id, groups in self._admitted.items()})
         for rollout in self._ready:
             verdict = rollout.verdict
-            batch_id = self._policy.train_batch(rollout, open_batch, admitted)
+            family = rollout.prompt[FAMILY_COLUMN] if self.config.groups_per_family else None
+            admitted = self._admitted_counts[family]
+            batch_id = self._policies[family].train_batch(rollout, open_batch, admitted)
             if batch_id is None:
                 self._reject(self._stats[open_batch], rollout, AdmissionRejection.STALE, batch_id=open_batch)
                 self._retries.append(rollout.prompt)
@@ -951,6 +971,9 @@ class RolloutBuffer:
                     stats.dynamic_discarded += 1
                     self._dispose(rollout, verdict.selection.value, batch_id=batch_id)
                     continue
+                if family is not None and rollout.batch_id != batch_id:
+                    # Checkpoints validate family counts against the assigned batch.
+                    rollout = replace(rollout, batch_id=batch_id)
                 batch.append(rollout)
                 admitted[batch_id] += 1
                 if batch_id == self._policy_step:

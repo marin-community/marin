@@ -88,7 +88,7 @@
         "name": "cluster",
         "label": "Cluster",
         "type": "custom",
-        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin,marin-dev",
+        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin",
         "multi": true,
         "includeAll": true,
         "current": {

@@ -441,11 +441,14 @@ class Algorithm(Section):
 class RolloutBuffer(Section):
     max_staleness_steps: NonNegativeInt = field(0)
     "How many steps the generating policy may lag the step that trains on its group. colocate_all requires 0."
+    dispatch_batches: PositiveInt | None = field(None)
+    """Maximum outstanding prompt groups in units of training batches, including the current batch. Defaults to
+    max_staleness_steps + 1. A smaller window lets late rolling groups keep their original deadline."""
     batch_policy: Literal["full_batch", "rolling"] = field("full_batch")
     """How committed groups form batches when max_staleness_steps > 0. full_batch trains each step on exactly the
     groups leased for it, waiting for the slowest, so training never favors rollouts that finish quickly. rolling
-    fills each batch in commit order and regenerates groups that miss the staleness window, so a slow rollout
-    never blocks training, but quick rollouts train more often and at lower staleness."""
+    fills slots in commit order within each family when groups_per_family is set, or across the whole batch
+    otherwise. This favors quick rollouts. The loader retries prompts that miss the staleness window."""
     max_stale_retries: int = field(1)
     """How many times in a row rolling regenerates a prompt whose group missed the staleness window; after that the
     prompt waits until the prompt order offers it again."""
@@ -458,7 +461,7 @@ class RolloutBuffer(Section):
     finished across any prompts. Both train only complete groups."""
     max_in_flight: PositiveInt | None = field(None)
     """Generation capacity in prompt groups. Iris defaults to 1.5 training batches, rounded up. Elsewhere null bounds
-    generation only by staleness."""
+    generation only by the dispatch window."""
     object_store_root: str | None = field(None)
     """Directory, usually an S3 prefix, that holds each trainable group as its own object; a checkpoint then records
     URIs instead of copying groups. Nothing deletes the objects, so use an expiring prefix. null keeps payloads

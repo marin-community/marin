@@ -238,7 +238,7 @@ def test_priority_dashboards_use_only_bounded_panel_endpoints() -> None:
             "/v1/rl/gpu": (5, sections["rl_gpu"]),
             "/v1/rl/execution": (62, sections["rl_execution"]),
         },
-        "jobs.json": {"/v1/jobs/overview": (17, sections["jobs"])},
+        "jobs.json": {"/v1/jobs/overview": (12, sections["jobs"])},
         "accelerators.json": {"/v1/accelerator/overview": (18, sections["accelerator"])},
         "home.json": {
             "/v1/accelerator/overview": (4, sections["accelerator"]),
@@ -306,7 +306,7 @@ def test_domain_source_counts_stay_within_the_declared_budget() -> None:
         "rl": 2,
         "rl_gpu": 1,
         "accelerator": 3,
-        "jobs": 5,
+        "jobs": 3,
         "recent_rl": 1,
         "rl_execution": 10,
     }
@@ -362,10 +362,6 @@ def test_jobs_views_keep_selected_jobs_and_independent_top_twenty_rankings() -> 
                memory_mb DOUBLE, cpu_millicores DOUBLE)"""
     )
     database.execute(
-        """CREATE TABLE "iris.worker"(
-               ts TIMESTAMP, cluster VARCHAR, worker_id VARCHAR, cpu_pct DOUBLE, mem_bytes DOUBLE)"""
-    )
-    database.execute(
         "CREATE MACRO to_timestamp_millis(ms) AS TIMESTAMP '1970-01-01 00:00:00' + ms * INTERVAL 1 MILLISECOND"
     )
     database.execute("CREATE MACRO date_bin(width, moment) AS time_bucket(width, moment)")
@@ -381,13 +377,8 @@ def test_jobs_views_keep_selected_jobs_and_independent_top_twenty_rankings() -> 
         [("1970-01-01 00:00:01", "cw-a", f"task-{index:02}", 21 - index, index) for index in range(21)]
         + [("1970-01-01 00:00:01", "cw-b", "task-other-cluster", 1_000, 1_000)],
     )
-    database.executemany(
-        'INSERT INTO "iris.worker" VALUES (?, ?, ?, ?, ?)',
-        [("1970-01-01 00:00:01", "cw-a", f"worker-{index:02}", index, 21 - index) for index in range(21)]
-        + [("1970-01-01 00:00:01", "cw-b", "worker-other-cluster", 1_000, 1_000)],
-    )
     dataset = jobs_overview_dataset(("cw-a",), ("selected",), 0, 60_000, 15_000)
-    _materialize_sources(database, dataset, "task_state", "tasks", "workers")
+    _materialize_sources(database, dataset, "task_state", "tasks")
 
     assert [row["job"] for row in _result_rows(database, dataset.views["active_jobs"])] == ["selected"]
     assert _result_rows(database, dataset.views["stuck_jobs"]) == [{"stuck": 1}]
@@ -396,12 +387,6 @@ def test_jobs_views_keep_selected_jobs_and_independent_top_twenty_rankings() -> 
     }
     assert {row["series"] for row in _result_rows(database, dataset.views["task_cpu"])} == {
         f"task-{index:02}" for index in range(1, 21)
-    }
-    assert {row["series"] for row in _result_rows(database, dataset.views["worker_cpu"])} == {
-        f"worker-{index:02}" for index in range(1, 21)
-    }
-    assert {row["series"] for row in _result_rows(database, dataset.views["worker_memory"])} == {
-        f"worker-{index:02}" for index in range(20)
     }
 
 

@@ -192,6 +192,7 @@ class TrainingContext:
             batch_size=batch_size,
             max_in_flight=config.trainer.rollout_buffer.max_in_flight,
             max_staleness_steps=config.trainer.rollout_buffer.max_staleness_steps,
+            dispatch_batches=config.trainer.rollout_buffer.get("dispatch_batches"),
             batch_policy=BatchPolicy(config.trainer.rollout_buffer.batch_policy),
             dynamic_sampling=selection.sampling_type,
             max_candidate_groups=max_sample_batches * batch_size if max_sample_batches > 0 else None,
@@ -203,9 +204,7 @@ class TrainingContext:
                 raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires a {FAMILY_COLUMN} column in the training rows")
             column = dataset.dataframe.with_format(None)[FAMILY_COLUMN]
             families = {dataset.uid(index): family for index, family in enumerate(column)}
-            validate_family_pools(
-                groups_per_family, collections.Counter(families.values()), buffer_config.max_staleness_steps
-            )
+            validate_family_pools(groups_per_family, collections.Counter(families.values()), buffer_config.window)
         plan = compile_distillation_plan_from_config(config)
         admission = GroupAdmissionPolicy(
             GroupAdvantageInvariant.from_config(algorithm.resolved_group_advantage),
@@ -231,7 +230,7 @@ class TrainingContext:
                 max_stale_retries=config.trainer.rollout_buffer.max_stale_retries,
                 max_unusable_groups=config.trainer.rollout_buffer.max_unusable_groups,
                 families=families,
-                family_minimums=minimum_family_pool_sizes(groups_per_family, buffer_config.max_staleness_steps),
+                family_minimums=minimum_family_pool_sizes(groups_per_family, buffer_config.window),
             ),
             buffer_config,
             start_rollout_buffer(buffer_config),
@@ -398,7 +397,7 @@ class TrainingContext:
             dataclasses.replace(loader, retries=retries), ready, self._payloads.object_store_root
         )
 
-    async def load_state_dict(self, state: TrainingContextState) -> None:
+    async def load_state_dict(self, state: TrainingContextState, *, next_step: int) -> None:
         """Restore a checkpoint's rollout state before ``start``."""
         if self._dispatcher is not None:
             raise RuntimeError("rollout state must be restored before dispatching starts")
@@ -426,7 +425,9 @@ class TrainingContext:
                     ready[index].verdict, row_facts=RowFacts.from_batch(group.trajectory_batch)
                 )
                 ready[index] = dataclasses.replace(ready[index], verdict=verdict)
-        await self._buffer.restore.remote(BufferSnapshot(ready=ready, retries=[], leases=frozenset()))
+        await self._buffer.restore.remote(
+            BufferSnapshot(ready=ready, retries=[], leases=frozenset()), next_step=next_step
+        )
         self._live_uids.update(rollout.verdict.uid for rollout in ready)
         logger.info(
             "Restored rollout state: {} committed groups and {} prompts to regenerate",
