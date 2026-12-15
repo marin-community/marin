@@ -927,7 +927,7 @@ def sources() -> list[RlDataSource]:
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
-                    "1,409 of the 1,501 de-duplicated math_tir tasks, rebuilt from the build-recipe release "
+                    "1,404 of the 1,501 de-duplicated math_tir tasks, rebuilt from the build-recipe release "
                     "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-build-recipe-20261211-v1 "
                     "(rows carry the docker_build recipe from datasets/nemotron_ultra/math_tir_image/ instead of "
                     "the private ghcr.io/marin-community/rl-data-math-tir-slim image, so Daytona builds snapshots "
@@ -935,12 +935,13 @@ def sources() -> list[RlDataSource]:
                     "answer instruction to every task, rewrote 31 AMC option-letter references so the letter and "
                     "the value both grade, corrected 15 wrong or unparsable references, and dropped 89 "
                     "open-ended or unverifiable rows. Rollout checks on #13028 drove the rest: one wrong "
-                    "reference corrected (the floor-product count that ignores negative x, to 28), one wrong "
-                    "reference fixed by exhaustive brute force (the Bobo board stabilization, to 2n+1), two "
-                    "rounded-percentage references and one non-minimal reference dropped. Every row change and "
-                    "its reason is in the release manifest, and every kept row grades its reference 1.0 while "
-                    "crafted wrong answers grade 0. Replaces the prior amd64-only math_tir Boxed v11 dedup "
-                    f"release ({MATHTIR_DEDUP_REPO} @ {MATHTIR_DEDUP_REVISION})."
+                    "reference corrected (the floor-product count that ignores negative x, to 28), one fixed by "
+                    "exhaustive brute force (the Bobo board stabilization, to 2n+1), and nine rows dropped - two "
+                    "rounded-percentage references, the 9x2004 first-row sum whose reference rewards a "
+                    "non-minimal answer, and six further wrong, unsolvable, ambiguous or two-part rows. Every "
+                    "row change and its reason is in the release manifest, and every kept row grades its "
+                    "reference 1.0 while crafted wrong answers grade 0. Replaces the prior amd64-only math_tir "
+                    f"Boxed v11 dedup release ({MATHTIR_DEDUP_REPO} @ {MATHTIR_DEDUP_REVISION})."
                 ),
                 independent_qc=IndependentQC(
                     verdict=Verdict.SOME_ISSUES,
