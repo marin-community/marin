@@ -28,12 +28,25 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 DATASET_NAME = "Dolci-Think-SFT-Clean-v2"
 REPO = f"allenai/{DATASET_NAME}"
 REVISION = "b83abf4073b66569ba788ba25f4a092f9ad2a116"
-SOURCE_ID = f"AllenAI:{DATASET_NAME}/precise-if"
 VERSION = "dolci-precise-if-together-glm-2026.12.12.1"
 NATIVE_SUBSET = "Dolci Think Precise IF"
 ORIGINAL_JUDGE_MODEL = "MiniMaxAI/MiniMax-M3-MXFP8"
 JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 CONVERSATION_FILE = "conversation.json"
+_SOURCE_INFO = SourceInfo(
+    origin=SourceOrigin.ALLENAI,
+    upstream_dataset=DATASET_NAME,
+    upstream_name=DATASET_NAME,
+    subset="precise-if",
+    build_path=VERSION,
+    data_restriction=DataRestriction.OPEN,
+    task_format=TaskFormat.TASKCOMPENDIUM,
+    family="instruction-following",
+    notes=(
+        f"Prompt-only MEDIUM judge: Together {JUDGE_MODEL} substitutes for {ORIGINAL_JUDGE_MODEL}. "
+        "SFT replies remain private provenance. Original-judge comparisons require an agreement check."
+    ),
+)
 
 
 def reply_judge_spec() -> JudgeSpec:
@@ -103,28 +116,15 @@ def convert_precise_if(row: RawRow, _context: ConversionContext) -> TaskSpec | I
     )
     return task.model_copy(
         update={
-            "tags": ("train", "instruction-following", "prompt-only-judge"),
-            "labels": {"source_id": SOURCE_ID, "native_id": native["id"], "judge_identity": VERSION},
+            "tags": ("train", _SOURCE_INFO.family, "prompt-only-judge"),
+            "labels": {"source_id": _SOURCE_INFO.id, "native_id": native["id"], "judge_identity": VERSION},
         }
     )
 
 
 def source(files: tuple[str, ...]) -> RlDataSource[CurationRecipe]:
     return RlDataSource(
-        info=SourceInfo(
-            origin=SourceOrigin.ALLENAI,
-            upstream_dataset=DATASET_NAME,
-            upstream_name=DATASET_NAME,
-            subset="precise-if",
-            build_path=VERSION,
-            data_restriction=DataRestriction.OPEN,
-            task_format=TaskFormat.TASKCOMPENDIUM,
-            family="instruction-following",
-            notes=(
-                f"Prompt-only MEDIUM judge: Together {JUDGE_MODEL} substitutes for {ORIGINAL_JUDGE_MODEL}. "
-                "SFT replies remain private provenance. Original-judge comparisons require an agreement check."
-            ),
-        ),
+        info=_SOURCE_INFO,
         config=CurationRecipe(
             name="dolci-precise-if",
             source=HfSource(REPO, REVISION, files, SourceFormat.PARQUET, select=selected),
