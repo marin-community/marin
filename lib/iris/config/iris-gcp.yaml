@@ -1,0 +1,259 @@
+# TEMPORARY Iris leaf for GCP TPUs (cluster name: iris-gcp), project hai-gcp-models.
+#
+# A fresh Iris instance, separate from the CoreWeave `marin` hub and the CoreWeave spokes. It runs
+# the same TPU pools the pre-cutover `marin` cluster had (git show 9cae05b129^:lib/iris/config/marin.yaml)
+# and is meant to be attached under the hub as a pure leaf: the hub hands it whole jobs
+# (`--target-cluster iris-gcp`, or unpinned TPU jobs no CoreWeave peer can host). Delete this file
+# and tear the cluster down when the state is no longer needed. Nothing else references it.
+#
+# Not applied by merging this file. Before `iris --cluster=iris-gcp cluster start`, an admin must
+# finish the steps in docs/ops/coreweave-cutover.md ("Future `iris-gcp` TPU leaf re-enablement
+# checklist"), and see the open items listed at the end of this header.
+#
+# Prerequisites (outside this file)
+#   1. Fresh service accounts, least privilege, no Secret Manager or KMS grants for the worker:
+#        iris-gcp-controller@hai-gcp-models.iam.gserviceaccount.com   (VM controller)
+#        iris-gcp-worker@hai-gcp-models.iam.gserviceaccount.com       (TPU/CPU workers)
+#      Do not reuse the pre-incident `iris-controller` / `iris-worker` accounts.
+#   2. A fresh Ed25519 signing key in Secret Manager, readable only by the controller account:
+#        uv run iris --cluster=iris-gcp cluster init-keys --gcp-secret iris-gcp-signing-key
+#   3. A reserved static external IP for the controller, a firewall rule admitting federation traffic
+#      only from the hub's egress IP, and a DNS name for the controller (see `peers` below).
+#
+# Hub side (a SEPARATE change to the live hub, `lib/iris/config/marin.yaml`; not made here and it
+# needs a hub controller rollout, so do it only with explicit approval):
+#   budget_peers: [..., iris-gcp]
+#   peers:
+#     iris-gcp:
+#       controller_address: https://iris-gcp.oa.dev
+#
+# Open items to settle before starting it
+#   - How the CoreWeave hub reaches a GCE controller over HTTPS (TLS endpoint + IP allowlist).
+#   - `finelog:` is omitted, so the controller logs to an in-process store that is lost on restart.
+#     Add a finelog config (fresh Ed25519 JWT key, forwarding to https://finelog.oa.dev) per the checklist.
+#   - Task secrets: the hub delivers secrets through OpenBao for Kubernetes tasks; nothing here wires
+#     secret delivery to GCE workers.
+#   - Confirm GCE workers authenticate to this controller with their own credentials: trusted_cidrs is
+#     loopback-only, as the checklist requires. Verify at start-up and with the Gate 2 probe.
+
+name: iris-gcp
+dashboard_url: https://iris-gcp.oa.dev
+federation_public_parent: https://iris.oa.dev
+budget_parent: marin
+
+platform:
+  label_prefix: gcp-leaf
+  gcp:
+    project_id: hai-gcp-models
+    # Same-continent Artifact Registry pull-through caches, which already exist in the project.
+    registry_mirrors:
+      ghcr.io:
+        us: us-docker.pkg.dev/hai-gcp-models/ghcr-mirror
+        europe: europe-docker.pkg.dev/hai-gcp-models/ghcr-mirror
+      docker.io:
+        us: us-docker.pkg.dev/hai-gcp-models/docker-mirror
+        europe: europe-docker.pkg.dev/hai-gcp-models/docker-mirror
+
+defaults:
+  ssh:
+    impersonate_service_account: iris-gcp-controller@hai-gcp-models.iam.gserviceaccount.com
+  autoscaler:
+    evaluation_interval:
+      milliseconds: 10000
+    scale_up_delay:
+      milliseconds: 60000
+    scale_down_delay:
+      milliseconds: 300000
+  worker:
+    docker_image: ghcr.io/marin-community/iris-worker:latest
+    default_task_image: ghcr.io/marin-community/iris-task:latest
+    port: 10001
+
+storage:
+  remote_state_dir: gs://marin-us-central2/iris/iris-gcp/state
+
+# Pure leaf: no Cloudflare Access or IAP edge and no off-cluster user surface. The hub authenticates
+# with its own Ed25519 key; trusted_cidrs admits loopback only (an SSH tunnel for operators).
+auth:
+  trusted_cidrs: [127.0.0.1/32, "::1/128"]
+  # Controller server-identity key, minted fresh (prerequisite 2).
+  signing_key: gcp-secret://projects/hai-gcp-models/secrets/iris-gcp-signing-key/versions/1
+  # The hub's public key, as the CoreWeave spokes trust it.
+  federation_peers:
+    marin: |
+      -----BEGIN PUBLIC KEY-----
+      MCowBQYDK2VwAyEAtxK2VafNsjpvY76peE9VQa5Wfg3IzmtJrsq0EMzKHUc=
+      -----END PUBLIC KEY-----
+  # Who the hub may hand jobs to this leaf on behalf of; same list as the CoreWeave spokes.
+  allowed_submitters:
+    - "*@openathena.ai"
+    - morrisy@stanford.edu
+    - wg0420@princeton.edu
+    - percyliang@gmail.com
+    - michaeljryan@stanford.edu
+
+worker_provider: {}
+
+controller:
+  image: ghcr.io/marin-community/iris-controller:latest
+  gcp:
+    service_account: iris-gcp-controller@hai-gcp-models.iam.gserviceaccount.com
+    zone: us-central1-a
+    machine_type: e2-highmem-4
+    boot_disk_size_gb: 500
+    port: 10000
+
+# ---------------------------------------------------------------------------
+# TPU pools — each pool defines a TPU family + scheduling class.
+# Sizes are expanded into per-(size, zone) scale groups with topology-derived
+# fields (device_variant, num_vms, device_count) and allocation tier metadata
+# (quota_pool, allocation_tier) for monotonic quota blocking.
+# ---------------------------------------------------------------------------
+tpu_pools:
+  # v5e (v5litepod) — europe-west4-b, us-west4-a
+  # Per-VM: ct5lp-hightpu-4t — 112 vCPU, 192 GiB RAM
+  # max_slices capped to the v5e serving quota (us-west4-a: 128 cores).
+  v5e-serving:
+    family: v5e
+    zones: [europe-west4-b, us-west4-a]
+    base_priority: 10
+    resources: { cpu: 112, ram: 192GB, disk: 100GB, capacity_type: preemptible }
+    slice_template:
+      gcp:
+        service_account: iris-gcp-worker@hai-gcp-models.iam.gserviceaccount.com
+        runtime_version: v2-alpha-tpuv5-lite
+    sizes:
+      4:   { buffer_slices: 2, max_slices: 32 }
+      8:   { buffer_slices: 2, max_slices: 16 }
+
+  v5e-preemptible:
+    family: v5e
+    zones: [europe-west4-b, us-west4-a]
+    base_priority: 10
+    resources: { cpu: 112, ram: 192GB, disk: 100GB, capacity_type: preemptible }
+    slice_template:
+      gcp:
+        service_account: iris-gcp-worker@hai-gcp-models.iam.gserviceaccount.com
+        runtime_version: v2-alpha-tpuv5-lite
+    sizes:
+      16:  { max_slices: 256 }
+      32:  { max_slices: 128 }
+      64:  { max_slices: 64 }
+      128: { max_slices: 32 }
+      256: { max_slices: 16 }
+
+  # v6e — europe-west4-a, us-east1-d, us-east5-b
+  # Per-VM: ct6e-standard-4t — 180 vCPU, 720 GiB RAM
+  v6e-preemptible:
+    family: v6e
+    zones: [europe-west4-a, us-east1-d, us-east5-b]
+    base_priority: 10
+    resources: { cpu: 180, ram: 720GB, disk: 100GB, capacity_type: preemptible }
+    slice_template:
+      gcp:
+        service_account: iris-gcp-worker@hai-gcp-models.iam.gserviceaccount.com
+        runtime_version: v2-alpha-tpuv6e
+    sizes:
+      4:   { buffer_slices: 2, max_slices: 1024 }
+      8:   { max_slices: 512 }
+      16:  { max_slices: 256 }
+      32:  { max_slices: 128 }
+      64:  { max_slices: 64 }
+      128: { max_slices: 32 }
+      256: { max_slices: 16 }
+
+  # v5p — us-central1-a, us-east5-a
+  # Per-VM: ct5p-hightpu-4t — 208 vCPU, 448 GiB RAM
+  v5p-preemptible:
+    family: v5p
+    zones: [us-central1-a, us-east5-a]
+    base_priority: 20
+    resources: { cpu: 208, ram: 448GB, disk: 100GB, capacity_type: preemptible }
+    slice_template:
+      gcp:
+        service_account: iris-gcp-worker@hai-gcp-models.iam.gserviceaccount.com
+        runtime_version: v2-alpha-tpuv5
+    sizes:
+      8:    { buffer_slices: 2, max_slices: 2048 }
+      16:   { max_slices: 1024 }
+      32:   { max_slices: 512 }
+      64:   { max_slices: 256 }
+      128:  { max_slices: 128 }
+      256:  { max_slices: 64 }
+      512:  { max_slices: 32 }
+      1024: { max_slices: 16 }
+      2048: { max_slices: 8 }
+
+  # v4 — us-central2-b
+  # Per-VM: ct4p-hightpu-4t — 240 vCPU, ~400 GiB RAM
+  v4-preemptible:
+    family: v4
+    zones: [us-central2-b]
+    base_priority: 20
+    resources: { cpu: 240, ram: 400GB, disk: 100GB, capacity_type: preemptible }
+    slice_template:
+      gcp:
+        service_account: iris-gcp-worker@hai-gcp-models.iam.gserviceaccount.com
+        runtime_version: tpu-ubuntu2204-base
+    sizes:
+      8:    { max_slices: 2048 }
+      16:   { max_slices: 1024 }
+      32:   { max_slices: 512 }
+      64:   { max_slices: 256 }
+      128:  { max_slices: 128 }
+      256:  { max_slices: 64 }
+      512:  { max_slices: 32 }
+      1024: { max_slices: 16 }
+      2048: { max_slices: 8 }
+      4096: { max_slices: 4 }
+
+  v4-reserved:
+    family: v4
+    zones: [us-central2-b]
+    base_priority: 1000
+    resources: { cpu: 240, ram: 400GB, disk: 100GB, capacity_type: reserved }
+    slice_template:
+      gcp:
+        service_account: iris-gcp-worker@hai-gcp-models.iam.gserviceaccount.com
+        runtime_version: tpu-ubuntu2204-base
+    # max_slices = 2048 / size for each entry (~2048-chip-equivalent reservation
+    # in TensorCore units; sizes >2048 omitted since they'd exceed the budget).
+    sizes:
+      8:    { buffer_slices: 0, max_slices: 256 }
+      16:   { buffer_slices: 0, max_slices: 128 }
+      32:   { buffer_slices: 0, max_slices: 64 }
+      64:   { buffer_slices: 0, max_slices: 32 }
+      128:  { buffer_slices: 0, max_slices: 16 }
+      256:  { buffer_slices: 0, max_slices: 8 }
+      512:  { buffer_slices: 0, max_slices: 4 }
+      1024: { buffer_slices: 0, max_slices: 2 }
+      2048: { buffer_slices: 0, max_slices: 1 }
+
+# ---------------------------------------------------------------------------
+# Non-TPU scale groups (not part of tpu_pools)
+# ---------------------------------------------------------------------------
+scale_groups:
+  # Low-priority fallback CPU VM group for on-demand scheduling.
+  # n2-highmem-2: 2 vCPU / 16 GiB, available in all target zones including us-central2-b.
+  # cpu here is the advertised scheduling capacity (canonical), not the physical
+  # core count: entrypoint jobs are almost always small, and these VMs are
+  # on-demand (non-preemptible, no sudden reclaim), so we over-commit CPU 4x to
+  # fill slots that would otherwise sit idle. ram stays physical — it's the real
+  # packing limit and over-committing it would OOM the host.
+  cpu_vm_e2_highmem_2_ondemand:
+    zones: [us-central1-a, us-central2-b, us-east1-b, us-east1-d, us-east5-a, us-east5-b, us-west1-a, us-west4-a, europe-west4-a, europe-west4-b]
+    num_vms: 1
+    priority: 500
+    resources: { cpu: 8, ram: 16GB, disk: 100GB, device_type: cpu, capacity_type: on-demand }
+    buffer_slices: 0
+    max_slices: 6
+    # Override the default /dev/shm tmpfs so disk health and metrics reflect the
+    # 100 GB boot disk. n2-highmem-2 only has 16 GiB RAM, so a tmpfs cache_dir
+    # would expose ~7.8 GiB to workers and clip image pulls / workdirs.
+    worker:
+      cache_dir: /var/lib/iris-cache
+    slice_template:
+      gcp:
+        service_account: iris-gcp-worker@hai-gcp-models.iam.gserviceaccount.com
+        mode: vm
+        machine_type: n2-highmem-2
