@@ -1,6 +1,6 @@
 #!/bin/bash
-# Research: one phase of the scaled-down Snowball rehearsal (rehearsal.py) per job on the 2-node Vultr MI355X
-# cluster, with AMD build 642 and the hill-climb launch environment (Marco's XLA flags, JAX_OPTIMIZATION_LEVEL=O1,
+# Research: one phase of the scaled-down Snowball rehearsal (rehearsal.py) per job on one or two Vultr MI355X
+# nodes (one replica per node), with AMD build 642 and the hill-climb launch environment (Marco's XLA flags, JAX_OPTIMIZATION_LEVEL=O1,
 # GPU_MAX_HW_QUEUES=8, deterministic ops). Restarts the phase from its latest checkpoint up to MAX_RESTARTS times.
 # PHASE is pretrain, double or cooldown; RUN_ID names the run; INIT_FROM is the source checkpoint of double and
 # cooldown. Submit from the checkout root:
@@ -51,7 +51,7 @@ while :; do
   echo "=== $RUN_ID attempt $attempt start $(date -u +%FT%T)"
   srun_with_hang_recovery "$LOGS/$RUN_ID.attempt$attempt" \
     $PY -m experiments.amd.june_67b_a2b.rehearsal --phase "$PHASE" --run-id "$RUN_ID" --data-root "$DATA" \
-      --validation-root "$VAL" --output-root "$OUT" --log-dir "$LOGS/jsonlogs" \
+      --validation-root "$VAL" --output-root "$OUT" --log-dir "$LOGS/jsonlogs" --nodes "$SLURM_NNODES" \
       ${INIT_FROM:+--initialize-from "$INIT_FROM"} </dev/null
   rc=$?
   echo "=== $RUN_ID attempt $attempt exit $rc end $(date -u +%FT%T)"
