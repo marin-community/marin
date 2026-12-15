@@ -314,7 +314,7 @@ def build_experiment(
             )
     initializer = recipe.stored_initializer(init, preset=preset) if init is not None else None
     spec = recipe.run_spec(
-        preset, name="rl-config", tasks=tasks, init=init, resume=resume, settings=settings, model_name=table.model
+        preset, name="rl-config", tasks=tasks, init=init, resume=resume, settings=settings, model_family=table.model
     )
     # A training holdout is the evaluated selection; the spec carries the derived step.
     evaluated = selection if preset.training_holdout is None else spec.validation_data[0].deps()[0]
