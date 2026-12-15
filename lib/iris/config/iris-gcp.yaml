@@ -14,7 +14,8 @@
 #   - fresh service accounts iris-gcp-controller@ and iris-gcp-worker@ (least privilege; the worker
 #     gets no Secret Manager or KMS access). Do not reuse the pre-incident iris-controller / iris-worker.
 #   - a fresh Ed25519 signing key: iris cluster init-keys --gcp-secret projects/hai-gcp-models/secrets/iris-gcp-signing-key
-#   - firewall and Cloud NAT so workers without external IPs can pull images.
+#   - a dedicated state bucket (gs://marin-iris-gcp-state) that only the controller account can write,
+#     and firewall rules that admit nothing from the internet except IAP-tunnelled SSH.
 #
 # `finelog:` is omitted: the controller keeps logs in memory and loses them on restart.
 
@@ -49,7 +50,7 @@ defaults:
     port: 10001
 
 storage:
-  remote_state_dir: gs://marin-us-central2/iris/iris-gcp/state
+  remote_state_dir: gs://marin-iris-gcp-state/state
 
 # No external auth edge. trusted_cidrs admits loopback (the operator's SSH tunnel) and direct VPC
 # peers (the worker VMs and tasks). Keep the VPC free of other VMs, since anything inside it is
