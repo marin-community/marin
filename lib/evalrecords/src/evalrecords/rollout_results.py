@@ -6,7 +6,7 @@
 import json
 import math
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +16,7 @@ from taskcompendium.evaluation.selection import SELECTIONS_TABLE, SelectionStatu
 from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind, TrialAggregation
 from taskcompendium.identity import canonical_sha256
 
+from evalrecords.policy_runs import infra_error_limit_exceeded
 from evalrecords.records import (
     BenchmarkMetadataRef,
     BenchmarkMetricRef,
@@ -55,10 +56,10 @@ def upgraded_protocol(payload: Any) -> Any:
     return payload
 
 
-def terminal_attempts(reader: ReadView) -> dict[tuple[str, str, int], dict]:
+def terminal_attempts(reader: ReadView, *, columns: Sequence[str] | None = None) -> dict[tuple[str, str, int], dict]:
     """Choose the latest finished attempt for each logical trial, including failed grades."""
     latest = {}
-    for row in reader.iter_rows(ATTEMPTS_TABLE):
+    for row in reader.iter_rows(ATTEMPTS_TABLE, columns=columns):
         if row["phase"] != "finished":
             continue
         key = (row["dataset"], row["source_row"], row["trial"])
@@ -67,13 +68,18 @@ def terminal_attempts(reader: ReadView) -> dict[tuple[str, str, int], dict]:
     return latest
 
 
-def logical_samples(reader: ReadView, *, task: str | None = None) -> Iterator[dict]:
+def logical_samples(
+    reader: ReadView, *, task: str | None = None, columns: Sequence[str] | None = None
+) -> Iterator[dict]:
     """Yield the sample from the latest finished attempt of each logical trial."""
     trials = {
-        (f"{row['dataset']}/{row['trial']}/{row['retry']}", row["task_id"]) for row in terminal_attempts(reader).values()
+        (f"{row['dataset']}/{row['trial']}/{row['retry']}", row["task_id"])
+        for row in terminal_attempts(
+            reader, columns=("dataset", "source_row", "task_id", "trial", "retry", "phase")
+        ).values()
     }
     where = [("task", "==", task)] if task is not None else None
-    for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE, where=where):
+    for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE, columns=columns, where=where):
         if (row["trial_id"], row["doc_id"]) in trials:
             yield row
 
@@ -156,6 +162,26 @@ def _best_trials(observations: list[tuple[str, float, float]], trials: int) -> l
     return [(source, value, weight) for source, (value, weight, scored) in items.items() if scored == trials]
 
 
+def metric_trial_reduction(protocol: EvaluationProtocol, name: str) -> tuple[SummaryKind, int | None]:
+    """Return the metric summary and the required trial count when selecting the best trial per row."""
+    metric = next(metric for metric in protocol.metrics if metric.name == name)
+    summary = protocol.summary
+    if summary is SummaryKind.PERPLEXITY and not any(
+        item.name == name and item.scoring == "log_likelihood" for item in protocol.likelihood_metrics
+    ):
+        summary = SummaryKind.MEAN
+    return summary, protocol.trials.count if metric.trial_aggregation is TrialAggregation.MAX else None
+
+
+def summarize_trials(
+    observations: list[tuple[str, float, float]], summary: SummaryKind, best_of: int | None
+) -> tuple[float, float | None] | None:
+    """Apply the metric's trial and summary rules to the available observations."""
+    if best_of is not None:
+        observations = _best_trials(observations, best_of)
+    return _reduce(observations, summary) if observations else None
+
+
 def _stop_reason_summary(prefix: str, stop_reasons: list[str | None]) -> dict[str, float]:
     """Count scored attempts that stopped at a token or turn-time limit when every attempt recorded a stop reason."""
     if not stop_reasons or None in stop_reasons:
@@ -177,24 +203,18 @@ def _benchmark_summary(
     attempts: dict[tuple[str, str, int], dict],
     samples: dict[tuple[str, str], dict],
     results_path: str,
+    primary_trials: dict[tuple[str, str, int], tuple[float, float]] | None,
 ) -> dict[str, float]:
     """Reduce one benchmark's declared metrics, with standard errors, per-group scores, and stop-reason summaries."""
     log_likelihoods = {metric.name for metric in protocol.likelihood_metrics if metric.scoring == "log_likelihood"}
     if protocol.summary is SummaryKind.PERPLEXITY and not log_likelihoods:
         raise ValueError(f"Perplexity summary requires declared log-likelihood metrics for {protocol.benchmark}")
-    reductions = {
-        metric.name: (
-            SummaryKind.MEAN
-            if protocol.summary is SummaryKind.PERPLEXITY and metric.name not in log_likelihoods
-            else protocol.summary
-        )
-        for metric in protocol.metrics
-    }
+    reductions = {metric.name: metric_trial_reduction(protocol, metric.name) for metric in protocol.metrics}
     values = defaultdict(list)
     group_values = defaultdict(lambda: defaultdict(list))
     stop_reasons: list[str | None] = []
     group_stop_reasons: defaultdict[str, list[str | None]] = defaultdict(list)
-    for attempt in attempts.values():
+    for key, attempt in attempts.items():
         if attempt["dataset"] not in datasets or attempt["outcome"] not in SCORED_OUTCOMES:
             continue
         sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
@@ -223,32 +243,29 @@ def _benchmark_summary(
             weight = weights.get(metric.name, 1) if protocol.summary is SummaryKind.WEIGHTED_MEAN else 1
             if weight <= 0:
                 raise ValueError(f"Non-positive metric weight for {metric.name}")
+            if primary_trials is not None and metric.name == protocol.primary_metric:
+                primary_trials[key] = (value, weight)
             datum = (attempt["dataset"] + ":" + attempt["source_row"], value, weight)
             values[metric.name].append(datum)
             for group, label in sample_groups.items():
                 group_values[f"{group}={label}"][metric.name].append(datum)
-    for metric in protocol.metrics:
-        if metric.trial_aggregation is not TrialAggregation.MAX:
-            continue
-        for metrics in (values, *group_values.values()):
-            if metric.name in metrics:
-                metrics[metric.name] = _best_trials(metrics[metric.name], protocol.trials.count)
-                # No item has scored on every trial yet: leave the metric out, as with no scored attempt.
-                if not metrics[metric.name]:
-                    del metrics[metric.name]
     summary = {}
     for metric, observations in values.items():
-        summary[metric], stderr = _reduce(observations, reductions[metric])
+        reduced = summarize_trials(observations, *reductions[metric])
+        if reduced is None:
+            continue
+        summary[metric], stderr = reduced
         if stderr is not None:
             summary[metric + "_stderr"] = stderr
-    if protocol.summary is SummaryKind.CLASSIFICATION and values:
+    if protocol.summary is SummaryKind.CLASSIFICATION and summary:
         attempted = summary.get("accuracy", 0) + summary.get("incorrect", 0)
         accuracy = summary.get("accuracy", 0)
         summary["accuracy_given_attempted"] = accuracy / attempted if attempted else 0
         summary["f1"] = 2 * accuracy / (1 + attempted)
     for group, group_metrics in group_values.items():
         for metric, observations in group_metrics.items():
-            summary[f"{group}/{metric}"] = _reduce(observations, reductions[metric])[0]
+            if (reduced := summarize_trials(observations, *reductions[metric])) is not None:
+                summary[f"{group}/{metric}"] = reduced[0]
     summary.update(_stop_reason_summary("", stop_reasons))
     for group, reasons in group_stop_reasons.items():
         summary.update(_stop_reason_summary(f"{group}/", reasons))
@@ -333,9 +350,10 @@ class BenchmarkScores:
     datasets: tuple[str, ...]
     metrics: dict[str, float]
     coverage: TaskCoverage
+    primary_trials: dict[tuple[str, str, int], tuple[float, float]] | None = None
 
 
-def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
+def benchmark_scores(reader: ReadView, *, include_trials: bool = False) -> dict[str, BenchmarkScores]:
     """Reduce each benchmark's declared metrics over the latest finished attempt per logical trial.
 
     Each metric is reduced with its protocol's summary kind. The archive must hold a run descriptor.
@@ -359,13 +377,87 @@ def benchmark_scores(reader: ReadView) -> dict[str, BenchmarkScores]:
             other = protocols[dataset]
             if other.model_dump() != protocol.model_dump():
                 raise ValueError(f"Inconsistent summary protocols for benchmark {name}")
+        primary_trials = {} if include_trials else None
         scores[name] = BenchmarkScores(
             protocol,
             tuple(datasets),
-            _benchmark_summary(protocol, datasets, attempts, samples, reader.root),
+            _benchmark_summary(protocol, datasets, attempts, samples, reader.root, primary_trials),
             coverage[name],
+            primary_trials,
         )
     return scores
+
+
+def partial_scores_acceptable(reader: ReadView, max_infra_failure_fraction: float) -> bool:
+    """Return whether every benchmark in ``reader`` has a primary metric and infra errors within budget."""
+    if max_infra_failure_fraction <= 0.0:
+        return False
+    payload = reader.read_blob(RUN_OBJECT)
+    if payload is None:
+        return False
+    run = json.loads(payload)
+    groups: dict[str, list[tuple[dict, EvaluationProtocol]]] = defaultdict(list)
+    for entry in run["datasets"]:
+        protocol = EvaluationProtocol.model_validate(upgraded_protocol(entry["protocol"]))
+        groups[protocol.benchmark].append((entry, protocol))
+    if not groups:
+        return False
+
+    latest = terminal_attempts(
+        reader, columns=("dataset", "source_row", "task_id", "trial", "retry", "phase", "outcome")
+    )
+    selected: dict[str, set[str]] = defaultdict(set)
+    for row in reader.iter_rows(SELECTIONS_TABLE, columns=("dataset", "source_row", "status")):
+        if row["status"] == SelectionStatus.SELECTED:
+            selected[row["dataset"]].add(row["source_row"])
+    sample_metrics = {
+        (row["trial_id"], row["doc_id"]): (dict(row["metrics"] or {}), (row["grading"] or {}).get("score"))
+        for row in logical_samples(reader, columns=("trial_id", "doc_id", "metrics", "grading"))
+    }
+
+    for entries in groups.values():
+        protocol = entries[0][1]
+        datasets = {entry["dataset"] for entry, _ in entries}
+        rows = [row for row in latest.values() if row["dataset"] in datasets]
+        attempted = sum(
+            len(selected[entry["dataset"]]) * entry_protocol.trials.count for entry, entry_protocol in entries
+        )
+        if attempted <= 0 or len(rows) < attempted:
+            return False
+        primary_metric = next(metric for metric in protocol.metrics if metric.name == protocol.primary_metric)
+        infra_errors = 0
+        scored_trials_per_item: dict[tuple[str, str], int] = defaultdict(int)
+        scored_total = 0
+        for attempt in rows:
+            outcome = attempt["outcome"]
+            if outcome not in SCORED_OUTCOMES:
+                infra_errors += outcome == "infra_error"
+                continue
+            sample_key = (f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])
+            if sample_key not in sample_metrics:
+                continue
+            observed, grade_score = sample_metrics[sample_key]
+            value = observed.get(primary_metric.name, grade_score)
+            if value is None or not math.isfinite(value):
+                continue
+            scored_total += 1
+            scored_trials_per_item[(attempt["dataset"], attempt["source_row"])] += 1
+        has_primary = (
+            any(count == protocol.trials.count for count in scored_trials_per_item.values())
+            if primary_metric.trial_aggregation is TrialAggregation.MAX
+            else scored_total > 0
+        )
+        if not has_primary:
+            return False
+        coverage = TaskCoverage(
+            n_benchmark=attempted,
+            n_attempted=attempted,
+            n_scored=scored_total,
+            errors={"infra_error": infra_errors} if infra_errors else {},
+        )
+        if infra_error_limit_exceeded(coverage, max_infra_failure_fraction):
+            return False
+    return True
 
 
 def _archive_context_window(run: dict[str, Any]) -> int | None:

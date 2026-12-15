@@ -1311,7 +1311,7 @@ class RayPPOTrainer:
                 self.global_step, self.loaded_checkpoint_path = self.load_checkpoints()
             logger.info(f"Resumed training from global_step {self.global_step}")
             if self._restored_rollout_state is not None:
-                await self.context.load_state_dict(self._restored_rollout_state)
+                await self.context.load_state_dict(self._restored_rollout_state, next_step=self.global_step + 1)
                 self._restored_rollout_state = None
                 restored_data = True
 
@@ -1462,8 +1462,8 @@ class RayPPOTrainer:
                 "policy_pp": megatron.get("pipeline_model_parallel_size"),
                 "policy_cp": megatron.get("context_parallel_size"),
                 "policy_ep": megatron.get("expert_model_parallel_size"),
-                # The dashboard's name for the most groups generating at once.
-                "generation_workers": buffer.max_concurrent_rollouts,
+                # The dashboard reports generation capacity in whole prompt groups.
+                "generation_workers": buffer.generation_capacity_groups,
                 "mini_batch_size": buffer.batch_size,
                 "max_staleness_steps": buffer.max_staleness_steps,
             },
@@ -3142,7 +3142,7 @@ class RayPPOTrainer:
             export_root=self.cfg.trainer.export_path,
         )
         existing = read_hf_export_request(checkpoint_path)
-        if existing is not None:
+        if existing is not None and existing.export_path == request.export_path:
             if existing.status is HFExportStatus.COMPLETE:
                 logger.info(f"HF export for global_step_{export_step} is already complete")
                 return

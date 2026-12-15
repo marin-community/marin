@@ -116,8 +116,8 @@ class TaskIsolation:
         return STANDARD_MOUNTS if self.include_shared_caches else _UNSHARED_MOUNTS
 
     @property
-    def supports_openbao_secrets(self) -> bool:
-        """Whether tasks under this isolation can mint and fetch OpenBao secrets on demand."""
+    def reaches_controller(self) -> bool:
+        """Whether tasks can call the controller with their task token."""
         return (
             self.include_controller_address
             and self.include_task_token

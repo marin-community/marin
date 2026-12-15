@@ -314,9 +314,12 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
     _AGENTIC_UPDATES
 )
 
+_CALIBFORGE_FAMILY = "calibforge"
+# Families whose rows may download dependencies during setup before the actor goes offline.
+_ONLINE_SETUP_FAMILIES = (_CALIBFORGE_FAMILY,)
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
 _BIG_MOCHI_GROUPS = {
-    "calibforge": 8,
+    _CALIBFORGE_FAMILY: 8,
     "if_calendar": 4,
     "ifeval": 4,
     "polaris": 7,
@@ -342,6 +345,8 @@ def _big_mochi_preset() -> Preset:
                         "attempt_timeout": 60 * 60,
                     },
                 },
+                "task_machine": {"network": "deny"},
+                "online_setup_families": list(_ONLINE_SETUP_FAMILIES),
                 "by_family": {"taskforge": {"session": {"max_turns": turn_limit}}},
             }
         }

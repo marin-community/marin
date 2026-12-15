@@ -2,9 +2,11 @@
 
 import json
 import os
+from uuid import uuid4
 
 from loguru import logger
-from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, GLOBAL_STEP_PREFIX
+from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, GLOBAL_STEP_PREFIX, score_export_lease_path
+from rigging.filesystem.distributed_lock import create_lock, lease_refresh
 
 from skyrl_train.hf_export_schema import TRAINER_STATE_FILENAME
 from skyrl_train.io import io
@@ -118,7 +120,14 @@ def cleanup_old_checkpoints(
     for dir_name in dirs_to_remove:
         full_path = os.path.join(checkpoint_base_path, dir_name)
         try:
-            io.remove(full_path)
+            lease = create_lock(score_export_lease_path(full_path), worker_id=uuid4().hex)
+            if not lease.try_acquire():
+                continue
+            try:
+                with lease_refresh(lease):
+                    io.remove(full_path)
+            finally:
+                lease.release()
             step_num = extract_step_from_path(dir_name)
             logger.info(f"Cleaned up old checkpoint: global_step_{step_num} at {full_path}")
         except Exception as e:

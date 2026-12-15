@@ -2770,7 +2770,7 @@ requires-dist = [
     { name = "marin-finelog", editable = "../../lib/finelog" },
     { name = "marin-finelog-server", marker = "extra == 'controller'", specifier = ">=0.2.92.dev46679254584" },
     { name = "marin-finestore", editable = "../../lib/finestore" },
-    { name = "marin-iris-native", specifier = ">=0.1.20.dev49350521796" },
+    { name = "marin-iris-native", specifier = ">=0.1.21.dev49466022940" },
     { name = "marin-rigging", editable = "../../lib/rigging" },
     { name = "marin-rigging", extras = ["iap"], marker = "extra == 'iap'", editable = "../../lib/rigging" },
     { name = "marin-rigging", extras = ["secrets"], marker = "extra == 'controller'", editable = "../../lib/rigging" },
@@ -2826,13 +2826,13 @@ test = [
 
 [[package]]
 name = "marin-iris-native"
-version = "0.1.20.dev49350521796"
+version = "0.1.21.dev49466022940"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f8/98/2964e0cbda8e79279853f134ba0d749fcd67893b1a5aea28d8236377208c/marin_iris_native-0.1.20.dev49350521796.tar.gz", hash = "sha256:e42cb988e443ae00bda905c2f2c4f10cfaee1d4fcf54cd7e44f16de1d47efd86", size = 44974, upload-time = "2026-12-14T17:45:01.695Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/14/bc/1a5a5b8a05949c7eb2f7e3d2dc7270497511538e224cfcf65b878e8f523b/marin_iris_native-0.1.21.dev49466022940.tar.gz", hash = "sha256:d2d0283136069bd7dda5335428379e5653f7d0989130ab119e2ff72725516ac3", size = 47679, upload-time = "2026-12-15T04:52:51.647Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/49/3e/3b8f29286688a677589bebd6831774c0ebb71578caf896b8288d9c784048/marin_iris_native-0.1.20.dev49350521796-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:32539973c899d7e0b97893d82ce7fb30b10babc900ae8eabce60f0afbf4d5cfd", size = 3385049, upload-time = "2026-12-14T17:44:56.924Z" },
-    { url = "https://files.pythonhosted.org/packages/4a/6f/f13c2869822fcb3ead77991bfeb8470d46f0cf18139411d69d53b59248da/marin_iris_native-0.1.20.dev49350521796-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:d5f2a7f3d78983b55100186e4a13b5a85ac1db9b63d5747e2e014927babff60d", size = 3520394, upload-time = "2026-12-14T17:44:58.691Z" },
-    { url = "https://files.pythonhosted.org/packages/29/c0/8748905d20c8907a5a027a9e453d9605eabc1ce901c1c1b05c5412b3e13f/marin_iris_native-0.1.20.dev49350521796-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:a1b361251d4474395eb9e2788036e4e340a21f3a0e67787b0004146b0c477ba2", size = 3711077, upload-time = "2026-12-14T17:45:00.134Z" },
+    { url = "https://files.pythonhosted.org/packages/34/3c/d2467193663ee9f5541c32d7c3657d263f66ed5aa35774b76b25bb801475/marin_iris_native-0.1.21.dev49466022940-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:a3169021faeaf96bf0ebb37cd71fdd954a5ad788f1fe88561c2f790890c7c81b", size = 3385803, upload-time = "2026-12-15T04:52:46.916Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/f8/537d4bd641d09de318a15cb2bee98c1838f36da9aa82183eaec6be623ba1/marin_iris_native-0.1.21.dev49466022940-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:94e5fc2701981519bb3a9b3a1f784f51712cbc7722ad6d44b5bbe793242d168c", size = 3521227, upload-time = "2026-12-15T04:52:48.361Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/7f/0740d73ab8a3df98a025dca1866a5ecafcad017fb75fc3a7e44b0fa7a579/marin_iris_native-0.1.21.dev49466022940-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:c31e477446ecd735d1793e009aede9dec192352eba25c8eb4773100a710a7add", size = 3713423, upload-time = "2026-12-15T04:52:49.95Z" },
 ]
 
 [[package]]

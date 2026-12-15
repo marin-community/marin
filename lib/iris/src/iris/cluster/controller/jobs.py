@@ -19,7 +19,13 @@ from rigging.openbao_secrets import (
     user_owner_for_secret_ref,
     validate_openbao_user_segment,
 )
-from rigging.secrets import COREWEAVE_SECRET_NAMES, validate_secret_name
+from rigging.secrets import (
+    COREWEAVE_KEY_PAIR,
+    COREWEAVE_SECRET_NAMES,
+    CW_KEY_EXPIRATION,
+    CW_SESSION_TOKEN,
+    validate_secret_name,
+)
 from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity, require_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from sqlalchemy import Row, bindparam, func, select
@@ -55,6 +61,7 @@ from iris.cluster.controller.storage_creds import (
     StorageCredsDependencies,
     broker_configured,
     mint_storage_credentials_for_user,
+    parse_task_job_id,
     require_active_task_attempt,
 )
 from iris.cluster.egress import MAX_EGRESS_RULES, format_egress_rule, parse_egress_rules, validate_egress_rules
@@ -637,6 +644,34 @@ def _validate_launch_request(
     return JobName.from_wire(request.name)
 
 
+def _authorize_task_launch(
+    dependencies: JobDependencies,
+    identity: VerifiedIdentity,
+    requested_job_id: JobName,
+) -> None:
+    """Restrict a task token's LaunchJob calls to descendants of its active job and attempt."""
+    caller_job_id = parse_task_job_id(identity)
+    if not caller_job_id.is_ancestor_of(requested_job_id, include_self=False):
+        raise ConnectError(
+            Code.PERMISSION_DENIED,
+            f"task token for {caller_job_id} may only launch descendant jobs, not {requested_job_id}",
+        )
+
+    require_attempt_uid = dependencies.runtime.backend.descriptor.kind == BackendKind.KUBERNETES or broker_configured(
+        dependencies.storage_creds
+    )
+    with dependencies.db.read_snapshot() as snapshot:
+        caller_state = reads.get_job_state(snapshot, caller_job_id)
+        if caller_state is None or caller_state in TERMINAL_JOB_STATES:
+            raise ConnectError(Code.PERMISSION_DENIED, f"task token job {caller_job_id} is not active")
+        require_active_task_attempt(
+            snapshot,
+            identity,
+            require_attempt_uid=require_attempt_uid,
+            caller_job_id=caller_job_id,
+        )
+
+
 def _authorize_launch(
     dependencies: JobDependencies,
     identity: VerifiedIdentity | None,
@@ -647,6 +682,8 @@ def _authorize_launch(
 ) -> None:
     if received_handoff and dependencies.auth.provider:
         _authorize_federation_handoff(dependencies, identity, request, requested_job_id)
+    if dependencies.auth.provider and not received_handoff and identity is not None and identity.role == TASK_ROLE:
+        _authorize_task_launch(dependencies, identity, requested_job_id)
     if requested_job_id.is_root and context is not None and not received_handoff:
         _check_client_freshness(request.client_revision_date, client_revision_date(), date.today())
 
@@ -1107,6 +1144,8 @@ def _insert_local_job(
             priority_band=priority_band,
             submitting_user=launch.submitting_user,
         )
+        if launch.job_id.parent and reads.get_job_submitting_user(cur, launch.job_id) != launch.submitting_user:
+            raise ConnectError(Code.ABORTED, "The parent job's submitter changed during admission")
     dependencies.runtime.wake()
 
     with dependencies.db.read_snapshot() as snapshot:
@@ -1144,9 +1183,13 @@ def _provision_storage_credentials(
         dependencies.storage_creds,
         user_id=launch.submitting_user,
     )
-    key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
+    key_id_name, key_secret_name = COREWEAVE_KEY_PAIR
     updated.environment.secrets[key_id_name] = creds.access_key_id
     updated.environment.secrets[key_secret_name] = creds.secret_access_key
+    if creds.expiration:
+        updated.environment.secrets[CW_KEY_EXPIRATION] = creds.expiration
+    if creds.session_token:
+        updated.environment.secrets[CW_SESSION_TOKEN] = creds.session_token
     return updated
 
 
@@ -1178,7 +1221,7 @@ def launch_job(
         if error:
             raise ConnectError(Code.INVALID_ARGUMENT, error)
     if request.environment.secret_refs:
-        if not task_isolation(request.container_profile, request.egress_policy).supports_openbao_secrets:
+        if not task_isolation(request.container_profile, request.egress_policy).reaches_controller:
             raise ConnectError(
                 Code.INVALID_ARGUMENT,
                 "OpenBao secret_refs require a non-SANDBOX profile with CLUSTER or ALLOWLIST egress "
@@ -1221,7 +1264,8 @@ def mint_openbao_token(
     """Mint a fresh 5-minute OpenBao workload-identity JWT for the calling task's job."""
     del request, ctx
     identity = require_identity()
-    job_id = require_active_task_attempt(dependencies.db, identity)
+    with dependencies.db.read_snapshot() as snapshot:
+        job_id = require_active_task_attempt(snapshot, identity)
     if (
         dependencies.auth.jwt_manager is None
         or not dependencies.auth.openbao_api_addr
@@ -1249,7 +1293,7 @@ def mint_openbao_token(
     secret_refs = list(env.secret_refs)
     if not secret_refs:
         raise ConnectError(Code.FAILED_PRECONDITION, f"Job {job_id} has no OpenBao secret_refs")
-    if not task_isolation(job.container_profile, job.egress_policy).supports_openbao_secrets:
+    if not task_isolation(job.container_profile, job.egress_policy).reaches_controller:
         raise ConnectError(
             Code.FAILED_PRECONDITION,
             f"Job {job_id} isolation policy does not permit OpenBao secret fetching",

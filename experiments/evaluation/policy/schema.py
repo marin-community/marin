@@ -22,11 +22,13 @@ HF_COMMIT = re.compile(r"[0-9a-f]{40}")
 
 @dataclass(frozen=True)
 class ComplianceThresholds:
-    """Warning thresholds for compliant runs of a policy."""
+    """Warning and infra-failure thresholds for runs of a policy."""
 
     max_length_stop_fraction: float = 0.10
     min_scored_fraction: float = 0.95
     max_timeout_stop_fraction: float = 0.10
+    max_chat_infra_failure_fraction: float = 0.0
+    max_agent_infra_failure_fraction: float = 0.0
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.max_length_stop_fraction <= 1.0:
@@ -35,6 +37,17 @@ class ComplianceThresholds:
             raise ValueError(f"min_scored_fraction must be in [0, 1], got {self.min_scored_fraction}")
         if not 0.0 <= self.max_timeout_stop_fraction <= 1.0:
             raise ValueError(f"max_timeout_stop_fraction must be in [0, 1], got {self.max_timeout_stop_fraction}")
+        if not 0.0 <= self.max_chat_infra_failure_fraction <= 1.0:
+            raise ValueError(
+                f"max_chat_infra_failure_fraction must be in [0, 1], got {self.max_chat_infra_failure_fraction}"
+            )
+        if not 0.0 <= self.max_agent_infra_failure_fraction <= 1.0:
+            raise ValueError(
+                f"max_agent_infra_failure_fraction must be in [0, 1], got {self.max_agent_infra_failure_fraction}"
+            )
+
+    def max_infra_failure_fraction(self, *, agent: bool) -> float:
+        return self.max_agent_infra_failure_fraction if agent else self.max_chat_infra_failure_fraction
 
 
 @dataclass(frozen=True)

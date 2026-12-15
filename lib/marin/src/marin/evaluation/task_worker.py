@@ -6,8 +6,9 @@
 import asyncio
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from types import MappingProxyType
+from urllib.parse import urlsplit
 
 from iris.cluster.setup_scripts import default_setup_script
 from iris.rpc import job_pb2
@@ -140,6 +141,12 @@ def execution_config(config: EvaluationRunConfig) -> EvaluationRunConfig:
     return config
 
 
+def evaluation_worker_egress(deployment: ShellboxConfig, endpoints: Iterable[str | None]) -> tuple[str, ...]:
+    """Hosts an evaluation worker connects to: its model endpoints, skipping absent ones, and its machine providers."""
+    hosts = (urlsplit(endpoint).hostname for endpoint in endpoints if endpoint)
+    return tuple(dict.fromkeys((*(host for host in hosts if host), *deployment.egress())))
+
+
 def worker_setup_script(config: EvaluationRunConfig) -> str:
     return default_setup_script(
         packages=("marin-core", "marin-shellbox"),
@@ -183,6 +190,8 @@ async def execute(
     judge_connection: JudgeConnection | None,
     *,
     responses_from: str | None = None,
+    final_pass: bool = False,
+    max_infra_failure_fraction: float = 0.0,
 ) -> None:
     """Evaluate the supplied corpora and persist raw results, retaining completed attempts on resume.
 
@@ -211,6 +220,8 @@ async def execute(
             tokenizer=tokenizer,
             judge_connection=judge_connection,
             reuse_from=responses_from,
+            final_pass=final_pass,
+            max_infra_failure_fraction=max_infra_failure_fraction,
         )
 
 
@@ -229,6 +240,7 @@ def execute_with_retries(
     *,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
+    max_infra_failure_fraction: float = 0.0,
 ) -> None:
     """Resume infrastructure failures with the same run identity, in up to ``max_attempts`` passes."""
     if max_attempts < 1:
@@ -236,7 +248,17 @@ def execute_with_retries(
     for passes_left in reversed(range(max_attempts)):
         try:
             asyncio.run(
-                execute(datasets, output, config, endpoint, api_key, judge_connection, responses_from=responses_from)
+                execute(
+                    datasets,
+                    output,
+                    config,
+                    endpoint,
+                    api_key,
+                    judge_connection,
+                    responses_from=responses_from,
+                    final_pass=passes_left == 0,
+                    max_infra_failure_fraction=max_infra_failure_fraction,
+                )
             )
             return
         except EvaluationInfrastructureError as failure:
@@ -253,6 +275,7 @@ def run_worker(
     config: EvaluationRunConfig,
     max_attempts: int,
     responses_from: str | None = None,
+    max_infra_failure_fraction: float = 0.0,
 ) -> None:
     """Execute the corpora and persist resumable raw results using Iris-provided connections."""
     logging.basicConfig(level=logging.INFO)
@@ -270,4 +293,5 @@ def run_worker(
         judge,
         max_attempts=max_attempts,
         responses_from=responses_from,
+        max_infra_failure_fraction=max_infra_failure_fraction,
     )

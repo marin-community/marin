@@ -22,6 +22,7 @@ from evalrecords.records import (
     scoring_settings,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
+from evalrecords.rollout_results import partial_scores_acceptable
 from finestore.eval import (
     ARCHIVE_ROLLOUTS_TABLE,
     ARCHIVE_SAMPLES_TABLE,
@@ -109,7 +110,7 @@ from taskcompendium.evaluation.spec import (
     TextGeneration,
     UnscorableChoice,
 )
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, judge_provider_unavailable
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -225,19 +226,19 @@ class _Scored:
 
 @dataclasses.dataclass
 class _PassTally:
-    """The attempts of one pass, and the unexpected errors of its first ``REPEATED_ERROR_ATTEMPTS``."""
+    """The attempts of one pass, and tracked unexpected errors for the repeated-error stop guard."""
 
     attempts: int = 0
     failures: int = 0
     transient_failures: int = 0
     first_errors: list[tuple[RolloutOperation, Exception] | None] = dataclasses.field(default_factory=list)
 
-    def add(self, scored: _Scored) -> None:
+    def add(self, scored: _Scored, *, track_repeated: bool = True) -> None:
         self.attempts += 1
         if scored.outcome is Outcome.INFRA_ERROR:
             self.failures += 1
             self.transient_failures += scored.transient
-        if len(self.first_errors) < REPEATED_ERROR_ATTEMPTS:
+        if track_repeated and len(self.first_errors) < REPEATED_ERROR_ATTEMPTS:
             self.first_errors.append(scored.unexpected)
 
     def check_repeated(self) -> None:
@@ -300,6 +301,7 @@ class ModelIdentity(RunModel):
 class EvaluationRunConfig(RunModel):
     model: ModelIdentity
     max_tokens: int = Field(gt=0)
+    agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     generation_extra_body: dict[str, Any] = Field(default_factory=dict)
     chat_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
     thinking_off_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
@@ -656,17 +658,16 @@ def grader_runtime(
     return runtime.model_copy(update=update)
 
 
-def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
-    """Task limits over the protocol's, extending finite model-turn deadlines with the run's."""
-    task = operation.limits_for(inputs)
-    update = task.model_dump()
-    if (
-        task.model_turn_timeout is not None
-        and run.model_turn_timeout is not None
-        and run.model_turn_timeout > task.model_turn_timeout
-    ):
-        update["model_turn_timeout"] = run.model_turn_timeout
-    return run.model_copy(update=update)
+def episode_limits(config: EvaluationRunConfig, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
+    """Apply the run's model-turn allowance and agent clock cap to the task's limits."""
+    limits = operation.limits_for(inputs)
+    overrides = limits.model_dump()
+    run_timeout = config.limits.model_turn_timeout
+    if limits.model_turn_timeout is not None and run_timeout is not None:
+        overrides["model_turn_timeout"] = max(limits.model_turn_timeout, run_timeout)
+    if config.agent_timeout is not None:
+        overrides["total_turn_timeout"] = min(limits.total_turn_timeout or config.agent_timeout, config.agent_timeout)
+    return config.limits.model_copy(update=overrides)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -989,7 +990,7 @@ async def _score_rollout(
         harness = operation.harness.kind
         runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
         task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
-        limits = episode_limits(config.limits, operation, case.item.episode)
+        limits = episode_limits(config, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
@@ -1145,25 +1146,9 @@ async def _score_rollout(
     transient = (
         rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
         if rollout.failure is not None
-        else _grading_outage(grade)
+        else judge_provider_unavailable(grade.detail)
     )
     return _Scored(outcome, transient, unexpected)
-
-
-def _grading_outage(grade: GradeResult) -> bool:
-    """Whether a failed grade came from a judge provider outage: a lost connection, a 429 or a 5xx response.
-
-    Timeouts, rejections, malformed verdicts and episodes with no response can fail the same way on every pass,
-    because a retry re-grades the same saved answer.
-    """
-    attempts = (grade.detail or {}).get("transport_attempts") or ()
-    if not attempts or attempts[-1].get("outcome") != "failed":
-        return False
-    last = attempts[-1]
-    if last.get("reason") == "connection":
-        return True
-    status = last.get("status")
-    return status == 429 or (status is not None and status >= 500)
 
 
 def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], Attempt]:
@@ -1219,18 +1204,23 @@ async def run_evaluation(
     completion_model: Model | None = None,
     likelihood: LikelihoodScorer | None = None,
     reuse_from: str | None = None,
+    final_pass: bool = False,
+    max_infra_failure_fraction: float = 0.0,
 ) -> None:
     """Stream selected source rows through RolloutEngine; resume without resampling completed trials.
 
     Every physical attempt has an append-only start and finish. Its sample, terminal state and raw
     evidence commit together. Infrastructure failures remain retryable on a later invocation with the
-    same run identity and seed. Summaries belong to the consumer of these raw results.
+    same run identity and seed, unless ``final_pass`` is true and remaining failures stay within
+    ``max_infra_failure_fraction``. Summaries belong to the consumer of these raw results.
 
     ``harnesses`` builds agent harnesses, keyed by the kind of ``AgentEpisode.harness``; their task machines use
     ``config.task_machine`` and the deployment's Shellbox context.
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
     """
+    if not 0.0 <= max_infra_failure_fraction <= 1.0:
+        raise ValueError(f"max_infra_failure_fraction must be in [0, 1], got {max_infra_failure_fraction}")
     if (config.judge is None) != (judge_connection is None):
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")
     if config.judge is not None:
@@ -1429,6 +1419,8 @@ async def run_evaluation(
                     completion_tokens=None,
                 )
                 await writer.append_rows(ATTEMPTS_TABLE, [attempt.model_dump(mode="json")])
+                # When partial sealing is enabled, do not let a small retry tail trip the repeated-error stop.
+                track_repeated = retry == 0 or max_infra_failure_fraction == 0.0
                 if isinstance(case.item.operation, ChoiceLikelihood | ContinuationLikelihood):
                     assert likelihood is not None
                     tally.add(
@@ -1443,7 +1435,8 @@ async def run_evaluation(
                             tokenizer,
                             config.chat_template_kwargs,
                             config.model.chat_template,
-                        )
+                        ),
+                        track_repeated=track_repeated,
                     )
                     continue
                 transport = completion_model if isinstance(case.item.operation, TextGeneration) else model
@@ -1463,16 +1456,25 @@ async def run_evaluation(
                     retry_turn=retry_turn,
                     stored=stored,
                 )
-                tally.add(scored)
-                if len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
+                tally.add(scored, track_repeated=track_repeated)
+                if track_repeated and len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
                     tally.check_repeated()
 
         async with asyncio.TaskGroup() as group:
             group.create_task(produce())
             for _ in range(config.concurrency):
                 group.create_task(consume())
-        # A pass smaller than REPEATED_ERROR_ATTEMPTS stops on an error that all of its attempts repeat.
+        # A small pass stops on an error that all of its tracked attempts repeat.
         tally.check_repeated()
         if tally.failures:
-            raise EvaluationInfrastructureError(tally.attempts, tally.failures, tally.transient_failures)
+            if final_pass and partial_scores_acceptable(store.read_view(), max_infra_failure_fraction):
+                logger.warning(
+                    "Sealing partial archive with %d of %d pass attempts in infra_error "
+                    "(within max_infra_failure_fraction=%.4f)",
+                    tally.failures,
+                    tally.attempts,
+                    max_infra_failure_fraction,
+                )
+            else:
+                raise EvaluationInfrastructureError(tally.attempts, tally.failures, tally.transient_failures)
         await writer.seal()
