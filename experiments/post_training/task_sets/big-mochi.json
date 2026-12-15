@@ -49,7 +49,6 @@
     "polaris": 48057,
     "reasoning_gym": 1838,
     "stem_mcqa_rima": 1955,
-    "taco": 4329,
     "taskforge": 3705
   },
   "held_out_sets": [
@@ -87,16 +86,6 @@
       "sha256": "3fdf6c3b050cf74a92913e54b2f39e9c1b35521627341f5e1701152479077e56",
       "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1@e30b2811d1e6f0a3a1a83bce45476d485f802612/tasks.parquet",
       "version": "2026.12.09.1"
-    },
-    {
-      "agentic": true,
-      "family": "taco",
-      "format": "task_spec",
-      "license": "Apache-2.0",
-      "rows": 5092,
-      "sha256": "b65354d8276ea8b638cb481a511ecfa6a04fc4d7f5f046c9036fda6479ca5a63",
-      "uri": "hf://datasets/open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1@64af5b592dbd93f4f2ff4d071bac23479b593b55/tasks.parquet",
-      "version": "2026.12.13.1"
     }
   ],
   "seed": 20261207,

@@ -319,10 +319,9 @@ _BIG_MOCHI_GROUPS = {
     "calibforge": 8,
     "if_calendar": 4,
     "ifeval": 4,
-    "polaris": 4,
-    "reasoning_gym": 3,
+    "polaris": 7,
+    "reasoning_gym": 4,
     "stem_mcqa_rima": 3,
-    "taco": 4,
     "taskforge": 2,
 }
 _BIG_MOCHI_BATCH_MIX = BatchMix(
@@ -343,12 +342,7 @@ def _big_mochi_preset() -> Preset:
                         "attempt_timeout": 60 * 60,
                     },
                 },
-                # taco shares its TaskTrove dataset with if_calendar, so its settings follow the selection family.
-                # taco tasks need no setup, so their solvers start and stay offline.
-                "by_family": {
-                    "taco": {"session": {"max_turns": turn_limit}, "task_machine": {"network": "deny"}},
-                    "taskforge": {"session": {"max_turns": turn_limit}},
-                },
+                "by_family": {"taskforge": {"session": {"max_turns": turn_limit}}},
             }
         }
     )
