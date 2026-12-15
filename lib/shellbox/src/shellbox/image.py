@@ -149,6 +149,18 @@ def validate_image_platform(config: dict[str, Any]) -> None:
         raise UnsupportedImagePlatform(f"Only {OCI_OS}/{OCI_ARCHITECTURE} images are supported")
 
 
+def _skopeo_reference(reference: str) -> str:
+    """Drop the tag from a digest-pinned reference: Skopeo rejects a tag and a digest together.
+
+    The digest alone selects the same image, so ``python:3.10-slim@sha256:...`` becomes ``python@sha256:...``.
+    """
+    name, separator, digest = reference.partition("@")
+    if not separator:
+        return reference
+    repository, slash, last = name.rpartition("/")
+    return f"{repository}{slash}{last.partition(':')[0]}@{digest}"
+
+
 def _oci_blob(layout: Path, digest: str) -> Path:
     if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
         raise ValueError("Only sha256 OCI digests are supported")
@@ -305,7 +317,7 @@ def prepare_image(
         if authfile is not None:
             skopeo_args.extend(("--src-authfile", str(authfile)))
         if isinstance(source, RegistryImage):
-            source_ref = f"docker://{source.reference}"
+            source_ref = f"docker://{_skopeo_reference(source.reference)}"
         else:
             tag = f"harbor-image-build:{uuid.uuid4().hex}"
             try:

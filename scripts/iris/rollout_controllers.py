@@ -44,10 +44,6 @@ from rigging.secrets import ENV_SCHEME, GCP_SECRET_SCHEME, as_secret_spec, resol
 
 logger = logging.getLogger(__name__)
 
-# Clusters that lead every rollout, in this order: the dev cluster proves the tree,
-# then production. Both are GCE/IAP clusters that restart over `gcloud compute ssh`.
-DEPLOY_LEAD = ("marin-dev", "marin")
-
 # Config stems that are never part of an operator rollout: CI owns them and brings
 # them up per run from its own workflow.
 CI_CONFIG_PREFIX = "ci-"
@@ -72,9 +68,7 @@ SMOKE_MEMORY = "1GB"
 SMOKE_DISK = "5GB"
 SMOKE_COMMAND = ("bash", "-c", "echo hello world")
 
-# A cluster with no idle worker must scale one up before the smoke job can run. On
-# marin-dev, which sits at 0 workers and is TPU-backed, that takes 15-20 minutes, so
-# the wait covers a scale-up rather than only the dispatch of an already-idle worker.
+# Upper bound for the post-restart smoke job to schedule, start, and finish.
 SMOKE_TIMEOUT = 1800
 
 # Post-restart watch: the skill's gate wants ~5 minutes of steady controller.
@@ -250,29 +244,29 @@ def deploy_candidates(configs: Mapping[str, Path]) -> dict[str, Path]:
     return {name: path for name, path in configs.items() if not name.startswith(CI_CONFIG_PREFIX)}
 
 
+def is_federation_hub(config: IrisClusterConfig) -> bool:
+    """Return True for a pure federation hub (peers configured, no local scale groups)."""
+    return bool(config.peers) and not config.scale_groups
+
+
+def is_coreweave_spoke(config: IrisClusterConfig) -> bool:
+    """Return True for a CoreWeave spoke controller rolled via `iris cluster controller restart`."""
+    return config.controller.controller_kind() == "coreweave" and not is_federation_hub(config)
+
+
 def cluster_capacity(config: IrisClusterConfig) -> int:
     """Summed `max_slices` config cap across scale groups. An ordering key only.
 
-    This is not a slice count the cluster can reach. On a TPU cluster it is far
-    above one, because `tpu_pools` expands to a scale group per size *per zone*:
-    the sum multiplies each cap by the zone count, and it adds the sizes of one
-    pool even though those are tiers over the same quota. Flat scale groups, which
-    is what every CoreWeave config declares, do sum honestly.
-
-    Used only to order non-lead clusters smallest-first, so a bad deploy hits the
-    least capacity first. Config caps (not live workers) keep the order stable
-    before any controller is contacted. `DEPLOY_LEAD` pins the GCE clusters ahead
-    of that sort, so their inflated totals never order anything. `plan` does not
-    print a cap for them, because the figure would only mislead.
+    Used to order CoreWeave spokes smallest-first, so a bad deploy hits the least
+    capacity first. Config caps (not live nodes) keep the order stable before any
+    controller is contacted.
     """
     return sum(group.max_slices for group in config.scale_groups.values())
 
 
 def rollout_order(capacities: Mapping[str, int]) -> tuple[str, ...]:
-    """Order clusters for a rollout: dev, production, then the rest smallest-first."""
-    lead = [name for name in DEPLOY_LEAD if name in capacities]
-    rest = sorted((name for name in capacities if name not in lead), key=lambda name: (capacities[name], name))
-    return tuple(lead + rest)
+    """Order CoreWeave spoke clusters smallest-first, breaking ties by name."""
+    return tuple(sorted(capacities, key=lambda name: (capacities[name], name)))
 
 
 def parse_dirty_files(porcelain: str) -> tuple[str, ...]:
@@ -355,8 +349,23 @@ def read_tree_state(*, upstream: str = DEFAULT_UPSTREAM, fetch: bool = True) -> 
     )
 
 
+def validate_spoke_target(config: IrisClusterConfig, cluster: str = "") -> None:
+    """Reject federation hubs and non-CoreWeave controllers for spoke rollouts."""
+    label = f"{cluster!r}" if cluster else "Target cluster"
+    if is_federation_hub(config):
+        hint = f"never run `iris --cluster={cluster} cluster controller restart`. " if cluster else ""
+        raise ValueError(
+            f"{label} is a federation hub; {hint}Roll the hub via kubectl after spokes per "
+            "docs/ops/coreweave-operations.md#hub."
+        )
+    kind = config.controller.controller_kind()
+    if kind != "coreweave":
+        raise ValueError(f"{label} uses controller kind {kind!r}; controller rollouts only target CoreWeave spokes.")
+
+
 def requirements(config: IrisClusterConfig) -> tuple[Requirement, ...]:
     """List the operator-side prerequisites for a controller restart."""
+    validate_spoke_target(config)
     needs = [
         # `docker` on PATH is not enough: the deploy runs `docker buildx build --push`,
         # which fails without a reachable daemon or without the buildx plugin — and it
@@ -365,37 +374,37 @@ def requirements(config: IrisClusterConfig) -> tuple[Requirement, ...]:
         Requirement(Need.COMMAND_RUNS, "docker buildx version", "the image build and push runs through buildx"),
         Requirement(Need.COMMAND, "git", "the image tag is a hash of the working tree content"),
     ]
-    kind = config.controller.controller_kind()
-    if kind == "coreweave":
-        needs.append(Requirement(Need.COMMAND, "kubectl", "the controller Deployment is driven over the k8s API"))
-        platform = config.platform.coreweave
-        if platform and platform.kube_context:
-            needs.append(
-                Requirement(
-                    Need.KUBE_CONTEXT,
-                    platform.kube_context,
-                    "the deploy binds this context, so the kubeconfig must define it",
-                    source=platform.kubeconfig_path,
-                )
+    needs.append(Requirement(Need.COMMAND, "kubectl", "the controller Deployment is driven over the k8s API"))
+    platform = config.platform.coreweave
+    if platform and platform.kube_context:
+        needs.append(
+            Requirement(
+                Need.KUBE_CONTEXT,
+                platform.kube_context,
+                "the deploy binds this context, so the kubeconfig must define it",
+                source=platform.kubeconfig_path,
             )
-        coreweave = config.controller.coreweave
-        assert coreweave is not None
-        # With synced Secrets the deploy reads every credential from the cluster and
-        # checks them itself, so the operator's shell needs none of them.
-        if needs_controller_storage_credentials(config) and coreweave.synced_secrets is None:
-            reference = coreweave.storage_credentials_ref
-            needs.append(Requirement(Need.STORAGE_SECRET, reference or "", "controller and node-agent S3 key pair"))
-        # Without synced Secrets, the deploy resolves the signing key in the operator's
-        # shell and projects it into the Secret. It resolves sources in their configured
-        # order; projected file references are installed only in the rendered controller config.
-        if config.auth and config.auth.signing_key:
-            refs = as_secret_spec(config.auth.signing_key)
-            for ref in refs:
-                kind = Need.ENV if ref.startswith(ENV_SCHEME) else Need.SECRET
-                target = ref.removeprefix(ENV_SCHEME) if kind is Need.ENV else ref
-                needs.append(Requirement(kind, target, "controller signing-key source"))
-    elif kind == "gcp":
-        needs.append(Requirement(Need.COMMAND, "gcloud", "the restart drives the controller VM over IAP SSH"))
+        )
+    coreweave = config.controller.coreweave
+    assert coreweave is not None
+    # With synced Secrets the deploy reads every credential from the cluster and
+    # checks them itself, so the operator's shell needs none of them.
+    if needs_controller_storage_credentials(config) and coreweave.synced_secrets is None:
+        reference = coreweave.storage_credentials_ref
+        if reference and any(ref.startswith(GCP_SECRET_SCHEME) for ref in as_secret_spec(reference)):
+            raise ValueError("GCP Secret Manager storage_credentials_ref is disabled; use synced_secrets or env/file")
+        needs.append(Requirement(Need.STORAGE_SECRET, reference or "", "controller and node-agent S3 key pair"))
+    # Without synced Secrets, the deploy resolves the signing key in the operator's
+    # shell and projects it into the Secret. It resolves sources in their configured
+    # order; projected file references are installed only in the rendered controller config.
+    if config.auth and config.auth.signing_key:
+        refs = as_secret_spec(config.auth.signing_key)
+        for ref in refs:
+            if ref.startswith(GCP_SECRET_SCHEME):
+                raise ValueError(f"GCP Secret Manager signing_key {ref!r} is disabled; use synced_secrets or env/file")
+            req_kind = Need.ENV if ref.startswith(ENV_SCHEME) else Need.SECRET
+            target = ref.removeprefix(ENV_SCHEME) if req_kind is Need.ENV else ref
+            needs.append(Requirement(req_kind, target, "controller signing-key source"))
 
     return tuple(needs)
 
@@ -476,9 +485,10 @@ def check_requirement(requirement: Requirement, *, environ: Mapping[str, str]) -
     if requirement.kind is Need.STORAGE_SECRET:
         resolve_controller_storage_credentials(target or None)
         return CheckResult(requirement, True, "resolved controller S3 key pair")
+    if target.startswith(GCP_SECRET_SCHEME):
+        return CheckResult(requirement, False, "GCP Secret Manager is disabled")
     resolved = resolve_secret_spec((target,))
-    hint = "" if not target.startswith(GCP_SECRET_SCHEME) else " (needs GCP credentials)"
-    return CheckResult(requirement, bool(resolved.value), f"resolved from {resolved.source}{hint}")
+    return CheckResult(requirement, bool(resolved.value), f"resolved from {resolved.source}")
 
 
 def check_requirements(needs: Sequence[Requirement], *, environ: Mapping[str, str]) -> list[CheckResult]:
@@ -660,7 +670,7 @@ def _resolve_config(cluster: str) -> IrisClusterConfig:
 
 
 def _selected_order(clusters: str | None) -> tuple[str, ...]:
-    """Resolve `--clusters` to an ordered tuple, defaulting to the rollout order.
+    """Resolve `--clusters` to an ordered tuple, defaulting to CoreWeave spokes smallest-first.
 
     An explicit list is used verbatim: the operator's chosen order wins over the
     default, which is what lets a human roll out one cluster or reorder a wave.
@@ -668,8 +678,17 @@ def _selected_order(clusters: str | None) -> tuple[str, ...]:
     if clusters:
         return tuple(name.strip() for name in clusters.split(",") if name.strip())
     candidates = deploy_candidates(list_cluster_configs(IRIS_CLUSTER_CONFIG_DIRS))
-    capacities = {name: cluster_capacity(_resolve_config(name)) for name in candidates}
+    capacities = {
+        name: cluster_capacity(config) for name in candidates if is_coreweave_spoke(config := _resolve_config(name))
+    }
     return rollout_order(capacities)
+
+
+def _ensure_spoke_target(cluster: str, config: IrisClusterConfig) -> None:
+    try:
+        validate_spoke_target(config, cluster=cluster)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @click.group()
@@ -685,22 +704,19 @@ def cli(verbose: bool) -> None:
 
 
 @cli.command("plan")
-@click.option("--clusters", default=None, help="Comma-separated clusters, in the order to deploy them.")
+@click.option("--clusters", default=None, help="Comma-separated CoreWeave spokes, in the order to deploy them.")
 def plan(clusters: str | None) -> None:
-    """Print the deploy order and the image tag the restarts will ship."""
+    """Print the spoke deploy order and the image tag the restarts will ship."""
     order = _selected_order(clusters)
     click.echo(f"Working tree image tag: {get_git_sha()}")
     click.echo("Run `preflight` to check this tree against origin/main before deploying.")
-    click.echo("Deploy order:")
+    click.echo("Deploy order (CoreWeave spokes):")
     for position, cluster in enumerate(order, start=1):
         config = _resolve_config(cluster)
+        _ensure_spoke_target(cluster, config)
         kind = config.controller.controller_kind() or "unknown"
-        # Lead clusters are pinned first, so their cap sorts nothing. Printing one
-        # invites reading it as capacity, which it is not (see cluster_capacity).
-        if cluster in DEPLOY_LEAD:
-            click.echo(f"  {position}. {cluster} (controller={kind}, deploy-lead)")
-            continue
         click.echo(f"  {position}. {cluster} (controller={kind}, max_slices cap={cluster_capacity(config)})")
+    click.echo("After spokes pass, roll the `marin` hub per docs/ops/coreweave-operations.md#hub.")
 
 
 @cli.command("preflight")
@@ -728,8 +744,13 @@ def preflight(clusters: str | None, upstream: str, no_fetch: bool, accept_tree_s
 
     failures = 0
     for cluster in order:
+        config = _resolve_config(cluster)
+        try:
+            needs = requirements(config)
+        except ValueError as exc:
+            raise click.ClickException(f"{cluster}: {exc}") from exc
         click.echo(f"\n{cluster}:")
-        for result in check_requirements(requirements(_resolve_config(cluster)), environ=os.environ):
+        for result in check_requirements(needs, environ=os.environ):
             mark = "PASS" if result.ok else "FAIL"
             click.echo(f"  [{mark}] {result.requirement} — {result.detail}")
             if not result.ok:

@@ -16,11 +16,6 @@ def validate_batch_invariant_config(cfg: DictConfig) -> None:
         return
     if cfg.generator.backend != "vllm":
         raise ValueError("trainer.algorithm.batch_invariant=true requires generator.backend='vllm'")
-    if not cfg.generator.run_engines_locally:
-        raise ValueError(
-            "trainer.algorithm.batch_invariant=true cannot configure a remote inference server; "
-            "run the vLLM engines locally so both rollout and trainer activation is guaranteed"
-        )
 
 
 def validate_muonh_geometry(tensor_parallel: int, expert_tensor_parallel: int | None) -> None:

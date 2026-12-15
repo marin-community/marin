@@ -16,11 +16,12 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
    - Default-deny + minimal allow `NetworkPolicy` manifests in each control-plane namespace:
      - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`, `traefik`, and
        `openbao`; TCP 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is blocked.
-     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
+     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, and `iris-hub`. Grafana reaches the hub
+       through Cloudflare and `traefik`.
      - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
-     - `grafana`: TCP 8080 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
-       `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, and public HTTPS (443 excluding
-       RFC1918 and link-local ranges).
+     - `grafana`: TCP 8080 ingress only from `traefik`; default-deny egress. The
+       `CiliumNetworkPolicy` `grafana-egress-allowlist` in `infra/grafana/k8s/cw-us-east-02a.yaml`
+       is the only egress allow policy.
      - `loom`: TCP 7878 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
        public internet (`0.0.0.0/0` excluding RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
        `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,
@@ -37,7 +38,7 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      ServiceAccount (`snapshot-backup` policy) to take Raft snapshots and upload them to
      S3 (`s3://marin-us-east-02a/openbao-snapshots/` via `https://cwobject.com` in
      `Pulumi.cw-us-east-02a.yaml`, or Cloudflare R2).
-   - Remote CKS spoke clusters (`cw-rno2a`, `cw-us-east-08a`, `cw-us-west-04a`) authenticate to
+   - Remote CKS spoke clusters (`cw-rno2a`, `cw-us-east-08a`) authenticate to
      OpenBao via stateless `jwt` auth against each cluster's public CKS OIDC issuer
      (`https://oidc.cks.coreweave.com/id/<uuid>`) rather than Kubernetes TokenReview.
    - OpenBao Identity OIDC (`https://openbao.oa.dev/v1/identity/oidc`) mints RS256 JWTs
@@ -62,7 +63,7 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      from `secret/shared/internal-ca`.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
    - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
-     explicit allowlist) and Service Token policy (`iris-grafana`, `iris-loom`, `iris-ci`).
+     explicit allowlist) and Service Token policy (`iris-grafana`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
      behind a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel).
    - `grafana.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +

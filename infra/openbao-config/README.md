@@ -10,7 +10,12 @@ signing roles on `https://openbao.oa.dev`.
   - Static and per-cluster ACL policies (`policies/*.hcl`).
   - Primary-cluster Kubernetes auth roles (`auth/kubernetes/role/*`).
   - Remote spoke CKS stateless JWT auth backends and roles (`auth/k8s-<cluster>/*`).
-  - GitHub Actions JWT auth backend and branch/environment roles (`auth/github/*`).
+  - Per-cluster Iris workload-identity EdDSA JWT auth backends (`auth/iris-jwt-<cluster>/*`),
+    split between production clusters (`primaryCluster` + `spokes`, reading
+    `secret/tasks/users/<email>/*` and `secret/tasks/teams/research/*`) and isolated
+    smoke clusters (`smokeClusters`, restricted strictly to
+    `secret/tasks/users/<email>/smoke/*` and `secret/tasks/teams/smoke/*`, with no
+    spoke CKS auth, CoreWeave WIF OIDC, or production secret access).
   - Human OIDC login roles (`auth/oidc/role/{operator,human-s3}`).
   - OpenBao Identity OIDC config, `coreweave` signing key, and CoreWeave WIF roles.
   - Short-lived PKI signing roles (`pki_int/roles/*`, `pki_pg_client/roles/*`).
@@ -40,6 +45,44 @@ export VAULT_TOKEN="$(bao print token)"
 export AWS_ENDPOINT_URL_S3="https://cwobject.com"
 export AWS_REGION="us-east-02a"
 export PULUMI_CONFIG_PASSPHRASE="$(bao kv get -field=passphrase secret/marin/pulumi)"
+
+pulumi -C infra/openbao-config preview --stack cw-us-east-02a --diff
+pulumi -C infra/openbao-config up --stack cw-us-east-02a
+```
+
+## Adopting or Replacing an Existing Iris JWT Mount
+
+If an `auth/iris-jwt-<cluster>` mount already exists outside Pulumi, `pulumi up`
+fails with a path-in-use error until the mount is replaced or imported.
+
+Because Iris JWT auth mounts are stateless, the cleanest path for a smoke
+cluster is to disable the pre-existing mount (dropping any stale group aliases
+attached to its old accessor), delete any non-Pulumi policy or group, and let
+Pulumi recreate the mount cleanly:
+
+```bash
+CLUSTER="<cluster>"
+bao auth disable "iris-jwt-${CLUSTER}"
+pulumi -C infra/openbao-config preview --stack cw-us-east-02a --diff
+pulumi -C infra/openbao-config up --stack cw-us-east-02a
+```
+
+To adopt an existing mount in place instead of recreating it, import the JWT
+auth backend and `iris-task` role, apply, and remove any non-Pulumi policies or
+team groups left on that mount accessor:
+
+```bash
+CLUSTER="<cluster>"
+PARENT_URN="urn:pulumi:cw-us-east-02a::marin-openbao-config::marin:openbao:ConfigStack::openbao-config"
+PROVIDER_URN="openbao=urn:pulumi:cw-us-east-02a::marin-openbao-config::pulumi:providers:vault::openbao"
+
+pulumi -C infra/openbao-config import --stack cw-us-east-02a \
+  --parent "${PARENT_URN}" --provider "${PROVIDER_URN}" \
+  vault:jwt/authBackend:AuthBackend "jwt-backend-iris-jwt-${CLUSTER}" "iris-jwt-${CLUSTER}"
+
+pulumi -C infra/openbao-config import --stack cw-us-east-02a \
+  --parent "${PARENT_URN}" --provider "${PROVIDER_URN}" \
+  vault:jwt/authBackendRole:AuthBackendRole "jwt-role-iris-jwt-${CLUSTER}-iris-task" "auth/iris-jwt-${CLUSTER}/role/iris-task"
 
 pulumi -C infra/openbao-config preview --stack cw-us-east-02a --diff
 pulumi -C infra/openbao-config up --stack cw-us-east-02a

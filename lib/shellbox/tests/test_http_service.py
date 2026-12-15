@@ -123,7 +123,7 @@ def test_http_capability_serves_concurrent_requests_and_hides_provider_errors(ca
     asyncio.run(check())
 
 
-def test_forwarded_posts_carry_host_extra_body_over_the_guest_value():
+def test_forwarded_posts_apply_host_body_rewriter_over_the_guest_value():
     received = []
 
     async def upstream(request: HttpRequest) -> HttpResponse:
@@ -142,7 +142,10 @@ def test_forwarded_posts_carry_host_extra_body_over_the_guest_value():
                 routes={"/v1/chat/completions": "/chat/completions"},
                 headers={"Content-Type": "application/json"},
                 timeout=10,
-                extra_body={"provider": {"only": ["together"], "allow_fallbacks": False}},
+                rewrite_body=lambda _path, body: {
+                    **body,
+                    "provider": {"only": ["together"], "allow_fallbacks": False},
+                },
             ),
             httpx.AsyncClient(trust_env=False) as client,
         ):
@@ -556,3 +559,30 @@ def test_denied_container_relay_limits_host_authority_and_reclaims_listener(tmp_
 
     with socket.create_server(("127.0.0.1", 0)) as listener:
         asyncio.run(check(listener.getsockname()[1]))
+
+
+def test_http_capability_applies_custom_request_timeout():
+    async def check():
+        machine = ProcessMachine()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def blocked_handler(_request):
+            started.set()
+            await release.wait()
+            return HttpResponse(200, b'{"ok":true}')
+
+        try:
+            async with (
+                asyncio.TaskGroup() as service_tasks,
+                serve_http(
+                    machine, blocked_handler, port=available_port(), task_group=service_tasks, request_timeout=0.1
+                ) as url,
+            ):
+                async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+                    timed_out = await client.get(url)
+                assert started.is_set()
+                assert timed_out.status_code in {502, 504}
+        finally:
+            release.set()
+
+    asyncio.run(check())

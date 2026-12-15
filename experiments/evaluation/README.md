@@ -220,10 +220,10 @@ a `ModelConfig`. The returned `EvaluationResult.results_paths` lists
 the FineStore archives. Downstream steps should consume that result instead of
 rebuilding paths.
 
-When a checkpoint pipeline itself runs on Iris, submit its parent with
-`--container-profile CONTAINER_PROFILE_PRIVILEGED`. Curated evaluation groups and
-their isolated grader workers inherit this profile; Iris forbids a default task
-from elevating a child to it.
+Bubblewrap evaluation workers run under Iris's non-elevated
+`CONTAINER_PROFILE_USERNS` profile, which requires a Kubernetes cluster (Docker
+workers reject `USERNS`). Parent checkpoint pipelines run under the default
+profile.
 
 Evaluation workers create their environment with the Iris task image's
 `/usr/local/bin/python3.12`. Shellbox requires its Linux namespace and pidfd APIs;
