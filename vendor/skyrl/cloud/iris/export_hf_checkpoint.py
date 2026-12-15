@@ -441,10 +441,6 @@ def _run_levanter_export(spec: ExportJobSpec) -> None:
     )
 
 
-def _cpu_cluster_config(spec: ExportJobSpec) -> str:
-    return spec.cluster_config or str(resolve_cluster_config(spec.target_cluster or spec.cluster, dirs=IRIS_CLUSTER_CONFIG_DIRS))
-
-
 def _submit_cpu_job(
     spec: ExportJobSpec, *, name: str, source: str, entrypoint: Entrypoint, resources: ResourceSpec,
     environment: EnvironmentSpec,
@@ -452,7 +448,9 @@ def _submit_cpu_job(
     workspace = find_project_root(PROJECT_ROOT)
     if workspace is None:
         raise RuntimeError("Checkpoint export requires a Marin checkout")
-    cluster_path = _cpu_cluster_config(spec)
+    cluster_path = spec.cluster_config or str(
+        resolve_cluster_config(spec.target_cluster or spec.cluster, dirs=IRIS_CLUSTER_CONFIG_DIRS)
+    )
     scheme = urlsplit(source).scheme
     coreweave = scheme in ("s3", "gs") and load_config(cluster_path).platform.coreweave is not None
     if scheme == "s3" and not coreweave:
