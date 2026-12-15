@@ -125,7 +125,7 @@ class Replay:
     limit: int
     waits: dict[int, list[int]]
     events: list[tuple[int, str, int, int]]
-    estimated: int
+    estimated: dict[int, int]
     excluded: int
     stale: list[int]
 
@@ -134,6 +134,7 @@ def replay(groups: list[Group], config: Settings, records: list[dict], excluded:
     """Prefer the trainer's batch IDs. Estimate missing assignments in family completion order."""
     waits = {}
     decisions = {}
+    unmatched = Counter()
     for row in records:
         attributes = json.loads(row["attributes_json"])
         body = json.loads(row["body_json"])
@@ -144,15 +145,18 @@ def replay(groups: list[Group], config: Settings, records: list[dict], excluded:
             waits[step] = [body["started_unix_ms"], body["finished_unix_ms"]]
         else:
             key = body["uid"], body["rollout_policy_step"]
+            outcome, batch = attributes["disposition"], body["batch_id"]
+            if outcome == "consumed":
+                unmatched[batch] += 1
             # A repeated uid at the same policy has no unambiguous archive join.
-            decisions[key] = (attributes["disposition"], body["batch_id"]) if key not in decisions else None
+            decisions[key] = (outcome, batch) if key not in decisions else None
     if not waits or sorted(waits) != list(range(1, len(waits) + 1)):
         return Unavailable("A continuous history of trainer waits from step 1 is unavailable.")
 
     counts = Counter()
     events = []
     stale = []
-    estimated = 0
+    estimated = Counter()
     occurrences = Counter((g.uid, g.policy) for g in groups)
     pending = []
     for group in groups:
@@ -171,27 +175,34 @@ def replay(groups: list[Group], config: Settings, records: list[dict], excluded:
         if outcome == "stale":
             stale.append(group.finished)
         if outcome == "consumed":
+            unmatched[batch] -= 1
             counts[group.family, batch] += 1
-            events.append((group.finished, group.family, group.policy, batch))
+            # Worker and trainer clocks can disagree. A selected group arrived by the end of its wait.
+            arrived = min(group.finished, waits[batch][1]) if batch in waits else group.finished
+            events.append((arrived, group.family, group.policy, batch))
 
-    # Reserve recorded assignments before filling gaps in completion order.
+    # A missing selected group has no known family. Leave its batch incomplete until it arrives.
     next_batch = dict.fromkeys(config.quotas, 1)
     for group in pending:
         family = group.family
         batch = max(next_batch[family], group.policy)
-        while counts[family, batch] >= config.quotas[family] or (batch in waits and group.finished > waits[batch][1]):
+        while (
+            unmatched[batch]
+            or counts[family, batch] >= config.quotas[family]
+            or (batch in waits and group.finished > waits[batch][1])
+        ):
             batch += 1
         next_batch[family] = batch
         if batch - group.policy > config.limit:
             excluded += 1
             continue
-        estimated += 1
+        estimated[batch] += 1
         counts[family, batch] += 1
         events.append((group.finished, family, group.policy, batch))
 
     if not events:
         return Unavailable("No complete groups match the training panel and quotas.")
-    return Replay(config.quotas, config.limit, waits, sorted(events), estimated, excluded, stale)
+    return Replay(config.quotas, config.limit, waits, sorted(events), dict(estimated), excluded, stale)
 
 
 class ArchiveReplay(rollouts.ArchiveTables):

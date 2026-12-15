@@ -59,8 +59,9 @@ function useBufferHistory(resolved, date, read, paused) {
   }, true);
 
   function refresh() {
-    // Revisit missed ordinals on demand. Routine polls only overlap the tail.
-    if (history?.repairFrom != null) cache.current.through = history.repairFrom;
+    // Revisit missed snapshots or request the complete trainer history for archive replay.
+    if (cache.current.revision) cache.current = { end: cache.current.end };
+    else if (history?.repairFrom != null) cache.current.through = history.repairFrom;
     setChecked(null);
     setReload((n) => n + 1);
   }
@@ -82,6 +83,8 @@ export default function BufferReplay({ resolved, date, read }) {
     steps?.find((entry) => (entry.take ?? entry.wait).time_ms >= time) ?? steps?.at(-1);
   const summary = counts(frame);
   const selection = counts(focused?.take);
+  const estimated = archive?.estimated[focused?.step];
+  const estimatedTotal = useMemo(() => archive && Object.values(archive.estimated).reduce((a, b) => a + b, 0), [archive]);
 
   useEffect(() => {
     if (!playing) return;
@@ -145,10 +148,10 @@ export default function BufferReplay({ resolved, date, read }) {
                 <button key={key} aria-pressed={!!focused[key] && frame === focused[key]} disabled={!focused[key]}
                   onClick={() => jump(focused[key])}>{label}</button>)}
             </div>
-            <strong>{selection
-              ? 'Step ' + focused.step + ' takes ' + selection.quota + ' groups · ' +
-                selection.total + ' → ' + counts(focused.after).total
-              : 'Selection unavailable'}</strong>
+            <strong>{selection ? <>
+              Step {focused.step} takes {selection.quota} groups · {selection.total} → {counts(focused.after).total}
+              {estimated ? ' · ' + estimated + ' estimated' : ''}
+            </> : 'Selection unavailable'}</strong>
           </div>}
         </section>
         {summary ? <Breakdown frame={frame} summary={summary} /> :
@@ -158,7 +161,7 @@ export default function BufferReplay({ resolved, date, read }) {
         <footer>
           {!!(gaps || restarts) && <p>Gaps or incomplete readings · {gaps} &nbsp; Restarts · {restarts}</p>}
           {archive && <p>Arrival uses the last response finish. Selection uses the end of the trainer wait.
-            {' '}{archive.estimated} groups lack a batch record and use family completion order.
+            {' '}Hublot estimates {estimatedTotal} batch assignments in family completion order.
             {' '}Incomplete or unmatched groups excluded · {archive.excluded}. Unfinished work is unavailable.</p>}
           <p>Age counts updates from dispatch to the next batch. Stale drops so far · {frame?.stale ?? '—'}.
             {!archive && ' Leased groups include work waiting to start.'}</p>

@@ -884,7 +884,10 @@ def hublot_api(
                     return None
             else:
                 config = previous.config
-            since = max(window.start, previous.through - BUFFER_OVERLAP_MS) if previous else window.start
+            # A fresh load or manual refresh also checks for late decisions outside the polling window.
+            since = window.start
+            if previous and revision:
+                since = max(since, previous.through - BUFFER_OVERLAP_MS)
             with finelog_reader() as read:
                 history = read(
                     queries.buffer_history_sql(execution, Window(since, window.end), BUFFER_HISTORY_LIMIT),
@@ -911,7 +914,7 @@ def hublot_api(
         if isinstance(index, JSONResponse):
             return index
         if revision == index.revision:
-            return JSONResponse({"state": "unchanged"}, headers=NO_STORE)
+            return JSONResponse({"state": "unchanged", "revision": index.revision}, headers=NO_STORE)
         return _window_response({"state": "ready", "revision": index.revision, **asdict(index.result)})
 
     @api.get("/window")

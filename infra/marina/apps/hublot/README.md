@@ -43,10 +43,10 @@ With buffer snapshots, the pane shows the last reading at the cursor and leaves
 gaps between missing readings. On older rolling runs Hublot estimates arrivals
 from the final retry of each response and selections from the trainer waits.
 It reads the quotas from startup logs and the family column from a versioned
-training panel. It uses the trainer’s batch IDs where available and estimates
-other assignments in completion order. Grading, rejected groups and delayed
-archive writes can change these estimates. Runs without enough data show
-what is missing.
+training panel. Each step shows how many batch assignments Hublot estimated
+from completion order when trainer records were missing. If the trainer
+selected a group that the archive lacks, the selection stays unavailable.
+Choose **Check latest** or **Return to live** to pick up late records.
 
 ## Rollouts
 

@@ -49,7 +49,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.task_errors import ErrorCategory, RetryDisposition
 from rigging.timing import Duration, ExponentialBackoff
 
-from infra.marina.apps.hublot.backend import app, queries, rollout_buffer, rollouts
+from infra.marina.apps.hublot.backend import app, queries, rollouts
 
 HOUR_MS = 3_600_000
 NOW = int(time()) * 1_000
@@ -1262,20 +1262,20 @@ def test_phase_view_opens_if_step_history_exceeds_the_record_limit(
 def test_buffer_pages_cover_same_millisecond_and_late_readings(
     api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(rollout_buffer, "BUFFER_PAGE_SIZE", 1)
+    monkeypatch.setattr(app, "BUFFER_PAGE_SIZE", 1)
     run = api.get("/run", params={"run": "iris:fixture"}).json()["run"]["id"]
     params = {"run": run, "from": START, "to": RUN_END + 1}
     first = Telemetry(END, "rollout_buffer_snapshot", "{}", '{"ordinal":1}')
     telemetry.write([first, replace(first, job_id="other"), replace(first, body_json='{"ordinal":3}')])
     telemetry.flush(timeout=10)
-    rows = []
+    pages = []
     while True:
         page = api.get("/buffer", params=params).json()
-        rows.extend(json.loads(row)["ordinal"] for row in page["rows"])
+        pages.append([json.loads(row)["ordinal"] for row in page["rows"]])
         if not page["next"]:
             break
         params["cursor"] = page["next"]
-    assert rows == [1, 3]
+    assert pages == [[1], [3], []]
     assert page["ended"]
     telemetry.write([replace(first, timestamp_ms=END + 2, body_json='{"ordinal":2}')])
     telemetry.flush(timeout=10)
@@ -1334,13 +1334,20 @@ def test_archive_buffer_uses_quota_family_final_retry_and_actual_batch(
                 attempt("b", 1, 0, 15),
                 attempt("b", 1, 1, 16),
                 attempt("c", 1, 0, 18),
-                attempt("c", 1, 1, 19),
                 attempt("d", 1, 0, 21),
                 attempt("d", 1, 1, 22),
-                attempt("e", 0, 0, 24),
             ],
             {},
         )
+
+    def disposition(uid: str, kind: str) -> Telemetry:
+        return Telemetry(
+            END,
+            "rollout_group_disposition",
+            json.dumps(dict(disposition=kind, source="shared")),
+            json.dumps(dict(uid=uid, rollout_policy_step=1, batch_id=1)),
+        )
+
     telemetry.write(
         [
             Telemetry(
@@ -1349,27 +1356,30 @@ def test_archive_buffer_uses_quota_family_final_retry_and_actual_batch(
                 '{"phase":"rollout_wait","outcome":"success","step":"1"}',
                 json.dumps(dict(started_unix_ms=START, finished_unix_ms=END)),
             ),
-            *[
-                Telemetry(
-                    END,
-                    "rollout_group_disposition",
-                    json.dumps(dict(disposition=kind, source="shared")),
-                    json.dumps(dict(uid=uid, rollout_policy_step=1, batch_id=1)),
-                )
-                for uid, kind in [("a", "consumed"), ("c", "consumed"), ("d", "stale")]
-            ],
+            disposition("a", "consumed"),
+            disposition("d", "stale"),
         ]
     )
     telemetry.flush(timeout=10)
     resolved = api.get("/run", params={"run": "iris:fixture"}).json()
     params = {"run": resolved["run"]["id"], **resolved["window"]}
-    data = api.get("/buffer-archive", params=params).json()
-    assert data["events"] == [[START + 16, "fast", 1, 2], [START + 19, "fast", 1, 1], [START + 30, "slow", 1, 1]]
-    assert data["excluded"] == 1 and data["stale"] == [START + 22]
-    params["revision"] = data["revision"]
-    assert api.get("/buffer-archive", params=params).json()["state"] == "unchanged"
+    initial = api.get("/buffer-archive", params=params).json()
+    assert initial["events"] == [[START + 16, "fast", 1, 1], [START + 30, "slow", 1, 1]]
+    assert initial["estimated"] == {"1": 1}
+    assert initial["excluded"] == 1 and initial["stale"] == [START + 22]
+
+    # A delayed trainer record identifies c as the choice, but c is still missing a response.
+    telemetry.write([disposition("c", "consumed")])
+    telemetry.flush(timeout=10)
+    poll = api.get("/buffer-archive", params={**params, "revision": initial["revision"]}).json()
+    assert poll == {"state": "unchanged", "revision": initial["revision"]}
+    refreshed = api.get("/buffer-archive", params=params).json()
+    assert refreshed["events"] == [[START + 16, "fast", 1, 2], [START + 30, "slow", 1, 1]]
+    assert refreshed["estimated"] == {"2": 1}
+
+    # The worker clock puts the final response one millisecond after the trainer took the batch.
     with closing(RolloutLog(ARCHIVE)) as store:
-        store.write([attempt("e", 0, 1, 44)], {})
-    updated = api.get("/buffer-archive", params=params).json()
-    assert updated["events"] == data["events"] + [[START + 44, "slow", 1, 2]]
+        store.write([attempt("c", 1, 1, END - START + 1)], {})
+    updated = api.get("/buffer-archive", params={**params, "revision": refreshed["revision"]}).json()
+    assert updated["events"] == refreshed["events"] + [[END, "fast", 1, 1]]
     assert updated["excluded"] == 0
