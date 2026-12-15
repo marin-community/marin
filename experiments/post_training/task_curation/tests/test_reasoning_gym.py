@@ -113,7 +113,7 @@ def test_tasktrove_keeps_tasks_with_repaired_scorers(task_name):
 
 
 def test_tasktrove_drops_propositional_logic_rows():
-    # Owner decision on #11653: drop propositional_logic; most generated puzzles have redundant or
+    # propositional_logic rows are dropped from the pools: most generated puzzles have redundant or
     # contradictory premises, so a valid conclusion cannot be graded.
     entry = reasoning_gym.create_dataset("propositional_logic", size=1, seed=42)[0]
     result = convert_row(RECIPES["tasktrove-reasoning-gym"], tasktrove_archive(entry=entry))

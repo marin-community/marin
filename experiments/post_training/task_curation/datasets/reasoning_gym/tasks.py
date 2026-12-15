@@ -57,7 +57,12 @@ from taskcompendium.pipeline.models import (
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.modes.extract import extract_markdown_answer
-from verifyit.modes.reasoning_gym_scorers import PYTHON_COMMENT, TASK_SOLVING_CLASSES
+from verifyit.modes.reasoning_gym_scorers import (
+    DROPPED_DATASETS,
+    DROPPED_TASK_REASON,
+    PYTHON_COMMENT,
+    TASK_SOLVING_CLASSES,
+)
 from verifyit.spec import DEFAULT_OUTPUT, ReasoningGymSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
@@ -348,17 +353,12 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
     dataset = metadata.get("source_dataset") if isinstance(metadata, dict) else None
     if not isinstance(dataset, str) or not dataset:
         return unsupported("missing_scorer", "metadata.source_dataset is required")
-    if dataset == "propositional_logic":
-        return unsupported(
-            "dropped_task",
-            "propositional_logic rows are dropped: most generated puzzles have redundant or contradictory premises",
-        )
+    if dataset in DROPPED_DATASETS:
+        return unsupported("dropped_task", DROPPED_TASK_REASON)
     if not isinstance(data.get("answer"), str) or not data["answer"].strip():
         return source_defect("invalid_entry", "Entry answer must be a string")
-    reference = data.get("answer")
-    if reference is not None:
-        # The grader scores only the Markdown answer section of a reply that has one.
-        reference = extract_markdown_answer(reference) or reference
+    # The grader scores only the Markdown answer section of a reply that has one.
+    reference = extract_markdown_answer(data["answer"]) or data["answer"]
     if rejection := _task_solving_reference_defect(dataset, reference):
         return rejection
     package = verifyit_package(

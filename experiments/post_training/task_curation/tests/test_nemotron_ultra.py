@@ -263,7 +263,7 @@ def test_reasoning_gym_keeps_tasks_with_repaired_scorers(task_name):
 
 
 def test_reasoning_gym_drops_propositional_logic_rows():
-    # Owner decision on #11653: drop propositional_logic; most generated puzzles have redundant or
+    # propositional_logic rows are dropped from the pools: most generated puzzles have redundant or
     # contradictory premises, so a valid conclusion cannot be graded.
     path = "ultra_sft_step3200_reasoning_gym"
     result = convert_row(

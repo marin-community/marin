@@ -67,6 +67,7 @@ from verifyit.candidate import grade_candidate
 from verifyit.grade import InvalidTask, Status, positive_candidate
 from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_ifeval import resolve_checks
+from verifyit.modes.reasoning_gym_scorers import DROPPED_DATASETS, DROPPED_TASK_REASON
 from verifyit.spec import (
     DEFAULT_OUTPUT,
     RUBRIC_CHECKLIST,
@@ -438,11 +439,8 @@ def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> Normalized
     dataset = metadata.get("source_dataset") if isinstance(metadata, dict) else None
     if not isinstance(dataset, str) or not dataset:
         return source_defect("invalid_reasoning_gym_metadata", "A Reasoning Gym entry must name its source dataset")
-    if dataset == "propositional_logic":
-        return unsupported(
-            "dropped_task",
-            "propositional_logic rows are dropped: most generated puzzles have redundant or contradictory premises",
-        )
+    if dataset in DROPPED_DATASETS:
+        return unsupported("dropped_task", DROPPED_TASK_REASON)
     normalized = _scored(row, request, REASONING_GYM_GRADE, context)
     task = normalized.task.model_copy(update={"answer_format": reasoning_gym_answer_format(dataset)})
     return replace(normalized, task=task)
