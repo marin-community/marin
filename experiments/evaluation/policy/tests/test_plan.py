@@ -3,22 +3,42 @@
 
 """Policy planning checks compatibility, builds stable run IDs, and decides launch actions."""
 
+import json
 import subprocess
 import threading
 import time
 from dataclasses import replace
 from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
 from evalrecords.policy_runs import PolicyRunId, Verdict
-from evalrecords.records import RunStatus, ServingParams, read_record
+from evalrecords.records import EvaluationSelection, RunStatus, ServingParams, TaskMachineSettings, read_record
+from evalrecords.rollout_results import terminal_attempts
+from finestore.reader import ReadView
+from fray.local_backend import LocalClient
+from marin.evaluation import dataset_evaluator, task_worker
 from marin.evaluation import runner as evaluation_runner
 from marin.evaluation.runner import _record, run_evaluation_steps
 from marin.execution.step_status import StatusFile
 from marin.inference import vllm_backend
+from marin.inference.types import InferenceBackendState
+from marin.rollouts.evaluation import EvaluationInfrastructureError
 from rigging.filesystem.step_status import STATUS_RUNNING
+from shellbox.machine import Backend
+from taskcompendium.convert.answers import exact_answer_task
+from taskcompendium.evaluation.corpus import chat_item
+from taskcompendium.evaluation.spec import EvaluationProtocol, Metric, MetricKind, Sampling, SummaryKind, TrialPolicy
+from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
+from taskcompendium.pipeline.models import IntendedUse, RawRow, SourceRecipe
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import PreTrainedTokenizerFast
+from zephyr.context import ZephyrContext
 
+from experiments.evaluation import launch as evaluation_launch
 from experiments.evaluation.launch import build_evaluation_steps
 from experiments.evaluation.policy.identity import CheckoutState, current_checkout
 from experiments.evaluation.policy.plan import (
@@ -32,6 +52,7 @@ from experiments.evaluation.policy.plan import (
     select_evaluations,
     server_groups,
 )
+from experiments.evaluation.policy.schema import ComplianceThresholds
 from experiments.evaluation.policy.tests.support import (
     EVALUATIONS,
     HEAD_CHECKOUT,
@@ -45,6 +66,212 @@ from experiments.evaluation.policy.tests.support import (
     write_policy_record,
 )
 from experiments.evaluation.policy.verify import check_record, newest_compliant
+
+
+def _convert_exact_red(row: RawRow, _context: ConversionContext):
+    return exact_answer_task(row, prompt=row.data["question"], answers=("red",), ignore_case=False).model_copy(
+        update={"tags": ("eval",)}
+    )
+
+
+def _publish_four_item_corpus(tmp_path) -> str:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "rows.jsonl").write_text("".join(json.dumps({"question": f"p{i}"}) + "\n" for i in range(4)))
+    recipe = SourceRecipe(
+        name="colors",
+        version="1",
+        source=SourceFiles("colors", "pinned", ("rows.jsonl",), SourceFormat.JSONL),
+        convert=_convert_exact_red,
+        rubric=None,
+        controls=None,
+        intended_use=IntendedUse.EVAL,
+    )
+    protocol = EvaluationProtocol(
+        benchmark="colors",
+        version="1",
+        operation="chat_generation",
+        sampling=Sampling(temperature=0, top_p=None, top_k=None, max_tokens=8, stop=(), chat_template_kwargs={}),
+        trials=TrialPolicy(count=1, seed=None),
+        metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
+        primary_metric="accuracy",
+        summary=SummaryKind.MEAN,
+    )
+    output = tmp_path / "corpus"
+    client = LocalClient()
+    try:
+        with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
+            publish_evaluation_corpus(
+                recipe, protocol, partial(chat_item, response_selection="combine"), context, str(source), str(output)
+            )
+    finally:
+        client.shutdown()
+    return str(output)
+
+
+@pytest.mark.parametrize(
+    ("chat_cap", "agent_cap", "sealed_eval", "rejected_eval"),
+    [
+        (0.25, 0.10, "math500", "ds-1000-local"),
+        (0.10, 0.25, "ds-1000-local", "math500"),
+    ],
+    ids=["chat-tolerant-agent-strict", "agent-tolerant-chat-strict"],
+)
+def test_plan_launch_enforces_chat_and_agent_infra_limits_without_changing_inputs_digest(
+    qwen, tmp_path, monkeypatch, chat_cap, agent_cap, sealed_eval, rejected_eval
+):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    tokenizer_dir = tmp_path / "tokenizer"
+    PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({"<bos>": 0, "<eos>": 1, "a": 2}, unk_token="<eos>")),
+        bos_token="<bos>",
+        eos_token="<eos>",
+        chat_template="{% for message in messages %}{{ message['content'] }}{% endfor %}",
+    ).save_pretrained(tokenizer_dir)
+    model = replace(qwen, tokenizer=str(tokenizer_dir))
+    records = str(tmp_path / "records")
+    agent_local = with_run_overrides(
+        EVALUATIONS["ds-1000-local"], task_machine=TaskMachineSettings(backend=Backend.LOCAL)
+    )
+    base_policy = replace(
+        POLICY,
+        evaluations=tuple(agent_local if e.name == "ds-1000-local" else e for e in POLICY.evaluations),
+    )
+    policy = replace(
+        base_policy,
+        thresholds=ComplianceThresholds(
+            max_chat_infra_failure_fraction=chat_cap,
+            max_agent_infra_failure_fraction=agent_cap,
+        ),
+    )
+    strict_planned = plan_for(model, {"math500", "ds-1000-local"}, records_prefix=records, policy=base_policy)
+    tolerant_planned = plan_for(model, {"math500", "ds-1000-local"}, records_prefix=records, policy=policy)
+    assert strict_planned["math500"].inputs_digest == tolerant_planned["math500"].inputs_digest
+    assert strict_planned["ds-1000-local"].inputs_digest == tolerant_planned["ds-1000-local"].inputs_digest
+
+    corpus = _publish_four_item_corpus(tmp_path)
+    monkeypatch.setattr(
+        evaluation_launch,
+        "corpus_steps",
+        lambda _selection, _runtime: (SimpleNamespace(lower=lambda: SimpleNamespace(output_path=corpus)),),
+    )
+    monkeypatch.setattr(task_worker.time, "sleep", lambda _seconds: None)
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
+
+    class InlineIrisClient:
+        def submit(self, *, entrypoint, environment, **_kwargs):
+            for name, value in environment.secrets.items():
+                (secrets_dir / name).write_text(value)
+            fn, args, kwargs = entrypoint.resolve()
+
+            class Job:
+                job_id = "/test/eval"
+
+                def wait(self, **_wait_kwargs):
+                    fn(*args, **kwargs)
+
+            return Job()
+
+    monkeypatch.setattr(dataset_evaluator, "iris_ctx", lambda: SimpleNamespace(client=InlineIrisClient()))
+
+    context_window = model.serve.max_model_len
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            payload = json.dumps(
+                {
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": "served-alias",
+                            "object": "model",
+                            "created": 100,
+                            "owned_by": "vllm",
+                            "max_model_len": context_window,
+                        }
+                    ],
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            prompt = body["messages"][-1]["content"]
+            choices = (
+                []
+                if prompt == "p3"
+                else [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}]
+            )
+            payload = json.dumps(
+                {
+                    "id": "resp",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "served-alias",
+                    "choices": choices,
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
+    launch_plan = plan_launch(
+        policy,
+        model,
+        baseline=True,
+        checkout=HEAD_CHECKOUT,
+        evaluations={"math500", "ds-1000-local"},
+        records_prefix=records,
+    )
+    by_name = {
+        evaluation.identity.eval_ref.name: evaluation
+        for batch in launch_plan.batches
+        for evaluation in batch.evaluations
+    }
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        session = SimpleNamespace(
+            model=SimpleNamespace(
+                endpoint=SimpleNamespace(
+                    base_url=f"http://127.0.0.1:{server.server_port}/v1",
+                    api_key="local-key",
+                    model="served-alias",
+                )
+            )
+        )
+        sealed_out = str(tmp_path / f"out-{sealed_eval}")
+        by_name[sealed_eval].executor(session, sealed_out, {}, backend_state=lambda: InferenceBackendState.READY)
+        assert ReadView(sealed_out).is_sealed()
+        assert sorted(row["outcome"] for row in terminal_attempts(ReadView(sealed_out)).values()) == [
+            "graded",
+            "graded",
+            "graded",
+            "infra_error",
+        ]
+
+        rejected_out = str(tmp_path / f"out-{rejected_eval}")
+        with pytest.raises(EvaluationInfrastructureError):
+            by_name[rejected_eval].executor(session, rejected_out, {}, backend_state=lambda: InferenceBackendState.READY)
+        assert not ReadView(rejected_out).is_sealed()
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
 
 
 def test_baseline_below_benchmark_window_requires_exclusion(qwen):
@@ -63,21 +290,95 @@ def test_supplied_model_auto_excludes_incompatible_benchmarks(qwen):
     assert "mrcr-32k" in {evaluation.name for evaluation in selected.evaluations}
 
 
-def test_output_limit_exceeding_context_is_rejected_for_baseline(qwen):
-    target = EVALUATIONS["aime24"]
-    capped = with_run_overrides(target, max_tokens=80_000)
-    policy = replace(POLICY, evaluations=tuple(capped if e is target else e for e in POLICY.evaluations))
-    with pytest.raises(ValueError, match="aime24"):
-        select_evaluations(policy, qwen, baseline=True)
+def test_output_limit_compatibility_mirrors_output_fit(qwen):
+    window = qwen.serve.max_model_len
+    assert window is not None
+
+    # SHRINK benchmarks clamp per item to the served context window, so max_tokens >= context_window is valid.
+    shrink_target = EVALUATIONS["aime24"]
+    shrink_capped = with_run_overrides(shrink_target, max_tokens=window)
+    shrink_policy = replace(
+        POLICY, evaluations=tuple(shrink_capped if e is shrink_target else e for e in POLICY.evaluations)
+    )
+    selected = select_evaluations(shrink_policy, qwen, baseline=True, names={"aime24"})
+    assert [e.name for e in selected.evaluations] == ["aime24"]
+
+    # REQUIRE benchmarks without a per-item output_budget reject caps (or unset caps) that leave no prompt room.
+    require_capped = with_run_overrides(EvaluationSelection(benchmark="genomeqa"), max_tokens=window)
+    require_policy = replace(POLICY, evaluations=(*POLICY.evaluations, require_capped))
+    with pytest.raises(ValueError, match="genomeqa"):
+        select_evaluations(require_policy, qwen, baseline=True, names={"genomeqa"})
+
+    require_unset = EvaluationSelection(benchmark="genomeqa")
+    unset_policy = replace(POLICY, evaluations=(*POLICY.evaluations, require_unset))
+    with pytest.raises(ValueError, match="genomeqa"):
+        select_evaluations(unset_policy, qwen, baseline=True, names={"genomeqa"})
+
+    # A supplied model whose generation.max_gen_toks fits inside the window is compatible with REQUIRE.
+    model_capped = replace(
+        qwen,
+        name="qwen-8k-gen",
+        generation=replace(qwen.generation, max_gen_toks=8_192),
+    )
+    accepted = select_evaluations(require_policy, model_capped, baseline=False, names={"genomeqa"})
+    assert [e.name for e in accepted.evaluations] == ["genomeqa"]
+    assert not accepted.excluded
+
+    # REQUIRE benchmarks with an OutputBudget reject windows below their minimum required output + reserve.
+    graphwalks_policy = replace(POLICY, evaluations=(*POLICY.evaluations, EvaluationSelection(benchmark="graphwalks")))
+    tiny = replace(model_with_window(qwen, 8_192), name="qwen-8k")
+    tiny_selected = select_evaluations(graphwalks_policy, tiny, baseline=False, names={"graphwalks"})
+    assert "graphwalks" in tiny_selected.excluded
+    larger = replace(model_with_window(qwen, 16_384), name="qwen-16k")
+    larger_selected = select_evaluations(graphwalks_policy, larger, baseline=False, names={"graphwalks"})
+    assert [e.name for e in larger_selected.evaluations] == ["graphwalks"]
 
 
-def test_server_groups_split_only_on_distinct_judge_keys():
+def test_server_groups_split_agent_workloads_and_distinct_judge_keys():
     other_key = with_run_overrides(EVALUATIONS["olympiadbench"], judge_api_key=("env:OTHER",))
+    agent_with_key = with_run_overrides(EVALUATIONS["ds-1000-local"], judge_api_key=("env:AGENT",))
+    agent_other_key = with_run_overrides(EVALUATIONS["bfclparity-pi"], judge_api_key=("env:OTHER",))
     groups = {
-        tuple(evaluation.name for evaluation in group)
-        for group in server_groups([EVALUATIONS["gsm8k-0shot"], EVALUATIONS["financebench"], other_key])
+        (group.agent, tuple(evaluation.name for evaluation in group.evaluations))
+        for group in server_groups(
+            [
+                EVALUATIONS["gsm8k-0shot"],
+                EVALUATIONS["financebench"],
+                other_key,
+                EVALUATIONS["swebench-verified"],
+                agent_with_key,
+                agent_other_key,
+            ],
+            agent_evaluations={"swebench-verified", "ds-1000-local", "bfclparity-pi"},
+        )
     }
-    assert groups == {("gsm8k-0shot", "financebench"), ("olympiadbench",)}
+    assert groups == {
+        (False, ("gsm8k-0shot", "financebench")),
+        (False, ("olympiadbench",)),
+        (True, ("swebench-verified", "ds-1000-local")),
+        (True, ("bfclparity-pi",)),
+    }
+
+
+def test_plan_launch_separates_agent_and_non_agent_servers_with_distinct_concurrency(qwen, tmp_path):
+    records = str(tmp_path / "records")
+    policy = replace(POLICY, evaluations_per_server=5, agent_evaluations_per_server=3)
+    launch_plan = plan_launch(
+        policy,
+        qwen,
+        baseline=True,
+        checkout=HEAD_CHECKOUT,
+        evaluations={"math500", "gsm8k-0shot", "swebench-verified", "ds-1000-local"},
+        records_prefix=records,
+    )
+    by_evals = {
+        frozenset(evaluation.identity.eval_ref.name for evaluation in batch.evaluations): batch.max_concurrent
+        for batch in launch_plan.batches
+    }
+    assert by_evals == {
+        frozenset({"math500", "gsm8k-0shot"}): 5,
+        frozenset({"swebench-verified", "ds-1000-local"}): 3,
+    }
 
 
 def test_run_id_round_trips_clean_and_dirty_checkouts():
