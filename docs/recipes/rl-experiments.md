@@ -61,10 +61,11 @@ also covers a single-turn comparison without Daytona.
 uv run python -m experiments.post_training.mochi_rl --preset train-long-levanter --version dev --plan
 ```
 
-The two Levanter presets run 200 updates and keep the latest two native checkpoints
-in durable run output. They save every five updates and at training end, with HF export
-disabled. To recover after interruption, repeat the same launch from the same checkout
-and login after the previous attempt stops. Keep the layout and settings unchanged.
+The two Levanter presets run 200 updates. They save native checkpoints in durable
+run output every five updates and at training end. Training keeps the two most recent
+complete checkpoints. A successful run retains the latest one. HF export stays off.
+To recover after interruption, repeat the same launch from the same checkout and
+login after the previous attempt stops. Keep the layout and settings unchanged.
 
 EvalLite scores the initial policy and every tenth update. Levanter pauses new training
 dispatch and holds the evaluated weights fixed while active rollouts finish alongside
