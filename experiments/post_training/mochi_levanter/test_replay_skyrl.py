@@ -563,7 +563,8 @@ def test_evaluation_controls_pending_and_new_training_requests(driver, overlap, 
 def test_incomplete_upload_does_not_displace_a_recoverable_checkpoint(driver, tmp_path):
     driver.cfg.trainer.ckpt_path = str(tmp_path)
     driver.cfg.trainer.max_ckpts_to_keep = 2
-    driver.cfg.trainer.checkpoint_keep_every = 6
+    with open_dict(driver.cfg.trainer):
+        driver.cfg.trainer.checkpoint_keep_every = 6
     for step in (3, 4, 6, 10, 15, 20):
         path = tmp_path / f"global_step_{step}"
         path.mkdir()
