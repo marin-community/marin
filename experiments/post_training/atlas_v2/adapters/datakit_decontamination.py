@@ -125,13 +125,16 @@ class DatakitDecontaminator:
         return hits
 
 
-def open_datakit_decontaminator(
-    *, keys_artifact: str, storage_root: str, text_field: str
-) -> DatakitDecontaminator:
+def open_datakit_decontaminator(*, keys_artifact: str, storage_root: str, text_field: str) -> DatakitDecontaminator:
     """Validate the regional production artifacts before ingesting any source."""
     prefix = StoragePath(DATAKIT_REGION_PREFIX)
     context = get_iris_ctx()
-    if context is None or context.task_attempt is None or context.client is None or StoragePath(marin_prefix()) != prefix:
+    if (
+        context is None
+        or context.task_attempt is None
+        or context.client is None
+        or StoragePath(marin_prefix()) != prefix
+    ):
         raise ValueError(f"Atlas Datakit decontamination requires an Iris worker in {DATAKIT_CLUSTER}")
     if not all(StoragePath(path).is_relative_to(prefix) for path in (storage_root, keys_artifact)):
         raise ValueError(f"Atlas storage and Datakit keys must be under {prefix}")

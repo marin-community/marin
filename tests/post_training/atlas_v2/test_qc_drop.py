@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from click import BadParameter
 from click.testing import CliRunner
 from taskcompendium.task_key import format_task_key
 
@@ -100,7 +101,7 @@ def _seed_available_source(
     return src, deps
 
 
-def test_task_key_join_and_round_trip_validation(tmp_path: Path) -> None:
+def test_task_key_join_and_round_trip_validation() -> None:
     """compute_qc_drop_keys joins strictly by canonical TaskKey and rejects malformed keys."""
     rows = _panel_rows(
         SRC,
@@ -633,6 +634,8 @@ def test_qc_drop_commit_sha_avoids_git(
 
 
 def test_qc_drop_reports_unsupported_database_uri() -> None:
-    result = CliRunner().invoke(cli, ["qc-drop", "--dsn", "marina://rl_data_catalog", "--source", "demo/source"])
-    assert result.exit_code == 2
-    assert "Atlas accepts a PostgreSQL DSN or a local SQLite path" in result.output
+    result = CliRunner().invoke(
+        cli, ["qc-drop", "--dsn", "marina://rl_data_catalog", "--source", "demo/source"], standalone_mode=False
+    )
+    assert isinstance(result.exception, BadParameter)
+    assert result.exception.param_hint == "--dsn"

@@ -112,7 +112,9 @@ def test_datakit_scores_candidates_and_refreshes_receipt_on_column_change(
             assert receipt.output_ref["exclusion_reason"] == "contamination-risk"
         else:
             assert outcome.final_status == SourceStatus.AVAILABLE
-            rows = store.read_parquet_verified(receipt.output_ref["remediated_uri"], receipt.output_ref["remediated_sha256"])
+            rows = store.read_parquet_verified(
+                receipt.output_ref["remediated_uri"], receipt.output_ref["remediated_sha256"]
+            )
             assert {row["task_id"] for row in rows} == {"low", "clean"}
 
         revised_deps = replace(deps, decontaminator=replace(local_datakit, text_field="reference_solution"))

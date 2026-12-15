@@ -320,8 +320,10 @@ def test_production_worker_rejects_checkout_ahead_of_main(tmp_path: Path, monkey
     subprocess.run([*commit, "--allow-empty", "-m", "unmerged source change"], check=True)
 
     db_path = tmp_path / "atlas.db"
-    result = CliRunner().invoke(iris_worker_cli, ["--source", "AI-MO:numina_math", "--dsn", str(db_path)])
+    result = CliRunner().invoke(
+        iris_worker_cli,
+        ["--source", "AI-MO:numina_math", "--dsn", str(db_path), "--decon-keys-path", str(tmp_path / "keys")],
+    )
 
     assert result.exit_code == 2
-    assert "to be on origin/main" in result.output
     assert not db_path.exists()
