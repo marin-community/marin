@@ -475,7 +475,7 @@ class TaskRolloutWorker:
         self.judge_connection = judge_connection
         self.training_machines = machines
         self.evaluation_machines = machines if evaluation_machines is None else evaluation_machines
-        self.activity = ResponseActivity(machine_limit=concurrent_training_machine_tasks)
+        self.activity = ResponseActivity(machine_limit=concurrent_training_machine_tasks, task_limit=concurrent_tasks)
         self.active_requests: set[asyncio.Task] = set()
         self.closing = False
         self.shutdown_timeout = shutdown_timeout
@@ -487,12 +487,6 @@ class TaskRolloutWorker:
         self.retry_wait = retry_wait
         self.retry = retry
         self.group_graders = group_graders
-        self.task_slots = asyncio.Semaphore(concurrent_tasks) if concurrent_tasks is not None else None
-        self.training_machine_slots = (
-            asyncio.Semaphore(concurrent_training_machine_tasks)
-            if concurrent_training_machine_tasks is not None
-            else None
-        )
         self.error_handling = ErrorHandlingConfig.from_mapping(trajectory_runner_cfg.get("error_handling", {}))
         self.projection = replace(projection, error_handling=self.error_handling)
         loop_judge_config = LoopJudgeConfig.from_mapping(trajectory_runner_cfg.get("loop_judge", {}))
@@ -597,9 +591,7 @@ class TaskRolloutWorker:
 
             engine = engines[index]
             retries = 0
-            machine_slots = (
-                self.training_machine_slots if phase == "train" and lowered.task_machine is not None else None
-            )
+            needs_machine = phase == "train" and lowered.task_machine is not None
 
             async def run_attempt(retry_index: int) -> TrainingRollout:
                 rollout_id = uuid4().hex
@@ -607,8 +599,8 @@ class TaskRolloutWorker:
                 machine_wait = task_wait = None
                 try:
                     async with (
-                        self.activity.machines.hold(machine_slots) as machine_wait,
-                        self.activity.tasks.hold(self.task_slots) as task_wait,
+                        self.activity.machines.hold(required=needs_machine) as machine_wait,
+                        self.activity.tasks.hold() as task_wait,
                     ):
                         try:
                             graded = await engine.run_task(lowered, model, rollout_id=rollout_id)

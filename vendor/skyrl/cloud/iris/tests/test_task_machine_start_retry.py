@@ -517,21 +517,22 @@ async def test_worker_reports_local_contention_during_sandbox_start_and_clears_o
 async def test_slot_wait_measures_only_time_before_acquisition():
     now = 0.0
     tracker = ResponseActivity(lambda: now, machine_limit=1)
-    slot = asyncio.Semaphore(1)
     queued = asyncio.Event()
 
     async def join():
         queued.set()
-        async with tracker.machines.hold(slot) as delay:
+        async with tracker.machines.hold() as delay:
             return delay
 
-    async with tracker.machines.hold(slot):
+    async with tracker.machines.hold():
         waiter = asyncio.create_task(join())
         await queued.wait()
         now += 19
     assert await waiter == 19
-    async with tracker.machines.hold(None) as unbounded:
+    async with tracker.tasks.hold() as unbounded:
         assert unbounded is None
+    async with tracker.machines.hold(required=False) as skipped:
+        assert skipped is None
         assert tracker.snapshot().machine_free == 1
 
 

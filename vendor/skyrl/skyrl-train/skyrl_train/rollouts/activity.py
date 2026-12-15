@@ -40,18 +40,26 @@ class Snapshot:
 class SlotActivity:
     """Count attempts on both sides of a worker semaphore, including during startup."""
 
-    def __init__(self, clock: Callable[[], float]):
-        self.clock = clock
+    def __init__(self, limit: int | None, clock: Callable[[], float]):
+        self._clock = clock
+        self._limit = limit
+        self._slots = asyncio.Semaphore(limit) if limit is not None else None
         self.waiting = 0
         self.in_use = 0
 
+    @property
+    def free(self) -> int | None:
+        # A released slot can already belong to a waiter that has yet to resume.
+        return None if self._limit is None else max(0, self._limit - self.in_use - self.waiting)
+
     @asynccontextmanager
-    async def hold(self, slots: asyncio.Semaphore | None) -> AsyncIterator[float | None]:
-        """Yield the admission delay, or no measurement for an unbounded resource."""
-        if slots is None:
+    async def hold(self, *, required: bool = True) -> AsyncIterator[float | None]:
+        """Yield the admission delay only when this attempt needs a finite permit."""
+        slots = self._slots
+        if not required or slots is None:
             yield None
             return
-        start = self.clock()
+        start = self._clock()
         self.waiting += 1
         try:
             await slots.acquire()
@@ -59,7 +67,7 @@ class SlotActivity:
             self.waiting -= 1
         self.in_use += 1
         try:
-            yield self.clock() - start
+            yield self._clock() - start
         finally:
             self.in_use -= 1
             slots.release()
@@ -68,12 +76,17 @@ class SlotActivity:
 class ResponseActivity:
     """Track the lifetime of one logical response across all its retries on this event loop."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic, *, machine_limit: int | None = None):
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        machine_limit: int | None = None,
+        task_limit: int | None = None,
+    ):
         self._clock = clock
         self._active: dict[str, dict[object, float]] = {}
-        self._machine_limit = machine_limit
-        self.machines = SlotActivity(clock)
-        self.tasks = SlotActivity(clock)
+        self.machines = SlotActivity(machine_limit, clock)
+        self.tasks = SlotActivity(task_limit, clock)
 
     @contextmanager
     def response(self, family: str) -> Iterator[None]:
@@ -97,11 +110,7 @@ class ResponseActivity:
             family: Activity(len(starts), round(1000 * (now - next(iter(starts.values())))))
             for family, starts in self._active.items()
         }
-        # A released slot can already belong to a waiter that has yet to resume.
-        free = None
-        if self._machine_limit is not None:
-            free = max(0, self._machine_limit - self.machines.in_use - self.machines.waiting)
-        return Snapshot(families, self.machines.waiting, self.machines.in_use, free, self.tasks.waiting)
+        return Snapshot(families, self.machines.waiting, self.machines.in_use, self.machines.free, self.tasks.waiting)
 
 
 def activity_fields(reports: Sequence[Snapshot | None]) -> dict[str, int | str]:
