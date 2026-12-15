@@ -16,9 +16,11 @@ from safetensors import safe_open
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, Transformer
 from experiments.grug.moe_hero_ep.ops import upload_hf
+from experiments.grug.moe_hero_ep.ops.export_cpu import full_bank_export_memory, full_expert_bank_read_bytes
 from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
 from experiments.post_training.mochi_levanter import checkpoint_export
 from experiments.post_training.mochi_levanter.debug_node import copy_learner
+from experiments.post_training.mochi_levanter.initialization import MOCHI_MODEL
 from experiments.post_training.mochi_levanter.learner import (
     LearnerConfig,
     Objective,
@@ -34,6 +36,7 @@ from experiments.post_training.mochi_levanter.recovery import (
     state_digest,
 )
 from experiments.post_training.mochi_levanter.replay import ReplayRow, pack_replay
+from vendor.skyrl.cloud.iris.runtime_environment import LEVANTER_EXPORT_MEMORY_BYTES
 
 pytestmark = [pytest.mark.multidevice, pytest.mark.timeout(180)]
 
@@ -95,10 +98,17 @@ def checkpoint(tmp_path):
                 jax.device_put(distinct_bias, router_bias.sharding),
             )
             state = replace(state, params=params)
-            path = save_learner(str(tmp_path / "step-1"), state, provenance=provenance)
+            path = str(tmp_path / "step-1")
+            save_learner(path, state, provenance=provenance)
             # Use a different policy signal for the batch admitted after the save.
             next_batch = placed._replace(advantages=-placed.advantages)
             yield ContinuationCheck(path, learner, provenance), state, next_batch, update
+
+
+def test_mochi_export_budget_fits_full_expert_bank_and_iris_reservation():
+    host_bytes, read_budget = full_bank_export_memory(MOCHI_MODEL, stored_router_bias=True)
+    assert full_expert_bank_read_bytes(MOCHI_MODEL, stored_router_bias=True) <= read_budget < host_bytes
+    assert host_bytes == LEVANTER_EXPORT_MEMORY_BYTES
 
 
 def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
@@ -125,8 +135,6 @@ def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
         "tokenizer",
         "--tokenizer-revision",
         "b" * 40,
-        "--read-host-budget-bytes",
-        str(2**20),
     )
     for _ in range(2):
         result = CliRunner().invoke(checkpoint_export.main, argv)
@@ -153,7 +161,6 @@ def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
                 source_revision="a" * 40,
                 tokenizer_uri="tokenizer",
                 tokenizer_revision="b" * 40,
-                read_host_budget_bytes=2**20,
             )
         assert not declined.exists()
 

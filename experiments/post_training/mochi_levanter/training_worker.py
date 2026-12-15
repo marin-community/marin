@@ -278,10 +278,10 @@ class TrainingWorker:
     def _save(self, path: str, *, verify_continuation: bool) -> dict:
         assert self.sender is not None and self.state is not None
         step = int(self.state.step)
-        checkpoint = save_learner(path, self.state, provenance=self.provenance)
+        save_learner(path, self.state, provenance=self.provenance)
         if verify_continuation and step < self.config.total_steps:
-            self.continuation = ContinuationCheck(checkpoint, self.config, self.provenance)
-        return {"rank": self.sender.rank, "step": step, "path": checkpoint}
+            self.continuation = ContinuationCheck(path, self.config, self.provenance)
+        return {"rank": self.sender.rank, "step": step}
 
     def _restore(self, path: str) -> dict:
         assert self.sender is not None and self.state is not None

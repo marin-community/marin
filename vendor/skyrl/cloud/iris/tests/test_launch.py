@@ -22,7 +22,7 @@ from safetensors.numpy import save
 
 from skyrl_train.hf_export_schema import ExportFailed
 
-from cloud.iris import export_hf_checkpoint, hf_model_cache, launch, task_runtime
+from cloud.iris import export_hf_checkpoint, hf_model_cache, launch, launch_config, task_runtime
 from cloud.iris.artifacts import CHECKPOINT_MARKER_FILENAME
 from cloud.iris.task_runtime import prepare_draft_model
 from marinskyrl.speculative_decoding import SpeculatorModelConfig
@@ -118,22 +118,32 @@ def test_existing_run_rejects_changed_starting_checkpoint(tmp_path, previous_ste
     assert resolved.read_text() == snapshot
 
 
-@pytest.mark.parametrize("levanter", [False, True], ids=["megatron", "levanter-missing-revision"])
-def test_detach_submits_without_exporting(tmp_path: Path, levanter: bool) -> None:
+def test_detach_submits_without_exporting(tmp_path: Path) -> None:
     backend = RecordingBackend()
-    path = _config_path(tmp_path, submission="detach", levanter=levanter)
-    if levanter:
-        with pytest.raises(ValueError, match="source_revision must be a 40-character"):
-            execute_launch(path, backend=backend)
-        assert not backend.launched
-        assert read_attempt(str(tmp_path / "exports"), "attempt-1") is None
-        return
-
-    result = execute_launch(path, backend=backend)
+    result = execute_launch(_config_path(tmp_path, submission="detach"), backend=backend)
 
     assert result.state is LaunchState.SUBMITTED
     assert backend.launched
     assert not backend.exported
+
+
+def test_detach_rejects_levanter_export_without_source_revision(tmp_path, monkeypatch):
+    validate = launch_config.validate_launch_config
+
+    def validate_with_different_runtime(config):
+        topology = validate(config)
+        runtime = raw_launch_config()["runtime"]
+        config.runtime.entrypoint = runtime["entrypoint"]
+        config.runtime.profile = runtime["profile"]
+        return topology
+
+    monkeypatch.setattr(launch_config, "validate_launch_config", validate_with_different_runtime)
+    backend = RecordingBackend()
+    path = _config_path(tmp_path, submission="detach", levanter=True)
+    with pytest.raises(ValueError, match="source_revision must be a 40-character"):
+        execute_launch(path, backend=backend)
+    assert not backend.launched
+    assert read_attempt(str(tmp_path / "exports"), "attempt-1") is None
 
 
 def test_wait_does_not_commit_nonterminal_zero_exit_outcome(tmp_path: Path) -> None:

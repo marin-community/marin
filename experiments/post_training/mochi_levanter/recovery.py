@@ -100,7 +100,7 @@ def _contract(model: GrugModelConfig, mesh: Mesh, provenance: Mapping[str, str])
     }
 
 
-def save_learner(path: str, state: GrugTrainState, *, provenance: Mapping[str, str]) -> str:
+def save_learner(path: str, state: GrugTrainState, *, provenance: Mapping[str, str]) -> None:
     """Commit one learner version. Include input and training configuration identities in provenance."""
     step = int(state.step)
     if StoragePath(path).exists():
@@ -112,7 +112,6 @@ def save_learner(path: str, state: GrugTrainState, *, provenance: Mapping[str, s
     save_checkpoint(state, step, path, is_temporary=False, metadata=metadata, write_config=_WRITE)
     barrier_sync(timeout=RESTORE_BARRIER_TIMEOUT)
     _log_memory("committed", step)
-    return path
 
 
 def _restore_template(model_config: GrugModelConfig, config: LearnerConfig, mesh: Mesh) -> GrugTrainState:

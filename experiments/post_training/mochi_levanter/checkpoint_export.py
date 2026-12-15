@@ -14,7 +14,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.log_setup import configure_logging
 
-from experiments.grug.moe_hero_ep.ops.export_cpu import CpuExportConfig
+from experiments.grug.moe_hero_ep.ops.export_cpu import CpuExportConfig, full_bank_export_memory
 from experiments.grug.moe_hero_ep.ops.export_metadata import INDEX_FILENAME, MANIFEST_FILENAME
 from experiments.grug.moe_hero_ep.ops.upload_hf import export_portable_hf
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
@@ -37,12 +37,12 @@ def export_checkpoint(
     source_revision: str,
     tokenizer_uri: str,
     tokenizer_revision: str,
-    read_host_budget_bytes: int,
 ) -> None:
     metadata = load_checkpoint_metadata(checkpoint)
     identity = learner_model_identity(MOCHI_MODEL)
     if metadata["step"] != step or any(metadata["learner"].get(key) != value for key, value in identity.items()):
         raise ValueError(f"Checkpoint does not contain the requested Mochi model at step {step}: {checkpoint}")
+    _, read_host_budget_bytes = full_bank_export_memory(MOCHI_MODEL, stored_router_bias=True)
     tokenizer_files = export_portable_hf(
         CpuExportConfig(
             checkpoint,
@@ -81,7 +81,6 @@ def export_checkpoint(
 @click.option("--source-revision", required=True)
 @click.option("--tokenizer-uri", required=True)
 @click.option("--tokenizer-revision", required=True)
-@click.option("--read-host-budget-bytes", type=click.IntRange(min=1), required=True)
 def main(**options) -> None:
     configure_coreweave_s3()
     configure_logging(logging.INFO)

@@ -38,7 +38,6 @@ from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_pa
 from marinskyrl.hf_model import validate_portable_hf_model_files
 from skyrlrecipe.model_staging import HuggingFaceModelCache
 from marinskyrl.packed_tasks import select_task_references
-from marinskyrl.resource_locator import validate_export_source_revision
 from marinskyrl.speculative_decoding import SpeculatorModelConfig, SpeculatorModelSourceKind
 from marinskyrl.task_sources import TaskTroveParquetSource, TaskTroveSelectionSnapshot, data_source, data_source_dict
 from rigging.filesystem.storage_path import StoragePath
@@ -277,8 +276,6 @@ def _record_prepared_attempt(config: DictConfig) -> None:
     export_root = str(config.artifacts.export_root)
     attempt_id = str(config.run.attempt_id)
     raw_index = config.run.get("index")
-    if config.run.export_hf and config.skyrl.trainer.strategy == "levanter":
-        validate_export_source_revision(str(OmegaConf.select(config, "run.index.source_revision")))
     index = RunIndexIdentity.model_validate(OmegaConf.to_container(raw_index)) if raw_index is not None else None
     record = read_attempt(export_root, attempt_id)
     if record is not None and record.config is not None:

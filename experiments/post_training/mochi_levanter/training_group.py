@@ -150,15 +150,13 @@ class LevanterPolicyGroup(NativePolicy):
                 "wall_trained_tokens_per_second": metrics["trained_tokens"] / elapsed,
             }, actions
 
-    def save(self, path: str) -> str:
-        """Return the concrete checkpoint directory after every rank has finished writing."""
+    def save(self, path: str, step: int) -> None:
+        """Require every learner rank to acknowledge the checkpoint step."""
         with self._collective():
-            rows = self._reports(
+            self._reports(
                 self.request("save", {"path": path, "verify_continuation": self.verify_continuation}),
-                expected_step=self.step,
+                expected_step=step,
             )
-            (checkpoint,) = {row["path"] for row in rows}
-            return checkpoint
 
     def restore(self, path: str) -> int:
         """Replace the learner and return the checkpoint's completed update count."""

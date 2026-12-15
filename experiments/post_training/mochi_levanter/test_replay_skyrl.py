@@ -23,6 +23,7 @@ from experiments.post_training.mochi_levanter.replay_online import (
 )
 
 if importlib.util.find_spec("skyrl_train") is not None:
+    import ray
     import torch
     from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME
     from omegaconf import open_dict
@@ -603,11 +604,10 @@ def checkpoint_driver(tmp_path):
         cfg.generator.eval_n_samples_per_prompt = 1
         cfg.trajectory_runner.max_concurrent_tasks = 2
 
-    def save(checkpoint):
+    def save(checkpoint, step):
         path = Path(checkpoint)
         path.mkdir(parents=True)
-        (path / "version").write_text("200")
-        return str(path)
+        (path / "version").write_text(str(step))
 
     def restore(path):
         return int((Path(path) / "version").read_text())
@@ -631,17 +631,34 @@ def checkpoint_driver(tmp_path):
     return fresh
 
 
-@pytest.mark.parametrize("learner_step", [199, 200], ids=["stale-learner", "current-learner"])
-def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path, checkpoint_driver, learner_step):
+def test_checkpoint_refuses_stale_learner(checkpoint_driver, optimizer_config, monkeypatch):
     writer = checkpoint_driver("writer")
     writer.global_step = 200
-    writer.policy_model.step = learner_step
+    with open_dict(writer.cfg):
+        writer.cfg.trainer.placement.policy_num_nodes = 1
+        writer.cfg.trainer.policy.optimizer_config = optimizer_config
+        writer.cfg.generator.engine_init_kwargs.max_model_len = 262144
+    group = LevanterPolicyGroup(
+        writer.cfg,
+        SimpleNamespace(bundle_specs=[{"GPU": 4, "CPU": 4}]),
+        learner_python="python",
+        total_steps=200,
+        provenance={},
+    )
+    group.step = 199
+    monkeypatch.setattr(group, "request", lambda *_: [{"rank": rank, "step": 199} for rank in range(group.world_size)])
+    monkeypatch.setattr(ray, "get", lambda refs, **_: refs)
+    writer.policy_model = group
     rollout = TrainingContextState(PromptLoaderState({"offset": 27}, [{"uid": "retry"}]), [], None)
-    if learner_step == 199:
-        with pytest.raises(RuntimeError, match="differs from checkpoint step"):
-            writer._snapshot_checkpoint(rollout)
-        assert not list(tmp_path.rglob("version"))
-        return
+    with pytest.raises(RuntimeError, match=r"Learner acknowledged steps.*expected 200"):
+        writer._snapshot_checkpoint(rollout)
+    assert checkpoint_driver().load_checkpoints() == (0, None)
+
+
+def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path, checkpoint_driver):
+    writer = checkpoint_driver("writer")
+    writer.global_step = 200
+    rollout = TrainingContextState(PromptLoaderState({"offset": 27}, [{"uid": "retry"}]), [], None)
     staged = writer._snapshot_checkpoint(rollout)
     assert checkpoint_driver().load_checkpoints() == (0, None)
     writer._finish_checkpoint_upload_blocking(staged)

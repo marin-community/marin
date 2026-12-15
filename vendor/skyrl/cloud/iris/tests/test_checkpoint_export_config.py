@@ -26,7 +26,7 @@ from marinskyrl.model_manifest import write_local_model_manifest
 from cloud.iris.launch_config import derive_launch_topology, load_launch_config, validate_launch_config
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config, raw_levanter_launch_config
 from cloud.iris.role_plan import derive_num_nodes, derive_policy_export_role_plan, derive_role_plan
-from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, RuntimeProfile
+from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, LEVANTER_EXPORT_MEMORY_BYTES, RuntimeProfile
 from skyrl_train.callbacks.base import CallbackHandler, TrainerControl, TrainerState
 from skyrl_train.callbacks.builtin import HFModelSaveCallback
 from skyrl_train.config.utils import get_default_config
@@ -95,7 +95,7 @@ def _spec(request: HFExportRequest) -> ExportJobSpec:
         job_name="run-export",
         timeout=7200,
         no_wait=False,
-        launch_config_path="/tmp/export.yaml",
+        export_config="/tmp/export.yaml",
     )
 
 
@@ -133,7 +133,7 @@ def test_checkpoint_export_config_carries_request_fields_as_data(tmp_path: Path,
         args.append("--hf-hub-private")
     spec = export_hf_checkpoint.manual_spec(parser.parse_args(args), parser)
     request = spec.request
-    config = load_launch_config(spec.launch_config_path)
+    config = load_launch_config(spec.export_config)
     topology = validate_launch_config(config)
     assert (topology.num_nodes, topology.gpus_per_node) == (request.num_nodes, request.gpus_per_node)
 
@@ -154,9 +154,9 @@ def test_checkpoint_export_config_carries_request_fields_as_data(tmp_path: Path,
     alternate = export_hf_checkpoint.manual_spec(
         parser.parse_args([*args, "--export_path", "s3://run/alternate-exports"]), parser
     )
-    assert alternate.launch_config_path != spec.launch_config_path
-    assert load_launch_config(spec.launch_config_path).artifacts.export_root == request.export_path
-    assert load_launch_config(alternate.launch_config_path).artifacts.export_root == "s3://run/alternate-exports"
+    assert alternate.export_config != spec.export_config
+    assert load_launch_config(spec.export_config).artifacts.export_root == request.export_path
+    assert load_launch_config(alternate.export_config).artifacts.export_root == "s3://run/alternate-exports"
 
 
 def test_checkpoint_export_config_preserves_saved_policy_geometry_on_whole_nodes() -> None:
@@ -387,13 +387,13 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     policy = Path(policy_export_path(str(stock) if terminal else output, 17))
     if outcome == "terminal-export":
         _write_verified_policy(Path(policy_export_path(str(stock), 17)))
-    config = load_launch_config(training)
-    stock_request = export_hf_checkpoint._training_export_request(config, 17)
     if outcome == "levanter-short-revision":
         with pytest.raises(ValueError, match="source_revision must be a 40-character"):
             export_hf_checkpoint.export_checkpoint_step(training, 17, output)
         assert not Path(score_export_lease_path(checkpoint)).exists()
         return
+    config = load_launch_config(training)
+    stock_request = export_hf_checkpoint._training_export_request(config, 17)
     if outcome == "success":
         lease = Path(score_export_lease_path(checkpoint))
         lease.parent.mkdir()
@@ -401,19 +401,28 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     if levanter:
         import torch
 
+        def load_with_different_runtime(path):
+            loaded = load_launch_config(path)
+            runtime = raw_launch_config()["runtime"]
+            loaded.runtime.entrypoint = runtime["entrypoint"]
+            loaded.runtime.profile = runtime["profile"]
+            return loaded
+
+        monkeypatch.setattr(export_hf_checkpoint, "load_launch_config", load_with_different_runtime)
+        saved = OmegaConf.create({"trainer": {"strategy": "levanter"}, "runtime": {"attempt_id": "saved-writer"}})
+        torch.save({"global_step": 17, "config": saved}, Path(checkpoint) / "trainer_state.pt")
+        learner_checkpoint = f"{checkpoint}/policy/attempt-saved-writer/step-17"
         if terminal:
             write_hf_export_request(stock_request)
             export_hf_checkpoint.export_terminal_policy(training, dry_run=True)
-            assert f"--checkpoint {checkpoint} " in capsys.readouterr().out
-        saved = OmegaConf.create({"trainer": {"strategy": "levanter"}, "runtime": {"attempt_id": "saved-writer"}})
-        torch.save({"global_step": 17, "config": saved}, Path(checkpoint) / "trainer_state.pt")
+            assert f"--checkpoint {learner_checkpoint} " in capsys.readouterr().out
 
         def submit(*, entrypoint, priority_band, resources, **_):
             assert priority_band == job_pb2.PRIORITY_BAND_PRODUCTION
             argv = entrypoint.command
             options = dict(zip(argv[3::2], argv[4::2], strict=True))
-            assert 0 < int(options["--read-host-budget-bytes"]) < resources.to_proto().memory_bytes
-            assert options["--checkpoint"] == f"{checkpoint}/policy/attempt-saved-writer/step-17"
+            assert resources.to_proto().memory_bytes == LEVANTER_EXPORT_MEMORY_BYTES
+            assert options["--checkpoint"] == learner_checkpoint
             assert (options["--destination"], options["--step"], options["--source-revision"]) == (
                 str(policy), "17", "a" * 40,
             )

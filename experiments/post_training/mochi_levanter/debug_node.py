@@ -189,7 +189,8 @@ def run_worker(config: Diagnostic) -> None:
             return updated, loss
 
         state, first_loss = advance(state, "initial")
-        checkpoint = save_learner(str(output / "checkpoints" / f"step-{int(state.step)}"), state, provenance=provenance)
+        checkpoint = str(output / "checkpoints" / f"step-{int(state.step)}")
+        save_learner(checkpoint, state, provenance=provenance)
         duplicate = copy_learner(state)
         state, second_loss = advance(state, "uninterrupted")
         expected = state_digest(state)
