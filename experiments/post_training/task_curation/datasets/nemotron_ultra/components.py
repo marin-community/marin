@@ -1272,8 +1272,7 @@ def pipeline_name(blend: str, path: str) -> str:
 # s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-build-recipe-20261211-v1
 # (the 1,501-row dedup release re-imaged per the build-recipe conversion, itself derived from
 # datasets/nemotron_ultra/math_tir_image/ and datasets/repair_releases.py at commit
-# 7a782db697 on benfeuer/combined-105-115-main-sync and atlas-env-audit, which were unmerged
-# at build time). The QC pass appends the boxed-only answer instruction to every task,
+# 7a782db697). The QC pass appends the boxed-only answer instruction to every task,
 # fixes or drops unparsable and wrong references, rewrites AMC option-letter references, and
 # drops open-ended rows; every row change and its reason is in the release manifest. Its builder
 # ran outside the repo, so no in-repo producer revision can be pinned here; the manifest in the
