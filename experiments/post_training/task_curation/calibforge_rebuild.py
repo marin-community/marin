@@ -20,8 +20,7 @@ accidental installs: the machine PATH drops /opt/verifier/bin and the setup
 script makes the verifier tree read-only behind a private copy of the managed
 interpreter that the agent's python3 resolves to. This closes the PATH-driven
 vector the rollouts observed; an agent running as root can still change the
-grader's interpreter, which the v5.1 private-grader-interpreter rebuild
-addresses.
+grader's interpreter.
 """
 
 import argparse
@@ -592,7 +591,7 @@ def _system_pip_install(base_ref: str, packages: tuple[str, ...]) -> str:
     --ignore-installed: the base's apt packages (pluggy, pytest) carry no pip
     RECORD on some distros, so pip's uninstall step would fail the shared build.
     """
-    installer = "pip3" if re.search(r"(ubuntu|debian)", base_ref) else "pip"
+    installer = "pip3" if re.search(r"(ubuntu|debian)", base_ref) or base_ref.startswith(TB2_BASE) else "pip"
     return f"{installer} install --no-cache-dir --break-system-packages --ignore-installed {' '.join(packages)}"
 
 
@@ -658,17 +657,22 @@ class VerifierBakeInput:
     """The task's uvx warm commands; the bake batches them into small images."""
 
 
+def _grades_in_own_venv(task: VerifierBakeInput) -> bool:
+    """Whether the task's grader runs in its own dependency venv, not the shared interpreter."""
+    return (
+        task.base_ref.startswith(TB2_BASE)
+        and task.needs.targets_verifier_python
+        and bool(task.needs.pip_commands or task.needs.imported_packages or task.needs.inferred_packages)
+    )
+
+
 def _task_grade_pins(task: VerifierBakeInput) -> dict[str, str]:
     """The pinned interpreter requirements one task adds to its base's shared bake.
 
     Empty when the task grades in its own dependency venv: its pins never touch the
     shared interpreter.
     """
-    if (
-        task.base_ref.startswith(TB2_BASE)
-        and task.needs.targets_verifier_python
-        and (task.needs.pip_commands or task.needs.imported_packages or task.needs.inferred_packages)
-    ):
+    if _grades_in_own_venv(task):
         return {}
     grade_pins = (
         *task.needs.imported_packages,
@@ -702,9 +706,9 @@ class _BaseNeeds:
 def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNeeds]:
     """Union every task's grade-time downloads and interpreter pins per base.
 
-    The rebuild's first pass already deferred tasks whose pins conflict on their
-    base's shared interpreter (see ``_rebuild_cohort``); the raise here stays as the
-    fail-closed backstop for direct callers.
+    Raises on interpreter pins that conflict on one base, so a conflicting union is
+    never built; the rebuild's first pass defers each conflicting task before this
+    runs.
     """
     needs: dict[str, _BaseNeeds] = {}
     for task in tasks:
@@ -715,11 +719,7 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
         if task.uvx_warm_batch:
             base.uvx_tasks[task.task_id] = task.uvx_warm_batch
             base.uvx_apt[task.task_id] = set(task.needs.apt_packages)
-        if (
-            task.base_ref.startswith(TB2_BASE)
-            and task.needs.targets_verifier_python
-            and (task.needs.pip_commands or task.needs.imported_packages or task.needs.inferred_packages)
-        ):
+        if _grades_in_own_venv(task):
             # One venv per package set, with one pin per package name. The venv is the
             # graded interpreter, so it carries only grade-time pins (the grader's
             # declared installs, test imports and flag-inferred packages, plus the
@@ -761,6 +761,15 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
     return needs
 
 
+def _apt_install_command(packages: Iterable[str]) -> str:
+    """One apt-get update plus install RUN for the merged package set, curl included."""
+    merged = sorted(set(packages) | {"curl", "ca-certificates"})
+    return (
+        "DEBIAN_FRONTEND=noninteractive apt-get update && "
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends " + " ".join(merged)
+    )
+
+
 def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
     """One base's BaseBake: its Dockerfile RUN commands and per-task venv assignments."""
     commands: list[str] = []
@@ -773,24 +782,16 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
     if base.interpreter_packages and not re.search(r"python:", base_ref) and not base_ref.startswith(TB2_BASE):
         apt.add("python3-pip")
     if apt or base.needs_uv:
-        merged = sorted(apt | {"curl", "ca-certificates"})
-        commands.append(
-            "DEBIAN_FRONTEND=noninteractive apt-get update && "
-            "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends " + " ".join(merged)
-        )
+        commands.append(_apt_install_command(apt))
     if base.needs_uv:
         commands.append(UV_INSTALL_COMMAND)
     warms = sorted({warm for batch in base.uvx_tasks.values() for warm in batch})
-    uvx_batches, task_batches = _uvx_batch_images(base, warms, batching=len(warms) > SHARED_UVX_WARMS)
+    uvx_batches, task_batches = _uvx_batch_images(base, batching=len(warms) > SHARED_UVX_WARMS)
     if warms and not uvx_batches:
         # One chained RUN: hardlinks keep the interpreter stored once per image.
         commands.append(" && ".join(warms))
     if tb2_system:
-        # --ignore-installed: the base's apt packages (pluggy et al) carry no pip
-        # RECORD, so pip's uninstall step would fail the shared build.
-        commands.append(
-            "pip3 install --break-system-packages --ignore-installed " + " ".join(sorted(base.system_packages.values()))
-        )
+        commands.append(_system_pip_install(base_ref, tuple(sorted(base.system_packages.values()))))
     if base.interpreter_packages:
         packages = tuple(sorted(base.interpreter_packages.values()))
         if base_ref.startswith(TB2_BASE):
@@ -812,7 +813,7 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
 
 
 def _uvx_batch_images(
-    base: _BaseNeeds, warms: list[str], *, batching: bool
+    base: _BaseNeeds, *, batching: bool
 ) -> tuple[dict[tuple[str, ...], tuple[str, ...]], dict[str, tuple[str, ...]]]:
     """The base's warm batch images and each task's route onto one.
 
@@ -843,15 +844,7 @@ def _uvx_batch_images(
         apt: set[str] = set()
         for task_id in riders:
             apt |= base.uvx_apt.get(task_id, set())
-        merged = sorted(apt | {"curl", "ca-certificates"})
-        images[batch] = (
-            (
-                "DEBIAN_FRONTEND=noninteractive apt-get update && "
-                "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends " + " ".join(merged)
-            ),
-            UV_INSTALL_COMMAND,
-            " && ".join(sorted(batch)),
-        )
+        images[batch] = (_apt_install_command(apt), UV_INSTALL_COMMAND, " && ".join(sorted(batch)))
     routes = {
         task_id: next(batch for batch in images if set(warm_batch) <= set(batch))
         for task_id, warm_batch in base.uvx_tasks.items()
@@ -1032,25 +1025,22 @@ def compile_recipe(
     files: dict[str, bytes],
     modes: dict[str, int],
     *,
-    bake_dependencies: bool = False,
     isolation: tuple[str, ...] = (),
 ) -> CompiledRecipe:
     """Compile a native recipe into a base, workdir, setup script and fixture archive.
 
-    Dependency installs run verbatim, copies come from the fixture payload,
-    and ENV assignments persist in the setup script. Task execution supersedes
-    container startup directives and metadata. Unsupported build steps defer
-    with the reason admission records. ``bake_dependencies`` (the pending
-    setup-network-policy mechanism) moves the recipe's own dependency installs
-    out of the start-time setup; production keeps them there. A verifier-isolated
-    task ends its setup by shielding the verifier tree and retargeting the
-    agent's python at a private copy.
+    Dependency installs run verbatim in the start-time setup, copies come from the
+    fixture payload, and ENV assignments persist in the setup script. Task execution
+    supersedes container startup directives and metadata. Unsupported build steps
+    defer with the reason admission records. A verifier-isolated task ends its setup
+    by shielding the verifier tree and retargeting the agent's python at a private
+    copy.
     """
     bases = [item for item in instructions if item.command == "from"]
     if len(bases) != 1:
         raise DeferredRebuild("requires_multistage_support")
     base_ref = _resolved_base(bases[0])
-    workdir, steps = _recipe_body(instructions, files, bake_dependencies=bake_dependencies)
+    workdir, steps = _recipe_body(instructions, files)
     steps.commands.extend(isolation)
     steps.commands.extend(teardown_commands())
     if steps.env_exports:
@@ -1087,9 +1077,7 @@ class _RecipeSteps:
     copied_files: set[str] = field(default_factory=set)
 
 
-def _recipe_body(
-    instructions: list[Instruction], files: dict[str, bytes], *, bake_dependencies: bool = False
-) -> tuple[str, _RecipeSteps]:
+def _recipe_body(instructions: list[Instruction], files: dict[str, bytes]) -> tuple[str, _RecipeSteps]:
     """Lower the recipe's steps, returning the final workdir and accumulated steps."""
     steps = _RecipeSteps(commands=list(SETUP_SCRIPT_PREAMBLE))
     workdir = "/"
@@ -1106,10 +1094,7 @@ def _recipe_body(
             for segment in _run_commands(item, workdir, steps.copied_files):
                 if segment.is_dependency:
                     steps.dependency_commands.append(segment.build)
-                    if not bake_dependencies:
-                        steps.commands.append(segment.setup)
-                else:
-                    steps.commands.append(segment.setup)
+                steps.commands.append(segment.setup)
         elif item.command == "copy":
             _stage_copy(item, workdir, files, steps)
         else:
@@ -1237,18 +1222,17 @@ def _stage_copy(item: Instruction, workdir: str, files: dict[str, bytes], steps:
 def rebuild_task(
     task_binary: bytes,
     *,
-    bake_dependencies: bool = False,
     isolate_verifier: bool = False,
     venv: VerifierVenv | None = None,
 ) -> RebuiltTask:
     """Lower one native task tar onto the fixed base set.
 
-    A recipe lowered with ``bake_dependencies`` drops its dependency installs from
-    its setup (the bake-policy mechanism, unused in production until the setup-network
-    policy is decided); every other task keeps them there. A verifier-isolated task
-    (tb2 base) ends its setup by shielding the verifier tree and retargeting the
+    The recipe's dependency installs stay in the start-time setup. A verifier-isolated
+    task (tb2 base) ends its setup by shielding the verifier tree and retargeting the
     agent's python at a private copy of ``venv``.
     """
+    if venv is not None and not isolate_verifier:
+        raise ValueError("a dependency venv only exists on verifier-isolated tasks")
     with open_task_tar(task_binary) as archive:
         files: dict[str, bytes] = {}
         modes: dict[str, int] = {}
@@ -1275,7 +1259,6 @@ def rebuild_task(
         instructions,
         context_files,
         environment_modes,
-        bake_dependencies=bake_dependencies,
         isolation=isolation_setup(venv.prefix if venv is not None else None) if isolate_verifier else (),
     )
     base_ref, workdir = recipe.base_ref, recipe.workdir
@@ -1536,7 +1519,7 @@ def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
         needs.uvx_specs,
         imported,
         needs.inferred_packages,
-        "/opt/verifier" in decoded,
+        needs.targets_verifier_python,
     )
 
 
@@ -1551,6 +1534,24 @@ def _exclusion_status(path: str, excluded: set[str]) -> TaskEvidence | None:
     if path in PRE_SOLVED:
         return TaskEvidence(task_id=path, status=EXCLUDED_PRE_SOLVED, reason=PRE_SOLVED[path])
     return None
+
+
+def _offline_bake_commands(bake: BaseBake | None, path: str) -> tuple[str, ...]:
+    """The image build commands one task's lowered spec carries.
+
+    A task with a dedicated graded venv gets that venv's install, a task routed onto a
+    uvx warm-batch image gets the batch's build, and every other task its base's
+    shared bake.
+    """
+    if bake is None:
+        return ()
+    dedicated = bake.dedicated.get(path)
+    if dedicated is not None:
+        return (UV_INSTALL_COMMAND, dedicated.install)
+    batch_key = bake.task_batches.get(path)
+    if batch_key is not None:
+        return bake.uvx_batches[batch_key]
+    return bake.commands
 
 
 def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
@@ -1574,11 +1575,11 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             base_ref, needs = _task_offline_needs(raw)
             for command in needs.pip_commands:
                 pip_packages(command)
-            recipe = rebuild_task(raw, bake_dependencies=False)
+            recipe = rebuild_task(raw)
             # The bake serves only grade-time needs; the recipe's own dependency runs
-            # stay in the start-time setup (v4 behavior). Folding every recipe's apt
-            # union and agent pins into shared images blew the provider's 5 GB snapshot
-            # cap and broke builds on interpreter-incompatible agent pins.
+            # stay in the start-time setup. Folding every recipe's apt union and agent
+            # pins into shared images blew the provider's 5 GB snapshot cap and broke
+            # builds on interpreter-incompatible agent pins.
             uvx_binary = "uvx" if base_ref.startswith(TB2_BASE) else '"$HOME/.local/bin/uvx"'
             candidate = VerifierBakeInput(
                 task_id=path,
@@ -1613,22 +1614,13 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
         bake = bakes.get(base_ref)
         dedicated = bake.dedicated.get(path) if bake is not None else None
         venv = dedicated if dedicated is not None else (bake.task_venvs.get(path) if bake is not None else None)
-        batch_key = bake.task_batches.get(path) if bake is not None else None
         isolate = base_ref.startswith(TB2_BASE)
         try:
-            rebuilt = rebuild_task(raw, bake_dependencies=False, isolate_verifier=isolate, venv=venv)
+            rebuilt = rebuild_task(raw, isolate_verifier=isolate, venv=venv)
             spec = lowered_task_spec(
                 path,
                 rebuilt.task_binary,
-                offline_bake=(
-                    (UV_INSTALL_COMMAND, dedicated.install)
-                    if dedicated is not None
-                    else (
-                        bake.uvx_batches[batch_key]
-                        if batch_key is not None and bake is not None
-                        else (bake.commands if bake is not None else ())
-                    )
-                ),
+                offline_bake=_offline_bake_commands(bake, path),
                 verifier_venv=venv,
                 isolate_verifier=isolate,
             )

@@ -324,7 +324,6 @@ def test_a_lowered_task_honors_archive_verifier_timeout_and_defers_nonnumeric():
 
 def test_rebuild_cohort_excludes_defects_and_deferrals(tmp_path):
     """Defect evidence excludes failing tasks and deferral reasons reach the manifest."""
-    cohort = tmp_path / "cohort.parquet"
     excluded_file = tmp_path / "excluded.json"
     excluded_file.write_text("[]\n")
     verifier_failed = "contrastive_solver/mathematics_20260507_170244_001"
@@ -340,18 +339,17 @@ def test_rebuild_cohort_excludes_defects_and_deferrals(tmp_path):
         "FROM ubuntu:24.04\nWORKDIR /app\n",
         task_toml=b'[task]\nid = "fixture"\n\n[verifier]\ntimeout_sec = "600"\n\n[environment]\nworkdir = "/app"\n',
     )
-    rows = [
-        {"path": verifier_failed, "source": verifier_failed, "task_binary": payload},
-        {"path": pre_solved, "source": pre_solved, "task_binary": payload},
-        {"path": setup_failed, "source": setup_failed, "task_binary": payload},
-        {"path": verifier_timed_out, "source": verifier_timed_out, "task_binary": payload},
-        {"path": no_ctrf, "source": no_ctrf, "task_binary": payload},
-        {"path": defect, "source": defect, "task_binary": payload},
-        {"path": healthy, "source": healthy, "task_binary": payload},
-        {"path": nonnumeric_timeout, "source": nonnumeric_timeout, "task_binary": bad_timeout_payload},
-    ]
-    schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
-    pq.write_table(pa.Table.from_pylist(rows, schema=schema), cohort)
+    rows = {
+        verifier_failed: payload,
+        pre_solved: payload,
+        setup_failed: payload,
+        verifier_timed_out: payload,
+        no_ctrf: payload,
+        defect: payload,
+        healthy: payload,
+        nonnumeric_timeout: bad_timeout_payload,
+    }
+    cohort = _write_cohort(tmp_path, rows)
     outcome = _rebuild_cohort(cohort, set())
     statuses = {row.task_id: row for row in outcome.evidence}
     assert statuses[verifier_failed].status == EXCLUDED_VERIFIER_FAILURE
@@ -378,7 +376,7 @@ def test_recipe_agent_pins_stay_out_of_the_bake_and_in_setup():
     recipe = "FROM ubuntu:24.04\nWORKDIR /app\nRUN apt-get update && apt-get install -y python3 python3-pip\n"
     recipe += "RUN pip3 install pybind11 numpy\nCOPY files/ /app/files/\n"
     task_id = "contrastive_solver/mathematics_20260514_134238_003"
-    rebuilt = rebuild_task(native_task(recipe, {"files/stage.py": b"print('hi')\n"}), bake_dependencies=False)
+    rebuilt = rebuild_task(native_task(recipe, {"files/stage.py": b"print('hi')\n"}))
     bakes = cohort_offline_bakes([VerifierBakeInput(task_id, rebuilt.base_ref, grade_time_needs(_UBUNTU_DEP_TEST_SH))])
     commands = bakes[rebuilt.base_ref].commands
     apt_command = next(command for command in commands if "apt-get install" in command)
@@ -491,13 +489,13 @@ def test_rebuild_cohort_bakes_uvx_graders_and_shares_recipes(tmp_path):
         "tests/test_outputs.py": b"def test_placeholder():\n    assert True\n",
         "task.toml": b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n',
     }
-    rows = [
-        {"path": "uvx_task", "source": "uvx_task", "task_binary": native_task_bytes(members)},
-        {"path": "plain_task", "source": "plain_task", "task_binary": native_task("FROM ubuntu:24.04\nWORKDIR /app\n")},
-    ]
-    schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
-    cohort = tmp_path / "cohort.parquet"
-    pq.write_table(pa.Table.from_pylist(rows, schema=schema), cohort)
+    cohort = _write_cohort(
+        tmp_path,
+        {
+            "uvx_task": native_task_bytes(members),
+            "plain_task": native_task("FROM ubuntu:24.04\nWORKDIR /app\n"),
+        },
+    )
     outcome = _rebuild_cohort(cohort, set())
     statuses = {row.task_id: row for row in outcome.evidence}
     assert statuses["uvx_task"].status == REBUILT
@@ -771,11 +769,16 @@ def test_conflicting_pins_on_one_base_defer():
         )
 
 
-def _cohort_file(tmp_path: Path, members: dict[str, bytes], name: str) -> Path:
+def _write_cohort(tmp_path: Path, tasks: dict[str, bytes]) -> Path:
+    """One cohort parquet of native task tars, keyed by task path."""
     schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
-    rows = [{"path": name, "source": name, "task_binary": native_task_bytes(members)}]
     cohort = tmp_path / "cohort.parquet"
-    pq.write_table(pa.Table.from_pylist(rows, schema=schema), cohort)
+    pq.write_table(
+        pa.Table.from_pylist(
+            [{"path": path, "source": path, "task_binary": payload} for path, payload in tasks.items()], schema=schema
+        ),
+        cohort,
+    )
     return cohort
 
 
@@ -799,13 +802,10 @@ def test_a_pin_conflict_defers_one_task_and_keeps_the_other(tmp_path):
         b"#!/bin/bash\npip3 install --break-system-packages pytest==8.4.1\n"
         b"python3 -m pytest /tests/test_outputs.py -rA\n"
     )
-    schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
-    rows = [
-        {"path": "conflict", "source": "conflict", "task_binary": native_task_bytes(conflict)},
-        {"path": "healthy", "source": "healthy", "task_binary": native_task_bytes(healthy)},
-    ]
-    cohort = tmp_path / "cohort.parquet"
-    pq.write_table(pa.Table.from_pylist(rows, schema=schema), cohort)
+    cohort = _write_cohort(
+        tmp_path,
+        {"conflict": native_task_bytes(conflict), "healthy": native_task_bytes(healthy)},
+    )
     outcome = _rebuild_cohort(cohort, set())
     deferred = [row for row in outcome.evidence if row.status == DEFERRED]
     rebuilt = [row for row in outcome.evidence if row.status == REBUILT]
@@ -816,7 +816,7 @@ def test_a_pin_conflict_defers_one_task_and_keeps_the_other(tmp_path):
 
 def test_a_recipe_without_a_base_defers_instead_of_aborting_the_cohort(tmp_path):
     members = {**_COHORT_MEMBERS, "tests/test.sh": b"", "environment/Dockerfile": b"WORKDIR /app\n"}
-    outcome = _rebuild_cohort(_cohort_file(tmp_path, members, "no_from"), set())
+    outcome = _rebuild_cohort(_write_cohort(tmp_path, {"no_from": native_task_bytes(members)}), set())
     (row,) = outcome.evidence
     assert row.status == DEFERRED and row.reason == "requires_multistage_support"
 
@@ -874,19 +874,6 @@ def test_a_tb2_grader_needing_only_the_verifier_set_skips_the_dependency_venv():
     assert "numpy==2.2.6" in venv.install
 
 
-def test_baked_recipe_dependency_runs_move_out_of_setup():
-    """bake_dependencies (the pending bake-policy mechanism) moves a recipe's dependency installs into the bake."""
-    recipe = (
-        "FROM ubuntu:24.04\nWORKDIR /app\n" "RUN pip3 install --no-cache-dir --break-system-packages pyyaml==6.0.1\n"
-    )
-    kept = rebuild_task(native_task(recipe))
-    baked = rebuild_task(native_task(recipe), bake_dependencies=True)
-    kept_initialize = unpack(kept.task_binary)["setup_files/calibforge-initialize.sh"].decode()
-    baked_initialize = unpack(baked.task_binary)["setup_files/calibforge-initialize.sh"].decode()
-    assert "pip3 install --no-cache-dir --break-system-packages pyyaml==6.0.1" in kept_initialize
-    assert "pip3 install" not in baked_initialize
-
-
 def test_tb2_pip_bakes_target_the_verifier_interpreter():
     bakes = cohort_offline_bakes(
         [VerifierBakeInput("tb2", "aweaiteam/calibforge:tb2-verifier-base-v1@x", grade_time_needs(_TB2_NUMPY_TEST_SH))]
@@ -910,7 +897,7 @@ def test_tb2_system_graders_get_a_distro_python():
     commands = bakes[TB2_BASE + "x"].commands
     apt_command = next(command for command in commands if "apt-get install" in command)
     assert " python3 " in apt_command and "python3-pip" in apt_command
-    pip_command = next(command for command in commands if command.startswith("pip3 install"))
+    pip_command = next(command for command in commands if command.startswith(("pip3 install", "pip install")))
     assert "numpy" in pip_command
 
 

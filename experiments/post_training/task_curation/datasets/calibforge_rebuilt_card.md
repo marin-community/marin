@@ -192,9 +192,10 @@ downloads, plus `environment_requirements.setup_commands` that stage the fixture
 Graders run in place in the agent's machine (`placement=AgentMachine()`,
 `answer_type=WORKSPACE_STATE`, `importer_revision="6"`) so system-state deliverables
 outside the working directory remain visible to the verifier. Each task's archived
-`test.sh` is staged as `/tests/test.source.sh` — byte-identical unless the grader's
-interpreter path must point at its dependency venv — behind a `/tests/test.sh` wrapper
-that puts the verifier's interpreter back on the grader PATH, preserves exit status,
-writes `/logs/verifier/reward.json` with the numeric reward and its CTRF executed-test
-total whenever the first line of `/logs/verifier/reward.txt` is a single number, and
-emits the trailing 12 KiB of verifier stdout.
+`test.sh` is staged as `/tests/test.source.sh`, byte-identical except where the
+lowering rewrites it: the grader's interpreter path points at its dependency venv,
+and every `uvx` invocation is pinned to the offline cache. The `/tests/test.sh`
+wrapper puts the verifier's interpreter back on the grader PATH, preserves exit
+status, writes `/logs/verifier/reward.json` with the numeric reward and its CTRF
+executed-test total whenever the first line of `/logs/verifier/reward.txt` is a
+single number, and emits the trailing 12 KiB of verifier stdout.

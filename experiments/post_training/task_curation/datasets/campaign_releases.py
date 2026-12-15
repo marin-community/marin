@@ -266,20 +266,22 @@ def sources() -> list[RlDataSource]:
                         "baked into per-base shared bakes and ubuntu warm-batch images. On the tb2 verifier base "
                         "the agent PATH drops /opt/verifier/bin and each task's setup shields the verifier tree "
                         "behind a read-only private interpreter copy, closing the rollout check's grader-placement "
-                        "finding. Nine rollout-defect tasks excluded and recorded in the release README."
+                        "finding. Thirteen rollout-defect tasks (nine from the previous release's audit, four from "
+                        "this release's audit) are excluded and recorded in the release README."
                     ),
                     reviewed=1337,
-                    admitted=1337,
+                    admitted=1333,
                     level=OversightLevel.NONE,
                 ),
                 notes=(
                     "1,333 CalibForge rebuilt tasks (2026.12.14.1 lowered TaskCompendium release, "
                     "importer_revision 6) updating smartie-calibforge-rebuilt-v1 in place. The rebuild excludes "
-                    "19 verifier-failure tasks (nine from the rollout check), 1 pre-solved task, 1 setup-failure "
-                    "task and the 115-task decontamination list, and defers 732 tasks whose recipes the lowering "
-                    "cannot express. Grading runs offline: every grade-time download is baked (apt, uv bootstrap, "
-                    "system pip pins, warmed uvx tool environments split into ubuntu warm-batch images), recipe "
-                    "installs stay in the start-time setup, and grade-time uvx runs --offline."
+                    "23 verifier-failure tasks (thirteen from the two rollout audits), 1 pre-solved task, "
+                    "1 setup-failure task and the 115-task decontamination list, and defers 732 tasks whose "
+                    "recipes the lowering cannot express. Grading runs offline: every grade-time download is "
+                    "baked (apt, uv bootstrap, system pip pins, warmed uvx tool environments split into ubuntu "
+                    "warm-batch images), recipe installs stay in the start-time setup, and grade-time uvx runs "
+                    "--offline."
                 ),
             ),
         ),
