@@ -30,6 +30,9 @@ from experiments.evaluation.benchmarks.agentic import (
     DS_1000_MINI_200,
     DS_1000_SEABORN_DATA,
     FINANCEAGENT,
+    OT_TBLITE,
+    OT_TBLITE_3TRIAL,
+    OT_TBLITE_SYMPY_REVISION,
     SWEBENCH_APPLY,
     SWEBENCH_COLLECT,
     SWEBENCH_ENVIRONMENT,
@@ -46,10 +49,12 @@ from experiments.evaluation.benchmarks.harbor import (
     HarborConversion,
     HarborDataset,
     PackageEdit,
+    ScopedPackageEdit,
     edit_package,
     harbor_source,
     huggingface_packages,
     image_lock,
+    lock_images,
     package_tests,
     pi_install,
 )
@@ -522,6 +527,103 @@ def test_ds_1000_runs_offline_with_tmux_and_seaborn_data_in_its_image(source):
     [dockerfile] = build.files
     image = base64.b64decode(dockerfile.source.content_base64).decode()
     assert DS_1000_SEABORN_DATA in image and TMUX_INSTALL in image
+
+
+@pytest.mark.parametrize(
+    "source",
+    [source for source in sources() if source.info.upstream_dataset in (OT_TBLITE.recipe, OT_TBLITE_3TRIAL.recipe)],
+    ids=lambda source: f"{source.info.upstream_dataset}:{source.config.protocol_name}",
+)
+def test_ot_tblite_pins_sympy_clone_only_in_sympy_bug_fix(tmp_path, source):
+    sympy_package = tmp_path / "sympy-bug-fix"
+    write_package(sympy_package, "[environment]\n")
+    (sympy_package / "environment").mkdir()
+    (sympy_package / "environment" / "Dockerfile").write_text(
+        "FROM docker.io/ubuntu:22.04\n"
+        "RUN git clone https://github.com/sympy/sympy.git /workdir/sympy\n"
+        "RUN rm -rf /workdir/sympy/.git\n"
+        "RUN /workdir/build.sh\n"
+    )
+    sibling_package = tmp_path / "other-task"
+    write_package(sibling_package, "[environment]\n")
+    (sibling_package / "environment").mkdir()
+    (sibling_package / "environment" / "Dockerfile").write_text("FROM docker.io/ubuntu:22.04\nRUN echo ok\n")
+
+    sympy_row = RawRow(
+        "tasks/sympy-bug-fix.tar.gz:0",
+        Source(dataset="ot-tblite", revision=REVISION, row="tasks/sympy-bug-fix.tar.gz:0", importer_revision="1"),
+        {"name": "sympy-bug-fix", "archive": package_archive(sympy_package)},
+    )
+    sibling_row = RawRow(
+        "tasks/other-task.tar.gz:0",
+        Source(dataset="ot-tblite", revision=REVISION, row="tasks/other-task.tar.gz:0", importer_revision="1"),
+        {"name": "other-task", "archive": package_archive(sibling_package)},
+    )
+
+    sympy_task = source.config.recipe.convert(sympy_row, ConversionContext({}, None))
+    sibling_task = source.config.recipe.convert(sibling_row, ConversionContext({}, None))
+
+    assert isinstance(sympy_task, TaskSpec) and sympy_task.environment_requirements.docker_build is not None
+    assert isinstance(sibling_task, TaskSpec)
+    [sympy_dockerfile] = sympy_task.environment_requirements.docker_build.files
+    sympy_text = base64.b64decode(sympy_dockerfile.source.content_base64).decode()
+    assert "git clone https://github.com/sympy/sympy.git" not in sympy_text
+    [fetch_line] = [line for line in sympy_text.splitlines() if OT_TBLITE_SYMPY_REVISION in line]
+
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    subprocess.run(["git", "-C", str(upstream), "init", "-q"], check=True)
+    (upstream / "marker.txt").write_text("pinned\n")
+    subprocess.run(["git", "-C", str(upstream), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(upstream), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pinned"],
+        check=True,
+    )
+    pinned_sha = subprocess.run(
+        ["git", "-C", str(upstream), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    (upstream / "marker.txt").write_text("newer\n")
+    subprocess.run(
+        ["git", "-C", str(upstream), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "newer"],
+        check=True,
+    )
+    checkout = tmp_path / "checkout"
+    command = (
+        fetch_line.removeprefix("RUN ")
+        .replace("https://github.com/sympy/sympy.git", f"file://{upstream}")
+        .replace(OT_TBLITE_SYMPY_REVISION, pinned_sha)
+        .replace("/workdir/sympy", str(checkout))
+    )
+    subprocess.run(["bash", "-c", command], check=True)
+    assert (checkout / "marker.txt").read_text() == "pinned\n"
+
+
+def test_lock_images_applies_scoped_edits_and_isolates_package_named_staged(tmp_path, monkeypatch):
+    staged_package = tmp_path / "staged"
+    write_package(staged_package, "[environment]\n")
+    (staged_package / "environment").mkdir()
+    (staged_package / "environment" / "Dockerfile").write_text("FROM placeholder:1\n")
+    other_package = tmp_path / "other"
+    write_package(other_package, f'[environment]\ndocker_image = "{IMAGE}"\n')
+
+    def fake_download(request, *, campaign):
+        tasks = Path(request.output_path) / "tasks"
+        tasks.mkdir(parents=True)
+        for package in (staged_package, other_package):
+            (tasks / f"{package.name}.tar.gz").write_bytes(package_archive(package))
+
+    monkeypatch.setattr(harbor_module, "download_source", fake_download)
+    monkeypatch.setattr(harbor_module, "resolve_image_digests", lambda refs: {ref: DIGEST for ref in refs})
+    dataset = HarborDataset(
+        recipe="fixture",
+        benchmark="fixture",
+        title="Fixture",
+        source=huggingface_packages("org/fixture", REVISION),
+        version="1",
+        edits=(ScopedPackageEdit("environment/Dockerfile", "placeholder:1", "resolved:2", packages=("staged",)),),
+    )
+
+    assert lock_images(dataset) == {IMAGE: DIGEST, "resolved:2": DIGEST}
 
 
 @pytest.mark.parametrize("text", ["absent", "twice"])

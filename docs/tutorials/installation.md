@@ -51,21 +51,64 @@ Running on shared TPU/GPU capacity is handled by [Iris](https://github.com/marin
 
 ### Credentials for Iris jobs
 
-On your workstation, keep one file per shared job credential in a private
-directory outside the checkout. Name each file after the credential and put
-only its value inside. Iris forwards every named file in this directory to
-ordinary jobs, including child jobs. Keep keys for individual jobs elsewhere.
+On CoreWeave Kubernetes clusters, store job credentials in OpenBao and reference
+them with `--secret-ref` instead of forwarding local plaintext files. Tasks
+fetch secrets directly from OpenBao at startup into `/run/rigging/secrets/<NAME>`
+without persisting plaintext values in Iris job state. See
+[OpenBao secret references](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md#openbao-secret-references)
+for team groups, inheritance rules, and access boundaries.
+
+#### OpenBao secret references (recommended for CoreWeave Iris jobs)
+
+Store personal credentials once under `secret/tasks/users/<your-email>/<name>`
+using the OpenBao CLI (`brew install openbao`):
+
+```bash
+export BAO_ADDR=https://openbao.oa.dev
+bao login -method=oidc -role=human-s3
+bao kv put secret/tasks/users/<your-email>/hf HF_TOKEN=hf_...
+bao kv put secret/tasks/users/<your-email>/wandb WANDB_API_KEY=...
+```
+
+Pass `--secret-ref` when submitting jobs (neither `bao` nor `BAO_TOKEN` is
+needed on the submitting machine). Include `--secret-behavior isolate` so local
+environment variables or mounted secret files are not forwarded as plaintext
+alongside your OpenBao references:
+
+```bash
+uv run iris --cluster=marin job run --secret-behavior isolate \
+  --secret-ref secret/tasks/users/me/hf \
+  --secret-ref secret/tasks/teams/research/wandb \
+  -- python app.py
+```
+
+- In Python, pass `EnvironmentSpec(secret_behavior=SecretBehavior.ISOLATE, secret_refs=("secret/tasks/users/me/hf",))`.
+- For inference serving, pass explicit refs because inference isolates worker
+  environments from ambient parent secrets:
+  `marin-serve --secret-ref secret/tasks/users/me/hf ...`.
+- Ordinary child jobs inherit `secret_refs` server-side automatically unless
+  `SecretBehavior.ISOLATE` is set.
+- Inside a task, read credentials with `rigging.secrets.require_secret("HF_TOKEN")`
+  (or `"WANDB_API_KEY"`, etc.).
 
 | What needs access | Where to store the credential |
 | --- | --- |
-| W&B experiment tracking | Put your [W&B API key](https://wandb.ai/authorize) in `WANDB_API_KEY`. |
-| Gated Hugging Face models or datasets | Put a [Hugging Face token](https://huggingface.co/settings/tokens) with the required repository access in `HF_TOKEN`. |
-| One job, such as a Together judge | Keep its key in a private file outside the shared directory. Pass the file with `--secret` when you submit the job. |
+| W&B experiment tracking | Store `WANDB_API_KEY` ([W&B API key](https://wandb.ai/authorize)) in OpenBao at `secret/tasks/users/<your-email>/wandb` (or reference `secret/tasks/teams/research/wandb`). For local or non-Kubernetes runs, put it in `$RIGGING_SECRETS_DIR/WANDB_API_KEY`. |
+| Gated Hugging Face models or datasets | Store `HF_TOKEN` ([Hugging Face token](https://huggingface.co/settings/tokens)) in OpenBao at `secret/tasks/users/<your-email>/hf`. For local or non-Kubernetes runs, put it in `$RIGGING_SECRETS_DIR/HF_TOKEN`. |
+| One job, such as a Together judge | Store under its own OpenBao path (for example `secret/tasks/users/<your-email>/together`) and pass `--secret-ref`. For local/non-Kubernetes runs or sandboxes, keep a private file outside `$RIGGING_SECRETS_DIR` and pass `--secret`. |
 | GitHub access from a job | Use a fine-grained personal access token or a GitHub App token. Iris rejects classic GitHub personal access tokens in both environment variables and secrets. |
 | GitHub, GCP or Iris login on your workstation | Keep these logins in each tool's own credential store. Use `gh auth login`, `gcloud auth application-default login`, or `uv run iris --cluster=marin login`. |
 | CoreWeave S3 | The Marin hub issues temporary storage credentials to ordinary jobs. For workstation access, follow the [local CoreWeave S3 instructions](../ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts). |
 
-To use the shared directory, add this line to your shell startup file (for example, `~/.zshrc` for zsh).
+#### Local runs and non-Kubernetes clusters (`RIGGING_SECRETS_DIR` / `--secret`)
+
+For local runs, non-Kubernetes/legacy backends, sandboxes, or standalone
+workstation launchers that read local Rigging secrets, keep one file per shared
+credential in a private directory outside the checkout. Name each file after the
+credential and put only its value inside. Iris forwards every named file in this
+directory to ordinary jobs unless `--secret-behavior isolate` is set.
+
+Add this line to your shell startup file (for example, `~/.zshrc` for zsh).
 Running it at a prompt sets the path for the current session only.
 
 ```bash
@@ -91,12 +134,8 @@ at the prompt. Bash hides the input and keeps the value out of shell history.
 Local Hugging Face tools can read the same token file. Set
 `export HF_TOKEN_PATH="$RIGGING_SECRETS_DIR/HF_TOKEN"` before running them.
 
-### Pass a secret to one job
-
-`--secret NAME file:/path` reads a file on the submitting machine. Iris mounts it
-read-only at `/run/rigging/secrets/NAME` in the job. Add `--secret-behavior isolate`
-to send only the application credentials you specify. Sandbox jobs always require
-explicit secrets. This command checks that the job received the key without printing it.
+To pass a single local file to one job (including sandbox jobs, which always
+require explicit secrets), use `--secret NAME file:/path`:
 
 ```bash
 uv run iris --cluster=marin job run --secret-behavior isolate \

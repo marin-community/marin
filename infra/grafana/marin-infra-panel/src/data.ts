@@ -10,7 +10,6 @@ import {
   TaskUsage,
   WandbPoint,
   WorkloadAllocation,
-  WorkerRegion,
 } from './types';
 
 type Row = Record<string, unknown>;
@@ -106,16 +105,6 @@ export function wandbPoints(frame: DataFrame): WandbPoint[] {
     value: requiredNumber(row, 'value'),
     reportTitle: requiredString(row, 'report_title'),
     reportUrl: requiredString(row, 'report_url'),
-  }));
-}
-
-export function workerRegions(frame: DataFrame): WorkerRegion[] {
-  return rows(frame).map((row) => ({
-    region: requiredString(row, 'region'),
-    healthy: requiredNumber(row, 'healthy'),
-    cpuMillicores: requiredNumber(row, 'cpu_millicores'),
-    memoryBytes: requiredNumber(row, 'memory_bytes'),
-    tpuChips: requiredNumber(row, 'tpu_chips'),
   }));
 }
 
