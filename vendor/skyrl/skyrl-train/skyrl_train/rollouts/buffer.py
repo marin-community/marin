@@ -581,6 +581,34 @@ def async_rollout_policy(config: RolloutBufferConfig) -> AsyncRolloutPolicy:
     return RollingBatchPolicy(config)
 
 
+@dataclass
+class _DispatchWait:
+    """Wall time the dispatcher spends waiting on one lease limit between batch selections."""
+
+    elapsed: float = 0.0
+    started: float = 0.0
+    waiters: int = 0
+
+    async def wait(self, changed: asyncio.Condition) -> None:
+        if not self.waiters:
+            self.started = time.monotonic()
+        self.waiters += 1
+        try:
+            await changed.wait()
+        finally:
+            self.waiters -= 1
+            if not self.waiters:
+                self.elapsed += time.monotonic() - self.started
+
+    def take_seconds(self, now: float) -> float:
+        seconds, self.elapsed = self.elapsed, 0.0
+        if self.waiters:
+            # A lease request can span a selection and the next weight publish.
+            seconds += now - self.started
+            self.started = now
+        return seconds
+
+
 class RolloutBuffer:
     """Lease accounting, committed groups, and batch selection for one training run.
 
@@ -601,6 +629,10 @@ class RolloutBuffer:
         self._family_order = collections.deque(config.groups_per_family)
         self._leases: dict[str, RolloutLease] = {}
         self._pending_responses: dict[str, set[int]] = {}
+        self._partial_groups = 0
+        self._partial_groups_peak = 0
+        self._generation_wait = _DispatchWait()
+        self._window_wait = _DispatchWait()
         # Committed groups not yet assigned to a batch; only groups restored before the first publish wait here.
         self._ready: list[ReadyRollout] = []
         self._admitted: collections.defaultdict[int, list[ReadyRollout]] = collections.defaultdict(list)
@@ -613,16 +645,14 @@ class RolloutBuffer:
         self._stats: collections.defaultdict[int, _SelectionStats] = collections.defaultdict(_SelectionStats)
         self._changed = asyncio.Condition()
 
-    def _lease_batch(self) -> int | None:
-        if self._policy_step == 0:
-            return None
+    def _has_generation_capacity(self) -> bool:
         if self.config.refill is Refill.COMPLETION:
             size = self.config.samples_per_prompt
             active = sum(map(len, self._pending_responses.values()))
-            if active + size > self.config.generation_capacity_groups * size:
-                return None
-        elif len(self._leases) >= self.config.generation_capacity_groups:
-            return None
+            return active + size <= self.config.generation_capacity_groups * size
+        return len(self._leases) < self.config.generation_capacity_groups
+
+    def _lease_batch(self) -> int | None:
         occupancy = collections.Counter(lease.batch_id for lease in self._leases.values())
         occupancy.update(rollout.batch_id for rollout in self._ready)
         occupancy.update({batch_id: len(groups) for batch_id, groups in self._admitted.items()})
@@ -631,8 +661,14 @@ class RolloutBuffer:
     async def acquire_lease(self) -> RolloutLease:
         """Wait for generation capacity and lease it at the current policy step."""
         async with self._changed:
-            while (batch_id := self._lease_batch()) is None:
-                await self._changed.wait()
+            await self._changed.wait_for(lambda: self._policy_step > 0)
+            while True:
+                if not self._has_generation_capacity():
+                    await self._generation_wait.wait(self._changed)
+                elif (batch_id := self._lease_batch()) is None:
+                    await self._window_wait.wait(self._changed)
+                else:
+                    break
             family = self._lease_family(batch_id) if self.config.groups_per_family else None
             lease = RolloutLease(uuid.uuid4().hex, self._policy_step, batch_id, family, self.config.refill)
             if lease.refill is Refill.COMPLETION:
@@ -646,8 +682,25 @@ class RolloutBuffer:
             pending = self._pending_responses[lease_id]
             if index not in pending:
                 raise ValueError(f"Unexpected response {index} for lease {lease_id}")
+            if len(pending) == self.config.samples_per_prompt:
+                self._partial_groups += 1
             pending.remove(index)
+            if not pending:
+                self._partial_groups -= 1
+            self._partial_groups_peak = max(self._partial_groups_peak, self._partial_groups)
             self._changed.notify_all()
+
+    def _dispatch_metrics(self) -> dict[str, float]:
+        now = time.monotonic()
+        metrics = {
+            "async/dispatch_wait_generation_seconds": self._generation_wait.take_seconds(now),
+            "async/dispatch_wait_window_seconds": self._window_wait.take_seconds(now),
+        }
+        if self.config.refill is Refill.COMPLETION:
+            metrics["async/partial_groups"] = self._partial_groups
+            metrics["async/partial_groups_peak"] = self._partial_groups_peak
+            self._partial_groups_peak = self._partial_groups
+        return metrics
 
     def _lease_family(self, batch_id: int) -> str:
         occupied = collections.Counter(
@@ -752,6 +805,7 @@ class RolloutBuffer:
                     self._dispose(rollout, CONSUMED_DISPOSITION, batch_id=self._policy_step)
                 stats = self._stats.pop(self._policy_step)
                 metrics = stats.metrics(self.config.dynamic_sampling)
+                metrics.update(self._dispatch_metrics())
                 if self.config.groups_per_family:
                     counts = collections.Counter(
                         group.prompt[FAMILY_COLUMN] for group in self._admitted[self._policy_step]

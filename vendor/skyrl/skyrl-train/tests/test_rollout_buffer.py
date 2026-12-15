@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -77,7 +78,9 @@ async def test_family_leases_fill_batches_reject_wrong_family_and_reopen_slots(r
 
 
 @pytest.mark.asyncio
-async def test_completion_refill_pools_slots_but_trains_only_complete_groups():
+async def test_completion_refill_pools_slots_but_trains_only_complete_groups(monkeypatch):
+    now = 0.0
+    monkeypatch.setattr("skyrl_train.rollouts.buffer.time", SimpleNamespace(monotonic=lambda: now))
     buffer = RolloutBuffer(
         RolloutBufferConfig(
             batch_size=1,
@@ -112,16 +115,34 @@ async def test_completion_refill_pools_slots_but_trains_only_complete_groups():
         third = tasks.create_task(buffer.acquire_lease())
         await asyncio.sleep(0)  # Let the waiter check capacity with one free response.
         assert not third.done()
+        now = 3.0
         await buffer.finish_response(second.lease_id, 1)
         fast = await third
         for index in range(2):
             await buffer.finish_response(fast.lease_id, index)
         await commit(fast)
-        admission = await buffer.admit(1)
-        assert buffer.payload_refs(1, [item.index for item in admission.admitted]) == [fast.lease_id]
-
         fourth = tasks.create_task(buffer.acquire_lease())
         await asyncio.sleep(0)  # The three outstanding groups still occupy the entire window.
         assert not fourth.done()
+        now = 5.0
+        admission = await buffer.admit(1)
+        assert buffer.payload_refs(1, [item.index for item in admission.admitted]) == [fast.lease_id]
+        assert admission.selection is not None
+        metrics = admission.selection.metrics
+        assert metrics["async/partial_groups"] == 2
+        assert metrics["async/partial_groups_peak"] == 3
+        assert metrics["async/dispatch_wait_generation_seconds"] == 3
+        assert metrics["async/dispatch_wait_window_seconds"] == 2
+
+        now = 9.0
         await buffer.publish(2)
         assert (await fourth).policy_step == 2
+        await buffer.finish_response(first.lease_id, 1)
+        await commit(first)
+        admission = await buffer.admit(1)
+        assert admission.selection is not None
+        metrics = admission.selection.metrics
+        assert metrics["async/partial_groups"] == 1
+        assert metrics["async/partial_groups_peak"] == 2
+        assert metrics["async/dispatch_wait_generation_seconds"] == 0
+        assert metrics["async/dispatch_wait_window_seconds"] == 4
