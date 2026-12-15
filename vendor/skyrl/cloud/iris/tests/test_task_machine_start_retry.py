@@ -29,6 +29,7 @@ from shellbox.task import MachineFactory
 from skyrl_train.config.rollout_validation import Refill
 from skyrl_train.rollouts import activity
 from skyrl_train.rollouts.activity import ResponseActivity, activity_fields
+from skyrl_train.rollouts.archive import RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, TaskRolloutWorkerSpec
@@ -298,10 +299,7 @@ async def test_yaml_spec_worker_retries_machine_start(monkeypatch, tmp_path):
     assert len({record.attempt.rollout_id for record in records}) == 3
     assert [record.attempt.failure.operation if record.attempt.failure else None for record in records] == ["start", "start", None]
     assert {metric.name: metric.value for metric in final.attempt.metrics}["rollout_retries"] == 2
-    for record in records:
-        timings = {metric.name: metric.value for metric in record.attempt.metrics}
-        assert timings["timing/training_machine_slot_wait"] >= 0
-        assert timings["timing/task_slot_wait"] >= 0
+    assert "timing/task_slot_wait" not in result.metrics
     assert "timing/training_machine_slot_wait" not in result.metrics
 
 
@@ -514,21 +512,55 @@ async def test_worker_reports_local_contention_during_sandbox_start_and_clears_o
 
 
 @pytest.mark.asyncio
-async def test_slot_wait_measures_only_time_before_acquisition():
+async def test_archive_separates_permit_waits_across_retries(worker_config, tmp_path):
     now = 0.0
-    tracker = ResponseActivity(lambda: now, machine_limit=1)
-    queued = asyncio.Event()
 
-    async def join():
-        queued.set()
-        async with tracker.machines.hold() as delay:
-            return delay
+    async def wait(delay):
+        nonlocal now
+        now += delay
 
-    async with tracker.machines.hold():
-        waiter = asyncio.create_task(join())
-        await queued.wait()
-        now += 19
-    assert await waiter == 19
+    worker = TaskRolloutWorker(
+        worker_config,
+        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        ScriptedClient([sampled_reply("Done")]),
+        ShellboxContext((ResettingFactory(failures=1),)),
+        retry=RETRY_SETTINGS,
+        retry_wait=wait,
+        shutdown_timeout=5,
+        archive=RolloutArchive(str(tmp_path), "waits", None),
+    )
+    worker.activity = ResponseActivity(lambda: now, machine_limit=1, task_limit=1)
+    task = text_task().model_copy(update={"environment_requirements": SHELL_ENVIRONMENT})
+    request = TaskRequestBatch(rows=(task_input(lowered_task(task, machine=True)),))
+    try:
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            async with worker.activity.tasks.hold():
+                async with worker.activity.machines.hold():
+                    pending = group.create_task(worker.generate(request))
+                    while not worker.activity.snapshot().machine_waiting:
+                        await asyncio.sleep(0)
+                    now += 19
+                while not worker.activity.snapshot().task_waiting:
+                    await asyncio.sleep(0)
+                now += 7
+        (result,) = pending.result()
+    finally:
+        await worker.shutdown()
+
+    root = run_records_root(str(tmp_path))
+    final = read_rollout(root, attempt_id="waits", rollout_id=result.rollout_id)
+    assert final is not None
+    records = read_rollout_group(root, attempt_id="waits", group_id=final.attempt.group_id)
+    delays = []
+    for record in records:
+        metrics = {metric.name: metric.value for metric in record.attempt.metrics}
+        delays.append((metrics["timing/training_machine_slot_wait"], metrics["timing/task_slot_wait"]))
+    assert delays == [(19, 7), (0, 0)]
+
+
+@pytest.mark.asyncio
+async def test_unbounded_and_skipped_permits_have_no_wait_metric():
+    tracker = ResponseActivity(machine_limit=1)
     async with tracker.tasks.hold() as unbounded:
         assert unbounded is None
     async with tracker.machines.hold(required=False) as skipped:
@@ -560,6 +592,38 @@ def test_many_task_sources_fit_in_one_event_and_keep_total_count():
         encoded = activity_fields([worker.snapshot() for worker in workers])["families"]
         assert len(encoded.encode()) <= 4096
         assert sum(count for count, _ in json.loads(encoded).values()) == 101
+
+
+@pytest.mark.asyncio
+async def test_monitor_reports_machine_capacity_only_for_training_workers(monkeypatch):
+    events = asyncio.Queue()
+    monkeypatch.setattr(activity, "record_event", lambda name, fields, **kwargs: events.put_nowait(fields))
+
+    async def training(waiting):
+        return activity.Snapshot({"train": activity.Activity(8 + waiting, 100)}, waiting, 8, 0, 0)
+
+    async def evaluation():
+        return activity.Snapshot({"eval": activity.Activity(2, 200)}, 0, 0, 8, 1)
+
+    assert "machine_free" not in activity_fields([], evaluation_reports=[await evaluation()])
+    assert activity_fields([await training(3)], evaluation_reports=[None]) == {"workers": 2, "reporting": 1}
+    readers = [lambda: training(3), lambda: training(1), lambda: training(0)]
+    monitor = asyncio.create_task(activity.monitor_responses(readers, evaluation_readers=[evaluation]))
+    try:
+        report = await asyncio.wait_for(events.get(), timeout=5)
+        assert report["workers"] == report["reporting"] == 4
+        assert json.loads(report["families"]) == {"train": [28, 100], "eval": [2, 200]}
+        assert report["task_waiting"] == 1
+        assert report["machine_in_use"] == 24
+        assert report["machine_free"] == 0
+        assert report["machine_waiting"] == 4
+        assert report["machine_queued_workers"] == 2
+        assert report["machine_max_waiting"] == 3
+    finally:
+        monitor.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await monitor
+
 
 @pytest.mark.asyncio
 async def test_slow_worker_does_not_block_new_coverage_or_replay_late_counts(monkeypatch):
