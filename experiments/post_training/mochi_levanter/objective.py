@@ -91,6 +91,8 @@ def projection_statistics(
     have defined scores and entropy.
     """
 
+    head_dtype = projection.dtype
+
     def local(x, w, indices, mask):
         rows = math.prod(x.shape[:-1])
         block = min(_PROJECTION_ROWS, rows)
@@ -101,7 +103,7 @@ def projection_statistics(
             return jnp.pad(flat, ((0, padding), (0, 0))).reshape((-1, block, flat.shape[-1]))
 
         def project(activations, weights, candidates, *, entropy=False):
-            logits = (activations @ weights).astype(jnp.float32) / temperature
+            logits = jnp.dot(activations, weights, preferred_element_type=jnp.float32) / temperature
             selected = jnp.take_along_axis(logits, candidates, axis=-1)
             if not entropy:
                 return selected - jax.nn.logsumexp(logits, axis=-1, keepdims=True), None
@@ -119,6 +121,11 @@ def projection_statistics(
         # number of blocks. Dynamic loop bounds require an explicit transpose.
         @jax.custom_vjp
         def score(activations, weights, candidates, active, count):
+            return score_forward(activations, weights, candidates, active, count)[0]
+
+        def score_forward(activations, weights, candidates, active, count):
+            weights = weights.astype(head_dtype)
+
             def forward(i, output):
                 index = active[i]
                 scores, entropies = output
@@ -128,11 +135,8 @@ def projection_statistics(
                 return scores.at[index].set(selected), entropies
 
             entropies = jnp.zeros(candidates.shape[:-1], jnp.float32) if report_entropy else None
-            return lax.fori_loop(0, count, forward, (jnp.zeros(candidates.shape, jnp.float32), entropies))
-
-        def score_forward(activations, weights, candidates, active, count):
-            inputs = (activations, weights, candidates, active, count)
-            return score(*inputs), inputs
+            outputs = lax.fori_loop(0, count, forward, (jnp.zeros(candidates.shape, jnp.float32), entropies))
+            return outputs, (activations, weights, candidates, active, count)
 
         def score_backward(saved, grad):
             activations, weights, candidates, active, count = saved
@@ -144,11 +148,10 @@ def projection_statistics(
                 da, d_proj, _ = pullback((grad[0][index], None))
                 return dx.at[index].set(da), dw + d_proj.astype(jnp.float32)
 
-            # A BF16 sum over 64 blocks can lose entire blocks. Round only after
-            # accumulating all projection gradients in reverse order.
+            # A BF16 sum over 64 blocks can lose entire blocks.
             init = jnp.zeros_like(activations), jnp.zeros(weights.shape, jnp.float32)
             dx, dw = lax.fori_loop(0, count, backward, init)
-            return dx, dw.astype(weights.dtype), None, None, None
+            return dx, dw.astype(w.dtype), None, None, None
 
         score.defvjp(score_forward, score_backward)
         selected = jnp.any(blocked(mask) > 0, axis=(1, 2))
@@ -168,6 +171,9 @@ def projection_statistics(
     token_spec = P(spec[0], spec[1], None)
     mask_spec = P(spec[0], spec[1])
     head_spec = keep_reduced(P(None, None), projection)
+    # The shard_map transpose sums gradients in its input dtype. Widen after
+    # resharding, then restore the compute dtype inside the custom VJP.
+    head = _reshard_for_shard_map(projection, mesh, head_spec).astype(jnp.float32)
     return jax.shard_map(
         local,
         mesh=mesh,
@@ -176,7 +182,7 @@ def projection_statistics(
         check_vma=False,
     )(
         _reshard_for_shard_map(hidden, mesh, token_spec),
-        _reshard_for_shard_map(projection, mesh, head_spec),
+        head,
         _reshard_for_shard_map(ids, mesh, token_spec),
         _reshard_for_shard_map(loss_mask, mesh, mask_spec),
     )

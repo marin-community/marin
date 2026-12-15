@@ -132,3 +132,39 @@ def test_context_sharded_candidate_scores_and_gradients():
             )
             for got, want in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
                 np.testing.assert_allclose(got, want, atol=1e-6, rtol=1e-5)
+
+
+def test_bf16_projection_resolves_logits_within_one_bf16_step():
+    # Both logits round to 12 in BF16. Their difference changes the policy ratio.
+    hidden = jnp.array([[[1, 1 / 32]]], jnp.bfloat16)
+    projection = jnp.array([[12, 12], [1, 0]], jnp.bfloat16)
+    ids = jnp.array([[[0, 1]]])
+    # CPU fusion can elide the intermediate BF16 rounding under jit.
+    with jax.disable_jit():
+        scores = selected_logprobs(hidden, projection, ids, loss_mask=jnp.ones((1, 1)), temperature=1.0)
+    expected = jax.nn.log_softmax(jnp.array([[[1 / 32, 0]]]))
+    np.testing.assert_allclose(scores, expected, atol=1e-6)
+
+
+@pytest.mark.multidevice
+def test_bf16_head_gradient_rounds_after_shards_cancel():
+    # Two blocks per shard. The first shard contributes 512 + 1, the last
+    # contributes -512. Rounding each shard to BF16 loses the residual.
+    with use_test_devices(4) as devices:
+        mesh = Mesh(np.array(devices).reshape(2, 2), ("expert", "context"), axis_types=(AxisType.Explicit,) * 2)
+        with jax.set_mesh(mesh):
+            coeff = np.zeros((2, 4096), np.float32)
+            coeff[0, :1024] = 1
+            coeff[0, 1024:2048] = 1 / 512
+            coeff[1, -1024:] = -1
+            weights = jax.device_put(coeff, NamedSharding(mesh, P("expert", "context")))
+            projection = jax.device_put(jnp.zeros((2, 2), jnp.bfloat16), NamedSharding(mesh, P("expert", None)))
+
+            def score(head, scale):
+                hidden = jnp.broadcast_to(jnp.ones_like(scale, dtype=jnp.bfloat16)[..., None], (*scale.shape, 2))
+                ids = jnp.zeros_like(scale, dtype=jnp.int32)[..., None]
+                scores = selected_logprobs(hidden, head, ids, loss_mask=jnp.abs(scale), temperature=1.0)
+                return jnp.sum(scores[..., 0] * scale)
+
+            gradient = jax.jit(jax.grad(score))(projection, weights)
+            np.testing.assert_array_equal(gradient, jnp.array([[1, -1]] * 2, jnp.bfloat16))
