@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 from finestore.rl.difficulty import DifficultyGap
-from sqlalchemy import create_engine, insert, text
+from sqlalchemy import create_engine, insert, select, text
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
 from taskcompendium.task_key import TaskKey
 
@@ -26,7 +26,7 @@ from experiments.post_training.atlas_v2.db import open_atlas_db
 from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, GraderType, LockHeldError, sha256_bytes
 from experiments.post_training.atlas_v2.models import TaskSpec as AtlasTask
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
-from experiments.post_training.difficulty_v2.db import DifficultyDb
+from experiments.post_training.difficulty_v2.db import SEAL_LOADS, DifficultyDb
 from experiments.post_training.difficulty_v2.import_seal import import_seal, read_frozen_seal
 from experiments.post_training.difficulty_v2.marina_db import MarinaDifficultyDb, parse_marina_dsn
 from experiments.post_training.difficulty_v2.models import Trial, TrialStatus
@@ -278,14 +278,51 @@ def test_marina_difficulty_db_end_to_end_single_statement_contract(tmp_path: Pat
         manifest_path = frozen_dir / "manifest.json"
         manifest_path.write_bytes(manifest_raw)
         frozen = read_frozen_seal(str(manifest_path), expected_sha256=sha256_bytes(manifest_raw))
-        imported = import_seal(db, frozen)
-        assert imported["inserted_outcomes"] == 1
+
+        def query_with_competing_import(sql, parameters):
+            if sql.startswith("INSERT INTO atlas_difficulty_seal_imports"):
+                assert import_seal(db, frozen)["inserted_outcomes"] == 1
+            return sim(sql, parameters)
+
+        competing_db = MarinaDifficultyDb(query_with_competing_import, now=db.now)
+        conflicting_frozen = replace(frozen, manifest_uri=f"{frozen.manifest_uri}.conflict")
+        with pytest.raises(ValueError, match="Frozen import receipt conflicts"):
+            import_seal(competing_db, conflicting_frozen)
         assert import_seal(db, frozen)["inserted_outcomes"] == 0
         frozen_sealed = seal(
             db, store, import_snapshot_id=frozen.manifest.snapshot_id, manifest_root="s3://regional/history"
         )
         assert frozen_sealed["load_id"] == f"frozen:{frozen.manifest.snapshot_id}"
         assert len(sim.recorded_sql) > 10
+    finally:
+        sim.close()
+
+
+def test_marina_stale_seal_cannot_replace_concurrent_binding(tmp_path: Path, store, tasks, solver, monkeypatch):
+    db_path = tmp_path / "marina_seal.db"
+    load_id = _seed_atlas_population(db_path, store, tasks)
+    sim = StrictMarinaSimulator(db_path)
+    try:
+        db = MarinaDifficultyDb(sim)
+        db.ensure_schema()
+        manifest_root = "s3://regional/seals"
+        seal(db, store, solvers=[solver], manifest_root=manifest_root)
+        original_write = store.write_json_immutable
+        expanded_solvers = [solver, replace(solver, solver_id="other")]
+
+        def write_after_concurrent_publication(uri, payload):
+            monkeypatch.setattr(store, "write_json_immutable", original_write)
+            seal(db, store, solvers=expanded_solvers, manifest_root=manifest_root)
+            return original_write(uri, payload)
+
+        monkeypatch.setattr(store, "write_json_immutable", write_after_concurrent_publication)
+        with pytest.raises(ValueError, match="Seal binding changed during publication"):
+            seal(db, store, solvers=[solver], manifest_root=manifest_root)
+
+        with db.engine.connect() as conn:
+            bound = conn.execute(select(SEAL_LOADS.c.snapshot_id).where(SEAL_LOADS.c.load_id == load_id)).scalar_one()
+        expanded = seal(db, store, solvers=expanded_solvers, manifest_root=manifest_root)
+        assert bound == expanded["snapshot_id"]
     finally:
         sim.close()
 

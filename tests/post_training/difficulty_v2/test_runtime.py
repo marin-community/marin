@@ -123,7 +123,8 @@ def test_placed_grader_uses_real_submission_and_keeps_agent_state(tasks, solver,
         assert any(message["role"] == "tool" for message in history)
 
 
-def test_remote_judge_uses_the_pinned_route_without_local_gate_bias(tasks, solver):
+@pytest.mark.parametrize("context", ["", "missing-context"])
+def test_remote_judge_checks_context_and_uses_the_pinned_route(tasks, solver, context):
     requests = []
 
     def judge(request):
@@ -151,6 +152,7 @@ def test_remote_judge_uses_the_pinned_route_without_local_gate_bias(tasks, solve
                         prompt_template="Reference: {reference}\nCandidate: {candidate}",
                         label_scores={"PASS": 1.0, "FAIL": 0.0},
                         model="fixture-judge",
+                        context=context,
                     )
                 ).grader
             )
@@ -166,6 +168,11 @@ def test_remote_judge_uses_the_pinned_route_without_local_gate_bias(tasks, solve
             return await RuntimeExecutor(machines, client, configured, connection)(task)
 
     outcome = asyncio.run(run())
+    if context:
+        assert outcome.status.value == "invalid_task" and outcome.reward is None
+        assert outcome.gap is not None and outcome.gap.name == "NO_QUALIFIED_MEASUREMENT_RECORDED"
+        assert requests == []
+        return
     assert outcome.reward == 1.0 and outcome.status.value == "scored"
     assert requests[0]["model"] == "fixture-judge"
     assert "a distinct answer" in json.dumps(requests[0]["messages"])

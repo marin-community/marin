@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.atlas_v2.storage import ObjectStore
@@ -33,6 +33,10 @@ def seal(
     subsequent trial progress produces a new snapshot for the same load. No task or trace objects are read.
     """
     with snapshot_connection(db) as conn:
+        load_id = "frozen:" + import_snapshot_id if import_snapshot_id is not None else db.active_load(conn)
+        previous_snapshot_id = conn.execute(
+            select(SEAL_LOADS.c.snapshot_id).where(SEAL_LOADS.c.load_id == load_id)
+        ).scalar_one_or_none()
         manifest: dict[str, Any]
         if import_snapshot_id is not None:
             if solvers:
@@ -41,7 +45,6 @@ def seal(
             cells = imported_cells(conn, import_snapshot_id)
             if sum(cell.scored_attempts for cell in cells) != receipt["scored_count"]:
                 raise ValueError("Historical SQL archive no longer matches its immutable import receipt")
-            load_id = "frozen:" + import_snapshot_id
             manifest = {
                 "load_id": load_id,
                 "imported_from": dict(receipt),
@@ -49,14 +52,11 @@ def seal(
             }
             manifest["imported_from"]["created_at"] = receipt["created_at"].isoformat()
         else:
-            load_id = db.active_load(conn)
             sources = db.sources(conn, load_id)
             cells = aggregate_cells(conn, load_id=load_id, solvers=solvers, sample_size=sample_size, seed=seed)
             previous_solvers = set(
                 conn.execute(
-                    select(SEAL_CELLS.c.solver)
-                    .select_from(SEAL_LOADS.join(SEAL_CELLS, SEAL_LOADS.c.snapshot_id == SEAL_CELLS.c.snapshot_id))
-                    .where(SEAL_LOADS.c.load_id == load_id)
+                    select(SEAL_CELLS.c.solver).where(SEAL_CELLS.c.snapshot_id == previous_snapshot_id)
                 ).scalars()
             )
             if not previous_solvers <= {solver.solver_id for solver in solvers}:
@@ -90,7 +90,16 @@ def seal(
                 ],
             )
         binding = db.conflict_insert(conn, SEAL_LOADS).values(load_id=load_id, snapshot_id=snapshot_id)
-        conn.execute(
-            binding.on_conflict_do_update(index_elements=[SEAL_LOADS.c.load_id], set_={"snapshot_id": snapshot_id})
+        result = conn.execute(
+            binding.on_conflict_do_update(
+                index_elements=[SEAL_LOADS.c.load_id],
+                set_={"snapshot_id": snapshot_id},
+                where=or_(
+                    SEAL_LOADS.c.snapshot_id == previous_snapshot_id,
+                    SEAL_LOADS.c.snapshot_id == snapshot_id,
+                ),
+            )
         )
+        if result.rowcount != 1:
+            raise ValueError("Seal binding changed during publication; rerun sealing")
     return {"snapshot_id": snapshot_id, "load_id": load_id, "manifest_uri": uri, "manifest_sha256": digest}

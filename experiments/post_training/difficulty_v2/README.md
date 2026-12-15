@@ -68,9 +68,12 @@ mean reward, and missing slots. A solved attempt has reward exactly 1.
 All scored rewards contribute to the mean. Wilson 95% intervals reuse
 FineStore's implementation over scored attempts. Sealing reads receipts from SQL.
 
-A compact immutable manifest is uploaded before seals, cells, and the load
-binding commit together. Repeating an unchanged seal returns the same snapshot;
-progress creates a new immutable snapshot and replaces the load binding.
+A compact immutable manifest is uploaded before SQL publication. Direct
+PostgreSQL connections commit the seal, its cells, and the load binding
+together. Marina commits each statement separately and updates the binding
+only after writing the seal and every cell. A concurrent publisher that changes
+the binding to a different snapshot causes the older publication to fail and
+requires a retry. Repeating an unchanged seal returns the same snapshot.
 A failed upload leaves the previous binding intact.
 
 The supplied `sealed_difficulty.py` contract names these tables.

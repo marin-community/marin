@@ -221,29 +221,24 @@ def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
     # Validate and stage all panel batches before issuing any database writes.
     batches = list(staged_panels(frozen))
     with db.engine.begin() as conn:
-        existing_rows = (
-            conn.execute(select(IMPORTS).where(IMPORTS.c.snapshot_id == manifest.snapshot_id)).mappings().all()
-        )
-        if existing_rows:
-            existing = existing_rows[0]
-            if (existing["manifest_uri"], existing["manifest_sha256"], existing["scored_count"]) != (
-                frozen.manifest_uri,
-                frozen.manifest_sha256,
-                expected,
-            ):
-                raise ValueError("Frozen import receipt conflicts with existing content")
-        else:
-            conn.execute(
-                db.conflict_insert(conn, IMPORTS)
-                .values(
-                    snapshot_id=manifest.snapshot_id,
-                    manifest_uri=frozen.manifest_uri,
-                    manifest_sha256=frozen.manifest_sha256,
-                    scored_count=expected,
-                    created_at=db.now(),
-                )
-                .on_conflict_do_nothing()
+        conn.execute(
+            db.conflict_insert(conn, IMPORTS)
+            .values(
+                snapshot_id=manifest.snapshot_id,
+                manifest_uri=frozen.manifest_uri,
+                manifest_sha256=frozen.manifest_sha256,
+                scored_count=expected,
+                created_at=db.now(),
             )
+            .on_conflict_do_nothing()
+        )
+        existing = conn.execute(select(IMPORTS).where(IMPORTS.c.snapshot_id == manifest.snapshot_id)).mappings().one()
+        if (existing["manifest_uri"], existing["manifest_sha256"], existing["scored_count"]) != (
+            frozen.manifest_uri,
+            frozen.manifest_sha256,
+            expected,
+        ):
+            raise ValueError("Frozen import receipt conflicts with existing content")
         before = conn.execute(
             select(func.count())
             .select_from(TRIALS.join(PANELS))

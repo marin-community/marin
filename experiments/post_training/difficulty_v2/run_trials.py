@@ -80,7 +80,12 @@ def classified_execution(
             prompt_tokens,
             completion_tokens,
         )
-    gap = DifficultyGap.NO_EXECUTABLE_GRADER if grade.status is Outcome.UNAVAILABLE else DifficultyGap.INVALID_REFERENCE
+    # A verifier's INVALID_TASK can cover missing resources or invalid configuration as well as a bad reference.
+    gap = (
+        DifficultyGap.NO_EXECUTABLE_GRADER
+        if grade.status is Outcome.UNAVAILABLE
+        else DifficultyGap.NO_QUALIFIED_MEASUREMENT_RECORDED
+    )
     return TrialExecution(TrialStatus.INVALID_TASK, None, gap, evidence, prompt_tokens, completion_tokens)
 
 
