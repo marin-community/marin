@@ -204,7 +204,7 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
 - **Review band**: `band.low`/`band.high` on the solver pass rate; `solver.k` trials. A task
   that is *too easy* gets one hardening round and is then accepted with `accepted_with: too_easy`,
   reverting to the earlier submission if the hardening broke something.
-- **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`.
+- **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`, `budget.max_validate_calls` (`0` = unlimited executed Arm T `validate` calls per session).
 - **Arm T transitions**: `arm_t.reuse_validation` (reuse a single complete tool validation on an unchanged Arm T submit; set `false` for unbiased S-vs-T arm comparisons).
 - **Adversary**: `adversary.roster` (names of adversary harnesses; empty by default),
   `adversary.image`. A finding is a demonstrated claim with a candidate and an expected grade;

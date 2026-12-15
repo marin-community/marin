@@ -4,7 +4,8 @@
 """Hydrate a fresh environment and continue the author's saved conversation."""
 
 import json
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import PurePosixPath
 
@@ -16,6 +17,8 @@ from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
 from taskforge.effects.events import Note
 from taskforge.effects.issues import EnvironmentSetupFailed
+from taskforge.harness.protocol import Tool
+from taskforge.harness.tools.validate import ValidateTool
 from taskforge.lowering import host_requirements, lowering_settings, requirements
 from taskforge.model.controls import CONTROL, CONTROLS
 from taskforge.model.llm import Message, Role
@@ -177,6 +180,16 @@ async def author_machine(workpiece: Workpiece, policy: Policy, resources: Resour
         return AuthorMachine(await resources.envs.create(fallback, role="author"), fallback, str(error))
 
 
+def _apply_validate_budget(
+    tools: Mapping[str, Tool[object]], used: int, limit: int | None
+) -> Mapping[str, Tool[object]]:
+    """Bound Arm T ``validate`` tool calls in the current session by executed validations."""
+    validate_tool = tools.get(ValidateTool.name)
+    if limit is None or not isinstance(validate_tool, ValidateTool):
+        return tools
+    return {**tools, ValidateTool.name: replace(validate_tool, remaining_calls=max(0, limit - used))}
+
+
 async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Exit:
     policy = config.policy
     workdir = PurePosixPath(policy.setting("author.workdir", str))
@@ -222,6 +235,9 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
                     Message(Role.USER, opening_prompt(workpiece, policy)),
                 ),
                 tuple(tool.schema for tool in tools.values()),
+            )
+            tools = _apply_validate_budget(
+                tools, len(workpiece.session_tool_validations), config.budget.max_validate_calls
             )
             if setup_failure is not None:
                 await ctx.emit(Note(f"Author falls back to author.image: {setup_failure}"))
