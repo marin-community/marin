@@ -25,7 +25,6 @@ if importlib.util.find_spec("skyrl_train") is not None:
     import torch
     from omegaconf import open_dict
     from rolloutengine.models import ModelTurn
-    from skyrl_train.config.rollout_validation import BatchPolicy
     from skyrl_train.config.utils import get_default_config
     from skyrl_train.config.worker_environment import configured_ray_worker_environment
     from skyrl_train.dataset.preprocess import convert_prompts_responses_to_batch_tensors
@@ -34,10 +33,9 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
     from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
     from skyrl_train.inference_engines.vllm.route_capture import response_routes
-    from skyrl_train.rollouts.buffer import BufferSnapshot, RolloutBufferConfig
+    from skyrl_train.rollouts.buffer import RolloutBuffer
     from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
     from skyrl_train.rollouts.loader import PromptLoaderState
-    from skyrl_train.rollouts.payloads import MemoryPayloads
     from skyrl_train.rollouts.task_projections import WholeTaskProjection
     from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
     from skyrl_train.rollouts.workers import RolloutWorkerPool, RolloutWorkerResources
@@ -46,6 +44,7 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch
     from taskcompendium.grading_result import GradeResult, Outcome
     from tests.cpu.task_specs import lowered_task, task_input, text_task
+    from tests.cpu.test_prompt_quarantine import Prompts
 
     from experiments.post_training.mochi_levanter.monitoring import policy_metrics
     from experiments.post_training.mochi_levanter.optimizer import learner_optimizer
@@ -452,8 +451,26 @@ def test_full_context_multi_turn_projection_and_training(driver):
     assert (first.score_topk_indices[first.loss_mask > 0, 0] == 5).all()
 
 
+@pytest.fixture
+def rollout_context(monkeypatch):
+    def local_buffer(config):
+        buffer = RolloutBuffer(config)
+
+        async def snapshot():
+            return buffer.snapshot()
+
+        return SimpleNamespace(snapshot=SimpleNamespace(remote=snapshot), restore=SimpleNamespace(remote=buffer.restore))
+
+    monkeypatch.setattr("skyrl_train.rollouts.context.start_rollout_buffer", local_buffer)
+
+    def build(cfg, workers=None):
+        return TrainingContext.from_config(cfg, Prompts(200), workers)
+
+    return build
+
+
 @pytest.mark.parametrize("overlap", [False, True])
-def test_evaluation_controls_pending_and_new_training_requests(driver, overlap):
+def test_evaluation_controls_pending_and_new_training_requests(driver, overlap, rollout_context):
     async def exercise():
         cfg = driver.cfg
         cfg.trainer.overlap_eval_with_rollouts = overlap
@@ -486,17 +503,7 @@ def test_evaluation_controls_pending_and_new_training_requests(driver, overlap):
             )
         ]
         driver.eval_trajectory_runner = workers
-        context = TrainingContext(
-            loader=None,
-            config=RolloutBufferConfig(1, 1, 2, BatchPolicy.FULL_BATCH, None, None),
-            buffer=None,
-            content_policy=None,
-            workers=workers,
-            payloads=MemoryPayloads(),
-            samples_per_prompt=1,
-            sampling_params={},
-            rollout_spans=False,
-        )
+        context = rollout_context(cfg, workers)
         driver.context = context
         context._failure = asyncio.get_running_loop().create_future()
         train = TaskRequestBatch((), batch_metadata=BatchMetadata(2, "train"))
@@ -612,15 +619,16 @@ def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path
 
 
 @pytest.mark.parametrize("restart", [False, True])
-def test_final_policy_scores_once_without_an_extra_update(checkpoint_driver, restart):
+def test_final_policy_scores_once_without_an_extra_update(checkpoint_driver, restart, rollout_context):
     trainer = checkpoint_driver("writer")
     trainer.global_step = 200
-    loader_state = PromptLoaderState({"offset": 200}, [])
+    trainer.context = rollout_context(trainer.cfg)
     if restart:
         # The marker committed before the interval evaluation could publish a score.
-        rollout = TrainingContextState(loader_state, [], None)
+        rollout = asyncio.run(trainer.context.state_dict())
         trainer._finish_checkpoint_upload_blocking(trainer._snapshot_checkpoint(rollout))
         trainer = checkpoint_driver()
+        trainer.context = rollout_context(trainer.cfg)
 
     scores = []
 
@@ -630,9 +638,6 @@ def test_final_policy_scores_once_without_an_extra_update(checkpoint_driver, res
 
     async def session(*args, **kwargs):
         pass
-
-    async def snapshot():
-        return BufferSnapshot(ready=[], retries=[], leases=frozenset())
 
     async def run(request):
         response = TrainingRollout(
@@ -648,17 +653,6 @@ def test_final_policy_scores_once_without_an_extra_update(checkpoint_driver, res
         return WholeTaskProjection(trainer.cfg.generator, trainer.tokenizer).project([response], request)
 
     trainer.tracker = SimpleNamespace(start=lambda **kwargs: None, log=log)
-    trainer.context = TrainingContext(
-        loader=SimpleNamespace(load_state_dict=lambda state: None, state_dict=lambda: loader_state),
-        config=RolloutBufferConfig(1, 1, 2, BatchPolicy.FULL_BATCH, None, None),
-        buffer=SimpleNamespace(restore=SimpleNamespace(remote=session), snapshot=SimpleNamespace(remote=snapshot)),
-        content_policy=None,
-        workers=None,
-        payloads=MemoryPayloads(),
-        samples_per_prompt=1,
-        sampling_params={},
-        rollout_spans=False,
-    )
     trainer.eval_trajectory_runner = SimpleNamespace(start_eval_session=session, stop_eval_session=session, run=run)
     trainer.eval_dataset = [{"input": task_input(lowered_task(text_task("validation-task")), metric_class="script")}]
     trainer.eval_dataloader = [trainer.eval_dataset]
