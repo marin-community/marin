@@ -752,8 +752,6 @@ def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenanc
     assert sum(groups.values()) == trainer["train_batch_size"] == 32
     assert generator["n_samples_per_prompt"] == 8
     (step,) = experiment.runs
-    execution = skyrl_execution(step)
-    assert execution is not None and "DAYTONA_RL_API_KEY" in execution.required_env_vars
     assert preset.output_ttl_days is None
     prefix = artifact_prefix(preset.recipe.layout.cluster)
     first, retry = [yaml.safe_load(materialized_config(step, prefix).launch_config_yaml) for _ in range(2)]
@@ -761,3 +759,5 @@ def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenanc
     for launch in (first, retry):
         assert launch["artifacts"]["checkpoint_root"] == f"{step.path(prefix)}/checkpoints"
         assert launch["artifacts"]["resume_checkpoint_count"] == 2
+    execution = skyrl_execution(step)
+    assert execution is not None and "DAYTONA_RL_API_KEY" in execution.required_env_vars
