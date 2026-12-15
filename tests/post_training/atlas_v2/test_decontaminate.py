@@ -5,6 +5,7 @@
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from experiments.datakit.decontam.required_binding import RequiredDatakitEvals
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
     ExecutionMode,
+    GraderType,
     SourceStatus,
     StageModes,
     StageName,
@@ -345,6 +347,28 @@ def test_canonical_eval_corpus_loading_scanning_and_receipt_provenance(
         "lmh:gsm8k": 1,
         "micro210-math500": 1,
     }
+
+
+@pytest.mark.parametrize("manifest_sha256", [None, "a" * 64])
+def test_decontamination_selects_the_pinned_parquet_column(tmp_path: Path, manifest_sha256: str | None) -> None:
+    first_prompt = "Locate the largest island in the Mediterranean sea"
+    second_prompt = "Compute the energy released during this chemical reaction"
+    artifact = tmp_path / "benchmark.parquet"
+    pq.write_table(pa.table({"text": [first_prompt], "alternate": [second_prompt]}), artifact)
+    corpus = BenchmarkCorpusPin(
+        name="two-columns",
+        artifact_paths={"benchmark": str(artifact)},
+        manifest_sha256=manifest_sha256,
+    )
+    alternate_corpus = replace(corpus, text_field="alternate")
+    tasks = [
+        TaskSpec(task_id="first", prompt=first_prompt, grader_type=GraderType.RULE_BASED),
+        TaskSpec(task_id="second", prompt=second_prompt, grader_type=GraderType.RULE_BASED),
+    ]
+
+    assert scan_lexical_contamination(tasks, corpus).contaminated_task_ids == {"first"}
+    assert scan_lexical_contamination(tasks, alternate_corpus).contaminated_task_ids == {"second"}
+    assert corpus.sha256 != alternate_corpus.sha256
 
 
 def test_default_benchmark_corpus_pin_uses_canonical_threshold_against_stock_phrases() -> None:

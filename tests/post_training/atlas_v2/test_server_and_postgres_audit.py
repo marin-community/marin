@@ -285,9 +285,12 @@ def test_compat_probe_blocks_release_when_available_source_missing_from_api_sour
     assert atlas_db.get_valid_release_receipt(load_id=load_id, stage=ReleaseStageName.COMPAT_PROBE) is None
 
 
-def test_flip_live_rolls_back_when_post_flip_api_sources_omits_available_source(
+@pytest.mark.parametrize("smoke_raises", [False, True])
+def test_flip_live_rolls_back_when_post_flip_checks_fail(
     atlas_db: LocalAtlasDb,
     object_store: LocalObjectStore,
+    monkeypatch: pytest.MonkeyPatch,
+    smoke_raises: bool,
 ) -> None:
     sha_v1 = "1" * 40
     sha_v2 = "2" * 40
@@ -377,11 +380,21 @@ def test_flip_live_rolls_back_when_post_flip_api_sources_omits_available_source(
             status_available_ids=["src/avail-1", "src/newly-promoted"],
         )
     )
-    with pytest.raises(PostFlipSmokeFailedError, match="src/newly-promoted"):
+    playwright = FakePlaywrightRunner()
+    if smoke_raises:
+
+        def fail_to_start(**kwargs: object) -> None:
+            raise RuntimeError("browser failed to start")
+
+        monkeypatch.setattr(playwright, "run_smoke", fail_to_start)
+        expected = pytest.raises(RuntimeError, match="browser failed to start")
+    else:
+        expected = pytest.raises(PostFlipSmokeFailedError, match="src/newly-promoted")
+    with expected:
         run_flip_live(
             db=atlas_db,
-            playwright=FakePlaywrightRunner(),
-            api_prober=buggy_live_prober,
+            playwright=playwright,
+            api_prober=None if smoke_raises else buggy_live_prober,
             load_id=v2.load_id,
             run_id=uuid4(),
             iris_job_id=None,

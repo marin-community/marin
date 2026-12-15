@@ -333,6 +333,9 @@ def run_source_pipeline(
     infra_block: UnresolvableSourceInfraBlock | None = None
 
     while True:
+        registry = db.get_registry_row(source.source_id)
+        if registry is not None and registry.status == SourceStatus.DEPRECATED:
+            break
         valid = db.get_valid_receipts(source.source_id)
         if any(is_blocked_receipt(r) for r in valid.values()):
             break

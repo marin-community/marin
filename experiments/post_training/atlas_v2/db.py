@@ -51,6 +51,7 @@ from experiments.post_training.atlas_v2.models import (
     LoadSourceRecord,
     LockHeldError,
     PrerequisiteMissingError,
+    PromotionBlockedError,
     ReceiptStatus,
     RegistryDigests,
     RegistryRow,
@@ -71,7 +72,6 @@ from experiments.post_training.atlas_v2.models import (
 )
 
 RELEASE_LOCK_KEY = "release"
-SCHEMA_SQL_PATH = Path(__file__).with_name("schema.sql")
 
 
 # ---------------------------------------------------------------------------
@@ -918,9 +918,9 @@ class _SqlAtlasTx:
         commit_receipt_id: UUID,
     ) -> None:
         t = TABLES["registry"]
-        self._conn.execute(
+        result = self._conn.execute(
             update(t)
-            .where(t.c.source_id == source_id)
+            .where(t.c.source_id == source_id, t.c.status != SourceStatus.DEPRECATED.value)
             .values(
                 status=SourceStatus.AVAILABLE.value,
                 exclusion_reason=None,
@@ -931,6 +931,8 @@ class _SqlAtlasTx:
                 updated_at=_to_iso(self._now()),
             )
         )
+        if result.rowcount == 0:
+            raise PromotionBlockedError(f"{source_id}: the registry row is missing or Deprecated")
 
     def _revoke_single_source(
         self,
@@ -1890,7 +1892,6 @@ class PostgresAtlasDb(SqlAtlasDb):
 
 
 POSTGRES_DSN_PREFIXES: tuple[str, ...] = ("postgresql://", "postgresql+pg8000://", "postgresql+psycopg://")
-MARINA_DSN_PREFIX: str = "marina://"
 
 
 def open_atlas_db(dsn: str) -> AtlasDb:
@@ -1899,8 +1900,11 @@ def open_atlas_db(dsn: str) -> AtlasDb:
         db = PostgresAtlasDb(dsn)
         db.ensure_schema()
         return db
-    path = dsn.removeprefix("sqlite:///") if dsn.startswith("sqlite:///") else dsn
-    return LocalAtlasDb(path)
+    if dsn.startswith("sqlite:///"):
+        return LocalAtlasDb(dsn.removeprefix("sqlite:///"))
+    if "://" in dsn:
+        raise ValueError("Atlas accepts a PostgreSQL DSN or a local SQLite path")
+    return LocalAtlasDb(dsn)
 
 
 def commit_stage_exclusion(

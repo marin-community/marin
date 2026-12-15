@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from click.testing import CliRunner
+from taskcompendium.source_fingerprints import DuplicateLabel
 
 from experiments.post_training.atlas_v2.clean_room import (
     LiveSourceSnapshot,
@@ -317,3 +318,33 @@ def test_projection_roundtrips_multi_status_clean_room_snapshot_and_cli(tmp_path
     assert payload["load_meta"]["load_id"] == summary.load_id
     by_id = {s["id"]: s for s in payload["sources"]["sources"]}
     assert by_id["src/depr"]["replacement_source_id"] == "src/avail"
+
+
+def test_near_duplicate_sources_keep_partial_overlap(
+    tmp_path: Path,
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    shared = [{"task_id": str(i), "prompt": f"Calculate {i} squared", "answer": str(i * i)} for i in range(24)]
+    source_a = make_source(source_id="demo/a", repo="demo/a")
+    source_b = make_source(source_id="demo/b", repo="demo/b")
+    fixture_a = write_jsonl_fixture(
+        tmp_path / "a", [*shared, {"task_id": "unique", "prompt": "Name a color", "answer": "Blue"}]
+    )
+    fixture_b = write_jsonl_fixture(
+        tmp_path / "b", [*shared, {"task_id": "unique", "prompt": "Name a planet", "answer": "Mars"}]
+    )
+    deps = make_per_source_deps(
+        store=object_store,
+        fixtures_by_repo={"demo/a": fixture_a, "demo/b": fixture_b},
+        licenses_by_repo={"demo/a": ("MIT",), "demo/b": ("MIT",)},
+    )
+    run_batch_pipeline(
+        db=atlas_db, deps=deps, specs=[source_a, source_b], stage_commit_sha="1" * 40, main_commit_sha="1" * 40
+    )
+
+    overlaps, _ = compute_cross_source_overlap(db=atlas_db, store=object_store)
+
+    (pair,) = overlaps
+    assert pair.exact_containment == pytest.approx(0.96)
+    assert pair.verdict.label == DuplicateLabel.PARTIAL_OVERLAP

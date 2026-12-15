@@ -29,7 +29,7 @@ from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainRecipeRowConverter,
     TaskCompendiumControlExecutor,
 )
-from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
+from experiments.post_training.atlas_v2.adapters.s3_store import open_object_store
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
     current_git_sha,
@@ -70,12 +70,9 @@ from experiments.post_training.atlas_v2.stages.runtime_check import (
     FailureTriageJudge,
     TriageSummary,
 )
-from experiments.post_training.atlas_v2.storage import LocalObjectStore, ObjectStore
 from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_REQUEST_TIMEOUT
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
-
-_REMOTE_STORAGE_PREFIXES = ("s3://", "gs://", "r2://")
 
 
 @dataclass(frozen=True)
@@ -213,12 +210,6 @@ class NoopQcJudge:
         return QcPanelJudgment(verdict="Good", rows=[{"task_id": t.task_id, "defective": False} for t in tasks])
 
 
-def _open_worker_store(storage_root: str) -> ObjectStore:
-    if storage_root.startswith(_REMOTE_STORAGE_PREFIXES):
-        return S3ObjectStore.for_coreweave()
-    return LocalObjectStore(Path(storage_root))
-
-
 def _make_daytona_env_builder(daytona_api_key: str) -> DaytonaEnvBuilder:
     def _client_factory() -> Any:
         # Optional runtime dependency: daytona SDK is installed on Daytona workers, not default local venvs.
@@ -324,7 +315,7 @@ def main(
     }
 
     db = open_atlas_db(dsn)
-    store = _open_worker_store(storage_root)
+    store = open_object_store(storage_root)
     upstream_fetcher: UpstreamFetcher = (
         LocalDirectoryUpstreamFetcher({spec.upstream.repo: fixture_dir for spec in specs})
         if fixture_dir is not None
