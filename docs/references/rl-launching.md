@@ -122,6 +122,10 @@ The launch recipe binds agent settings, machine resources, and separately scoped
 checkpoint evaluation Daytona credentials. See [task rollouts](task-rollouts.md) for execution
 and backend limits.
 
+The policy checkpoint supplies the model for generation. Pi and the optional OpenAI API
+use the runtime ID `policy`. SkyRL leaves `model` out of requests to vLLM so each engine
+uses its default, even when it loads weights from a different path.
+
 The launcher runs the vendored uv version through `uv tool run`, then starts
 SkyRL's frozen CPU environment with `uv run --project vendor/skyrl`. Both uv
 selections prefer a compatible system interpreter over cached managed builds,
@@ -315,8 +319,20 @@ parallelism. An omitted or null ETP inherits the role's TP before these checks.
 Context-parallel ranks participate in the expert grid, so EP need not divide dense
 data parallelism.
 
-A rollout window holds `max_staleness_steps + 1` batches. The training pool needs a distinct
-prompt for each group slot in the window and one spare after dataset preparation.
+The rollout window limits outstanding groups, including the current training batch. By default it
+holds `max_staleness_steps + 1` batches. Set `trainer.rollout_buffer.dispatch_batches` between 1 and
+that default to limit how far ahead workers can start prompts. The training pool needs one distinct
+prompt per slot in the window and one spare after dataset preparation.
+
+For example, at 32 groups per batch, `dispatch_batches: 2` allows 64 outstanding groups. With group refill
+and `max_in_flight: 32`, at most 32 of them can generate at once. With rolling admission and
+`max_staleness_steps: 8`, a group can still train up to eight updates after dispatch. Faster groups
+can fill earlier batches while it runs. A one-batch window needs all slots to finish.
+With `full_batch`, groups keep their assigned batch, so the window also limits their age to
+`dispatch_batches - 1` updates.
+
+When resuming, the window must fit all saved groups. With `full_batch`, each saved assignment must fit
+its original batch within the new window and meet the configured staleness limit.
 
 By default, a prompt frees generation capacity when its group commits. Set
 `trainer.rollout_buffer.refill: completion` to pool finished responses across prompts.
@@ -337,9 +353,38 @@ counts groups with at least one finished response and at least one unfinished re
 
 Set `trainer.rollout_buffer.groups_per_family` for fixed numbers of prompt groups per task family in
 each training batch. Each Parquet training row supplies its `family`. The counts must sum to
-`trainer.train_batch_size`. Use `batch_policy: full_batch` and leave `data.sampling.kind` unset.
-Apply the prompt minimum to each family using its group count per batch. A rejected group releases
-a slot in its own family.
+`trainer.train_batch_size`. Leave `data.sampling.kind` unset. Each family needs at least
+`dispatch_batches * groups_per_family[family] + 1` distinct prompts. The dispatch window defaults to
+`max_staleness_steps + 1`.
+
+The default `full_batch` policy waits for the groups leased for each batch. To fill each family’s
+slots in commit order, set `trainer.rollout_buffer.batch_policy` to `rolling`. For example, a
+SkyRL training config with four groups per batch can use this mix.
+
+```yaml
+trainer:
+  train_batch_size: 4
+  rollout_buffer:
+    batch_policy: rolling
+    max_staleness_steps: 1
+    groups_per_family: {math: 2, code: 2}
+```
+
+With three math groups and one code group ready, the batch waits for a second code group.
+The third math group goes to the next batch. A code group leased for that next batch can
+fill the current one. This can shorten the wait, but faster groups within a family can train
+more often. With zero staleness, both policies fill only the current batch.
+
+A late group joins the earliest batch with room in its family. If that batch is more than
+`max_staleness_steps` steps past the group’s policy step, the buffer discards the group.
+The loader retries its prompt up to `trainer.rollout_buffer.max_stale_retries` times in a row.
+After that the prompt waits for its next turn in the prompt order. A rejection frees capacity
+in the same family.
+
+For Mochi’s `train-long-agentic` preset, [pass a setting](../recipes/rl-experiments.md#change-one-input)
+with `--set trainer.rollout_buffer.batch_policy=rolling`. The runner derives the counts from
+the preset’s batch mix and batch size.
+
 Each family draws prompts from its own seeded passes. Checkpoints retain the position in each
 family’s order. Omit the family counts to use the configured prompt order, including curriculum sampling.
 

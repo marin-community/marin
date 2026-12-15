@@ -40,7 +40,6 @@ from rigging.auth import RefreshingTokenProvider, TokenProvider
 from rigging.openbao import OPENBAO_AUDIENCE, OPENBAO_TASK_JWT_TTL_SECONDS, TASK_SECRETS_ROLE
 from rigging.openbao_secrets import validate_openbao_user_segment
 from rigging.server_auth import (
-    ANONYMOUS_ADMIN,
     IAP_ISSUER,
     IAP_PUBLIC_KEYS_URL,
     AuthDecision,
@@ -206,12 +205,12 @@ class NativeProxyAuthConfig:
 
 @dataclasses.dataclass(frozen=True)
 class NativeProxyIdentityAuthenticator:
-    """Trust the private listener and use its verified identity stamp when present."""
+    """Trust the private listener's verified identity stamp; fail closed when absent."""
 
     def authenticate(self, request: AuthRequest) -> AuthOutcome:
         encoded_identity = request.headers.get(VERIFIED_IDENTITY_HEADER)
         if encoded_identity is None:
-            return AuthOutcome(AuthDecision.AUTHENTICATED, identity=ANONYMOUS_ADMIN)
+            return AuthOutcome(AuthDecision.ABSENT)
         try:
             payload = json.loads(unquote(encoded_identity))
         except (json.JSONDecodeError, TypeError):

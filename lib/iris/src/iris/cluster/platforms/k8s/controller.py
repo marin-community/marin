@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Protocol
 
 from rigging.filesystem.cluster_config import StoreType, store_config
-from rigging.filesystem.s3_compat import configure_fsspec_s3, fsspec_s3_conf, s3_credentials
+from rigging.filesystem.s3_compat import configure_fsspec_s3, fsspec_s3_conf, s3_auth_kwargs
 from rigging.secrets import (
     AWS_SHARED_CREDENTIALS_FILE_ENV,
     FILE_SCHEME,
@@ -149,9 +149,8 @@ _OPENBAO_TOKEN_EXPIRATION_SECONDS = 600
 def configure_client_s3(config: IrisClusterConfig) -> None:
     """Configure S3 env vars for fsspec access on CoreWeave (CoreWeave keys → AWS mapping).
 
-    Maps the CoreWeave store's credential variables to their AWS equivalents and sets
-    FSSPEC_S3 with the correct endpoint and addressing style. No-op if the config has no
-    CoreWeave object storage endpoint.
+    Leave renewable profiles to the SDK and pass explicit credentials with their
+    session token. Keep the existing settings if there is no storage endpoint.
 
     This configures the operator's own process, which runs outside the cluster, so it
     prefers ``external_object_storage_endpoint``; ``object_storage_endpoint`` is the
@@ -163,9 +162,7 @@ def configure_client_s3(config: IrisClusterConfig) -> None:
     endpoint = coreweave.external_object_storage_endpoint or coreweave.object_storage_endpoint
     if not endpoint:
         return
-    credentials = s3_credentials(StoreType.COREWEAVE)
-    key, secret = credentials if credentials else (None, None)
-    configure_fsspec_s3(endpoint, key=key, secret=secret)
+    configure_fsspec_s3(endpoint, **(s3_auth_kwargs(StoreType.COREWEAVE) or {}))
 
 
 # ============================================================================

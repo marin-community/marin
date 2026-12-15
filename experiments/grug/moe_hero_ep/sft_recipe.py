@@ -220,12 +220,18 @@ def _export_final_sft(
     # Export identity omits the training-only shadow option.
     model = sft_model_config(capacity_factor, None)
     destination = StoragePath(output) / relative_path
-    config = CpuExportConfig(
-        final.path, digest(final.metadata), model, str(destination), source_revision, read_host_budget_bytes
-    )
     with TemporaryDirectory() as directory:
         metadata = Path(directory)
-        write_tokenizer_metadata(metadata, repo_id=tokenizer_uri, revision=tokenizer_revision)
+        generation_config = write_tokenizer_metadata(metadata, repo_id=tokenizer_uri, revision=tokenizer_revision)
+        config = CpuExportConfig(
+            checkpoint=final.path,
+            metadata_digest=digest(final.metadata),
+            model=model,
+            destination=str(destination),
+            source_revision=source_revision,
+            generation_config=generation_config,
+            read_host_budget_bytes=read_host_budget_bytes,
+        )
         export(config, accept_completed=True)
         for path in metadata.rglob("*"):
             relative = path.relative_to(metadata)

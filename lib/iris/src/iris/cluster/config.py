@@ -694,6 +694,10 @@ class StorageCredentialsBrokerConfig(_Config):
     ttl_seconds: int = DEFAULT_CW_TTL_SECONDS
 
     @property
+    def configured(self) -> bool:
+        return bool(self.openbao_addr and self.k8s_auth_role)
+
+    @property
     def sa_token_path(self) -> Path:
         """Service account token that the broker logs in to OpenBao with."""
         return OPENBAO_SA_TOKEN_PATH if self.k8s_auth_audience else DEFAULT_K8S_SA_TOKEN_PATH

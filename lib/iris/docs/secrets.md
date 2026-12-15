@@ -198,19 +198,43 @@ secret and optional token. Custom consumers must read rigging or receive a
 credential explicitly.
 The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
-On CoreWeave, a controller with `auth.storage_credentials_broker` strips any
-caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET` and automatically mints short-lived
-temporary WIF credentials via OpenBao OIDC for the non-sandbox jobs it accepts,
-including child jobs. `iris-hub` mints them at submission; a spoke with a broker
-replaces them when it accepts the federated job. Rigging prepares a native AWS `credential_process` profile
-(`.aws-credentials` reading `.aws-credential-process.json`) alongside the named
-files; Iris sets both `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` to it
-so boto3, `s3fs`, TensorStore, and the AWS C++ SDK under pyarrow all
-authenticate through `credential_process`. The profile also sets
-`s3.addressing_style = virtual`, because CoreWeave rejects path-style requests. The
-output uploader receives only that storage profile and payload, through a
-separate projection of the attempt Secret. Tasks never mount the operator's
-storage Secret.
+
+### CoreWeave storage keys
+
+When you configure `auth.storage_credentials_broker`, the controller removes
+the caller's `CW_KEY_ID` and `CW_KEY_SECRET`. It uses OpenBao OIDC to get a
+temporary CoreWeave key for each non-sandbox job, including child jobs.
+A spoke with a broker gets its own key when it accepts a job from the hub.
+
+On Kubernetes, the task container renews its key if the controller has a
+broker and the task has an attempt token and `CLUSTER` or `ALLOWLIST` egress.
+The task image must supply `python3`. Before setup, a background process
+writes the launch key and its expiration to a memory-backed volume. If the
+launch key expired in the queue, the task waits for a new key.
+
+For a 12-hour key, the process requests a new key 30 to 35 minutes before
+expiration. It calls `MintStorageCredentials` with `IRIS_TASK_TOKEN`. The
+controller verifies the active attempt and uses the original submitter's
+storage role. The controller can process 16 renewal requests at a time.
+If all 16 workers are busy, it returns HTTP 429. Each task retries temporary
+failures and keeps its last key until a new key is available. An authorization
+failure stops renewal.
+
+When a child job inherits a CoreWeave key, it also gets the expiration
+and session token, if present. A controller with a broker replaces all
+these values with the child's own credentials.
+
+Iris sets `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` to a read-only
+profile with virtual-hosted S3 addressing. The AWS SDK reads the current
+key through `credential_process`. New Polars scans use the SDK credentials.
+A scan keeps its initial key.
+
+The output uploader has read-only access to the same key and profile.
+Only the task receives the task token. Renewal stops when the task exits.
+If the last key expires before the upload finishes, the upload can fail.
+
+VM tasks and Kubernetes tasks without renewal keep the launch key.
+Clients that read `CW_KEY_ID` and `CW_KEY_SECRET` directly also keep that key.
 
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;
@@ -229,7 +253,7 @@ a development backend, without container isolation.
 Kubernetes creates an attempt Secret owned by the Pod. The task mounts it
 read-only with mode `0440` and a supplemental group. A required volume prevents
 startup before the Secret exists. Init containers and sidecars do not mount
-application secrets. The output uploader mounts only the derived storage file.
+application secrets. The output uploader mounts only the storage profile and key.
 Pod garbage collection and Iris cleanup remove the Secret.
 
 Secret values still travel through authenticated job RPCs and remain in the
