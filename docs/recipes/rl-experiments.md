@@ -75,15 +75,16 @@ on the machine that submits the run.
 
 ### Task selection and native resume
 
-Pass `--tasks NAME` for a mixed preset. Both task families must be present,
-and training rows must be disjoint from the held-out evaluation. The
+Pass `--tasks NAME` to select a locked task set. Every family in the preset’s batch mix must be present.
+Training rows must be disjoint from the held-out evaluation. The
 [selection README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections)
 links to the mixed selection recipe and release record; the published manifest
 records its exact composition.
 
 Use `--resume NAME@VERSION` with checkpointing enabled to restore the newest retained recovery
-checkpoint and its original model identity from a run that has stopped. A running source's
-rolling cleanup can remove the checkpoint after you pin it. The source needs an immutable
+checkpoint and its original model identity from a run that has stopped. Use
+`--resume NAME@VERSION:STEP` to select a retained checkpoint at a specific step. A running
+source's rolling cleanup can remove the checkpoint after you pin it. The source needs an immutable
 version and a retained native checkpoint. `--init` starts from published weights and is mutually
 exclusive with `--resume`. Set `SOURCE_RUN` to the source run's artifact name and version from its plan,
 and `TASK_SELECTION` to a mixed selection with a checked-in lock.
@@ -93,6 +94,64 @@ uv run python -m experiments.post_training.mochi_rl \
   --preset train-medium-agentic --version 2026.11.19.1 --checkpoints latest \
   --tasks "$TASK_SELECTION" --resume "$SOURCE_RUN" --plan
 ```
+
+### Run Big Mochi
+
+The `big-mochi-pilot` task set samples 2,000 training tasks across the same families as
+`big-mochi`, which keeps every eligible task. Both read the drop lists named in their definitions
+in `experiments/post_training/task_sets/`, and their locks record the versions and row counts.
+Both exclude the 88 Polaris tasks that match the v2 holdout audit,
+the version-3 IFEval paragraph-count and repeat-prompt tasks, and the 106 STEM MCQA tasks with a
+grader template that requires doubled braces. Both recipes also exclude 2,686 Polaris tasks whose grader
+cannot check the requested answer: proofs, wrong or partial reference answers, and text answers graded
+as math. They also exclude 768 CalibForge tasks that need the network after setup: graders that
+install dependencies when they run, and prompts that require downloads or tools that setup does not
+provide.
+
+The Megatron learner projects logits in 1,024-token chunks. CalibForge uses `DAYTONA_RL_API_KEY` and
+limits turns to 45 minutes within a 60-minute attempt. Plan a fresh three-rack pilot for five updates
+and use an immutable `RUN_VERSION`.
+
+Big Mochi starts task machines offline by default. CalibForge and SWE-rebench can download
+dependencies during setup on Daytona. The runner verifies the network cutoff before the first
+solver turn. In-place graders share the offline workspace, so their dependencies must be ready
+by the end of setup. Separately allocated graders use their own network policy.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot \
+  --version "$RUN_VERSION" --set trainer.max_steps=5 --plan
+```
+
+After approval, replace `--plan` with `--run`. Check that the first save at step 5 writes
+`checkpoints/global_step_5/trainer_state.pt` and updates `checkpoints/latest_ckpt_global_step.txt` under
+that run’s output. For the full run, omit `--tasks big-mochi-pilot`.
+
+After a crash or the five-day job limit, repeat the identical launch command from the same checkout with
+the same login. The run loads its latest recovery checkpoint when one exists, including the saved
+rollout position when present. Use the source artifact name and immutable version from the plan for a new
+run segment.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --resume "$SOURCE_RUN:$STEP" \
+  --version "$RUN_VERSION" --plan
+```
+
+Keep `--tasks big-mochi-pilot` when continuing the pilot in a new segment. For a planned data refresh,
+re-lock `big-mochi`, use the updated checkout, and plan with `--resume "$SOURCE_RUN"`. The new segment
+starts the new task set at its beginning. By default, a new segment restores a saved rollout position when
+the immutable training inputs and loader settings match. Switching from three racks to ten changes the batch
+size and starts a fresh rollout cursor. The trainer runs with evaluation disabled.
+
+The cluster writes durable output under
+`s3://marin-us-east-02a/marin/users/<login>/checkpoints/mochi-rl/<run>/<version>/`. It contains the
+native `checkpoints/`, HF `exports/`, resolved launch, and terminal receipt. Attempt scratch uses
+the configured scratch bucket. If east-08a is full, set `MARIN_TEMP_PREFIX=s3://marin-us-east-02a`
+to store attempt scratch under `s3://marin-us-east-02a/tmp/ttl=7d/skyrl/`.
+
+`task_health rollout-families RUN_OUTPUT ATTEMPT_ID CONSUMED_UIDS` reports rows archived in one attempt.
+Export a JSON array of `uid` values from `rollout_group_disposition` events whose `disposition` is `consumed`.
+A restart can train on buffered groups archived by its parent attempt. Include those consumed UIDs when
+reporting the parent attempt's rows.
 
 ### Compose SFT and RL
 
@@ -321,7 +380,8 @@ reproduce the previous one-rack serving budget. Three-rack presets use plain dec
 Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published version of that locked set.
 Custom selections must use the default development panel (`recipe.heldout`) or record the default selection's
 `full_validation.parquet` in their recipe's `exclusions`, and must record the complete frozen EvalLite in `exclusions`.
-The builder checks those recorded inputs. Create an immutable candidate through
+Use a key-based format such as `task_spec` for both exclusions. The builder checks those recorded inputs.
+Create an immutable candidate through
 [task curation](../references/task-curation.md#define-and-lock-a-task-set).
 Selections with AI-judged tasks are refused before submission.
 
@@ -549,6 +609,26 @@ names only. A layout's coordinator deadline can be changed with `dataclasses.rep
 
 ## Evaluate and publish a checkpoint
 
+Add `--mini full` or `--mini lite` to score a Snowball or Mochi RL export using the
+[mini's evaluation documents](https://github.com/marin-community/marin/blob/main/experiments/evaluation/configs/mini_2026_11_30/README.md).
+Lite keeps the original rows and settings for its selected evaluations. Both use the OpenRouter and Daytona evaluation keys.
+
+`--mini-during-run` requires periodic checkpoints and `--export latest`. It scores up to 12 pinned rows per lite
+evaluation, bounded by each agent evaluation's trial concurrency. It allows up to 32,768 tokens per reply,
+uses a single pass and caps the agent budget at 15 minutes. Each score records the fraction of graded trials
+that stopped at the token limit when the archive has stop reasons.
+The final checkpoint's full mini writes all recorded benchmarks and its pooled lite score to
+`checkpoint-scores/final/<attempt>/<step>.json`. A failed
+full mini runs again when you relaunch. During-training scores go to `checkpoint-scores/<attempt>/<step>.json`.
+These paths are relative to the RL run's output directory. Benchmark entries carry `run_id` and `record_path`.
+Each benchmark needs at least 80% of its trials graded. The remaining trials need recorded machine-start failures
+or provider outages. Eligible checkpoints under the same settings key are compared on the trials graded by all
+candidates in each benchmark, using that benchmark's trial aggregation and summary rules.
+`checkpoint-scores/best.json` records the winning export, the mean of its matched
+benchmark scores and the number of shared trials per benchmark.
+The key covers the benchmark selections, Marin revision, judge identities, and the export's sampling defaults.
+An active scoring export holds a checkpoint lease. The lease expires when its owner stops refreshing it.
+
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation
 job. Pass a `SkyRLPolicyModel` for an exported RL policy or an `ArtifactHfModel` for an SFT export,
 a serving `ModelConfig` with `location=""`, evaluation definitions, a version, and the accelerator
@@ -559,7 +639,7 @@ and generation settings.
 `resolve_evaluations` accepts registered suites such as `standard-local` or comma-separated evaluation
 names such as `mmlu-smoke,gsm8k-smoke`. The result gives the evaluation group ID, per-evaluation run IDs,
 records prefix, and result paths. Each run writes a record and an archive with per-question results.
-An RL policy record includes `rl_attempt` when both the training run ID and attempt ID are available.
+An RL policy record includes the training run ID, attempt ID, and the export's global step when available.
 
 Use Snowball's `eval-short` to score published weights with the same EvalLite protocol as the
 trainer, in a generation-only job. Use trainer evaluation to track policy scores at the run's

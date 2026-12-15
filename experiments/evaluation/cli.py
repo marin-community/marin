@@ -294,6 +294,13 @@ def cli() -> None:
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="Frozen judge configuration; enabled by the policy campaign launcher.",
 )
+@click.option(
+    "--secret-ref",
+    "secret_refs",
+    multiple=True,
+    help="OpenBao KV v2 secret ref to fetch at orchestrator startup with SecretBehavior.ISOLATE "
+    "(for example --secret-ref secret/tasks/users/me/together). Repeatable.",
+)
 @tracking_options
 def launch(
     model: str | None,
@@ -302,6 +309,7 @@ def launch(
     judge_model_config: Path | None,
     judge_accelerator: str | None,
     policy_finalization_config: Path | None,
+    secret_refs: tuple[str, ...],
     evals_arg: str | None,
     evaluation_config: tuple[Path, ...],
     harbor_config: tuple[Path, ...],
@@ -375,6 +383,7 @@ def launch(
         resume_results_path=resume_results_path,
         run_id=run_id,
         policy_finalization=load_policy_finalization(policy_finalization_config) if policy_finalization_config else None,
+        secret_refs=secret_refs,
     )
     try:
         batch = prepare_evaluation_batch(spec)

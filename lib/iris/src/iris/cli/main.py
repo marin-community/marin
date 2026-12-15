@@ -288,6 +288,7 @@ from iris.cli.job import job  # noqa: E402
 from iris.cli.process_status import register_process_status_commands  # noqa: E402
 from iris.cli.query import query_cmd  # noqa: E402
 from iris.cli.rpc import register_rpc_commands  # noqa: E402
+from iris.cli.secret import secret as secret_cmd  # noqa: E402
 from iris.cli.task import task  # noqa: E402
 
 iris.add_command(actor_cmd)
@@ -297,6 +298,7 @@ iris.add_command(cluster)
 iris.add_command(build)
 iris.add_command(endpoints)
 iris.add_command(job)
+iris.add_command(secret_cmd)
 iris.add_command(task)
 iris.add_command(query_cmd)
 register_rpc_commands(iris)

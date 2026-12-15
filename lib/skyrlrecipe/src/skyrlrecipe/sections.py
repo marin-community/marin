@@ -441,11 +441,14 @@ class Algorithm(Section):
 class RolloutBuffer(Section):
     max_staleness_steps: NonNegativeInt = field(0)
     "How many steps the generating policy may lag the step that trains on its group. colocate_all requires 0."
+    dispatch_batches: PositiveInt | None = field(None)
+    """Maximum outstanding prompt groups in units of training batches, including the current batch. Defaults to
+    max_staleness_steps + 1. A smaller window lets late rolling groups keep their original deadline."""
     batch_policy: Literal["full_batch", "rolling"] = field("full_batch")
     """How committed groups form batches when max_staleness_steps > 0. full_batch trains each step on exactly the
     groups leased for it, waiting for the slowest, so training never favors rollouts that finish quickly. rolling
-    fills each batch in commit order and regenerates groups that miss the staleness window, so a slow rollout
-    never blocks training, but quick rollouts train more often and at lower staleness."""
+    fills slots in commit order within each family when groups_per_family is set, or across the whole batch
+    otherwise. This favors quick rollouts. The loader retries prompts that miss the staleness window."""
     max_stale_retries: int = field(1)
     """How many times in a row rolling regenerates a prompt whose group missed the staleness window; after that the
     prompt waits until the prompt order offers it again."""
@@ -453,9 +456,12 @@ class RolloutBuffer(Section):
     """How many unusable groups in a row (every sample masked, or too few graded samples for the group baseline) a
     prompt may produce before it sits out 10 training steps. Each pool keeps enough eligible prompts to fill its
     open batches and one spare."""
+    refill: Literal["group", "completion"] = field("group")
+    """group frees capacity on commit. completion starts a prompt when a full group's worth of responses have
+    finished across any prompts. Both train only complete groups."""
     max_in_flight: PositiveInt | None = field(None)
-    """Cap on prompt groups generating at once. Iris defaults to 1.5 training batches, rounded up. Elsewhere null
-    bounds generation only by staleness."""
+    """Generation capacity in prompt groups. Iris defaults to 1.5 training batches, rounded up. Elsewhere null bounds
+    generation only by the dispatch window."""
     object_store_root: str | None = field(None)
     """Directory, usually an S3 prefix, that holds each trainable group as its own object; a checkpoint then records
     URIs instead of copying groups. Nothing deletes the objects, so use an expiring prefix. null keeps payloads
@@ -781,13 +787,10 @@ class TrajectoryRetention(Section):
 class Generator(Section):
     model_loading: Literal["stream", "stage_local"] = field("stream")
     "stage_local copies immutable model weights before Ray starts on each node"
-    model_name: str = unset_field()
     model_dtype: str = field("bfloat16")
     timeout_multiplier: int | float = field(1.0)
     engine_init_timeout_seconds: int = field(1800)
-    run_engines_locally: bool = field(True)
-    """TOPOLOGY-SENSITIVE: switching between local and remote engines adds or removes the local rollout resource
-    pool. Wrappers must update endpoint configuration and the compiled physical plan at the same time."""
+    run_engines_locally: Literal[True] = field(True)
     num_inference_engines: PositiveInt | None = field(1)
     """TOPOLOGY-SENSITIVE: this is a replica count; local disaggregated launchers compile replica geometry into a
     packed whole-node rollout pool. Wrappers must not assume that changing replicas leaves the requested gang
@@ -834,7 +837,6 @@ class Generator(Section):
     inference_stats_interval: int = field(1)
     gpu_memory_utilization: int | float = field(0.8)
     max_num_seqs: int = field(1024)
-    remote_inference_engine_urls: tuple[str, ...] = field(["127.0.0.1:8001"])
     enable_http_endpoint: bool = field(False)
     http_endpoint_host: str = field("127.0.0.1")
     http_endpoint_port: int = field(8000)
@@ -848,7 +850,6 @@ class Generator(Section):
     speculative_decoding: SpeculativeDecoding | None = field(None)
     """Managed speculative decoding with optional online training for EAGLE3. SkyRL mirrors pinned Hugging Face
     drafts and streams object-store checkpoints into vLLM through Run:ai."""
-    override_existing_update_group: Literal["auto", "enable", "disable"] = field("auto")
     sampling_params: SamplingParams = Field(default_factory=SamplingParams)
     """Objectives that consume rollout logprobs use processed probabilities and require full-distribution,
     temperature-only sampling."""

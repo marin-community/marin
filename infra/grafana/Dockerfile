@@ -106,9 +106,18 @@ ENV GF_PATHS_PROVISIONING=/etc/grafana/provisioning \
     GF_AUTH_PROXY_SYNC_TTL=60 \
     GF_USERS_AUTO_ASSIGN_ORG=true \
     GF_USERS_AUTO_ASSIGN_ORG_ROLE=Editor \
-    GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION=true \
-    GF_ANALYTICS_REPORTING_ENABLED=false \
+    GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION=true
+
+# The CiliumNetworkPolicy in k8s/cw-us-east-02a.yaml blocks egress to hosts that
+# are not on its list. Grafana itself must not need other hosts. These settings
+# stop the calls to grafana.com and gravatar.com: usage reports, update checks,
+# the news feed, user avatars, and the plugins that Grafana installs at start.
+# The dashboards use only core panels and the plugins that this image installs.
+ENV GF_ANALYTICS_REPORTING_ENABLED=false \
     GF_ANALYTICS_CHECK_FOR_UPDATES=false \
-    GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
+    GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false \
+    GF_PLUGINS_PREINSTALL_DISABLED=true \
+    GF_NEWS_NEWS_FEED_ENABLED=false \
+    GF_SECURITY_DISABLE_GRAVATAR=true
 
 ENTRYPOINT ["/opt/entrypoint.sh"]
