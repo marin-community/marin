@@ -28,13 +28,13 @@ import base64
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
-from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
@@ -44,12 +44,6 @@ from experiments.post_training.task_sets.lock import lock_task_set
 BASE_MISSING_TOOLS = frozenset({"gcc", "make", "g++", "clang", "unzip", "dnsmasq", "valgrind", "cmake", "xxd"})
 """Tools the digest-pinned base images ship without (verified in the pinned images);
 a setup that apt-installs one covers it for its rows."""
-
-_TEST_INSTALL = re.compile(r"\b(?:pip3?|uv pip) install\b|\bapt(?:-get)? install\b|\bunzip\b|\b(?:curl|wget)\b")
-"""Grader-code invocations the image build does not serve: package installs and downloads."""
-
-_LOCAL_INSTALL = re.compile(r"(?:pip3?|uv pip) install\s+(?:-e\s+)?[./]|(?:pip3?|uv pip) install\s+\S*/")
-"""An install from a local directory: the seeded grader venv serves these offline."""
 
 
 def _install_targets_local(window: str) -> bool:
@@ -101,6 +95,23 @@ TEST_SOURCE_NAME = "test.source.sh"
 """The staged grader script whose needs the image build serves."""
 
 
+@dataclass(frozen=True)
+class DropReason:
+    """One row's evidence for leaving the training set."""
+
+    task_id: str
+    check: str
+    path: str
+    evidence: str
+    tools: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict:
+        fields = {"task_id": self.task_id, "check": self.check, "path": self.path, "evidence": self.evidence}
+        if self.tools:
+            fields["tools"] = list(self.tools)
+        return fields
+
+
 def _instruction(document: dict) -> str:
     return "\n".join(
         str(event.get("content"))
@@ -109,7 +120,7 @@ def _instruction(document: dict) -> str:
     )
 
 
-def _setup_provides(task_id: str, row: dict, tools: tuple[str, ...]) -> bool:
+def _setup_provides(row: dict, tools: tuple[str, ...]) -> bool:
     """Whether the recipe's own setup apt-installs any of ``tools`` for this row."""
     wanted: list[str] = []
     for tool in tools:
@@ -136,14 +147,18 @@ def _verifier_files(document: dict) -> list[tuple[str, str]]:
 
 
 def _verifier_test_code(document: dict) -> list[tuple[str, str]]:
-    """The grader's test-code files: everything the ``test.sh`` parser does not own.
+    """The grader's Python test-code files: everything the ``test.sh`` parser does not own.
 
     ``test.sh``-level downloads are baked by construction — the producer serves every
     install it parses there and defers the rows it cannot. Installs the test *code*
     runs itself (``subprocess.run([sys.executable, "-m", "pip", ...])``) are invisible
     to that parser and survive into the release.
     """
-    return [(path, content) for path, content in _verifier_files(document) if not path.endswith(TEST_SOURCE_NAME)]
+    return [
+        (path, content)
+        for path, content in _verifier_files(document)
+        if path.endswith(".py") and not path.endswith(TEST_SOURCE_NAME)
+    ]
 
 
 _INSTALLER_WINDOW = re.compile(r"\binstall\b")
@@ -160,8 +175,8 @@ def _grade_time_invocations(content: str) -> list[str]:
     hits: list[str] = []
     try:
         tree = ast.parse(content)
-    except SyntaxError:
-        return hits
+    except SyntaxError as error:
+        raise ValueError(f"verifier test code does not parse: {error}") from error
     for node in ast.walk(tree):
         if isinstance(node, ast.List):
             tokens = [
@@ -192,45 +207,40 @@ def _grade_time_invocations(content: str) -> list[str]:
     return hits
 
 
-def classify(document: dict) -> list[dict]:
+def classify(document: dict) -> list[DropReason]:
     """The drop reasons one released row raises, each with quoted evidence."""
     task_id = document["id"]
-    reasons: list[dict] = []
+    reasons: list[DropReason] = []
     for path, content in _verifier_test_code(document):
         for fragment in _grade_time_invocations(content):
             reasons.append(
-                {
-                    "task_id": task_id,
-                    "check": "grader_installs_at_run_time",
-                    "path": path,
-                    "evidence": fragment[:200],
-                }
+                DropReason(task_id=task_id, check="grader_installs_at_run_time", path=path, evidence=fragment[:200])
             )
     instruction = _instruction(document)
     for match in _PROMPT_PIP_INSTALL.finditer(instruction):
         reasons.append(
-            {
-                "task_id": task_id,
-                "check": "prompt_pip_install",
-                "path": "instruction",
-                "evidence": instruction[max(0, match.start() - 60) : match.end() + 60].replace("\n", " ")[:200],
-            }
+            DropReason(
+                task_id=task_id,
+                check="prompt_pip_install",
+                path="instruction",
+                evidence=instruction[max(0, match.start() - 60) : match.end() + 60].replace("\n", " ")[:200],
+            )
         )
     for match in _PROMPT_SYSTEM_INSTALL.finditer(instruction):
         fragment = instruction[max(0, match.start() - 80) : match.end() + 80].replace("\n", " ")
         named = sorted(
             tool for tool in BASE_MISSING_TOOLS if re.search(rf"\b{re.escape(tool)}\b", fragment, re.IGNORECASE)
         ) or ["gcc", "make"]
-        if _setup_provides(task_id, document, tuple(named)):
+        if _setup_provides(document, tuple(named)):
             continue
         reasons.append(
-            {
-                "task_id": task_id,
-                "check": "prompt_needs_missing_tool",
-                "path": "instruction",
-                "evidence": fragment[:220],
-                "tools": named,
-            }
+            DropReason(
+                task_id=task_id,
+                check="prompt_needs_missing_tool",
+                path="instruction",
+                evidence=fragment[:220],
+                tools=tuple(named),
+            )
         )
     return reasons
 
@@ -240,7 +250,7 @@ def build(release: Path, output: Path) -> None:
     table = pq.read_table(release)
     rows = table.to_pylist()
     dropped: list[dict] = []
-    evidence: list[dict] = []
+    evidence: list[DropReason] = []
     for row in rows:
         document = json.loads(row["task_spec"])
         reasons = classify(document)
@@ -250,7 +260,7 @@ def build(release: Path, output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.table({"task_spec": [row["task_spec"] for row in dropped]}), output)
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
-    print(json.dumps({"dropped": len(dropped), "sha256": digest, "evidence": evidence}, indent=2))
+    print(json.dumps({"dropped": len(dropped), "sha256": digest, "evidence": [r.as_dict() for r in evidence]}, indent=2))
 
 
 def apply(drops_uri: str, drops_version: str, dropped: int, definition_directory: Path) -> None:
@@ -291,14 +301,11 @@ def verify(previous_version: str, root: str, new_version: str) -> None:
     print(json.dumps({"non_calibforge_rows": len(kept_after), "identical_to_main": True}))
 
 
-def relock(repo: str, revision: str, previous_version: str, job_root: str, definitions: Path) -> None:
-    """Build the drop list, repoint the definitions, relock both sets, verify, and receipt.
+def _publish_drops(repo: str, revision: str) -> tuple[str, str, int, str]:
+    """Build the drop parquet from the pinned release and publish it.
 
-    Runs in-region: the CoreWeave cluster's own S3 access serves the drops upload, the
-    selection panel builds and the receipt; the released rows come from Hugging Face
-    under the ambient ``HF_TOKEN``.
+    Returns the uri, calendar version, dropped-row count and the parquet's SHA-256.
     """
-    configure_coreweave_s3()
     local = Path(hf_hub_download(repo, "tasks.parquet", repo_type="dataset", revision=revision))
     staging = Path("/tmp/calibforge-drops") / hashlib.sha256(local.read_bytes()).hexdigest()[:8]
     staging.mkdir(parents=True, exist_ok=True)
@@ -310,8 +317,23 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
     drops_uri = f"s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/{version}/drops.parquet"
     StoragePath(drops_uri).upload_from(str(staging / "drops.parquet"))
     print(f"drop list: {drops_uri} rows={dropped_rows} sha256={digest}")
+    return drops_uri, version, dropped_rows, digest
 
-    apply(drops_uri, version, dropped_rows, definitions)
+
+def _write_receipt(receipt: dict, job_root: str) -> None:
+    root = job_root.rstrip("/")
+    StoragePath(f"{root}/receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+
+
+def relock(repo: str, revision: str, previous_version: str, job_root: str, definitions: Path) -> None:
+    """Build the drop list, repoint the definitions, relock both sets, verify, and receipt.
+
+    Runs in-region: the CoreWeave cluster's own S3 access serves the drops upload, the
+    selection panel builds and the receipt; the released rows come from Hugging Face
+    under the ambient ``HF_TOKEN``.
+    """
+    drops_uri, drops_version, dropped_rows, drops_digest = _publish_drops(repo, revision)
+    apply(drops_uri, drops_version, dropped_rows, definitions)
 
     day = datetime.now(UTC).date()
     built = {}
@@ -344,15 +366,15 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
                 path.write_text(json.dumps(document, indent=2) + "\n")
 
     new_version = built["big-mochi"]["version"]
-    verify(previous_version, CANONICAL_ARTIFACT_ROOT, new_version)
+    verify(previous_version, CANONICAL_ARTIFACT_ROOT.rstrip("/"), new_version)
     receipt = {
         "release": f"hf://datasets/{repo}@{revision}",
-        "drops": {"uri": drops_uri, "version": version, "rows": dropped_rows, "sha256": digest},
+        "drops": {"uri": drops_uri, "version": drops_version, "rows": dropped_rows, "sha256": drops_digest},
         "locks": {name: {"version": built[name]["version"], "rows": built[name].get("rows")} for name in built},
         "previous_lock_version": previous_version,
         "non_calibforge_identical_to_main": True,
     }
-    StoragePath(f"{job_root}/receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+    _write_receipt(receipt, job_root)
     print(json.dumps(receipt, indent=2, sort_keys=True))
 
 

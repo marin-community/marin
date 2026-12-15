@@ -49,13 +49,13 @@
     },
     {
       "format": "task_spec",
-      "rows": 768,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/2026.12.15.7744635/drops.parquet",
-      "version": "2026.12.15.7744635"
+      "rows": 13,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/2026.12.15.21642758/drops.parquet",
+      "version": "2026.12.15.21642758"
     }
   ],
   "family_limits": {
-    "calibforge": 515,
+    "calibforge": 1224,
     "if_calendar": 5582,
     "ifeval": 9937,
     "polaris": 45372,

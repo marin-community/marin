@@ -736,7 +736,7 @@ _TB2_TORCH_CPU = "https://download.pytorch.org/whl/cpu"
 cannot fit the provider's 5 GB snapshot cap."""
 
 
-VERIFIER_VENV_PACKAGES = ("pytest==8.4.1", "pytest-json-ctrf==0.3.5")
+VERIFIER_VENV_PACKAGES = (_BAKE_PINS["pytest"], _BAKE_PINS["pytest-json-ctrf"])
 """The package set the tb2 verifier venv itself provides; a grader needing nothing
 beyond it grades in that venv instead of a redundant dependency venv."""
 
@@ -1041,9 +1041,9 @@ def cohort_offline_bakes(tasks: Iterable[VerifierBakeInput]) -> dict[str, BaseBa
     base with more warm environments than the shared bake may carry splits them into
     batch images; each uvx task rides the batch holding its warm set. Tasks whose
     tests need packages beyond the interpreter's (the tb2 dependency tasks) get a
-    dedicated venv in the same image; the grader points at that venv's python and
-    the isolation setup copies it for the agent, so no task's environment conflicts
-    with another's.
+    dedicated venv in the shared image (a torch-carrying venv gets its own image
+    beside it); the grader points at that venv's python and the isolation setup
+    copies it for the agent, so no task's environment conflicts with another's.
     """
     return {base_ref: _render_base_bake(base_ref, base) for base_ref, base in _collect_base_needs(tasks).items()}
 
