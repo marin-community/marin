@@ -926,18 +926,19 @@ def sources() -> list[RlDataSource]:
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 notes=(
-                    "1,412 of the 1,501 de-duplicated math_tir tasks, rebuilt from the build-recipe release "
+                    "1,410 of the 1,501 de-duplicated math_tir tasks, rebuilt from the build-recipe release "
                     "s3://marin-us-east-02a/marin/users/benfeuer/atlas-repair/math-tir-build-recipe-20261211-v1 "
                     "(rows carry the docker_build recipe from datasets/nemotron_ultra/math_tir_image/ instead of "
                     "the private ghcr.io/marin-community/rl-data-math-tir-slim image, so Daytona builds snapshots "
                     "from public bases). A read-every-zero QC pass over all 1,501 rows appended the boxed-only "
                     "answer instruction to every task, rewrote 31 AMC option-letter references so the letter and "
                     "the value both grade, corrected 15 wrong or unparsable references, and dropped 89 "
-                    "open-ended or unverifiable rows; a round-15 rollout check found one further wrong "
-                    "reference (the floor-product count that ignores negative x), corrected to 28 in version "
-                    "2026.12.14.1. Every row change and its reason is in the release manifest, and every kept "
-                    "row grades its reference 1.0 while crafted wrong answers grade 0. Replaces the prior "
-                    "amd64-only math_tir Boxed v11 dedup release "
+                    "open-ended or unverifiable rows. Rollout checks found one further wrong reference (the "
+                    "floor-product count that ignores negative x, corrected to 28) and two rounded-percentage "
+                    "references that reject the exact values the unrounded prompts ask for, both dropped in "
+                    "version 2026.12.15.1. Every row change and its reason is in the release manifest, and "
+                    "every kept row grades its reference 1.0 while crafted wrong answers grade 0. Replaces the "
+                    f"prior amd64-only math_tir Boxed v11 dedup release "
                     f"({MATHTIR_DEDUP_REPO} @ {MATHTIR_DEDUP_REVISION})."
                 ),
                 independent_qc=IndependentQC(
