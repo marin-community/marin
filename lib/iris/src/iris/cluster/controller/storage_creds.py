@@ -51,9 +51,7 @@ class StorageCredsDependencies:
 
 def broker_configured(dependencies: StorageCredsDependencies | None) -> bool:
     """Return True when the storage credential broker has OpenBao auth configured."""
-    if dependencies is None or dependencies.broker is None:
-        return False
-    return bool(dependencies.broker.openbao_addr and dependencies.broker.k8s_auth_role)
+    return dependencies is not None and dependencies.broker is not None and dependencies.broker.configured
 
 
 def mint_storage_credentials_for_user(
@@ -64,7 +62,7 @@ def mint_storage_credentials_for_user(
 ) -> TemporaryS3Credentials:
     """Mint short-lived CoreWeave S3 credentials for ``user_id`` via OpenBao OIDC."""
     broker = dependencies.broker
-    if broker is None or not broker.openbao_addr or not broker.k8s_auth_role:
+    if broker is None or not broker.configured:
         raise ConnectError(
             Code.FAILED_PRECONDITION,
             "Storage credentials broker is not configured on this controller",
@@ -157,13 +155,18 @@ def mint_storage_credentials(
     identity = authorize(AuthzAction.MINT_STORAGE_CREDENTIALS)
     if identity.audience is not None:
         raise ConnectError(Code.PERMISSION_DENIED, "endpoint-scoped token cannot mint storage credentials")
+    user_id = identity.user_id
     if identity.role == TASK_ROLE:
         with dependencies.db.read_snapshot() as snapshot:
-            require_active_task_attempt(snapshot, identity)
+            job_id = require_active_task_attempt(snapshot, identity)
+            submitter = reads.get_job_submitting_user(snapshot, job_id)
+        if not submitter:
+            raise ConnectError(Code.PERMISSION_DENIED, f"Job {job_id} has no submitter")
+        user_id = submitter
 
     creds = mint_storage_credentials_for_user(
         dependencies,
-        user_id=identity.user_id,
+        user_id=user_id,
         duration_seconds=request.duration_seconds,
     )
     return controller_pb2.Controller.MintStorageCredentialsResponse(
