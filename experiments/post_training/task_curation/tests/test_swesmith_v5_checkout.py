@@ -57,9 +57,11 @@ def _task_row(grading_source: str) -> dict:
                         "path": "Dockerfile",
                         "source": {
                             "kind": "inline_file",
-                            "content_base64": base64.b64encode(
-                                f"FROM ghcr.io/example/swesmith@sha256:{'1' * 64}\nWORKDIR /testbed\n".encode()
-                            ).decode(),
+                            "content_base64": (
+                                base64.b64encode(
+                                    f"FROM ghcr.io/example/swesmith@sha256:{'1' * 64}\nWORKDIR /testbed\n".encode()
+                                ).decode()
+                            ),
                         },
                     },
                     {
@@ -110,9 +112,7 @@ def test_repaired_swesmith_v5_bootstrap_drops_head_parent_and_remote(tmp_path: P
     repaired = repair_release.repaired_row(_task_row(SAMPLE_GRADING_PY))
     assert hashlib.sha256(repaired["task_spec"].encode()).hexdigest() == repaired["task_sha256"]
     repaired_task = json.loads(repaired["task_spec"])
-    repaired_script = base64.b64decode(
-        repaired_task["resources"]["verifier"][0]["source"]["content_base64"]
-    ).decode()
+    repaired_script = base64.b64decode(repaired_task["resources"]["verifier"][0]["source"]["content_base64"]).decode()
     build_grading = next(
         f
         for f in repaired_task["environment_requirements"]["docker_build"]["files"]
