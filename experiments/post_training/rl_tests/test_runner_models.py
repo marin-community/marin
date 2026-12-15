@@ -407,12 +407,14 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     source_trainer = source_launch["skyrl"]["trainer"]
     assert source_trainer["policy"]["megatron_config"]["output_projection_chunk_size"] == 1024
     assert source_trainer["rollout_buffer"]["groups_per_family"] == {
-        "calibforge": 6,
-        "if_calendar": 5,
-        "ifeval": 5,
-        "polaris": 8,
-        "reasoning_gym": 5,
+        "calibforge": 8,
+        "if_calendar": 4,
+        "ifeval": 4,
+        "polaris": 4,
+        "reasoning_gym": 3,
         "stem_mcqa_rima": 3,
+        "taco": 4,
+        "taskforge": 2,
     }
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
