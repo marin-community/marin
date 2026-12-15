@@ -557,8 +557,7 @@ def validate_checkpoint_export(training_config: DictConfig) -> None:
 
 
 def _levanter_source_revision(training: DictConfig) -> str:
-    index = training.run.index
-    return validate_export_source_revision(index.get("source_revision") if index is not None else None)
+    return validate_export_source_revision((training.run.index or {}).get("source_revision"))
 
 
 def _pinned_tokenizer(training: DictConfig) -> tuple[str, str]:
