@@ -35,7 +35,7 @@ cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 
 Mochi RL starts from the production SFT step-400407 export and its pinned Hugging Face tokenizer.
 Use `--sft PRESET` to build a starting model or `--init NAME@VERSION` to use a published model.
-Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn and Levanter long presets run 120 and the Megatron agentic long presets run 30, each inside a 48-hour job.
+Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn long presets run 120 and the Megatron agentic long presets run 30, each inside a 48-hour job.
 A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-checkpoint-eval` adds agent episodes to checkpoint evaluation.
 
 | Mochi preset | When to use it | Layout | Ran on GPU |
@@ -61,9 +61,16 @@ also covers a single-turn comparison without Daytona.
 uv run python -m experiments.post_training.mochi_rl --preset train-long-levanter --version dev --plan
 ```
 
-Mochi saves no checkpoint or HF export by default. Scheduled evaluation scores the live policy.
-Enable checkpointing if you need to resume. The default Mochi run path is under the cluster's
-`tmp/ttl=3d/` prefix. Set `MARIN_PREFIX` to a durable S3 root for runs that may use the full 96-hour time limit.
+The two Levanter presets run 200 updates in a 120-hour job. They save native checkpoints in durable
+run output every five updates and at training end. Training keeps the two most recent
+complete checkpoints. A successful run retains the latest one. HF export stays off.
+To recover after interruption, repeat the same launch from the same checkout and
+login after the previous attempt stops. Keep the layout and settings unchanged.
+
+EvalLite scores the initial policy and every tenth update. Levanter pauses new training
+dispatch and holds the evaluated weights fixed while active rollouts finish alongside
+evaluation. The other presets in the table drain rollouts first and default to temporary
+output without checkpointing or HF export.
 
 Both Mochi layouts restrict NCCL to the `ibp` InfiniBand rails. The long presets evaluate the
 EvalLite active set as `eval_lite_100`.

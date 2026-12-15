@@ -4,34 +4,58 @@
 from dataclasses import replace
 
 import pytest
+from skyrlrecipe import RecipePatch
 
 from experiments.post_training.mochi_levanter.learning_curves import Curve, paired_gain, panel_scores, read_curve
 from experiments.post_training.mochi_levanter.qualification import Backend, matched_preset
 from experiments.post_training.mochi_rl import MOCHI
+from experiments.post_training.rl_tests.fixtures import VLLM_VERSION
+
+
+def _record_curve(recorded_runs, backend, *, version=VLLM_VERSION, env=None):
+    preset = matched_preset(backend, 2)
+    if env:
+        config = preset.recipe.config.merge(RecipePatch(extra_env=env))
+        preset = replace(preset, recipe=replace(preset.recipe, config=config))
+    root = recorded_runs(
+        preset.name,
+        f"qualification-{backend}",
+        table=replace(MOCHI, presets=(preset,)),
+        attempt_id=f"attempt-{backend}",
+        initial_score=0.4,
+        score=0.5 if backend == Backend.MEGATRON else 0.6,
+        vllm_version=version,
+        metrics={
+            "policy/policy_update_steps": 1,
+            "async/performance/consumed_loss_tokens": 80,
+            "async/performance/consumed_response_tokens": 120,
+            "consumed/sequences": 8,
+            "timing/step": 15,
+            "reward/avg_raw_reward": 0.75,
+            "policy/policy_entropy": 0.7,
+        },
+    )
+    return read_curve(str(root), backend)
+
+
+@pytest.mark.parametrize(
+    "change,field",
+    [({"version": "other-build"}, "vllm_version"), ({"env": {"VLLM_PROBE": "1"}}, "vllm_env")],
+)
+def test_backend_comparison_rejects_different_serving_conditions(recorded_runs, change, field):
+    control = _record_curve(recorded_runs, Backend.MEGATRON)
+    candidate = _record_curve(recorded_runs, Backend.LEVANTER, **change)
+    with pytest.raises(ValueError, match=field):
+        paired_gain(control, candidate)
+
+
+def test_backend_comparison_requires_an_installed_version(recorded_runs):
+    with pytest.raises(ValueError, match="vLLM version"):
+        _record_curve(recorded_runs, Backend.LEVANTER, version=None)
 
 
 def test_native_records_compare_fixed_panel_separately_from_training_reward(recorded_runs):
-    arms = []
-    for backend, score in [(Backend.MEGATRON, 0.5), (Backend.LEVANTER, 0.6)]:
-        preset = matched_preset(backend, 2)
-        root = recorded_runs(
-            preset.name,
-            f"qualification-{backend}",
-            table=replace(MOCHI, presets=(preset,)),
-            attempt_id=f"attempt-{backend}",
-            initial_score=0.4,
-            score=score,
-            metrics={
-                "policy/policy_update_steps": 1,
-                "async/performance/consumed_loss_tokens": 80,
-                "async/performance/consumed_response_tokens": 120,
-                "consumed/sequences": 8,
-                "timing/step": 15,
-                "reward/avg_raw_reward": 0.75,
-                "policy/policy_entropy": 0.7,
-            },
-        )
-        arms.append(read_curve(str(root), backend))
+    arms = [_record_curve(recorded_runs, backend) for backend in (Backend.MEGATRON, Backend.LEVANTER)]
     _, point = paired_gain(*arms)
     assert point["difference_in_gain"] == pytest.approx(0.1)
     assert point["family_mean"]["difference_in_gain"] == pytest.approx(0.1)

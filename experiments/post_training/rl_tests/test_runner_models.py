@@ -723,14 +723,20 @@ def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
     assert f"rl-data/task-health/attempts/by-run/{run['name']}@{run['version']}" in resolved
 
 
+def test_levanter_plan_rejects_capture_without_replay(selection, source_provenance):
+    preset = MOCHI.by_name["train-long-levanter"]
+    write_big_mochi_selections(preset, preset.tasks)
+    result = plan(MOCHI, preset.name, "--set", "trainer.policy.megatron_config.moe_router_replay=false", version="dev")
+    assert result.exit_code == 4, (result.output, result.exception)
+    assert "trainer.policy.megatron_config.moe_router_replay" in json.loads(result.stdout)["reason"]
+
+
 @pytest.fixture
 def levanter_big_mochi(selection):
-    panel = StoragePath(rl_compose.selection_artifact(task_sets.task_set_ref("big-mochi")).path())
+    preset = MOCHI.by_name["train-long-levanter"]
+    write_big_mochi_selections(preset, preset.tasks)
+    panel = StoragePath(rl_compose.selection_artifact(preset.tasks).path())
     counts = json.loads((task_sets.TASK_SETS_DIRECTORY / "big-mochi.json").read_text())["family_limits"]
-    summary = dict(selection_summary(0), training_family_counts=counts, training_rows=sum(counts.values()))
-    write_json(Path(str(panel)) / "summary.json", summary)
-    write_training_families(panel, counts)
-    write_fixture_selection_manifest("big-mochi", panel)
     return panel, counts
 
 
@@ -755,6 +761,15 @@ def test_levanter_plans_use_big_mochi_without_goedel(
     trainer = recipe["trainer"]
     generator = recipe["generator"]
     assert trainer["strategy"] == "levanter"
+    assert trainer["max_steps"] == 200
+    assert trainer["resume_mode"] == "latest"
+    assert trainer["overlap_eval_with_rollouts"]
+    callbacks = {callback["type"]: callback for callback in trainer["callbacks"]}
+    assert callbacks["checkpoint"]["save_steps"] == 5
+    assert callbacks["evaluation"]["eval_before_train"]
+    assert callbacks["evaluation"]["eval_steps"] == 10
+    assert callbacks["evaluation"]["eval_on_train_end"]
+    assert "hf_model_save" not in callbacks
     assert trainer["placement"]["policy_num_nodes"] == learner_hosts
     assert generator["num_inference_engines"] == engines
     assert generator["inference_engine_expert_parallel_size"] == 16
@@ -771,6 +786,13 @@ def test_levanter_plans_use_big_mochi_without_goedel(
     assert sum(groups.values()) == trainer["train_batch_size"] == batch_size
     assert generator["n_samples_per_prompt"] == 8
     (step,) = experiment.runs
+    assert preset.output_ttl_days is None
+    prefix = artifact_prefix(preset.recipe.layout.cluster)
+    first, retry = [yaml.safe_load(materialized_config(step, prefix).launch_config_yaml) for _ in range(2)]
+    assert first["run"]["attempt_id"] != retry["run"]["attempt_id"]
+    for launch in (first, retry):
+        assert launch["artifacts"]["checkpoint_root"] == f"{step.path(prefix)}/checkpoints"
+        assert launch["artifacts"]["resume_checkpoint_count"] == 2
     execution = skyrl_execution(step)
     assert execution is not None and "DAYTONA_RL_API_KEY" in execution.required_env_vars
 

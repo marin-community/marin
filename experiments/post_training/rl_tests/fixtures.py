@@ -88,6 +88,7 @@ from experiments.post_training.task_curation.selection import (
 )
 
 SELECTION_IDENTITY = "fixture-selection@2026.11.10"
+VLLM_VERSION = "fixture-vllm"
 RL_TEST_MARKS = [pytest.mark.usefixtures("source_provenance"), pytest.mark.timeout(180)]
 NATIVE_RECORD = json.loads(Path(__file__).with_name("native_record.json").read_text())
 
@@ -210,7 +211,7 @@ def fake_publication(monkeypatch, capture, origin):
     monkeypatch.setattr("experiments.post_training.rl_publication.publish_result", publish)
 
 
-def write_receipt(root: Path, receipt: dict) -> None:
+def write_receipt(root: Path, receipt: dict, *, vllm_version: str | None = VLLM_VERSION) -> None:
     write_json(root / "terminal.json", receipt)
     write_json(root / "resolved-launch.yaml", {"config": receipt["config"]})
     config = receipt["config"]
@@ -219,7 +220,7 @@ def write_receipt(root: Path, receipt: dict) -> None:
     facts = (
         {
             "started_at": receipt["result"]["started_at"],
-            "vllm_version": "fixture-vllm",
+            "vllm_version": vllm_version,
             "metrics_started_at": receipt["result"]["started_at"],
             "evaluation_storage_version": 1,
         }
@@ -555,6 +556,7 @@ def recorded_runs(selection, tmp_path, monkeypatch, request):
         cohort_run_id=None,
         completed_at="2026-11-06T19:40:00+00:00",
         table=None,
+        vllm_version=VLLM_VERSION,
     ):
         table = table or snowball_model.SNOWBALL
         preset = table.by_name[preset_name]
@@ -589,7 +591,7 @@ def recorded_runs(selection, tmp_path, monkeypatch, request):
             dirty=False,
             command_line=["unrelated-command", "--preset", "train-long"],
         )
-        write_receipt(root, native)
+        write_receipt(root, native, vllm_version=vllm_version)
         version = gate.config_version(config)
         if control:
             base_versions[preset_name] = version

@@ -7,7 +7,6 @@ import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import ray
@@ -15,7 +14,7 @@ from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, learner_attempt_
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import RayTeardownOwner
 from omegaconf import DictConfig, OmegaConf
-from skyrl_train.checkpoint_listing import cleanup_old_checkpoints
+from skyrl_train.checkpoint_listing import cleanup_old_checkpoints, committed_checkpoint_steps
 from skyrl_train.entrypoints.main_base import TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT, BasePPOExp, run_ray_driver
 from skyrl_train.io import io
 from skyrl_train.telemetry import critical_phase
@@ -29,6 +28,7 @@ from experiments.post_training.mochi_levanter.replay_online import (
     OnlineBatch,
     skyrl_replay,
 )
+from experiments.post_training.mochi_levanter.sync_driver import LEARNER_PYTHON
 from experiments.post_training.mochi_levanter.training_group import LevanterPolicyGroup
 from experiments.post_training.mochi_levanter.validation import validate_learner
 
@@ -236,11 +236,16 @@ class MochiTrainer(RayPPOTrainer):
 
     def _cleanup_old_checkpoints(self, step: int) -> None:
         # The native checkpoint is shared S3 storage, so no per-host deletion RPCs are needed.
-        trainer = self.cfg.trainer
-        if trainer.max_ckpts_to_keep >= 0:
-            cleanup_old_checkpoints(
-                trainer.ckpt_path, trainer.max_ckpts_to_keep, self._protected_checkpoint_steps(step), latest_step=step
-            )
+        keep = self.cfg.trainer.max_ckpts_to_keep
+        if keep < 0:
+            return
+        root = self.cfg.trainer.ckpt_path
+        # A failed upload may leave a newer directory without a rollout ledger.
+        committed = committed_checkpoint_steps(root, step, strict=True)
+        if step in committed:
+            recent = set(sorted(committed, reverse=True)[:keep])
+            protected = self._protected_checkpoint_steps(step) | recent
+            cleanup_old_checkpoints(root, 0, protected, latest_step=step)
 
     async def _teardown_model_workers(self) -> None:
         try:
@@ -262,13 +267,14 @@ class MochiExperiment(BasePPOExp):
         return MochiTrainer
 
     def start_policy(self, trainer) -> int:
+        """Start native learner workers and return the number of policy GPUs."""
         cfg = self.cfg
         placement = cfg.trainer.placement
-        learner = Path(__file__).resolve().parents[3] / ".levanter/bin/python"
         policy = LevanterPolicyGroup(
             cfg,
             self.policy_pg,
-            learner_python=str(learner),
+            learner_python=LEARNER_PYTHON,
+            total_steps=trainer.total_training_steps,
             provenance={
                 "algorithm": _identity(cfg.trainer.algorithm),
                 "sampling": _identity(cfg.generator.sampling_params),

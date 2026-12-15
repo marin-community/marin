@@ -1716,11 +1716,14 @@ class RayPPOTrainer:
         started = time.perf_counter()
         try:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
-                await self.context.pause_and_drain()
+                active = await self.context.pause_for_evaluation(overlap=self.cfg.trainer.overlap_eval_with_rollouts)
+                if self.global_step:
+                    self.all_metrics["rollout/in_flight_groups_at_eval"] = active
             async with evaluation_session(self.eval_trajectory_runner, self.cfg, self.global_step) as pool:
                 if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
                     await self._sync_policy_for_rollouts(reason="evaluation")
                 yield pool
+            self.context.raise_if_failed()
         finally:
             self.context.resume()
         if self.cfg.trainer.get("dump_grader_report", False):

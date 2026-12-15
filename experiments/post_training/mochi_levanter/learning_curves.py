@@ -117,6 +117,8 @@ def read_curve(output: str, backend: Backend) -> Curve:
     attempt = read_stored_skyrl_attempt(output)
     if not attempt or not attempt.result or attempt.result.state != LaunchState.SUCCEEDED or not attempt.config:
         raise ValueError(f"Expected a successful recorded run at {output}")
+    if not attempt.vllm_version:
+        raise ValueError(f"Missing installed vLLM version at {output}")
     launch = read_recorded_launch(attempt)
     # Compare resolved inputs and sampling settings after accounting for per-attempt
     # run names, checkpoint destinations and local staging paths.
@@ -141,6 +143,8 @@ def read_curve(output: str, backend: Backend) -> Curve:
     training = _training_curve(metrics, launch.max_steps)
     protocol = dict(
         model=launch.model_identity,
+        vllm_version=attempt.vllm_version,
+        vllm_env={key: value for key, value in launch.task_env.items() if key.startswith("VLLM_")},
         seed=launch.seed,
         inputs=[s.identity for s in launch.train_data],
         validation=[s.identity for s in launch.validation_data],

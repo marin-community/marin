@@ -39,6 +39,7 @@ class LevanterPolicyGroup(NativePolicy):
         policy_pg: PlacementGroup,
         *,
         learner_python: str,
+        total_steps: int,
         provenance: dict[str, str],
     ):
         super().__init__([])
@@ -57,10 +58,11 @@ class LevanterPolicyGroup(NativePolicy):
         self.timeout = int(cfg.trainer.distributed.worker_collective_timeout_seconds)
         self.startup_timeout = int(cfg.trainer.distributed.placement_group_timeout_seconds)
         self.sequence_length = int(cfg.generator.engine_init_kwargs.max_model_len)
+        self.verify_continuation = cfg.trainer.verify_levanter_continuation
         self.optimizer = learner_optimizer(cfg.trainer.policy.optimizer_config)
         self.options = {
             "temperature": float(cfg.generator.sampling_params.temperature),
-            "total_steps": int(cfg.trainer.max_steps),
+            "total_steps": total_steps,
             "optimizer": self.optimizer,
             "provenance": provenance,
             "policy_train_spans": bool(cfg.trainer.policy_train_spans),
@@ -151,7 +153,10 @@ class LevanterPolicyGroup(NativePolicy):
     def save(self, path: str) -> str:
         """Return the concrete checkpoint directory after every rank has finished writing."""
         with self._collective():
-            rows = self._reports(self.request("save", {"path": path}), expected_step=self.step)
+            rows = self._reports(
+                self.request("save", {"path": path, "verify_continuation": self.verify_continuation}),
+                expected_step=self.step,
+            )
             (checkpoint,) = {row["path"] for row in rows}
             return checkpoint
 
