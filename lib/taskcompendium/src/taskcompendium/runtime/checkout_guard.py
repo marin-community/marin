@@ -3,15 +3,18 @@
 
 """Fail-closed post-setup check that rejects solver Git checkouts leaking post-base history or remotes."""
 
+import re
 import shlex
 from collections.abc import Iterable, Mapping
 
 from shellbox.machine import Command, MachineSpec
-from shellbox.users import setup_user
+
+from taskcompendium.models import EnvironmentRequirements
 
 # Image-baked SWE repositories commonly live at /testbed even when spec.workdir is unset.
 SWE_CHECKOUT_DIR = "/testbed"
 CHECKOUT_GUARD_NAME = "taskcompendium-checkout-guard"
+_GIT_OR_TESTBED_RE = re.compile(r"\bgit\b|/testbed(?=$|[\s'\"&;|)/])")
 
 _CHECK_DIR_FUNCTION = """\
 check_repo() {
@@ -76,10 +79,18 @@ def checkout_leak_check_script(directories: Iterable[str]) -> str:
     return f"set -eu\n{_CHECK_DIR_FUNCTION}\n{calls}\n"
 
 
+def requires_checkout_leak_guard(requirements: EnvironmentRequirements, spec: MachineSpec) -> bool:
+    """Return True when a task's solver machine may contain a Git repository checkout."""
+    if spec.workdir == SWE_CHECKOUT_DIR or requirements.working_directory == SWE_CHECKOUT_DIR:
+        return True
+    return any(_GIT_OR_TESTBED_RE.search(command) is not None for command in requirements.setup_commands)
+
+
 def checkout_leak_check_command(
     spec: MachineSpec,
     *,
     timeout: float | None,
+    user: str | None = None,
     env: Mapping[str, str] | None = None,
 ) -> Command:
     """Build the post-setup Command that verifies `/testbed` and the machine workdir have no leaked Git state."""
@@ -90,5 +101,5 @@ def checkout_leak_check_command(
         cwd=spec.workdir or None,
         env=dict(env) if env else {},
         timeout=timeout,
-        user=setup_user(spec),
+        user=user,
     )

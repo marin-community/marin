@@ -139,20 +139,32 @@ def test_stash_ref_fails_closed(tmp_path: Path, upstream_repo: UpstreamRepo) -> 
     assert "forbidden refs" in result.stderr
 
 
-def test_setup_commands_enforces_guard_even_without_task_setup_scripts(
+def test_solver_setup_commands_enforces_guard_for_swe_tasks_and_skips_non_swe(
     tmp_path: Path, upstream_repo: UpstreamRepo
 ) -> None:
-    # Image-baked repositories (no setup_commands) must still fail closed if they ship post-base history.
+    # Image-baked SWE repositories (working_directory="/testbed", no setup_commands) still run the guard.
     baked = tmp_path / "baked"
     _git("clone", "-q", upstream_repo.path.as_uri(), str(baked), cwd=tmp_path)
     _git("checkout", "-q", "--detach", upstream_repo.base, cwd=baked)
 
-    requirements = EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, setup_commands=())
+    swe_requirements = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        working_directory="/testbed",
+        setup_commands=(),
+    )
     spec = MachineSpec(source=HostImage(), workdir=str(baked))
     results = [
         subprocess.run(cmd.argv, cwd=cmd.cwd, capture_output=True, text=True, timeout=cmd.timeout)
-        for cmd in solver_setup_commands(requirements, spec, timeout=30)
+        for cmd in solver_setup_commands(swe_requirements, spec, timeout=30)
     ]
     assert len(results) == 1
     assert results[0].returncode != 0
     assert "configured remotes" in results[0].stderr
+
+    # Non-SWE tasks without /testbed or git setup commands incur no extra command.
+    non_swe = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        working_directory="/workspace",
+        setup_commands=(),
+    )
+    assert list(solver_setup_commands(non_swe, MachineSpec(source=HostImage(), workdir="/workspace"), timeout=30)) == []

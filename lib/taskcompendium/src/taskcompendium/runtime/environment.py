@@ -18,7 +18,7 @@ from shellbox.users import setup_user
 
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import EnvironmentRequirements
-from taskcompendium.runtime.checkout_guard import checkout_leak_check_command
+from taskcompendium.runtime.checkout_guard import checkout_leak_check_command, requires_checkout_leak_guard
 from taskcompendium.runtime.local import local_runtime
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
@@ -59,7 +59,8 @@ def solver_setup_commands(
 ) -> Iterator[Command]:
     """Build solver machine setup commands followed by the fail-closed Git checkout leak check."""
     yield from setup_commands(requirements, spec, timeout=timeout, env=env)
-    yield checkout_leak_check_command(spec, timeout=timeout, env=env)
+    if requires_checkout_leak_guard(requirements, spec):
+        yield checkout_leak_check_command(spec, timeout=timeout, user=requirements.execution_user, env=env)
 
 
 def environment_identity(requirements: EnvironmentRequirements) -> tuple[str | None, str | None]:
