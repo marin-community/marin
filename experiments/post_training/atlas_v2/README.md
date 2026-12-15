@@ -8,22 +8,34 @@ upstream pin, converter, or grader can invalidate dependent stages.
 
 The pipeline checks the source license, archives pinned input files, converts
 and deduplicates tasks, validates execution environments, and runs grader
-controls. It reviews retained tasks for quality and checks lexical overlap
-against pinned evaluation corpora. A successful commit records the final task
+controls. It reviews retained tasks for quality and runs Datakit's benchmark
+key scan followed by mmBERT encoder scoring. A successful commit records the final task
 artifact and marks the source Available. Production workers require the
 checkout commit to be on the locally tracked `origin/main`.
 
 The Iris entry point is `python -m experiments.post_training.atlas_v2.iris_worker`.
 It takes explicit source IDs and requires LLM and Daytona credentials for
-production. Use `--dry-run` with a local SQLite database and fixture files for
-a local smoke test.
+production. Run it on Iris in `cw-us-east-02a` and pass the pre-built Datakit
+reference keys step directory with `--decon-keys-path`. The keys, pinned
+[item table](../../datakit/decontam/items.py), and [encoder models](../../datakit/decontam/config.py)
+must exist under `s3://marin-us-east-02a/marin` before ingestion starts. Datakit
+schedules scoring on H100 workers in the same cluster.
+
+`--decon-text-field` selects the task column and defaults to `prompt`. The
+decontamination receipt records the column, keys, scorer version, and cutoff.
+Permissive mode removes flagged tasks. Strict mode excludes a source with any
+flagged task. A new input pin causes the next ingest to refresh the existing
+decontamination receipt and its downstream promotion.
+
+Use `--dry-run` with a local SQLite database, local storage root, and fixture
+files for a smoke test.
 
 ## Catalog releases
 
 A release freezes source rows into a load and checks the v2 API and pages on a
 local preview server. A live flip updates `atlas_v2_current` and rolls back if
-the post-flip checks fail. A production cutover requires a deployed app that
-reads the v2 pointer. The current Atlas app reads the existing catalog tables.
+the post-flip checks fail. The deployed Atlas app reads the existing catalog
+tables. Deploying a v2 reader and checking its live responses is a follow-up.
 
 A source can be reprocessed while a previous catalog load keeps serving its
 frozen rows. The QC-drop command prunes defective tasks using stored panel

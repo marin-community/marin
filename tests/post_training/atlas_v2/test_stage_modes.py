@@ -25,7 +25,6 @@ from experiments.post_training.atlas_v2.runner import (
     run_release_pipeline,
 )
 from experiments.post_training.atlas_v2.stages.convert import AllRowsRejectedError
-from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCorpusPin
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
@@ -237,64 +236,6 @@ def test_qc_review_never_excludes_even_on_bad_verdict(
     assert panel_rows
     for row in panel_rows:
         assert parse_task_key(str(row["task_key"])) == TaskKey(source.source_id, str(row["task_id"]))
-
-
-@pytest.mark.parametrize(
-    ("decontam_mode", "expected_status"),
-    [
-        (ExecutionMode.PERMISSIVE, SourceStatus.AVAILABLE),
-        (ExecutionMode.STRICT, SourceStatus.EXCLUDED),
-    ],
-)
-def test_decontaminate_permissive_remediates_and_strict_excludes(
-    tmp_path: Path,
-    atlas_db: LocalAtlasDb,
-    object_store: LocalObjectStore,
-    decontam_mode: ExecutionMode,
-    expected_status: SourceStatus,
-) -> None:
-    fixture_dir = write_jsonl_fixture(
-        tmp_path / "decontam_src",
-        [
-            {"task_id": "t_clean", "prompt": "Compute the integral of x squared from zero to one"},
-            {"task_id": "t_leaked", "prompt": "Find the sum of all prime numbers below one hundred"},
-        ],
-    )
-    corpus = BenchmarkCorpusPin(
-        name="eval-bench-v1",
-        benchmarks={"math500": ("Find the sum of all prime numbers below one hundred",)},
-        ngram_size=6,
-    )
-    source = make_source(
-        source_id=f"demo/decontam-{decontam_mode.value}",
-        repo="demo/decontam",
-        modes=StageModes(decontam_mode=decontam_mode),
-    )
-    deps = make_per_source_deps(
-        store=object_store,
-        fixtures_by_repo={"demo/decontam": fixture_dir},
-        licenses_by_repo={"demo/decontam": ("Apache-2.0",)},
-        benchmark_corpus=corpus,
-    )
-
-    batch = run_batch_pipeline(
-        db=atlas_db,
-        deps=deps,
-        specs=[source],
-        stage_commit_sha="1" * 40,
-        main_commit_sha="1" * 40,
-    )
-    outcome = batch.outcomes[0]
-    assert outcome.final_status == expected_status
-    if expected_status == SourceStatus.AVAILABLE:
-        decontam_out = outcome.receipts[StageName.DECONTAMINATE].output_ref
-        assert decontam_out["contamination_status"] == "REMEDIATED"
-        assert decontam_out["contaminated_tasks"] == 1
-        assert decontam_out["remediated_uri"] is not None
-        assert outcome.receipts[StageName.COMMIT_DB].output_ref["final_tasks_uri"] == decontam_out["remediated_uri"]
-    else:
-        row = atlas_db.get_registry_row(source.source_id)
-        assert row is not None and row.exclusion_reason == "contamination-risk"
 
 
 def test_flip_live_auto_rollback_and_clean_retry_on_post_flip_playwright_failure(

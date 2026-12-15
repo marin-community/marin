@@ -13,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 import click
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainRecipeRowConverter,
@@ -83,10 +84,7 @@ from experiments.post_training.atlas_v2.runner import (
 )
 from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
-from experiments.post_training.atlas_v2.stages.decontaminate import (
-    SYNTHETIC_LOCAL_SMOKE_CORPUS,
-    load_canonical_eval_corpus,
-)
+from experiments.post_training.atlas_v2.stages.decontaminate import LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlRunResult
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
@@ -186,11 +184,7 @@ def _build_local_source_deps(
         ),
         triage_judge=NoopTriageJudge(),
         qc_judge=NoopQcJudge(),
-        benchmark_corpus=(
-            load_canonical_eval_corpus()
-            if storage_root.startswith(("s3://", "gs://", "r2://"))
-            else SYNTHETIC_LOCAL_SMOKE_CORPUS
-        ),
+        decontaminator=LocalSmokeDecontaminator(),
         git_ancestor_fn=lambda a, b: True,
         row_converter=MainRecipeRowConverter({source_id: raw_source}) if use_real_grader else None,
         storage_root=storage_root,
@@ -207,7 +201,7 @@ def _improve_local_or_report(
     storage_root: str,
 ) -> dict[str, Any]:
     """Execute the due improve stages locally (SQLite only) or report them for the next worker pass."""
-    if dsn.startswith(POSTGRES_DSN_PREFIXES):
+    if dsn.startswith(POSTGRES_DSN_PREFIXES) or StoragePath(storage_root).is_remote:
         valid = db.get_valid_receipts(source_id)
         due = [s.value for s in PER_SOURCE_STAGES if s not in valid]
         return {"due_stages": due, "executed_stages": [], "note": "next iris-worker pass re-runs the due stages"}
@@ -782,7 +776,7 @@ def run_source_cmd(source_id: str, dsn: str, fixture_dir: Path | None, playwrigh
             ),
             triage_judge=NoopTriageJudge(),
             qc_judge=NoopQcJudge(),
-            benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS,
+            decontaminator=LocalSmokeDecontaminator(),
             git_ancestor_fn=lambda a, b: True,
             row_converter=MainRecipeRowConverter({source_id: raw_source}) if use_real_grader else None,
         )

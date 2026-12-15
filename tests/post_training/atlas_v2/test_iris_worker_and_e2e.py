@@ -42,7 +42,7 @@ from experiments.post_training.atlas_v2.runner import (
 )
 from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
-from experiments.post_training.atlas_v2.stages.decontaminate import SYNTHETIC_LOCAL_SMOKE_CORPUS
+from experiments.post_training.atlas_v2.stages.decontaminate import LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.runtime_check import (
     ControlFailure,
@@ -184,7 +184,7 @@ def test_iris_worker_multi_source_e2e_resume_and_release_pipeline(
             signature="daytona-quota",
         ),
         qc_judge=FakeQcJudge(),
-        benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS,
+        decontaminator=LocalSmokeDecontaminator(),
         git_ancestor_fn=lambda a, b: True,
         row_converter=MainRecipeRowConverter({numina_spec.source_id: numina_raw}),
     )

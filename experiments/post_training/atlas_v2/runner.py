@@ -46,7 +46,8 @@ from experiments.post_training.atlas_v2.stages.commit_db import (
 )
 from experiments.post_training.atlas_v2.stages.convert import RowConverter, run_convert
 from experiments.post_training.atlas_v2.stages.decontaminate import (
-    BenchmarkCorpusPin,
+    Decontaminator,
+    decontamination_is_current,
     run_decontaminate,
 )
 from experiments.post_training.atlas_v2.stages.dedup import DEFAULT_DEDUP_VERSION, run_dedup
@@ -75,7 +76,7 @@ class PerSourceDeps:
     runtime_runner: RuntimeControlRunner
     triage_judge: FailureTriageJudge
     qc_judge: QcJudgeClient
-    benchmark_corpus: BenchmarkCorpusPin
+    decontaminator: Decontaminator
     git_ancestor_fn: GitAncestorFn = git_is_ancestor
     row_converter: RowConverter | None = None
     start_prober: BackendStartProber | None = None
@@ -286,7 +287,7 @@ def _run_one_stage(
             db=db,
             store=deps.store,
             source_id=source.source_id,
-            benchmark_corpus=deps.benchmark_corpus,
+            decontaminator=deps.decontaminator,
             run_id=ctx.run_id,
             iris_job_id=ctx.iris_job_id,
             stage_commit_sha=ctx.stage_commit_sha,
@@ -337,6 +338,10 @@ def run_source_pipeline(
         if registry is not None and registry.status == SourceStatus.DEPRECATED:
             break
         valid = db.get_valid_receipts(source.source_id)
+        if StageName.DECONTAMINATE in target_stages and (decontam := valid.get(StageName.DECONTAMINATE)):
+            if not decontamination_is_current(decontam, deps.decontaminator, source.modes.decontam_mode):
+                del valid[StageName.DECONTAMINATE]
+                valid.pop(StageName.COMMIT_DB, None)
         if any(is_blocked_receipt(r) for r in valid.values()):
             break
 

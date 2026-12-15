@@ -14,7 +14,12 @@ from uuid import UUID
 
 import click
 from marin.inference.openai_chat import OpenAIChatClient
+from rigging.filesystem.storage_path import StoragePath
 
+from experiments.post_training.atlas_v2.adapters.datakit_decontamination import (
+    DEFAULT_TEXT_FIELD,
+    open_datakit_decontaminator,
+)
 from experiments.post_training.atlas_v2.adapters.daytona_env import (
     DaytonaEnvBuilder,
     DaytonaSdkBuildBackend,
@@ -61,10 +66,7 @@ from experiments.post_training.atlas_v2.stages.build_env import (
     UniqueEnvSpec,
 )
 from experiments.post_training.atlas_v2.stages.commit_db import git_is_ancestor
-from experiments.post_training.atlas_v2.stages.decontaminate import (
-    SYNTHETIC_LOCAL_SMOKE_CORPUS,
-    load_canonical_eval_corpus,
-)
+from experiments.post_training.atlas_v2.stages.decontaminate import Decontaminator, LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.qc_review import QcJudgeClient, QcPanelJudgment
 from experiments.post_training.atlas_v2.stages.runtime_check import (
@@ -236,6 +238,8 @@ def _make_daytona_start_prober(daytona_api_key: str) -> DaytonaSdkStartProber:
 @click.option("--source", "source_ids", multiple=True, required=True, help="origin/main source_id(s) to ingest.")
 @click.option("--dsn", default=":memory:", show_default=True, help="PostgreSQL DSN or local SQLite path.")
 @click.option("--storage-root", default=DEFAULT_STORAGE_ROOT, show_default=True, help="Object storage root URI/path.")
+@click.option("--decon-keys-path", help="Pre-built regional Datakit reference-keys artifact directory.")
+@click.option("--decon-text-field", default=DEFAULT_TEXT_FIELD, show_default=True, help="Task Parquet column to scan.")
 @click.option("--iris-job-id", default=None, help="Explicit Iris job ID (defaults to IRIS_JOB_ID env var at CLI).")
 @click.option("--fixture-dir", type=click.Path(exists=True, path_type=Path), default=None, help="Local fixture root.")
 @click.option("--report-uri", default=None, help="Optional immutable ObjectStore URI to write the worker JSON report.")
@@ -253,6 +257,8 @@ def main(
     source_ids: tuple[str, ...],
     dsn: str,
     storage_root: str,
+    decon_keys_path: str | None,
+    decon_text_field: str,
     iris_job_id: str | None,
     fixture_dir: Path | None,
     report_uri: str | None,
@@ -265,6 +271,8 @@ def main(
     """Execute an Atlas v2 ingestion batch inside an Iris worker (or local --dry-run)."""
     if dry_run and dsn.startswith(POSTGRES_DSN_PREFIXES):
         raise click.UsageError("--dry-run cannot be used against a PostgreSQL DSN")
+    if dry_run and StoragePath(storage_root).is_remote:
+        raise click.UsageError("--dry-run requires a local --storage-root")
 
     git_sha = current_git_sha()
     main_git_sha = git_sha
@@ -275,6 +283,21 @@ def main(
             raise click.UsageError("Production iris-worker requires a checkout with origin/main available") from error
         if not git_is_ancestor(git_sha, main_git_sha):
             raise click.UsageError(f"Production iris-worker requires HEAD ({git_sha[:10]}) to be on origin/main")
+        if not decon_keys_path:
+            raise click.UsageError("Production iris-worker requires --decon-keys-path")
+
+    store = open_object_store(storage_root)
+    decontaminator: Decontaminator
+    if dry_run:
+        decontaminator = LocalSmokeDecontaminator()
+    else:
+        assert decon_keys_path is not None
+        try:
+            decontaminator = open_datakit_decontaminator(
+                keys_artifact=decon_keys_path, storage_root=storage_root, text_field=decon_text_field
+            )
+        except (ValueError, FileNotFoundError, RuntimeError) as error:
+            raise click.ClickException(str(error)) from error
 
     effective_iris_job_id = iris_job_id or os.environ.get("IRIS_JOB_ID")
     effective_llm_key = llm_api_key or os.environ.get(GLM_BULK_TOKEN_ENV) or os.environ.get("OPENAI_API_KEY")
@@ -322,7 +345,6 @@ def main(
     licenses_by_repo = {spec.upstream.repo: declaration_license_ids(selected_raw[spec.source_id]) for spec in specs}
 
     db = open_atlas_db(dsn)
-    store = open_object_store(storage_root)
     upstream_fetcher: UpstreamFetcher = (
         LocalDirectoryUpstreamFetcher({spec.upstream.repo: fixture_dir for spec in specs})
         if fixture_dir is not None
@@ -342,7 +364,7 @@ def main(
         runtime_runner=TaskCompendiumControlExecutor(controls_by_source=controls_by_source),
         triage_judge=triage_judge,
         qc_judge=qc_judge,
-        benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS if dry_run else load_canonical_eval_corpus(),
+        decontaminator=decontaminator,
         row_converter=MainRecipeRowConverter(selected_raw),
         storage_root=storage_root,
     )
