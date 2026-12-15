@@ -184,7 +184,7 @@ def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile
 
 
 @pytest.mark.parametrize("openbao", [False, True])
-def test_task_and_output_uploader_share_only_the_current_key(k8s, openbao):
+def test_task_and_output_uploader_share_the_key_and_read_only_profile(k8s, openbao):
     provider = K8sTaskProvider(
         descriptor=k8s_backend_descriptor(),
         kubectl=k8s,

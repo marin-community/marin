@@ -5,13 +5,11 @@
 
 import functools
 import hashlib
-import json
 import os
 from collections.abc import Mapping
 from itertools import chain
 from pathlib import Path
 
-from rigging.cw_oidc import TemporaryS3Credentials
 from rigging.redaction import contains_classic_github_pat, is_credential_env_var
 from rigging.secrets import (
     AWS_CREDENTIAL_PROCESS_FILENAME,
@@ -28,8 +26,6 @@ WORKER_SECRETS_ROOT = Path(f"/dev/shm/iris-secrets-{os.getuid()}")
 VM_WORKER_SECRETS_ROOT = Path("/dev/shm/iris-secrets-0")
 AWS_STORAGE_CREDENTIALS_FILENAME = ".aws-storage-credentials"
 AWS_TASK_HELPER = ".aws-credential-refresh.py"
-CW_KEY_EXPIRATION = "CW_KEY_EXPIRATION"
-CW_SESSION_TOKEN = "CW_SESSION_TOKEN"
 
 
 @functools.cache
@@ -69,11 +65,6 @@ def task_secret_files(values: Mapping[str, str], *, storage_directory: Path, cur
         )
         return files
 
-    key, secret = COREWEAVE_SECRET_NAMES
-    launch = TemporaryS3Credentials(
-        values[key], values[secret], values.get(CW_KEY_EXPIRATION, ""), values.get(CW_SESSION_TOKEN)
-    )
-    files[AWS_CREDENTIAL_PROCESS_FILENAME] = json.dumps(launch.to_credential_process_dict())
     files[AWS_STORAGE_CREDENTIALS_FILENAME] = render_coreweave_profile(current_key)
     files[AWS_TASK_HELPER] = _refresh_script()
     return files

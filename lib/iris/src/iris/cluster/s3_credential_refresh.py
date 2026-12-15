@@ -44,7 +44,7 @@ def _mint() -> dict:
     return payload
 
 
-def _lifetime(payload: dict) -> float:
+def _seconds_until_expiration(payload: dict) -> float:
     # Python versions before 3.11 require an explicit UTC offset.
     expiration = datetime.fromisoformat(payload["Expiration"].replace("Z", "+00:00"))
     if expiration.tzinfo is None or not payload["AccessKeyId"] or not payload["SecretAccessKey"]:
@@ -65,7 +65,7 @@ def refresh(launch: Path, current: Path) -> None:
     """Publish the launch key and renew it for the lifetime of this container."""
     payload = json.loads(launch.read_text())
     try:
-        remaining = _lifetime(payload)
+        remaining = _seconds_until_expiration(payload)
     except (KeyError, ValueError):
         print("Invalid launch key. Request a new key from the controller.", file=sys.stderr)
         remaining = 0
@@ -78,7 +78,7 @@ def refresh(launch: Path, current: Path) -> None:
     while True:
         try:
             payload = _mint()
-            remaining = _lifetime(payload)
+            remaining = _seconds_until_expiration(payload)
             if remaining <= 0:
                 raise ValueError("Expired S3 credentials")
         except (OSError, ValueError, KeyError) as error:

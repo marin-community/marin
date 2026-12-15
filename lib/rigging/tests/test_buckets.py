@@ -65,7 +65,7 @@ def config(tmp_path, monkeypatch):
 
 
 def test_native_storage_file_authenticates_bucket_routing_and_boto(config, tmp_path, monkeypatch):
-    values = {"CW_KEY_ID": "storage-id", "CW_KEY_SECRET": "storage-secret"}
+    values = {"CW_KEY_ID": "storage-id", "CW_KEY_SECRET": "storage-secret", "CW_SESSION_TOKEN": "storage-session"}
     for name, value in secret_file_contents(values, directory=tmp_path).items():
         (tmp_path / name).write_text(value)
     for name, value in secret_file_environment(values, directory=tmp_path).items():
@@ -79,7 +79,27 @@ def test_native_storage_file_authenticates_bucket_routing_and_boto(config, tmp_p
     native = botocore.session.get_session().get_credentials().get_frozen_credentials()
     assert (filesystem.key, filesystem.secret) == (None, None)
     assert s3_credentials(StoreType.COREWEAVE) == ("storage-id", "storage-secret")
-    assert (native.access_key, native.secret_key) == ("storage-id", "storage-secret")
+    assert (native.access_key, native.secret_key, native.token) == ("storage-id", "storage-secret", "storage-session")
+
+
+def test_shared_profile_session_token_reaches_polars_and_s3fs(config, tmp_path, monkeypatch):
+    profile = tmp_path / "credentials"
+    profile.write_text(
+        "[default]\naws_access_key_id = id\naws_secret_access_key = secret\naws_session_token = session\n"
+    )
+    monkeypatch.delenv("CW_KEY_ID")
+    monkeypatch.delenv("CW_KEY_SECRET")
+    monkeypatch.setenv("AWS_PROFILE", "default")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(profile))
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    url = "s3://marin-cw/data/run.parquet"
+    assert polars_s3_storage_options(url) == {
+        "aws_access_key_id": "id",
+        "aws_secret_access_key": "secret",
+        "aws_session_token": "session",
+    }
+    filesystem, _ = filesystem_for(url)
+    assert filesystem.token == "session"
 
 
 def test_each_bucket_routes_to_its_own_backend(config, tmp_path):

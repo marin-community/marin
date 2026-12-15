@@ -19,7 +19,7 @@ from rigging.openbao_secrets import (
     user_owner_for_secret_ref,
     validate_openbao_user_segment,
 )
-from rigging.secrets import COREWEAVE_SECRET_NAMES, validate_secret_name
+from rigging.secrets import COREWEAVE_SECRET_NAMES, CW_KEY_EXPIRATION, CW_SESSION_TOKEN, validate_secret_name
 from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity, require_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from sqlalchemy import Row, bindparam, func, select
@@ -64,7 +64,7 @@ from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, Su
 from iris.cluster.federation.store import HandoffState
 from iris.cluster.redaction import redact_request_env_vars
 from iris.cluster.runtime.sandbox import resolve_egress_policy, task_isolation
-from iris.cluster.secrets import CW_KEY_EXPIRATION, CW_SESSION_TOKEN, validate_task_credentials
+from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.types import (
     GH_ISSUE_URL,
     LOCAL_ADMIN_SUBMITTER,

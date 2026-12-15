@@ -686,7 +686,7 @@ def test_launch_job_sandbox_strips_cw_keys_without_minting(
     assert "CW_KEY_SECRET" not in stored.environment.secrets
 
 
-def test_uploader_can_read_the_renewed_key_after_the_task_exits(
+def test_aws_profile_reads_renewed_key_without_task_token_after_helper_stops(
     state, mock_controller, log_client, tmp_path: Path, unused_tcp_port: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class ExpiringMinter(_RecordingMinter):

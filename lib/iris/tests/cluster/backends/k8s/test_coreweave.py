@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 
+import fsspec.config
 import pytest
 from iris.cluster.config import (
     OPENBAO_SA_TOKEN_PATH,
@@ -147,7 +148,8 @@ def _make_provider(
 
 @pytest.fixture(autouse=True)
 def _s3_env_vars(monkeypatch):
-    """Set operator credentials for controller storage."""
+    """Keep the operator's test keys local to this test."""
+    monkeypatch.setitem(fsspec.config.conf, "s3", {})
     monkeypatch.setenv("CW_KEY_ID", "test-key-id")
     monkeypatch.setenv("CW_KEY_SECRET", "test-key-secret")
 

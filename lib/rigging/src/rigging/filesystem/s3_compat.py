@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
@@ -45,7 +46,7 @@ from botocore.credentials import ProcessProvider, RefreshableCredentials, Shared
 
 from rigging.filesystem.cluster_config import StoreType, data_buckets, store_config
 from rigging.filesystem.listing_cache import DEFAULT_LISTINGS_EXPIRY_TIME, configured_listing_cache_options
-from rigging.secrets import AWS_CONFIG_FILE_ENV, AWS_SHARED_CREDENTIALS_FILE_ENV, get_secret
+from rigging.secrets import AWS_CONFIG_FILE_ENV, AWS_SHARED_CREDENTIALS_FILE_ENV, CW_SESSION_TOKEN, get_secret
 
 # Endpoint domains that reject path-style requests outright.
 VIRTUAL_HOST_ONLY_S3_DOMAINS = ("cwobject.com", "cwlota.com")
@@ -151,7 +152,9 @@ def fsspec_s3_conf(endpoint: str) -> dict:
     }
 
 
-def configure_fsspec_s3(endpoint: str, key: str | None = None, secret: str | None = None) -> None:
+def configure_fsspec_s3(
+    endpoint: str, key: str | None = None, secret: str | None = None, token: str | None = None
+) -> None:
     """Point ``s3://`` access (fsspec and boto alike) at an S3-compatible *endpoint*.
 
     Sets endpoint variables and ``FSSPEC_S3`` without overwriting existing
@@ -173,8 +176,10 @@ def configure_fsspec_s3(endpoint: str, key: str | None = None, secret: str | Non
     fsspec.config.set_conf_env(fsspec.config.conf)
     if key and secret:
         config = fsspec.config.conf.setdefault("s3", {})
-        config.setdefault("key", key)
-        config.setdefault("secret", secret)
+        if not config.get("key") and not config.get("secret"):
+            config.update(key=key, secret=secret)
+            if token:
+                config["token"] = token
     s3fs.S3FileSystem.clear_instance_cache()
 
 
@@ -194,6 +199,7 @@ def configure_coreweave_s3() -> None:
         s3_endpoint(StoreType.COREWEAVE),
         key=auth_kwargs.get("key"),
         secret=auth_kwargs.get("secret"),
+        token=auth_kwargs.get("token"),
     )
 
 
@@ -217,27 +223,27 @@ def _active_aws_profile() -> str:
     return os.environ.get(_AWS_PROFILE_ENV, _DEFAULT_AWS_PROFILE)
 
 
-def _explicit_override_s3_credentials(store: StoreType) -> tuple[str, str] | None:
-    """Return explicit env-var or named generic AWS_* credentials that override profiles."""
+@dataclass(frozen=True)
+class _S3Credentials:
+    access_key: str
+    secret_key: str = field(repr=False)
+    token: str | None = field(default=None, repr=False)
+
+
+def _store_credentials(store: StoreType, read: Callable[[str], str | None]) -> _S3Credentials | None:
     config = store_config(store)
-    env_key = os.environ.get(config.key_id_env) or os.environ.get("AWS_ACCESS_KEY_ID")
-    env_secret = os.environ.get(config.key_secret_env) or os.environ.get("AWS_SECRET_ACCESS_KEY")
-    if env_key and env_secret:
-        return env_key, env_secret
-    aws_key = get_secret("AWS_ACCESS_KEY_ID")
-    aws_secret = get_secret("AWS_SECRET_ACCESS_KEY")
-    if aws_key and aws_secret:
-        return aws_key, aws_secret
+    key = read(config.key_id_env)
+    secret = read(config.key_secret_env)
+    if key and secret:
+        return _S3Credentials(key, secret, read(CW_SESSION_TOKEN) if store == StoreType.COREWEAVE else None)
     return None
 
 
-def _static_s3_credentials(store: StoreType) -> tuple[str, str] | None:
-    """Return explicit static key/secret from env or mounted secret files, or ``None``."""
-    config = store_config(store)
-    key = get_secret(config.key_id_env) or get_secret("AWS_ACCESS_KEY_ID")
-    secret = get_secret(config.key_secret_env) or get_secret("AWS_SECRET_ACCESS_KEY")
+def _aws_credentials(read: Callable[[str], str | None]) -> _S3Credentials | None:
+    key = read("AWS_ACCESS_KEY_ID")
+    secret = read("AWS_SECRET_ACCESS_KEY")
     if key and secret:
-        return key, secret
+        return _S3Credentials(key, secret, read("AWS_SESSION_TOKEN"))
     return None
 
 
@@ -247,7 +253,7 @@ class _ProcessProfile:
     credentials: RefreshableCredentials | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
-    def current(self) -> tuple[str, str, str | None]:
+    def current(self) -> _S3Credentials:
         # Serialize the first helper call. Botocore locks subsequent refreshes.
         with self.lock:
             credentials = self.credentials
@@ -258,7 +264,7 @@ class _ProcessProfile:
         frozen = credentials.get_frozen_credentials()
         if not frozen.access_key or not frozen.secret_key:
             raise ValueError("The credential process returned incomplete S3 credentials")
-        return frozen.access_key, frozen.secret_key, frozen.token
+        return _S3Credentials(frozen.access_key, frozen.secret_key, frozen.token)
 
 
 @lru_cache(maxsize=16)
@@ -270,7 +276,7 @@ def _process_profile(
     return _ProcessProfile(ProcessProvider(profile_name=profile, load_config=lambda: config))
 
 
-def _profile_source() -> tuple[str, str] | _ProcessProfile | None:
+def _profile_source() -> _S3Credentials | _ProcessProfile | None:
     """Inspect the selected AWS profile without executing the credential process."""
     shared_file = os.environ.get(AWS_SHARED_CREDENTIALS_FILE_ENV)
     config_file = os.environ.get(AWS_CONFIG_FILE_ENV)
@@ -282,49 +288,55 @@ def _profile_source() -> tuple[str, str] | _ProcessProfile | None:
         if credentials is not None:
             frozen = credentials.get_frozen_credentials()
             if frozen.access_key and frozen.secret_key:
-                return frozen.access_key, frozen.secret_key
+                return _S3Credentials(frozen.access_key, frozen.secret_key, frozen.token)
     config = botocore.session.Session().full_config
     if command := config.get("profiles", {}).get(profile, {}).get("credential_process"):
         return _process_profile(profile, command, os.getpid(), config_file, shared_file)
     return None
 
 
-def _coreweave_source() -> tuple[str, str] | _ProcessProfile | None:
-    """Prefer a renewable profile over the mounted launch key. Keep explicit overrides."""
-    override = _explicit_override_s3_credentials(StoreType.COREWEAVE)
+def _credential_source(store: StoreType) -> _S3Credentials | _ProcessProfile | None:
+    """Prefer a renewable CoreWeave profile over the mounted launch key. Keep explicit overrides."""
+    override = (
+        _store_credentials(store, os.environ.get) or _aws_credentials(os.environ.get) or _aws_credentials(get_secret)
+    )
     if override:
         return override
+    if store != StoreType.COREWEAVE:
+        return _store_credentials(store, get_secret) or _profile_source()
     profile = _profile_source()
     if isinstance(profile, _ProcessProfile):
         return profile
-    return _static_s3_credentials(StoreType.COREWEAVE) or profile
+    return _store_credentials(store, get_secret) or profile
 
 
 def s3_auth_kwargs(store: StoreType) -> dict[str, str] | None:
     """Return explicit s3fs credentials, an empty dict for SDK-managed auth, or None if unconfigured."""
-    if store == StoreType.COREWEAVE:
-        pair = _coreweave_source()
-        if isinstance(pair, _ProcessProfile):
-            return {}
-    else:
-        pair = _explicit_override_s3_credentials(store) or s3_credentials(store)
-    if pair is None:
+    credentials = _credential_source(store)
+    if credentials is None:
         return None
-    key, secret = pair
-    return {"key": key, "secret": secret}
+    if isinstance(credentials, _ProcessProfile):
+        if store == StoreType.COREWEAVE:
+            return {}
+        credentials = credentials.current()
+    options = {"key": credentials.access_key, "secret": credentials.secret_key}
+    if credentials.token:
+        options["token"] = credentials.token
+    return options
 
 
-def _current_credentials(store: StoreType) -> tuple[str, str, str | None] | None:
-    source = _coreweave_source() if store == StoreType.COREWEAVE else _static_s3_credentials(store) or _profile_source()
-    if isinstance(source, _ProcessProfile):
-        return source.current()
-    return (*source, None) if source else None
+def _current_credentials(store: StoreType) -> _S3Credentials | None:
+    if store == StoreType.COREWEAVE:
+        source = _credential_source(store)
+    else:
+        source = _store_credentials(store, get_secret) or _aws_credentials(get_secret) or _profile_source()
+    return source.current() if isinstance(source, _ProcessProfile) else source
 
 
 def s3_credentials(store: StoreType) -> tuple[str, str] | None:
     """Resolve a current key pair for clients that require explicit credentials."""
     credentials = _current_credentials(store)
-    return credentials[:2] if credentials else None
+    return (credentials.access_key, credentials.secret_key) if credentials else None
 
 
 def polars_s3_storage_options(url: str) -> dict[str, str]:
@@ -344,10 +356,9 @@ def polars_s3_storage_options(url: str) -> dict[str, str]:
     credentials = _current_credentials(spec.store)
     if credentials is None:
         return {}
-    key, secret, token = credentials
-    options = {"aws_access_key_id": key, "aws_secret_access_key": secret}
-    if token:
-        options["aws_session_token"] = token
+    options = {"aws_access_key_id": credentials.access_key, "aws_secret_access_key": credentials.secret_key}
+    if credentials.token:
+        options["aws_session_token"] = credentials.token
     return options
 
 

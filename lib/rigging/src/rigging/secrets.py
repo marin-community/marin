@@ -43,6 +43,8 @@ SECRETS_DIR_ENV = "RIGGING_SECRETS_DIR"
 COREWEAVE_KEY_ID_SECRET_NAME = "CW_KEY_ID"
 COREWEAVE_KEY_SECRET_SECRET_NAME = "CW_KEY_SECRET"
 COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
+CW_KEY_EXPIRATION = "CW_KEY_EXPIRATION"
+CW_SESSION_TOKEN = "CW_SESSION_TOKEN"
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
 AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
 OPENBAO_MANAGED_SECRET_NAMES_FILENAME = ".openbao-secret-names"
@@ -197,6 +199,10 @@ def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS
             "AccessKeyId": values[COREWEAVE_KEY_ID_SECRET_NAME],
             "SecretAccessKey": values[COREWEAVE_KEY_SECRET_SECRET_NAME],
         }
+        if token := values.get(CW_SESSION_TOKEN):
+            payload["SessionToken"] = token
+        if expiration := values.get(CW_KEY_EXPIRATION):
+            payload["Expiration"] = expiration
         files[AWS_CREDENTIAL_PROCESS_FILENAME] = json.dumps(payload) + "\n"
         files[AWS_CREDENTIALS_FILENAME] = render_coreweave_profile(directory / AWS_CREDENTIAL_PROCESS_FILENAME)
     return files
