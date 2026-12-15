@@ -412,11 +412,6 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         saved = OmegaConf.create({"trainer": {"strategy": "levanter"}, "runtime": {"attempt_id": "saved-writer"}})
         torch.save({"global_step": 17, "config": saved}, Path(checkpoint) / "trainer_state.pt")
         learner_checkpoint = f"{checkpoint}/policy/attempt-saved-writer/step-17"
-        if terminal:
-            write_hf_export_request(stock_request)
-            export_hf_checkpoint.export_terminal_policy(training, dry_run=True)
-            assert f"--checkpoint {learner_checkpoint} " in capsys.readouterr().out
-
         def submit(*, entrypoint, priority_band, resources, **_):
             assert priority_band == job_pb2.PRIORITY_BAND_PRODUCTION
             argv = entrypoint.command
@@ -443,6 +438,12 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
             yield SimpleNamespace(submit=submit), None
 
         monkeypatch.setattr(export_hf_checkpoint, "submission_client", submission_client)
+        if terminal:
+            write_hf_export_request(stock_request)
+            export_hf_checkpoint.export_terminal_policy(training, dry_run=True)
+            assert f"--checkpoint {learner_checkpoint} " in capsys.readouterr().out
+            assert read_hf_export_request(checkpoint).status is HFExportStatus.PENDING
+            assert not policy.exists()
 
     if terminal:
         if outcome == "levanter-terminal-failure":
