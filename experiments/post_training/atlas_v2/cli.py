@@ -27,7 +27,7 @@ from experiments.post_training.atlas_v2.adapters.s3_store import open_object_sto
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
     current_git_sha,
-    extract_declaration_spdx_licenses,
+    declaration_license_ids,
     load_origin_main_sources,
 )
 from experiments.post_training.atlas_v2.clean_room import (
@@ -170,7 +170,7 @@ def _build_local_source_deps(
     )
     deps = PerSourceDeps(
         store=store,
-        license_fetcher=StaticLicenseFetcher({spec.upstream.repo: extract_declaration_spdx_licenses(raw_source)}),
+        license_fetcher=StaticLicenseFetcher({spec.upstream.repo: declaration_license_ids(raw_source)}),
         upstream_fetcher=LocalDirectoryUpstreamFetcher({spec.upstream.repo: effective_fixture}),
         env_builder=NoopEnvBuilder(),
         runtime_runner=(
@@ -546,7 +546,7 @@ def clean_room_recreate_cmd(dsn: str, reference_json: Path | None, applet_id: st
     help="Live Marina applet ID for read-only reference query.",
 )
 def verify_parity_cmd(dsn: str, reference_json: Path | None, applet_id: str) -> None:
-    """Recreate the catalog in a local clean-room DB and verify 100% status/reason parity + invariants."""
+    """Check that recorded source outcomes map into the local v2 catalog schema."""
     snapshots = (
         load_reference_json(reference_json)
         if reference_json is not None
@@ -723,7 +723,7 @@ def _write_sample_fixture(
 
 
 @cli.command(name="run-source")
-@click.option("--source", "source_id", required=True, help="Real origin/main source ID to run end-to-end.")
+@click.option("--source", "source_id", required=True, help="Source ID to exercise with local fixtures.")
 @click.option("--dsn", default=":memory:", show_default=True, help="Isolated local SQLite path or :memory:.")
 @click.option(
     "--fixture-dir",
@@ -738,7 +738,7 @@ def _write_sample_fixture(
     help="Run real headless Chromium Playwright smoke during compat_probe.",
 )
 def run_source_cmd(source_id: str, dsn: str, fixture_dir: Path | None, playwright: bool) -> None:
-    """Run one real origin/main RlDataSource end-to-end through Stages 0..9 + snapshot_db + compat_probe."""
+    """Smoke-test one source and its catalog preview with local fixtures and service stubs."""
     db = _open_local_clean_room_db(dsn)
     raw_map = all_sources()
     if source_id not in raw_map:
@@ -747,7 +747,7 @@ def run_source_cmd(source_id: str, dsn: str, fixture_dir: Path | None, playwrigh
     git_sha = current_git_sha()
     raw_source = raw_map[source_id]
     spec = convert_rl_data_source(raw_source, spec_commit_sha=git_sha)
-    spdx_licenses = extract_declaration_spdx_licenses(raw_source)
+    spdx_licenses = declaration_license_ids(raw_source)
 
     use_main_recipe = isinstance(raw_source.config, CurationRecipe)
     use_real_grader = use_main_recipe and (fixture_dir is not None or source_id == "AI-MO:numina_math")

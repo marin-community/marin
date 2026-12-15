@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 
 from rigging.filesystem.storage_path import StoragePath
 
-from experiments.post_training.atlas_v2.adapters.source_specs import extract_spdx_licenses_from_tags
+from experiments.post_training.atlas_v2.adapters.source_specs import license_ids_from_tags
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
     DEFAULT_STORAGE_ROOT,
@@ -199,7 +199,7 @@ def resolve_pending_hold_stage(snapshot: LiveSourceSnapshot) -> StageName | None
 def _extract_spdx_from_tags(tags: Any) -> tuple[str, ...]:
     if not isinstance(tags, list):
         return ("Apache-2.0",)
-    found = extract_spdx_licenses_from_tags(tags)
+    found = license_ids_from_tags(tags)
     return found if found else ("Apache-2.0",)
 
 

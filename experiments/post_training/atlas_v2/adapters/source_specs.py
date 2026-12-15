@@ -22,10 +22,10 @@ from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.sources import all_sources
 
 
-def current_git_sha() -> str:
-    """Return the current HEAD 40-char git commit SHA."""
+def current_git_sha(*, ref: str = "HEAD") -> str:
+    """Resolve a local Git ref to a commit SHA."""
     res = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
+        ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
         check=True,
         capture_output=True,
         text=True,
@@ -133,7 +133,6 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
     )
 
 
-_NON_SPDX_LICENSE_TAGS: frozenset[str] = frozenset({"check-subset", "other", "unknown"})
 _HF_DATASET_URL_RE = re.compile(
     r"^https?://huggingface\.co/datasets/([^/\s]+/[^/\s?#]+)(?:/tree/([^/\s?#]+))?",
     re.IGNORECASE,
@@ -141,31 +140,20 @@ _HF_DATASET_URL_RE = re.compile(
 _PARENT_TASKTROVE_RE = re.compile(r"\b([A-Za-z0-9_-]+__[A-Za-z0-9_.-]+)\b")
 
 
-def extract_spdx_licenses_from_tags(tags: Sequence[object]) -> tuple[str, ...]:
-    """Extract concrete SPDX license identifiers from ``license:<spdx>`` declaration tags."""
+def license_ids_from_tags(tags: Sequence[object]) -> tuple[str, ...]:
+    """Extract declared license IDs and markers that require review."""
     out: list[str] = []
     for t in tags:
         if isinstance(t, str) and t.startswith("license:"):
             val = t.split(":", 1)[1].strip()
-            if val and val.lower() not in _NON_SPDX_LICENSE_TAGS:
+            if val:
                 out.append(val)
     return tuple(out)
 
 
-def extract_declaration_spdx_licenses(source: RlDataSource[Any]) -> tuple[str, ...]:
-    """Extract SPDX license identifiers from a real origin/main RlDataSource declaration."""
-    decl = source.declaration.model_dump(mode="json")
-    tags = decl.get("tags") or []
-    tag_spdx = extract_spdx_licenses_from_tags(tags) if isinstance(tags, list) else ()
-    if tag_spdx:
-        return tag_spdx
-    if (
-        str(decl.get("origin") or "") == "Marin"
-        and str(decl.get("data_restriction") or "open") == "open"
-        and str(decl.get("dataset_id") or "").startswith("open-athena/")
-    ):
-        return ("apache-2.0",)
-    return ()
+def declaration_license_ids(source: RlDataSource[Any]) -> tuple[str, ...]:
+    """Return the license IDs and review markers declared for this source."""
+    return license_ids_from_tags(source.info.tags)
 
 
 def extract_upstream_provenance_pins(
@@ -212,7 +200,7 @@ def load_origin_main_sources(
     source_ids: Sequence[str] | None = None,
     include_benchmarks: bool = True,
 ) -> list[RLSource]:
-    """Load real origin/main RlDataSource declarations and convert to Atlas v2 RLSource specs."""
+    """Convert the checkout's RlDataSource declarations to Atlas v2 specs."""
     raw_sources = all_sources()
     selected_ids = set(source_ids) if source_ids is not None else None
 

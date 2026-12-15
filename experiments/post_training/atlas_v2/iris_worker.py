@@ -5,6 +5,7 @@
 
 import json
 import os
+import subprocess
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -33,7 +34,7 @@ from experiments.post_training.atlas_v2.adapters.s3_store import open_object_sto
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
     current_git_sha,
-    extract_declaration_spdx_licenses,
+    declaration_license_ids,
 )
 from experiments.post_training.atlas_v2.db import POSTGRES_DSN_PREFIXES, AtlasDb, open_atlas_db
 from experiments.post_training.atlas_v2.models import (
@@ -59,6 +60,7 @@ from experiments.post_training.atlas_v2.stages.build_env import (
     EnvBuildResult,
     UniqueEnvSpec,
 )
+from experiments.post_training.atlas_v2.stages.commit_db import git_is_ancestor
 from experiments.post_training.atlas_v2.stages.decontaminate import (
     SYNTHETIC_LOCAL_SMOKE_CORPUS,
     load_canonical_eval_corpus,
@@ -237,7 +239,6 @@ def _make_daytona_start_prober(daytona_api_key: str) -> DaytonaSdkStartProber:
 @click.option("--iris-job-id", default=None, help="Explicit Iris job ID (defaults to IRIS_JOB_ID env var at CLI).")
 @click.option("--fixture-dir", type=click.Path(exists=True, path_type=Path), default=None, help="Local fixture root.")
 @click.option("--report-uri", default=None, help="Optional immutable ObjectStore URI to write the worker JSON report.")
-@click.option("--on-main/--no-on-main", default=True, show_default=True, help="Whether spec_commit_sha is on main.")
 @click.option("--llm-base-url", default=None, help="OpenAI-compatible LLM endpoint URL (for triage + QC judges).")
 @click.option("--llm-api-key", default=None, help="LLM API key (falls back to OPENAI_API_KEY at CLI boundary).")
 @click.option("--llm-model", default="gpt-5-mini", show_default=True, help="Pinned model ID for triage & QC judges.")
@@ -255,7 +256,6 @@ def main(
     iris_job_id: str | None,
     fixture_dir: Path | None,
     report_uri: str | None,
-    on_main: bool,
     llm_base_url: str | None,
     llm_api_key: str | None,
     llm_model: str,
@@ -265,6 +265,16 @@ def main(
     """Execute an Atlas v2 ingestion batch inside an Iris worker (or local --dry-run)."""
     if dry_run and dsn.startswith(POSTGRES_DSN_PREFIXES):
         raise click.UsageError("--dry-run cannot be used against a PostgreSQL DSN")
+
+    git_sha = current_git_sha()
+    main_git_sha = git_sha
+    if not dry_run:
+        try:
+            main_git_sha = current_git_sha(ref="refs/remotes/origin/main")
+        except subprocess.CalledProcessError as error:
+            raise click.UsageError("Production iris-worker requires a checkout with origin/main available") from error
+        if not git_is_ancestor(git_sha, main_git_sha):
+            raise click.UsageError(f"Production iris-worker requires HEAD ({git_sha[:10]}) to be on origin/main")
 
     effective_iris_job_id = iris_job_id or os.environ.get("IRIS_JOB_ID")
     effective_llm_key = llm_api_key or os.environ.get(GLM_BULK_TOKEN_ENV) or os.environ.get("OPENAI_API_KEY")
@@ -301,7 +311,6 @@ def main(
         triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=llm_model)
         qc_judge = QcPanelJudge(chat_client, model_id=llm_model)
 
-    git_sha = current_git_sha()
     raw_map = all_sources()
 
     missing = [sid for sid in source_ids if sid not in raw_map]
@@ -310,9 +319,7 @@ def main(
 
     selected_raw = {sid: raw_map[sid] for sid in source_ids}
     specs = [convert_rl_data_source(selected_raw[sid], spec_commit_sha=git_sha) for sid in source_ids]
-    licenses_by_repo = {
-        spec.upstream.repo: extract_declaration_spdx_licenses(selected_raw[spec.source_id]) for spec in specs
-    }
+    licenses_by_repo = {spec.upstream.repo: declaration_license_ids(selected_raw[spec.source_id]) for spec in specs}
 
     db = open_atlas_db(dsn)
     store = open_object_store(storage_root)
@@ -336,7 +343,6 @@ def main(
         triage_judge=triage_judge,
         qc_judge=qc_judge,
         benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS if dry_run else load_canonical_eval_corpus(),
-        git_ancestor_fn=lambda a, b: on_main,
         row_converter=MainRecipeRowConverter(selected_raw),
         storage_root=storage_root,
     )
@@ -345,9 +351,9 @@ def main(
         deps=deps,
         specs=specs,
         stage_commit_sha=git_sha,
-        main_commit_sha=git_sha,
+        main_commit_sha=main_git_sha,
         iris_job_id=effective_iris_job_id,
-        on_main=on_main,
+        on_main=not dry_run,
         report_uri=report_uri,
     )
     click.echo(json.dumps(report.to_dict(), indent=2, sort_keys=True))

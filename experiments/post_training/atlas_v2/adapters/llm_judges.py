@@ -400,4 +400,6 @@ class QcPanelJudge:
             defective_task_ids=sorted(defective_ids),
             defect_counts=dict(defect_counts),
             rows=rows,
+            unavailable_count=quality.unavailable_count,
+            uncertain_count=quality.uncertain_count,
         )

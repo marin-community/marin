@@ -44,8 +44,8 @@ from experiments.post_training.atlas_v2.adapters.marina_release import (
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
-    extract_spdx_licenses_from_tags,
-    extract_upstream_provenance_pins,
+    declaration_license_ids,
+    license_ids_from_tags,
 )
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -63,9 +63,15 @@ from experiments.post_training.atlas_v2.models import (
 )
 from experiments.post_training.atlas_v2.projection import project_api_sources
 from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
+from experiments.post_training.atlas_v2.runner import run_batch_pipeline
 from experiments.post_training.atlas_v2.stages.build_env import (
     UniqueEnvSpec,
     static_check_dockerfile,
+)
+from experiments.post_training.atlas_v2.stages.license_check import (
+    LicenseDisposition,
+    LicenseEvidence,
+    evaluate_license_policy,
 )
 from experiments.post_training.atlas_v2.stages.runtime_check import (
     ControlFailure,
@@ -75,7 +81,7 @@ from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from experiments.post_training.task_curation.sources import all_sources
-from tests.post_training.atlas_v2.support import make_source
+from tests.post_training.atlas_v2.support import make_per_source_deps, make_source, write_jsonl_fixture
 
 
 class _FakeCompletionClient:
@@ -357,6 +363,43 @@ def test_qc_panel_judge_delegates_to_taskcompendium_assessment_review() -> None:
     )
     assert len(transport.seen_bodies) == 4
     assert transport.seen_bodies[0]["tool_choice"] == {"type": "function", "function": {"name": "assess_task"}}
+
+
+def test_qc_receipt_uses_conclusive_review_rate(
+    tmp_path: Path,
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    source = make_source(source_id="demo/qc", repo="demo/qc")
+    fixture = write_jsonl_fixture(
+        tmp_path / "fixture", [{"task_id": f"t{i}", "prompt": f"Compute square number {i}"} for i in range(1, 5)]
+    )
+    judge = QcPanelJudge(
+        _PerTaskChatTransport(
+            {
+                "t1": _assess_task_response(task_id="t1", verdict="bad"),
+                "t2": _assess_task_response(task_id="t2", verdict="good"),
+                "t3": _assess_task_response(task_id="t3", verdict="unknown"),
+                "t4": {"choices": []},
+            }
+        ),
+        model_id="qc-test-v1",
+    )
+    deps = make_per_source_deps(
+        store=object_store,
+        fixtures_by_repo={"demo/qc": fixture},
+        licenses_by_repo={"demo/qc": ("MIT",)},
+        qc_judge=judge,
+    )
+    outcomes = run_batch_pipeline(
+        db=atlas_db, deps=deps, specs=[source], stage_commit_sha="1" * 40, main_commit_sha="1" * 40
+    ).outcomes
+
+    receipt = outcomes[0].receipts[StageName.QC_REVIEW].output_ref
+    assert receipt["qc_result"] == "BAD"
+    assert receipt["issue_rate"] == 0.5
+    assert receipt["reviewed"] == 2
+    assert receipt["unavailable_count"] == receipt["uncertain_count"] == 1
 
 
 def test_dist_measurement_asset_validator_blocks_html_401_and_missing_keys(tmp_path: Path) -> None:
@@ -710,11 +753,13 @@ def test_projection_api_sources_matches_rl_data_catalog_frontend_contract(atlas_
     assert payload["sources"][0]["assessment"]["status"] == "complete"
 
 
-def test_license_check_subset_tag_and_upstream_url_provenance() -> None:
-    assert extract_spdx_licenses_from_tags(["lean", "license:check-subset", "license:other", "license:unknown"]) == ()
-    assert extract_spdx_licenses_from_tags(["license:check-subset", "license:apache-2.0"]) == ("apache-2.0",)
+def test_license_markers_require_review_even_beside_a_permissive_license() -> None:
+    licenses = license_ids_from_tags(["license:check-subset", "license:apache-2.0"])
+    verdict = evaluate_license_policy(LicenseEvidence(licenses, "https://example.invalid/license"))
+    assert verdict.disposition == LicenseDisposition.UNRESOLVED
 
-    raw = all_sources()
-    if "TaskTrove:tasktrove-taco-built-image" in raw:
-        pins = extract_upstream_provenance_pins(raw["TaskTrove:tasktrove-taco-built-image"], raw)
-        assert any(p.repo == "open-thoughts/TaskTrove" for p in pins)
+
+def test_internal_mirror_without_license_evidence_requires_review() -> None:
+    licenses = declaration_license_ids(all_sources()["Marin:thoughtcrime"])
+    verdict = evaluate_license_policy(LicenseEvidence(licenses, "https://example.invalid/license"))
+    assert verdict.disposition == LicenseDisposition.UNRESOLVED

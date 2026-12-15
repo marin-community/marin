@@ -4,9 +4,11 @@
 """Multi-source E2E tests for Iris worker entrypoint, real origin/main converter+grader, and release pipeline."""
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 from click.testing import CliRunner
 
 from experiments.post_training.atlas_v2.adapters.daytona_env import ConcurrentRuntimeControlExecutor
@@ -20,7 +22,7 @@ from experiments.post_training.atlas_v2.adapters.marina_release import (
 )
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
-    extract_declaration_spdx_licenses,
+    declaration_license_ids,
 )
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.iris_worker import main as iris_worker_cli
@@ -164,7 +166,7 @@ def test_iris_worker_multi_source_e2e_resume_and_release_pipeline(
         store=object_store,
         license_fetcher=StaticLicenseFetcher(
             {
-                numina_spec.upstream.repo: extract_declaration_spdx_licenses(numina_raw),
+                numina_spec.upstream.repo: declaration_license_ids(numina_raw),
                 banned_spec.upstream.repo: ("CC-BY-NC-4.0",),
                 container_spec.upstream.repo: ("MIT",),
             }
@@ -297,3 +299,29 @@ def test_iris_worker_cli_dry_run_captures_env_job_id(tmp_path: Path) -> None:
     assert payload["report_sha256"] is not None
     stored = LocalObjectStore(store_root).read_json_verified(report_uri, payload["report_sha256"])
     assert stored["iris_job_id"] == "iris-env-42"
+
+
+def test_production_worker_rejects_checkout_ahead_of_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init", "-q"], check=True)
+    commit = [
+        "git",
+        "-c",
+        "user.name=Atlas Test",
+        "-c",
+        "user.email=atlas-test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+    ]
+    subprocess.run([*commit, "--allow-empty", "-m", "main"], check=True)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+    subprocess.run([*commit, "--allow-empty", "-m", "unmerged source change"], check=True)
+
+    db_path = tmp_path / "atlas.db"
+    result = CliRunner().invoke(iris_worker_cli, ["--source", "AI-MO:numina_math", "--dsn", str(db_path)])
+
+    assert result.exit_code == 2
+    assert "to be on origin/main" in result.output
+    assert not db_path.exists()
