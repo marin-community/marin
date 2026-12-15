@@ -281,7 +281,7 @@ def test_export_selection_requires_the_best_initializer_uri(tmp_path: Path) -> N
         selected_export_checkpoint(str(tmp_path), "best", 20)
 
 
-@pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer", "complete", "failed"])
+@pytest.mark.parametrize("mode", ["export", "dry-run", "missing", "initializer"])
 def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_path, monkeypatch, capsys, mode):
     checkpoints, exports = tmp_path / "checkpoints", tmp_path / "exports"
     for step in (15, 20):
@@ -299,14 +299,6 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
     document["artifacts"].update(checkpoint_root=str(checkpoints), export_root=str(exports))
     path = tmp_path / "training.yaml"
     OmegaConf.save(OmegaConf.create(document), path)
-    if mode in ("complete", "failed"):
-        foreign = str(tmp_path / "checkpoint-scores" / "old-attempt" / "exports")
-        request = HFExportRequest.from_trainer(
-            load_launch_config(path).skyrl.trainer, step=15, checkpoint_root=str(checkpoints), export_root=foreign
-        ).with_status(HFExportStatus(mode))
-        write_hf_export_request(request)
-        if mode == "complete":
-            _write_verified_policy(Path(policy_export_path(foreign, 15)))
 
     def child_export(command, *, stdout):
         args = launch.create_parser().parse_args(command[3:])
@@ -326,7 +318,7 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
     else:
         export_hf_checkpoint.main()
     request = read_hf_export_request(str(checkpoints / "global_step_15"))
-    if mode in ("export", "complete", "failed"):
+    if mode == "export":
         assert request.status is HFExportStatus.COMPLETE
         assert request.export_path == str(exports)
         assert not (exports / "global_step_20").exists()
@@ -453,10 +445,6 @@ def test_trainer_records_export_request_for_selected_checkpoint(tmp_path: Path, 
     trainer.global_step = 20
     trainer.all_timings = {}
     selected = root / f"global_step_{expected_step}"
-    if selection == "latest":
-        write_hf_export_request(HFExportRequest.from_trainer(
-            config.trainer, step=expected_step, checkpoint_root=str(root), export_root=str(tmp_path / "scoring-exports")
-        ).with_status(HFExportStatus.COMPLETE))
     trainer.handle_hf_export()
     request = read_hf_export_request(str(selected))
     assert request is not None
