@@ -2690,3 +2690,52 @@ def test_save_moe_remat_backward_keeps_the_forward_expert_choice(implementation,
         np.testing.assert_allclose(
             actual, expected, rtol=tolerance, atol=tolerance * float(jnp.max(jnp.abs(expected)))
         )
+
+
+@pytest.mark.multidevice
+@pytest.mark.parametrize("packed", [False, True])
+def test_small_ep_decode_routes_valid_tokens_and_zeros_padding(packed):
+    with use_test_devices(2) as devices, jax.set_mesh(Mesh(devices, ("expert",), axis_types=(AxisType.Explicit,))):
+        mesh = jax.sharding.get_abstract_mesh()
+        expert_spec = P("expert", None, None)
+        identity = jnp.eye(8, 16, dtype=jnp.bfloat16)
+        bank = jnp.broadcast_to(identity, (4, 8, 16))
+        scales = jnp.arange(1, 5, dtype=jnp.bfloat16)
+        w_gate = jax.sharding.reshard(scales[:, None, None] * bank, expert_spec)
+        w_up = jax.sharding.reshard(bank, expert_spec)
+        w_down = jax.sharding.reshard(bank.swapaxes(1, 2), expert_spec)
+        token_spec = P("expert", None)
+        rows = jnp.array([[1, -1, 2, 0, 0, 0, 0, 0], [1] * 8], dtype=jnp.bfloat16)
+        tokens = jax.sharding.reshard(rows, token_spec)
+        indices = jax.sharding.reshard(jnp.array([[0, 3], [2, 1]], dtype=jnp.int32), token_spec)
+        combine = jax.sharding.reshard(jnp.array([[0.25, 0.75], [0.5, 0.5]], dtype=jnp.bfloat16), token_spec)
+        valid = jax.sharding.reshard(jnp.array([True, False]), P("expert"))
+        gate_up = jnp.concatenate((w_gate, w_up), axis=-1) if packed else (w_gate, w_up)
+        run = jax.jit(
+            functools.partial(
+                grug_moe.moe_mlp,
+                activation=ActivationFunctionEnum.relu,
+                mesh=mesh,
+                capacity_factor=2.0,
+                implementation="selected_ep_decode",
+                report_capacity_overflow=True,
+            ),
+            static_argnames=("shadow_experts",),
+        )
+        args = (tokens, indices, combine, gate_up, w_down)
+        lowered = run.lower(*args, token_valid=valid)
+        # Grouped ring produces the same numbers without slicing one down-projection matrix per route.
+        assert any(
+            "stablehlo.dynamic_slice" in line and "tensor<1x16x8xbf16>" in line
+            for line in lowered.as_text().splitlines()
+        )
+        decoded, counts = run(*args, token_valid=valid)
+        with pytest.raises(ValueError, match="shadow_experts"):
+            run(*args, token_valid=valid, shadow_experts=grug_moe.ShadowExperts(count=1, rows_per_token=1.0))
+        assert int(counts.dropped) == 0
+        assert int(counts.padding_skipped) == 2
+
+    # Both dots and the weighted accumulation are exact in BF16 for these inputs.
+    # The valid row combines expert scales 1 and 4 into 3.25 * relu(x) * x.
+    expected = np.array([[3.25, 0, 13, 0, 0, 0, 0, 0], [0] * 8], dtype=np.float32)
+    np.testing.assert_array_equal(decoded, expected)
