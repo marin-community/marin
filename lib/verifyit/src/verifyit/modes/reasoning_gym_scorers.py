@@ -48,12 +48,15 @@ EXPRESSION_TOKEN = re.compile(
 # A Python comment ends at the first carriage return or line feed.
 PYTHON_COMMENT = re.compile(r"#[^\r\n]*")
 
-# Removed from the task pools because a correct conclusion cannot be graded. No row may be generated
-# for these, and one that still reaches a scorer fails closed rather than passing.
-DROPPED_DATASETS = frozenset({"propositional_logic"})
-DROPPED_TASK_REASON = (
-    "propositional_logic rows are dropped: most generated puzzles have redundant or contradictory premises"
-)
+# Datasets removed from the task pools because a correct reply cannot be graded honestly. The
+# generators exclude them, the converters reject their rows, and a stale row that still reaches a
+# scorer fails closed rather than passing. Maps each dataset to the rejection reason recorded with
+# its dropped rows.
+DROPPED_DATASETS = {
+    "propositional_logic": (
+        "propositional_logic rows are dropped: most generated puzzles have redundant or contradictory premises"
+    ),
+}
 
 
 def _is_sympy_math(value: object) -> bool:

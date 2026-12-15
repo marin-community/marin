@@ -77,8 +77,8 @@ def test_reasoning_gym_constant_reply_scores_zero_and_reference_scores_one(datas
 
 
 def test_dropped_propositional_logic_task_never_scores():
-    # propositional_logic left the task pools (issue #11653): most generated puzzles have redundant
-    # or contradictory premises, so a valid conclusion cannot be graded. A stale row that reaches
+    # propositional_logic is dropped from the task pools: most generated puzzles have redundant or
+    # contradictory premises, so a valid conclusion cannot be graded. A stale row that reaches
     # the grader is an unsupported task, even when the reply is the stored example answer.
     entry = reasoning_gym.create_dataset("propositional_logic", size=1, seed=42)[0]
     with pytest.raises(InvalidTask, match="propositional_logic is dropped"):

@@ -59,7 +59,6 @@ from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.modes.extract import extract_markdown_answer
 from verifyit.modes.reasoning_gym_scorers import (
     DROPPED_DATASETS,
-    DROPPED_TASK_REASON,
     PYTHON_COMMENT,
     TASK_SOLVING_CLASSES,
 )
@@ -94,10 +93,7 @@ EXCLUDED_GENERATORS = (
         "Picks fonts by position in pyfiglet's font directory listing, whose order differs between the generating "
         "worker and the grader's environment",
     ),
-    (
-        "propositional_logic",
-        "Most generated puzzles have redundant or contradictory premises, so a valid conclusion cannot be graded",
-    ),
+    *DROPPED_DATASETS.items(),
 )
 PYTHON_HASH_SEED = 0
 GENERATOR_PARTS = 32
@@ -354,7 +350,7 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
     if not isinstance(dataset, str) or not dataset:
         return unsupported("missing_scorer", "metadata.source_dataset is required")
     if dataset in DROPPED_DATASETS:
-        return unsupported("dropped_task", DROPPED_TASK_REASON)
+        return unsupported("dropped_task", DROPPED_DATASETS[dataset])
     if not isinstance(data.get("answer"), str) or not data["answer"].strip():
         return source_defect("invalid_entry", "Entry answer must be a string")
     # The grader scores only the Markdown answer section of a reply that has one.
