@@ -13,9 +13,9 @@
     },
     {
       "format": "task_spec",
-      "rows": 3981,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops/2026.12.11.1/drops.parquet",
-      "version": "2026.12.11.1"
+      "rows": 4749,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops/2026.12.14.5/drops.parquet",
+      "version": "2026.12.14.5"
     },
     {
       "format": "task_spec",
@@ -43,12 +43,14 @@
     }
   ],
   "family_limits": {
-    "calibforge": 375,
-    "if_calendar": 313,
-    "ifeval": 313,
-    "polaris": 500,
-    "reasoning_gym": 312,
-    "stem_mcqa_rima": 187
+    "calibforge": 500,
+    "if_calendar": 250,
+    "ifeval": 250,
+    "polaris": 250,
+    "reasoning_gym": 188,
+    "stem_mcqa_rima": 187,
+    "taco": 250,
+    "taskforge": 125
   },
   "held_out_sets": [
     "eval-lite"
@@ -85,11 +87,24 @@
       "sha256": "3fdf6c3b050cf74a92913e54b2f39e9c1b35521627341f5e1701152479077e56",
       "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1@e30b2811d1e6f0a3a1a83bce45476d485f802612/tasks.parquet",
       "version": "2026.12.09.1"
+    },
+    {
+      "agentic": true,
+      "family": "taco",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 5092,
+      "sha256": "b65354d8276ea8b638cb481a511ecfa6a04fc4d7f5f046c9036fda6479ca5a63",
+      "uri": "hf://datasets/open-athena/tasktrove-taco-built-image-qc-drop-20261207-v1@64af5b592dbd93f4f2ff4d071bac23479b593b55/tasks.parquet",
+      "version": "2026.12.13.1"
     }
   ],
   "seed": 20261207,
   "sources": {
     "AllenAI:rlvr_ifeval": "ifeval",
+    "Marin:forge-main-20261117": "taskforge",
+    "Marin:forge-main-remainder-20261207": "taskforge",
+    "Marin:taskforge-kimi-rich-20261207": "taskforge",
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new": "stem_mcqa_rima",
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
