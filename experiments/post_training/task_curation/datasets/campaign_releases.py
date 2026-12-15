@@ -231,10 +231,10 @@ def sources() -> list[RlDataSource]:
             # imports through the canonical reader instead of the lowered-envelope one.
             config=PrebuiltCohort(
                 name="calibforge-v1-rebuilt",
-                version="2026.12.14.1",
+                version="2026.12.15.1",
                 repo="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209",
-                revision="4ead7f8fbe190947634c68df44c7e4f16b1f23c6",
-                expected_rows=1333,
+                revision="4d27451c452813be5e86477b2449cb243a2bac69",
+                expected_rows=1324,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -248,10 +248,10 @@ def sources() -> list[RlDataSource]:
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 daytona_snapshot_count=12,
                 daytona_count_basis=(
-                    "production snapshot_request_for_spec/snapshot_name over the 2026.12.14.1 lowered task specs "
-                    "at the pinned revision: 1,333 specs, twelve distinct identities (seven shared per-base "
-                    "bakes, four ubuntu uvx warm-batch images, one dedicated tb2 torch venv image), zero "
-                    "measurement failures (release README)"
+                    "production snapshot_request_for_spec/snapshot_name over the 2026.12.14.1 lowered task specs, "
+                    "carried over to 2026.12.15.1 (exclusions only, all twelve identities retained): 1,324 "
+                    "specs, twelve distinct identities (seven shared per-base bakes, four ubuntu uvx warm-batch "
+                    "images, one dedicated tb2 torch venv image), zero measurement failures (release README)"
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.VERIFIER_EXECUTED,
@@ -269,17 +269,19 @@ def sources() -> list[RlDataSource]:
                         "baked into per-base shared bakes and ubuntu warm-batch images. On the tb2 verifier base "
                         "the agent PATH drops /opt/verifier/bin and each task's setup shields the verifier tree "
                         "behind a read-only private interpreter copy, closing the rollout check's grader-placement "
-                        "finding. Thirteen rollout-defect tasks (nine from the previous release's audit, four from "
-                        "this release's audit) are excluded and recorded in the release README."
+                        "finding. Twenty-two rollout-defect tasks (nine from the previous release's audit, four "
+                        "from this release's audit, nine from the round-13 and round-15 audits that followed, each "
+                        "confirmed against the archived verifier or an offline repro of the pinned base image) are "
+                        "excluded and recorded in the release README."
                     ),
                     reviewed=1337,
-                    admitted=1333,
+                    admitted=1324,
                     level=OversightLevel.NONE,
                 ),
                 notes=(
-                    "1,333 CalibForge rebuilt tasks (2026.12.14.1 lowered TaskCompendium release, "
+                    "1,324 CalibForge rebuilt tasks (2026.12.15.1 canonical TaskCompendium release, "
                     "importer_revision 6) updating smartie-calibforge-rebuilt-v1 in place. The rebuild excludes "
-                    "23 verifier-failure tasks (thirteen from the two rollout audits), 1 pre-solved task, "
+                    "32 verifier-failure tasks (twenty-two from the rollout audits), 1 pre-solved task, "
                     "1 setup-failure task and the 115-task decontamination list, and defers 732 tasks whose "
                     "recipes the lowering cannot express. Grading runs offline: every grade-time download is "
                     "baked (apt, uv bootstrap, system pip pins, warmed uvx tool environments split into ubuntu "

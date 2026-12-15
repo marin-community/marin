@@ -203,6 +203,57 @@ VERIFIER_FAILURES = {
         "verifier_failure: the test wants more than 50 output time points and a point near "
         "t = 100, while the prompt asks only for t = 0 to 500 with under 2,500 function evaluations"
     ),
+    "contrastive_solver/software-engineering_20260604_003113_003": (
+        "verifier_failure: the prompt says to emulate the standard timeout and names it as the "
+        "reference, but test_command_killed_by_signal_exit_status demands returncode 138 for "
+        "SIGUSR1 while a faithful timeout re-raises the signal (the reference program scores -10 "
+        "under subprocess); the tb2 base also ships no gcc or make, which the instruction requires "
+        "(rollout audit round 13)"
+    ),
+    "contrastive_solver/system-administration_20260604_002443_005": (
+        "verifier_failure: the instruction requires configuring SSSD but the recipe installs only "
+        "slapd ldap-utils openssl, the base ships no sssd, and the offline policy denies the apt "
+        "install the solve needs; the audited rollout graded 1 only through the Daytona gateway "
+        "proxy (rollout audit round 13, proxy repro on #13361)"
+    ),
+    "contrastive_solver/system-administration_20260611_210349_001": (
+        "verifier_failure: the instruction requires building HAProxy 2.8.7 from source with "
+        "OpenSSL, Lua and PCRE2, but the fixture stages no source tarballs and the tb2 base ships "
+        "no compiler or dev libraries, so the solve needs network; the audited rollout graded 1 "
+        "only through the Daytona gateway proxies (rollout audit round 13, repro on #13361)"
+    ),
+    "contrastive_solver/system-administration_20260617_210354_001": (
+        "verifier_failure: the instruction requires building HAProxy 2.8.0 from source with TLS, "
+        "compression, Lua and systemd, but the fixture stages no source tarballs and the tb2 base "
+        "ships no compiler or dev libraries, so the solve needs network; this is the same task "
+        "defect as the audited round-13 HAProxy row (both confirmed from the archive)"
+    ),
+    "multi_solver/software-engineering_20260418_190236_012": (
+        "verifier_failure: test_no_blocking_code_in_async_context greps server.py for 'time.sleep(' "
+        "(docstring lines included), so the correct asyncio.to_thread fix scores 0 and the prompt "
+        "never states the source-text rule (rollout audit round 15)"
+    ),
+    "contrastive_solver/data-science_20260606_172606_005": (
+        "verifier_failure: borderline, test_match_golden compares CSV strings and the golden has "
+        "6927.11 for the exact 13 * 2804.50 * 0.19 = 6927.115 (binary-float formatting), while "
+        "decimal half-up, the natural reading of the README's '2 decimal places', gives 6927.12; "
+        "the rounding mode is unstated (rollout audit round 15)"
+    ),
+    "contrastive_solver/software-engineering_20260605_015435_006": (
+        "verifier_failure: the instruction says to install gcc/make first, but the tb2 base ships "
+        "neither (reproduced offline) and the recipe stages no toolchain, so the stated solve needs "
+        "network; only a hand-written stand-in binary graded 1 (rollout audit round 15)"
+    ),
+    "contrastive_solver/software-engineering_20260510_005520_016": (
+        "verifier_failure: the recipe deletes /usr/lib/x86_64-linux-gnu/libz.a after installing "
+        "zlib1g-dev, so the static zlib the BUILD_STATIC link needs must be rebuilt from sources "
+        "the recipe does not stage; only a hand-written zlib graded 1 (rollout audit round 15)"
+    ),
+    "contrastive_solver/software-engineering_20260617_104707_018": (
+        "verifier_failure: building the C extension needs gcc and setuptools, and the tb2 base "
+        "ships neither (reproduced offline), so the stated python3 setup.py build_ext solve needs "
+        "network (rollout audit round 15)"
+    ),
 }
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""
