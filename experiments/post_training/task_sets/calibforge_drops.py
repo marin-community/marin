@@ -283,7 +283,7 @@ def verify(previous_version: str, root: str, new_version: str) -> None:
     """Assert the new selection keeps main's non-CalibForge rows exactly."""
 
     def families(version: str) -> dict[str, str]:
-        panel = StoragePath(f"{root}/rl-data/task-selection/big-mochi/{version}/{TRAIN_FILENAME}".replace("//", "/"))
+        panel = StoragePath(f"{root.rstrip('/')}/rl-data/task-selection/big-mochi/{version}/{TRAIN_FILENAME}")
         counts: dict[str, str] = {}
         # Through StoragePath: pyarrow's own S3 client misses the bucket's endpoint config.
         with panel.open() as handle:
