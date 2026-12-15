@@ -26,6 +26,7 @@ from typing import Any
 import pulumi
 import pulumi_vault as vault
 from rigging.openbao import (
+    DEFAULT_OPENBAO_HUMAN_ROLE,
     IRIS_JWT_GROUPS_CLAIM,
     IRIS_TASK_OPENBAO_ROLE,
     OPENBAO_AUDIENCE,
@@ -686,9 +687,9 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             TASK_TEAM_SMOKE_POLICY,
         ]
         human_s3_role = vault.jwt.AuthBackendRole(
-            "oidc-role-human-s3",
+            f"oidc-role-{DEFAULT_OPENBAO_HUMAN_ROLE}",
             backend=OIDC_AUTH_BACKEND,
-            role_name="human-s3",
+            role_name=DEFAULT_OPENBAO_HUMAN_ROLE,
             role_type="oidc",
             user_claim="email",
             allowed_redirect_uris=[OIDC_LOCAL_CALLBACK_URI],
@@ -700,7 +701,7 @@ class OpenBaoConfigStack(pulumi.ComponentResource):
             token_max_ttl=HUMAN_TOKEN_MAX_TTL,
             opts=self._child_opts(depends_on=[self.policies[p] for p in human_s3_policies]),
         )
-        return {"operator": operator_role, "human-s3": human_s3_role}
+        return {"operator": operator_role, DEFAULT_OPENBAO_HUMAN_ROLE: human_s3_role}
 
     def _create_cw_wif_oidc(self, args: OpenBaoConfigStackArgs) -> _CwWifOidcResources:
         identity_oidc = vault.identity.Oidc(

@@ -6,15 +6,16 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import os
 import sys
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import ModuleType
-from typing import overload
+from typing import Any, overload
 
 import click
 from fray.iris_backend import FrayIrisClient
@@ -27,7 +28,7 @@ from iris.rpc.proto_display import priority_band_value
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 from rigging.config_discovery import find_project_root
 from rigging.redaction import is_credential_env_var
-from rigging.secrets import list_secret_names, require_secret
+from rigging.secrets import SecretBehavior, list_secret_names, require_secret
 from rigging.timing import Duration
 
 from marin.execution.lazy import ArtifactStep, run
@@ -160,20 +161,31 @@ def _coordinator_request(
     description: str | None,
     *,
     required_secrets: tuple[str, ...] = (),
+    secret_refs: Sequence[str] = (),
 ) -> tuple[str, JobRequest]:
     executions = _skyrl_executions(handles)
     names = set(_COORDINATOR_ENV_VARS).intersection(env_vars)
     for execution in executions:
         names.update(execution.required_env_vars)
-    mounted = names.intersection(list_secret_names()) | set(required_secrets)
-    secrets = {name: require_secret(name) for name in mounted}
-    selected_env = {}
-    for name in sorted(names - mounted):
-        value = env_vars[name]
-        if is_credential_env_var(name, value):
-            secrets[name] = value
-        else:
-            selected_env[name] = value
+    if secret_refs:
+        secrets: dict[str, str] = {}
+        selected_env = {
+            name: env_vars[name]
+            for name in sorted(names)
+            if name in env_vars and not is_credential_env_var(name, env_vars[name])
+        }
+        secret_behavior = SecretBehavior.ISOLATE
+    else:
+        mounted = names.intersection(list_secret_names()) | set(required_secrets)
+        secrets = {name: require_secret(name) for name in mounted}
+        selected_env = {}
+        for name in sorted(names - mounted):
+            value = env_vars[name]
+            if is_credential_env_var(name, value):
+                secrets[name] = value
+            else:
+                selected_env[name] = value
+        secret_behavior = SecretBehavior.INHERIT
     selected_env[_COORDINATOR_GRAPH_ENV] = _COORDINATOR_GRAPH.dump_json(_coordinator_graph(handles)).decode()
     route = submission_route(executions)
     terminal = graph_handles(handles)[-1]
@@ -193,7 +205,14 @@ def _coordinator_request(
                 job_pb2.ContainerProfile.Name(route.container_profile) if route.container_profile is not None else None
             ),
         ),
-        environment=create_environment(workspace=str(workspace), env_vars=selected_env, secrets=secrets, extras=["cpu"]),
+        environment=create_environment(
+            workspace=str(workspace),
+            env_vars=selected_env,
+            secrets=secrets,
+            secret_refs=list(secret_refs),
+            secret_behavior=secret_behavior,
+            extras=["cpu"],
+        ),
         priority=priority_band_value(route.priority),
         timeout=Duration.from_hours(route.timeout_hours),
         tags=tags,
@@ -213,6 +232,7 @@ def submit_or_run(
     description: str | None,
     default_category: str = TRACKING_CATEGORY,
     required_secrets: tuple[str, ...] = (),
+    secret_refs: Sequence[str] = (),
 ) -> JobName | None:
     """Run the graph in-job, or submit it and return the coordinator's ID.
 
@@ -246,6 +266,7 @@ def submit_or_run(
         dataclasses.replace(tags, category=tags.category or default_category),
         description,
         required_secrets=required_secrets,
+        secret_refs=secret_refs,
     )
     with open_iris_client(config_file=Path(cluster_config), workspace=workspace) as iris_client:
         handle = FrayIrisClient.from_iris_client(iris_client).submit(request, adopt_existing=False)
@@ -273,6 +294,7 @@ def rl_build_options(
 
     def decorate(f: Callable[..., BuildResult]) -> Callable[..., None]:
         def runner(handles: list[ArtifactStep], max_concurrent: int, tags: JobTags, description: str | None) -> None:
+            secret_refs = tuple(click.get_current_context().params.get("secret_refs") or ())
             # Spawn workers import the main module before registering its module spec.
             module_name = _module_name(sys.modules[f.__module__])
             submit_or_run(
@@ -284,9 +306,21 @@ def rl_build_options(
                 tags=tags,
                 description=description,
                 default_category=tracking_category,
+                secret_refs=secret_refs,
             )
 
-        return build_options_with_runner(f, runner)
+        @functools.wraps(f)
+        def wrapped(*args: Any, secret_refs: tuple[str, ...] = (), **kwargs: Any) -> BuildResult:
+            del secret_refs
+            return f(*args, **kwargs)
+
+        return click.option(
+            "--secret-ref",
+            "secret_refs",
+            multiple=True,
+            help="OpenBao KV v2 secret ref to fetch at coordinator startup with SecretBehavior.ISOLATE "
+            "(for example --secret-ref secret/tasks/users/me/wandb). Repeatable.",
+        )(build_options_with_runner(wrapped, runner))
 
     if fn is not None:
         return decorate(fn)

@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shlex
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -150,7 +151,7 @@ def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
     return {
         name: value
         for name in dict.fromkeys((*list_secret_names(), *_FORWARDED_SECRET_NAMES))
-        if name not in excluded and (value := get_secret(name)) is not None
+        if name not in excluded and (value := get_secret(name))
     }
 
 
@@ -233,10 +234,27 @@ def _fetch_env(ref: str) -> str | None:
     return value.strip() if value is not None else None
 
 
+def atomic_write_secret_file(path: Path, content: str, *, mode: int = 0o600) -> None:
+    """Atomically write secret content to ``path`` with exclusive creation and explicit mode."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(tmp_path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            os.fchmod(handle.fileno(), mode)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    os.replace(tmp_path, path)
+
+
 def _fetch_file(ref: str) -> str | None:
-    path = ref[len(FILE_SCHEME) :]
-    if not path:
+    raw_path = ref[len(FILE_SCHEME) :]
+    if not raw_path:
         raise SecretResolutionError(f"{ref!r}: file reference has an empty path")
+    path = Path(raw_path).expanduser()
     try:
         with open(path, encoding="utf-8") as handle:
             return handle.read().strip()

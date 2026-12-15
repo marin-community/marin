@@ -5,10 +5,7 @@
 
 import json
 import stat
-import threading
-import urllib.parse
 from dataclasses import replace
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -45,6 +42,7 @@ from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.federation.manager import _TERMINAL_HANDOFF_CODES
 from iris.cluster.federation.router import SubmitDisposition, SubmitPlan
 from iris.cluster.fetch_secrets import fetch_and_materialize_task_secrets
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
 from iris.cluster.types import (
     LOCAL_ADMIN_SUBMITTER,
     Entrypoint,
@@ -69,9 +67,10 @@ from iris.testing.controller import (
 )
 from iris.testing.controller_state import ControllerTestState
 from rigging.cw_oidc import TemporaryS3Credentials
-from rigging.openbao_secrets import IRIS_TASK_OPENBAO_ROLE, materialize_secrets_to_dir
+from rigging.openbao_secrets import materialize_secrets_to_dir
 from rigging.secrets import COREWEAVE_SECRET_NAMES
 from rigging.server_auth import VerifiedIdentity, _verified_identity
+from rigging.testing import FakeOpenBaoServer
 from rigging.token_authority import JwksVerifier, generate_ed25519_keypair
 
 
@@ -425,6 +424,7 @@ def test_default_inherit_submissions_and_broker_creds_work_without_bao_token(
     """B3: enabling openbao_api_addr never breaks default INHERIT submissions, children, or broker S3 creds."""
     monkeypatch.delenv("BAO_TOKEN", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
     monkeypatch.setenv("HF_TOKEN", "hf_forwarded_default")
     monkeypatch.delenv("WANDB_API_KEY", raising=False)
     secrets_dir = tmp_path / "mounted-secrets"
@@ -558,6 +558,7 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
         monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
         monkeypatch.delenv("HF_TOKEN", raising=False)
         monkeypatch.delenv("WANDB_API_KEY", raising=False)
+        monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
 
         parent_job = JobName.from_wire("/alice@openathena.ai/openbao-parent")
         parent_attempt_uid = _start_attempt(db, parent_job, worker_name="worker-parent")
@@ -842,103 +843,29 @@ def test_mint_openbao_token_enforces_task_role_liveness_and_group_recheck(
         db.close()
 
 
-class _FakeOpenBaoServer:
-    """In-memory OpenBao server verifying EdDSA JWTs against the controller's public key."""
-
-    def __init__(self, *, cluster: str, public_pem: str, kv_data: dict[str, dict[str, str]]) -> None:
-        self.kv_data = kv_data
-        self.revoked: list[str] = []
-        self._verifier = JwksVerifier(
-            issuers={cluster: [public_pem]},
-            expected_audiences=frozenset({OPENBAO_AUDIENCE}),
-        )
-        self._tokens: dict[str, tuple[str, set[str]]] = {}
-        server_ref = self
-
-        class _Handler(BaseHTTPRequestHandler):
-            def log_message(self, fmt: str, *args: Any) -> None:
-                del fmt, args
-
-            def _send(self, status: int, body: dict[str, Any] | None) -> None:
-                raw = b"" if body is None else json.dumps(body).encode("utf-8")
-                self.send_response(status)
-                if raw:
-                    self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                if raw:
-                    self.wfile.write(raw)
-
-            def do_POST(self) -> None:
-                path = urllib.parse.unquote(self.path)
-                length = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
-                if path == f"/v1/auth/iris-jwt-{cluster}/login":
-                    if body.get("role") != IRIS_TASK_OPENBAO_ROLE:
-                        self._send(400, {"errors": ["unknown role"]})
-                        return
-                    claims = server_ref._verifier.verify(body["jwt"])
-                    token = "hvs.ephemeral-task-token"
-                    server_ref._tokens[token] = (claims.sub, set(claims.claims.get("secret_groups", [])))
-                    self._send(200, {"auth": {"client_token": token}})
-                    return
-                if path == "/v1/auth/token/revoke-self":
-                    tok = self.headers.get("X-Vault-Token", "")
-                    server_ref._tokens.pop(tok, None)
-                    server_ref.revoked.append(tok)
-                    self._send(204, None)
-                    return
-                self._send(404, {"errors": ["not found"]})
-
-            def do_GET(self) -> None:
-                path = urllib.parse.unquote(self.path)
-                tok = self.headers.get("X-Vault-Token", "")
-                meta = server_ref._tokens.get(tok)
-                if meta is None or not path.startswith("/v1/secret/data/"):
-                    self._send(403, {"errors": ["permission denied"]})
-                    return
-                subpath = path[len("/v1/secret/data/") :]
-                user, groups = meta
-                if subpath.startswith("tasks/users/") and subpath.split("/", 3)[2] != user:
-                    self._send(403, {"errors": ["permission denied"]})
-                    return
-                if subpath.startswith("tasks/teams/") and subpath.split("/", 3)[2] not in groups:
-                    self._send(403, {"errors": ["permission denied"]})
-                    return
-                data = server_ref.kv_data.get(subpath)
-                if data is None:
-                    self._send(404, {"errors": []})
-                    return
-                self._send(200, {"data": {"data": data}})
-
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
-        self._thread.start()
-
-    @property
-    def url(self) -> str:
-        host, port = self._httpd.server_address[:2]
-        return f"http://{host}:{port}"
-
-    def close(self) -> None:
-        self._httpd.shutdown()
-        self._httpd.server_close()
-        self._thread.join(timeout=5)
-
-
 def test_fetch_secrets_entrypoint_mints_jwt_fetches_merges_and_revokes(
     tmp_path: Path,
     log_client: LogClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     keypair = generate_ed25519_keypair()
-    fake_bao = _FakeOpenBaoServer(
-        cluster="cw-rno2a",
-        public_pem=keypair.public_pem,
+    jwks_verifier = JwksVerifier(
+        issuers={"cw-rno2a": [keypair.public_pem]},
+        expected_audiences=frozenset({OPENBAO_AUDIENCE}),
+    )
+
+    def _verify_task_jwt(auth_path: str, jwt_token: str) -> tuple[str, set[str]]:
+        if auth_path != "iris-jwt-cw-rno2a":
+            raise ValueError(f"unexpected auth_path {auth_path!r}")
+        claims = jwks_verifier.verify(jwt_token)
+        return claims.sub, set(claims.claims.get("secret_groups", []))
+
+    fake_bao = FakeOpenBaoServer(
         kv_data={
             "tasks/users/alice@openathena.ai/hf": {"HF_TOKEN": "hf_from_openbao"},
             "tasks/teams/research/wandb": {"WANDB_API_KEY": "wandb_from_team"},
         },
+        jwt_verifier=_verify_task_jwt,
     )
     svc, _, db, _ = _make_service(
         tmp_path,
@@ -1004,7 +931,7 @@ def test_fetch_secrets_entrypoint_mints_jwt_fetches_merges_and_revokes(
         assert env["HF_TOKEN_PATH"] == str(out_dir / "HF_TOKEN")
         assert env["AWS_SHARED_CREDENTIALS_FILE"] == str(out_dir / ".aws-credentials")
         assert env["AWS_CONFIG_FILE"] == str(out_dir / ".aws-credentials")
-        assert fake_bao.revoked == ["hvs.ephemeral-task-token"]
+        assert len(fake_bao.revoked_tokens) == 1
     finally:
         fake_bao.close()
         db.close()

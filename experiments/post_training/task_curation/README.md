@@ -384,8 +384,10 @@ uv run iris --cluster=marin job run --target-cluster YOUR-CW-REGION \
   --max-workers 128 --worker-cpu 4 --worker-memory 8g --coordinator-memory 8g
 ```
 
-For optional rewrites, pass the credential to the Iris job with
-`--secret GLM_BULK_TOKEN file:/path/to/glm-key` before `--`.
+For optional rewrites, store `GLM_BULK_TOKEN` in OpenBao
+(`iris --cluster=marin secret put glm --from-file GLM_BULK_TOKEN=/path/to/glm-key`) and
+pass `--secret-behavior isolate --secret-ref secret/tasks/users/me/glm` before `--`
+(or set `IRIS_ENABLE_INSECURE_SECRET=1` when using legacy `--secret`).
 The driver prints the final artifact `root` and `paths`; the Atlas manifest is
 `<root>/release.json` after publication. It checks source-manifest hashes before
 processing. The default `--representation direct` skips model rewrites. For rewrite
