@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
@@ -161,6 +162,17 @@ class ReleasedSource(HeldoutSource):
     license: str
 
 
+class FamilyMix(StrEnum):
+    """How each training batch divides its prompt groups among families.
+
+    ``proportional`` sets no per-batch quota, so families appear at their selected row counts;
+    ``uniform`` gives every family an equal share. A recipe may instead give explicit shares.
+    """
+
+    PROPORTIONAL = "proportional"
+    UNIFORM = "uniform"
+
+
 class SelectionRecipe(BaseModel):
     """An explicit source allowlist, family quotas and fixed evaluation input."""
 
@@ -177,9 +189,23 @@ class SelectionRecipe(BaseModel):
     seed: int
     admitted_graders: frozenset[GraderKind] = LOCAL_GRADERS
     released: tuple[ReleasedSource, ...] = Field(default=(), exclude_if=lambda sources: not sources)
+    family_mix: FamilyMix | dict[str, Fraction] = Field(
+        default=FamilyMix.PROPORTIONAL, exclude_if=lambda mix: mix == FamilyMix.PROPORTIONAL
+    )
     skip: dict[str, Annotated[str, Field(min_length=1)]] = Field(
         default_factory=dict, max_length=50, exclude_if=lambda skip: not skip
     )
+
+
+def family_shares(recipe: SelectionRecipe) -> dict[str, Fraction] | None:
+    """Return each family's share of a training batch, or None when families keep their row proportions."""
+    match recipe.family_mix:
+        case FamilyMix.PROPORTIONAL:
+            return None
+        case FamilyMix.UNIFORM:
+            return {family: Fraction(1, len(recipe.family_limits)) for family in sorted(recipe.family_limits)}
+        case shares:
+            return dict(sorted(shares.items()))
 
 
 def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
@@ -189,6 +215,8 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
         fields.pop("admitted_graders")
     if not recipe.released:
         fields.pop("released")
+    if recipe.family_mix == FamilyMix.PROPORTIONAL:
+        fields.pop("family_mix")
     if not recipe.skip:
         fields.pop("skip")
     recipe_type = type(recipe)
@@ -780,6 +808,8 @@ def prepare(config: SelectionConfig) -> None:
         }
         if harness_datasets:
             summary["harness_graded_datasets"] = sorted(harness_datasets)
+        if (shares := family_shares(config.recipe)) is not None:
+            summary["training_family_shares"] = {family: str(share) for family, share in shares.items()}
         task_files = (TRAIN_FILENAME, VALIDATION_FILENAME, FULL_VALIDATION_FILENAME)
         _publish_selection(directory, config.output_path, task_files, summary)
 
@@ -966,6 +996,13 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
             family_totals[source_families[source]] += limit
         if family_totals != recipe.family_limits:
             raise ValueError("Source quotas must sum to each family quota")
+    shares = family_shares(recipe)
+    if shares is not None and (
+        shares.keys() != recipe.family_limits.keys()
+        or any(share <= 0 for share in shares.values())
+        or sum(shares.values()) != 1
+    ):
+        raise ValueError("Family shares must cover exactly the families with quotas, be positive and sum to 1")
     heldout = _pinned_inputs(f"{recipe.name}-heldout", recipe.heldout)
     exclusions = _pinned_inputs(f"{recipe.name}-exclude", recipe.exclusions)
     inputs = {source_id: curated[source_id] for source_id in sorted(recipe.sources)}
