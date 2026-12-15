@@ -7,7 +7,6 @@ import json
 import logging
 import math
 from dataclasses import dataclass
-from typing import Any
 
 import draccus
 import equinox as eqx
@@ -17,6 +16,7 @@ import numpy as np
 import tensorstore as ts
 from levanter.compat.hf_checkpoints import DEFAULT_MAX_SHARD_SIZE, _shard_hf_checkpoint
 from levanter.compat.hf_export import save_host_hf_shards
+from levanter.compat.hf_generation_config import GenerationConfigDict
 from levanter.tensorstore_serialization import ARRAY_DRIVER, KVSTORE_DRIVER, build_kvstore_spec
 from levanter.utils.jax_utils import leaf_key_paths
 from rigging.filesystem.cross_region import record_transfer
@@ -63,7 +63,7 @@ class CpuExportConfig:
     model: GrugModelConfig
     destination: str
     source_revision: str
-    generation_config: dict[str, Any]
+    generation_config: GenerationConfigDict
     """The generation config written with the export; it must pin the base model's EOS stop ids."""
     read_host_budget_bytes: int = DEFAULT_READ_HOST_BUDGET_BYTES
     export_host_budget_bytes: int = DEFAULT_EXPORT_HOST_BUDGET_BYTES

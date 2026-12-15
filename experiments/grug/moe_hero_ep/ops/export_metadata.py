@@ -7,10 +7,9 @@ import re
 from dataclasses import asdict
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
 
 from levanter.compat.hf_export import HFShardRecord, HFShardResume, write_export_json
-from levanter.compat.hf_generation_config import GENERATION_CONFIG_FILENAME
+from levanter.compat.hf_generation_config import GENERATION_CONFIG_FILENAME, GenerationConfigDict
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig
@@ -81,7 +80,7 @@ def export_request(implementation: ExportImplementation, config: dict, hf_config
     ``generation_config.json`` and stops the turn there, so an export without
     them decodes past the turn end.
     """
-    generation_config: Any = config.get("generation_config")
+    generation_config: GenerationConfigDict | None = config.get("generation_config")
     ids = generation_config.get("eos_token_id") if isinstance(generation_config, dict) else None
     vocab_size = hf_config["vocab_size"]
     in_vocab = (

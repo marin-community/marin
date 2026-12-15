@@ -6,7 +6,6 @@
 import gc
 import logging
 from dataclasses import dataclass
-from typing import Any
 
 import draccus
 import equinox as eqx
@@ -14,6 +13,7 @@ import jax
 import jax.numpy as jnp
 from levanter.compat.hf_checkpoints import DEFAULT_MAX_SHARD_SIZE, _shard_hf_checkpoint
 from levanter.compat.hf_export import HFShardResume, run_on_export_writer, save_hf_shards
+from levanter.compat.hf_generation_config import GenerationConfigDict
 from levanter.distributed import DistributedConfig
 from levanter.grug.sharding import compact_grug_mesh
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -44,7 +44,7 @@ class ExportConfig:
     model: GrugModelConfig
     destination: str
     source_revision: str
-    generation_config: dict[str, Any]
+    generation_config: GenerationConfigDict
     """The generation config written with the export; it must pin the base model's EOS stop ids."""
     expert_axis_size: int = 1
     replica_axis_size: int = 1
