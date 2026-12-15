@@ -41,9 +41,28 @@ uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long
 Both presets use the [Big Mochi lock](../task_sets/big-mochi.lock.json).
 The locked selection excludes Goedel and held-out Polaris tasks.
 Each update takes six groups from CalibForge, eight from Polaris, five each from calendar,
-IFEval and Reasoning Gym, and three from STEM MCQA. The presets run 120 updates with
-EvalLite before training and every ten updates. A run samples from the pool and covers
-3,840 prompt groups at that schedule.
+IFEval and Reasoning Gym, and three from STEM MCQA. The presets run 200 updates
+with 6,400 prompt groups in total.
+
+EvalLite runs before training and every ten updates. During evaluation the learner
+holds the policy fixed and stops dispatching new training groups. Active training
+requests can finish alongside EvalLite on the same workers. Compare
+`rollout/in_flight_groups_at_eval`, `timing/eval_drain` and total evaluation time
+to check for contention. Set `--set trainer.overlap_eval_with_rollouts=false` to
+drain all training requests first.
+
+Both layouts save native checkpoints every five updates and at training end.
+During training, durable run output holds the latest two complete checkpoints
+under `checkpoints/`. A successful run retains the latest one.
+After the old driver stops, repeat the original launch with the same checkout,
+version, inputs, settings, layout and login. Check that the new attempt loads the
+step in `latest_ckpt_global_step.txt`, restores the rollout ledger and publishes
+that policy version before training. In-flight prompts may regenerate. A normal
+retry needs no `--resume`. HF export stays off.
+
+The checkpoint can commit before EvalLite finishes. A retry from step 200 runs
+EvalLite again on the restored policy and exits without another optimizer update.
+An uninterrupted run scores step 200 once.
 
 Set `DAYTONA_RL_API_KEY` for CalibForge and `WANDB_API_KEY` for logging in the
 [job secrets directory](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
@@ -217,8 +236,9 @@ as in [learning_curves.py](learning_curves.py). Require all 19 rows for steps 2â
 Check `metric_attempt_ids` for values inherited from an earlier attempt. Sum each
 timer over the same steps.
 Keep rollout waits, compilation after step 1 and weight sync in the denominator.
-Report both windows because [SkyRL](../../../vendor/skyrl/skyrl-train/skyrl_train/trainer.py)
-finishes in-flight training rollouts inside its evaluation timer.
+The qualification presets drain active rollouts inside the evaluation timer.
+Report both windows to measure the cost of waiting. For the mixed presets also
+report end-to-end wall time, since EvalLite shares capacity with active rollouts.
 
 - **Excluding evaluation** uses `timing/step` minus `timing/step_wall/evaluation`.
 - **Including rollout drain** adds back `timing/eval_drain` on evaluation steps.
@@ -231,30 +251,12 @@ in seconds and the combined learner and inference GPU count. Report total job
 GPU-hours separately. Check `policy/nonpadding` per update second at a matched
 length mix. Compare held-out gains to check that higher duty preserves learning quality.
 
-| Historical 64+128 run | Duty excluding evaluation | Duty including rollout drain | Drain |
-| --- | ---: | ---: | ---: |
-| [Control](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-levanter-3rack-pipelined-20-1213-01) | 12.55% | 9.28% | 753 s |
-| [Top-8 score centering](https://iris.oa.dev/#/job/%2Fdlwh%2Fmochi-parity-levanter-3rack-sc8-20-1213-01) | 11.90% | 8.71% | 825 s |
-
-The [timing audit](https://github.com/marin-community/marin-logbooks/issues/140#issuecomment-7700351203)
-covers both runs. In the control, learner updates took 268.55 s of the 2,139.79 s
-excluding evaluation. Adding 753 s of rollout drain lowers duty from 12.55% to 9.28%.
-The control trained 25,971,596 loss tokens. Full sync took 5.14 s median and 5.57 s p95. The
+See the [timing audit](https://github.com/marin-community/marin-logbooks/issues/140#issuecomment-7700351203)
+for the three-rack control and top-8 runs and the
 [paired evaluation](https://github.com/marin-community/marin-logbooks/blob/4dc385ea565787b813b2a417d52cf345051b6f06/logbooks/140-mochi-levanter/notebook.md#L328)
-could not establish a difference in learning gains. The [archived top-8 source](https://github.com/marin-community/marin-logbooks/tree/7ff14c68266c911ce0313e35825d8a807ded965c)
-used the same dependency locks and an extra receiver fingerprint after initial sync.
-This branch keeps installed-byte verification, omits that fingerprint and changes worker
-telemetry and multi-turn credit metrics.
-
-For 64+192, report both online windows against the 50% duty target. The
-[standalone serving test](https://github.com/marin-community/marin-logbooks/issues/140#issuecomment-7700650196)
-measured 5,603 generated tokens/s on one 16-GPU engine with sampled scores and expert
-routes. It kept 192 requests active by replacing each completed request immediately.
-Repeating that load on 12 engines would need 2,304 active requests. Across all engines,
-the synchronous preset admits at most 256 trajectories and the pipelined preset 1,024.
-Active counts can be lower. The [DSpark sweep](https://github.com/marin-community/marin-logbooks/issues/140#issuecomment-7693978059)
-favored two proposals over four or eight on fixed lengths without scores or routes.
-Neither test measured online learner duty.
+for the learning comparison. The [serving test](https://github.com/marin-community/marin-logbooks/issues/140#issuecomment-7700650196)
+and [DSpark sweep](https://github.com/marin-community/marin-logbooks/issues/140#issuecomment-7693978059)
+measure inference separately.
 
 ## Check recovery separately
 

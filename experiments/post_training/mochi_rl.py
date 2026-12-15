@@ -235,6 +235,7 @@ _AGENTIC_LIMITS = agentic_limits(
 
 
 _BIG_MOCHI_UPDATES = 1_000
+_LEVANTER_UPDATES = 200
 _BIG_MOCHI_CHECKPOINT_EVERY = 5
 _BIG_MOCHI_CORE = Preset(
     name="big-mochi",
@@ -383,13 +384,19 @@ def long_context_preset(layout: Layout, entrypoint: RLEntrypoint) -> Preset:
 
 
 def _levanter_preset(name: str, layout: Layout) -> Preset:
-    base = long_context_preset(layout, RLEntrypoint.LEVANTER_TRAIN)
+    layout = replace(
+        layout,
+        job_timeout_seconds=_BIG_MOCHI_JOB_HOURS * 3600,
+        coordinator_timeout_hours=_BIG_MOCHI_COORDINATOR_HOURS,
+    )
+    base = long_context_preset(layout, RLEntrypoint.LEVANTER_TRAIN).with_updates(_LEVANTER_UPDATES)
     mixed = agentic_preset(base, name=name, limits=_AGENTIC_LIMITS)
     config = mixed.recipe.config
     assert config.context_budget is not None
     config = config.merge(
         RecipePatch(
             environment=_big_mochi_environment(config.context_budget.max_turns),
+            trainer=sections.Trainer(overlap_eval_with_rollouts=True),
             generator=sections.Generator(
                 gpu_memory_utilization=0.80,
                 error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
@@ -402,6 +409,10 @@ def _levanter_preset(name: str, layout: Layout) -> Preset:
         tasks_input="optional",
         batch_mix=_BIG_MOCHI_BATCH_MIX,
         recipe=replace(mixed.recipe, config=config),
+        checkpoints=_BIG_MOCHI_CORE.checkpoints,
+        checkpoint_every=_BIG_MOCHI_CORE.checkpoint_every,
+        retention=_BIG_MOCHI_CORE.retention,
+        temporary_output=False,
         checkpoint_evaluation=(),
     )
 

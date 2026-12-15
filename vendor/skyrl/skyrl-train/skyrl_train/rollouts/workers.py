@@ -137,8 +137,8 @@ class RolloutWorkerPool:
     """Rollout worker actors that the trainer uses as its trajectory runner.
 
     Each training task or ``run`` request goes whole to the least-loaded worker; training tasks write their groups
-    straight to the rollout buffer. Evaluation drains training requests and uses the same entire pool;
-    new training submissions wait until evaluation finishes. A request fails with
+    straight to the rollout buffer. Evaluation uses the same pool and blocks new training submissions.
+    Active training requests drain first unless the runner permits overlap. A request fails with
     ``RolloutWorkerStalledError`` when its worker completes nothing for the progress timeout.
 
     Workers run on the driver's node beside the rollout buffer actor.
@@ -204,7 +204,7 @@ class RolloutWorkerPool:
         eval_step: int,
         val_set_name: str | None = None,
     ) -> None:
-        """Give evaluation priority, drain every worker, and begin one frozen session."""
+        """Give evaluation priority and begin one frozen session."""
         async with self._routing:
             if self._eval_session_active:
                 raise RuntimeError("an eval session is already active")
@@ -214,8 +214,9 @@ class RolloutWorkerPool:
                 "Evaluation session requested: run={} step={} workers={}", run_name, eval_step, len(self._actors)
             )
         try:
-            async with self._routing:
-                await self._routing.wait_for(lambda: not any(self._pending))
+            if not self._spec.config.trainer.overlap_eval_with_rollouts:
+                async with self._routing:
+                    await self._routing.wait_for(lambda: not any(self._pending))
 
             async def start(actor):
                 await actor.start_eval_session.remote(run_name=run_name, eval_step=eval_step, val_set_name=val_set_name)

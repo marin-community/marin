@@ -233,7 +233,11 @@ class Training:
                     type="evaluation",
                     eval_steps=evaluation.every or preset.updates + 1,
                     eval_before_train=evaluation.at_start,
-                    eval_on_train_end=not evaluation.every or preset.updates % evaluation.every != 0,
+                    # A latest checkpoint can commit before the interval evaluation finishes.
+                    # SkyRL skips the final pass if this driver already scored the step.
+                    eval_on_train_end=(
+                        preset.checkpoints == "latest" or not evaluation.every or preset.updates % evaluation.every != 0
+                    ),
                     **({"additional_evaluations": profiles} if profiles else {}),
                     **({"checkpoint_scores": checkpoint_scores} if checkpoint_scores is not None else {}),
                 )

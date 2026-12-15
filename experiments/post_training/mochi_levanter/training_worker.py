@@ -275,11 +275,11 @@ class TrainingWorker:
         if jax.distributed.is_initialized():
             jax.distributed.shutdown()
 
-    def _save(self, path: str) -> dict:
+    def _save(self, path: str, *, verify_continuation: bool) -> dict:
         assert self.sender is not None and self.state is not None
         step = int(self.state.step)
         checkpoint = save_learner(path, self.state, provenance=self.provenance)
-        if step < self.config.total_steps:
+        if verify_continuation and step < self.config.total_steps:
             self.continuation = ContinuationCheck(checkpoint, self.config, self.provenance)
         return {"rank": self.sender.rank, "step": step, "path": checkpoint}
 
@@ -332,7 +332,7 @@ class TrainingWorker:
                 case "publication":
                     return publish(self.sender, payload, model=self.state.params, version=int(self.state.step))
                 case "save":
-                    return self._save(payload["path"])
+                    return self._save(payload["path"], verify_continuation=payload["verify_continuation"])
                 case "restore":
                     return self._restore(payload["path"])
                 case "train_batch":
