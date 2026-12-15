@@ -5,6 +5,7 @@
 
 import asyncio
 import importlib.util
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,7 +24,9 @@ from experiments.post_training.mochi_levanter.replay_online import (
 
 if importlib.util.find_spec("skyrl_train") is not None:
     import torch
+    from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, score_export_lease_path
     from omegaconf import open_dict
+    from rigging.filesystem.distributed_lock import create_lock
     from rolloutengine.models import ModelTurn
     from skyrl_train.config.utils import get_default_config
     from skyrl_train.config.worker_environment import configured_ray_worker_environment
@@ -560,14 +563,28 @@ def test_evaluation_controls_pending_and_new_training_requests(driver, overlap, 
 def test_incomplete_upload_does_not_displace_a_recoverable_checkpoint(driver, tmp_path):
     driver.cfg.trainer.ckpt_path = str(tmp_path)
     driver.cfg.trainer.max_ckpts_to_keep = 2
-    for step in (5, 10, 15, 20):
+    with open_dict(driver.cfg.trainer):
+        driver.cfg.trainer.checkpoint_keep_every = 6
+    for step in (3, 4, 6, 10, 15, 20):
         path = tmp_path / f"global_step_{step}"
         path.mkdir()
         (path / "trainer_state.pt").touch()
         if step != 15:
             (path / "data.pt").touch()
-    driver._cleanup_old_checkpoints(20)
-    assert {path.name for path in tmp_path.glob("global_step_*")} == {"global_step_10", "global_step_20"}
+    (tmp_path / BEST_CHECKPOINT_FILENAME).write_text(json.dumps({"step": 3}))
+    lease = create_lock(score_export_lease_path(str(tmp_path / "global_step_4")))
+    assert lease.try_acquire()
+    try:
+        driver._cleanup_old_checkpoints(20)
+    finally:
+        lease.release()
+    assert {path.name for path in tmp_path.glob("global_step_*")} == {
+        "global_step_3",
+        "global_step_4",
+        "global_step_6",
+        "global_step_10",
+        "global_step_20",
+    }
 
 
 @pytest.fixture
@@ -593,8 +610,8 @@ def checkpoint_driver(tmp_path):
         cfg.generator.eval_n_samples_per_prompt = 1
         cfg.trajectory_runner.max_concurrent_tasks = 2
 
-    def save(root):
-        path = Path(root) / "step-200"
+    def save(checkpoint):
+        path = Path(checkpoint)
         path.mkdir(parents=True)
         (path / "version").write_text("200")
         return str(path)

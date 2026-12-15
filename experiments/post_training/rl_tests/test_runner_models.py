@@ -731,18 +731,28 @@ def test_levanter_plan_rejects_capture_without_replay(selection, source_provenan
     assert "trainer.policy.megatron_config.moe_router_replay" in json.loads(result.stdout)["reason"]
 
 
-@pytest.mark.parametrize(
-    "name,learner_hosts,engines", [("train-long-levanter", 12, 1), ("train-long-levanter-3rack", 16, 8)]
-)
-def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenance, name, learner_hosts, engines):
-    preset = MOCHI.by_name[name]
-    panel = StoragePath(rl_compose.selection_artifact(task_sets.task_set_ref("big-mochi")).path())
+@pytest.fixture
+def levanter_big_mochi(selection):
+    preset = MOCHI.by_name["train-long-levanter"]
+    write_big_mochi_selections(preset, preset.tasks)
+    panel = StoragePath(rl_compose.selection_artifact(preset.tasks).path())
     counts = json.loads((task_sets.TASK_SETS_DIRECTORY / "big-mochi.json").read_text())["family_limits"]
-    summary = dict(selection_summary(0), training_family_counts=counts, training_rows=sum(counts.values()))
-    write_json(Path(str(panel)) / "summary.json", summary)
-    write_training_families(panel, counts)
-    write_fixture_selection_manifest("big-mochi", panel)
+    return panel, counts
 
+
+@pytest.mark.parametrize(
+    "name,learner_hosts,engines,batch_size,calibforge_groups,polaris_groups",
+    [
+        ("train-long-levanter", 12, 1, 32, 6, 8),
+        ("train-long-levanter-3rack", 16, 8, 32, 6, 8),
+        ("train-long-levanter-10rack", 16, 36, 128, 24, 32),
+    ],
+)
+def test_levanter_plans_use_big_mochi_without_goedel(
+    levanter_big_mochi, source_provenance, name, learner_hosts, engines, batch_size, calibforge_groups, polaris_groups
+):
+    preset = MOCHI.by_name[name]
+    panel, counts = levanter_big_mochi
     experiment = rl.build_experiment(preset, table=MOCHI, validate_plan=True)
     config = experiment.nominal_config
     assert config is not None
@@ -769,13 +779,11 @@ def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenanc
     assert calibforge["max_turns"] == generator["max_turns"] == 128
     assert calibforge["total_turn_timeout"] == 2700
     assert calibforge["attempt_timeout"] == 3600
-    buffer = trainer["rollout_buffer"]
-    groups = buffer["groups_per_family"]
+    groups = trainer["rollout_buffer"]["groups_per_family"]
     assert set(groups) == counts.keys()
     assert "goedel" not in groups
-    assert groups["calibforge"] == 6
-    assert groups["polaris"] == 8
-    assert sum(groups.values()) == trainer["train_batch_size"] == 32
+    assert (groups["calibforge"], groups["polaris"]) == (calibforge_groups, polaris_groups)
+    assert sum(groups.values()) == trainer["train_batch_size"] == batch_size
     assert generator["n_samples_per_prompt"] == 8
     (step,) = experiment.runs
     assert preset.output_ttl_days is None
@@ -787,6 +795,51 @@ def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenanc
         assert launch["artifacts"]["resume_checkpoint_count"] == 2
     execution = skyrl_execution(step)
     assert execution is not None and "DAYTONA_RL_API_KEY" in execution.required_env_vars
+
+
+@pytest.mark.usefixtures("levanter_big_mochi")
+@pytest.mark.parametrize("dirty", [False, True], ids=["clean", "dirty"])
+def test_levanter_checkpoint_mini_submits_full_revision(monkeypatch, tmp_path, dirty):
+    preset = "train-long-levanter-3rack"
+    fake_s3(monkeypatch, f"{MOCHI.by_name[preset].model.step.path()}/{MODEL_MANIFEST_FILENAME}".removeprefix("s3://"))
+    monkeypatch.delenv("IRIS_TASK_ID", raising=False)
+    provenance = replace(rl.Provenance.capture(), base_commit="ab01ca1234", dirty=dirty)
+    monkeypatch.setattr(rl.Provenance, "capture", lambda *_args, **_kwargs: provenance)
+    revision = provenance.base_commit + "5" * 30
+    git_output = rl.git_output
+    monkeypatch.setattr(
+        rl,
+        "git_output",
+        lambda args, **kwargs: revision if args == ["rev-parse", "HEAD"] else git_output(args, **kwargs),
+    )
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    for name in ("OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY", "DAYTONA_RL_API_KEY", "WANDB_API_KEY"):
+        (tmp_path / name).write_text(name.lower())
+    client, _ = fake_iris(monkeypatch, "levanter-mini")
+    argv = (
+        "--preset",
+        preset,
+        "--version",
+        rl_compose.RUN_ARTIFACT_VERSION,
+        "--checkpoints",
+        "latest",
+        "--export",
+        "latest",
+        "--checkpoint-every",
+        "5",
+        "--mini-during-run",
+        "--run",
+    )
+    command = rl.command(MOCHI, argv=argv, entry_module="experiments.post_training.mochi_rl")
+    result = CliRunner().invoke(command, argv)
+    if dirty:
+        assert result.exit_code == 4 and "requires a clean working tree" in result.output, result.output
+        client.submit.assert_not_called()
+    else:
+        assert result.exit_code == 0, (result.output, result.exception)
+        submission = client.submit.call_args.kwargs
+        [record] = json.loads(submission["environment"].env_vars[rl.RUN_INDEX_ENV]).values()
+        assert record["source_revision"] == revision
 
 
 @pytest.mark.usefixtures("source_provenance")

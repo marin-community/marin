@@ -7,11 +7,10 @@ import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
-from urllib.parse import quote
 
 import numpy as np
 import ray
-from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
+from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, learner_checkpoint_path
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import RayTeardownOwner
 from omegaconf import DictConfig, OmegaConf
@@ -32,13 +31,6 @@ from experiments.post_training.mochi_levanter.replay_online import (
 from experiments.post_training.mochi_levanter.sync_driver import LEARNER_PYTHON
 from experiments.post_training.mochi_levanter.training_group import LevanterPolicyGroup
 from experiments.post_training.mochi_levanter.validation import validate_learner
-
-
-def learner_attempt_root(policy_dir: str, attempt_id: str) -> str:
-    """Isolate writes abandoned before SkyRL commits its marker from the next attempt."""
-    if not attempt_id:
-        raise ValueError("Native checkpoints require a SkyRL attempt ID")
-    return join_resource_path(policy_dir, f"attempt-{quote(attempt_id, safe='')}")
 
 
 def _identity(section: DictConfig) -> str:
@@ -223,9 +215,9 @@ class MochiTrainer(RayPPOTrainer):
         marker = join_resource_path(self.cfg.trainer.ckpt_path, LATEST_CHECKPOINT_FILE)
         if io.exists(marker) and int(io.read_bytes(marker)) >= self.global_step:
             raise RuntimeError(f"Refusing to replace a committed checkpoint at step {self.global_step}")
-        root = learner_attempt_root(policy_save_dir, self.cfg.runtime.attempt_id)
-        checkpoint = self.policy_model.save(root)
-        if checkpoint != join_resource_path(root, f"step-{self.global_step}"):
+        path = learner_checkpoint_path(policy_save_dir, self.cfg.runtime.attempt_id, self.global_step)
+        checkpoint = self.policy_model.save(path)
+        if checkpoint != path:
             raise RuntimeError(f"Checkpoint version mismatch at {checkpoint}")
 
     def _finish_policy_checkpoint(self) -> None:
@@ -238,23 +230,21 @@ class MochiTrainer(RayPPOTrainer):
         # SkyRL restores the writer's identity from the saved trainer state before this hook.
         if self._resume_checkpoint is None:
             raise RuntimeError("Missing writer attempt for the native checkpoint")
-        root = learner_attempt_root(policy_ckpt_dir, self._resume_checkpoint.attempt_id)
-        path = join_resource_path(root, f"step-{global_step}")
+        path = learner_checkpoint_path(policy_ckpt_dir, self._resume_checkpoint.attempt_id, global_step)
         if self.policy_model.restore(path) != global_step:
             raise RuntimeError(f"Restored version mismatch at {path}")
 
     def _cleanup_old_checkpoints(self, step: int) -> None:
         # The native checkpoint is shared S3 storage, so no per-host deletion RPCs are needed.
         keep = self.cfg.trainer.max_ckpts_to_keep
-        if keep <= 0:
+        if keep < 0:
             return
         root = self.cfg.trainer.ckpt_path
         # A failed upload may leave a newer directory without a rollout ledger.
-        committed = sorted(committed_checkpoint_steps(root, step, strict=True))
-        protected = set(committed[-keep:])
-        if every := self.cfg.trainer.get("checkpoint_keep_every"):
-            protected.update(saved for saved in committed if saved % every == 0)
-        if step in protected:
+        committed = committed_checkpoint_steps(root, step, strict=True)
+        if step in committed:
+            recent = set(sorted(committed, reverse=True)[:keep])
+            protected = self._protected_checkpoint_steps(step) | recent
             cleanup_old_checkpoints(root, 0, protected, latest_step=step)
 
     async def _teardown_model_workers(self) -> None:

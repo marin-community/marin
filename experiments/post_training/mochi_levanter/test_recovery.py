@@ -4,14 +4,20 @@
 import json
 from dataclasses import replace
 
+import equinox as eqx
 import jax
 import numpy as np
 import pytest
+from click.testing import CliRunner
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.devices import use_test_devices
+from marin.testing.skyrl import run_skyrl_cpu_module
+from safetensors import safe_open
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, Transformer
+from experiments.grug.moe_hero_ep.ops import upload_hf
 from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
+from experiments.post_training.mochi_levanter import checkpoint_export
 from experiments.post_training.mochi_levanter.debug_node import copy_learner
 from experiments.post_training.mochi_levanter.learner import (
     LearnerConfig,
@@ -81,10 +87,72 @@ def checkpoint(tmp_path):
             state = initialize_learner(model, learner)
             update = make_update(learner).lower(state, placed).compile()
             state, _ = update(state, placed)
-            path = save_learner(str(tmp_path), state, provenance=provenance)
+            router_bias = state.params.stacked_blocks.stacked.mlp.router_bias
+            distinct_bias = 0.1234567 * np.arange(1, router_bias.size + 1, dtype=np.float32).reshape(router_bias.shape)
+            params = eqx.tree_at(
+                lambda params: params.stacked_blocks.stacked.mlp.router_bias,
+                state.params,
+                jax.device_put(distinct_bias, router_bias.sharding),
+            )
+            state = replace(state, params=params)
+            path = save_learner(str(tmp_path / "step-1"), state, provenance=provenance)
             # Use a different policy signal for the batch admitted after the save.
             next_batch = placed._replace(advantages=-placed.advantages)
             yield ContinuationCheck(path, learner, provenance), state, next_batch, update
+
+
+def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
+    check, state, _, _ = checkpoint
+    destination = tmp_path / "hf"
+
+    def tokenizer_metadata(directory, **_):
+        (directory / "tokenizer.json").write_text("{}")
+        (directory / "tokenizer_config.json").write_text("{}")
+        (directory / "generation_config.json").write_text('{"temperature":0.6,"top_p":0.95}')
+
+    monkeypatch.setattr(upload_hf, "write_tokenizer_metadata", tokenizer_metadata)
+    monkeypatch.setattr(checkpoint_export, "MOCHI_MODEL", state.params.config)
+    argv = (
+        "--checkpoint",
+        check.path,
+        "--destination",
+        str(destination),
+        "--step",
+        "1",
+        "--source-revision",
+        "a" * 40,
+        "--tokenizer-uri",
+        "tokenizer",
+        "--tokenizer-revision",
+        "b" * 40,
+    )
+    for _ in range(2):
+        result = CliRunner().invoke(checkpoint_export.main, argv)
+        assert result.exit_code == 0, result.exception
+    index = json.loads((destination / "model.safetensors.index.json").read_text())["weight_map"]
+    key = "model.embed_tokens.weight"
+    with safe_open(destination / index[key], framework="flax") as shard:
+        np.testing.assert_array_equal(shard.get_tensor(key), state.params.token_embed.astype("bfloat16"))
+    for layer, expected in enumerate(state.params.stacked_blocks.stacked.mlp.router_bias):
+        key = f"model.layers.{layer}.mlp.router.bias"
+        with safe_open(destination / index[key], framework="flax") as shard:
+            bias = shard.get_tensor(key)
+            np.testing.assert_array_equal(bias, expected)
+            assert bias.dtype == np.float32
+    run_skyrl_cpu_module("cloud.iris.tests.verify_hf_export", "levanter", str(destination))
+    for step, model in ((2, state.params.config), (1, replace(state.params.config, vocab_size=256))):
+        declined = tmp_path / f"declined-{step}"
+        monkeypatch.setattr(checkpoint_export, "MOCHI_MODEL", model)
+        with pytest.raises(ValueError, match=f"requested Mochi model at step {step}"):
+            checkpoint_export.export_checkpoint(
+                check.path,
+                str(declined),
+                step=step,
+                source_revision="a" * 40,
+                tokenizer_uri="tokenizer",
+                tokenizer_revision="b" * 40,
+            )
+        assert not declined.exists()
 
 
 def test_ppo_continues_bitwise_from_committed_offloaded_state(checkpoint, tmp_path):

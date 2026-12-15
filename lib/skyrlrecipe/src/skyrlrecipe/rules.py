@@ -28,10 +28,11 @@ class RLEntrypoint(StrEnum):
     LEVANTER_SYNC = "levanter_sync"
     LEVANTER_CAPTURE = "levanter_capture"
     LEVANTER_TRAIN = "levanter_train"
+    LEVANTER_EXPORT = "levanter_export"
 
     @property
     def strategy(self) -> str:
-        if self in (self.LEVANTER_SYNC, self.LEVANTER_CAPTURE, self.LEVANTER_TRAIN):
+        if self in (self.LEVANTER_SYNC, self.LEVANTER_CAPTURE, self.LEVANTER_TRAIN, self.LEVANTER_EXPORT):
             return "levanter"
         return "megatron"
 

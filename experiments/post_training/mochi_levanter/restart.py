@@ -16,7 +16,12 @@ import json
 import logging
 from dataclasses import asdict, dataclass
 
-from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX, LATEST_CHECKPOINT_FILE, policy_export_path
+from marinskyrl.checkpoint_paths import (
+    GLOBAL_STEP_PREFIX,
+    LATEST_CHECKPOINT_FILE,
+    learner_checkpoint_path,
+    policy_export_path,
+)
 from marinskyrl.resource_locator import join_resource_path
 from omegaconf import DictConfig, OmegaConf
 from skyrl_train.callbacks.base import CallbackErrorBehavior, TrainerCallback, TrainerControl, TrainerState
@@ -27,7 +32,7 @@ from skyrl_train.rollouts.loader import PromptLoaderState
 from skyrl_train.timing_observability import StepWallTime
 from skyrl_train.trainer import CheckpointSnapshot
 
-from experiments.post_training.mochi_levanter.training_driver import MochiTrainer, learner_attempt_root
+from experiments.post_training.mochi_levanter.training_driver import MochiTrainer
 
 logger = logging.getLogger(__name__)
 
@@ -79,8 +84,7 @@ def _ledger(cfg: DictConfig, loader: PromptLoaderState, ready: list[ReadyRollout
 
 def _committed_digest(root: str, step: int, attempt_id: str) -> str:
     marker = int(io.read_bytes(join_resource_path(root, LATEST_CHECKPOINT_FILE)))
-    writer = learner_attempt_root(policy_export_path(root, step), attempt_id)
-    path = join_resource_path(writer, f"step-{step}", "metadata.json")
+    path = join_resource_path(learner_checkpoint_path(policy_export_path(root, step), attempt_id, step), "metadata.json")
     native = json.loads(io.read_bytes(path))
     if marker != step or native["step"] != step:
         raise RuntimeError(f"SkyRL marker {marker} or learner metadata disagrees with step {step}")

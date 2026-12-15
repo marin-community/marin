@@ -7,9 +7,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
-from pathlib import Path
 from subprocess import CalledProcessError
-from tempfile import TemporaryDirectory
 from typing import Literal
 
 from fray.types import ResourceConfig
@@ -37,10 +35,9 @@ from experiments.grug.moe_hero_ep.ops.export_cpu import (
     DEFAULT_EXPORT_HOST_BUDGET_BYTES,
     DEFAULT_READ_HOST_BUDGET_BYTES,
     CpuExportConfig,
-    export,
     full_expert_bank_read_bytes,
 )
-from experiments.grug.moe_hero_ep.ops.upload_hf import write_tokenizer_metadata
+from experiments.grug.moe_hero_ep.ops.upload_hf import export_portable_hf
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
 from experiments.grug.moe_hero_ep.train import RouterBiasMode
 from experiments.sft.launcher import PreparedData, sft_child_resources
@@ -223,11 +220,4 @@ def _export_final_sft(
     config = CpuExportConfig(
         final.path, digest(final.metadata), model, str(destination), source_revision, read_host_budget_bytes
     )
-    with TemporaryDirectory() as directory:
-        metadata = Path(directory)
-        write_tokenizer_metadata(metadata, repo_id=tokenizer_uri, revision=tokenizer_revision)
-        export(config, accept_completed=True)
-        for path in metadata.rglob("*"):
-            relative = path.relative_to(metadata)
-            if path.is_file() and ".cache" not in relative.parts:
-                (destination / relative.as_posix()).upload_from(str(path))
+    export_portable_hf(config, tokenizer_uri=tokenizer_uri, tokenizer_revision=tokenizer_revision)

@@ -68,8 +68,8 @@ class _Policy:
     def step(self):
         return len(self.steps)
 
-    def save(self, root):
-        directory = Path(root) / f"step-{self.step}"
+    def save(self, path):
+        directory = Path(path)
         directory.mkdir(parents=True)
         data = json.dumps(self.steps).encode()
         (directory / "state").write_bytes(data)

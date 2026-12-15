@@ -87,30 +87,32 @@ def state_digest(state: GrugTrainState) -> str:
     return hashlib.sha256(process_allgather(local)).hexdigest()
 
 
+def learner_model_identity(model: GrugModelConfig) -> dict[str, str]:
+    return {"format": _FORMAT, "model": digest(draccus.encode(model))}
+
+
 def _contract(model: GrugModelConfig, mesh: Mesh, provenance: Mapping[str, str]) -> dict:
     return {
-        "format": _FORMAT,
-        "model": digest(draccus.encode(model)),
+        **learner_model_identity(model),
         "mesh": dict(mesh.shape),
         "processes": jax.process_count(),
         "provenance": dict(provenance),
     }
 
 
-def save_learner(root: str, state: GrugTrainState, *, provenance: Mapping[str, str]) -> str:
+def save_learner(path: str, state: GrugTrainState, *, provenance: Mapping[str, str]) -> str:
     """Commit one learner version. Include input and training configuration identities in provenance."""
     step = int(state.step)
-    path = StoragePath(root) / f"step-{step}"
-    if path.exists():
+    if StoragePath(path).exists():
         raise FileExistsError(f"Refusing to overwrite learner checkpoint {path}")
     contract = _contract(state.params.config, state.params.output_proj.sharding.mesh, provenance)
     _log_memory("save_digest", step)
     metadata = {"learner": contract, "state_sha256": state_digest(state)}
     _log_memory("write", step)
-    save_checkpoint(state, step, str(path), is_temporary=False, metadata=metadata, write_config=_WRITE)
+    save_checkpoint(state, step, path, is_temporary=False, metadata=metadata, write_config=_WRITE)
     barrier_sync(timeout=RESTORE_BARRIER_TIMEOUT)
     _log_memory("committed", step)
-    return str(path)
+    return path
 
 
 def _restore_template(model_config: GrugModelConfig, config: LearnerConfig, mesh: Mesh) -> GrugTrainState:
@@ -141,7 +143,7 @@ def restore_learner(
     """Load one concrete checkpoint and verify its version, provenance and every state shard."""
     metadata = load_checkpoint_metadata(path)
     step = metadata["step"]
-    if StoragePath(path).name != f"step-{step}" or metadata["learner"] != _contract(model_config, mesh, provenance):
+    if metadata["learner"] != _contract(model_config, mesh, provenance):
         raise ValueError(f"Checkpoint path or learner provenance mismatch at {path}")
     with jax.set_mesh(mesh):
         template = _restore_template(model_config, config, mesh)

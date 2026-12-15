@@ -18,6 +18,7 @@ from skyrlrecipe.sampling import EvalSamplingParams
 
 from experiments.post_training import rl
 from experiments.post_training.mochi_assets import (
+    MOCHI_ENGINES_PER_RACK,
     MOCHI_STEP_400407_EXPORT,
     MOCHI_TOKENIZER_REVISION,
     MOCHI_TOKENIZER_URI,
@@ -104,7 +105,7 @@ def _big_mochi_layout(racks: int, train_batch_size: int = _ONE_RACK_PLAN.train_b
             replace(
                 _ONE_RACK_PLAN,
                 policy_num_nodes=16,
-                num_inference_engines=4 * (racks - 1),
+                num_inference_engines=MOCHI_ENGINES_PER_RACK * (racks - 1),
                 inference_engine_data_parallel_size=16,
                 inference_engine_expert_parallel_size=16,
                 train_batch_size=train_batch_size,
@@ -467,6 +468,7 @@ MOCHI = ModelPresets(
         _TRAIN_LONG_3RACK,
         _levanter_preset("train-long-levanter", ONE_RACK),
         _levanter_preset("train-long-levanter-3rack", THREE_RACK),
+        _levanter_preset("train-long-levanter-10rack", _big_mochi_layout(10, _BIG_MOCHI_BATCH_BY_RACKS[10])),
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
         agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(
