@@ -12,6 +12,8 @@ import numpy as np
 from safetensors.numpy import save
 from omegaconf import OmegaConf, open_dict
 
+from iris.rpc import job_pb2
+
 from cloud.iris import export_hf_checkpoint, launch
 from cloud.iris.artifacts import CHECKPOINT_MARKER_FILENAME
 from cloud.iris.export_hf_checkpoint import (
@@ -378,6 +380,7 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         document["runtime"].update(profile="levanter", entrypoint="experiments.post_training.mochi_levanter.training_driver")
         document["skyrl"]["entrypoint"] = "levanter_train"
         document["skyrl"]["trainer"]["strategy"] = "levanter"
+        document["iris"]["priority"] = "production"
         document["iris"]["allocation"].update(num_nodes=2, gpus_per_node=4)
         document["skyrl"]["trainer"]["placement"].update(colocate_all=False, policy_num_gpus_per_node=4)
         document["skyrl"]["generator"].update(
@@ -418,7 +421,8 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         saved = OmegaConf.create({"trainer": {"strategy": "levanter"}, "runtime": {"attempt_id": "saved-writer"}})
         torch.save({"global_step": 17, "config": saved}, Path(checkpoint) / "trainer_state.pt")
 
-        def submit(*, entrypoint, **_):
+        def submit(*, entrypoint, priority_band, **_):
+            assert priority_band == job_pb2.PRIORITY_BAND_PRODUCTION
             argv = entrypoint.command
             options = dict(zip(argv[3::2], argv[4::2], strict=True))
             assert options["--checkpoint"] == f"{checkpoint}/policy/attempt-saved-writer/step-17"

@@ -634,9 +634,10 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
     export = policy_export_path(output, step)
     if has_completed_hf_model_export(export):
         return export
+    spec = _export_job_spec(training, request)
     spec = replace(
-        _export_job_spec(training, request),
-        priority="batch",
+        spec,
+        priority=spec.priority if training.runtime.profile == RuntimeProfile.LEVANTER else "batch",
         job_name=f"{training.iris.job_name}-score-export-{step}",
         attempts_root=str(StoragePath(output).parent / "export-attempts"),
     )
