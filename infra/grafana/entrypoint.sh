@@ -6,7 +6,7 @@
 # bash, not sh: `wait -n` (exit when the *first* child dies) is a bash builtin.
 #
 # Grafana is useless without the bridge (every datasource points at it), so if
-# any process exits, this exits and Cloud Run replaces the whole instance.
+# any process exits, this exits and Kubernetes restarts the whole container.
 set -eu
 
 # Check the Cloudflare Access values first, before anything starts.
