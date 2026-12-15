@@ -21,6 +21,7 @@ from shellbox.machine import (
     DockerImage,
     Machine,
     MachineSpec,
+    NetworkPolicy,
     Result,
     UnsupportedMachineSpec,
 )
@@ -46,7 +47,7 @@ from taskcompendium.models import (
     VerifierArtifact,
     VerifierCommand,
 )
-from taskcompendium.pipeline.controls import answer_reply, reference_reply, run_controls
+from taskcompendium.pipeline.controls import answer_reply, control_machine_spec, reference_reply, run_controls
 from taskcompendium.pipeline.models import CheckStatus, Controls, OracleCommand, RawRow, Reply, WorkspaceFiles
 from taskcompendium.runtime.resources import inline_resource
 
@@ -519,3 +520,13 @@ def test_task_machine_empty_control_reports_setup_failure_and_unavailable_machin
     assert checks(build_task(), Controls(), ShellboxContext((UnavailableImages(),))) == {
         "empty": CheckStatus.INFRA_ERROR
     }
+
+
+def test_controls_run_a_task_that_needs_network_only_for_setup_and_refuse_one_that_stays_online():
+    image = {"docker_image": "fixture@sha256:" + "a" * 64, "command_semantics": CommandSemantics.LINUX_PROCESS}
+    online = EnvironmentRequirements(**image, network=NetworkPolicy.ALLOW)
+    with pytest.raises(UnsupportedMachineSpec, match="network access denied"):
+        control_machine_spec(online, 4096)
+    setup_only = EnvironmentRequirements(**image, network=NetworkPolicy.ALLOW, offline_after_setup=True)
+    spec = control_machine_spec(setup_only, 4096)
+    assert spec.offline_after_setup and spec.network is NetworkPolicy.ALLOW

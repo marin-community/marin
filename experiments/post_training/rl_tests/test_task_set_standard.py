@@ -25,7 +25,6 @@ VERSION_ONLY_LOCKS = {
 }
 # Recipes on main that predate this standard, each with the change that moves it into task_sets.
 PENDING_RECIPES = {
-    "experiments/post_training/task_curation/recipes/big-mochi.json": "#13199 locks it as big-mochi",
     "experiments/post_training/task_curation/recipes/mochi-loop-judge-105-mix-v2.json": (
         "#13041 moves recipes into task_sets; this five-family selection has no lock yet"
     ),

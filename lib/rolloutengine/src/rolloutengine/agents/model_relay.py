@@ -219,7 +219,13 @@ class ModelRelay:
 
 
 @asynccontextmanager
-async def serve_model_relay(machine: Machine, relay: ModelRelay, *, port: int) -> AsyncIterator[str]:
+async def serve_model_relay(
+    machine: Machine,
+    relay: ModelRelay,
+    *,
+    port: int,
+    request_timeout: float | None = None,
+) -> AsyncIterator[str]:
     """Serve ``relay`` at ``http://127.0.0.1:{port}`` inside ``machine`` until the context exits.
 
     The machine must support persistent process sessions and run ``python3``. A failure of the relay's transport
@@ -230,7 +236,9 @@ async def serve_model_relay(machine: Machine, relay: ModelRelay, *, port: int) -
     """
     try:
         async with asyncio.TaskGroup() as services:
-            async with serve_http(machine, relay.handle, port=port, task_group=services) as url:
+            async with serve_http(
+                machine, relay.handle, port=port, task_group=services, request_timeout=request_timeout
+            ) as url:
                 yield url
     except BaseExceptionGroup as group:
         # The task group wraps the one failure of the body or of the relay's transport; raise it as it is.

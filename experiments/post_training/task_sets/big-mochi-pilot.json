@@ -7,12 +7,6 @@
   "exclusions": [
     {
       "format": "task_spec",
-      "rows": 1500,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/eval-lite/2026.11.25.1/full_validation.parquet",
-      "version": "2026.11.25.1"
-    },
-    {
-      "format": "task_spec",
       "rows": 384,
       "uri": "s3://marin-us-east-02a/marin/rl-data/protocol-panel/mochi-closure-115/2026.12.09.1/protocol_full.parquet",
       "version": "2026.12.09.1"
@@ -28,19 +22,39 @@
       "rows": 910,
       "uri": "s3://marin-us-east-02a/marin/rl-data/task-selection/snowball-100k/2026.11.25.1/full_validation.parquet",
       "version": "2026.11.25.1"
+    },
+    {
+      "format": "task_spec",
+      "rows": 1218,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-ifeval-v3/2026.12.11.12139933/drops.parquet",
+      "version": "2026.12.11.12139933"
+    },
+    {
+      "format": "task_spec",
+      "rows": 106,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-stem-mcqa-v4/2026.12.14.15085823/drops.parquet",
+      "version": "2026.12.14.15085823"
+    },
+    {
+      "format": "task_spec",
+      "rows": 88,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-holdout-v2/2026.12.14.4071235/drops.parquet",
+      "version": "2026.12.14.4071235"
     }
   ],
   "family_limits": {
-    "calibforge": 1283,
-    "goedel": 940,
-    "if_calendar": 5582,
-    "ifeval": 11143,
-    "polaris": 48145,
-    "reasoning_gym": 1838,
-    "stem_mcqa_rima": 2061
+    "calibforge": 375,
+    "if_calendar": 313,
+    "ifeval": 313,
+    "polaris": 500,
+    "reasoning_gym": 312,
+    "stem_mcqa_rima": 187
   },
+  "held_out_sets": [
+    "eval-lite"
+  ],
   "heldout": [],
-  "name": "big-mochi",
+  "kind": "selection",
   "released": [
     {
       "agentic": true,
@@ -51,17 +65,6 @@
       "sha256": "66d65427ee699f449204539177ce6f3b84bb0792c335dfd0bbd28e807e2cfaa8",
       "source_id": "TaskTrove:smartie-calibforge-rebuilt-v1",
       "uri": "hf://datasets/open-athena/calibforge-v3-agent-machine-repair-20261207-v1@473d244ce76980bdab0fedc5d467f411858bccc8/tasks.parquet",
-      "version": "2026.12.07.1"
-    },
-    {
-      "agentic": false,
-      "family": "goedel",
-      "format": "task_spec",
-      "license": "cc-by-sa-4.0",
-      "rows": 964,
-      "sha256": "988961a34acf6c2116ba2326b5ce571b21c09f86090530e69485c83222a8f58a",
-      "source_id": "Goedel-LM:goedel-prover-v3-train-iter12",
-      "uri": "hf://datasets/open-athena/goedel-prover-v3-train-iter12-dedup-20261207-v1@141193515e14c82faed88f3d30583ded85869209/tasks.parquet",
       "version": "2026.12.07.1"
     },
     {
@@ -93,6 +96,5 @@
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new": "stem_mcqa_rima",
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
-  "validation_per_family": 1,
-  "version": "2026.12.11.4"
+  "validation_per_family": 1
 }

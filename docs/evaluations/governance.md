@@ -31,4 +31,4 @@ Baseline cohorts are chosen per policy release to represent open-weight and open
 - **Token usage:** Report mean output tokens per item alongside scores so differences in inference-time reasoning compute remain visible.
 - **Reply caps and harnesses:** Name each agent evaluation's harness and state policy-level reply caps explicitly when they fall below the output budgets reported by model developers.
 - **Zero-score trace audit:** Before publishing an exact `0.0` score on any benchmark, inspect at least ten representative traces (or every trace when fewer than ten exist) to confirm the score reflects model or task failure rather than an untracked serving, parser, or sandbox defect.
-- **Warning flags:** Investigate any compliant run flagged by `policy verify` (high reply-cap hit rate or elevated unscored-attempt rate) before including it in headline comparisons.
+- **Warning flags:** Investigate any compliant run flagged by `policy verify` (high reply-cap hit rate, high turn-timeout rate, or elevated unscored-attempt rate) before including it in headline comparisons.

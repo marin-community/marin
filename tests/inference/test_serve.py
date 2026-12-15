@@ -57,7 +57,14 @@ from marin.inference.dashboard_server import (
     build_dashboard_app,
     serve_app_background,
 )
-from marin.inference.iris import IrisServiceConfig, _resolved_engine, _resolved_model, _staged_model, run_iris_service
+from marin.inference.iris import (
+    IrisServiceConfig,
+    _child_worker_environment,
+    _resolved_engine,
+    _resolved_model,
+    _staged_model,
+    run_iris_service,
+)
 from marin.inference.iris_cli import (
     _checkout_free_setup_script,
     _mint_and_print_capability_url,
@@ -90,6 +97,8 @@ from marin.inference.vllm_server import (
 from marin.inference.worker import InferenceWorker, run_inference_worker
 from marin.testing.inference.fake_vllm_server import FakeVllmLauncher
 from rigging.filesystem.storage_path import StoragePath
+from rigging.openbao_secrets import materialize_secrets_to_dir
+from rigging.secrets import SecretBehavior
 from rigging.timing import Timestamp
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
@@ -1257,6 +1266,35 @@ def test_iris_serve_delivers_secret_without_putting_it_in_the_service_config(mon
     assert result.exit_code == 0, result.output
     assert client.submit.call_args.kwargs["environment"].secrets == {"PARALLEL_API_KEY": "parallel-key"}
     assert "parallel-key" not in repr(services[0])
+
+
+def test_iris_serve_forwards_explicit_secret_refs_to_service_and_isolated_workers(monkeypatch, tmp_path):
+    result, client, services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        "--secret-ref",
+        "secret/tasks/users/me/hf",
+        "--no-wait",
+    )
+
+    assert result.exit_code == 0, result.output
+    assert list(client.submit.call_args.kwargs["environment"].secret_refs) == ["secret/tasks/users/me/hf"]
+    assert list(services[0].iris.worker_environment.secret_refs) == ["secret/tasks/users/me/hf"]
+
+    secrets_dir = tmp_path / "secrets"
+    materialize_secrets_to_dir(
+        {"HF_TOKEN": "hf_from_openbao"},
+        output_dir=secrets_dir,
+        base_secrets={"CW_KEY_ID": "cw-id", "PARALLEL_API_KEY": "parallel-drop"},
+        file_mode=0o440,
+    )
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+
+    worker_env = _child_worker_environment(services[0].iris.worker_environment)
+    assert worker_env.secret_behavior is SecretBehavior.ISOLATE
+    assert list(worker_env.secret_refs) == ["secret/tasks/users/me/hf"]
+    assert worker_env.secrets == {"CW_KEY_ID": "cw-id"}
 
 
 def test_iris_serve_resolves_additive_metric_families_before_submission(monkeypatch, tmp_path):

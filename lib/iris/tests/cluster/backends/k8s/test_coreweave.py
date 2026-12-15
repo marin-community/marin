@@ -12,10 +12,14 @@ K8sControllerProvider).
 import base64
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import fsspec.config
 import pytest
 from iris.cluster.config import (
+    OPENBAO_SA_TOKEN_PATH,
     AuthConfig,
     CiliumConfig,
     ControllerVmConfig,
@@ -35,6 +39,7 @@ from iris.cluster.config import (
     ScaleGroupConfig,
     SliceConfig,
     StorageConfig,
+    StorageCredentialsBrokerConfig,
     resolve_config_secrets,
     resolve_principal_references,
     validate_config,
@@ -78,7 +83,8 @@ from iris.cluster.platforms.types import (
 )
 from iris.cluster.types import AcceleratorType
 from iris.cluster.worker.egress_dns import DomainAllowlist
-from rigging.timing import Duration
+from rigging.cw_oidc import TemporaryS3Credentials, write_aws_credentials_file
+from rigging.timing import Duration, Timestamp
 
 
 class _ControllerDeploymentK8sService(InMemoryK8sService):
@@ -145,7 +151,8 @@ def _make_provider(
 
 @pytest.fixture(autouse=True)
 def _s3_env_vars(monkeypatch):
-    """Set operator credentials for controller storage."""
+    """Keep the operator's test keys local to this test."""
+    monkeypatch.setitem(fsspec.config.conf, "s3", {})
     monkeypatch.setenv("CW_KEY_ID", "test-key-id")
     monkeypatch.setenv("CW_KEY_SECRET", "test-key-secret")
 
@@ -465,6 +472,42 @@ def test_start_controller_local_state_dir_uses_hostpath_not_pvc():
     provider.shutdown()
 
 
+@pytest.mark.parametrize(
+    ("audience", "expected_tokens"),
+    [("vault", [("vault", str(OPENBAO_SA_TOKEN_PATH))]), ("", [])],
+)
+def test_start_controller_mounts_the_openbao_token_the_storage_broker_reads(audience, expected_tokens):
+    """A broker audience mounts a token for that audience where the broker reads it."""
+    provider, k8s = _make_provider()
+    cluster_config = _make_cluster_config()
+    cluster_config.auth = AuthConfig(
+        storage_credentials_broker=StorageCredentialsBrokerConfig(
+            openbao_addr="https://openbao.oa.dev",
+            k8s_auth_mount="k8s-cw-rno2a",
+            k8s_auth_role="iris-spoke-cw-rno2a",
+            k8s_auth_audience=audience,
+        )
+    )
+    _seed_prerequisites(k8s, cluster_config)
+
+    provider.start_controller(cluster_config)
+
+    spec = k8s.get_json(K8sResource.DEPLOYMENTS, "iris-controller")["spec"]["template"]["spec"]
+    token_sources = {
+        volume["name"]: source["serviceAccountToken"]
+        for volume in spec["volumes"]
+        for source in volume.get("projected", {}).get("sources", [])
+        if "serviceAccountToken" in source
+    }
+    mounted_tokens = [
+        (token_sources[mount["name"]]["audience"], f"{mount['mountPath']}/{token_sources[mount['name']]['path']}")
+        for mount in spec["containers"][0]["volumeMounts"]
+        if mount["name"] in token_sources
+    ]
+    assert mounted_tokens == expected_tokens
+    provider.shutdown()
+
+
 def test_start_controller_does_not_capture_application_credentials(monkeypatch):
     monkeypatch.setenv("WANDB_API_KEY", "wb-secret")
     provider, k8s = _make_provider()
@@ -759,6 +802,56 @@ def test_operator_client_signs_against_the_externally_reachable_endpoint(endpoin
 
     assert os.environ["AWS_ENDPOINT_URL"] == expected
     assert json.loads(os.environ["FSSPEC_S3"])["endpoint_url"] == expected
+
+
+def test_operator_s3_client_renews_profile_credentials(tmp_path, monkeypatch):
+    for name in (
+        "CW_KEY_ID",
+        "CW_KEY_SECRET",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_ENDPOINT_URL",
+        "AWS_REGION",
+        "AWS_DEFAULT_REGION",
+        "FSSPEC_S3",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "CW_KEY_ID").write_text("launch-key")
+    (tmp_path / "CW_KEY_SECRET").write_text("launch-secret")
+    profile = tmp_path / "credentials"
+    monkeypatch.setenv("AWS_PROFILE", "default")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(profile))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(profile))
+
+    requests = []
+
+    class Store(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            requests.append((self.headers["Authorization"], self.headers["X-Amz-Security-Token"]))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+
+    # The first key is already in the SDK's refresh window.
+    soon = Timestamp.now().add(Duration.from_minutes(1)).as_formatted_date()
+    later = Timestamp.now().add(Duration.from_hours(1)).as_formatted_date()
+    write_aws_credentials_file(TemporaryS3Credentials("first", "secret", soon, "token-1"), profile)
+    with HTTPServer(("127.0.0.1", 0), Store) as server, ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(server.serve_forever)
+        try:
+            configure_client_s3(_s3_cluster_config(f"http://127.0.0.1:{server.server_port}"))
+            fs = fsspec.filesystem("s3", skip_instance_cache=True)
+            fs.info("bucket/first")
+            write_aws_credentials_file(TemporaryS3Credentials("second", "secret", later, "token-2"), profile)
+            fs.info("bucket/second")
+        finally:
+            server.shutdown()
+
+    first, second = requests
+    assert "Credential=first/" in first[0] and first[1] == "token-1"
+    assert "Credential=second/" in second[0] and second[1] == "token-2"
 
 
 def test_operator_client_leaves_a_caller_supplied_endpoint_alone(monkeypatch):
