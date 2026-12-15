@@ -3,14 +3,19 @@
 
 """Tests for MintStorageCredentials RPC, broker config, and `iris auth cw-s3-creds`."""
 
-import asyncio
 import json
+import os
+import subprocess
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
+import botocore.session
 import jwt as pyjwt
 import pytest
+import uvicorn
 import yaml
 from click.testing import CliRunner
 from connectrpc.code import Code
@@ -20,6 +25,7 @@ from iris.cli import auth as auth_cli
 from iris.cli.main import iris as iris_cli
 from iris.cluster.bundle import BundleStore
 from iris.cluster.config import OPENBAO_SA_TOKEN_PATH, AuthConfig, StorageCredentialsBrokerConfig, load_config
+from iris.cluster.controller import dashboard as dashboard_module
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import (
     ADMIN_ROLE,
@@ -36,23 +42,29 @@ from iris.cluster.controller.codec import reconstruct_launch_job_request
 from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.service import ControllerServiceImpl
+from iris.cluster.secrets import AWS_STORAGE_CREDENTIALS_FILENAME, AWS_TASK_HELPER, task_secret_files
 from iris.cluster.types import JobName, WorkerId
+from iris.managed_thread import ThreadContainer
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.auth import DASHBOARD_ROLE, FEDERATION_PEER_ROLE
+from iris.test_util import wait_for_condition
 from iris.testing.controller import (
     ControllerTestState,
     dispatch_task,
     make_job_request,
     make_worker_metadata,
-    query_task,
+    query_attempt,
     query_tasks_for_job,
     register_worker,
     transition_task,
 )
 from rigging.credentials import ClientCredentials
 from rigging.cw_oidc import DEFAULT_K8S_SA_TOKEN_PATH, TemporaryS3Credentials
+from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME
 from rigging.server_auth import VerifiedIdentity, identity_scope
+from rigging.timing import Duration, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
+from starlette.testclient import TestClient
 
 
 @dataclass
@@ -152,43 +164,21 @@ def _make_service(
     return service, auth
 
 
-def _submit_job(service: ControllerServiceImpl, job_name: str) -> JobName:
+def _start_attempt(state: ControllerTestState, service: ControllerServiceImpl, job_name: str) -> tuple[JobName, str]:
     job_id = JobName.from_wire(job_name)
     with identity_scope(VerifiedIdentity(user_id=job_id.user, role=DEFAULT_USER_ROLE)):
         service.launch_job(make_job_request(job_name), None)
-    return job_id
-
-
-def _start_attempt(state: ControllerTestState, service: ControllerServiceImpl, job_name: str) -> tuple[JobName, str]:
-    """Submit ``job_name``, run its task, and return the job and the running attempt's uid."""
-    job_id = _submit_job(service, job_name)
     worker_id = register_worker(state, "storage-creds-worker", "127.0.0.1:1", make_worker_metadata())
     task = query_tasks_for_job(state, job_id)[0]
     dispatch_task(state, task, WorkerId(worker_id))
-    with state._db.read_snapshot() as snapshot:
-        attempt_uid = reads.attempt_uid_for(snapshot, task.task_id, query_task(state, task.task_id).current_attempt_id)
-    assert attempt_uid is not None
-    return job_id, attempt_uid
+    return job_id, query_attempt(state, task.task_id, 0).attempt_uid
 
 
-def _post_connect_json(
-    dashboard: ControllerDashboard,
-    path: str,
-    payload: dict[str, object],
-    *,
-    headers: dict[str, str] | None = None,
-    client_ip: str = "203.0.113.10",
-) -> httpx.Response:
-    async def _send() -> httpx.Response:
-        transport = httpx.ASGITransport(app=dashboard.app, client=(client_ip, 50000))
-        async with httpx.AsyncClient(transport=transport, base_url="http://controller.test") as client:
-            return await client.post(
-                path,
-                json=payload,
-                headers={"content-type": "application/json", **(headers or {})},
-            )
+_MINT_RPC = "/iris.cluster.ControllerService/MintStorageCredentials"
 
-    return asyncio.run(_send())
+
+def _storage_client(dashboard: ControllerDashboard) -> TestClient:
+    return TestClient(dashboard.app, client=("203.0.113.10", 50000))
 
 
 def test_storage_credentials_broker_config_loads_from_yaml(tmp_path: Path) -> None:
@@ -325,8 +315,10 @@ def test_launch_job_with_task_token_guards_active_attempt_and_broker_mints(
     minter.calls.clear()
 
     first_run = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=first_attempt)
+    child = make_job_request("/alice/train-run/child")
+    child.environment.secrets.update({"CW_SESSION_TOKEN": "parent-token", "CW_KEY_EXPIRATION": "2000-01-01T00:00:00Z"})
     with identity_scope(first_run):
-        child_resp = service.launch_job(make_job_request("/alice/train-run/child"), None)
+        child_resp = service.launch_job(child, None)
     assert child_resp.job_id == "/alice/train-run/child"
     assert len(minter.calls) == 1
     with state._db.read_snapshot() as q:
@@ -335,6 +327,8 @@ def test_launch_job_with_task_token_guards_active_attempt_and_broker_mints(
     stored_child = reconstruct_launch_job_request(child_row, workdir_files={})
     assert stored_child.environment.secrets["CW_KEY_ID"] == "AKIA-cw-task-user"
     assert stored_child.environment.secrets["CW_KEY_SECRET"] == "secret-cw-task-user-43200"
+    assert stored_child.environment.secrets["CW_SESSION_TOKEN"] == "cw-sess-tok"
+    assert stored_child.environment.secrets["CW_KEY_EXPIRATION"] == "2026-12-07T22:00:00Z"
 
     minter.calls.clear()
     for disallowed_target in ("/alice/other-root", "/alice/train-run", "/alice/sibling/child"):
@@ -514,34 +508,65 @@ def test_mint_storage_credentials_connect_endpoint_enforces_token_roles(
     )
     assert auth.jwt_manager is not None
     dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
-    rpc_path = "/iris.cluster.ControllerService/MintStorageCredentials"
+    with _storage_client(dashboard) as client:
+        unauthed = client.post(_MINT_RPC, json={})
+        assert unauthed.status_code == 401
 
-    unauthed = _post_connect_json(dashboard, rpc_path, {})
-    assert unauthed.status_code == 401
+        endpoint_token = auth.jwt_manager.create_endpoint_token("/serve/foo", key_id="ep1")
+        ep_resp = client.post(_MINT_RPC, json={}, headers={"authorization": f"Bearer {endpoint_token}"})
+        assert ep_resp.status_code == 403
 
-    endpoint_token = auth.jwt_manager.create_endpoint_token("/serve/foo", key_id="ep1")
-    ep_resp = _post_connect_json(dashboard, rpc_path, {}, headers={"authorization": f"Bearer {endpoint_token}"})
-    assert ep_resp.status_code == 403
+        worker_token = mint_worker_token(auth.jwt_manager)
+        worker_resp = client.post(_MINT_RPC, json={}, headers={"authorization": f"Bearer {worker_token}"})
+        assert worker_resp.status_code == 403
 
-    worker_token = mint_worker_token(auth.jwt_manager)
-    worker_resp = _post_connect_json(dashboard, rpc_path, {}, headers={"authorization": f"Bearer {worker_token}"})
-    assert worker_resp.status_code == 403
+        # Task token for `belay` succeeds and mints the mapped `cw-task-belay` OIDC role.
+        task_token = auth.jwt_manager.create_task_token(*_start_attempt(state, service, "/belay/train-run"))
+        ok_resp = client.post(
+            _MINT_RPC,
+            json={"durationSeconds": 3600},
+            headers={"authorization": f"Bearer {task_token}"},
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.json() == {
+            "accessKeyId": "AKIA-cw-task-belay",
+            "secretAccessKey": "secret-cw-task-belay-1800",
+            "expiration": "2026-12-07T22:00:00Z",
+            "sessionToken": "cw-sess-tok",
+        }
 
-    # Task token for `belay` succeeds and mints the mapped `cw-task-belay` OIDC role.
-    task_token = auth.jwt_manager.create_task_token(*_start_attempt(state, service, "/belay/train-run"))
-    ok_resp = _post_connect_json(
-        dashboard,
-        rpc_path,
-        {"durationSeconds": 3600},
-        headers={"authorization": f"Bearer {task_token}"},
+
+def test_busy_storage_broker_rejects_excess_renewals_and_recovers(
+    state, mock_controller, log_client, tmp_path, monkeypatch
+):
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowMinter(_RecordingMinter):
+        def __call__(self, oidc_role: str, **kwargs) -> TemporaryS3Credentials:
+            if self.calls:  # Let job submission get its launch key.
+                started.set()
+                assert release.wait(timeout=5)
+            return super().__call__(oidc_role, **kwargs)
+
+    monkeypatch.setattr(dashboard_module, "_STORAGE_CREDS_RPC_THREADS", 1)
+    service, auth = _make_service(
+        state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=SlowMinter()
     )
-    assert ok_resp.status_code == 200
-    assert ok_resp.json() == {
-        "accessKeyId": "AKIA-cw-task-belay",
-        "secretAccessKey": "secret-cw-task-belay-1800",
-        "expiration": "2026-12-07T22:00:00Z",
-        "sessionToken": "cw-sess-tok",
-    }
+    assert auth.jwt_manager is not None
+    token = auth.jwt_manager.create_task_token(*_start_attempt(state, service, "/alice/train"))
+    dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
+
+    with _storage_client(dashboard) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        client.headers["Authorization"] = f"Bearer {token}"
+        first = pool.submit(client.post, _MINT_RPC, json={})
+        try:
+            assert started.wait(timeout=5)
+            assert client.post(_MINT_RPC, json={}).status_code == 429
+        finally:
+            release.set()
+        assert first.result(timeout=5).status_code == 200
+        assert client.post(_MINT_RPC, json={}).status_code == 200
 
 
 def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
@@ -579,12 +604,7 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
         def mint_storage_credentials(
             self, request: controller_pb2.Controller.MintStorageCredentialsRequest
         ) -> controller_pb2.Controller.MintStorageCredentialsResponse:
-            response = _post_connect_json(
-                dashboard,
-                "/iris.cluster.ControllerService/MintStorageCredentials",
-                json_format.MessageToDict(request),
-                headers=self._headers,
-            )
+            response = client.post(_MINT_RPC, json=json_format.MessageToDict(request), headers=self._headers)
             assert response.status_code == 200, response.text
             return json_format.ParseDict(response.json(), controller_pb2.Controller.MintStorageCredentialsResponse())
 
@@ -592,10 +612,11 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
     monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", "http://iris-controller.iris.svc.cluster.local:10000")
     monkeypatch.setenv("IRIS_TASK_TOKEN", task_token)
 
-    result = CliRunner().invoke(iris_cli, ["auth", "cw-s3-creds", "--duration", "3600"])
+    with _storage_client(dashboard) as client:
+        result = CliRunner().invoke(iris_cli, ["auth", "cw-s3-creds", "--duration", "3600"])
     assert result.exit_code == 0, result.output
     assert captured_urls == ["http://iris-controller.iris.svc.cluster.local:10000"]
-    assert json.loads(result.output) == {
+    assert json.loads(result.stdout) == {
         "Version": 1,
         "AccessKeyId": "AKIA-cw-task-belay",
         "SecretAccessKey": "secret-cw-task-belay-1800",
@@ -646,6 +667,8 @@ def test_launch_job_auto_mints_storage_creds_and_strips_caller_cw_keys(
     stored = reconstruct_launch_job_request(job_row, workdir_files={})
     assert stored.environment.secrets["CW_KEY_ID"] == "AKIA-cw-task-user"
     assert stored.environment.secrets["CW_KEY_SECRET"] == "secret-cw-task-user-43200"
+    assert stored.environment.secrets["CW_KEY_EXPIRATION"] == "2026-12-07T22:00:00Z"
+    assert stored.environment.secrets["CW_SESSION_TOKEN"] == "cw-sess-tok"
     assert stored.environment.secrets["HF_TOKEN"] == "hf-1"
     assert dict(stored.environment.env_vars) == {"KEEP": "yes"}
 
@@ -681,6 +704,73 @@ def test_launch_job_sandbox_strips_cw_keys_without_minting(
     stored = reconstruct_launch_job_request(job_row, workdir_files={})
     assert "CW_KEY_ID" not in stored.environment.secrets
     assert "CW_KEY_SECRET" not in stored.environment.secrets
+
+
+def test_aws_profile_reads_renewed_key_without_task_token_after_helper_stops(
+    state, mock_controller, log_client, tmp_path: Path, unused_tcp_port: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class ExpiringMinter(_RecordingMinter):
+        def __call__(self, oidc_role: str, **kwargs) -> TemporaryS3Credentials:
+            initial = super().__call__(oidc_role, **kwargs)
+            if len(self.calls) == 1:
+                return TemporaryS3Credentials(
+                    initial.access_key_id,
+                    initial.secret_access_key,
+                    Timestamp.now().add(Duration.from_minutes(5)).as_formatted_date(),
+                )
+            return TemporaryS3Credentials(f"renewed-{oidc_role}", "new-secret", "2099-01-01T00:00:00Z", "new-session")
+
+    service, auth = _make_service(
+        state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=ExpiringMinter()
+    )
+    assert auth.jwt_manager is not None
+    job_id = JobName.from_wire("/alice/train")
+    with identity_scope(VerifiedIdentity(user_id="belay", role=ADMIN_ROLE)):
+        service.launch_job(make_job_request(job_id.to_wire()), None)
+    worker = register_worker(state, "storage-worker", "127.0.0.1:1", make_worker_metadata())
+    task = query_tasks_for_job(state, job_id)[0]
+    dispatch_task(state, task, WorkerId(worker))
+    attempt = query_attempt(state, task.task_id, 0)
+    with state._db.read_snapshot() as snapshot:
+        row = reads.get_job_detail(snapshot, job_id)
+    assert row is not None
+    secrets = reconstruct_launch_job_request(row, workdir_files={}).environment.secrets
+    current = tmp_path / "current.json"
+    files = task_secret_files(secrets, storage_directory=tmp_path, current_key=current)
+    for name, contents in files.items():
+        (tmp_path / name).write_text(contents)
+    for name in list(os.environ):
+        if name.startswith("AWS_") or name == "IRIS_TASK_TOKEN":
+            monkeypatch.delenv(name)
+    for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
+        monkeypatch.setenv(name, str(tmp_path / AWS_STORAGE_CREDENTIALS_FILENAME))
+    dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
+    server = uvicorn.Server(
+        uvicorn.Config(dashboard.app, host="127.0.0.1", port=unused_tcp_port, log_level="error", log_config=None)
+    )
+    threads = ThreadContainer(name="storage-creds-controller")
+    threads.spawn_server(server, name="storage-creds-rpc")
+    try:
+        wait_for_condition(lambda: server.started)
+        task_env = dict(
+            os.environ,
+            IRIS_CONTROLLER_ADDRESS=f"http://127.0.0.1:{unused_tcp_port}",
+            IRIS_TASK_TOKEN=auth.jwt_manager.create_task_token(job_id, attempt.attempt_uid),
+        )
+        command = [sys.executable, "-I", tmp_path / AWS_TASK_HELPER, tmp_path / AWS_CREDENTIAL_PROCESS_FILENAME, current]
+        with subprocess.Popen(command, env=task_env) as helper:
+            try:
+                wait_for_condition(
+                    lambda: current.exists()
+                    and json.loads(current.read_text())["AccessKeyId"] == "renewed-cw-task-belay"
+                )
+            finally:
+                helper.terminate()
+    finally:
+        threads.stop()
+
+    credentials = botocore.session.Session().get_credentials().get_frozen_credentials()
+    assert (credentials.access_key, credentials.token) == ("renewed-cw-task-belay", "new-session")
 
 
 def test_finelog_token_provider_mints_finelog_audience_jwt() -> None:
