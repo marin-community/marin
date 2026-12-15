@@ -25,9 +25,8 @@ session:
 # Shellbox tries the worker's configured factories in order.
 task_spec:
   default_harness: shellbox
-  # Per-dataset overrides of the harness and session.max_turns.
   harness_by_dataset: {}
-  max_turns_by_dataset: {}
+  by_dataset: {} # max_turns, max_tokens (training only), total_turn_timeout, attempt_timeout
   # Machine settings for tasks that declare environment_requirements.required_backend.
   # Each machine's own declaration selects its template: the actor's replaces
   # task_machine and linux_task_resources, a grader's replaces verifier_machine and

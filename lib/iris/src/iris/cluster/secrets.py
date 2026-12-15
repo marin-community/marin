@@ -3,6 +3,7 @@
 
 """Task credential validation and per-attempt secret files."""
 
+import functools
 import hashlib
 import os
 from collections.abc import Mapping
@@ -14,13 +15,16 @@ from rigging.secrets import (
     AWS_CREDENTIAL_PROCESS_FILENAME,
     COREWEAVE_SECRET_NAMES,
     render_aws_credential_process_ini,
+    render_coreweave_profile,
     secret_file_contents,
 )
 
+from iris.cluster import s3_credential_refresh
 from iris.rpc import job_pb2
 
 WORKER_SECRETS_ROOT = Path(f"/dev/shm/iris-secrets-{os.getuid()}")
 VM_WORKER_SECRETS_ROOT = Path("/dev/shm/iris-secrets-0")
+AWS_TASK_HELPER = ".aws-credential-refresh.py"
 AWS_STORAGE_CREDENTIALS_FILENAME = ".aws-storage-credentials"
 
 
@@ -45,13 +49,24 @@ def task_secret_values(environment: job_pb2.EnvironmentConfig) -> dict[str, str]
     }
 
 
-def task_secret_files(values: Mapping[str, str], *, storage_directory: Path | None = None) -> dict[str, str]:
-    """Prepare Secret files for a task container and optional isolated storage sidecar."""
+@functools.cache
+def _refresh_script() -> str:
+    return Path(s3_credential_refresh.__file__).read_text(encoding="utf-8")
+
+
+def task_secret_files(values: Mapping[str, str], *, storage_directory: Path, current_key: Path | None) -> dict[str, str]:
+    """Prepare the pod Secret and the storage profile for the output uploader."""
     files = secret_file_contents(values)
-    if storage_directory is not None and AWS_CREDENTIAL_PROCESS_FILENAME in files:
+    if AWS_CREDENTIAL_PROCESS_FILENAME not in files:
+        return files
+    if current_key is None:
         files[AWS_STORAGE_CREDENTIALS_FILENAME] = render_aws_credential_process_ini(
             storage_directory / AWS_CREDENTIAL_PROCESS_FILENAME
         )
+        return files
+
+    files[AWS_STORAGE_CREDENTIALS_FILENAME] = render_coreweave_profile(current_key)
+    files[AWS_TASK_HELPER] = _refresh_script()
     return files
 
 
