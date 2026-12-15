@@ -238,79 +238,56 @@ def _static_s3_credentials(store: StoreType) -> tuple[str, str] | None:
     return None
 
 
-def _resolve_profile_credentials() -> tuple[tuple[str, str], bool] | None:
-    """Resolve ``AWS_SHARED_CREDENTIALS_FILE`` / ``AWS_CONFIG_FILE`` without IMDS fallback.
-
-    Returns ``((access_key, secret_key), uses_credential_process)`` or ``None``.
-    """
-    profile = _active_aws_profile()
+def _profile_source() -> tuple[str, str] | ProcessProvider | None:
+    """Inspect the selected AWS profile without executing the credential process."""
     shared_file = os.environ.get(AWS_SHARED_CREDENTIALS_FILE_ENV)
+    if not shared_file and not os.environ.get(AWS_CONFIG_FILE_ENV):
+        return None
+    profile = _active_aws_profile()
     if shared_file:
         credentials = SharedCredentialProvider(creds_filename=shared_file, profile_name=profile).load()
         if credentials is not None:
             frozen = credentials.get_frozen_credentials()
             if frozen.access_key and frozen.secret_key:
-                return (frozen.access_key, frozen.secret_key), False
-    if shared_file or os.environ.get(AWS_CONFIG_FILE_ENV):
-        session = botocore.session.Session()
-        full_config = session.full_config
-        profile_cfg = full_config.get("profiles", {}).get(profile, {})
-        if not profile_cfg.get("credential_process"):
-            return None
-        credentials = ProcessProvider(profile_name=profile, load_config=lambda: full_config).load()
-        if credentials is not None:
-            frozen = credentials.get_frozen_credentials()
-            if frozen.access_key and frozen.secret_key:
-                return (frozen.access_key, frozen.secret_key), True
+                return frozen.access_key, frozen.secret_key
+    config = botocore.session.Session().full_config
+    if config.get("profiles", {}).get(profile, {}).get("credential_process"):
+        return ProcessProvider(profile_name=profile, load_config=lambda: config)
     return None
 
 
-def s3_auth_kwargs(store: StoreType) -> dict[str, str] | None:
-    """Return ``s3fs.S3FileSystem`` auth kwargs for *store*, or ``None`` when unconfigured.
+def _coreweave_source() -> tuple[str, str] | ProcessProvider | None:
+    """Prefer a renewable profile over the mounted launch key. Keep explicit overrides."""
+    override = _explicit_override_s3_credentials(StoreType.COREWEAVE)
+    if override:
+        return override
+    profile = _profile_source()
+    if isinstance(profile, ProcessProvider):
+        return profile
+    return _static_s3_credentials(StoreType.COREWEAVE) or profile
 
-    Explicit environment variables and generic ``AWS_*`` secret files take
-    precedence and return ``{"key": ..., "secret": ...}``. For CoreWeave, a
-    configured ``credential_process`` profile returns ``{}`` after verifying the
-    profile resolves, letting aiobotocore's ``AioProcessProvider`` execute the
-    helper and reload rotated credentials before expiry. Other static sources
-    (mounted ``R2_KEY_*`` / ``CW_KEY_*`` files without a ``credential_process``
-    profile, or static AWS INI files) return ``{"key": ..., "secret": ...}``.
-    """
-    override = _explicit_override_s3_credentials(store)
-    if override is not None:
-        key, secret = override
-        return {"key": key, "secret": secret}
-    resolved = _resolve_profile_credentials()
-    if store == StoreType.COREWEAVE and resolved is not None and resolved[1]:
-        return {}
-    static = _static_s3_credentials(store)
-    if static is not None:
-        key, secret = static
-        return {"key": key, "secret": secret}
-    if resolved is None:
+
+def s3_auth_kwargs(store: StoreType) -> dict[str, str] | None:
+    """Let aiobotocore manage the process profile for the lifetime of the CoreWeave client."""
+    if store == StoreType.COREWEAVE:
+        pair = _coreweave_source()
+        if isinstance(pair, ProcessProvider):
+            return {}
+    else:
+        pair = _explicit_override_s3_credentials(store) or s3_credentials(store)
+    if pair is None:
         return None
-    key, secret = resolved[0]
+    key, secret = pair
     return {"key": key, "secret": secret}
 
 
 def s3_credentials(store: StoreType) -> tuple[str, str] | None:
-    """Resolve a store's key/secret pair, or return ``None`` when unavailable.
-
-    Reads the secrets the backend's :class:`~rigging.filesystem.cluster_config.StoreConfig`
-    names, then falls back to ``AWS_ACCESS_KEY_ID`` / ``AWS_SECRET_ACCESS_KEY`` and
-    the native ``AWS_SHARED_CREDENTIALS_FILE`` / ``AWS_CONFIG_FILE`` profile (including
-    ``credential_process``). Callers that cannot proceed without credentials raise
-    their own error, so a browser can list the buckets it *can* reach instead of
-    failing on the first unconfigured backend.
-
-    Raises:
-        ValueError: if no cluster config declares *store* as an S3-compatible backend.
-    """
-    static = _static_s3_credentials(store)
-    if static is not None:
-        return static
-    resolved = _resolve_profile_credentials()
-    return resolved[0] if resolved is not None else None
+    """Resolve a current key pair for clients that require explicit credentials."""
+    source = _coreweave_source() if store == StoreType.COREWEAVE else _static_s3_credentials(store) or _profile_source()
+    if isinstance(source, ProcessProvider):
+        credentials = source.load().get_frozen_credentials()
+        return credentials.access_key, credentials.secret_key
+    return source
 
 
 def polars_s3_storage_options(url: str) -> dict[str, str]:

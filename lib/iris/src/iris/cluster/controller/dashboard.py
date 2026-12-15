@@ -94,10 +94,7 @@ CONTROLLER_SHUTTING_DOWN = "Controller is shutting down"
 # independently of the controller's ordinary RPC handler pool.
 _EXEC_RPC_THREADS = 128
 _EXEC_RPC_PENDING = 1024
-# All tasks of a large job ask for a new storage key at about the same time, and a
-# mint can wait on OpenBao and CoreWeave. Their own pool keeps these calls away
-# from the ordinary RPC handlers. A full queue returns RESOURCE_EXHAUSTED, which
-# the task's helper retries.
+# Tasks can renew together. A slow broker must leave threads free for other RPCs.
 _STORAGE_CREDS_RPC_THREADS = 16
 _STORAGE_CREDS_RPC_PENDING = 1024
 

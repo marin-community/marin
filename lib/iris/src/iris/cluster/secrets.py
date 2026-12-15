@@ -14,8 +14,8 @@ from rigging.redaction import contains_classic_github_pat, is_credential_env_var
 from rigging.secrets import (
     AWS_CREDENTIAL_PROCESS_FILENAME,
     COREWEAVE_SECRET_NAMES,
-    CredentialProcessHelper,
     render_aws_credential_process_ini,
+    render_coreweave_profile,
     secret_file_contents,
 )
 
@@ -25,14 +25,17 @@ from iris.rpc import job_pb2
 WORKER_SECRETS_ROOT = Path(f"/dev/shm/iris-secrets-{os.getuid()}")
 VM_WORKER_SECRETS_ROOT = Path("/dev/shm/iris-secrets-0")
 AWS_STORAGE_CREDENTIALS_FILENAME = ".aws-storage-credentials"
-AWS_CREDENTIAL_REFRESH_FILENAME = ".aws-credential-refresh.py"
+AWS_TASK_PROFILE = ".aws-task-credentials"
+AWS_TASK_HELPER = ".aws-credential-refresh.py"
 
 
 @functools.cache
-def task_credential_helper() -> CredentialProcessHelper:
-    """Return the helper that gets a task a new CoreWeave S3 key from the controller before expiry."""
-    source = Path(s3_credential_refresh.__file__).read_text(encoding="utf-8")
-    return CredentialProcessHelper(filename=AWS_CREDENTIAL_REFRESH_FILENAME, source=source)
+def task_storage_profile(directory: Path) -> Mapping[str, str]:
+    """Return the profile and standalone helper for tasks with a storage broker."""
+    return {
+        AWS_TASK_PROFILE: render_coreweave_profile(["python3", "-I", str(directory / AWS_TASK_HELPER)]),
+        AWS_TASK_HELPER: Path(s3_credential_refresh.__file__).read_text(encoding="utf-8"),
+    }
 
 
 def validate_task_credentials(env_vars: Mapping[str, str], secrets: Mapping[str, str]) -> None:
@@ -58,7 +61,7 @@ def task_secret_values(environment: job_pb2.EnvironmentConfig) -> dict[str, str]
 
 def task_secret_files(values: Mapping[str, str], *, storage_directory: Path | None = None) -> dict[str, str]:
     """Prepare Secret files for a task container and optional isolated storage sidecar."""
-    files = secret_file_contents(values, credential_helper=task_credential_helper())
+    files = secret_file_contents(values)
     if storage_directory is not None and AWS_CREDENTIAL_PROCESS_FILENAME in files:
         files[AWS_STORAGE_CREDENTIALS_FILENAME] = render_aws_credential_process_ini(
             storage_directory / AWS_CREDENTIAL_PROCESS_FILENAME
@@ -78,7 +81,7 @@ def write_task_secrets(values: Mapping[str, str], directory: Path, *, uid: int, 
     The caller owns directory cleanup, including partial writes on failure.
     The directory must be outside bundles, caches and captured task outputs.
     """
-    files = secret_file_contents(values, credential_helper=task_credential_helper())
+    files = secret_file_contents(values)
     directory.mkdir(mode=0o700)
     for name, value in files.items():
         path = directory / name

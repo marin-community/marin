@@ -43,8 +43,6 @@ SECRETS_DIR_ENV = "RIGGING_SECRETS_DIR"
 COREWEAVE_KEY_ID_SECRET_NAME = "CW_KEY_ID"
 COREWEAVE_KEY_SECRET_SECRET_NAME = "CW_KEY_SECRET"
 COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
-# Set only for a key that a storage credentials broker minted.
-COREWEAVE_KEY_EXPIRATION_SECRET_NAME = "CW_KEY_EXPIRATION"
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
 AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
 OPENBAO_MANAGED_SECRET_NAMES_FILENAME = ".openbao-secret-names"
@@ -72,24 +70,6 @@ class SecretBehavior(StrEnum):
 
     INHERIT = "inherit"
     ISOLATE = "isolate"
-
-
-@dataclass(frozen=True)
-class CredentialProcessHelper:
-    """A Python script that the AWS profile runs for a CoreWeave key with an expiration.
-
-    The profile runs ``python3 -I <script> <payload>``. The script prints a
-    ``credential_process`` payload, so it can supply a new key before the
-    delivered key expires. ``filename`` must start with a dot, so that named
-    secret discovery and forwarding skip the script.
-    """
-
-    filename: str
-    source: str = field(repr=False)
-
-    def __post_init__(self) -> None:
-        if not self.filename.startswith(".") or "/" in self.filename:
-            raise ValueError(f"credential helper filename must be a dotfile name, got {self.filename!r}")
 
 
 @dataclass(frozen=True)
@@ -162,10 +142,8 @@ def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
     Secret names fetched from OpenBao (recorded in ``.openbao-secret-names``)
     are excluded so child jobs do not copy fetched OpenBao values back into
     Iris plaintext job state; the controller inherits ``secret_refs`` instead.
-    ``CW_KEY_EXPIRATION`` is also excluded: the controller that runs a child
-    job sets it only for a key that it minted.
     """
-    excluded = set(exclude) | openbao_managed_secret_names() | {COREWEAVE_KEY_EXPIRATION_SECRET_NAME}
+    excluded = set(exclude) | openbao_managed_secret_names()
     return {
         name: value
         for name in dict.fromkeys((*list_secret_names(), *_FORWARDED_SECRET_NAMES))
@@ -191,19 +169,19 @@ def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS
 
 def render_aws_credential_process_ini(payload_path: Path, *, profile: str = "default") -> str:
     """Render an AWS shared-credentials INI block reading a ``credential_process`` JSON file."""
-    return _credential_process_ini(["cat", str(payload_path)], profile=profile)
+    return _credential_process_ini(["cat", str(payload_path)], profile)
 
 
-def _credential_process_ini(command: Sequence[str], *, profile: str = "default") -> str:
+def _credential_process_ini(command: Sequence[str], profile: str) -> str:
     return f"[{profile}]\ncredential_process = {shlex.join(command)}\n"
 
 
-def secret_file_contents(
-    values: Mapping[str, str],
-    *,
-    directory: Path = SECRETS_DIR,
-    credential_helper: CredentialProcessHelper | None = None,
-) -> dict[str, str]:
+def render_coreweave_profile(command: Sequence[str]) -> str:
+    """Set virtual-hosted addressing for a CoreWeave credential process."""
+    return _credential_process_ini(command, "default") + _VIRTUAL_HOSTED_S3_PROFILE_LINES
+
+
+def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS_DIR) -> dict[str, str]:
     """Prepare named files and native credential formats for a delivered bundle.
 
     Derived dotfiles are excluded from named-secret discovery and inheritance.
@@ -211,31 +189,22 @@ def secret_file_contents(
     profile reading ``.aws-credential-process.json`` so native AWS SDKs,
     ``s3fs``/``aiobotocore``, TensorStore, and rigging clients all exercise the
     same refreshable credential interface regardless of how the backing key
-    material is delivered or rotated. When the bundle includes
-    ``CW_KEY_EXPIRATION``, the payload includes ``Expiration``, and the profile
-    runs ``credential_helper`` when the caller supplies one. The profile also
-    sets virtual-hosted S3 addressing, which CoreWeave requires.
+    material is delivered or rotated. The profile also sets virtual-hosted S3
+    addressing, which CoreWeave requires.
     """
     for name in values:
         validate_secret_name(name)
     files = dict(values)
     if has_coreweave_secret_pair(values):
-        payload: dict[str, object] = {
+        payload = {
             "Version": 1,
             "AccessKeyId": values[COREWEAVE_KEY_ID_SECRET_NAME],
             "SecretAccessKey": values[COREWEAVE_KEY_SECRET_SECRET_NAME],
         }
-        expiration = values.get(COREWEAVE_KEY_EXPIRATION_SECRET_NAME)
-        if expiration:
-            payload["Expiration"] = expiration
-        payload_path = directory / AWS_CREDENTIAL_PROCESS_FILENAME
-        command = ["cat", str(payload_path)]
-        if expiration and credential_helper is not None:
-            files[credential_helper.filename] = credential_helper.source
-            # Isolated mode keeps the task's working directory and PYTHON* variables out of the helper's imports.
-            command = ["python3", "-I", str(directory / credential_helper.filename), str(payload_path)]
         files[AWS_CREDENTIAL_PROCESS_FILENAME] = json.dumps(payload) + "\n"
-        files[AWS_CREDENTIALS_FILENAME] = _credential_process_ini(command) + _VIRTUAL_HOSTED_S3_PROFILE_LINES
+        files[AWS_CREDENTIALS_FILENAME] = render_coreweave_profile(
+            ["cat", str(directory / AWS_CREDENTIAL_PROCESS_FILENAME)]
+        )
     return files
 
 

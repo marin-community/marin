@@ -198,44 +198,36 @@ secret and optional token. Custom consumers must read rigging or receive a
 credential explicitly.
 The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
-On CoreWeave, a controller with `auth.storage_credentials_broker` strips any
-caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET` and automatically mints short-lived
-temporary WIF credentials via OpenBao OIDC for the non-sandbox jobs it accepts,
-including child jobs. `iris-hub` mints them at submission; a spoke with a broker
-replaces them when it accepts the federated job. Rigging prepares a native AWS `credential_process` profile
-(`.aws-credentials` reading `.aws-credential-process.json`) alongside the named
-files; Iris sets both `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` to it
-so boto3, `s3fs`, TensorStore, and the AWS C++ SDK under pyarrow all
-authenticate through `credential_process`. The profile also sets
-`s3.addressing_style = virtual`, because CoreWeave rejects path-style requests. The
-output uploader receives only that storage profile and payload, through a
-separate projection of the attempt Secret. Tasks never mount the operator's
-storage Secret.
 
-A key that a broker mints expires after the broker's `ttl_seconds`, so the
-controller also stores its expiration as `CW_KEY_EXPIRATION`. The payload
-then includes `Expiration`, and the profile runs the
-`iris.cluster.s3_credential_refresh` helper (`.aws-credential-refresh.py`) with
-the task's `python3`. Iris adds the helper on each delivery path: the attempt
-Secret, VM worker files, and the OpenBao `fetch-secrets` init container. The
-helper prints the delivered key until shortly before it expires. After that, it
-calls `MintStorageCredentials` with the task's `IRIS_TASK_TOKEN`. The
-controller mints one new key for each job and gives it to all tasks of that
-job. Thus a task keeps S3 access for as long as its attempt runs. If the
-controller has a temporary failure, the helper prints the delivered key until
-that key expires, and then retries.
+### CoreWeave storage keys
 
-Some tasks cannot get a new key, so they do not get `CW_KEY_EXPIRATION` and
-keep the delivered key until it expires:
+When you configure `auth.storage_credentials_broker`, the controller removes
+the caller's `CW_KEY_ID` and `CW_KEY_SECRET`. It uses OpenBao OIDC to get a
+temporary CoreWeave key for each non-sandbox job, including child jobs.
+A spoke with a broker gets its own key when it accepts a job from the hub.
 
-- Tasks on a controller without a broker, such as hub-forwarded jobs on a
-  spoke that has no broker
-- Tasks with `INTERNET` or `NONE` egress, which cannot reach the controller.
+Iris sets `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` to an AWS profile
+with `credential_process` and virtual-hosted S3 addressing. For Kubernetes
+tasks with a broker, a task token, and `CLUSTER` or `ALLOWLIST` egress, Iris
+mounts this profile separately from application secrets. The task image must
+provide `python3`.
 
-Child jobs do not inherit `CW_KEY_EXPIRATION`, because their controller mints
-their key. The output uploader does not have a task token, so it uses only the
-delivered key. Clients that read `CW_KEY_ID` and `CW_KEY_SECRET` directly, such
-as Polars scans, also use only the delivered key.
+The AWS SDK runs the helper on first use and before the key expires. The
+helper calls `MintStorageCredentials` with `IRIS_TASK_TOKEN`. The controller
+checks the task attempt on each request. It shares the launch key across all
+tasks of that submission. When the key has 30 minutes or less left, the next
+request starts renewal. If renewal fails, the controller can return the
+previous key until it expires. The helper retries temporary failures for
+up to 10 minutes. First use requires access to the controller.
+
+Rigging gets the current key for each new Polars scan. An existing scan
+keeps the key it received. Clients that read `CW_KEY_ID` and `CW_KEY_SECRET`
+directly always get the launch key.
+
+VM tasks, tasks without a broker or task token, and tasks with `INTERNET` or
+`NONE` egress use the static profile. The output uploader also uses the static
+profile. It receives only the launch key and profile through a separate mount.
+It has no task token. Access with the launch key ends when that key expires.
 
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;

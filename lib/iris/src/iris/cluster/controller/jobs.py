@@ -12,6 +12,7 @@ from typing import Protocol
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from connectrpc.request import RequestContext
+from rigging.cw_oidc import TemporaryS3Credentials
 from rigging.openbao import iris_jwt_auth_path
 from rigging.openbao_secrets import (
     expand_user_secret_ref,
@@ -19,7 +20,7 @@ from rigging.openbao_secrets import (
     user_owner_for_secret_ref,
     validate_openbao_user_segment,
 )
-from rigging.secrets import COREWEAVE_KEY_EXPIRATION_SECRET_NAME, COREWEAVE_SECRET_NAMES, validate_secret_name
+from rigging.secrets import COREWEAVE_SECRET_NAMES, validate_secret_name
 from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity, require_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from sqlalchemy import Row, bindparam, func, select
@@ -53,7 +54,6 @@ from iris.cluster.controller.reconcile.policy import MAX_ACTIVE_TASKS_PER_USER
 from iris.cluster.controller.schema import jobs_table, tasks_table
 from iris.cluster.controller.storage_creds import (
     StorageCredsDependencies,
-    broker_configured,
     mint_storage_credentials_for_user,
     require_active_task_attempt,
 )
@@ -1081,6 +1081,7 @@ def _insert_local_job(
     request: controller_pb2.Controller.LaunchJobRequest,
     launch: LaunchIdentity,
     priority_band: int,
+    credentials: TemporaryS3Credentials | None,
 ) -> controller_pb2.Controller.LaunchJobResponse:
     """Insert the admitted local job, fencing a concurrent submission."""
     with dependencies.db.transaction() as cur:
@@ -1099,7 +1100,7 @@ def _insert_local_job(
                 Code.ALREADY_EXISTS,
                 f"Job {launch.job_id} already exists (concurrent submission)",
             )
-        ops.job.submit(
+        submitted_at = ops.job.submit(
             cur,
             job_id=launch.job_id,
             request=request,
@@ -1107,6 +1108,10 @@ def _insert_local_job(
             priority_band=priority_band,
             submitting_user=launch.submitting_user,
         )
+    if credentials is not None:
+        assert dependencies.storage_creds is not None
+        submission = reads.JobSubmission(launch.job_id, submitted_at, launch.submitting_user)
+        dependencies.storage_creds.task_keys.seed(submission, credentials)
     dependencies.runtime.wake()
 
     with dependencies.db.read_snapshot() as snapshot:
@@ -1119,42 +1124,35 @@ def _provision_storage_credentials(
     dependencies: JobDependencies,
     request: controller_pb2.Controller.LaunchJobRequest,
     launch: LaunchIdentity,
-) -> controller_pb2.Controller.LaunchJobRequest:
+) -> tuple[controller_pb2.Controller.LaunchJobRequest, TemporaryS3Credentials | None]:
     """Strip user-supplied static CoreWeave keys and auto-mint short-lived WIF keys.
 
     Static ``CW_KEY_ID`` / ``CW_KEY_SECRET`` values submitted by callers are
     always stripped when the storage credential broker is configured; non-sandbox
     jobs receive freshly minted temporary CoreWeave S3 credentials for the
     submitting user via OpenBao OIDC -> CoreWeave WIF.
-
-    ``CW_KEY_EXPIRATION`` makes the task's AWS profile ask this controller for a
-    new key before the key expires. Thus it goes only to tasks that can reach
-    this controller, and a controller without a broker removes it.
     """
+    storage = dependencies.storage_creds
+    if storage is None or storage.broker is None or not storage.broker.configured:
+        return request, None
+
     updated = controller_pb2.Controller.LaunchJobRequest()
     updated.CopyFrom(request)
-    if not broker_configured(dependencies.storage_creds):
-        updated.environment.secrets.pop(COREWEAVE_KEY_EXPIRATION_SECRET_NAME, None)
-        return updated
-    assert dependencies.storage_creds is not None
-
-    for name in (*COREWEAVE_SECRET_NAMES, COREWEAVE_KEY_EXPIRATION_SECRET_NAME):
+    for name in COREWEAVE_SECRET_NAMES:
         updated.environment.secrets.pop(name, None)
         updated.environment.env_vars.pop(name, None)
 
     if updated.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
-        return updated
+        return updated, None
 
     creds = mint_storage_credentials_for_user(
-        dependencies.storage_creds,
+        storage,
         user_id=launch.submitting_user,
     )
     key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
     updated.environment.secrets[key_id_name] = creds.access_key_id
     updated.environment.secrets[key_secret_name] = creds.secret_access_key
-    if creds.expiration and task_isolation(updated.container_profile, updated.egress_policy).reaches_controller:
-        updated.environment.secrets[COREWEAVE_KEY_EXPIRATION_SECRET_NAME] = creds.expiration
-    return updated
+    return updated, creds
 
 
 def launch_job(
@@ -1175,7 +1173,7 @@ def launch_job(
     _validate_launch_capacity(dependencies, request, launch)
 
     request = _inject_resource_constraints(request)
-    request = _provision_storage_credentials(dependencies, request, launch)
+    request, credentials = _provision_storage_credentials(dependencies, request, launch)
     plan = _plan_launch(dependencies, request, launch)
     if plan.disposition == SubmitDisposition.LOCAL:
         _resolve_egress(dependencies, request, launch)
@@ -1217,7 +1215,7 @@ def launch_job(
             plan.pinned_peer_id,
             launch.submitting_user,
         )
-    return _insert_local_job(dependencies, request, launch, band)
+    return _insert_local_job(dependencies, request, launch, band, credentials)
 
 
 def mint_openbao_token(
@@ -1228,7 +1226,7 @@ def mint_openbao_token(
     """Mint a fresh 5-minute OpenBao workload-identity JWT for the calling task's job."""
     del request, ctx
     identity = require_identity()
-    job_id = require_active_task_attempt(dependencies.db, identity)
+    job_id = require_active_task_attempt(dependencies.db, identity).job_id
     if (
         dependencies.auth.jwt_manager is None
         or not dependencies.auth.openbao_api_addr

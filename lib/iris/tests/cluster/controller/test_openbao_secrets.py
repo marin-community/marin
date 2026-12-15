@@ -4,20 +4,16 @@
 """Tests for OpenBao task secrets using Iris workload-identity JWTs."""
 
 import json
-import os
 import stat
 import threading
 import urllib.parse
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import botocore.session
 import pytest
-from botocore.exceptions import CredentialRetrievalError
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from finelog.client import LogClient
@@ -977,8 +973,6 @@ def test_fetch_secrets_entrypoint_mints_jwt_fetches_merges_and_revokes(
         merge_dir.mkdir()
         (merge_dir / "CW_KEY_ID").write_text("broker-cw-key", encoding="utf-8")
         (merge_dir / "CW_KEY_SECRET").write_text("broker-cw-secret", encoding="utf-8")
-        expiration = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
-        (merge_dir / "CW_KEY_EXPIRATION").write_text(expiration, encoding="utf-8")
         out_dir = tmp_path / "secrets"
 
         env = fetch_and_materialize_task_secrets(
@@ -996,15 +990,6 @@ def test_fetch_secrets_entrypoint_mints_jwt_fetches_merges_and_revokes(
         assert env["AWS_SHARED_CREDENTIALS_FILE"] == str(out_dir / ".aws-credentials")
         assert env["AWS_CONFIG_FILE"] == str(out_dir / ".aws-credentials")
         assert fake_bao.revoked == ["hvs.ephemeral-task-token"]
-
-        # The broker key has expired, so the profile asks the controller for a new key instead of
-        # serving the delivered one. Without a task token, that request cannot start.
-        for name in [name for name in os.environ if name.startswith(("AWS_", "IRIS_"))]:
-            monkeypatch.delenv(name)
-        for name, value in env.items():
-            monkeypatch.setenv(name, value)
-        with pytest.raises(CredentialRetrievalError, match="IRIS_TASK_TOKEN must be set"):
-            botocore.session.Session().get_credentials()
     finally:
         fake_bao.close()
         db.close()

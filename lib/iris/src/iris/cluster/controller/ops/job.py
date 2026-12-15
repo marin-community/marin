@@ -126,8 +126,8 @@ def submit(
     ts: Timestamp,
     priority_band: int,
     submitting_user: str | None = None,
-) -> None:
-    """Insert the job row and expand its tasks. Caller owns the transaction.
+) -> Timestamp:
+    """Insert the job and its tasks and return the effective submission time.
 
     ``priority_band`` must already be resolved — see :func:`resolve_priority_band`.
     ``submitting_user`` is the authenticated principal for a root submission; a
@@ -160,6 +160,7 @@ def submit(
             error=inserted.validation_error,
         )
     )
+    return Timestamp.from_ms(inserted.effective_submission_ms)
 
 
 def insert_job_and_config(

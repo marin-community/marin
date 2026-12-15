@@ -10,7 +10,6 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import botocore.session
@@ -43,8 +42,8 @@ from iris.cluster.controller.codec import reconstruct_launch_job_request
 from iris.cluster.controller.dashboard import ControllerDashboard
 from iris.cluster.controller.endpoint_service import EndpointServiceImpl
 from iris.cluster.controller.service import ControllerServiceImpl
-from iris.cluster.controller.storage_creds import MINT_FAILURE_HOLD, StorageCredentialMinter, TaskKeyCache
-from iris.cluster.secrets import task_credential_helper
+from iris.cluster.controller.storage_creds import MINT_FAILURE_HOLD, TaskKeyCache
+from iris.cluster.secrets import AWS_TASK_PROFILE, task_storage_profile
 from iris.cluster.types import JobName, WorkerId
 from iris.managed_thread import ThreadContainer
 from iris.rpc import controller_pb2, job_pb2
@@ -54,7 +53,7 @@ from iris.testing.controller import (
     dispatch_task,
     make_job_request,
     make_worker_metadata,
-    query_task,
+    query_attempt,
     query_tasks_for_job,
     register_worker,
     transition_task,
@@ -62,7 +61,6 @@ from iris.testing.controller import (
 from iris.testing.journeys.world import ManualClock
 from rigging.credentials import ClientCredentials
 from rigging.cw_oidc import DEFAULT_K8S_SA_TOKEN_PATH, TemporaryS3Credentials
-from rigging.secrets import secret_file_contents, secret_file_environment
 from rigging.server_auth import VerifiedIdentity, identity_scope
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
@@ -84,7 +82,8 @@ class _MintCall:
 class _RecordingMinter:
     """Fake storage-credential minter at the external OpenBao/CoreWeave boundary."""
 
-    def __init__(self, *, session_token: str | None = "cw-sess-tok") -> None:
+    def __init__(self, *outcomes: Duration | Exception, session_token: str | None = "cw-sess-tok") -> None:
+        self._outcomes = outcomes
         self.calls: list[_MintCall] = []
         self._session_token = session_token
 
@@ -114,48 +113,21 @@ class _RecordingMinter:
                 sa_token_path=sa_token_path,
             )
         )
+        if self._outcomes:
+            index = len(self.calls) - 1
+            outcome = self._outcomes[index]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return TemporaryS3Credentials(
+                access_key_id=f"AKIA-{index}",
+                secret_access_key=f"secret-{index}",
+                expiration=Timestamp.now().add(outcome).as_formatted_date(),
+            )
         return TemporaryS3Credentials(
             access_key_id=f"AKIA-{oidc_role}",
             secret_access_key=f"secret-{oidc_role}-{duration_seconds}",
-            expiration="2026-12-07T22:00:00Z",
+            expiration="2099-01-01T00:00:00Z",
             session_token=self._session_token,
-        )
-
-
-class _ExpiringMinter:
-    """Fake minter whose n-th key is ``AKIA-n`` and expires ``outcomes[n]`` after it is minted.
-
-    An exception in ``outcomes`` is raised in place of that key.
-    """
-
-    def __init__(self, *outcomes: timedelta | Exception) -> None:
-        self._outcomes = outcomes
-        self.minted = 0
-        self.thread_names: list[str] = []
-
-    def __call__(
-        self,
-        oidc_role: str,
-        *,
-        bao_addr: str = "",
-        bao_token: str | None = None,
-        k8s_role: str | None = None,
-        k8s_mount: str = "kubernetes",
-        cw_endpoint: str = "https://api.coreweave.com",
-        cw_org_id: str = "208261",
-        duration_seconds: int = 3600,
-        sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH,
-    ) -> TemporaryS3Credentials:
-        index = self.minted
-        self.minted += 1
-        self.thread_names.append(threading.current_thread().name)
-        outcome = self._outcomes[index]
-        if isinstance(outcome, Exception):
-            raise outcome
-        return TemporaryS3Credentials(
-            access_key_id=f"AKIA-{index}",
-            secret_access_key=f"secret-{index}",
-            expiration=(datetime.now(UTC) + outcome).isoformat(),
         )
 
 
@@ -181,7 +153,7 @@ def _make_service(
     tmp_path: Path,
     *,
     broker: StorageCredentialsBrokerConfig | None,
-    minter: StorageCredentialMinter | None = None,
+    minter: _RecordingMinter | None = None,
 ):
     auth = create_controller_auth(
         AuthConfig(
@@ -203,23 +175,22 @@ def _make_service(
     return service, auth
 
 
-def _submit_job(service: ControllerServiceImpl, job_name: str) -> JobName:
+def _start_attempts(
+    state: ControllerTestState, service: ControllerServiceImpl, job_name: str, replicas: int
+) -> list[tuple[JobName, str]]:
     job_id = JobName.from_wire(job_name)
     with identity_scope(VerifiedIdentity(user_id=job_id.user, role=DEFAULT_USER_ROLE)):
-        service.launch_job(make_job_request(job_name), None)
-    return job_id
+        service.launch_job(make_job_request(job_name, replicas=replicas), None)
+    worker_id = register_worker(state, "storage-creds-worker", "127.0.0.1:1", make_worker_metadata())
+    attempts = []
+    for task in query_tasks_for_job(state, job_id):
+        dispatch_task(state, task, WorkerId(worker_id))
+        attempts.append((job_id, query_attempt(state, task.task_id, 0).attempt_uid))
+    return attempts
 
 
 def _start_attempt(state: ControllerTestState, service: ControllerServiceImpl, job_name: str) -> tuple[JobName, str]:
-    """Submit ``job_name``, run its task, and return the job and the running attempt's uid."""
-    job_id = _submit_job(service, job_name)
-    worker_id = register_worker(state, "storage-creds-worker", "127.0.0.1:1", make_worker_metadata())
-    task = query_tasks_for_job(state, job_id)[0]
-    dispatch_task(state, task, WorkerId(worker_id))
-    with state._db.read_snapshot() as snapshot:
-        attempt_uid = reads.attempt_uid_for(snapshot, task.task_id, query_task(state, task.task_id).current_attempt_id)
-    assert attempt_uid is not None
-    return job_id, attempt_uid
+    return _start_attempts(state, service, job_name, replicas=1)[0]
 
 
 @contextmanager
@@ -294,7 +265,7 @@ def test_mint_storage_credentials_uses_default_role_for_permitted_callers(
 
     assert resp.access_key_id == "AKIA-cw-task-user"
     assert resp.secret_access_key == "secret-cw-task-user-3600"
-    assert resp.expiration == "2026-12-07T22:00:00Z"
+    assert resp.expiration == "2099-01-01T00:00:00Z"
     assert resp.session_token == "cw-sess-tok"
     assert minter.calls == [
         _MintCall(
@@ -506,7 +477,7 @@ def test_mint_storage_credentials_connect_endpoint_enforces_token_roles(
     assert ok_resp.json() == {
         "accessKeyId": "AKIA-cw-task-belay",
         "secretAccessKey": "secret-cw-task-belay-1800",
-        "expiration": "2026-12-07T22:00:00Z",
+        "expiration": "2099-01-01T00:00:00Z",
         "sessionToken": "cw-sess-tok",
     }
 
@@ -568,7 +539,7 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
         "Version": 1,
         "AccessKeyId": "AKIA-cw-task-belay",
         "SecretAccessKey": "secret-cw-task-belay-1800",
-        "Expiration": "2026-12-07T22:00:00Z",
+        "Expiration": "2099-01-01T00:00:00Z",
         "SessionToken": "cw-sess-tok",
     }
 
@@ -595,12 +566,7 @@ def test_launch_job_auto_mints_storage_creds_and_strips_caller_cw_keys(
         ),
         resources=job_pb2.ResourceSpecProto(cpu_millicores=1000, memory_bytes=1024**3),
         environment=job_pb2.EnvironmentConfig(
-            secrets={
-                "CW_KEY_ID": "static-caller-key",
-                "CW_KEY_SECRET": "static-caller-secret",
-                "CW_KEY_EXPIRATION": "2030-01-01T00:00:00Z",
-                "HF_TOKEN": "hf-1",
-            },
+            secrets={"CW_KEY_ID": "static-caller-key", "CW_KEY_SECRET": "static-caller-secret", "HF_TOKEN": "hf-1"},
             env_vars={"KEEP": "yes"},
         ),
         replicas=1,
@@ -620,7 +586,6 @@ def test_launch_job_auto_mints_storage_creds_and_strips_caller_cw_keys(
     stored = reconstruct_launch_job_request(job_row, workdir_files={})
     assert stored.environment.secrets["CW_KEY_ID"] == "AKIA-cw-task-user"
     assert stored.environment.secrets["CW_KEY_SECRET"] == "secret-cw-task-user-43200"
-    assert stored.environment.secrets["CW_KEY_EXPIRATION"] == "2026-12-07T22:00:00Z"
     assert stored.environment.secrets["HF_TOKEN"] == "hf-1"
     assert dict(stored.environment.env_vars) == {"KEEP": "yes"}
 
@@ -665,70 +630,29 @@ def _refresh_task_key(service: ControllerServiceImpl, job_id: JobName, attempt_u
         return service.mint_storage_credentials(request, None).access_key_id
 
 
-def test_launch_job_without_a_broker_keeps_the_delivered_key_but_not_its_expiration(
-    state,
-    mock_controller,
-    log_client,
-    tmp_path: Path,
+def test_tasks_share_the_launch_key_and_renew_once_for_each_submission(
+    state, mock_controller, log_client, tmp_path, monkeypatch
 ) -> None:
-    # A job that the hub forwards to a spoke without a broker. The spoke cannot replace the key.
-    service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=None)
-    req = make_job_request("/alice/forwarded")
-    req.environment.secrets.update(
-        {"CW_KEY_ID": "hub-key", "CW_KEY_SECRET": "hub-secret", "CW_KEY_EXPIRATION": "2026-12-07T22:00:00Z"}
-    )
-
-    with identity_scope(VerifiedIdentity(user_id="alice", role=DEFAULT_USER_ROLE)):
-        service.launch_job(req, None)
-
-    with state._db.read_snapshot() as q:
-        job_row = reads.get_job_detail(q, JobName.from_wire("/alice/forwarded"))
-    assert job_row is not None
-    secrets = dict(reconstruct_launch_job_request(job_row, workdir_files={}).environment.secrets)
-    assert secrets == {"CW_KEY_ID": "hub-key", "CW_KEY_SECRET": "hub-secret"}
-
-
-def test_launch_job_gives_no_key_expiration_to_tasks_that_cannot_reach_the_controller(
-    state,
-    mock_controller,
-    log_client,
-    tmp_path: Path,
-) -> None:
-    minter = _RecordingMinter()
+    clock = ManualClock()
+    monkeypatch.setattr(Timestamp, "now", classmethod(lambda cls: clock.now()))
+    ttl = Duration.from_hours(12)
+    minter = _RecordingMinter(ttl, TimeoutError("OpenBao timed out"), ttl, ttl)
     service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
-    req = make_job_request("/alice/internet-only")
-    req.egress_policy = job_pb2.EGRESS_POLICY_INTERNET
+    first, second = _start_attempts(state, service, "/alice/train", replicas=2)
+    assert _refresh_task_key(service, *first) == "AKIA-0"
 
-    with identity_scope(VerifiedIdentity(user_id="alice", role=DEFAULT_USER_ROLE)):
-        service.launch_job(req, None)
+    clock.advance(Duration.from_minutes(710).to_seconds())
+    # The launch key remains valid during a temporary outage.
+    assert _refresh_task_key(service, *second) == "AKIA-0"
+    clock.advance(MINT_FAILURE_HOLD.to_seconds())
+    assert _refresh_task_key(service, *first) == "AKIA-2"
+    assert _refresh_task_key(service, *second) == "AKIA-2"
 
-    with state._db.read_snapshot() as q:
-        job_row = reads.get_job_detail(q, JobName.from_wire("/alice/internet-only"))
-    assert job_row is not None
-    secrets = reconstruct_launch_job_request(job_row, workdir_files={}).environment.secrets
-    assert secrets["CW_KEY_ID"] == "AKIA-cw-task-user"
-    assert "CW_KEY_EXPIRATION" not in secrets
-
-
-def test_tasks_of_a_job_share_a_new_key_until_it_nears_expiry(
-    state,
-    mock_controller,
-    log_client,
-    tmp_path: Path,
-) -> None:
-    # Keys 0 and 3 are minted at launch. Key 1 expires too soon to be shared.
-    minter = _ExpiringMinter(
-        timedelta(hours=12), timedelta(minutes=25), timedelta(hours=12), timedelta(hours=12), timedelta(hours=12)
-    )
-    service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
-
-    def refresh(job_id: JobName, attempt_uid: str) -> str:
-        return _refresh_task_key(service, job_id, attempt_uid)
-
-    first_job = _start_attempt(state, service, "/alice/first")
-    assert [refresh(*first_job) for _ in range(3)] == ["AKIA-1", "AKIA-2", "AKIA-2"]
-    second_job = _start_attempt(state, service, "/alice/second")
-    assert refresh(*second_job) == "AKIA-4"
+    job_id, _ = first
+    for index in range(2):
+        transition_task(state, job_id.task(index), job_pb2.TASK_STATE_SUCCEEDED)
+    replacement = _start_attempt(state, service, "/alice/train")
+    assert _refresh_task_key(service, *replacement) == "AKIA-3"
 
 
 def test_task_aws_profile_gets_a_new_key_from_the_controller_before_the_delivered_key_expires(
@@ -739,28 +663,18 @@ def test_task_aws_profile_gets_a_new_key_from_the_controller_before_the_delivere
     unused_tcp_port: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    minter = _ExpiringMinter(timedelta(minutes=5), timedelta(hours=12))
+    minter = _RecordingMinter(Duration.from_minutes(5), Duration.from_hours(12))
     service, auth = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
     assert auth.jwt_manager is not None
     job_id, attempt_uid = _start_attempt(state, service, "/alice/long-run")
-    with state._db.read_snapshot() as q:
-        job_row = reads.get_job_detail(q, job_id)
-    assert job_row is not None
-    delivered = dict(reconstruct_launch_job_request(job_row, workdir_files={}).environment.secrets)
-    secrets_dir = tmp_path / "secrets"
-    secrets_dir.mkdir()
-    for name, content in secret_file_contents(
-        delivered, directory=secrets_dir, credential_helper=task_credential_helper()
-    ).items():
-        (secrets_dir / name).write_text(content)
+    for name, content in task_storage_profile(tmp_path).items():
+        (tmp_path / name).write_text(content)
     for name in [name for name in os.environ if name.startswith("AWS_")]:
         monkeypatch.delenv(name)
-    for name, value in secret_file_environment(delivered, directory=secrets_dir).items():
-        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / AWS_TASK_PROFILE))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / AWS_TASK_PROFILE))
     monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", f"http://127.0.0.1:{unused_tcp_port}")
     monkeypatch.setenv("IRIS_TASK_TOKEN", auth.jwt_manager.create_task_token(job_id, attempt_uid))
-    # The helper keeps its failure marker in the temporary directory.
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
 
     dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
     server = uvicorn.Server(
@@ -776,10 +690,7 @@ def test_task_aws_profile_gets_a_new_key_from_the_controller_before_the_delivere
     finally:
         threads.stop()
 
-    assert delivered["CW_KEY_ID"] == "AKIA-0"
     assert (credentials.access_key, credentials.secret_key) == ("AKIA-1", "secret-1")
-    # The refresh ran in the storage credentials pool, not in the ordinary RPC handler pool.
-    assert minter.thread_names[1].startswith("rpc-storage-creds")
 
 
 def test_tasks_waiting_on_a_slow_failed_mint_get_its_error_without_minting_again(
@@ -788,7 +699,7 @@ def test_tasks_waiting_on_a_slow_failed_mint_get_its_error_without_minting_again
     clock = ManualClock()
     monkeypatch.setattr(Timestamp, "now", classmethod(lambda cls: clock.now()))
     cache = TaskKeyCache()
-    job_id = JobName.from_wire("/alice/broker-outage")
+    submission = reads.JobSubmission(JobName.from_wire("/alice/broker-outage"), clock.now(), "alice")
     minting = threading.Event()
     release = threading.Event()
     mints: list[int] = []
@@ -802,9 +713,9 @@ def test_tasks_waiting_on_a_slow_failed_mint_get_its_error_without_minting_again
         raise ConnectError(Code.INTERNAL, "OpenBao timed out")
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        first = pool.submit(cache.get_or_mint, job_id, slow_failing_mint)
+        first = pool.submit(cache.get_or_mint, submission, slow_failing_mint)
         assert minting.wait(timeout=10)
-        waiters = [pool.submit(cache.get_or_mint, job_id, slow_failing_mint) for _ in range(7)]
+        waiters = [pool.submit(cache.get_or_mint, submission, slow_failing_mint) for _ in range(7)]
         release.set()
         for request in [first, *waiters]:
             with pytest.raises(ConnectError) as error:

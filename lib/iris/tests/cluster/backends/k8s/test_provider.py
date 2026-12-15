@@ -100,19 +100,27 @@ def test_sync_applies_pods_for_tasks_to_run(provider, k8s):
     assert result == []
 
 
-@pytest.mark.parametrize("profile", [job_pb2.CONTAINER_PROFILE_DEFAULT, job_pb2.CONTAINER_PROFILE_SANDBOX])
-def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile):
+@pytest.mark.parametrize(
+    ("profile", "egress", "broker"),
+    [
+        (job_pb2.CONTAINER_PROFILE_DEFAULT, job_pb2.EGRESS_POLICY_CLUSTER, False),
+        (job_pb2.CONTAINER_PROFILE_DEFAULT, job_pb2.EGRESS_POLICY_INTERNET, True),
+        (job_pb2.CONTAINER_PROFILE_SANDBOX, job_pb2.EGRESS_POLICY_NONE, True),
+    ],
+)
+def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile, egress, broker):
     provider = K8sTaskProvider(
         descriptor=k8s_backend_descriptor(),
         kubectl=k8s,
-        pods=pod_config(task_outputs=TaskOutputPolicy()),
+        pods=pod_config(
+            task_outputs=TaskOutputPolicy(), controller_address="http://controller", storage_broker_enabled=broker
+        ),
         cluster_scan_interval=0.0,
     )
     req = make_run_req("/test-user/job/0", attempt_uid="abcdef0123456789")
     req.container_profile = profile
-    req.egress_policy = (
-        job_pb2.EGRESS_POLICY_NONE if profile == job_pb2.CONTAINER_PROFILE_SANDBOX else job_pb2.EGRESS_POLICY_UNSPECIFIED
-    )
+    req.egress_policy = egress
+    req.task_token = "task-token"
     req.environment.secrets.update({"custom": "submitted-hf-value", "another": "submitted-api-value"})
     req.environment.secrets.update({"CW_KEY_ID": "personal-key", "CW_KEY_SECRET": "personal-secret"})
     req.environment.env_vars.update({"FLAG": "keep", "HF_TOKEN": "explicit-env"})
@@ -126,13 +134,15 @@ def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile
         assert env["FLAG"] == "keep"
         assert env["RIGGING_SECRETS_DIR"] == "/run/rigging/secrets"
         assert env["HF_TOKEN"] == "explicit-env"
+        assert env["AWS_CONFIG_FILE"] == env["AWS_SHARED_CREDENTIALS_FILE"] == "/run/rigging/secrets/.aws-credentials"
         volume = next(v for v in pod["spec"]["volumes"] if v["name"] == "job-secrets")
         secret_name = volume["secret"]["secretName"]
         assert not any(v.get("secret", {}).get("secretName") == "iris-storage-secrets" for v in pod["spec"]["volumes"])
         secret = k8s.get_json(K8sResource.SECRETS, secret_name)
         assert base64.b64decode(secret["data"]["custom"]).decode() == "submitted-hf-value"
+        assert ".aws-credential-refresh.py" not in secret["data"]
         assert secret["metadata"]["ownerReferences"][0]["uid"] == pod["metadata"]["uid"]
-        if profile != job_pb2.CONTAINER_PROFILE_SANDBOX:
+        if egress == job_pb2.EGRESS_POLICY_CLUSTER:
             uploader = next(c for c in pod["spec"]["containers"] if c["name"] == "output-uploader")
             mount = next(m for m in uploader["volumeMounts"] if m["name"] == "job-storage-secrets")
             projection = next(v["secret"] for v in pod["spec"]["volumes"] if v["name"] == mount["name"])
@@ -169,6 +179,55 @@ def test_submitted_credentials_use_attempt_secret_and_are_collected(k8s, profile
         assert k8s.get_json(K8sResource.SECRETS, secret_name) is None
     finally:
         provider.close()
+
+
+@pytest.mark.parametrize("openbao", [False, True])
+def test_task_and_output_uploader_use_separate_storage_profiles(k8s, openbao):
+    provider = K8sTaskProvider(
+        descriptor=k8s_backend_descriptor(),
+        kubectl=k8s,
+        pods=pod_config(
+            task_outputs=TaskOutputPolicy(),
+            controller_address="http://controller",
+            storage_broker_enabled=True,
+            logship_image="iris:latest",
+        ),
+        cluster_scan_interval=0.0,
+    )
+    req = make_run_req("/alice/train/0", attempt_uid="abcdef0123456789")
+    req.task_token = "task-token"
+    req.environment.secrets.update({"CW_KEY_ID": "launch-key", "CW_KEY_SECRET": "secret"})
+    if openbao:
+        req.environment.secret_refs.append("secret/tasks/users/alice/hf")
+    try:
+        assert provider.sync(make_batch(tasks_to_run=[req])) == []
+        spec = k8s.list_json(K8sResource.PODS)[0]["spec"]
+        secret = k8s.list_json(K8sResource.SECRETS)[0]["data"]
+    finally:
+        provider.close()
+
+    def storage_files(container):
+        mount = next(m for m in container["volumeMounts"] if m["mountPath"] == "/run/rigging/storage-secrets")
+        volume = next(v for v in spec["volumes"] if v["name"] == mount["name"])
+        return {item["path"]: base64.b64decode(secret[item["key"]]).decode() for item in volume["secret"]["items"]}
+
+    task = spec["containers"][0]
+    env = {entry["name"]: entry.get("value") for entry in task["env"]}
+    assert (
+        env["AWS_CONFIG_FILE"] == env["AWS_SHARED_CREDENTIALS_FILE"] == "/run/rigging/storage-secrets/.aws-credentials"
+    )
+    files = storage_files(task)
+    profile = ConfigParser(interpolation=None)
+    profile.read_string(files[".aws-credentials"])
+    command = profile["default"]["credential_process"]
+    assert command == "python3 -I /run/rigging/storage-secrets/.aws-credential-refresh.py"
+    assert "task-token" not in files[".aws-credential-refresh.py"]
+
+    uploader = next(c for c in spec["containers"] if c["name"] == "output-uploader")
+    assert "IRIS_TASK_TOKEN" not in {entry["name"] for entry in uploader["env"]}
+    files = storage_files(uploader)
+    assert set(files) == {".aws-credentials", ".aws-credential-process.json"}
+    assert json.loads(files[".aws-credential-process.json"])["AccessKeyId"] == "launch-key"
 
 
 def test_redispatch_finishes_credential_delivery_after_pod_creation(provider, k8s):

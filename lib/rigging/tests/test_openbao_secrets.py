@@ -396,16 +396,11 @@ def test_forwarded_secrets_excludes_openbao_managed_names_while_preserving_base_
     materialize_secrets_to_dir(
         {"HF_TOKEN": "hf_from_openbao", "WANDB_API_KEY": "wandb_from_openbao"},
         output_dir=out_dir,
-        base_secrets={
-            "CW_KEY_ID": "broker-id",
-            "CW_KEY_SECRET": "broker-secret",
-            "CW_KEY_EXPIRATION": "2099-01-01T00:00:00Z",
-        },
+        base_secrets={"CW_KEY_ID": "broker-id", "CW_KEY_SECRET": "broker-secret"},
         file_mode=0o440,
     )
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(out_dir))
     monkeypatch.setenv("HF_TOKEN", "stale_env_hf")
     monkeypatch.setenv("WANDB_API_KEY", "stale_env_wandb")
 
-    # The child's controller sets CW_KEY_EXPIRATION only for a key that it mints itself.
     assert forwarded_secrets() == {"CW_KEY_ID": "broker-id", "CW_KEY_SECRET": "broker-secret"}

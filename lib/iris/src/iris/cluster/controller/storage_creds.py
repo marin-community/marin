@@ -21,17 +21,17 @@ from iris.cluster.config import StorageCredentialsBrokerConfig
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import TASK_ROLE
 from iris.cluster.controller.db import ControllerDB
-from iris.cluster.s3_credential_refresh import REFRESH_MARGIN
+from iris.cluster.controller.lru_cache import LRUCache
 from iris.cluster.types import JobName, is_task_finished
 from iris.rpc import controller_pb2
 from iris.rpc.auth import AuthzAction, authorize
 
 logger = logging.getLogger(__name__)
 
-# A cached key goes to a task only with more time left than the task's own refresh margin.
-TASK_KEY_REUSE_MARGIN = Duration.from_seconds(REFRESH_MARGIN.total_seconds()) + Duration.from_minutes(10)
-# After a failed mint, the job's requests get the same error for this long, and do not mint again.
+# Renew before the SDK's advisory refresh window.
+TASK_KEY_REUSE_MARGIN = Duration.from_minutes(30)
 MINT_FAILURE_HOLD = Duration.from_seconds(30)
+_MAX_CACHED_JOBS = 16384
 
 
 class StorageCredentialMinter(Protocol):
@@ -52,75 +52,59 @@ class StorageCredentialMinter(Protocol):
     ) -> TemporaryS3Credentials: ...
 
 
-@dataclass(frozen=True)
-class _CachedKey:
-    credentials: TemporaryS3Credentials
-    expires_at: Timestamp
-
-
-@dataclass(frozen=True)
-class _MintFailure:
-    code: Code
-    message: str
-    until: Timestamp
+def _valid_at(credentials: TemporaryS3Credentials, at: Timestamp) -> bool:
+    try:
+        return datetime.fromisoformat(credentials.expiration).timestamp() > at.epoch_seconds()
+    except ValueError:
+        # A key without a usable expiration cannot serve a renewable profile.
+        return False
 
 
 @dataclass
 class _JobKey:
+    credentials: TemporaryS3Credentials | None = None
+    retry_at: Timestamp | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
-    key: _CachedKey | None = None
-    failure: _MintFailure | None = None
 
-    def unused(self, now: Timestamp) -> bool:
-        """Return True when no request is in progress and the entry holds no live key or failure."""
-        if self.lock.locked():
-            return False
-        key_expired = self.key is None or self.key.expires_at <= now
-        failure_expired = self.failure is None or self.failure.until <= now
-        return key_expired and failure_expired
+    def renew(self, mint: Callable[[], TemporaryS3Credentials]) -> None:
+        try:
+            credentials = mint()
+        except ConnectError as error:
+            if error.code != Code.INTERNAL:
+                raise
+        else:
+            if _valid_at(credentials, Timestamp.now()):
+                self.credentials = credentials
+                self.retry_at = None
+                return
+            logger.warning("CoreWeave returned a key without a valid expiration")
+        # Start the hold after the broker call. A slow call can take longer than the hold.
+        self.retry_at = Timestamp.now().add(MINT_FAILURE_HOLD)
 
 
 class TaskKeyCache:
-    """Share one minted CoreWeave S3 key among the tasks of a job.
-
-    The tasks of a job start with the same key, so they all ask for a new key at
-    about the same time. The first request mints the key, and the other requests
-    wait for it. They use that key until it is within ``TASK_KEY_REUSE_MARGIN``
-    of expiry. When the mint fails, the waiting requests and the requests of the
-    next ``MINT_FAILURE_HOLD`` get the same error, without a new mint.
-    """
+    """Share one key per submission. A cache miss after eviction or restart mints a new key."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._jobs: dict[JobName, _JobKey] = {}
+        self._jobs: LRUCache[reads.JobSubmission, _JobKey] = LRUCache(_MAX_CACHED_JOBS)
 
-    def get_or_mint(self, job_id: JobName, mint: Callable[[], TemporaryS3Credentials]) -> TemporaryS3Credentials:
-        with self._lock:
-            entry = self._jobs.setdefault(job_id, _JobKey())
+    def seed(self, job: reads.JobSubmission, credentials: TemporaryS3Credentials) -> None:
+        self._jobs.put(job, _JobKey(credentials))
+
+    def get_or_mint(
+        self, job: reads.JobSubmission, mint: Callable[[], TemporaryS3Credentials]
+    ) -> TemporaryS3Credentials:
+        entry = self._jobs.put(job, _JobKey())
         with entry.lock:
             now = Timestamp.now()
-            if entry.key is not None and now.add(TASK_KEY_REUSE_MARGIN) < entry.key.expires_at:
-                return entry.key.credentials
-            if entry.failure is not None and now < entry.failure.until:
-                raise ConnectError(entry.failure.code, entry.failure.message)
-            try:
-                minted = mint()
-            except ConnectError as error:
-                # The hold starts when the mint fails, so a mint that fails slowly still holds its error.
-                entry.failure = _MintFailure(error.code, error.message, Timestamp.now().add(MINT_FAILURE_HOLD))
-                raise
-            entry.failure = None
-            # A key without an expiration cannot be checked for reuse, so it is not kept.
-            entry.key = _CachedKey(minted, _expires_at(minted.expiration)) if minted.expiration else None
-        with self._lock:
-            for unused_job in [job for job, other in self._jobs.items() if other.unused(now)]:
-                del self._jobs[unused_job]
-        return minted
-
-
-def _expires_at(expiration: str) -> Timestamp:
-    """Parse the RFC 3339 expiration that CoreWeave returns."""
-    return Timestamp.from_seconds(datetime.fromisoformat(expiration).timestamp())
+            if entry.credentials and _valid_at(entry.credentials, now.add(TASK_KEY_REUSE_MARGIN)):
+                return entry.credentials
+            if entry.retry_at is None or now >= entry.retry_at:
+                entry.renew(mint)
+            # A slow mint can outlast the previous key.
+            if entry.credentials and _valid_at(entry.credentials, Timestamp.now()):
+                return entry.credentials
+            raise ConnectError(Code.INTERNAL, "Storage credential renewal temporarily unavailable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,13 +115,6 @@ class StorageCredsDependencies:
     task_keys: TaskKeyCache = field(default_factory=TaskKeyCache)
 
 
-def broker_configured(dependencies: StorageCredsDependencies | None) -> bool:
-    """Return True when the storage credential broker has OpenBao auth configured."""
-    if dependencies is None or dependencies.broker is None:
-        return False
-    return bool(dependencies.broker.openbao_addr and dependencies.broker.k8s_auth_role)
-
-
 def mint_storage_credentials_for_user(
     dependencies: StorageCredsDependencies,
     *,
@@ -146,7 +123,7 @@ def mint_storage_credentials_for_user(
 ) -> TemporaryS3Credentials:
     """Mint short-lived CoreWeave S3 credentials for ``user_id`` via OpenBao OIDC."""
     broker = dependencies.broker
-    if broker is None or not broker.openbao_addr or not broker.k8s_auth_role:
+    if broker is None or not broker.configured:
         raise ConnectError(
             Code.FAILED_PRECONDITION,
             "Storage credentials broker is not configured on this controller",
@@ -178,7 +155,7 @@ def mint_storage_credentials_for_user(
         raise ConnectError(Code.INTERNAL, f"Failed to mint storage credentials: {exc}") from exc
 
 
-def require_active_task_attempt(db: ControllerDB, identity: VerifiedIdentity) -> JobName:
+def require_active_task_attempt(db: ControllerDB, identity: VerifiedIdentity) -> reads.JobSubmission:
     """Refuse a task token unless the attempt it names is active and belongs to its job.
 
     Task tokens stay valid for 30 days and cannot be revoked, and a finished job's
@@ -195,13 +172,13 @@ def require_active_task_attempt(db: ControllerDB, identity: VerifiedIdentity) ->
     except ValueError as error:
         raise ConnectError(Code.INVALID_ARGUMENT, f"Invalid task token job_id: {error}") from None
     with db.read_snapshot() as snapshot:
-        attempt = reads.attempt_task_and_state_for_uid(snapshot, identity.attempt_uid)
-    if attempt is None or is_task_finished(attempt[1]) or attempt[0].parent != job_id:
+        attempt = reads.attempt_submission_and_state(snapshot, identity.attempt_uid)
+    if attempt is None or is_task_finished(attempt[1]) or attempt[0].job_id != job_id:
         raise ConnectError(
             Code.PERMISSION_DENIED,
             f"attempt {identity.attempt_uid} is not active for job {job_id}",
         )
-    return job_id
+    return attempt[0]
 
 
 def mint_storage_credentials(
@@ -217,18 +194,16 @@ def mint_storage_credentials(
     if identity.audience is not None:
         raise ConnectError(Code.PERMISSION_DENIED, "endpoint-scoped token cannot mint storage credentials")
 
+    job = require_active_task_attempt(dependencies.db, identity) if identity.role == TASK_ROLE else None
+
     def mint() -> TemporaryS3Credentials:
         return mint_storage_credentials_for_user(
             dependencies,
-            user_id=identity.user_id,
+            user_id=job.submitting_user if job else identity.user_id,
             duration_seconds=request.duration_seconds,
         )
 
-    if identity.role == TASK_ROLE:
-        job_id = require_active_task_attempt(dependencies.db, identity)
-        creds = dependencies.task_keys.get_or_mint(job_id, mint) if request.duration_seconds == 0 else mint()
-    else:
-        creds = mint()
+    creds = dependencies.task_keys.get_or_mint(job, mint) if job and request.duration_seconds == 0 else mint()
     return controller_pb2.Controller.MintStorageCredentialsResponse(
         access_key_id=creds.access_key_id,
         secret_access_key=creds.secret_access_key,

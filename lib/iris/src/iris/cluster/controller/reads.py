@@ -1154,14 +1154,25 @@ def attempt_uid_for(tx: Tx, task_id: JobName, attempt_id: int) -> AttemptUid | N
     return AttemptUid(row.attempt_uid) if row is not None else None
 
 
-def attempt_task_and_state_for_uid(tx: Tx, attempt_uid: str) -> tuple[JobName, int] | None:
-    """Return ``(task_id, state)`` for ``attempt_uid``, or ``None`` when no such attempt exists."""
+@dataclass(frozen=True, slots=True)
+class JobSubmission:
+    job_id: JobName
+    submitted_at: Timestamp
+    submitting_user: str
+
+
+def attempt_submission_and_state(tx: Tx, attempt_uid: str) -> tuple[JobSubmission, int] | None:
+    """Read the attempt state and its original submitter in one snapshot."""
     row = tx.execute(
-        select(task_attempts_table.c.task_id, task_attempts_table.c.state).where(
-            task_attempts_table.c.attempt_uid == attempt_uid
+        select(
+            jobs_table.c.job_id, jobs_table.c.submitted_at_ms, jobs_table.c.submitting_user, task_attempts_table.c.state
         )
+        .select_from(task_attempts_table.join(tasks_table).join(jobs_table))
+        .where(task_attempts_table.c.attempt_uid == attempt_uid)
     ).first()
-    return (row.task_id, int(row.state)) if row is not None else None
+    if row is None:
+        return None
+    return JobSubmission(row.job_id, row.submitted_at_ms, row.submitting_user), int(row.state)
 
 
 def attempt_uids_for(tx: Tx, keys: Sequence[tuple[JobName, int]]) -> dict[tuple[JobName, int], AttemptUid]:

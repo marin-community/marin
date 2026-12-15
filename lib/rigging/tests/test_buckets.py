@@ -238,7 +238,9 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
             )
         )
         helper = secrets_dir / "helper.py"
-        helper.write_text(f"from pathlib import Path\nprint(Path({str(creds_json)!r}).read_text())\n")
+        # The SDK can execute the helper only after the first filesystem lookup.
+        (secrets_dir / "CW_KEY_ID").write_text("launch-key")
+        (secrets_dir / "CW_KEY_SECRET").write_text("launch-secret")
         aws_creds = secrets_dir / AWS_CREDENTIALS_FILENAME
         aws_creds.write_text(f"[default]\ncredential_process = {sys.executable} {helper}\n")
 
@@ -258,6 +260,7 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
         s3fs.S3FileSystem.clear_instance_cache()
 
         fs, path = filesystem_for("s3://marin-cw/data/shard.bin")
+        helper.write_text(f"from pathlib import Path\nprint(Path({str(creds_json)!r}).read_text())\n")
         boto_client = botocore.session.get_session().create_client(
             "s3",
             endpoint_url=f"http://127.0.0.1:{port}",
