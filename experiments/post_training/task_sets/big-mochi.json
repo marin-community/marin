@@ -43,7 +43,7 @@
     }
   ],
   "family_limits": {
-    "calibforge": 1283,
+    "calibforge": 1256,
     "if_calendar": 5582,
     "ifeval": 9937,
     "polaris": 48057,
@@ -59,12 +59,12 @@
     {
       "agentic": true,
       "family": "calibforge",
-      "format": "lowered",
+      "format": "task_spec",
       "license": "other",
-      "rows": 1347,
-      "sha256": "66d65427ee699f449204539177ce6f3b84bb0792c335dfd0bbd28e807e2cfaa8",
-      "uri": "hf://datasets/open-athena/calibforge-v3-agent-machine-repair-20261207-v1@473d244ce76980bdab0fedc5d467f411858bccc8/tasks.parquet",
-      "version": "2026.12.07.1"
+      "rows": 1319,
+      "sha256": "ed1332ebdaa13b3d682c54ba0ac6ee0ec112ae002d870034f27a979de649536c",
+      "uri": "hf://datasets/open-athena/calibforge-v4-rebuilt-taskcompendium-20261209@a5e771f4f12357b67cfafda4759e3977af516fba/tasks.parquet",
+      "version": "2026.12.15.4"
     },
     {
       "agentic": false,
@@ -85,12 +85,21 @@
       "sha256": "3fdf6c3b050cf74a92913e54b2f39e9c1b35521627341f5e1701152479077e56",
       "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v11-20261209-v1@e30b2811d1e6f0a3a1a83bce45476d485f802612/tasks.parquet",
       "version": "2026.12.09.1"
+    },
+    {
+      "agentic": false,
+      "family": "stem_mcqa_rima",
+      "format": "task_spec",
+      "license": "cc-by-4.0",
+      "rows": 2061,
+      "sha256": "e4b44938e9b6de79721c046c1b8553ca287118c285c2e8c09decb4ef03cf439d",
+      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr2-stem-mcqa-rima-20261213-v1@8f0dd9fff863edca06abc7110a837bab446d0936/tasks.parquet",
+      "version": "2026.12.13.1"
     }
   ],
   "seed": 20261207,
   "sources": {
     "AllenAI:rlvr_ifeval": "ifeval",
-    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new": "stem_mcqa_rima",
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
   "validation_per_family": 1
