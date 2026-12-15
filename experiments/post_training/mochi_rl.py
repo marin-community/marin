@@ -316,7 +316,7 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
 
 _CALIBFORGE_FAMILY = "calibforge"
 # Families whose rows may download dependencies during setup before the actor goes offline.
-_ONLINE_SETUP_FAMILIES = (_CALIBFORGE_FAMILY, "curriculum_easy")
+_ONLINE_SETUP_FAMILIES = (_CALIBFORGE_FAMILY,)
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
 _BIG_MOCHI_GROUPS = {
     _CALIBFORGE_FAMILY: 6,
