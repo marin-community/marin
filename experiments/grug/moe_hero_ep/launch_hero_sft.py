@@ -93,6 +93,8 @@ logger = logging.getLogger(__name__)
 SFT_WANDB_PROJECT = "marin_moe_sft"
 # CoreWeave copies of gs://marin-us-central2/grug_sft/stores/full-ab-packed-2026.09.29.json, the 10.05 stores.
 SFT_STORES_MANIFEST = Path(__file__).with_name("hero_sft_stores_2026_09_29.json")
+# The 10.05 stores with the #12738 data fixes: built by `experiments/sft_new_mix/exp12738_mochi_sft_stores.py`.
+SFT_STORES_MANIFEST_2026_12_08 = Path(__file__).with_name("hero_sft_stores_2026_12_08.json")
 SFT_TOKENIZER = SFT_MIX_TOKENIZER
 # The 10.05 run's 64,000-sequence mixture blocks, rounded up to whole training steps.
 SFT_TARGET_BLOCK_SIZE = 64_000
@@ -164,10 +166,6 @@ class SftMixturePlan:
     @property
     def replay_fraction(self) -> float:
         return 1.0 - self.sft_sequences / self.run_sequences
-
-    @property
-    def decay_steps(self) -> int:
-        return _sft_decay_steps(self.steps)
 
 
 def _sft_decay_steps(updates: int) -> int:
@@ -399,13 +397,17 @@ def build_sft_run(
     checkpoints: Literal["periodic", "final", "none"] = "periodic",
     prepared_data: PreparedData | None = None,
     updates: int | None = None,
+    stores_manifest: Path = SFT_STORES_MANIFEST,
+    expert_bank_lr_multiplier: float = 1.0,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
-    ``stop_after_steps`` bounds a smoke test to that many updates of the full one-epoch schedule.
+    ``stop_after_steps`` bounds a smoke test to that many updates of the schedule, keeping its horizon.
+    ``stores_manifest`` lists the SFT stores of the Harrier store plan.
+    ``updates`` sets the optimizer horizon and decay. On the Harrier store plan it trains the first
+    ``updates`` of the one-epoch mixture; unset, it trains the whole epoch.
     ``prepared_data`` replaces the Harrier store plan with a published LM data manifest. A manifest
-    defines no epoch, so ``updates`` is then required and sets the optimizer horizon and decay; the
-    mixture clock starts at ``start_step``.
+    defines no epoch, so ``updates`` is then required; the mixture clock starts at ``start_step``.
     ``checkpoint_root`` puts every checkpoint, permanent ones included, below one lifecycle-managed prefix.
     ``checkpoints`` selects periodic saves, a single final save, or training without checkpoint writes.
     ``eval_every`` counts absolute steps, so the first eval lands on the first multiple after ``start_step``;
@@ -413,10 +415,11 @@ def build_sft_run(
     expert capacity; with a frozen bias, SFT data overflows the hero's 1.5. ``shadow_experts`` takes each EP
     group's most-loaded experts out of that capacity. ``expert_placement`` renumbers the
     routed experts of ``initialize_from`` so each capacity block carries a similar load.
+    ``expert_bank_lr_multiplier`` scales ``muon_lr`` for the scanned routed expert banks only.
     """
     allocation = sft_resources(dp_racks)
-    if (prepared_data is None) != (updates is None):
-        raise ValueError("prepared_data and updates must be set together")
+    if prepared_data is not None and updates is None:
+        raise ValueError("prepared_data defines no epoch, so it requires updates")
     if prepared_data is not None and replay_fraction != 0:
         raise ValueError("prepared_data carries its own mixture, so replay_fraction must be 0")
     if prepared_data is not None and prepared_data.tokenizer != SFT_TOKENIZER:
@@ -437,17 +440,18 @@ def build_sft_run(
         )
     batch_size = hero_rack_batch_size(model.max_seq_len) * dp_racks
     if prepared_data is None:
-        stores = load_sft_stores()
+        stores = load_sft_stores(stores_manifest)
         plan = plan_sft_mixture(stores, batch_size=batch_size, replay_fraction=replay_fraction)
-        updates = plan.steps
-        decay_steps = plan.decay_steps
-    else:
-        assert updates is not None
-        decay_steps = _sft_decay_steps(updates)
+        if updates is None:
+            updates = plan.steps
+        elif not 0 < updates <= plan.steps:
+            raise ValueError(f"updates={updates} must be within the {plan.steps}-update epoch")
+    assert updates is not None
+    decay_steps = _sft_decay_steps(updates)
     num_train_steps = start_step + updates
     stop_step = num_train_steps if stop_after_steps is None else start_step + stop_after_steps
     if stop_step > num_train_steps:
-        raise ValueError(f"stop_after_steps={stop_after_steps} is past the {updates}-step epoch")
+        raise ValueError(f"stop_after_steps={stop_after_steps} is past the {updates}-update schedule")
 
     # The restored optimizer state comes from the hero's pretraining recipe, which fixes beta2 and epsilon.
     _, pretrain_optimizer = build_hero_configs(
@@ -464,6 +468,7 @@ def build_sft_run(
         weight_decay=0.0,
         gate_router_weight_decay=0.0,
         schedule_extension=None,
+        expert_bank_lr_multiplier=expert_bank_lr_multiplier,
     )
     batch_axes = validated_batch_axis_size(
         device_count=HERO_RACK_GPUS * dp_racks,
@@ -504,7 +509,7 @@ def build_sft_run(
         run_id,
         updates,
         batch_size,
-        prepared_data.step.name if prepared_data is not None else str(SFT_STORES_MANIFEST),
+        prepared_data.step.name if prepared_data is not None else stores_manifest.name,
         decay_steps,
         router_bias_mode.value,
         capacity_factor,
@@ -543,7 +548,7 @@ def build_sft_run(
                     "moe",
                     "hero",
                     "sft",
-                    "full-ab-2026.09.29",
+                    _stores_tag(stores_manifest),
                     f"racks-{dp_racks}",
                     f"router-bias-{router_bias_mode.value}",
                     f"capacity-{capacity_factor:g}",
@@ -620,6 +625,14 @@ def build_sft_run(
         deps=data_deps,
         runtime_args={"train_resources": train_resources},
     )
+
+
+def _stores_tag(manifest: Path) -> str:
+    """W&B tag of a store manifest: ``hero_sft_stores_2026_09_29.json`` is ``full-ab-2026.09.29``."""
+    date = manifest.stem.removeprefix("hero_sft_stores_")
+    if date == manifest.stem:
+        raise ValueError(f"store manifest {manifest.name} is not named hero_sft_stores_<date>.json")
+    return f"full-ab-{date.replace('_', '.')}"
 
 
 def _placement_label(placement: ExpertPlacement) -> str:

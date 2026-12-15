@@ -312,7 +312,10 @@ def test_mochi_sft_exports_the_planned_final_checkpoint_for_skyrl(tmp_path, monk
     assert model.resolve(context).uri == hf.as_uri()
     manifest = hf / "export-manifest.json"
     completed = manifest.read_bytes()
-    assert json.loads(completed)["execution"]["read_host_budget_bytes"] == 384 * 1024**3
+    read_host_budget_bytes = json.loads(completed)["execution"]["read_host_budget_bytes"]
+    assert read_host_budget_bytes == 384 * 1024**3
+    # The step binds the read budget outside its stored config, so a direct call passes it.
+    config = {**config, "read_host_budget_bytes": read_host_budget_bytes}
     sft_recipe._export_final_sft(**config)
     assert manifest.read_bytes() == completed
     with pytest.raises(FileExistsError, match="differs from the selected checkpoint"):
