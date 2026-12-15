@@ -5,11 +5,11 @@
 
 import json
 import sys
+from unittest.mock import patch
 
 
 def main(repo_root: str) -> None:
     sys.path.insert(0, repo_root)
-    sys.modules["marinskyrl"] = None
     from vendor.skyrl.marinskyrl.model_manifest import (  # noqa: PLC0415 - isolate the vendor import first
         ModelManifest,
         ModelManifestFile,
@@ -25,4 +25,5 @@ def main(repo_root: str) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    with patch.dict(sys.modules, {"marinskyrl": None}):
+        main(sys.argv[1])
