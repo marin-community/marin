@@ -189,20 +189,21 @@ def build_safetensors_weight_index(
     return (json.dumps(index, indent=2, sort_keys=True) + "\n").encode()
 
 
-def build_model_manifest(
+def model_manifest_from_entries(
     files: tuple[ModelManifestFile, ...],
     model_id: str | None,
     revision: str | None,
     *,
     tokenizer_mode: Literal["embedded", "policy"] = "embedded",
+    source: str = "model manifest",
 ) -> ModelManifest:
     """Validate manifest entries and bind them to an immutable identity."""
-    return ModelManifest(
-        model_id=model_id,
-        revision=revision,
-        tokenizer_mode=tokenizer_mode,
-        identity=_manifest_identity(model_id, revision, files, tokenizer_mode),
-        files=files,
+    return ModelManifest.from_mapping(
+        dict(
+            model_id=model_id, revision=revision, tokenizer_mode=tokenizer_mode, files=files,
+            identity=_manifest_identity(model_id, revision, files, tokenizer_mode),
+        ),
+        source,
     )
 
 
@@ -242,8 +243,6 @@ def snapshot_model_manifest(
         paths = {snapshot / validate_model_file_path(name) for name in model_files}
     shards = sorted(path for path in paths if path.parent == snapshot and path.suffix == ".safetensors")
     paths.add(_ensure_weight_index(snapshot, shards))
-    names = {path.relative_to(snapshot).as_posix() for path in paths}
-    validate_model_file_names(names, str(snapshot), tokenizer_mode)
     files = tuple(
         ModelManifestFile(
             path=path.relative_to(snapshot).as_posix(),
@@ -252,11 +251,12 @@ def snapshot_model_manifest(
         )
         for path in sorted(paths)
     )
-    return build_model_manifest(
+    return model_manifest_from_entries(
         files,
         model_id,
         revision,
         tokenizer_mode=tokenizer_mode,
+        source=str(snapshot),
     )
 
 

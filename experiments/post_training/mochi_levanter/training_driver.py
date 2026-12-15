@@ -11,13 +11,12 @@ from pathlib import Path
 
 import numpy as np
 import ray
-from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, learner_attempt_root
+from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, learner_attempt_root, learner_checkpoint_path
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import RayTeardownOwner
 from omegaconf import DictConfig, OmegaConf
-from skyrl_train.checkpoint_listing import best_checkpoint_step, cleanup_old_checkpoints, periodic_checkpoint_steps
+from skyrl_train.checkpoint_listing import cleanup_old_checkpoints
 from skyrl_train.entrypoints.main_base import TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT, BasePPOExp, run_ray_driver
-from skyrl_train.hf_export import protected_hf_export_steps
 from skyrl_train.io import io
 from skyrl_train.telemetry import critical_phase
 from skyrl_train.trainer import RayPPOTrainer
@@ -218,7 +217,7 @@ class MochiTrainer(RayPPOTrainer):
             raise RuntimeError(f"Refusing to replace a committed checkpoint at step {self.global_step}")
         root = learner_attempt_root(policy_save_dir, self.cfg.runtime.attempt_id)
         checkpoint = self.policy_model.save(root)
-        if checkpoint != join_resource_path(root, f"step-{self.global_step}"):
+        if checkpoint != learner_checkpoint_path(policy_save_dir, self.cfg.runtime.attempt_id, self.global_step):
             raise RuntimeError(f"Checkpoint version mismatch at {checkpoint}")
 
     def _finish_policy_checkpoint(self) -> None:
@@ -231,22 +230,17 @@ class MochiTrainer(RayPPOTrainer):
         # SkyRL restores the writer's identity from the saved trainer state before this hook.
         if self._resume_checkpoint is None:
             raise RuntimeError("Missing writer attempt for the native checkpoint")
-        root = learner_attempt_root(policy_ckpt_dir, self._resume_checkpoint.attempt_id)
-        path = join_resource_path(root, f"step-{global_step}")
+        path = learner_checkpoint_path(policy_ckpt_dir, self._resume_checkpoint.attempt_id, global_step)
         if self.policy_model.restore(path) != global_step:
             raise RuntimeError(f"Restored version mismatch at {path}")
 
     def _cleanup_old_checkpoints(self, step: int) -> None:
         # The native checkpoint is shared S3 storage, so no per-host deletion RPCs are needed.
         trainer = self.cfg.trainer
-        if trainer.max_ckpts_to_keep <= 0:
-            return
-        root = trainer.ckpt_path
-        protected = protected_hf_export_steps(root)
-        if best := best_checkpoint_step(root):
-            protected.add(best)
-        protected.update(periodic_checkpoint_steps(root, trainer.get("checkpoint_keep_every"), step))
-        cleanup_old_checkpoints(root, trainer.max_ckpts_to_keep, protected, latest_step=step)
+        if trainer.max_ckpts_to_keep >= 0:
+            cleanup_old_checkpoints(
+                trainer.ckpt_path, trainer.max_ckpts_to_keep, self._protected_checkpoint_steps(step), latest_step=step
+            )
 
     async def _teardown_model_workers(self) -> None:
         try:

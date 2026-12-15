@@ -4,7 +4,6 @@
 import dataclasses
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from threading import Lock
@@ -273,10 +272,10 @@ def test_mochi_sft_exports_the_planned_final_checkpoint_for_skyrl(tmp_path, monk
     tokenizer.add_tokens([f"token-{i}" for i in range(len(tokenizer), native.model.vocab_size)])
     tokenizer.save_pretrained(tokenizer_source)
 
-    def download_tokenizer(repo_id, *, revision, local_dir, **kwargs):
+    def download_tokenizer(repo_id, *, revision, **kwargs):
         assert repo_id == "marin-community/marin-tokenizer-tools"
         assert revision == MOCHI_SFT.tokenizer_revision
-        shutil.copytree(tokenizer_source, local_dir, dirs_exist_ok=True)
+        return str(tokenizer_source)
 
     monkeypatch.setattr(upload_hf, "snapshot_download", download_tokenizer)
     monkeypatch.setattr(sft_recipe, "sft_model_config", lambda *_: native.model)

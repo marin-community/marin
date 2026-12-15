@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import re
+import shutil
 import struct
 import time
 from collections.abc import Callable
@@ -21,7 +22,7 @@ from typing import BinaryIO
 import draccus
 from huggingface_hub import CommitInfo, CommitOperationAdd, HfApi, RepoFile, hf_hub_download, snapshot_download
 from huggingface_hub.errors import HfHubHTTPError
-from levanter.compat.hf_export import HFShardRecord
+from levanter.compat.hf_export import HFShardRecord, write_export_json
 from levanter.compat.hf_generation_config import export_generation_config, write_generation_config
 from levanter.tokenizers import load_tokenizer
 from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
@@ -31,7 +32,7 @@ from rigging.log_setup import configure_logging
 from rigging.secrets import require_secret
 from rigging.timing import ExponentialBackoff, RateLimiter
 
-from experiments.grug.moe_hero_ep.ops.export_cpu import CpuExportConfig
+from experiments.grug.moe_hero_ep.ops.export_cpu import CpuExportConfig, export
 from experiments.grug.moe_hero_ep.ops.export_metadata import (
     EXPORT_VERSION,
     INDEX_FILENAME,
@@ -41,6 +42,8 @@ from experiments.grug.moe_hero_ep.ops.export_metadata import (
     export_identity,
 )
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
+from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
+from vendor.skyrl.marinskyrl.model_manifest import ModelManifestFile, model_manifest_from_entries
 
 logger = logging.getLogger(__name__)
 UPLOAD_REQUEST_FILENAME = "hf-upload-request.json"
@@ -430,13 +433,15 @@ def _commit_shards(
 
 def write_tokenizer_metadata(metadata: Path, *, repo_id: str, revision: str, token: str | None = None) -> None:
     """Write the pinned tokenizer files and generation settings for a Hero export."""
-    snapshot_download(
-        repo_id,
-        revision=revision,
-        token=token,
-        local_dir=metadata,
-        allow_patterns=["tokenizer*", "special_tokens_map.json", "added_tokens.json", "chat_template*"],
-    )
+    with TemporaryDirectory() as cache:
+        snapshot = snapshot_download(
+            repo_id,
+            revision=revision,
+            token=token,
+            cache_dir=cache,
+            allow_patterns=["tokenizer*", "special_tokens_map.json", "added_tokens.json", "chat_template*"],
+        )
+        shutil.copytree(snapshot, metadata, dirs_exist_ok=True)
     tokenizer = load_tokenizer(str(metadata))
     write_generation_config(
         str(metadata),
@@ -446,6 +451,30 @@ def write_tokenizer_metadata(metadata: Path, *, repo_id: str, revision: str, tok
             sampling_defaults=MARIN_GENERATION_CONFIG_DEFAULTS,
         ),
     )
+
+
+def export_portable_hf(
+    config: CpuExportConfig, *, tokenizer_uri: str, tokenizer_revision: str, publish_manifest: bool = False
+) -> None:
+    root = StoragePath(config.destination)
+    names = ["config.json", INDEX_FILENAME]
+    with TemporaryDirectory() as directory:
+        metadata = Path(directory)
+        write_tokenizer_metadata(metadata, repo_id=tokenizer_uri, revision=tokenizer_revision)
+        export(config, accept_completed=True)
+        for path in sorted(metadata.rglob("*")):
+            if path.is_file():
+                name = path.relative_to(metadata).as_posix()
+                (root / name).upload_from(str(path))
+                names.append(name)
+    if publish_manifest:
+        shards = json.loads((root / MANIFEST_FILENAME).read_text())["shards"]
+        entries = [ModelManifestFile(path=s["filename"], size=s["bytes"], sha256=s["sha256"]) for s in shards]
+        for name in names:
+            data = (root / name).read_bytes()
+            entries.append(ModelManifestFile(path=name, size=len(data), sha256=hashlib.sha256(data).hexdigest()))
+        manifest = model_manifest_from_entries(tuple(entries), None, None, source=str(root))
+        write_export_json(root / MODEL_MANIFEST_FILENAME, manifest.model_dump(mode="json"))
 
 
 def _complete_upload(

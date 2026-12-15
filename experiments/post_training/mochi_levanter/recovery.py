@@ -34,8 +34,9 @@ from experiments.grug.moe_hero_ep.train import GrugTrainState
 from experiments.post_training.mochi_levanter.initialization import MOCHI_MODEL
 from experiments.post_training.mochi_levanter.learner import LearnerConfig, initialize_learner
 from experiments.post_training.mochi_levanter.replay import PackedBatch
+from vendor.skyrl.marinskyrl.checkpoint_paths import learner_checkpoint_path
 
-LEARNER_CHECKPOINT_FORMAT = "mochi-learner-v1"
+_FORMAT = "mochi-learner-v1"
 _STAGE_BYTES = 512 * 1024**2
 # Four learners share a host with Ray. Each has a pinned optimizer and
 # activation arena. Keep staging small even after a long series of updates.
@@ -87,10 +88,13 @@ def state_digest(state: GrugTrainState) -> str:
     return hashlib.sha256(process_allgather(local)).hexdigest()
 
 
+def learner_model_identity(model: GrugModelConfig) -> dict[str, str]:
+    return {"format": _FORMAT, "model": digest(draccus.encode(model))}
+
+
 def _contract(model: GrugModelConfig, mesh: Mesh, provenance: Mapping[str, str]) -> dict:
     return {
-        "format": LEARNER_CHECKPOINT_FORMAT,
-        "model": digest(draccus.encode(model)),
+        **learner_model_identity(model),
         "mesh": dict(mesh.shape),
         "processes": jax.process_count(),
         "provenance": dict(provenance),
@@ -100,7 +104,7 @@ def _contract(model: GrugModelConfig, mesh: Mesh, provenance: Mapping[str, str])
 def save_learner(root: str, state: GrugTrainState, *, provenance: Mapping[str, str]) -> str:
     """Commit one learner version. Include input and training configuration identities in provenance."""
     step = int(state.step)
-    path = StoragePath(root) / f"step-{step}"
+    path = StoragePath(learner_checkpoint_path(root, None, step))
     if path.exists():
         raise FileExistsError(f"Refusing to overwrite learner checkpoint {path}")
     contract = _contract(state.params.config, state.params.output_proj.sharding.mesh, provenance)
@@ -141,7 +145,9 @@ def restore_learner(
     """Load one concrete checkpoint and verify its version, provenance and every state shard."""
     metadata = load_checkpoint_metadata(path)
     step = metadata["step"]
-    if StoragePath(path).name != f"step-{step}" or metadata["learner"] != _contract(model_config, mesh, provenance):
+    if StoragePath(path).name != StoragePath(learner_checkpoint_path("", None, step)).name or metadata[
+        "learner"
+    ] != _contract(model_config, mesh, provenance):
         raise ValueError(f"Checkpoint path or learner provenance mismatch at {path}")
     with jax.set_mesh(mesh):
         template = _restore_template(model_config, config, mesh)

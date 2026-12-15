@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import pytest
 import numpy as np
-import torch
 from safetensors.numpy import save
 from omegaconf import OmegaConf, open_dict
 
@@ -370,6 +369,22 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
     document["artifacts"].update(
         checkpoint_root=str(checkpoints), export_root=str(stock), resolved_config_uri=str(run_output / "resolved.yaml")
     )
+    if outcome == "levanter":
+        document["runtime"].update(profile="levanter", entrypoint="experiments.post_training.mochi_levanter.training_driver")
+        document["skyrl"]["entrypoint"] = "levanter_train"
+        document["skyrl"]["trainer"]["strategy"] = "levanter"
+        document["iris"]["allocation"].update(num_nodes=2, gpus_per_node=4)
+        document["skyrl"]["trainer"]["placement"].update(colocate_all=False, policy_num_gpus_per_node=4)
+        document["skyrl"]["generator"].update(
+            weight_sync_transport="expert_block",
+            expert_block_sync={"verify": True},
+            num_inference_engines=1,
+            inference_engine_data_parallel_size=4,
+            inference_engine_expert_parallel_size=4,
+            engine_init_kwargs={"moe_backend": "triton"},
+        )
+        document["run"]["index"] = {"source_revision": "a" * 40}
+        document["inputs"]["model"]["tokenizer_revision"] = "b" * 40
     training = tmp_path / "training.json"
     training.write_text(json.dumps(document))
     root = run_output / "checkpoint-scores" / document["run"]["attempt_id"]
@@ -384,19 +399,21 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         lease.parent.mkdir()
         lease.write_text('{"worker_id":"abandoned","timestamp":0}')
     if outcome == "levanter":
-        config.skyrl.trainer.strategy = "levanter"
-        config.run.index = {"source_revision": "a" * 40}
-        config.inputs.model.tokenizer_revision = "b" * 40
+        import torch
+
         saved = OmegaConf.create({"trainer": {"strategy": "levanter"}, "runtime": {"attempt_id": "saved-writer"}})
         torch.save({"global_step": 17, "config": saved}, Path(checkpoint) / "trainer_state.pt")
 
         def submit(*, entrypoint, environment, **_):
-            assert entrypoint.command[-12:] == [
+            assert entrypoint.command == [
+                "python", "-m", "experiments.post_training.mochi_levanter.checkpoint_export",
                 "--checkpoint", f"{checkpoint}/policy/attempt-saved-writer/step-17",
                 "--destination", str(policy), "--step", "17", "--revision", "a" * 40,
                 "--tokenizer-uri", str(config.inputs.model.tokenizer_uri), "--tokenizer-revision", "b" * 40,
             ]
             assert environment.env_vars == {"JAX_PLATFORMS": "cpu"}
+            setup = environment.to_proto().setup_scripts[0]
+            assert "--package marin-core" in setup and "--extra cpu" in setup and "--extra dedup" in setup
 
             def wait(**_):
                 assert protected_hf_export_steps(str(checkpoints)) == {17}
@@ -409,7 +426,6 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         def submission_client(*_):
             yield SimpleNamespace(submit=submit), None
 
-        monkeypatch.setattr(export_hf_checkpoint, "load_launch_config", lambda _: config)
         monkeypatch.setattr(export_hf_checkpoint, "submission_client", submission_client)
 
     def child_export(command, *, stdout):

@@ -1,5 +1,6 @@
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from typing import NotRequired, TypedDict
 
 from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX
 from marinskyrl.resource_locator import join_resource_path, validate_replayable_model_reference
@@ -9,6 +10,22 @@ HF_EXPORT_REQUEST_SCHEMA_VERSION = 1
 TRAINER_STATE_FILENAME = "trainer_state.pt"
 DEFAULT_HF_EXPORT_TIMEOUT = 7200
 DEFAULT_HF_HUB_REVISION = "main"
+
+
+class TrainerCheckpointState(TypedDict):
+    config: DictConfig
+    global_step: NotRequired[int]
+    ftpo_stopped: NotRequired[bool]
+    distillation_scored_tokens_total: NotRequired[int]
+    domain_gradient_balance_state: NotRequired[dict]
+
+
+def read_trainer_state(checkpoint_path: str) -> TrainerCheckpointState:
+    import torch  # noqa: PLC0415 - keep launcher imports Torch-free
+    from skyrl_train.io import io  # noqa: PLC0415 - keep export schema independent of storage clients
+
+    with io.open_file(join_resource_path(checkpoint_path, TRAINER_STATE_FILENAME), "rb") as source:
+        return torch.load(source, map_location="cpu", weights_only=False)
 
 
 class ExportFailed(RuntimeError):

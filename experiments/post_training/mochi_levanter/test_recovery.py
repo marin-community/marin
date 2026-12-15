@@ -3,15 +3,19 @@
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
+import equinox as eqx
 import jax
 import numpy as np
 import pytest
+from click.testing import CliRunner
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.devices import use_test_devices
 from safetensors import safe_open
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, Transformer
+from experiments.grug.moe_hero_ep.ops import upload_hf
 from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
 from experiments.post_training.mochi_levanter import checkpoint_export
 from experiments.post_training.mochi_levanter.debug_node import copy_learner
@@ -30,8 +34,6 @@ from experiments.post_training.mochi_levanter.recovery import (
     state_digest,
 )
 from experiments.post_training.mochi_levanter.replay import ReplayRow, pack_replay
-from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
-from vendor.skyrl.marinskyrl.model_manifest import ModelManifest
 
 pytestmark = [pytest.mark.multidevice, pytest.mark.timeout(180)]
 
@@ -85,6 +87,14 @@ def checkpoint(tmp_path):
             state = initialize_learner(model, learner)
             update = make_update(learner).lower(state, placed).compile()
             state, _ = update(state, placed)
+            router_bias = state.params.stacked_blocks.stacked.mlp.router_bias
+            distinct_bias = 0.1234567 * np.arange(1, router_bias.size + 1, dtype=np.float32).reshape(router_bias.shape)
+            params = eqx.tree_at(
+                lambda params: params.stacked_blocks.stacked.mlp.router_bias,
+                state.params,
+                jax.device_put(distinct_bias, router_bias.sharding),
+            )
+            state = replace(state, params=params)
             path = save_learner(str(tmp_path), state, provenance=provenance)
             # Use a different policy signal for the batch admitted after the save.
             next_batch = placed._replace(advantages=-placed.advantages)
@@ -92,30 +102,60 @@ def checkpoint(tmp_path):
 
 
 def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
+    skyrl = Path(__file__).resolve().parents[3] / "vendor" / "skyrl"
+    monkeypatch.syspath_prepend(str(skyrl))
+    monkeypatch.syspath_prepend(str(skyrl / "skyrl-train"))
+    from skyrl_train.hf_model_io import verify_completed_hf_model_export  # noqa: PLC0415 - load the vendored verifier
+
     check, state, _, _ = checkpoint
     destination = tmp_path / "hf"
 
     def tokenizer_metadata(directory, **_):
         (directory / "tokenizer.json").write_text("{}")
+        (directory / "tokenizer_config.json").write_text("{}")
         (directory / "generation_config.json").write_text('{"temperature":0.6,"top_p":0.95}')
 
-    monkeypatch.setattr(checkpoint_export, "write_tokenizer_metadata", tokenizer_metadata)
-    options = dict(
-        step=1, revision="a" * 40, tokenizer_uri="tokenizer", tokenizer_revision="b" * 40, model=state.params.config
+    monkeypatch.setattr(upload_hf, "write_tokenizer_metadata", tokenizer_metadata)
+    monkeypatch.setattr(checkpoint_export, "MOCHI_MODEL", state.params.config)
+    argv = (
+        "--checkpoint",
+        check.path,
+        "--destination",
+        str(destination),
+        "--step",
+        "1",
+        "--revision",
+        "a" * 40,
+        "--tokenizer-uri",
+        "tokenizer",
+        "--tokenizer-revision",
+        "b" * 40,
     )
-    checkpoint_export.export_checkpoint(check.path, str(destination), **options)
-    checkpoint_export.export_checkpoint(check.path, str(destination), **options)
+    for _ in range(2):
+        result = CliRunner().invoke(checkpoint_export.main, argv)
+        assert result.exit_code == 0, result.exception
     index = json.loads((destination / "model.safetensors.index.json").read_text())["weight_map"]
     key = "model.embed_tokens.weight"
     with safe_open(destination / index[key], framework="flax") as shard:
         np.testing.assert_array_equal(shard.get_tensor(key), state.params.token_embed.astype("bfloat16"))
-    key = "model.layers.0.mlp.router.bias"
-    with safe_open(destination / index[key], framework="flax") as shard:
-        bias = shard.get_tensor(key)
-        assert bias.dtype == np.float32
-        np.testing.assert_array_equal(bias, state.params.stacked_blocks.stacked.mlp.router_bias[0])
-    manifest = ModelManifest.model_validate_json((destination / MODEL_MANIFEST_FILENAME).read_text())
-    assert set(index.values()) <= {entry.path for entry in manifest.files}
+    for layer, expected in enumerate(state.params.stacked_blocks.stacked.mlp.router_bias):
+        key = f"model.layers.{layer}.mlp.router.bias"
+        with safe_open(destination / index[key], framework="flax") as shard:
+            bias = shard.get_tensor(key)
+            np.testing.assert_array_equal(bias, expected)
+            assert bias.dtype == np.float32
+    verify_completed_hf_model_export(str(destination))
+    wrong_step = tmp_path / "wrong-step"
+    with pytest.raises(ValueError, match="model at step 2"):
+        checkpoint_export.export_checkpoint(
+            check.path,
+            str(wrong_step),
+            step=2,
+            revision="a" * 40,
+            tokenizer_uri="tokenizer",
+            tokenizer_revision="b" * 40,
+        )
+    assert not wrong_step.exists()
 
 
 def test_ppo_continues_bitwise_from_committed_offloaded_state(checkpoint, tmp_path):

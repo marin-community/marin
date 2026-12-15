@@ -5,6 +5,9 @@ from __future__ import annotations
 import shlex
 from enum import StrEnum
 
+from rigging.redaction import is_credential_env_var
+from rigging.secrets import get_secret, list_secret_names
+
 
 MARINSKYRL_TASK_ROOT = "/app/vendor/skyrl"
 CHECKPOINT_EXPORT_ENTRYPOINT = "skyrl_train.entrypoints.checkpoint_export"
@@ -45,3 +48,15 @@ def runtime_profile_for_strategy(
 def task_setup_command(profile: RuntimeProfile) -> str:
     """Return the Iris setup invocation for the selected frozen profile."""
     return shlex.join(("bash", f"{MARINSKYRL_TASK_ROOT}/cloud/iris/setup_task_runtime.sh", profile.value))
+
+
+def forward_environment(names: tuple[str, ...], secrets: dict[str, str]) -> dict[str, str]:
+    variables = {}
+    mounted = list_secret_names()
+    for name in names:
+        value = get_secret(name)
+        if value is None:
+            raise ValueError(f"Missing forwarded environment variables: {name}")
+        target = secrets if name in mounted or name in secrets or is_credential_env_var(name, value) else variables
+        target[name] = value
+    return variables
