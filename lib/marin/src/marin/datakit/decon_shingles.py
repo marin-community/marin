@@ -23,6 +23,11 @@ eval's questions. A training text poses a question when the two share at least `
 remaining shingle set, and both keep at least ``MIN_SHINGLES``. Dividing by the smaller set keeps the score high when
 either side adds text: answer options on the eval side, an answer-format sentence on the training side.
 
+Stock phrasing below the template cut ("let x, y and z be positive real numbers", "find the maximum value of") can
+still fill half of a short question, so a pair must also share ``MIN_WEIGHTED_OVERLAP`` of the smaller side's weight
+when each shingle weighs one over the number of the source's texts that hold it. Phrases that many training texts
+share then count little, and the problem's own wording counts in full.
+
 Every text of a source is compared with every question in memory, so the stage suits post-training sources (SFT
 conversations, RL tasks), not pretraining corpora.
 """
@@ -45,12 +50,16 @@ from marin.datakit.decon_tables import write_frame
 from marin.datakit.normalize import NormalizedData
 
 # Bump when the shingles, the template rule or the overlap rule change; every shingle score re-runs.
-SHINGLE_RULE_VERSION = 2
+SHINGLE_RULE_VERSION = 3
 # Five-token shingles with numbered names find 183 of 226 hand-labelled IMO-AnswerBench restatements where eight-token
 # shingles without names find 88, at the same overlap and a similar count of hand-labelled false flags (#13095).
 SHINGLE_TOKENS = 5
 MIN_SHINGLES = 8
 MIN_OVERLAP = 0.5
+# On the Polaris tasks of the big-mochi mix this condition flags 123 tasks instead of 227 and raises read precision from
+# 0.32 to 0.61; it misses 58 of 150 flagged hand-labelled NuminaMath rewrites of SuperGPQA questions, which NuminaMath
+# repeats with other numbers (#13172).
+MIN_WEIGHTED_OVERLAP = 0.25
 TEMPLATE_COUNT = 5
 TEMPLATE_SHARE = 0.005
 # Item-table questions longer than this (Uncheatable documents, reference files) are read up to it.
@@ -193,6 +202,10 @@ def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]
     owners = np.repeat(np.arange(len(texts)), text_sizes)
     order = np.argsort(hashes, kind="stable")
     hashes, owners = hashes[order], owners[order]
+    # Each shingle weighs one over the number of texts that hold it.
+    _, holder_counts = np.unique(hashes, return_counts=True)
+    weights = np.repeat(1.0 / holder_counts, holder_counts)
+    text_weights = np.bincount(owners, weights=weights, minlength=len(texts))
     pairs = []
     for (eval_name, item_id), value in zip(questions.keys, question_values, strict=True):
         if len(value) < MIN_SHINGLES:
@@ -202,9 +215,14 @@ def posed_pairs(questions: QuestionShingles, texts: Sequence[str]) -> list[Pair]
         if not held.any():
             continue
         holders = np.concatenate([owners[start:end] for start, end in zip(starts[held], ends[held], strict=True)])
-        candidates, shared = np.unique(holders, return_counts=True)
+        holder_weights = np.concatenate(
+            [weights[start:end] for start, end in zip(starts[held], ends[held], strict=True)]
+        )
+        candidates, slots, shared = np.unique(holders, return_inverse=True, return_counts=True)
         overlap = shared / np.minimum(text_sizes[candidates], len(value))
-        posed = (text_sizes[candidates] >= MIN_SHINGLES) & (overlap >= MIN_OVERLAP)
+        question_weight = (len(value) - held.sum()) + (1.0 / (ends[held] - starts[held])).sum()
+        weighted = np.bincount(slots, weights=holder_weights) / np.minimum(text_weights[candidates], question_weight)
+        posed = (text_sizes[candidates] >= MIN_SHINGLES) & (overlap >= MIN_OVERLAP) & (weighted >= MIN_WEIGHTED_OVERLAP)
         pairs.extend(
             Pair(int(index), eval_name, item_id, float(score))
             for index, score in zip(candidates[posed], overlap[posed], strict=True)
