@@ -16,11 +16,12 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
    - Default-deny + minimal allow `NetworkPolicy` manifests in each control-plane namespace:
      - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`, `traefik`, and
        `openbao`; TCP 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is blocked.
-     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
+     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, and `iris-hub`. Grafana reaches the hub
+       through Cloudflare and `traefik`.
      - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
-     - `grafana`: TCP 8080 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
-       `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, and public HTTPS (443 excluding
-       RFC1918 and link-local ranges).
+     - `grafana`: TCP 8080 ingress only from `traefik`; default-deny egress. The
+       `CiliumNetworkPolicy` `grafana-egress-allowlist` in `infra/grafana/k8s/cw-us-east-02a.yaml`
+       is the only egress allow policy.
      - `loom`: TCP 7878 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
        public internet (`0.0.0.0/0` excluding RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
        `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from rigging.openbao import OpenBaoError, jwt_login_openbao, openbao_request
 from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME, render_aws_credential_process_ini
 
 logger = logging.getLogger(__name__)
@@ -161,19 +162,17 @@ def k8s_login_openbao(
     if not token:
         raise RuntimeError("Kubernetes service account JWT is empty")
 
-    clean_mount = mount.strip("/")
-    url = f"{bao_addr.rstrip('/')}/v1/auth/{clean_mount}/login"
-    response = _request_json(
-        url,
-        method="POST",
-        payload={"role": role, "jwt": token},
-        timeout=timeout,
-    )
-    auth = response.get("auth")
-    client_token = auth.get("client_token") if isinstance(auth, dict) else None
-    if not isinstance(client_token, str) or not client_token:
-        raise RuntimeError(f"OpenBao Kubernetes login at {url} did not return auth.client_token")
-    return client_token
+    try:
+        return jwt_login_openbao(
+            bao_addr,
+            auth_path=mount,
+            jwt_token=token,
+            role=role,
+            timeout=timeout,
+            allow_http=True,
+        )
+    except OpenBaoError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def fetch_openbao_oidc_token(
@@ -195,17 +194,22 @@ def fetch_openbao_oidc_token(
         Signed OIDC JWT from ``data.token``.
     """
     quoted_role = urllib.parse.quote(oidc_role, safe="")
-    url = f"{bao_addr.rstrip('/')}/v1/identity/oidc/token/{quoted_role}"
-    response = _request_json(
-        url,
-        method="GET",
-        headers={"X-Vault-Token": bao_token},
-        timeout=timeout,
-    )
+    api_path = f"/v1/identity/oidc/token/{quoted_role}"
+    try:
+        response = openbao_request(
+            bao_addr,
+            api_path,
+            method="GET",
+            token=bao_token,
+            timeout=timeout,
+            allow_http=True,
+        )
+    except OpenBaoError as exc:
+        raise RuntimeError(str(exc)) from exc
     data = response.get("data")
     oidc_token = data.get("token") if isinstance(data, dict) else None
     if not isinstance(oidc_token, str) or not oidc_token:
-        raise RuntimeError(f"OpenBao OIDC token endpoint {url} did not return data.token")
+        raise RuntimeError(f"OpenBao OIDC token endpoint {api_path} did not return data.token")
     return oidc_token
 
 

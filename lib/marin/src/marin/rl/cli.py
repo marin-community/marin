@@ -158,12 +158,14 @@ def _coordinator_request(
     env_vars: Mapping[str, str],
     tags: JobTags,
     description: str | None,
+    *,
+    required_secrets: tuple[str, ...] = (),
 ) -> tuple[str, JobRequest]:
     executions = _skyrl_executions(handles)
     names = set(_COORDINATOR_ENV_VARS).intersection(env_vars)
     for execution in executions:
         names.update(execution.required_env_vars)
-    mounted = names.intersection(list_secret_names())
+    mounted = names.intersection(list_secret_names()) | set(required_secrets)
     secrets = {name: require_secret(name) for name in mounted}
     selected_env = {}
     for name in sorted(names - mounted):
@@ -210,6 +212,7 @@ def submit_or_run(
     tags: JobTags,
     description: str | None,
     default_category: str = TRACKING_CATEGORY,
+    required_secrets: tuple[str, ...] = (),
 ) -> JobName | None:
     """Run the graph in-job, or submit it and return the coordinator's ID.
 
@@ -242,6 +245,7 @@ def submit_or_run(
         coordinator_env,
         dataclasses.replace(tags, category=tags.category or default_category),
         description,
+        required_secrets=required_secrets,
     )
     with open_iris_client(config_file=Path(cluster_config), workspace=workspace) as iris_client:
         handle = FrayIrisClient.from_iris_client(iris_client).submit(request, adopt_existing=False)

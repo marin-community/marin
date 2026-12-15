@@ -116,14 +116,14 @@ def test_a_tool_call_cut_off_at_the_budget_on_a_special_delimiter_is_a_length_st
 
 
 @pytest.mark.parametrize(
-    ("options", "effective_cap"),
+    ("options", "context_limit", "effective_cap"),
     [
-        ({"max_tokens": 64}, 64),
-        ({"max_tokens": 96, "max_completion_tokens": 64, "max_output_tokens": 127}, 64),
-        ({"max_tokens": 256}, 128),
+        ({"max_tokens": 64}, 1024, 64),
+        ({"max_tokens": 96, "max_completion_tokens": 64, "max_output_tokens": 127}, 1024, 64),
+        ({"max_tokens": 256}, 1024, 128),
     ],
 )
-def test_agent_output_cap_reaches_the_chat_server(options, effective_cap):
+def test_agent_output_cap_reaches_the_chat_server(options, context_limit, effective_cap):
     engine = _InferenceClient([PLAN], "stop")
     output = asyncio.run(
         DirectModelClient(engine).generate(
@@ -131,6 +131,7 @@ def test_agent_output_cap_reaches_the_chat_server(options, effective_cap):
                 prompts=[[{"role": "user", "content": "go"}]],
                 chat_completion_params=[options],
                 sampling_params={"max_tokens": 128},
+                max_context_length=context_limit,
             )
         )
     )

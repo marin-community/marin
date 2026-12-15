@@ -296,8 +296,13 @@ class ExpertBlockSync:
         }
 
     async def close(self) -> None:
+        if self.store is None and self.schedule is None:
+            return
         try:
-            await asyncio.gather(self._policy("shutdown"), self._receivers("shutdown"))
+            # A finished request can leave other vLLM ranks running DP padding
+            # collectives. Stop all schedulers before either side destroys groups.
+            async with self.client.hold_generation_paused():
+                await asyncio.gather(self._policy("shutdown"), self._receivers("shutdown"))
         finally:
             if self.store is not None:
                 self.store.close()
