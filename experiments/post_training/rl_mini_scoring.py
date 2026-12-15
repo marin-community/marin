@@ -270,19 +270,28 @@ def _prune_after_scoring(output: str, coordinator: str) -> None:
 
 
 def record_mini_receipt(
-    root: StoragePath, receipt: dict, evaluations: Sequence[ArtifactStep[EvaluationResult]], started: float
+    root: StoragePath,
+    receipt: dict,
+    evaluations: Sequence[ArtifactStep[EvaluationResult]],
+    started: float,
+    *,
+    final_error: str | None = None,
 ) -> None:
     """Write the available results of a checkpoint or final Mini round."""
     results = []
+    error = None
     for evaluation in evaluations:
         path = evaluation.path()
         if read_step_status(path) == STATUS_SUCCESS:
             results.append(EvaluationResult.raw_load(path))
         else:
+            error = final_error
             with suppress(FileNotFoundError):
                 submitted = (StoragePath(path) / EVALUATION_SUBMISSION_FILE).read_text()
                 results.append(EvaluationResult.model_validate_json(submitted))
     score = mini_lite_scores(results, receipt["export_path"])
+    if error is not None:
+        score.update(status="incomplete", error=error)
     _record_step(root, dict(receipt, seconds=monotonic() - started, **score))
 
 

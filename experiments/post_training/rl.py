@@ -975,8 +975,12 @@ def _run_command(
             attempts = _run_graph(rl_handles, max_concurrent, prefix, str(coordinator.job_id), serving_key=serving_key)
             if following := handles[count:]:
                 started = time.monotonic()
+                graph_error = None
                 try:
                     build_artifacts(*following, max_concurrent=max_concurrent)
+                except Exception as error:
+                    graph_error = type(error).__name__
+                    raise
                 finally:
                     if serving_key is not None:
                         from experiments.post_training.rl_mini_scoring import record_mini_receipt  # noqa: PLC0415
@@ -994,6 +998,7 @@ def _run_command(
                                 ),
                                 [evaluation for evaluation in minis if step in evaluation.deps],
                                 started,
+                                final_error=graph_error,
                             )
             return
         launch_issue = context.meta.get("rl_launch_issue")
