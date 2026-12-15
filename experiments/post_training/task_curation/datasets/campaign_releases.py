@@ -37,6 +37,12 @@ from marin.execution.lazy import ArtifactStep
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
+from experiments.post_training.task_curation.datasets.tasktrove.python_tests import (
+    CURRICULUM_EASY_QC_REPO,
+    CURRICULUM_EASY_QC_REVISION,
+    CURRICULUM_EASY_QC_ROWS,
+    CURRICULUM_EASY_QC_VERSION,
+)
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
@@ -439,10 +445,10 @@ def sources() -> list[RlDataSource]:
         _rebuilt_cohort(
             config=PrebuiltCohort(
                 name="curriculum-easy-qc-20261215",
-                version="2026.12.15.1",
-                repo="open-athena/task-trove-curriculum-easy-qc-20261215-v1",
-                revision="02b5efb80f2cb814a42a3d1cdb148d1d7ac0657f",
-                expected_rows=502,
+                version=CURRICULUM_EASY_QC_VERSION,
+                repo=CURRICULUM_EASY_QC_REPO,
+                revision=CURRICULUM_EASY_QC_REVISION,
+                expected_rows=CURRICULUM_EASY_QC_ROWS,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,

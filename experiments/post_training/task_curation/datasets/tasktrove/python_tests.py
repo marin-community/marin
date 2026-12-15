@@ -417,14 +417,22 @@ SOURCES = {
 }
 
 
+CURRICULUM_EASY_QC_VERSION = "2026.12.15.1"
+CURRICULUM_EASY_QC_REPO = "open-athena/task-trove-curriculum-easy-qc-20261215-v1"
+CURRICULUM_EASY_QC_REVISION = "02b5efb80f2cb814a42a3d1cdb148d1d7ac0657f"
+CURRICULUM_EASY_QC_ROWS = 502
+"""The repaired curriculum_easy release: launch27 QC lane, private pending release."""
+
+CURRICULUM_EASY_QC_COHORT = PrebuiltCohort(
+    name="tasktrove-curriculum_easy",
+    version=CURRICULUM_EASY_QC_VERSION,
+    repo=CURRICULUM_EASY_QC_REPO,
+    revision=CURRICULUM_EASY_QC_REVISION,
+    expected_rows=CURRICULUM_EASY_QC_ROWS,
+)
+
 PREBUILT_COHORTS: dict[str, PrebuiltCohort] = {
-    "curriculum_easy": PrebuiltCohort(
-        name="tasktrove-curriculum_easy",
-        version="2026.12.15.1",
-        repo="open-athena/task-trove-curriculum-easy-qc-20261215-v1",
-        revision="02b5efb80f2cb814a42a3d1cdb148d1d7ac0657f",
-        expected_rows=502,
-    ),
+    "curriculum_easy": CURRICULUM_EASY_QC_COHORT,
 }
 
 
