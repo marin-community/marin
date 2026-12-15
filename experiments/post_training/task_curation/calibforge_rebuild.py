@@ -216,18 +216,6 @@ VERIFIER_FAILURES = {
         "install the solve needs; the audited rollout graded 1 only through the Daytona gateway "
         "proxy (rollout audit round 13, proxy repro on #13361)"
     ),
-    "contrastive_solver/system-administration_20260611_210349_001": (
-        "verifier_failure: the instruction requires building HAProxy 2.8.7 from source with "
-        "OpenSSL, Lua and PCRE2, but the fixture stages no source tarballs and the tb2 base ships "
-        "no compiler or dev libraries, so the solve needs network; the audited rollout graded 1 "
-        "only through the Daytona gateway proxies (rollout audit round 13, repro on #13361)"
-    ),
-    "contrastive_solver/system-administration_20260617_210354_001": (
-        "verifier_failure: the instruction requires building HAProxy 2.8.0 from source with TLS, "
-        "compression, Lua and systemd, but the fixture stages no source tarballs and the tb2 base "
-        "ships no compiler or dev libraries, so the solve needs network; this is the same task "
-        "defect as the audited round-13 HAProxy row (both confirmed from the archive)"
-    ),
     "multi_solver/software-engineering_20260418_190236_012": (
         "verifier_failure: test_no_blocking_code_in_async_context greps server.py for 'time.sleep(' "
         "(docstring lines included), so the correct asyncio.to_thread fix scores 0 and the prompt "

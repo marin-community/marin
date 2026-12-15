@@ -47,11 +47,11 @@ rebuild changes the environment and the staging mechanism, not the task.
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt and admitted | 1,324 |
+| Rebuilt and admitted | 1,326 |
 | Deferred | 732 |
 | Excluded by the decontamination list | 115 |
 | Excluded because its own setup fails | 1 |
-| Excluded because its verifier fails or grades correct work at zero | 32 |
+| Excluded because its verifier fails or grades correct work at zero | 30 |
 | Excluded because its untouched workspace already grades 1.0 | 1 |
 
 **Twelve** distinct snapshot identities: one shared offline bake per digest-pinned
@@ -118,8 +118,6 @@ silently reach the network at grade time.
 | `contrastive_solver/scientific-computing_20260424_090344_005` | `verifier_failure: the test wants more than 50 output time points and a point near t = 100, while the prompt asks only for t = 0 to 500 with under 2,500 function evaluations` |
 | `contrastive_solver/software-engineering_20260604_003113_003` | `verifier_failure: the prompt names the system timeout as the reference, but the test demands returncode 138 for SIGUSR1 while a faithful timeout re-raises the signal (the reference program scores -10 under subprocess); the tb2 base also ships no gcc or make, which the instruction requires` |
 | `contrastive_solver/system-administration_20260604_002443_005` | `verifier_failure: the instruction requires configuring SSSD but the recipe installs only slapd ldap-utils openssl, the base ships no sssd, and the offline policy denies the apt install the solve needs; the audited rollout graded 1 only through the Daytona gateway proxy` |
-| `contrastive_solver/system-administration_20260611_210349_001` | `verifier_failure: the instruction requires building HAProxy 2.8.7 from source with OpenSSL, Lua and PCRE2, but the fixture stages no source tarballs and the tb2 base ships no compiler or dev libraries, so the solve needs network; the audited rollout graded 1 only through the Daytona gateway proxies` |
-| `contrastive_solver/system-administration_20260617_210354_001` | `verifier_failure: the instruction requires building HAProxy 2.8.0 from source with TLS, compression, Lua and systemd, but the fixture stages no source tarballs and the tb2 base ships no compiler or dev libraries, so the solve needs network; the same task defect as the audited round-13 HAProxy row` |
 | `multi_solver/software-engineering_20260418_190236_012` | `verifier_failure: the test greps server.py for 'time.sleep(' (docstring lines included), so the correct asyncio.to_thread fix scores 0 and the prompt never states the source-text rule` |
 | `contrastive_solver/data-science_20260606_172606_005` | `verifier_failure: borderline, the golden has 6927.11 for the exact 13 × 2804.50 × 0.19 = 6927.115 (binary-float formatting) while decimal half-up, the natural reading of the README's "2 decimal places", gives 6927.12; the rounding mode is unstated` |
 | `contrastive_solver/software-engineering_20260605_015435_006` | `verifier_failure: the instruction says to install gcc/make first, but the tb2 base ships neither (reproduced offline) and the recipe stages no toolchain, so the stated solve needs network; only a hand-written stand-in binary graded 1` |
@@ -127,10 +125,12 @@ silently reach the network at grade time.
 | `contrastive_solver/software-engineering_20260617_104707_018` | `verifier_failure: building the C extension needs gcc and setuptools, and the tb2 base ships neither (reproduced offline), so the stated python3 setup.py build_ext solve needs network` |
 
 Rows 12 through 20 come from a GLM-5.3 rollout audit of the previous release, rows 22
-through 25 from a 30-row audit of this release, and rows 26 through 34 from the round-13
+through 25 from a 30-row audit of this release, and rows 26 through 32 from the round-13
 and round-15 audits that followed (each confirmed against the archived verifier, the
-task's own instruction, or an offline repro of the pinned base image; the git-ownership
-and venv-preference findings from the same audits are kept — see the release README for
+task's own instruction, or an offline repro of the pinned base image; the git-ownership,
+venv-preference and ELF-linker findings are kept for insufficient evidence of
+impossibility, and the two HAProxy-from-source tasks stay in because neither could be
+tied specifically to the audited row — see the release README for
 why the evidence was insufficient): correct work graded 0 because of a
 requirement the task text never states, one reference vector that contradicts the
 task's own protocol, one test whose truth-value rule contradicts the prompt's

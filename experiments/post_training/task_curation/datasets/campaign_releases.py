@@ -231,10 +231,10 @@ def sources() -> list[RlDataSource]:
             # imports through the canonical reader instead of the lowered-envelope one.
             config=PrebuiltCohort(
                 name="calibforge-v1-rebuilt",
-                version="2026.12.15.1",
+                version="2026.12.15.2",
                 repo="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209",
-                revision="4d27451c452813be5e86477b2449cb243a2bac69",
-                expected_rows=1324,
+                revision="07cf572f17c6478f6d4b467a292f917de2ca2ad5",
+                expected_rows=1326,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -249,7 +249,7 @@ def sources() -> list[RlDataSource]:
                 daytona_snapshot_count=12,
                 daytona_count_basis=(
                     "production snapshot_request_for_spec/snapshot_name over the 2026.12.14.1 lowered task specs, "
-                    "carried over to 2026.12.15.1 (exclusions only, all twelve identities retained): 1,324 "
+                    "carried over to 2026.12.15.2 (exclusions only, all twelve identities retained): 1,326 "
                     "specs, twelve distinct identities (seven shared per-base bakes, four ubuntu uvx warm-batch "
                     "images, one dedicated tb2 torch venv image), zero measurement failures (release README)"
                 ),
@@ -269,19 +269,22 @@ def sources() -> list[RlDataSource]:
                         "baked into per-base shared bakes and ubuntu warm-batch images. On the tb2 verifier base "
                         "the agent PATH drops /opt/verifier/bin and each task's setup shields the verifier tree "
                         "behind a read-only private interpreter copy, closing the rollout check's grader-placement "
-                        "finding. Twenty-two rollout-defect tasks (nine from the previous release's audit, four "
-                        "from this release's audit, nine from the round-13 and round-15 audits that followed, each "
-                        "confirmed against the archived verifier or an offline repro of the pinned base image) are "
-                        "excluded and recorded in the release README."
+                        "finding. Twenty rollout-defect tasks (nine from the previous release's audit, four "
+                        "from this release's audit, seven from the round-13 and round-15 audits that followed, "
+                        "each confirmed against the archived verifier or an offline repro of the pinned base "
+                        "image) are excluded and recorded in the release README; three further audit findings "
+                        "stayed in because the archive documents a passing route or the tests never need the "
+                        "named tool, and the two HAProxy-from-source tasks stay in because neither could be "
+                        "tied specifically to the audited row."
                     ),
                     reviewed=1337,
-                    admitted=1324,
+                    admitted=1326,
                     level=OversightLevel.NONE,
                 ),
                 notes=(
-                    "1,324 CalibForge rebuilt tasks (2026.12.15.1 canonical TaskCompendium release, "
+                    "1,326 CalibForge rebuilt tasks (2026.12.15.2 canonical TaskCompendium release, "
                     "importer_revision 6) updating smartie-calibforge-rebuilt-v1 in place. The rebuild excludes "
-                    "32 verifier-failure tasks (twenty-two from the rollout audits), 1 pre-solved task, "
+                    "30 verifier-failure tasks (twenty from the rollout audits), 1 pre-solved task, "
                     "1 setup-failure task and the 115-task decontamination list, and defers 732 tasks whose "
                     "recipes the lowering cannot express. Grading runs offline: every grade-time download is "
                     "baked (apt, uv bootstrap, system pip pins, warmed uvx tool environments split into ubuntu "
