@@ -958,8 +958,8 @@ either is missing or malformed.
 
 There is no other way in. A port-forward without a token gets no session: the
 API answers 401, and only `/api/health` works. People open `grafana.oa.dev`. A
-Cloudflare service token cannot sign in: its token has no email claim. Nothing in this repository calls Grafana's HTTP API without a
-person's token.
+Cloudflare service token cannot sign in: its token has no email claim. Nothing
+in this repository calls Grafana's HTTP API without a person's token.
 
 The pod fetches the signing keys from the team domain, so that name is on the
 egress allowlist. To get a token for a port-forward, run
