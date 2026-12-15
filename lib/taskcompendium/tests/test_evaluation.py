@@ -41,6 +41,8 @@ from taskcompendium.evaluation.spec import (
     MetricKind,
     OperationKind,
     OutputBudget,
+    OutputFit,
+    PrefixProbe,
     Sampling,
     SummaryKind,
     TaskGroup,
@@ -365,8 +367,23 @@ def test_strict_context_preflight_yields_nothing_before_an_overflow(corpus, tmp_
 
 def test_select_cases_uses_chat_template_override(corpus, tmp_path):
     source, output, recipe, protocol = corpus
-    (source / "rows.jsonl").write_text(json.dumps({"prompt": "short"}) + "\n")
-    publish((source, output, recipe, protocol), tmp_path)
+    (source / "rows.jsonl").write_text("\n".join(json.dumps({"prompt": text}) for text in ("short", "x" * 200)) + "\n")
+    protocol = protocol.model_copy(
+        update={
+            "context_policy": ContextPolicy(
+                output_fit=OutputFit.REQUIRE,
+                context_reserve=0,
+                prefix_probe=PrefixProbe(message_index=0, characters_per_token=1, token_margin=0),
+            )
+        }
+    )
+    publish(
+        (source, output, recipe, protocol),
+        tmp_path,
+        lambda task: chat_item(task, response_selection="final_only").model_copy(
+            update={"prompt_characters": len(task.context.events[0].content)}
+        ),
+    )
 
     class OverrideRequiredTokenizer(CharacterTokenizer):
         def apply_chat_template(self, conversation, *, tokenize, add_generation_prompt, chat_template=None, **kwargs):
@@ -374,7 +391,7 @@ def test_select_cases_uses_chat_template_override(corpus, tmp_path):
                 raise ValueError("default template rejects conversation")
             return self.encode("[served]" + "".join(message["content"] for message in conversation))
 
-    (decision,) = select_cases(
+    kept, excluded = select_cases(
         EvaluationCorpus(str(output)),
         protocol,
         dataset_id="override",
@@ -384,8 +401,11 @@ def test_select_cases_uses_chat_template_override(corpus, tmp_path):
         tokenizer=OverrideRequiredTokenizer(),
         chat_template="[served]",
     )
-    assert decision.case is not None
-    assert decision.record.prompt_tokens == len("[served]short")
+    assert kept.case is not None
+    assert kept.record.prompt_tokens == len("[served]short")
+    assert excluded.case is None
+    assert excluded.record.reason == "context_prefix"
+    assert excluded.record.prompt_tokens == len("[served]") + 80
 
 
 def publish_cohort(corpus, tmp_path, cohort):

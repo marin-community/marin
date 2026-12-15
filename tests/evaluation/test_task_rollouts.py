@@ -1471,23 +1471,28 @@ async def test_model_rendering_overrides_preserve_published_corpus_identity(tmp_
 @pytest.mark.asyncio
 async def test_chat_selection_uses_served_chat_template_override(tmp_path, mixed_corpora, run_config):
     corpus = next(root for root in mixed_corpora if evaluation_protocol(root)[0].operation == "chat_generation")
-    seen_templates = []
+    override = "[served]"
 
     class OverrideRequiredTokenizer(CharacterTokenizer):
         def apply_chat_template(self, conversation, *, tokenize, add_generation_prompt, chat_template=None, **kwargs):
-            if chat_template is None:
+            if chat_template != override:
                 raise ValueError("default template rejects conversation")
-            seen_templates.append(chat_template)
             return self.encode(chat_template + "".join(message["content"] for message in conversation))
 
     async def model(_request):
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
 
-    config = run_config.model_copy(update={"model": run_config.model.model_copy(update={"chat_template": "[served]"})})
+    config = run_config.model_copy(update={"model": run_config.model.model_copy(update={"chat_template": override})})
     output = str(tmp_path / "served-template")
     await run_evaluation((corpus,), output, config, model, tokenizer=OverrideRequiredTokenizer())
-    assert seen_templates
-    assert all(template == "[served]" for template in seen_templates)
+    selections = list(ReadView(output).iter_rows(SELECTIONS_TABLE))
+    selected = [row for row in selections if row["status"] == "selected"]
+    expected_lengths = {
+        case.item.source_row: len(override) + sum(len(event.content) for event in case.task.context.events)
+        for case in evaluation_cases(corpus)
+    }
+    assert selected
+    assert all(row["prompt_tokens"] == expected_lengths[row["source_row"]] for row in selected)
 
 
 STALL = "episode/stall"
