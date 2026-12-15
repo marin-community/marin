@@ -59,6 +59,7 @@ from skyrl_train.utils.kl_controllers import get_kl_controller, FixedKLControlle
 from skyrl_train.utils.advantage_estimators import compute_advantages_and_returns
 from marinskyrl.runtime_options import PolicyLossType, reference_model_required
 from marinskyrl.distillation import (
+    levanter_score_width,
     DistillationObjectiveKind,
     DistillationRewardMode,
     compile_distillation_plan_from_config,
@@ -1445,11 +1446,19 @@ class RayPPOTrainer:
                 for phase, seconds in (await self._expert_block_sync.prepare()).items():
                     self.all_startup_timings[f"expert_block_sync/{phase}"] = seconds
 
+    def _policy_parallelism(self) -> dict[str, int | None]:
+        megatron = self.cfg.trainer.policy.get("megatron_config", {})
+        return {
+            "policy_tp": megatron.get("tensor_model_parallel_size"),
+            "policy_pp": megatron.get("pipeline_model_parallel_size"),
+            "policy_cp": megatron.get("context_parallel_size"),
+            "policy_ep": megatron.get("expert_model_parallel_size"),
+        }
+
     def _record_run_configuration(self) -> None:
         if not self._training_metrics_enabled:
             return
         placement = self.cfg.trainer.placement
-        megatron = self.cfg.trainer.policy.get("megatron_config", {})
         buffer = self.context.config
         # The field names are the ones the async dashboard reads.
         record_event(
@@ -1458,10 +1467,7 @@ class RayPPOTrainer:
                 "strategy": self.cfg.trainer.strategy,
                 "policy_nodes": placement.policy_num_nodes,
                 "policy_gpus_per_node": placement.policy_num_gpus_per_node,
-                "policy_tp": megatron.get("tensor_model_parallel_size"),
-                "policy_pp": megatron.get("pipeline_model_parallel_size"),
-                "policy_cp": megatron.get("context_parallel_size"),
-                "policy_ep": megatron.get("expert_model_parallel_size"),
+                **self._policy_parallelism(),
                 # The dashboard reports generation capacity in whole prompt groups.
                 "generation_workers": buffer.generation_capacity_groups,
                 "mini_batch_size": buffer.batch_size,
@@ -1709,11 +1715,14 @@ class RayPPOTrainer:
         started = time.perf_counter()
         try:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
-                await self.context.pause_and_drain()
+                active = await self.context.pause_for_evaluation(overlap=self.cfg.trainer.overlap_eval_with_rollouts)
+                if self.global_step:
+                    self.all_metrics["rollout/in_flight_groups_at_eval"] = active
             async with evaluation_session(self.eval_trajectory_runner, self.cfg, self.global_step) as pool:
                 if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
                     await self._sync_policy_for_rollouts(reason="evaluation")
                 yield pool
+            self.context.raise_if_failed()
         finally:
             self.context.resume()
         if self.cfg.trainer.get("dump_grader_report", False):
@@ -2193,6 +2202,7 @@ class RayPPOTrainer:
             trajectory_batch,
             pad_token_id=self.tokenizer.pad_token_id,
             algorithm=self.cfg.trainer.algorithm,
+            score_top_k=levanter_score_width(self.cfg),
         )
         if self._training_metrics_enabled:
             self.all_metrics.update(
@@ -2934,6 +2944,14 @@ class RayPPOTrainer:
                 error.add_note(f"Could not discard pending policy writes: {cleanup_error}")
             raise
 
+    def _protected_checkpoint_steps(self, step: int) -> set[int]:
+        trainer = self.cfg.trainer
+        root = trainer.ckpt_path
+        protected = protected_hf_export_steps(root)
+        if best := best_checkpoint_step(root):
+            protected.add(best)
+        return protected | periodic_checkpoint_steps(root, trainer.get("checkpoint_keep_every"), step)
+
     def _cleanup_old_checkpoints(self, step: int):
         max_ckpts = self.cfg.trainer.max_ckpts_to_keep
         # A negative limit keeps all checkpoints. The payload is a no-op at
@@ -2943,13 +2961,7 @@ class RayPPOTrainer:
         if max_ckpts < 0:
             return
 
-        protected_steps = protected_hf_export_steps(self.cfg.trainer.ckpt_path)
-        if best_step := best_checkpoint_step(self.cfg.trainer.ckpt_path):
-            protected_steps.add(best_step)
-        protected_steps.update(
-            periodic_checkpoint_steps(self.cfg.trainer.ckpt_path, self.cfg.trainer.get("checkpoint_keep_every"), step)
-        )
-
+        protected_steps = self._protected_checkpoint_steps(step)
         if not self._node_ids:
             self._node_ids = get_node_ids(self.policy_model, self.ref_model)
         try:
@@ -3039,16 +3051,14 @@ class RayPPOTrainer:
 
         # Define paths for different checkpoint components
         policy_ckpt_dir = os.path.join(checkpoint_path, POLICY_CHECKPOINT_SUBDIRECTORY)
-        trainer_state_path = os.path.join(checkpoint_path, TRAINER_STATE_FILENAME)
         rollout_state_path = os.path.join(checkpoint_path, ROLLOUT_STATE_FILENAME)
 
-        # Validate that required checkpoint files exist
+        # 1. Load and validate trainer state
+        trainer_state_path = os.path.join(checkpoint_path, TRAINER_STATE_FILENAME)
         if not io.exists(trainer_state_path):
             raise FileNotFoundError(f"Trainer state file not found: {trainer_state_path}")
-
-        # 1. Load and validate trainer state
-        with io.open_file(trainer_state_path, "rb") as f:
-            trainer_state = torch.load(f, map_location="cpu", weights_only=False)
+        with io.open_file(trainer_state_path, "rb") as source:
+            trainer_state = torch.load(source, map_location="cpu", weights_only=False)
         saved_global_step = trainer_state.get("global_step", global_step)
         saved_config = trainer_state["config"]
         saved_attempt = saved_config.get("runtime", {}).get("attempt_id")
@@ -3097,14 +3107,7 @@ class RayPPOTrainer:
 
         # 3. Load policy checkpoint
         logger.info(f"Loading policy checkpoint from {policy_ckpt_dir}")
-        _ = ray.get(
-            self.policy_model.async_run_ray_method(
-                "pass_through",
-                "load_checkpoint",
-                ckpt_dir=policy_ckpt_dir,
-                load_training_state=True,
-            )
-        )
+        self._restore_policy_checkpoint(policy_ckpt_dir, global_step)
         logger.info("Successfully loaded policy checkpoint")
 
         logger.info(f"Successfully loaded complete checkpoint state from global_step_{global_step}")
@@ -3114,6 +3117,13 @@ class RayPPOTrainer:
             logger.info("Resetting the trainer step to 0 at the explicit stage boundary")
             global_step = 0
         return global_step, str(checkpoint_path)
+
+    def _restore_policy_checkpoint(self, policy_ckpt_dir: str, global_step: int) -> None:
+        ray.get(
+            self.policy_model.async_run_ray_method(
+                "pass_through", "load_checkpoint", ckpt_dir=policy_ckpt_dir, load_training_state=True
+            )
+        )
 
     def handle_hf_export(self) -> None:
         """Persist a request for out-of-band policy checkpoint conversion."""

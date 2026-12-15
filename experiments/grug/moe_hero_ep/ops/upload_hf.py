@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import re
+import shutil
 import struct
 import time
 from collections.abc import Callable
@@ -31,7 +32,7 @@ from rigging.log_setup import configure_logging
 from rigging.secrets import require_secret
 from rigging.timing import ExponentialBackoff, RateLimiter
 
-from experiments.grug.moe_hero_ep.ops.export_cpu import CpuExportConfig
+from experiments.grug.moe_hero_ep.ops.export_cpu import CpuExportConfig, export
 from experiments.grug.moe_hero_ep.ops.export_metadata import (
     EXPORT_VERSION,
     INDEX_FILENAME,
@@ -430,13 +431,15 @@ def _commit_shards(
 
 def write_tokenizer_metadata(metadata: Path, *, repo_id: str, revision: str, token: str | None = None) -> None:
     """Write the pinned tokenizer files and generation settings for a Hero export."""
-    snapshot_download(
-        repo_id,
-        revision=revision,
-        token=token,
-        local_dir=metadata,
-        allow_patterns=["tokenizer*", "special_tokens_map.json", "added_tokens.json", "chat_template*"],
-    )
+    with TemporaryDirectory() as cache:
+        snapshot = snapshot_download(
+            repo_id,
+            revision=revision,
+            token=token,
+            cache_dir=cache,
+            allow_patterns=["tokenizer*", "special_tokens_map.json", "added_tokens.json", "chat_template*"],
+        )
+        shutil.copytree(snapshot, metadata, dirs_exist_ok=True)
     tokenizer = load_tokenizer(str(metadata))
     write_generation_config(
         str(metadata),
@@ -446,6 +449,21 @@ def write_tokenizer_metadata(metadata: Path, *, repo_id: str, revision: str, tok
             sampling_defaults=MARIN_GENERATION_CONFIG_DEFAULTS,
         ),
     )
+
+
+def export_portable_hf(config: CpuExportConfig, *, tokenizer_uri: str, tokenizer_revision: str) -> list[str]:
+    root = StoragePath(config.destination)
+    names = []
+    with TemporaryDirectory() as directory:
+        metadata = Path(directory)
+        write_tokenizer_metadata(metadata, repo_id=tokenizer_uri, revision=tokenizer_revision)
+        export(config, accept_completed=True)
+        for path in sorted(metadata.rglob("*")):
+            if path.is_file():
+                name = path.relative_to(metadata).as_posix()
+                (root / name).upload_from(str(path))
+                names.append(name)
+    return names
 
 
 def _complete_upload(
@@ -489,7 +507,7 @@ def _complete_upload(
         [
             CommitOperationAdd(path_in_repo=str(path.relative_to(metadata)), path_or_fileobj=str(path))
             for path in sorted(metadata.rglob("*"))
-            if path.is_file() and ".cache" not in path.relative_to(metadata).parts
+            if path.is_file()
         ],
         f"Complete verified {config.branch} BF16 checkpoint",
     )

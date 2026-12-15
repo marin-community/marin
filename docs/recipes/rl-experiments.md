@@ -35,7 +35,7 @@ cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 
 Mochi RL starts from the production SFT step-400407 export and its pinned Hugging Face tokenizer.
 Use `--sft PRESET` to build a starting model or `--init NAME@VERSION` to use a published model.
-Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn long presets run 120 and the agentic long presets run 30, each inside a 48-hour job.
+Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn long presets run 120 and the Megatron agentic long presets run 30, each inside a 48-hour job.
 A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-checkpoint-eval` adds agent episodes to checkpoint evaluation.
 
 | Mochi preset | When to use it | Layout | Ran on GPU |
@@ -44,14 +44,40 @@ A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-chec
 | `train-medium-agentic` | Short mixed run with tool-using and one-turn tasks. | 15 nodes × 4 GB200s, one rack | [Ran with reduced batches and checkpointing enabled](https://github.com/marin-community/marin/pull/11728) |
 | `train-long` | One-turn training with held-out evaluation. | 15 nodes × 4 GB200s, one rack | CPU plan only |
 | `train-long-3rack` | One-turn training with dedicated racks for training and inference. | 48 nodes × 4 GB200s, three racks | CPU plan only |
+| `train-long-levanter` | Mixed Big Mochi training with Levanter and live EvalLite. | 48 training and 16 inference GB200s, one rack | CPU plan only |
+| `train-long-levanter-3rack` | Same mix with eight inference engines. | 64 training and 128 inference GB200s, three racks | CPU plan only |
+| `train-long-levanter-10rack` | Rolling family quotas, top-eight score centering and 36 inference engines. | 64 training and 576 inference GB200s, ten racks | CPU plan only |
 | `train-long-agentic` | Mixed training and held-out evaluation with a single-rack allocation. | 15 nodes × 4 GB200s, one rack | CPU plan only |
 | `train-long-agentic-3rack` | Mixed training and held-out evaluation across three racks. | 48 nodes × 4 GB200s, three racks | CPU plan only |
 
-Mochi saves no checkpoint or HF export by default. Scheduled evaluation scores the live policy.
-Enable checkpointing if you need to resume. The default Mochi run path is under the cluster's
-`tmp/ttl=3d/` prefix. Set `MARIN_PREFIX` to a durable S3 root for runs that may use the full 96-hour time limit.
+The Levanter presets pin the native step-400407 weights and use the locked `big-mochi`
+selection by default. They exclude Goedel from training. Each update takes 32 prompt groups
+on one or three racks and 128 groups on ten racks, with eight samples per group.
+The 262,144-token context includes tool results and all turns. The ten-rack preset allows
+49,152 new tokens per turn and refills generation capacity as responses finish.
+CalibForge requires `DAYTONA_RL_API_KEY` in the
+[job secrets directory](../tutorials/installation.md#credentials-for-iris-jobs).
+The [Levanter guide](https://github.com/marin-community/marin/blob/6d941e33a32792ad8fe7d24abba1968567dd6942/experiments/post_training/mochi_levanter/README.md#single-turn-qualification)
+also covers a single-turn comparison without Daytona.
 
-Both Mochi layouts restrict NCCL to the `ibp` InfiniBand rails. The long presets evaluate the
+```bash
+uv run python -m experiments.post_training.mochi_rl --preset train-long-levanter --version dev --plan
+```
+
+The Levanter presets run 200 updates in a 120-hour job. They save native checkpoints in durable
+run output every five updates and at training end. Training keeps the two most recent
+complete checkpoints. A successful run retains the latest one.
+Add `--export latest` for a final HF export. Add `--mini-during-run` as well to score
+intermediate checkpoints and run the full Mini evaluation at training end.
+To recover after interruption, repeat the same launch from the same checkout and
+login after the previous attempt stops. Keep the layout and settings unchanged.
+
+EvalLite scores the initial policy and every tenth update. Levanter pauses new training
+dispatch and holds the evaluated weights fixed while active rollouts finish alongside
+evaluation. The other presets in the table drain rollouts first and default to temporary
+output without checkpointing or HF export.
+
+Mochi layouts restrict NCCL to the `ibp` InfiniBand rails. The long presets evaluate the
 EvalLite active set as `eval_lite_100`.
 
 | Snowball preset | When to use it | Layout | Checkpoints and export | Ran on GPU |
@@ -358,13 +384,13 @@ Use `--set generator.speculative_decoding.num_speculative_tokens=N` to sweep pro
 With an alternate initializer, set the complete `generator.speculative_decoding` block to use its
 compatible draft. Online draft training remains EAGLE3-only.
 
-Mochi one-rack presets using the pinned step-400407 initializer default to a
+Mochi one-rack Megatron presets using the pinned step-400407 initializer default to a
 766M two-layer DSpark draft with four proposals. An alternate initializer can
 supply a compatible draft through `generator.speculative_decoding`. The
 one-rack vLLM memory fraction of 0.775 gave
 about 119,400 KV tokens per inference GPU in the five-update trial. Use `--set generator.speculative_decoding=null`
 to run plain decoding. Also set `--set generator.gpu_memory_utilization=0.75` to
-reproduce the previous one-rack serving budget. Three-rack presets use plain decoding.
+reproduce the previous one-rack serving budget. Levanter and three-rack presets use plain decoding.
 
 Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published version of that locked set.
 Custom selections must use the default development panel (`recipe.heldout`) or record the default selection's

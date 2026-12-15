@@ -32,6 +32,7 @@ GrugAttentionImplementation = Literal[
     "tpu_splash",
     "gpu_fa4_cute",
     "gpu_fa4_cute_sm100",  # Native forward, one-block backward; opt-in SM100 D128 GQA.
+    "gpu_fa4_cute_sm100_deterministic",  # Order the SM100 backward accumulations.
     "torch_order",  # Torch eager's order: FP32 scores and softmax, normalized weights cast to BF16; materializes S x S.
     "gpu_pallas_triton_flash",  # Pallas-Triton flash kernel with block skipping; for AMD (ROCm) GPUs.
     "gpu_triton_flash",  # Triton flash kernel with block skipping, through jax_triton; for AMD (ROCm) GPUs.
@@ -54,6 +55,32 @@ class RotaryConfig:
     scaling_factor: float | None = None
 
 
+class Fa4ContextHalo(eqx.Module):
+    """A packed batch's common decision on exchanging only the preceding K/V rows."""
+
+    length: int = eqx.field(static=True)
+    enabled: jax.Array
+    ordered: jax.Array
+    window: int | None = eqx.field(default=None, static=True)
+    use_window: jax.Array | None = None
+
+    @classmethod
+    def from_segments(cls, ids: jax.Array, lower_bounds: jax.Array, *, length: int) -> "Fa4ContextHalo":
+        """Check the full causal bounds once, before scanning local and global layers."""
+        if length <= 0:
+            raise ValueError("A packed document length must be positive")
+        # All ranks must take the same collective branch. Accept one valid span
+        # per row (including left/right padding) with ordered, distinct runs.
+        # Fall back for internal padding or an ID that recurs after another ID.
+        valid = ids >= 0
+        runs = valid[:, 0].astype(jnp.int32) + jnp.sum(valid[:, 1:] & ~valid[:, :-1], axis=1)
+        ordered = ~valid[:, 1:] | ~valid[:, :-1] | (ids[:, 1:] >= ids[:, :-1])
+        positions = jnp.arange(lower_bounds.shape[1], dtype=jnp.int32)
+        fits = ~valid | (positions - lower_bounds < length)
+        ordered_runs = jnp.all(runs <= 1) & jnp.all(ordered)
+        return cls(length, ordered_runs & jnp.all(fits), ordered_runs)
+
+
 class AttentionMask(eqx.Module):
     """Grug attention mask spec.
 
@@ -74,6 +101,7 @@ class AttentionMask(eqx.Module):
     # kernels need nondecreasing bounds at most each token's position (invalid tokens counting as their own
     # position) and do not check it.
     fa4_bounds: tuple[jax.Array, jax.Array] | None = None
+    fa4_halo: Fa4ContextHalo | None = None
 
     @classmethod
     def causal(
@@ -105,13 +133,16 @@ class AttentionMask(eqx.Module):
             sliding_window=sliding_window,
         )
 
-    def with_fa4_bounds(self, lower_bounds: jax.Array, valid: jax.Array) -> "AttentionMask":
+    def with_fa4_bounds(
+        self, lower_bounds: jax.Array, valid: jax.Array, *, halo: Fa4ContextHalo | None = None
+    ) -> "AttentionMask":
         """Attach precomputed FA4/CuTe per-token metadata (see ``fa4_bounds``)."""
         return AttentionMask(
             is_causal=self.is_causal,
             segment_ids=self.segment_ids,
             sliding_window=self.sliding_window,
             fa4_bounds=(lower_bounds, valid),
+            fa4_halo=halo,
         )
 
     def materialize_mask(self, q_len: int, k_len: int) -> Bool[Array, "..."] | None:
@@ -557,10 +588,17 @@ def attention(
         from levanter.grug.attention._fa4_cute import gpu_fa4_cute_attention  # noqa: PLC0415
 
         return gpu_fa4_cute_attention(q, k, v, mask, context_layout=context_layout)
-    if implementation == "gpu_fa4_cute_sm100":
+    if implementation in ("gpu_fa4_cute_sm100", "gpu_fa4_cute_sm100_deterministic"):
         from levanter.grug.attention._fa4_cute import gpu_fa4_cute_sm100_attention  # noqa: PLC0415
 
-        return gpu_fa4_cute_sm100_attention(q, k, v, mask, context_layout=context_layout)
+        return gpu_fa4_cute_sm100_attention(
+            q,
+            k,
+            v,
+            mask,
+            context_layout=context_layout,
+            deterministic=implementation == "gpu_fa4_cute_sm100_deterministic",
+        )
     if implementation == "gpu_pallas_triton_flash":
         from levanter.grug.attention._amd_pallas_triton_flash import pallas_triton_flash_attention  # noqa: PLC0415
 

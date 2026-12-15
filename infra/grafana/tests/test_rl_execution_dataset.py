@@ -406,6 +406,25 @@ def store(telemetry_table):
     sync_resource = json.dumps({"role": "trainer", "host": "trainer", "training_type": "sync"})
     add("work_completed", 64, attributes={"work_kind": "rollout"})
     add("work_completed", 512, attributes={"work_kind": "sample"})
+    for metric, value in [
+        ("policy/policy_update_steps", 1),
+        ("policy/skipped_steps", 0),
+        ("policy/policy_lr", 0.0004),
+        ("policy/adam_lr", 0.000001),
+        ("policy/router_replay/hit_fraction", 1),
+        ("policy/router_replay/sentinel_fraction", 0.25),
+        ("rollout/multi_turn_rows", 16),
+        ("rollout/trained_multi_turn_rows", 12),
+        ("rollout/nonzero_advantage_multi_turn_rows", 8),
+        ("rollout/positive_advantage_multi_turn_rows", 5),
+        ("rollout/negative_advantage_multi_turn_rows", 2),
+    ]:
+        add(
+            "training_metric_value",
+            value,
+            timestamp=BASE_EPOCH_MS + 2000,
+            attributes={"metric": metric, "payload_kind": "train"},
+        )
     distractors = []
     for row in rows:
         for column, replacement in (
@@ -1017,7 +1036,69 @@ def test_health_sums_nonfinite_deltas_and_keeps_exporter_processes_separate(stor
     ]
 
 
-def test_megatron_detail_limits_history_per_rank_without_truncating_wall_summaries(store):
+def test_native_workers_on_one_iris_host_keep_separate_lifecycle_and_export_loss(store):
+    for offset, (status, lost) in enumerate([("failed", 7), ("completed", 0)]):
+        resource = {"role": "worker", "host": "learner", "process_uid": f"learner:{offset}", "training_type": "async"}
+        for name, value in [("terminal", None), ("telemetry_lost_records", lost)]:
+            store.execute(
+                f"INSERT INTO {TABLE} VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                telemetry_row(
+                    name,
+                    value,
+                    execution=WORKER,
+                    timestamp=BASE_EPOCH_MS + 1000 + offset,
+                    seq=1000 + offset,
+                    resource=resource,
+                    body={"status": status} if name == "terminal" else {},
+                ),
+            )
+    app, _ = _bridge(store)
+    with TestClient(app) as client:
+        response = client.get(f"/finelog/marin{ENDPOINT}", params={**REQUEST, "view": "lifecycle"})
+    assert response.status_code == 200, response.text
+    workers = {row["process"]: row["status"] for row in response.json() if row["role"] == "worker"}
+    assert workers == {"learner:0": "failed", "learner:1": "completed"}
+    rows = query(store, "Exporter and nonfinite observations")
+    losses = {row["process"]: row["observed_value"] for row in rows if row["process"].endswith("/worker")}
+    assert losses == {"learner:0/worker": 7, "learner:1/worker": 0}
+
+
+def test_levanter_rank_phases_include_failures_but_wall_series_only_counts_successes(telemetry_table):
+    rows = []
+    for rank, outcome, seconds in [("0", "success", 5), ("1", "success", 7), ("2", "failure", 20)]:
+        for phase, duration in (("ppo_train", seconds), ("levanter_compile", 1.5)):
+            rows.append(
+                telemetry_row(
+                    "phase_duration_seconds",
+                    duration,
+                    execution=WORKER,
+                    attributes={
+                        "backend": "levanter",
+                        "role": "worker",
+                        "rank": rank,
+                        "step": "3",
+                        "phase": phase,
+                        "outcome": outcome,
+                    },
+                )
+            )
+    seed(telemetry_table, rows)
+    detail = query(telemetry_table, "Policy phases by rank (newest 8 steps)")
+    assert len(detail) == 6
+    assert {(r["rank"], r["outcome"], r["seconds"]) for r in detail if r["phase"] == "levanter_compile"} == {
+        ("0", "success", 1.5),
+        ("1", "success", 1.5),
+        ("2", "failure", 1.5),
+    }
+    walls = query(telemetry_table, "Policy update wall time across ranks")
+    assert {r["series"]: r["value"] for r in walls} == {
+        "ppo_train min · all ranks": 5,
+        "ppo_train mean · all ranks": 6,
+        "ppo_train max · all ranks": 7,
+    }
+
+
+def test_policy_detail_limits_history_per_rank_without_truncating_wall_summaries(store):
     store.execute(f"DELETE FROM {TABLE} WHERE name='phase_duration_seconds'")
     observed = []
     for rank, old_tail, restart in (("0", range(20, 30), range(1, 4)), ("1", range(50, 60), range(1, 3))):
@@ -1044,10 +1125,10 @@ def test_megatron_detail_limits_history_per_rank_without_truncating_wall_summari
     app, _ = _bridge(store)
     with TestClient(app) as client:
         detail = client.get(
-            f"/finelog/marin{ENDPOINT}", params={**REQUEST, "executions": "__all", "view": "megatron_phases"}
+            f"/finelog/marin{ENDPOINT}", params={**REQUEST, "executions": "__all", "view": "policy_phases"}
         )
         aggregate = client.get(
-            f"/finelog/marin{ENDPOINT}", params={**REQUEST, "executions": "__all", "view": "megatron_policy_wall"}
+            f"/finelog/marin{ENDPOINT}", params={**REQUEST, "executions": "__all", "view": "policy_wall"}
         )
     assert detail.status_code == aggregate.status_code == 200
     retained = {
@@ -1056,7 +1137,7 @@ def test_megatron_detail_limits_history_per_rank_without_truncating_wall_summari
     }
     wanted = [
         {
-            "section": "megatron_phases",
+            "section": "policy_phases",
             "execution_uid": row.execution_uid,
             "step": int(json.loads(row.attributes_json)["step"]),
             "rank": json.loads(row.attributes_json)["rank"],
@@ -1071,14 +1152,14 @@ def test_megatron_detail_limits_history_per_rank_without_truncating_wall_summari
     assert detail.json() == wanted
     # All 25 rank-step observations, including the older history excluded from detail.
     assert aggregate.json() == [
-        {"section": "megatron_policy_wall", "t": BASE_EPOCH_MS, "series": "ppo_train max · all ranks", "value": 60},
+        {"section": "policy_wall", "t": BASE_EPOCH_MS, "series": "ppo_train max · all ranks", "value": 60},
         {
-            "section": "megatron_policy_wall",
+            "section": "policy_wall",
             "t": BASE_EPOCH_MS,
             "series": "ppo_train mean · all ranks",
             "value": pytest.approx(811 / 25),
         },
-        {"section": "megatron_policy_wall", "t": BASE_EPOCH_MS, "series": "ppo_train min · all ranks", "value": 1},
+        {"section": "policy_wall", "t": BASE_EPOCH_MS, "series": "ppo_train min · all ranks", "value": 1},
     ]
 
 
@@ -1355,6 +1436,47 @@ def test_missing_staleness_buckets_remain_absent_from_mismatch(store):
     assert not any(
         "/staleness1/" in row["series"] for row in query(store, "Trainer/vLLM logprob mismatch by staleness bucket")
     )
+
+
+def test_update_counts_separate_executions_and_ignore_evaluation_payloads(store):
+    seed(
+        store,
+        [
+            telemetry_row(
+                "training_metric_value",
+                value,
+                execution=WORKER,
+                timestamp=BASE_EPOCH_MS + 2000,
+                attributes={"metric": f"policy/{metric}", "payload_kind": kind, "role": "trainer", "step": "1"},
+            )
+            for metric, kind, value in (
+                ("policy_update_steps", "train", 0),
+                ("skipped_steps", "train", 1),
+                ("policy_update_steps", "eval", 42),
+            )
+        ],
+    )
+    rows = query(store, "Applied and skipped policy updates")
+    assert sorted((row["series"], row["value"]) for row in rows) == [
+        ("policy/policy_update_steps · driver", 1),
+        ("policy/policy_update_steps · worker", 0),
+        ("policy/skipped_steps · driver", 0),
+        ("policy/skipped_steps · worker", 1),
+    ]
+
+
+def test_missing_adam_and_rollout_credit_metrics_stay_absent(store):
+    store.execute(
+        f"DELETE FROM {TABLE} WHERE json_get(attributes_json,'metric') IN "
+        "('policy/adam_lr', 'rollout/trained_multi_turn_rows', 'rollout/nonzero_advantage_multi_turn_rows', "
+        "'rollout/positive_advantage_multi_turn_rows', 'rollout/negative_advantage_multi_turn_rows')"
+    )
+    assert query(store, "Policy learning rates") == [
+        {"t": BASE_EPOCH_MS + 2000, "series": "policy/policy_lr · driver", "value": 0.0004}
+    ]
+    assert query(store, "Multi-turn rows and training credit") == [
+        {"t": BASE_EPOCH_MS + 2000, "series": "rollout/multi_turn_rows · driver", "value": 16}
+    ]
 
 
 def test_correction_panels_read_weights_and_distinct_fractions(store):

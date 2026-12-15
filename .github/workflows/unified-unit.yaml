@@ -483,6 +483,9 @@ jobs:
             skyrl-train/tests/cpu/test_remote_safetensors.py \
             skyrl-train/tests/cpu/test_rollout_masking_diagnostics.py \
             skyrl-train/tests/cpu/test_dataset.py \
+            skyrl-train/tests/cpu/test_levanter_scores.py \
+            skyrl-train/tests/cpu/inf_engines/test_expert_block_interruption.py \
+            skyrl-train/tests/cpu/inf_engines/test_inference_observability.py \
             skyrl-train/tests/cpu/test_megatron_router_replay_plumbing.py \
             skyrl-train/tests/cpu/test_compact_distillation.py \
             skyrl-train/tests/cpu/test_evaluation_score_order.py \
@@ -498,6 +501,15 @@ jobs:
             skyrl-train/tests/cpu/test_loop_judge.py \
             skyrl-train/tests/cpu/test_rloo_all_fail_clamp.py \
             skyrl-train/tests/cpu/test_rollout_phase_breakdown.py
+
+      - name: Check Mochi rollout replay and checkpoint continuation
+        working-directory: vendor/skyrl
+        run: |
+          export PYTHONPATH="$PWD/skyrl-train:$PWD:$PWD/skyrl-gym:$PWD/../.."
+          uv run --isolated --frozen --extra cpu --no-group dev --with pytest==8.4.2 --with pytest-asyncio==1.4.0 \
+            pytest --import-mode=importlib -c pyproject.toml -q \
+            ../../experiments/post_training/mochi_levanter/test_replay_skyrl.py \
+            ../../experiments/post_training/mochi_levanter/test_restart.py
 
   unit_tests:
     name: unit-tests

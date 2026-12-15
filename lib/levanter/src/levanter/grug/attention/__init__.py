@@ -5,6 +5,7 @@ from levanter.grug.attention._core import (
     AttentionMask as AttentionMask,
     ContextAttentionLayout as ContextAttentionLayout,
     DEFAULT_CONTEXT_ATTENTION_LAYOUT as DEFAULT_CONTEXT_ATTENTION_LAYOUT,
+    Fa4ContextHalo as Fa4ContextHalo,
     GrugAttentionImplementation as GrugAttentionImplementation,
     RotaryConfig as RotaryConfig,
     align_kv_heads as align_kv_heads,

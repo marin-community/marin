@@ -543,7 +543,7 @@ class Trainer(Section):
     model_load_retry: ModelLoadRetry = Field(default_factory=ModelLoadRetry)
     progress: Progress = Field(default_factory=Progress)
     placement: Placement = Field(default_factory=Placement)
-    strategy: Literal["megatron"] = field("megatron")
+    strategy: Literal["megatron", "levanter"] = field("megatron")
     policy: Policy = Field(default_factory=Policy)
     ref: Ref = Field(default_factory=Ref)
     algorithm: Algorithm = Field(default_factory=Algorithm)
@@ -568,6 +568,8 @@ class Trainer(Section):
     reset_global_step_on_resume: bool = field(False)
     callbacks: tuple[Callback, ...] | None = field(None)
     ckpt_interval: int = field(5)
+    verify_levanter_continuation: bool = field(False)
+    "Replay the next Levanter update from each intermediate checkpoint for qualification."
     hf_save_interval: int = field(-1)
     """A positive interval also exports intermediate checkpoints, and pruning keeps each one until its export
     completes. -1 exports only the terminal checkpoint."""
@@ -589,6 +591,8 @@ class Trainer(Section):
     eval_batch_size: PositiveInt = field(1024)
     eval_num_prompts: PositiveInt | None = field(None)
     "Deterministically sample this many validation prompts. Null evaluates the\ncomplete validation dataset."
+    overlap_eval_with_rollouts: bool = field(False)
+    "Let active training requests finish alongside evaluation while new dispatch stays paused."
     eval_before_train: bool = field(True)
     eval_interval: int = field(5)
     preflight_gate: PreflightGate = Field(default_factory=PreflightGate)

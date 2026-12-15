@@ -1534,8 +1534,9 @@ def run_worker(args: argparse.Namespace, *, ports: Mapping[RayPort, int]) -> int
         ports=ports,
         labels=args.ray_labels,
     )
-    wait_for_nodes(ray_address, num_tasks, args.cluster_join_timeout)
-    _log(f"Worker rank {rank} joined Ray cluster at {ray_address}; parking until the head finishes.")
+    # The head waits for every node. Attaching a driver on each worker here
+    # prestarts a Python worker per CPU across the gang and can overload Ray GCS.
+    _log(f"Worker rank {rank} started Ray at {ray_address}; parking until the head finishes.")
 
     stop = threading.Event()
     termination_signal: int | None = None

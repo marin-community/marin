@@ -31,7 +31,6 @@ from torch.distributed.distributed_c10d import (
 from torch.multiprocessing.reductions import rebuild_cuda_tensor
 import torch.nn as nn
 from torch.optim import Optimizer
-from loguru import logger
 
 ModelOptimPair = Tuple[nn.Module, Optimizer]
 ModelOrModelOptimPair = Union[nn.Module, ModelOptimPair]
@@ -68,6 +67,9 @@ def init_worker_process_group_with_device(
 
     Idempotent: always pins the device; only creates the process group if not already initialized.
     """
+    # Native learners use init_custom_process_group without the SkyRL logging dependencies.
+    from loguru import logger  # noqa: PLC0415
+
     os.environ["MASTER_ADDR"] = master_addr
     os.environ["MASTER_PORT"] = str(master_port)
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))

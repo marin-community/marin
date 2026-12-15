@@ -291,6 +291,8 @@ trainer:
   max_ckpts_to_keep: 2
   callbacks: null
   ckpt_interval: 5
+  # Replay the next Levanter update from each intermediate checkpoint for qualification.
+  verify_levanter_continuation: false
   # A positive interval also exports intermediate checkpoints, and pruning keeps each
   # one until its export completes. -1 exports only the terminal checkpoint.
   hf_save_interval: -1
@@ -316,6 +318,8 @@ trainer:
   # Deterministically sample this many validation prompts. Null evaluates the
   # complete validation dataset.
   eval_num_prompts: null
+  # Let active training requests finish alongside evaluation while new dispatch stays paused.
+  overlap_eval_with_rollouts: false
   eval_before_train: true
   eval_interval: 5
   preflight_gate:

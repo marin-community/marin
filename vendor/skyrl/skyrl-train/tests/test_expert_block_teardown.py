@@ -63,6 +63,36 @@ async def test_shutdown_requires_every_scheduler_to_pause(transport, state):
             await client.resume_generation(policy_step=1)
         await sync.close()
     assert closed == {*client.engines, sync.policy_model}
+    assert sync.schedule is None
+
+
+@pytest.mark.asyncio
+async def test_install_and_replay_require_scheduler_acknowledgments(transport):
+    sync, closed = transport
+    started = asyncio.Event()
+    release = asyncio.Event()
+    engine = sync.client.engines[1]
+    pause = engine.pause_generation
+
+    async def delayed_pause():
+        started.set()
+        await release.wait()
+        await pause()
+
+    engine.pause_generation = delayed_pause
+    async with asyncio.timeout(5):
+        pausing = asyncio.create_task(sync.client.pause_generation())
+        try:
+            await started.wait()
+            with pytest.raises(RuntimeError, match="generation transition"):
+                await sync.sync(1)
+            with pytest.raises(RuntimeError, match="generation transition"):
+                await sync.verify(1)
+        finally:
+            release.set()
+            await pausing
+        await sync.close()
+    assert closed == {*sync.client.engines, sync.policy_model}
 
 
 @pytest.mark.asyncio

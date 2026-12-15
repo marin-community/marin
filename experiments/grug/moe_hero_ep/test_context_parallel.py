@@ -176,6 +176,8 @@ def test_replay_experts_apply_at_predictors_across_turns_and_packed_documents():
         base, _ = losses(native, None)
         chosen, _ = losses(forced, None)
         actual, metrics = losses(native, jnp.asarray(routes))
+        _, router = eqx.filter_jit(native)(tokens, mask=mask, replay_experts=jnp.asarray(routes))
+        assert int(router["replayed_tokens"]) == recorded.sum()
         np.testing.assert_allclose(actual, np.where(recorded, chosen, base), rtol=1e-5, atol=1e-5)
         np.testing.assert_array_equal(metrics[MOE_VALID_ASSIGNMENTS_METRIC], [14])
         np.testing.assert_array_equal(metrics[MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC], [2])

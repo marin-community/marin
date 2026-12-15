@@ -18,8 +18,8 @@ COLOCATED_EXPERT_BLOCK_GPU_COUNT = 4
 def validate_expert_block_transport(config: Mapping[str, Any]) -> None:
     """Reject ``expert_block`` unless the config meets its requirements.
 
-    It needs the megatron strategy at TP=1 and ETP=1, local TP=1 vLLM engines with EP=DP>=1, and
-    the NCCL weight-sync backend.
+    Megatron at TP=ETP=1 and native Levanter can publish to local TP=1 vLLM
+    engines with EP=DP>=1 over NCCL.
     """
     generator = config["generator"]
     transport = generator["weight_sync_transport"]
@@ -31,10 +31,11 @@ def validate_expert_block_transport(config: Mapping[str, Any]) -> None:
     trainer = config["trainer"]
     megatron = trainer["policy"]["megatron_config"] if trainer["strategy"] == "megatron" else None
     problems = []
-    if trainer["strategy"] != "megatron":
-        problems.append("the policy must train with the megatron strategy")
-    else:
-        assert megatron is not None
+    levanter = trainer["strategy"] == "levanter"
+    if levanter:
+        if trainer["placement"]["colocate_all"] or generator["inference_engine_pipeline_parallel_size"] != 1:
+            problems.append("levanter requires separate vLLM workers at PP=1")
+    elif megatron is not None:
         if megatron["tensor_model_parallel_size"] != 1:
             problems.append("the policy must use tensor_model_parallel_size 1")
         if megatron["expert_tensor_parallel_size"] not in (None, 1):
@@ -46,6 +47,8 @@ def validate_expert_block_transport(config: Mapping[str, Any]) -> None:
         # checked when the ranks report.
         if megatron["expert_model_parallel_size"] < 1 or generator["inference_engine_expert_parallel_size"] < 1:
             problems.append("expert-parallel sizes must be positive")
+    else:
+        problems.append("the policy must train with the megatron or levanter strategy")
     if generator["weight_sync_backend"] != "nccl":
         problems.append("generator.weight_sync_backend must be nccl")
     if generator["backend"] != "vllm" or not generator["run_engines_locally"]:
@@ -65,15 +68,18 @@ def validate_expert_block_transport(config: Mapping[str, Any]) -> None:
             or generator["inference_engine_expert_parallel_size"] != COLOCATED_EXPERT_BLOCK_GPU_COUNT
         ):
             problems.append("colocation requires one four-GPU node, policy TP=PP=ETP=1 EP=4, and one vLLM TP=PP=1 DP=EP=4 engine")
+    if trainer["placement"]["colocate_all"] or levanter:
+        mode = "levanter" if levanter else "colocated"
         if trainer["policy"]["model"]["lora"]["rank"]:
-            problems.append("colocated expert_block does not support LoRA")
+            problems.append(f"{mode} expert_block does not support LoRA")
         if generator["enforce_eager"]:
-            problems.append("colocated expert_block requires CUDA graphs")
-        kernel_config = generator.get("engine_init_kwargs", {}).get("kernel_config") or {}
-        if kernel_config.get("moe_backend") != "triton":
-            problems.append("colocated expert_block requires the TRITON MoE backend")
+            problems.append(f"{mode} expert_block requires CUDA graphs")
+        engine_options = generator.get("engine_init_kwargs", {})
+        kernel_options = engine_options if levanter else (engine_options.get("kernel_config") or {})
+        if kernel_options.get("moe_backend") != "triton":
+            problems.append(f"{mode} expert_block requires the TRITON MoE backend")
         if not generator["expert_block_sync"]["verify"]:
-            problems.append("colocated expert_block requires expert_block_sync.verify=true")
+            problems.append(f"{mode} expert_block requires expert_block_sync.verify=true")
     tp_pp_size = (
         generator["inference_engine_tensor_parallel_size"] * generator["inference_engine_pipeline_parallel_size"]
     )

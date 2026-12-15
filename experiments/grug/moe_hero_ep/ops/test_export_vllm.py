@@ -3,9 +3,6 @@
 
 import dataclasses
 import json
-import os
-import shutil
-import subprocess
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
@@ -25,7 +22,7 @@ from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from marin.execution.artifact import read_record
 from marin.execution.lazy import StepContext, materialized_config
-from marin.rl.skyrl import skyrl_cpu_command
+from marin.testing.skyrl import run_skyrl_cpu_module
 from rigging.filesystem.storage_path import StoragePath
 from safetensors.numpy import load_file
 
@@ -273,10 +270,10 @@ def test_mochi_sft_exports_the_planned_final_checkpoint_for_skyrl(tmp_path, monk
     tokenizer.add_tokens([f"token-{i}" for i in range(len(tokenizer), native.model.vocab_size)])
     tokenizer.save_pretrained(tokenizer_source)
 
-    def download_tokenizer(repo_id, *, revision, local_dir, **kwargs):
+    def download_tokenizer(repo_id, *, revision, **kwargs):
         assert repo_id == "marin-community/marin-tokenizer-tools"
         assert revision == MOCHI_SFT.tokenizer_revision
-        shutil.copytree(tokenizer_source, local_dir, dirs_exist_ok=True)
+        return str(tokenizer_source)
 
     monkeypatch.setattr(upload_hf, "snapshot_download", download_tokenizer)
     monkeypatch.setattr(sft_recipe, "sft_model_config", lambda *_: native.model)
@@ -322,45 +319,11 @@ def test_mochi_sft_exports_the_planned_final_checkpoint_for_skyrl(tmp_path, monk
     with pytest.raises(ValueError, match="expected final step 17, found newest permanent step 18"):
         sft_recipe._export_final_sft(**{**config, "output": str(wrong_export)})
     assert not (wrong_export / "hf" / "export-manifest.json").exists()
-    skyrl = Path(__file__).resolve().parents[4] / "vendor" / "skyrl"
-    subprocess.run(
-        skyrl_cpu_command(
-            "python",
-            "-c",
-            """
-import json
-import sys
-from pathlib import Path
-from cloud.iris.hf_model_cache import stage_artifact_model
-from skyrl_train.models.grug_moe import GRUG_SPLIT_EXPERT_SCHEMA_VERSION, GrugMoeConfig, select_routed_expert_schema
-from skyrl_train.tokenizer import create_tokenizer, validate_checkpoint_vocabulary
-
-root = Path(sys.argv[2])
-stage_artifact_model(sys.argv[1], "mochi-sft-test@dev", str(root))
-tokenizer = create_tokenizer(str(root), disable_fast_tokenizer=False)
-validate_checkpoint_vocabulary(
-    tokenizer,
-    checkpoint_path=str(root),
-    checkpoint_revision=None,
-    checkpoint_identity="mochi-sft-test@dev",
-    tokenizer_identity=str(root),
-    disable_fast_tokenizer=False,
-)
-generation = json.loads((root / "generation_config.json").read_text())
-assert generation["eos_token_id"] == [2, 3]
-config = GrugMoeConfig.from_pretrained(root)
-index = json.loads((root / "model.safetensors.index.json").read_text())
-assert config.grugmoe_artifact_schema_version == 3
-assert str(config.dtype) == "torch.bfloat16"
-layout = select_routed_expert_schema(config.grugmoe_artifact_schema_version, set(index["weight_map"]))
-assert layout == GRUG_SPLIT_EXPERT_SCHEMA_VERSION
-""",
-            str(hf),
-            str(tmp_path / "staged"),
-        ),
-        cwd=skyrl,
-        env=os.environ | {"PYTHONPATH": "skyrl-train:skyrl-gym"},
-        check=True,
+    run_skyrl_cpu_module(
+        "cloud.iris.tests.verify_hf_export",
+        "hero-sft",
+        str(hf),
+        str(tmp_path / "staged"),
         timeout=180,
     )
 

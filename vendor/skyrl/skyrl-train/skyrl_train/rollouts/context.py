@@ -19,7 +19,11 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 from marinskyrl.environment_contract import TrainingType
 from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 from marinskyrl.runtime_options import PolicyLossType
-from marinskyrl.distillation import DistillationObjectiveKind, compile_distillation_plan_from_config
+from marinskyrl.distillation import (
+    DistillationObjectiveKind,
+    compile_distillation_plan_from_config,
+    levanter_score_width,
+)
 from skyrl_train.config.rollout_validation import (
     FAMILY_COLUMN,
     GROUPS_PER_FAMILY_KEY,
@@ -212,7 +216,7 @@ class TrainingContext:
                 if algorithm.policy_loss_type == PolicyLossType.FTPO
                 else plan.teachers[0].top_k
                 if plan is not None and plan.objective is DistillationObjectiveKind.STUDENT_TOPK_POLICY_SURROGATE
-                else None
+                else levanter_score_width(config)
             ),
         )
         object_store_root = config.trainer.rollout_buffer.object_store_root
@@ -278,11 +282,18 @@ class TrainingContext:
                 {"training": summary["subsets"], "training_tasks": summary["tasks"]},
             )
 
-    async def pause_and_drain(self) -> None:
-        """Stop dispatching new generation and finish already submitted groups."""
+    async def pause_for_evaluation(self, *, overlap: bool) -> int:
+        """Pause new dispatch and report how many groups were running at the boundary."""
         self._submission_allowed.clear()
-        if self._running:
+        active = len(self._running)
+        if active and not overlap:
             await self.wait(asyncio.gather(*self._running))
+        return active
+
+    def raise_if_failed(self) -> None:
+        """Surface failures even when the last evaluation has no subsequent batch."""
+        if self._failure is not None and self._failure.done():
+            self._failure.result()
 
     def resume(self) -> None:
         self._submission_allowed.set()

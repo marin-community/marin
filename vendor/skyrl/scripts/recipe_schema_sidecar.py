@@ -46,7 +46,7 @@ OPTIMIZER_CHECKPOINT_SHARDING = 'Literal["fully_reshardable", "dp_reshardable"]'
 
 TYPES = MappingProxyType(
     {
-        "trainer.strategy": 'Literal["megatron"]',
+        "trainer.strategy": 'Literal["megatron", "levanter"]',
         "trainer.batch_builder": _literal(runtime_options.BatchBuilder),
         "trainer.hf_export_checkpoint": 'Literal["latest", "best"]',
         "trainer.policy.optimizer_config.lr_decay_steps": "int | None",

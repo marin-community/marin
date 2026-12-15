@@ -214,6 +214,7 @@ DEFAULT_LEG_TIMEOUT = 15
 DEPENDENCY_MANIFESTS: tuple[str, ...] = ("uv.lock", "pyproject.toml")
 EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
     "skyrl-wheel": (
+        "experiments/post_training/mochi_levanter/",
         "lib/skyrlrecipe/",
         "vendor/skyrl/",
         "lib/finelog/",
