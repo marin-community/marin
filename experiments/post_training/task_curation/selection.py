@@ -6,22 +6,19 @@
 import hashlib
 import io
 import json
-import logging
-import os
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, overload
+from typing import Annotated, Any, Literal, Protocol, overload
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from finestore.rl.curation import CurationMode
 from finestore.rl.source_identity import canonical_source_id
-from finestore.rl.status_taxonomy import SourceStatus
 from finestore.rl.strata import (
     DifficultyBands,
     MembershipState,
@@ -39,7 +36,6 @@ from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply, artifact
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import CommandSemantics
-from sqlalchemy import bindparam, create_engine, text
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_cases
@@ -79,13 +75,6 @@ PARQUET_BATCH_ROWS = 256
 # Answers per task in the initializer run that measures panel pass rates.
 PASS_RATE_ATTEMPTS = 8
 TRAIN_FILENAME = "train.parquet"
-ATLAS_DATABASE_URL_ENV_VARS: tuple[str, ...] = (
-    "ATLAS_V2_DATABASE_URL",
-    "MARINA_DATABASE_URL",
-    "DATABASE_URL",
-)
-type AtlasStatusLookup = Callable[[Sequence[str], str | None], Mapping[str, SourceStatus]]
-logger = logging.getLogger(__name__)
 VALIDATION_FILENAME = "validation.parquet"
 SUMMARY_FILENAME = "summary.json"
 FULL_VALIDATION_FILENAME = "full_validation.parquet"
@@ -165,24 +154,23 @@ class HeldoutSource(BaseModel):
     format: PanelFormat
 
 
-class ReleasedSource(HeldoutSource):
-    format: Literal[PanelFormat.TASK_SPEC] | Literal[PanelFormat.LOWERED]
+class ReleasedSource(BaseModel):
+    """A pre-published task file pinned by content hash and keyed by its canonical source ID."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_id: str
     family: str
+    uri: str
+    version: str
+    rows: PositiveInt
     sha256: str
+    format: Literal[PanelFormat.TASK_SPEC] | Literal[PanelFormat.LOWERED]
     agentic: bool
     license: str
-    source_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
-
-def _released_source_fingerprint(source: ReleasedSource) -> dict[str, Any]:
-    fields = vars(source).copy()
-    if source.source_id is None:
-        fields.pop("source_id")
-    source_type = type(source)
-    return {"__repr__": f"{source_type.__module__}.{source_type.__qualname__}", "vars": fields}
-
-
-register_fingerprint(ReleasedSource, _released_source_fingerprint)
+    def records(self) -> Iterator[tuple[TaskSpec, str]]:
+        return _release_tasks(self)
 
 
 class SelectionRecipe(BaseModel):
@@ -202,7 +190,6 @@ class SelectionRecipe(BaseModel):
     seed: int
     admitted_graders: frozenset[GraderKind] = LOCAL_GRADERS
     released: tuple[ReleasedSource, ...] = Field(default=(), exclude_if=lambda sources: not sources)
-    atlas_load_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     skip: dict[str, Annotated[str, Field(min_length=1)]] = Field(
         default_factory=dict, max_length=50, exclude_if=lambda skip: not skip
     )
@@ -215,8 +202,6 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
         fields.pop("admitted_graders")
     if not recipe.released:
         fields.pop("released")
-    if recipe.atlas_load_id is None:
-        fields.pop("atlas_load_id")
     if not recipe.skip:
         fields.pop("skip")
     recipe_type = type(recipe)
@@ -226,11 +211,28 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, object]:
 register_fingerprint(SelectionRecipe, _selection_recipe_fingerprint)
 
 
+class TaskSource(Protocol):
+    """A training source that yields each task with the exact JSON to publish."""
+
+    @property
+    def source_id(self) -> str: ...
+
+    @property
+    def family(self) -> str: ...
+
+    def records(self) -> Iterator[tuple[TaskSpec, str]]: ...
+
+
 @dataclass(frozen=True)
 class SelectionInput:
+    """A curated source resolved to its admitted artifact."""
+
     source_id: str
     family: str
     root: str
+
+    def records(self) -> Iterator[tuple[TaskSpec, str]]:
+        return _admitted_records(self)
 
 
 @dataclass(frozen=True)
@@ -503,72 +505,6 @@ def _admitted_records(source: SelectionInput) -> Iterator[tuple[TaskSpec, str]]:
             yield TaskSpec.model_validate_json(task_json), task_json
 
 
-def atlas_source_statuses(
-    source_ids: Sequence[str],
-    *,
-    load_id: str | None = None,
-    database_url: str | None = None,
-) -> dict[str, SourceStatus]:
-    """Look up Atlas ``status`` values for ``source_ids`` in ``load_id`` or ``atlas_v2_current``.
-
-    Uses ``database_url`` when provided, otherwise the first set variable in
-    ``ATLAS_DATABASE_URL_ENV_VARS``, raising ``ValueError`` if none is configured.
-    An unrecognized catalog status raises ``ValueError`` so the caller's
-    non-blocking skip records it rather than treating the row as known.
-    """
-    unique_ids = list(dict.fromkeys(source_ids))
-    if not unique_ids:
-        return {}
-    url = database_url or next((os.environ.get(var) for var in ATLAS_DATABASE_URL_ENV_VARS if os.environ.get(var)), None)
-    if not url:
-        env_names = ", ".join(ATLAS_DATABASE_URL_ENV_VARS)
-        raise ValueError(f"Atlas status check requires database_url or one of: {env_names}")
-    if url.startswith("postgres://"):
-        url = "postgresql://" + url.removeprefix("postgres://")
-
-    stmt = text(
-        "SELECT source_id, status FROM atlas_v2_load_sources "
-        "WHERE load_id = COALESCE(:load_id, (SELECT load_id FROM atlas_v2_current LIMIT 1)) "
-        "AND source_id IN :source_ids"
-    ).bindparams(bindparam("source_ids", expanding=True))
-    engine = create_engine(url)
-    try:
-        with engine.connect() as conn:
-            rows = conn.execute(stmt, {"load_id": load_id, "source_ids": unique_ids}).all()
-        return {str(row[0]): SourceStatus(row[1]) for row in rows}
-    finally:
-        engine.dispose()
-
-
-def warn_non_available_atlas_sources(
-    releases: Sequence[ReleasedSource],
-    *,
-    load_id: str | None = None,
-    atlas_statuses: AtlasStatusLookup | None = None,
-) -> None:
-    """Log non-blocking warnings for any released source_id that is not Available in Atlas."""
-    source_ids = list(dict.fromkeys(source.source_id for source in releases if source.source_id is not None))
-    if not source_ids:
-        return
-    lookup = atlas_statuses or (lambda ids, target_load: atlas_source_statuses(ids, load_id=target_load))
-    try:
-        statuses = lookup(source_ids, load_id)
-    except Exception as exc:
-        # The check is advisory: any failure, including a missing database URL,
-        # degrades to a logged skip that carries the cause instead of silently
-        # reading as a clean pass.
-        logger.warning("Atlas availability check skipped for %s (%s); proceeding anyway.", ", ".join(source_ids), exc)
-        return
-    for source_id in source_ids:
-        status = statuses.get(source_id)
-        if status != SourceStatus.AVAILABLE:
-            logger.warning(
-                "Released source %s is not Available in Atlas (status=%s); proceeding anyway.",
-                source_id,
-                status or "missing",
-            )
-
-
 def with_agentic_tag(task_json: str) -> str:
     """Add the agentic tag without migrating the stored TaskSpec."""
     document = json.loads(task_json)
@@ -703,7 +639,6 @@ def write_training(
     destination: Path,
     *,
     excluded_digests: frozenset[str] = frozenset(),
-    atlas_statuses: AtlasStatusLookup | None = None,
 ) -> tuple[dict[str, SourceCounts], list[str], dict[str, int]]:
     """Sample admitted training tasks after excluding panel overlaps and duplicates."""
     heldout_keys = {key for task in heldout for key in _panel_keys(task).exclusion}
@@ -712,23 +647,16 @@ def write_training(
     unknown_skip_ids = set(config.recipe.skip)
     skipped_ids: list[str] = []
     selected_contracts: set[str] = set()
-    releases = {source.uri: source for source in config.recipe.released}
-    warn_non_available_atlas_sources(
-        tuple(releases.values()),
-        load_id=config.recipe.atlas_load_id,
-        atlas_statuses=atlas_statuses,
-    )
-    inputs = (*config.sources, *(SelectionInput(uri, source.family, uri) for uri, source in releases.items()))
+    releases = {source.source_id for source in config.recipe.released}
+    inputs: tuple[TaskSource, ...] = (*config.sources, *config.recipe.released)
     counts = {source.source_id: SourceCounts() for source in inputs}
     families = {source.source_id: source.family for source in inputs}
 
-    def candidates(sources: tuple[SelectionInput, ...]) -> Iterator[Candidate]:
+    def candidates(sources: tuple[TaskSource, ...]) -> Iterator[Candidate]:
         seen_ids: set[str] = set()
         seen_contracts: set[str] = set()
         for source in sources:
-            release = releases.get(source.source_id)
-            rows = _release_tasks(release) if release is not None else _admitted_records(source)
-            for task, task_json in rows:
+            for task, task_json in source.records():
                 source_counts = counts[source.source_id]
                 source_counts.input += 1
                 unknown_skip_ids.discard(task.id)
@@ -1050,7 +978,12 @@ def canonical_recipe(recipe: SelectionRecipe | EvalLiteRecipe) -> SelectionRecip
     if isinstance(recipe, EvalLiteRecipe):
         return recipe.model_copy(update={"sources": _canonical_eval_lite_sources(recipe.sources)})
     limits = _canonical_ids(recipe.source_limits) if recipe.source_limits is not None else None
-    return recipe.model_copy(update={"sources": _canonical_ids(recipe.sources), "source_limits": limits})
+    released = tuple(
+        source.model_copy(update={"source_id": canonical_source_id(source.source_id)}) for source in recipe.released
+    )
+    return recipe.model_copy(
+        update={"sources": _canonical_ids(recipe.sources), "source_limits": limits, "released": released}
+    )
 
 
 def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) -> ArtifactStep[Artifact]:
@@ -1061,7 +994,7 @@ def task_selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecip
         raise ValueError(f"Selection requires curation sources: {', '.join(sorted(missing))}")
     if uncategorized := sorted({source.family for source in recipe.released} - FAMILY_CATEGORIES.keys()):
         raise ValueError(f"Released families require categories: {', '.join(uncategorized)}")
-    source_families = {**recipe.sources, **{source.uri: source.family for source in recipe.released}}
+    source_families = {**recipe.sources, **{source.source_id: source.family for source in recipe.released}}
     if len(source_families) != len(recipe.sources) + len(recipe.released):
         raise ValueError("Selection sources must have distinct IDs")
     if not source_families or set(source_families.values()) != recipe.family_limits.keys():

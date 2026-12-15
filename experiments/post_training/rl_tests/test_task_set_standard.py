@@ -24,7 +24,12 @@ VERSION_ONLY_LOCKS = {
     "v2-mix-026": "Absent from rl-data/task-selection on 2026-12-09. The loop-judge defaults fail on main too.",
 }
 # Recipes on main that predate this standard, each with the change that moves it into task_sets.
-PENDING_RECIPES = {"experiments/post_training/task_curation/recipes/big-mochi.json": "#13199 locks it as big-mochi"}
+PENDING_RECIPES = {
+    "experiments/post_training/task_curation/recipes/big-mochi.json": "#13199 locks it as big-mochi",
+    "experiments/post_training/task_curation/recipes/mochi-loop-judge-105-mix-v2.json": (
+        "#13041 moves recipes into task_sets; this five-family selection has no lock yet"
+    ),
+}
 # The adopted builds were checked for overlap on 2026-12-09.
 UNPINNED_HELD_OUT = {"snowball-100k@2026.11.25.1": "eval-lite@2026.11.25.1"}
 BUILDER_MODULES = {
