@@ -71,7 +71,7 @@
     {
       "agentic": true,
       "family": "calibforge",
-      "format": "lowered",
+      "format": "task_spec",
       "license": "other",
       "rows": 1303,
       "sha256": "dd63900d107574e3df26a627a4824dc4d26670e134579f83f9549666e9449277",
