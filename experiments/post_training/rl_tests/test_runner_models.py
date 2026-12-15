@@ -414,13 +414,19 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     source_trainer = source_launch["skyrl"]["trainer"]
     assert source_trainer["policy"]["megatron_config"]["output_projection_chunk_size"] == 1024
     assert source_trainer["rollout_buffer"]["groups_per_family"] == {
-        "calibforge": 6,
-        "if_calendar": 5,
-        "ifeval": 5,
+        "calibforge": 4,
+        "if_calendar": 4,
+        "ifeval": 4,
         "polaris": 8,
-        "reasoning_gym": 5,
+        "reasoning_gym": 3,
         "stem_mcqa_rima": 3,
+        "swe_rebench": 4,
+        "taskforge": 2,
     }
+    # TaskSpec rows default to one turn. The agentic families must get more.
+    task_spec = source_launch["skyrl"]["environment"]["task_sessions"]["task_spec"]
+    multi_turn = {family for family, settings in task_spec["by_family"].items() if settings["session"]["max_turns"] > 1}
+    assert multi_turn == {"swe_rebench", "taskforge"}
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"
@@ -538,7 +544,10 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
 
     monkeypatch.setattr(rl, "_follow_detached", follow_detached)
 
-    def submit(entry_module, handles, _max_concurrent, env, *, argv, tags, description, required_secrets):
+    def submit(
+        entry_module, handles, _max_concurrent, env, *, argv, tags, description, required_secrets, secret_refs=()
+    ):
+        del secret_refs
         assert entry_module == module
         assert tags == JobTags() and description is None
         assert required_secrets == ()

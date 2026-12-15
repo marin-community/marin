@@ -61,14 +61,22 @@ for team groups, inheritance rules, and access boundaries.
 #### OpenBao secret references (recommended for CoreWeave Iris jobs)
 
 Store personal credentials once under `secret/tasks/users/<your-email>/<name>`
-using the OpenBao CLI (`brew install openbao`):
+using `iris secret` (`iris secret login` uses the `bao` CLI via `brew install openbao`;
+`put`, `list`, and `delete` talk directly to OpenBao over HTTPS):
 
 ```bash
-export BAO_ADDR=https://openbao.oa.dev
-bao login -method=oidc -role=human-s3
-bao kv put secret/tasks/users/<your-email>/hf HF_TOKEN=hf_...
-bao kv put secret/tasks/users/<your-email>/wandb WANDB_API_KEY=...
+uv run iris --cluster=marin secret login
+uv run iris --cluster=marin secret put hf HF_TOKEN         # prompts (hidden) for the HF_TOKEN value
+uv run iris --cluster=marin secret put wandb WANDB_API_KEY # prompts (hidden) for the WANDB_API_KEY value
+# Or supply values non-interactively (inline KEY=VALUE is rejected to keep values out of shell history):
+uv run iris --cluster=marin secret put wandb --from-file WANDB_API_KEY=/path/to/wandb-key
+pbpaste | uv run iris --cluster=marin secret put hf --stdin HF_TOKEN
+uv run iris --cluster=marin secret list --keys
 ```
+
+The first positional argument (`hf`, `wandb`) is the OpenBao entry name; the
+remaining key names (`HF_TOKEN`, `WANDB_API_KEY`) are the keys stored inside
+that entry.
 
 Pass `--secret-ref` when submitting jobs (neither `bao` nor `BAO_TOKEN` is
 needed on the submitting machine). Include `--secret-behavior isolate` so local
@@ -82,14 +90,23 @@ uv run iris --cluster=marin job run --secret-behavior isolate \
   -- python app.py
 ```
 
+- **How `--secret-ref` maps to key names in Python**: each `--secret-ref` names
+  an OpenBao KV entry holding one or more `KEY -> value` pairs (run
+  `uv run iris --cluster=marin secret list --keys` to inspect them). At pod
+  startup, Iris expands `users/me/...` to your email and unpacks every key from
+  every referenced entry into `/run/rigging/secrets/<KEY>` (later refs win on
+  duplicate keys). Task code always reads the flat **key name**—never the vault
+  path—so `require_secret("WANDB_API_KEY")` works unchanged whether
+  `WANDB_API_KEY` came from `secret/tasks/users/me/wandb`,
+  `secret/tasks/teams/research/wandb`, or local `$RIGGING_SECRETS_DIR`.
+  `HF_TOKEN` is also wired automatically to `HF_TOKEN_PATH`, and CoreWeave S3
+  credentials are injected automatically.
 - In Python, pass `EnvironmentSpec(secret_behavior=SecretBehavior.ISOLATE, secret_refs=("secret/tasks/users/me/hf",))`.
 - For inference serving, pass explicit refs because inference isolates worker
   environments from ambient parent secrets:
   `marin-serve --secret-ref secret/tasks/users/me/hf ...`.
 - Ordinary child jobs inherit `secret_refs` server-side automatically unless
   `SecretBehavior.ISOLATE` is set.
-- Inside a task, read credentials with `rigging.secrets.require_secret("HF_TOKEN")`
-  (or `"WANDB_API_KEY"`, etc.).
 
 | What needs access | Where to store the credential |
 | --- | --- |
@@ -105,8 +122,10 @@ uv run iris --cluster=marin job run --secret-behavior isolate \
 For local runs, non-Kubernetes/legacy backends, sandboxes, or standalone
 workstation launchers that read local Rigging secrets, keep one file per shared
 credential in a private directory outside the checkout. Name each file after the
-credential and put only its value inside. Iris forwards every named file in this
-directory to ordinary jobs unless `--secret-behavior isolate` is set.
+credential and put only its value inside. Forwarding local `RIGGING_SECRETS_DIR`
+files, `HF_TOKEN`/`WANDB_API_KEY` env vars, or `--secret` into Iris jobs requires
+setting `IRIS_ENABLE_INSECURE_SECRET=1` in the submitting environment (unless
+`--secret-behavior isolate` is set with no plaintext secrets).
 
 Add this line to your shell startup file (for example, `~/.zshrc` for zsh).
 Running it at a prompt sets the path for the current session only.
@@ -135,10 +154,11 @@ Local Hugging Face tools can read the same token file. Set
 `export HF_TOKEN_PATH="$RIGGING_SECRETS_DIR/HF_TOKEN"` before running them.
 
 To pass a single local file to one job (including sandbox jobs, which always
-require explicit secrets), use `--secret NAME file:/path`:
+require explicit secrets), set `IRIS_ENABLE_INSECURE_SECRET=1` and use
+`--secret NAME file:/path`:
 
 ```bash
-uv run iris --cluster=marin job run --secret-behavior isolate \
+IRIS_ENABLE_INSECURE_SECRET=1 uv run iris --cluster=marin job run --secret-behavior isolate \
   --secret TOGETHER_API_KEY file:/path/to/key -- test -s /run/rigging/secrets/TOGETHER_API_KEY
 ```
 
