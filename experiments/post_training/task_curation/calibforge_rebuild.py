@@ -281,6 +281,20 @@ VERIFIER_FAILURES = {
         "content at grade time, which the offline grading policy denies, and the prompt never "
         "mentions example.com (rollout audit round 19)"
     ),
+    "contrastive_solver/data-science_20260604_002443_003": (
+        "verifier_failure: the task's setup installs python3-numpy for the agent, but the rebuilt "
+        "tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro "
+        "apt packages ('No module named numpy' in the audited rollout); excluded until the "
+        "grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row "
+        "(rollout audit round 19)"
+    ),
+    "contrastive_solver/scientific-computing_20260604_002443_004": (
+        "verifier_failure: the task's setup installs python3-rdkit for the agent, but the rebuilt "
+        "tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro "
+        "apt packages ('No module named rdkit' in the audited rollout); excluded until the "
+        "grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row "
+        "(rollout audit round 19)"
+    ),
 }
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""
