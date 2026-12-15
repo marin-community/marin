@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -68,6 +69,7 @@ from skyrl_gym.task_records import fold_grades, skipped_grade
 from skyrl_train.config.rollout_validation import Refill
 from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
+from skyrl_train.inference_engines.repetition import CHECK_REPETITION
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
@@ -442,6 +444,25 @@ async def _collect_responses(
     return [task.result() for task in pending]
 
 
+class RepetitionScope(StrEnum):
+    SINGLE_TURN = "single_turn"
+    AGENTIC = "agentic"
+
+
+def _task_sampling(
+    spec: TaskRolloutSpec, sampling: dict[str, Any], scopes: frozenset[RepetitionScope] | None
+) -> dict[str, Any]:
+    """Keep the group's sampling settings shared and the cutoff choice local to each task."""
+    if scopes is None:
+        return sampling
+    if RepetitionScope.AGENTIC in spec.task.tags:
+        enabled = RepetitionScope.AGENTIC in scopes
+    else:
+        enabled = spec.limits.max_turns == 1 and RepetitionScope.SINGLE_TURN in scopes
+    extra = {**(sampling.get("extra_args") or {}), CHECK_REPETITION: int(enabled)}
+    return {**sampling, "extra_args": extra}
+
+
 class TaskRolloutWorker:
     """Run canonical task rollouts and submit complete groups to the buffer."""
 
@@ -459,6 +480,7 @@ class TaskRolloutWorker:
         sessions: Mapping[str, EpisodeFactory] | None = None,
         *,
         shutdown_timeout: float,
+        repetition_scopes: Sequence[str] | None = None,
         evaluation_machines: ShellboxContext | None = None,
         concurrent_training_machine_tasks: int | None = None,
         agents: TaskAgentHarnesses | None = None,
@@ -468,6 +490,9 @@ class TaskRolloutWorker:
         dataset_overrides: Mapping[str, Mapping[str, int | float]] | None = None,
     ):
         self.trajectory_runner_cfg = trajectory_runner_cfg
+        self.repetition_scopes = (
+            None if repetition_scopes is None else frozenset(RepetitionScope(scope) for scope in repetition_scopes)
+        )
         self.model_client = model_client
         self.judge_connection = judge_connection
         self.training_machines = machines
@@ -572,13 +597,14 @@ class TaskRolloutWorker:
             attempt_id = session_id
             external_agent = lowered.harness in agents
             identity = request.rows[index].metadata.evaluation_identity
+            task_sampling = _task_sampling(lowered, sampling, self.repetition_scopes)
 
             async def model(request):
                 try:
                     return await _model_turn(
                         self.model_client,
                         request,
-                        sampling_params=sampling,
+                        sampling_params=task_sampling,
                         max_context_length=max_context_length,
                         max_prompt_length=None if external_agent else max_input_length,
                         chat_template_kwargs=self.chat_template_kwargs,
@@ -889,6 +915,7 @@ class TaskRolloutWorkerSpec:
             client,
             machines,
             evaluation_machines=evaluation_machines,
+            repetition_scopes=task_sessions.get("repetition_scopes"),
             retry=RetrySettings.model_validate(OmegaConf.to_container(task_sessions.retry, resolve=True)),
             max_verifier_workers=int(task_sessions.max_verifier_workers),
             concurrent_tasks=int(self.config.trajectory_runner.max_concurrent_tasks),

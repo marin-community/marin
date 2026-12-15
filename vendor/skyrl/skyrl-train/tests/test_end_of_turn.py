@@ -9,8 +9,10 @@ from transformers import PreTrainedTokenizerFast
 import pytest
 
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
+from skyrl_train.rollouts.task_worker import RepetitionScope, _task_sampling
 from skyrl_train.inference_engines.base import InferenceEngineInput
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient
+from tests.cpu.task_specs import lowered_task, text_task
 
 PLAN, CALL, END_OF_TURN, TOOL_CALL_END, END_OF_TEXT = 3, 4, 5, 6, 9
 THINK_START, THINK_END = 1, 2
@@ -133,6 +135,39 @@ def test_agent_output_cap_reaches_the_chat_server(options, context_limit, effect
     assert request["max_completion_tokens"] == effective_cap
     assert "max_tokens" not in request
     assert output["generation_token_budgets"] == [effective_cap]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scopes", "expected"),
+    [
+        ([RepetitionScope.SINGLE_TURN], [1, 0, 0]),
+        ([RepetitionScope.AGENTIC], [0, 1, 0]),
+        ([RepetitionScope.SINGLE_TURN, RepetitionScope.AGENTIC], [1, 1, 0]),
+        ([], [0, 0, 0]),
+    ],
+)
+async def test_mixed_tasks_share_an_engine_but_set_repetition_per_request(scopes, expected):
+    engine = _InferenceClient([PLAN], "stop")
+    client = DirectModelClient(engine)
+    task = text_task()
+    agent = task.model_copy(update={"tags": ("agentic",)})
+    tasks = [lowered_task(task, max_turns=1), lowered_task(agent), lowered_task(task)]
+    sampling = {"max_tokens": 128, "extra_args": {"shared": 42}}
+    requests = [
+        InferenceEngineInput(
+            prompts=[[{"role": "user", "content": "go"}]],
+            chat_completion_params=[{"vllm_xargs": {"row": index}}],
+            sampling_params=_task_sampling(spec, sampling, frozenset(scopes)),
+            max_context_length=1024,
+        )
+        for index, spec in enumerate(tasks)
+    ]
+    await asyncio.gather(*(client.generate(request) for request in requests))
+    assert [request["vllm_xargs"] for request in engine.chat_requests] == [
+        {"shared": 42, "row": index, "check_repetition": enabled} for index, enabled in enumerate(expected)
+    ]
+    assert sampling["extra_args"] == {"shared": 42}
 
 
 @pytest.mark.asyncio

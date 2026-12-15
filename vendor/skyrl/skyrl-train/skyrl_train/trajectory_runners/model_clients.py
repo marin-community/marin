@@ -437,6 +437,9 @@ class DirectModelClient:
                 "include_stop_str_in_output": True,
             }
             body[EXACT_PROMPT_TOKEN_IDS_KEY] = prompt_ids
+            # vLLM exposes SamplingParams.extra_args as vllm_xargs on its chat endpoint.
+            if extra_args := body.pop("extra_args", None):
+                body["vllm_xargs"] = {**(body.get("vllm_xargs") or {}), **extra_args}
             if sampling_params.get("stop") is not None:
                 body["stop"] = sampling_params["stop"]
             if sampling_params.get("logprobs") is not None:

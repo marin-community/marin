@@ -762,6 +762,13 @@ integer and applies only to the repeated suffix. The generation limit stays
 unchanged. The scheduler checks every 64 tokens and requires at least six
 copies of a pattern of up to 2,048 tokens.
 
+By default the scheduler checks every request. In mixed SkyRL runs, select
+which tasks to check with `--set 'environment.task_sessions.repetition_scopes=["single_turn","agentic"]'`.
+Keep either name or both. `single_turn` selects tasks with a one-turn limit
+and no `agentic` tag. `agentic` selects tasks with that tag from the first
+turn. An explicit list skips untagged multi-turn tasks. An empty list skips
+all tasks. The list alone leaves detection off.
+
 `RolloutInterrupted` retains the failed operation, served token evidence, and original exception cause.
 Its `rollout` field contains the retained record. Its `operation` field identifies the failed operation:
 `prepare` when the harness failed or returned before its first model turn, and `advance` after one. A limit, or a
