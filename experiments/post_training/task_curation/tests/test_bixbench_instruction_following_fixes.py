@@ -13,9 +13,9 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import NormalizedTask, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.task_curation.datasets.taskforge_artifact_completion import REPO, REVISION, sources
+from experiments.post_training.task_curation.datasets.bixbench_instruction_following_fixes import REPO, REVISION, sources
 
-FIXTURE = Path(__file__).with_name("fixtures") / "taskforge-artifact-completion.json"
+FIXTURE = Path(__file__).with_name("fixtures") / "bixbench-instruction-following-fixes.json"
 ROWS = json.loads(FIXTURE.read_text())
 
 

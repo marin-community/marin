@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""RL data for BixBench artifact-completion failures, pending Atlas qualification."""
+"""BixBench instruction-following fixes, pending Atlas qualification."""
 
 import json
 from functools import partial
@@ -15,10 +15,10 @@ from taskcompendium.runtime.resources import inline_resource
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-DATASET = "taskforge-artifact-completion"
+DATASET = "bixbench-instruction-following-fixes"
 REPO = f"timodonnell/{DATASET}"
 REVISION = "2c3f0114edf9a5d4bae9bc00bc720f24137211dd"
-VERSION = "2026.12.04.1"
+VERSION = "2026.12.15.1"
 ORACLE_PATH = "solution/solve.py"
 EVIDENCE_URL = f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}"
 BASELINE_EVIDENCE_URL = f"https://huggingface.co/datasets/{REPO}/blob/8c031fe9f495fd251b2f25c83a8c04c0f6163542"
@@ -60,8 +60,8 @@ def convert(row: RawRow, _context: ConversionContext, *, split: str) -> TaskSpec
     )
 
 
-def original_solution(task: TaskSpec) -> OracleCommand:
-    return OracleCommand(f"python3 /{ORACLE_PATH}", answer_file=task.output_paths[0])
+def original_solution(_task: TaskSpec) -> OracleCommand:
+    return OracleCommand(f"python3 /{ORACLE_PATH}")
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -83,18 +83,16 @@ def _split(split: str, count: int, use: IntendedUse) -> RlDataSource[CurationRec
             convert=partial(convert, split=split),
             rubric=RUBRIC,
             controls=Controls(golden=original_solution),
-            oracle_solutions=True,
         ),
         info=SourceInfo(
             origin=SourceOrigin.TIMODONNELL,
             upstream_dataset=DATASET,
-            upstream_name="RL data for BixBench artifact-completion failures",
+            upstream_name="BixBench Instruction-Following Fixes",
             subset=split,
             upstream_url=f"https://huggingface.co/datasets/{REPO}/tree/{REVISION}",
-            build_path="BixBench artifact-completion intake",
+            build_path="BixBench instruction-following fixes intake",
             data_restriction=DataRestriction.OPEN,
-            task_format=TaskFormat.TASKSPEC,
-            count=count,
+            task_format=TaskFormat.TASKCOMPENDIUM,
             family="terminal-agent",
             tags=("agentic", "multi-turn", "synthetic", "taskforge", "artifact-completion", "license:apache-2.0")
             + (("eval",) if use is IntendedUse.EVAL else ()),
