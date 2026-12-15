@@ -62,19 +62,15 @@ class ResponseActivity:
         }
 
 
-def _coverage(workers: int, reporting: int) -> dict[str, int | str]:
-    return {"workers": workers, "reporting": reporting}
-
-
-def activity_fields(reports: Sequence[Snapshot | BaseException]) -> dict[str, int | str]:
+def activity_fields(reports: Sequence[Snapshot | None]) -> dict[str, int | str]:
     """Only a complete pool can report idle or a fleet-wide oldest response."""
-    reporting = sum(not isinstance(report, BaseException) for report in reports)
-    fields = _coverage(len(reports), reporting)
+    reporting = sum(report is not None for report in reports)
+    fields: dict[str, int | str] = {"workers": len(reports), "reporting": reporting}
     if reporting != len(reports):
         return fields
     totals: dict[str, Activity] = {}
     for report in reports:
-        assert not isinstance(report, BaseException)
+        assert report is not None
         for family, reading in report.items():
             if family not in totals and len(totals) >= MAX_FAMILIES:
                 family = OTHER
@@ -89,24 +85,37 @@ def activity_fields(reports: Sequence[Snapshot | BaseException]) -> dict[str, in
 async def monitor_responses(readers: Sequence[Callable[[], Awaitable[Snapshot]]]) -> None:
     """Keep at most one request per worker outstanding. Never publish a late reply as current."""
 
-    async def read(reader: Callable[[], Awaitable[Snapshot]]) -> Snapshot:
-        return await reader()
-
-    while True:
-        started = time.monotonic()
-        batch = asyncio.gather(*(read(reader) for reader in readers), return_exceptions=True)
+    async def read(reader: Callable[[], Awaitable[Snapshot]], deadline: float) -> Snapshot | None:
         try:
-            done, _ = await asyncio.wait([batch], timeout=DEADLINE)
-            if not done or time.monotonic() - started > DEADLINE:
-                fields = _coverage(len(readers), 0)
-            else:
-                fields = activity_fields(batch.result())
-            record_event("rollout_response_activity", fields, attributes={"role": TRAINER_ROLE})
-        except asyncio.CancelledError:
-            batch.cancel()
-            await asyncio.gather(batch, return_exceptions=True)
-            raise
+            result = await reader()
         except Exception:
-            logger.exception("Could not publish rollout response activity")
-        await batch
-        await asyncio.sleep(INTERVAL)
+            return None
+        return result if time.monotonic() <= deadline else None
+
+    outstanding: dict[int, asyncio.Task[Snapshot | None]] = {}
+    try:
+        while True:
+            deadline = time.monotonic() + DEADLINE
+            # Skip a stuck worker until its previous request finishes. A late
+            # reply only frees the slot for the next poll.
+            current = {
+                i: asyncio.create_task(read(reader, deadline))
+                for i, reader in enumerate(readers)
+                if i not in outstanding or outstanding[i].done()
+            }
+            outstanding.update(current)
+            reports: list[Snapshot | None] = [None] * len(readers)
+            if current:
+                done, _ = await asyncio.wait(current.values(), timeout=DEADLINE)
+                for index, task in current.items():
+                    if task in done and not task.cancelled():
+                        reports[index] = task.result()
+            try:
+                record_event("rollout_response_activity", activity_fields(reports), attributes={"role": TRAINER_ROLE})
+            except Exception:
+                logger.exception("Could not publish rollout response activity")
+            await asyncio.sleep(INTERVAL)
+    finally:
+        for task in outstanding.values():
+            task.cancel()
+        await asyncio.gather(*outstanding.values(), return_exceptions=True)

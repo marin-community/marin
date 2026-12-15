@@ -131,14 +131,16 @@ disposition but do not restart the task.
 With telemetry and `trainer.rollout_spans` enabled, the trainer samples its
 task workers every 15 seconds. The `rollout_response_activity` event in
 `telemetry_v1.marinskyrl` gives the count and oldest age in milliseconds
-for each active source dataset. A response starts when the worker begins
-collecting it. It includes local queueing, retries and individual grading.
+for each active source dataset across training and evaluation.
+A response starts when the worker begins collecting it. It includes local
+queueing, retries and individual grading.
 It ends before group grading, buffer writes and archiving.
 
 A complete snapshot with no families means idle. If any worker fails to
-report within five seconds, the trainer withholds the totals. It waits for
-outstanding reads before polling again. Treat missing or old snapshots as
-unknown. Up to 24 dataset names fit in a snapshot. Longer names and overflow
+report within five seconds, the trainer withholds the totals. It continues
+checking the other workers while a slow read is outstanding. Late replies
+are discarded. Treat missing or old snapshots as unknown. Up to 24 dataset
+names fit in a snapshot. Longer names and overflow
 share the Other row. Workers send no task IDs or response content.
 
 ## Run records

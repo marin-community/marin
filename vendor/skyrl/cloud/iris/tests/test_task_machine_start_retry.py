@@ -27,6 +27,7 @@ from shellbox.machine import Machine as ShellboxMachine
 from shellbox.machine import Backend, Command, Machine, MachineOperationFailed, MachineSpec, Result
 from shellbox.task import MachineFactory
 from skyrl_train.config.rollout_validation import Refill
+from skyrl_train.rollouts import activity
 from skyrl_train.rollouts.activity import ResponseActivity, activity_fields
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
@@ -463,7 +464,7 @@ def test_pool_reports_oldest_response_and_withholds_totals_after_worker_loss():
             now = 8.5
             report = activity_fields([first.snapshot(), second.snapshot()])
             assert json.loads(report["families"]) == {"shell": [2, 8500], "math": [1, 3500]}
-            assert activity_fields([first.snapshot(), TimeoutError()]) == {"workers": 2, "reporting": 1}
+            assert activity_fields([first.snapshot(), None]) == {"workers": 2, "reporting": 1}
         assert json.loads(activity_fields([first.snapshot(), second.snapshot()])["families"]) == {"shell": [1, 8500]}
     assert json.loads(activity_fields([first.snapshot(), second.snapshot()])["families"]) == {}
 
@@ -477,3 +478,36 @@ def test_many_task_sources_fit_in_one_event_and_keep_total_count():
         encoded = activity_fields([worker.snapshot() for worker in workers])["families"]
         assert len(encoded.encode()) <= 4096
         assert sum(count for count, _ in json.loads(encoded).values()) == 101
+
+@pytest.mark.asyncio
+async def test_slow_worker_does_not_block_new_coverage_or_replay_late_counts(monkeypatch):
+    release = asyncio.Event()
+    calls = 0
+    events = asyncio.Queue()
+
+    async def stalled():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await release.wait()
+            return {"late": activity.Activity(1, 3000)}
+        return {}
+
+    async def idle():
+        return {}
+
+    monkeypatch.setattr(activity, "DEADLINE", 0.05)
+    monkeypatch.setattr(activity, "INTERVAL", 0.01)
+    monkeypatch.setattr(activity, "record_event", lambda name, fields, **kwargs: events.put_nowait(fields))
+    monitor = asyncio.create_task(activity.monitor_responses([stalled, idle]))
+    try:
+        async with asyncio.timeout(5):
+            for _ in range(2):
+                assert await events.get() == {"workers": 2, "reporting": 1}
+            assert calls == 1
+            release.set()
+            assert await events.get() == {"workers": 2, "reporting": 2, "families": "{}"}
+    finally:
+        monitor.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await monitor
