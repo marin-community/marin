@@ -292,7 +292,7 @@ def _assess_task_response(
     task_id: str,
     verdict: str,
     explanation: str = "Checked evidence.",
-    evidence_ids: list[str] | None = None,
+    evidence_ids: list[str] | str | None = None,
 ) -> dict[str, Any]:
     args = {
         "task_id": task_id,
@@ -337,7 +337,9 @@ def test_qc_panel_judge_delegates_to_taskcompendium_assessment_review() -> None:
     # 1 issue out of 4 reviewed tasks => 10 * 1 > 4 and 2 * 1 < 4 => SOME_ISSUES via SourceQualityResult.
     transport = _PerTaskChatTransport(
         {
-            "t1": _assess_task_response(task_id="t1", verdict="some_issues", explanation="ambiguous wording"),
+            "t1": _assess_task_response(
+                task_id="t1", verdict="some_issues", explanation="ambiguous wording", evidence_ids="task"
+            ),
             "t2": _assess_task_response(task_id="t2", verdict="good"),
             "t3": _assess_task_response(task_id="t3", verdict="good"),
             "t4": _assess_task_response(task_id="t4", verdict="good"),
@@ -357,10 +359,9 @@ def test_qc_panel_judge_delegates_to_taskcompendium_assessment_review() -> None:
     assert judgment.verdict == "SOME_ISSUES"
     assert judgment.defective_task_ids == ["t1"]
     assert judgment.defect_counts == {"some_issues": 1}
-    assert all(
-        parse_task_key(str(row["task_key"])) == TaskKey("AI-MO:numina_math", str(row["task_id"]))
-        for row in judgment.rows
-    )
+    issue = next(row for row in judgment.rows if row["task_id"] == "t1")
+    assert issue["evidence_ids"] == ["task"]
+    assert issue["coercions"] == ["evidence_ids"]
     assert len(transport.seen_bodies) == 4
     assert transport.seen_bodies[0]["tool_choice"] == {"type": "function", "function": {"name": "assess_task"}}
 
@@ -400,6 +401,10 @@ def test_qc_receipt_uses_conclusive_review_rate(
     assert receipt["issue_rate"] == 0.5
     assert receipt["reviewed"] == 2
     assert receipt["unavailable_count"] == receipt["uncertain_count"] == 1
+    panel = object_store.read_parquet_verified(receipt["panel_uri"], expected_sha256=receipt["panel_sha256"])
+    assert {parse_task_key(row["task_key"]) for row in panel} == {
+        TaskKey(source.source_id, f"t{i}") for i in range(1, 5)
+    }
 
 
 def test_dist_measurement_asset_validator_blocks_html_401_and_missing_keys(tmp_path: Path) -> None:

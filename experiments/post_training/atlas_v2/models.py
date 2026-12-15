@@ -15,8 +15,6 @@ from types import MappingProxyType
 from typing import Any, TypeVar
 from uuid import UUID
 
-from taskcompendium.task_key import format_task_key
-
 _T = TypeVar("_T")
 TASKCOMPENDIUM_SPEC_KEY = "taskcompendium_spec"
 OVERLAP_GROUP_PREFIX = "overlap:"
@@ -430,10 +428,6 @@ class TaskSpec:
         if not self.dockerfile:
             return None
         return sha256_bytes(self.dockerfile.encode("utf-8"))
-
-    def composite_key(self, source_id: str) -> str:
-        """Return canonical globally unique ``<source_id>::<task_id>`` key."""
-        return format_task_key(source_id, self.task_id)
 
     def to_row(self) -> dict[str, Any]:
         return {
