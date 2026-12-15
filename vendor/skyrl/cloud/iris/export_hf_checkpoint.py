@@ -563,6 +563,8 @@ def export_terminal_policy(
         return
     checkpoint_path = join_resource_path(checkpoint_root, f"{GLOBAL_STEP_PREFIX}{selected.step}")
     request = _read_hf_export_request(checkpoint_path)
+    if request is not None and StoragePath(request.export_path) != StoragePath(training_config.artifacts.export_root):
+        request = None
     if request is None and recover_best and (StoragePath(checkpoint_path) / TRAINER_STATE_FILENAME).exists():
         request = _training_export_request(training_config, selected.step)
     if request is None:
