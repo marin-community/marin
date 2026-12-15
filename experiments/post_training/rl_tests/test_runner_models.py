@@ -386,6 +386,14 @@ def write_big_mochi_selections(preset, *bindings):
 
 BIG_MOCHI_PREFIX = "s3://marin-us-east-02a/marin"
 BIG_MOCHI_PILOT_ARGS = ("--tasks", "big-mochi-pilot", "--set", "trainer.max_steps=10")
+BIG_MOCHI_DEFAULT_GROUPS = {
+    "calibforge": 6,
+    "if_calendar": 5,
+    "ifeval": 5,
+    "polaris": 8,
+    "reasoning_gym": 5,
+    "stem_mcqa_rima": 3,
+}
 
 
 @pytest.fixture
@@ -423,14 +431,7 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(big_mochi_pl
     assert source_launch["artifacts"]["export_root"] == f"{run_output}/exports"
     source_trainer = source_launch["skyrl"]["trainer"]
     assert source_trainer["policy"]["megatron_config"]["output_projection_chunk_size"] == 1024
-    assert source_trainer["rollout_buffer"]["groups_per_family"] == {
-        "calibforge": 6,
-        "if_calendar": 5,
-        "ifeval": 5,
-        "polaris": 8,
-        "reasoning_gym": 5,
-        "stem_mcqa_rima": 3,
-    }
+    assert source_trainer["rollout_buffer"]["groups_per_family"] == BIG_MOCHI_DEFAULT_GROUPS
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"
@@ -479,12 +480,11 @@ def test_batch_mix_flag_sets_family_groups_and_records_the_mix(big_mochi_plans):
         "reasoning_gym": 4,
         "stem_mcqa_rima": 4,
     }
-    default = {"calibforge": 6, "if_calendar": 5, "ifeval": 5, "polaris": 8, "reasoning_gym": 5, "stem_mcqa_rima": 3}
     invocations = (
         batch_mix_args(**even),
         batch_mix_args(**{family: weight * 3 for family, weight in even.items()}),
         (),
-        batch_mix_args(**default),
+        batch_mix_args(**BIG_MOCHI_DEFAULT_GROUPS),
     )
     statuses = []
     for mix in invocations:
@@ -504,7 +504,7 @@ def test_batch_mix_flag_sets_family_groups_and_records_the_mix(big_mochi_plans):
     }
     launch = yaml.safe_load(materialized_config(custom, BIG_MOCHI_PREFIX).launch_config_yaml)
     assert launch["skyrl"]["trainer"]["rollout_buffer"]["groups_per_family"] == even
-    assert statuses[2]["groups_per_family"] == default
+    assert statuses[2]["groups_per_family"] == BIG_MOCHI_DEFAULT_GROUPS
     # Weights name the same mix at any scale, and naming the preset's own mix changes nothing.
     assert custom.name == scaled.name
     assert preset_default.name == explicit_default.name
