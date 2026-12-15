@@ -36,7 +36,8 @@ from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from omegaconf import DictConfig, OmegaConf
 from rigging.config_discovery import find_project_root
-from rigging.secrets import get_secret
+from rigging.redaction import is_credential_env_var
+from rigging.secrets import get_secret, list_secret_names
 
 from cloud.iris.launch_config import SubmissionMode, derive_launch_topology, load_launch_config
 from cloud.iris.launch import LaunchOutcome
@@ -63,7 +64,6 @@ from cloud.iris.runtime_environment import (
     IRIS_TASK_IMAGE,
     MARINSKYRL_TASK_ROOT,
     RuntimeProfile,
-    forward_environment,
     task_setup_command,
 )
 
@@ -305,11 +305,19 @@ def _iris_submission_state(config_path: Path, config: DictConfig) -> SimpleNames
     return args
 
 
+def _forwarded_environment(names: tuple[str, ...]) -> dict[str, str]:
+    values = {name: value for name in names if (value := get_secret(name)) is not None}
+    missing = [name for name in names if name not in values]
+    if missing:
+        raise ValueError(f"Missing forwarded environment variables: {', '.join(missing)}")
+    return values
+
+
 class IrisBackend:
     """Validate and submit one resolved Hydra launch config."""
 
     def __init__(self, *, forward_env: tuple[str, ...] = ()):
-        forward_environment(forward_env, {})
+        _forwarded_environment(forward_env)
         self.forward_env = forward_env
 
     def validate(self, config_path: Path) -> None:
@@ -806,7 +814,12 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "TOGETHER_API_KEY"):
         if value := get_secret(name):
             secrets[name] = value
-    env_vars.update(forward_environment(forward_env, secrets))
+    mounted = list_secret_names()
+    for name, value in _forwarded_environment(forward_env).items():
+        if name in mounted or name in secrets or is_credential_env_var(name, value):
+            secrets[name] = value
+        else:
+            env_vars[name] = value
     env_vars.update(wandb_launch_environment(entity=args.wandb_entity))
     with submission_client(args.cluster_config, args.target_cluster, args.parent_cluster_config, workspace) as (
         client,

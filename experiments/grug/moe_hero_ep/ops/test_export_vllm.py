@@ -3,8 +3,6 @@
 
 import dataclasses
 import json
-import os
-import subprocess
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
@@ -24,7 +22,7 @@ from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from marin.execution.artifact import read_record
 from marin.execution.lazy import StepContext, materialized_config
-from marin.rl.skyrl import skyrl_cpu_command
+from marin.testing.skyrl import run_skyrl_cpu_module
 from rigging.filesystem.storage_path import StoragePath
 from safetensors.numpy import load_file
 
@@ -321,18 +319,11 @@ def test_mochi_sft_exports_the_planned_final_checkpoint_for_skyrl(tmp_path, monk
     with pytest.raises(ValueError, match="expected final step 17, found newest permanent step 18"):
         sft_recipe._export_final_sft(**{**config, "output": str(wrong_export)})
     assert not (wrong_export / "hf" / "export-manifest.json").exists()
-    skyrl = Path(__file__).resolve().parents[4] / "vendor" / "skyrl"
-    subprocess.run(
-        skyrl_cpu_command(
-            "python",
-            "-m",
-            "cloud.iris.tests.verify_hf_export",
-            str(hf),
-            str(tmp_path / "staged"),
-        ),
-        cwd=skyrl,
-        env=os.environ | {"PYTHONPATH": "skyrl-train:skyrl-gym"},
-        check=True,
+    run_skyrl_cpu_module(
+        "cloud.iris.tests.verify_hf_export",
+        "hero-sft",
+        str(hf),
+        str(tmp_path / "staged"),
         timeout=180,
     )
 

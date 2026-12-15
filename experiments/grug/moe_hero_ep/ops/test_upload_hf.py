@@ -226,7 +226,7 @@ def upload_fixture(tmp_path, monkeypatch):
     def build(dtype=jnp.bfloat16, *, shards=2, version=EXPORT_VERSION):
         # Every existing export was written before the model had `shadow_experts`.
         encoded = draccus.encode(config)
-        del encoded["router_bias"]
+        del encoded["stored_router_bias"]
         del encoded["model"]["shadow_experts"]
         request = {
             "export_version": version,

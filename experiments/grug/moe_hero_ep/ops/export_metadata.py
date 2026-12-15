@@ -32,7 +32,6 @@ EXECUTION_CONFIG_KEYS = frozenset(
 # identity omits them, so exports pinned before a field existed stay valid. Older fields that only affect
 # training, such as `capacity_factor`, stay in the identity.
 POST_PIN_MODEL_KEYS = frozenset({"shadow_experts"})
-DEFAULT_ROUTER_BIAS = "pending-bf16"
 EXPERT_BANK = re.compile(r"^(.*\.mlp\.experts)\.(gate_proj|up_proj|down_proj)\.weight$")
 
 
@@ -40,8 +39,8 @@ def export_identity(config: dict) -> dict:
     """An encoded export configuration without the model fields added after exports were pinned."""
     model = {key: value for key, value in config["model"].items() if key not in POST_PIN_MODEL_KEYS}
     identity = {**config, "model": model}
-    if identity.get("router_bias") == DEFAULT_ROUTER_BIAS:
-        del identity["router_bias"]
+    if not identity.get("stored_router_bias"):
+        identity.pop("stored_router_bias", None)
     return identity
 
 

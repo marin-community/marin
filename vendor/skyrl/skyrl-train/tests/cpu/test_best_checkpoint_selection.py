@@ -7,8 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from omegaconf import OmegaConf
-from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, LATEST_CHECKPOINT_FILE, score_export_lease_path
-from rigging.filesystem.distributed_lock import create_lock
+from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, LATEST_CHECKPOINT_FILE
 
 from skyrl_train.callbacks.base import CallbackHandler, TrainerCallback, TrainerControl, TrainerState
 from skyrl_train.callbacks.builtin import create_callbacks_from_config
@@ -22,7 +21,7 @@ from skyrl_train.utils.trainer_utils import ResumeMode
 
 
 def test_rolling_cleanup_keeps_best_periodic_and_recent_checkpoints(tmp_path, monkeypatch):
-    for step in range(1, 8):
+    for step in range(1, 7):
         checkpoint = tmp_path / f"global_step_{step}"
         checkpoint.mkdir()
         (checkpoint / TRAINER_STATE_FILENAME).touch()
@@ -30,25 +29,19 @@ def test_rolling_cleanup_keeps_best_periodic_and_recent_checkpoints(tmp_path, mo
     (tmp_path / BEST_CHECKPOINT_FILENAME).write_text(json.dumps({"step": 1, "model_format": "native"}))
     trainer = RayPPOTrainer.__new__(RayPPOTrainer)
     trainer.cfg = OmegaConf.create(
-        {"trainer": {"ckpt_path": str(tmp_path), "max_ckpts_to_keep": 1, "checkpoint_keep_every": 2}}
+        {"trainer": {"ckpt_path": str(tmp_path), "max_ckpts_to_keep": 2, "checkpoint_keep_every": 2}}
     )
     trainer._node_ids = ["worker"]
     monkeypatch.setattr("skyrl_train.trainer.run_on_each_node", lambda *_args, **_kwargs: None)
 
-    lease = create_lock(score_export_lease_path(str(tmp_path / "global_step_3")))
-    assert lease.try_acquire()
-    try:
-        trainer._cleanup_old_checkpoints(7)
-    finally:
-        lease.release()
+    trainer._cleanup_old_checkpoints(6)
 
     assert {path.name for path in tmp_path.glob("global_step_*")} == {
         "global_step_1",
         "global_step_2",
-        "global_step_3",
         "global_step_4",
+        "global_step_5",
         "global_step_6",
-        "global_step_7",
     }
 
 

@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-import os
-import subprocess
 from dataclasses import replace
 
 import equinox as eqx
@@ -13,7 +11,7 @@ import pytest
 from click.testing import CliRunner
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.devices import use_test_devices
-from marin.rl.skyrl import skyrl_cpu_command, skyrl_project_root
+from marin.testing.skyrl import run_skyrl_cpu_module
 from safetensors import safe_open
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, Transformer
@@ -97,7 +95,7 @@ def checkpoint(tmp_path):
                 jax.device_put(distinct_bias, router_bias.sharding),
             )
             state = replace(state, params=params)
-            path = save_learner(str(tmp_path), state, provenance=provenance)
+            path = save_learner(str(tmp_path / "step-1"), state, provenance=provenance)
             # Use a different policy signal for the batch admitted after the save.
             next_batch = placed._replace(advantages=-placed.advantages)
             yield ContinuationCheck(path, learner, provenance), state, next_batch, update
@@ -121,7 +119,7 @@ def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
         str(destination),
         "--step",
         "1",
-        "--revision",
+        "--source-revision",
         "a" * 40,
         "--tokenizer-uri",
         "tokenizer",
@@ -141,25 +139,20 @@ def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
             bias = shard.get_tensor(key)
             np.testing.assert_array_equal(bias, expected)
             assert bias.dtype == np.float32
-    skyrl = skyrl_project_root()
-    subprocess.run(
-        skyrl_cpu_command("python", "-m", "cloud.iris.tests.verify_hf_export", str(destination), project_root=skyrl),
-        cwd=skyrl,
-        env=os.environ | {"PYTHONPATH": "skyrl-train:skyrl-gym"},
-        check=True,
-        timeout=90,
-    )
-    wrong_step = tmp_path / "wrong-step"
-    with pytest.raises(ValueError, match="model at step 2"):
-        checkpoint_export.export_checkpoint(
-            check.path,
-            str(wrong_step),
-            step=2,
-            revision="a" * 40,
-            tokenizer_uri="tokenizer",
-            tokenizer_revision="b" * 40,
-        )
-    assert not wrong_step.exists()
+    run_skyrl_cpu_module("cloud.iris.tests.verify_hf_export", "levanter", str(destination))
+    for step, model in ((2, state.params.config), (1, replace(state.params.config, vocab_size=256))):
+        declined = tmp_path / f"declined-{step}"
+        monkeypatch.setattr(checkpoint_export, "MOCHI_MODEL", model)
+        with pytest.raises(ValueError, match=f"requested Mochi model at step {step}"):
+            checkpoint_export.export_checkpoint(
+                check.path,
+                str(declined),
+                step=step,
+                source_revision="a" * 40,
+                tokenizer_uri="tokenizer",
+                tokenizer_revision="b" * 40,
+            )
+        assert not declined.exists()
 
 
 def test_ppo_continues_bitwise_from_committed_offloaded_state(checkpoint, tmp_path):

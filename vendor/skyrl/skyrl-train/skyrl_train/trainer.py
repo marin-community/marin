@@ -160,7 +160,6 @@ from skyrl_train.hf_export_schema import (
     HFExportRequest,
     HFExportStatus,
     TRAINER_STATE_FILENAME,
-    read_trainer_state,
 )
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import refresh_trajectory_reward_shaping_metrics
 from marinskyrl.runtime_options import BatchBuilder
@@ -3055,7 +3054,11 @@ class RayPPOTrainer:
         rollout_state_path = os.path.join(checkpoint_path, ROLLOUT_STATE_FILENAME)
 
         # 1. Load and validate trainer state
-        trainer_state = read_trainer_state(checkpoint_path)
+        trainer_state_path = os.path.join(checkpoint_path, TRAINER_STATE_FILENAME)
+        if not io.exists(trainer_state_path):
+            raise FileNotFoundError(f"Trainer state file not found: {trainer_state_path}")
+        with io.open_file(trainer_state_path, "rb") as source:
+            trainer_state = torch.load(source, map_location="cpu", weights_only=False)
         saved_global_step = trainer_state.get("global_step", global_step)
         saved_config = trainer_state["config"]
         saved_attempt = saved_config.get("runtime", {}).get("attempt_id")

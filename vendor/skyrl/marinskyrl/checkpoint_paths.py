@@ -33,9 +33,8 @@ def learner_attempt_root(policy_dir: str, attempt_id: str) -> str:
     return join_resource_path(policy_dir, f"attempt-{quote(attempt_id, safe='')}")
 
 
-def learner_checkpoint_path(policy_dir: str, attempt_id: str | None, step: int) -> str:
-    root = policy_dir if attempt_id is None else learner_attempt_root(policy_dir, attempt_id)
-    return join_resource_path(root, f"step-{step}")
+def learner_checkpoint_path(policy_dir: str, attempt_id: str, step: int) -> str:
+    return join_resource_path(learner_attempt_root(policy_dir, attempt_id), f"step-{step}")
 
 
 def score_export_lease_path(checkpoint_path: str) -> str:

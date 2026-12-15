@@ -797,12 +797,10 @@ def test_levanter_plans_use_big_mochi_without_goedel(
     assert execution is not None and "DAYTONA_RL_API_KEY" in execution.required_env_vars
 
 
-@pytest.mark.usefixtures("levanter_big_mochi", "source_provenance")
-@pytest.mark.parametrize(
-    ("racks", "dirty"), [(3, False), (10, False), (3, True)], ids=["three-racks", "ten-racks", "dirty"]
-)
-def test_levanter_checkpoint_mini_submits_full_revision(monkeypatch, racks, dirty):
-    preset = f"train-long-levanter-{racks}rack"
+@pytest.mark.usefixtures("levanter_big_mochi")
+@pytest.mark.parametrize("dirty", [False, True], ids=["clean", "dirty"])
+def test_levanter_checkpoint_mini_submits_full_revision(monkeypatch, tmp_path, dirty):
+    preset = "train-long-levanter-3rack"
     fake_s3(monkeypatch, f"{MOCHI.by_name[preset].model.step.path()}/{MODEL_MANIFEST_FILENAME}".removeprefix("s3://"))
     monkeypatch.delenv("IRIS_TASK_ID", raising=False)
     provenance = replace(rl.Provenance.capture(), base_commit="ab01ca1234", dirty=dirty)
@@ -814,13 +812,10 @@ def test_levanter_checkpoint_mini_submits_full_revision(monkeypatch, racks, dirt
         "git_output",
         lambda args, **kwargs: revision if args == ["rev-parse", "HEAD"] else git_output(args, **kwargs),
     )
-    submissions = []
-
-    def capture(entry_module, argv, handles, rl_handles, max_concurrent, context, preset, tags, description):
-        submissions.append((context.meta["rl_index"].source_revision, [step.name for step in handles]))
-        return None, {}
-
-    monkeypatch.setattr(rl, "_submit_from_launcher", capture)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    for name in ("OPENROUTER_API_KEY", "DAYTONA_EVAL_API_KEY", "DAYTONA_RL_API_KEY", "WANDB_API_KEY"):
+        (tmp_path / name).write_text(name.lower())
+    client, _ = fake_iris(monkeypatch, "levanter-mini")
     argv = (
         "--preset",
         preset,
@@ -839,13 +834,12 @@ def test_levanter_checkpoint_mini_submits_full_revision(monkeypatch, racks, dirt
     result = CliRunner().invoke(command, argv)
     if dirty:
         assert result.exit_code == 4 and "requires a clean working tree" in result.output, result.output
-        assert not submissions
+        client.submit.assert_not_called()
     else:
         assert result.exit_code == 0, (result.output, result.exception)
-        [(recorded_revision, steps)] = submissions
-        assert recorded_revision == revision and len(recorded_revision) == 40
-        assert any("mini-full-chat" in name for name in steps)
-        assert any("mini-agent" in name for name in steps)
+        submission = client.submit.call_args.kwargs
+        [record] = json.loads(submission["environment"].env_vars[rl.RUN_INDEX_ENV]).values()
+        assert record["source_revision"] == revision
 
 
 @pytest.mark.usefixtures("source_provenance")

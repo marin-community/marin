@@ -7,7 +7,6 @@ import json
 import logging
 import math
 from dataclasses import dataclass
-from enum import StrEnum
 
 import draccus
 import equinox as eqx
@@ -31,8 +30,11 @@ from experiments.grug.moe_hero_ep.model import (
     Transformer,
     grugmoe_inference_weight_specs,
 )
+from experiments.grug.moe_hero_ep.ops.cpu_export_budget import (
+    DEFAULT_EXPORT_HOST_BUDGET_BYTES,
+    DEFAULT_READ_HOST_BUDGET_BYTES,
+)
 from experiments.grug.moe_hero_ep.ops.export_metadata import (
-    DEFAULT_ROUTER_BIAS,
     EXPORT_VERSION,
     MANIFEST_FILENAME,
     artifact_config,
@@ -50,15 +52,9 @@ from experiments.grug.moe_hero_ep.weights import (
 )
 
 logger = logging.getLogger(__name__)
+BF16_BYTES = 2
 EXPERT_PATH = "/expert_mlp/"
 ROUTER_BIAS_PATH = "stacked_blocks/stacked/mlp/router_bias"
-DEFAULT_READ_HOST_BUDGET_BYTES = 96 * 1024**3
-DEFAULT_EXPORT_HOST_BUDGET_BYTES = 32 * 1024**3
-
-
-class ExportRouterBias(StrEnum):
-    PENDING = DEFAULT_ROUTER_BIAS
-    STORED = "stored-float32"
 
 
 @dataclass(frozen=True)
@@ -72,7 +68,7 @@ class CpuExportConfig:
     export_host_budget_bytes: int = DEFAULT_EXPORT_HOST_BUDGET_BYTES
     max_concurrent_shards: int = 2
     request_concurrency: int = 16
-    router_bias: ExportRouterBias = ExportRouterBias.PENDING
+    stored_router_bias: bool = False
 
 
 def _native_shapes(config: GrugModelConfig) -> dict[str, tuple[int, ...]]:
@@ -88,17 +84,11 @@ def _native_shapes(config: GrugModelConfig) -> dict[str, tuple[int, ...]]:
     return {path.replace(".", "/"): value.shape for path, value in zip(paths, jax.tree.leaves(template), strict=True)}
 
 
-def _dtype(path: str, router_bias: ExportRouterBias) -> ts.dtype:
-    return ts.float32 if path == ROUTER_BIAS_PATH and router_bias == ExportRouterBias.STORED else ts.bfloat16
-
-
-def _source_cache_bytes(
-    shapes: dict[str, tuple[int, ...]], router_bias: ExportRouterBias = ExportRouterBias.PENDING
-) -> tuple[int, int]:
+def _source_cache_bytes(shapes: dict[str, tuple[int, ...]]) -> tuple[int, int]:
     ordinary_bytes = 0
     largest_block = 0
     for path, shape in shapes.items():
-        size = math.prod(shape) * np.dtype(_dtype(path, router_bias).numpy_dtype).itemsize
+        size = math.prod(shape) * BF16_BYTES
         if EXPERT_PATH in path:
             largest_block = max(largest_block, size)
         else:
@@ -151,7 +141,7 @@ class CpuCheckpointWeights:
                 raise ValueError(f"Checkpoint array must have a zero origin: {path}")
         parent = self.weight_path.rpartition("/")[0]
         pending_path = f"{parent}/{PENDING_QB_BETAS_KEY}" if parent else PENDING_QB_BETAS_KEY
-        self.pending = self._open(pending_path) if config.router_bias == ExportRouterBias.PENDING else None
+        self.pending = None if config.stored_router_bias else self._open(pending_path)
         if self.pending is not None and tuple(self.pending.shape) != (config.model.num_layers, config.model.num_experts):
             raise ValueError("Pending router-bias shape differs from model config")
         self.ordinary_bytes, largest_block = _source_cache_bytes(
@@ -162,9 +152,10 @@ class CpuCheckpointWeights:
                     else store.shape
                 )
                 for path, store in self.stores.items()
-            },
-            config.router_bias,
+            }
         )
+        if config.stored_router_bias:
+            self.ordinary_bytes += math.prod(self.stores[ROUTER_BIAS_PATH].shape) * BF16_BYTES
         if self.ordinary_bytes + largest_block > config.read_host_budget_bytes:
             raise ValueError(
                 f"Chunk-aligned reads need {self.ordinary_bytes + largest_block} bytes; "
@@ -193,7 +184,10 @@ class CpuCheckpointWeights:
         assert shape is not None
         return int(shape[0])
 
-    def _read_weights(self, store: ts.TensorStore, dtype: ts.dtype = ts.bfloat16) -> np.ndarray:
+    def _dtype(self, path: str) -> ts.dtype:
+        return ts.float32 if path == ROUTER_BIAS_PATH and self.config.stored_router_bias else ts.bfloat16
+
+    def _read_weights(self, store: ts.TensorStore, dtype: ts.dtype) -> np.ndarray:
         size = math.prod(store.shape) * np.dtype(store.dtype.numpy_dtype).itemsize
         record_transfer(size, self.config.checkpoint)
         self.read_bytes += size
@@ -203,7 +197,7 @@ class CpuCheckpointWeights:
         if self._ordinary is None:
             pending = self.pending
             self._ordinary = {
-                path: self._read_weights(store, _dtype(path, self.config.router_bias))
+                path: self._read_weights(store, self._dtype(path))
                 for path, store in self.stores.items()
                 if EXPERT_PATH not in path
             }
@@ -229,7 +223,7 @@ class CpuCheckpointWeights:
                 store = self.stores[spec.path]
                 stop = min(start + self.layer_chunk(spec.path), store.shape[0])
                 logger.info("Read expert block %s layers [%d, %d)", spec.path, start, stop)
-                self._expert_block = self._read_weights(store[start:stop], _dtype(spec.path, self.config.router_bias))
+                self._expert_block = self._read_weights(store[start:stop], ts.bfloat16)
                 self._expert_key = key
                 self.expert_blocks_read += 1
             assert self._expert_block is not None
@@ -251,7 +245,7 @@ class CpuCheckpointWeights:
         return {
             name: jax.ShapeDtypeStruct(
                 spec.output_shape(tuple(self.stores[spec.path].shape)),
-                _dtype(spec.path, self.config.router_bias).numpy_dtype,
+                self._dtype(spec.path).numpy_dtype,
             )
             for name, spec in self.specs.items()
         }

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import ray
-from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, learner_attempt_root, learner_checkpoint_path
+from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, learner_checkpoint_path
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import RayTeardownOwner
 from omegaconf import DictConfig, OmegaConf
@@ -215,9 +215,9 @@ class MochiTrainer(RayPPOTrainer):
         marker = join_resource_path(self.cfg.trainer.ckpt_path, LATEST_CHECKPOINT_FILE)
         if io.exists(marker) and int(io.read_bytes(marker)) >= self.global_step:
             raise RuntimeError(f"Refusing to replace a committed checkpoint at step {self.global_step}")
-        root = learner_attempt_root(policy_save_dir, self.cfg.runtime.attempt_id)
-        checkpoint = self.policy_model.save(root)
-        if checkpoint != learner_checkpoint_path(policy_save_dir, self.cfg.runtime.attempt_id, self.global_step):
+        path = learner_checkpoint_path(policy_save_dir, self.cfg.runtime.attempt_id, self.global_step)
+        checkpoint = self.policy_model.save(path)
+        if checkpoint != path:
             raise RuntimeError(f"Checkpoint version mismatch at {checkpoint}")
 
     def _finish_policy_checkpoint(self) -> None:

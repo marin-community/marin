@@ -7,7 +7,7 @@ from omegaconf import DictConfig
 from skyrl_train.config.driver_validation import moe_router_replay_requested
 from skyrl_train.config.objective_spec import CorrectionAction, TokenRule, off_policy_correction
 
-from experiments.post_training.mochi_assets import MOCHI_STEP_400407_EXPORT
+from experiments.post_training.mochi_assets import MOCHI_ENGINES_PER_RACK, MOCHI_STEP_400407_EXPORT
 from experiments.post_training.mochi_levanter.optimizer import learner_optimizer
 from experiments.post_training.mochi_levanter.replay_online import CONTEXT_LENGTH, RESPONSE_LENGTH
 
@@ -75,7 +75,7 @@ def validate_learner(cfg: DictConfig) -> None:
         )
     if trainer.placement.policy_num_nodes == 16:
         engines = cfg.generator.num_inference_engines
-        if engines < 8 or engines % 4:
+        if engines < 2 * MOCHI_ENGINES_PER_RACK or engines % MOCHI_ENGINES_PER_RACK:
             raise ValueError("Expected at least two complete inference racks with 16 learner hosts")
         _validate_layout(cfg, policy_hosts=16, engines=engines)
     else:

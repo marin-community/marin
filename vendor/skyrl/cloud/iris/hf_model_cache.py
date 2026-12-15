@@ -39,7 +39,7 @@ from marinskyrl.model_manifest import (
     HF_WEIGHT_INDEX_FILENAME,
     ModelManifest,
     ModelManifestFile,
-    model_manifest_from_entries,
+    build_model_manifest,
     build_safetensors_weight_index,
     read_safetensors_header,
     sha256_file,
@@ -535,7 +535,7 @@ def publish_hugging_face_snapshot(
         model_source=model_source,
     )
 
-    manifest = model_manifest_from_entries(
+    manifest = build_model_manifest(
         tuple(manifest_files[path] for path in sorted(manifest_files)),
         model_id,
         revision,

@@ -22,7 +22,7 @@ from typing import BinaryIO
 import draccus
 from huggingface_hub import CommitInfo, CommitOperationAdd, HfApi, RepoFile, hf_hub_download, snapshot_download
 from huggingface_hub.errors import HfHubHTTPError
-from levanter.compat.hf_export import HFShardRecord, write_export_json
+from levanter.compat.hf_export import HFShardRecord
 from levanter.compat.hf_generation_config import export_generation_config, write_generation_config
 from levanter.tokenizers import load_tokenizer
 from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
@@ -42,8 +42,6 @@ from experiments.grug.moe_hero_ep.ops.export_metadata import (
     export_identity,
 )
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
-from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
-from vendor.skyrl.marinskyrl.model_manifest import ModelManifestFile, model_manifest_from_entries
 
 logger = logging.getLogger(__name__)
 UPLOAD_REQUEST_FILENAME = "hf-upload-request.json"
@@ -453,11 +451,9 @@ def write_tokenizer_metadata(metadata: Path, *, repo_id: str, revision: str, tok
     )
 
 
-def export_portable_hf(
-    config: CpuExportConfig, *, tokenizer_uri: str, tokenizer_revision: str, publish_manifest: bool = False
-) -> None:
+def export_portable_hf(config: CpuExportConfig, *, tokenizer_uri: str, tokenizer_revision: str) -> list[str]:
     root = StoragePath(config.destination)
-    names = ["config.json", INDEX_FILENAME]
+    names = []
     with TemporaryDirectory() as directory:
         metadata = Path(directory)
         write_tokenizer_metadata(metadata, repo_id=tokenizer_uri, revision=tokenizer_revision)
@@ -467,14 +463,7 @@ def export_portable_hf(
                 name = path.relative_to(metadata).as_posix()
                 (root / name).upload_from(str(path))
                 names.append(name)
-    if publish_manifest:
-        shards = json.loads((root / MANIFEST_FILENAME).read_text())["shards"]
-        entries = [ModelManifestFile(path=s["filename"], size=s["bytes"], sha256=s["sha256"]) for s in shards]
-        for name in names:
-            data = (root / name).read_bytes()
-            entries.append(ModelManifestFile(path=name, size=len(data), sha256=hashlib.sha256(data).hexdigest()))
-        manifest = model_manifest_from_entries(tuple(entries), None, None, source=str(root))
-        write_export_json(root / MODEL_MANIFEST_FILENAME, manifest.model_dump(mode="json"))
+    return names
 
 
 def _complete_upload(
