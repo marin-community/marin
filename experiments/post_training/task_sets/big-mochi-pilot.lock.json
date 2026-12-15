@@ -1,6 +1,6 @@
 {
-  "content_sha256": "462ec87c905674afff02bca6c304ff0a8fcbeb2819e8994ee4bec18146eeaa91",
-  "definition_sha256": "cac802506818555a76b9a9ad500df9298c71ef884fa8a2dae7546fc704221d1f",
+  "content_sha256": "950eeadd73ac543bc3d327893a66f404152ebbd26e034130f37c43dab5cfaf30",
+  "definition_sha256": "0b5eb2f7f3d9e1f2085ae4127c1ed1de3c4ac6df1c5204c91c35804965f2ece6",
   "held_out": {
     "eval-lite": "2026.11.25.1"
   },
@@ -30,10 +30,14 @@
       "root": "s3://marin-us-east-02a/marin/data/rl/nemotron_ultra_rlvr2_ultra_sft_step3200_stem_mcqa_cot_rima_new-f3b829e2ad7d1cdd/2026.10.12.1",
       "source_key": "6e257a0d46e9fbfb814f00ddbd97cea329d18fc9ac70daa5db1f437c5625ae21"
     },
+    "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124": {
+      "root": "s3://marin-us-east-02a/marin/swe-rebench-v2-1-repaired-release-20261211-v1/2026.12.11.3",
+      "source_key": "02072283b04f357cc89ae22e81c2d44266a58ea0b589bbeac955003ff5781de2"
+    },
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": {
       "root": "s3://marin-us-east-02a/marin/data/rl/tasktrove-if_calendar-3f4ff05324635a13/2026.10.12.1",
       "source_key": "2a3d5e2c5a84815f8dee178c0127579c9c060b9e9428e98b327a462d7583c406"
     }
   },
-  "version": "2026.12.15.2613058"
+  "version": "2026.12.15.15746799"
 }
