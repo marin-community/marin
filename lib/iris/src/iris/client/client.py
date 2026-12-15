@@ -18,6 +18,7 @@ Example:
 """
 
 import logging
+import os
 import re
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
@@ -30,7 +31,7 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from finelog.rpc import logging_pb2
 from rigging.credentials import ClientCredentials
-from rigging.secrets import SecretBehavior, forwarded_secrets
+from rigging.secrets import COREWEAVE_SECRET_NAMES, SecretBehavior, forwarded_secrets
 from rigging.timing import Deadline, Duration, ExponentialBackoff, Timestamp
 
 from iris.actor.resolver import ResolvedEndpoint, Resolver, ResolveResult
@@ -59,6 +60,11 @@ from iris.cluster.constraints import (
 )
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.log_keys import build_log_source
+from iris.cluster.secrets import (
+    IRIS_ENABLE_INSECURE_SECRET_ENV,
+    InsecureSecretError,
+    insecure_secret_enabled,
+)
 from iris.cluster.types import (
     MAX_JOB_DESCRIPTION_CHARS,
     CoschedulingConfig,
@@ -1101,14 +1107,49 @@ class IrisClient:
 
         # Convert to wire format
         resources_proto = resources.to_proto()
+        insecure_enabled = insecure_secret_enabled()
         if sandboxed:
             environment_proto = (environment or EnvironmentSpec()).to_sandbox_proto()
+            if environment_proto.secrets and not insecure_enabled:
+                if parent_job_id is None:
+                    raise InsecureSecretError(list(environment_proto.secrets))
+                logger.warning(
+                    "Child sandbox job %s submits %d plaintext secret(s); plaintext job secrets are deprecated "
+                    "and will be removed soon. Set %s=1 to silence this warning.",
+                    name,
+                    len(environment_proto.secrets),
+                    IRIS_ENABLE_INSECURE_SECRET_ENV,
+                )
         else:
             environment = environment or EnvironmentSpec()
             environment_proto = environment.to_proto()
+            if (
+                environment.secret_behavior != SecretBehavior.ISOLATE
+                and IRIS_ENABLE_INSECURE_SECRET_ENV not in environment_proto.env_vars
+                and insecure_enabled
+            ):
+                environment_proto.env_vars[IRIS_ENABLE_INSECURE_SECRET_ENV] = os.environ[IRIS_ENABLE_INSECURE_SECRET_ENV]
+            forwarded: dict[str, str] = {}
             if environment.secret_behavior == SecretBehavior.INHERIT:
                 supplied = set(environment_proto.secrets) | set(environment_proto.env_vars)
-                environment_proto.secrets.update(forwarded_secrets(exclude=supplied))
+                forwarded = forwarded_secrets(exclude=supplied)
+                environment_proto.secrets.update(forwarded)
+            # Child tasks inside OpenBao-only pods inherit controller-brokered CoreWeave S3
+            # credentials from /run/rigging/secrets (including via explicit isolated child
+            # environments such as inference workers); this exemption is by key name and
+            # client-side/advisory.
+            brokered_child_keys = set(COREWEAVE_SECRET_NAMES) if parent_job_id is not None else set()
+            guarded_secret_names = (set(environment.secrets) | set(forwarded)) - brokered_child_keys
+            if guarded_secret_names and not insecure_enabled:
+                if parent_job_id is None:
+                    raise InsecureSecretError(list(guarded_secret_names))
+                logger.warning(
+                    "Child job %s submits %d plaintext secret(s); plaintext job secrets are deprecated "
+                    "and will be removed soon. Migrate to OpenBao secret_refs or set %s=1 to silence this warning.",
+                    name,
+                    len(guarded_secret_names),
+                    IRIS_ENABLE_INSECURE_SECRET_ENV,
+                )
         constraints_proto = [c.to_proto() for c in constraints or []]
         coscheduling_proto = coscheduling.to_proto() if coscheduling else None
 

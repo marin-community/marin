@@ -916,6 +916,7 @@ def _submit_from_launcher(
         argv=argv,
         tags=tags,
         description=description,
+        secret_refs=tuple(context.params.get("secret_refs") or ()),
         required_secrets=context.meta.get("mini_secrets", ()),
     )
     submitted = [
@@ -1182,6 +1183,13 @@ def command(
         metavar="BATCH",
         help="Run a gated preset's defaults as named controls from a clean checkout.",
     )
+    @click.option(
+        "--secret-ref",
+        "secret_refs",
+        multiple=True,
+        help="OpenBao KV v2 secret ref to fetch at coordinator startup with SecretBehavior.ISOLATE "
+        "(for example --secret-ref secret/tasks/users/me/wandb). Repeatable.",
+    )
     def run_command(
         preset_name: str,
         settings: tuple[str, ...],
@@ -1201,6 +1209,7 @@ def command(
         mini_during_run: bool,
         racks: int | None,
         batch_mix: presets.BatchMix | None,
+        secret_refs: tuple[str, ...] = (),
         sft_name: str | None = None,
     ) -> tuple[ArtifactStep, ...]:
         context = click.get_current_context()
@@ -1289,11 +1298,12 @@ def command(
         context.meta["rl_preset"] = preset
         if resume_name is not None:
             _check_resume(preset, has_init=init is not None or init_name is not None)
-        missing = [name for name in forward_env if get_secret(name) is None]
-        if missing:
-            raise click.UsageError(f"missing required environment variables: {', '.join(missing)}")
-        provenance = _provenance(control=bool(control))
         from_launcher = get_job_info() is None
+        if not (from_launcher and secret_refs):
+            missing = [name for name in forward_env if get_secret(name) is None]
+            if missing:
+                raise click.UsageError(f"missing required environment variables: {', '.join(missing)}")
+        provenance = _provenance(control=bool(control))
         if tasks_name is not None:
             try:
                 locked = task_set_ref(tasks_name.partition("@")[0])
