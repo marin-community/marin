@@ -102,7 +102,6 @@ def compute_qc_drop_keys(
         raw_key = row.get("task_key")
         if not isinstance(raw_key, str) or not raw_key.strip():
             raise IntegrityError(f"QC panel row for task {row.get('task_id')!r} is missing its task_key column")
-        # Strict canonical TaskKey round-trip: parse -> re-format -> equal.
         try:
             key = parse_task_key(raw_key)
         except ValueError as exc:
@@ -121,45 +120,6 @@ def compute_qc_drop_keys(
         if _panel_row_verdict(row) in drop_verdicts:
             dropped.append(key.format())
     return dropped
-
-
-def verify_pruned_subset_integrity(
-    *,
-    parent_tasks: list[TaskSpec],
-    retained_tasks: list[TaskSpec],
-    dropped_task_ids: set[str],
-) -> None:
-    """Assert retained == parent minus the dropped ids, with every row byte-identical to its parent row.
-
-    Guards both directions: no dropped row may survive in the pruned output and no retained
-    row may be a new or edited (prompt/answer/grader) row.
-    """
-    expected = [t for t in parent_tasks if t.task_id not in dropped_task_ids]
-    if not expected:
-        raise IntegrityError("qc_drop would drop 100% of the source's tasks; refusing to prune an empty retained set")
-    if [t.task_id for t in retained_tasks] != [t.task_id for t in expected]:
-        leaked = sorted({t.task_id for t in retained_tasks} & dropped_task_ids)
-        missing = sorted({t.task_id for t in expected} - {t.task_id for t in retained_tasks})
-        extra = sorted({t.task_id for t in retained_tasks} - {t.task_id for t in expected})
-        raise IntegrityError(
-            f"qc_drop retained set diverges from parent minus drop list "
-            f"(leaked={leaked}, missing={missing}, extra={extra})"
-        )
-
-    parent_by_id = {t.task_id: t for t in parent_tasks}
-    if len(parent_by_id) != len(parent_tasks):
-        raise IntegrityError("Parent tasks.parquet contains duplicate task_ids")
-
-    for retained in retained_tasks:
-        parent = parent_by_id[retained.task_id]
-        if retained.prompt != parent.prompt:
-            raise IntegrityError(f"Retained task {retained.task_id!r} modified prompt text (forbidden in qc_drop)")
-        if retained.reference_solution != parent.reference_solution:
-            raise IntegrityError(
-                f"Retained task {retained.task_id!r} modified reference_solution (forbidden in qc_drop)"
-            )
-        if retained.grader_type != parent.grader_type or retained.grader_config != parent.grader_config:
-            raise IntegrityError(f"Retained task {retained.task_id!r} modified grader contract (forbidden in qc_drop)")
 
 
 def run_qc_drop(
@@ -280,16 +240,16 @@ def run_qc_drop(
         raise ValueError(f"Unsupported qc_drop approach: {approach!r}")
 
     dropped_task_ids = {parse_task_key(k).task_id for k in dropped_keys}
-    unknown = sorted(dropped_task_ids - {t.task_id for t in parent_tasks})
+    parent_ids = {task.task_id for task in parent_tasks}
+    if len(parent_ids) != len(parent_tasks):
+        raise IntegrityError("Parent tasks.parquet contains duplicate task_ids")
+    unknown = sorted(dropped_task_ids - parent_ids)
     if unknown:
         raise IntegrityError(f"QC panel drop list references task_ids absent from parent tasks.parquet: {unknown}")
 
     retained_tasks = [t for t in parent_tasks if t.task_id not in dropped_task_ids]
-    verify_pruned_subset_integrity(
-        parent_tasks=parent_tasks,
-        retained_tasks=retained_tasks,
-        dropped_task_ids=dropped_task_ids,
-    )
+    if not retained_tasks:
+        raise IntegrityError("qc_drop would drop 100% of the source's tasks; refusing to prune an empty retained set")
 
     dedup_out = dedup_fingerprint_and_tag(retained_tasks)
     out_prefix = str(StoragePath.parse(storage_root) / "qc_drop" / slug(source_id) / str(effective_run_id))

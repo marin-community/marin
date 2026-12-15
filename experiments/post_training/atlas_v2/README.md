@@ -15,7 +15,8 @@ checkout commit to be on the locally tracked `origin/main`.
 
 The Iris entry point is `python -m experiments.post_training.atlas_v2.iris_worker`.
 It takes explicit source IDs and requires LLM and Daytona credentials for
-production. Run it on Iris in `cw-us-east-02a` and pass the pre-built Datakit
+production. The worker reads the Daytona data-account key from
+`DAYTONA_DATA_API_KEY` by default. Run it on Iris in `cw-us-east-02a` and pass the pre-built Datakit
 reference keys step directory with `--decon-keys-path`. The keys, pinned
 [item table](../../datakit/decontam/items.py), and [encoder models](../../datakit/decontam/config.py)
 must exist under `s3://marin-us-east-02a/marin` before ingestion starts. Datakit

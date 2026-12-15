@@ -15,6 +15,7 @@ from uuid import UUID
 import click
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection
 
 from experiments.post_training.atlas_v2.adapters.datakit_decontamination import (
     DEFAULT_TEXT_FIELD,
@@ -77,6 +78,8 @@ from experiments.post_training.atlas_v2.stages.runtime_check import (
 from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_REQUEST_TIMEOUT
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
+
+DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
 
 
 @dataclass(frozen=True)
@@ -190,8 +193,8 @@ class NoopBackendStartProber:
             image=target.image,
             backend=target.backend,
             machine_role=target.machine_role,
-            status="ready",
-            startup_seconds=1.0,
+            status="unprobed",
+            startup_seconds=0.0,
             declared_startup_timeout=target.declared_startup_timeout,
         )
 
@@ -214,26 +217,6 @@ class NoopQcJudge:
         return QcPanelJudgment(verdict="Good", rows=[{"task_id": t.task_id, "defective": False} for t in tasks])
 
 
-def _make_daytona_env_builder(daytona_api_key: str) -> DaytonaEnvBuilder:
-    def _client_factory() -> Any:
-        # Optional runtime dependency: daytona SDK is installed on Daytona workers, not default local venvs.
-        from daytona import AsyncDaytona, DaytonaConfig  # noqa: PLC0415  # type: ignore[import-not-found]
-
-        return AsyncDaytona(DaytonaConfig(api_key=daytona_api_key))
-
-    return DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=_client_factory))
-
-
-def _make_daytona_start_prober(daytona_api_key: str) -> DaytonaSdkStartProber:
-    def _client_factory() -> Any:
-        # Optional runtime dependency: daytona SDK is installed on Daytona workers, not default local venvs.
-        from daytona import AsyncDaytona, DaytonaConfig  # noqa: PLC0415  # type: ignore[import-not-found]
-
-        return AsyncDaytona(DaytonaConfig(api_key=daytona_api_key))
-
-    return DaytonaSdkStartProber(client_factory=_client_factory)
-
-
 @click.command(name="iris-worker")
 @click.option("--source", "source_ids", multiple=True, required=True, help="origin/main source_id(s) to ingest.")
 @click.option("--dsn", default=":memory:", show_default=True, help="PostgreSQL DSN or local SQLite path.")
@@ -246,7 +229,7 @@ def _make_daytona_start_prober(daytona_api_key: str) -> DaytonaSdkStartProber:
 @click.option("--llm-base-url", default=None, help="OpenAI-compatible LLM endpoint URL (for triage + QC judges).")
 @click.option("--llm-api-key", default=None, help="LLM API key (falls back to OPENAI_API_KEY at CLI boundary).")
 @click.option("--llm-model", default="gpt-5-mini", show_default=True, help="Pinned model ID for triage & QC judges.")
-@click.option("--daytona-api-key", default=None, help="Daytona API key (falls back to DAYTONA_API_KEY at CLI).")
+@click.option("--daytona-api-key", default=None, help=f"Daytona API key (defaults to {DAYTONA_KEY_ENV}).")
 @click.option(
     "--dry-run",
     is_flag=True,
@@ -301,7 +284,7 @@ def main(
 
     effective_iris_job_id = iris_job_id or os.environ.get("IRIS_JOB_ID")
     effective_llm_key = llm_api_key or os.environ.get(GLM_BULK_TOKEN_ENV) or os.environ.get("OPENAI_API_KEY")
-    effective_daytona_key = daytona_api_key or os.environ.get("DAYTONA_API_KEY")
+    effective_daytona_key = daytona_api_key or os.environ.get(DAYTONA_KEY_ENV)
 
     env_builder: EnvBuilder
     start_prober: BackendStartProber
@@ -320,8 +303,8 @@ def main(
             )
         if not effective_daytona_key:
             raise click.UsageError(
-                "Production iris-worker requires --daytona-api-key (or DAYTONA_API_KEY); "
-                "pass --dry-run for local SQLite dry runs"
+                f"Production iris-worker requires --daytona-api-key or {DAYTONA_KEY_ENV}. "
+                "Use --dry-run with local SQLite for a smoke test."
             )
         chat_client = OpenAIChatClient(base_url=llm_base_url, token=effective_llm_key, timeout=GLM_REQUEST_TIMEOUT)
         llm_client = OpenAICompatibleLlmClient(
@@ -329,8 +312,9 @@ def main(
             api_key=effective_llm_key,
             transport=chat_client,
         )
-        env_builder = _make_daytona_env_builder(effective_daytona_key)
-        start_prober = _make_daytona_start_prober(effective_daytona_key)
+        daytona_client_factory = DaytonaConnection(api_key=effective_daytona_key).client_factory()
+        env_builder = DaytonaEnvBuilder(DaytonaSdkBuildBackend(client_factory=daytona_client_factory))
+        start_prober = DaytonaSdkStartProber(client_factory=daytona_client_factory)
         triage_judge = RuntimeFailureTriageJudge(llm_client, model_pin=llm_model)
         qc_judge = QcPanelJudge(chat_client, model_id=llm_model)
 

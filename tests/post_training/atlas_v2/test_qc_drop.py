@@ -26,10 +26,8 @@ from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.enrichment.qc_drop import (
     compute_qc_drop_keys,
     run_qc_drop,
-    verify_pruned_subset_integrity,
 )
 from experiments.post_training.atlas_v2.models import (
-    GraderType,
     IntegrityError,
     PrerequisiteMissingError,
     RunVerb,
@@ -138,50 +136,6 @@ def test_task_key_join_and_round_trip_validation() -> None:
         compute_qc_drop_keys(source_id=SRC, panel_rows=[{"task_id": "t1", "task_key": format_task_key(SRC, "t1")}])
     with pytest.raises(ValueError, match="non-empty"):
         compute_qc_drop_keys(source_id=SRC, panel_rows=rows, drop_verdicts=())
-
-
-def test_pruned_subset_integrity_guards() -> None:
-    """verify_pruned_subset_integrity refuses empty retained sets and prompt/answer/grader edits."""
-    parent = [
-        TaskSpec(task_id="t1", prompt="p1", grader_type=GraderType.RULE_BASED, grader_config={"answer": "1"}),
-        TaskSpec(task_id="t2", prompt="p2", grader_type=GraderType.RULE_BASED, grader_config={"answer": "2"}),
-    ]
-
-    # Dropping every row must be refused (deterministic exclusion / empty-retained guard).
-    with pytest.raises(IntegrityError, match="100% of the source's tasks"):
-        verify_pruned_subset_integrity(parent_tasks=parent, retained_tasks=[], dropped_task_ids={"t1", "t2"})
-
-    # Retaining a dropped task leaks it back into the pruned output.
-    with pytest.raises(IntegrityError, match="diverges from parent minus drop list"):
-        verify_pruned_subset_integrity(
-            parent_tasks=parent,
-            retained_tasks=[parent[0], parent[1]],
-            dropped_task_ids={"t1"},
-        )
-
-    # Mutating any retained row is forbidden.
-    with pytest.raises(IntegrityError, match="modified prompt"):
-        verify_pruned_subset_integrity(
-            parent_tasks=parent,
-            retained_tasks=[
-                TaskSpec(task_id="t2", prompt="EDITED", grader_type=GraderType.RULE_BASED, grader_config={})
-            ],
-            dropped_task_ids={"t1"},
-        )
-    with pytest.raises(IntegrityError, match="modified reference_solution"):
-        verify_pruned_subset_integrity(
-            parent_tasks=parent,
-            retained_tasks=[
-                TaskSpec(
-                    task_id="t2",
-                    prompt="p2",
-                    reference_solution="NEW",
-                    grader_type=GraderType.RULE_BASED,
-                    grader_config={},
-                )
-            ],
-            dropped_task_ids={"t1"},
-        )
 
 
 def test_qc_drop_prunes_bad_and_some_issues_rows_without_mutation(
@@ -375,6 +329,18 @@ def test_qc_drop_refuses_zero_drop_and_requires_available(
         run_qc_drop(db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
     with pytest.raises(PrerequisiteMissingError, match="Unknown source_id"):
         run_qc_drop(db=atlas_db, store=object_store, source_id="demo/missing", stage_commit_sha="2" * 40)
+
+
+def test_qc_drop_preserves_receipts_when_all_tasks_are_flagged(
+    tmp_path: Path, atlas_db: LocalAtlasDb, object_store: LocalObjectStore
+) -> None:
+    _seed_available_source(atlas_db, object_store, tmp_path, num_tasks=2, defective_task_ids=["t0", "t1"])
+    original = atlas_db.get_valid_receipts(SRC)
+
+    with pytest.raises(IntegrityError):
+        run_qc_drop(db=atlas_db, store=object_store, source_id=SRC, stage_commit_sha="2" * 40)
+
+    assert atlas_db.get_valid_receipts(SRC) == original
 
 
 THOUGHTCRIME_SOURCE_ID = "Marin:thoughtcrime"

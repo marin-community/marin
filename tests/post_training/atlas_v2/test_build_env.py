@@ -4,7 +4,10 @@
 """Regression tests for Stage 5 (build_env) multi-platform Shellbox admission, static hygiene, and live start smoke."""
 
 import base64
+import shlex
+import subprocess
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
@@ -14,6 +17,7 @@ from experiments.post_training.atlas_v2.adapters.daytona_env import DaytonaSdkSt
 from experiments.post_training.atlas_v2.clean_room import resolve_exclusion_stage
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
+    TASKCOMPENDIUM_SPEC_KEY,
     ExecutionMode,
     GraderType,
     SourceStatus,
@@ -21,7 +25,6 @@ from experiments.post_training.atlas_v2.models import (
     TaskSpec,
 )
 from experiments.post_training.atlas_v2.stages.build_env import (
-    TASKCOMPENDIUM_SPEC_KEY,
     BackendStartProbeResult,
     BackendStartTarget,
     check_shellbox_admission,
@@ -249,7 +252,7 @@ def test_admission_rejects_user_alias_mismatches_on_daytona_and_local() -> None:
 
 
 @pytest.mark.parametrize(
-    "bad_setup",
+    "setup_script",
     [
         "set -euo pipefail\nsource /opt/conda/etc/profile.d/conda.sh\nconda activate testbed",
         "#!/bin/bash\nset -euo pipefail\necho hi",
@@ -257,18 +260,17 @@ def test_admission_rejects_user_alias_mismatches_on_daytona_and_local() -> None:
         "if [[ -f /app/setup.py ]]; then echo ok; fi",
     ],
 )
-def test_admission_rejects_bash_only_setup_commands_under_sh(bad_setup: str) -> None:
+def test_admission_accepts_bash_setup_commands(setup_script: str) -> None:
     task = _task_with_spec(
         task_id="swe_rebench_pipefail",
         task_env={
             "command_semantics": "linux_process",
             "docker_image": _SWE_IMAGE,
-            "setup_commands": [bad_setup],
+            "setup_commands": [setup_script],
         },
     )
     result = check_shellbox_admission([task])
-    assert result.passed is False
-    assert any(f.failure_class == "setup_shell_mismatch" for f in result.failures)
+    assert result.passed
 
 
 def test_admission_accepts_explicit_bash_wrapper_and_posix_sh_setup() -> None:
@@ -542,7 +544,8 @@ def test_stage5_build_env_strict_excludes_on_probe_timeout_undersized(
     assert row.exclusion_reason == "environment-timeout-undersized"
 
 
-def test_daytona_sdk_start_prober_catches_snapshot_size_and_setup_exit_code() -> None:
+@pytest.mark.parametrize("setup_exit", [0, 2])
+def test_daytona_sdk_start_prober_runs_native_setup_and_closes_sandbox(setup_exit: int) -> None:
     deleted: list[object] = []
 
     class _FakeClient:
@@ -556,7 +559,6 @@ def test_daytona_sdk_start_prober_catches_snapshot_size_and_setup_exit_code() ->
     async def _client_factory():
         yield _FakeClient()
 
-    # 1. Daytona snapshot size rejection (#13001).
     async def _oversized_snapshot(client: Any, image: Any, cpu: int, mem: int, disk: int) -> str:
         del client, image, cpu, mem, disk
         raise RuntimeError("Snapshot size (5.84GB) exceeds maximum allowed size of 5GB")
@@ -573,35 +575,32 @@ def test_daytona_sdk_start_prober_catches_snapshot_size_and_setup_exit_code() ->
         platforms=("amd64", "arm64"),
         machine_role="task_machine",
         network="allow",
-        setup_commands=("bash -lc 'echo ok'",),
+        setup_commands=(f"set -euo pipefail\nexit {setup_exit}",),
     )
+    unprobed = oversized_prober.probe_start(replace(target, backend="local"))
+    assert unprobed.status == "unprobed"
     oversized_res = oversized_prober.probe_start(target)
     assert oversized_res.status == "start_failed"
     assert oversized_res.failure_class == "snapshot_size_exceeded"
     assert "5.84GB" in (oversized_res.error or "")
 
-    # 2. Live setup_command execution failure under sh -c (#13002) still cleans up sandbox.
-    executed_cmds: list[str] = []
-
     async def _ok_snapshot(client: Any, image: Any, cpu: int, mem: int, disk: int) -> str:
         del client, image, cpu, mem, disk
         return "shellbox-a56b4cce"
 
-    async def _failing_setup(sandbox: Any, cmd: str) -> tuple[int, str]:
+    async def _run_setup(sandbox: Any, cmd: str) -> tuple[int, str]:
         del sandbox
-        executed_cmds.append(cmd)
-        return 2, "sh: 1: set: Illegal option -o pipefail"
+        result = subprocess.run(shlex.split(cmd), capture_output=True, text=True)
+        return result.returncode, result.stdout + result.stderr
 
     setup_prober = DaytonaSdkStartProber(
         client_factory=_client_factory,
         snapshot_ensurer=_ok_snapshot,
         params_factory=lambda name: {"snapshot": name},
-        command_runner=_failing_setup,
+        command_runner=_run_setup,
     )
     setup_res = setup_prober.probe_start(target)
-    assert setup_res.status == "setup_failed"
-    assert setup_res.failure_class == "setup_command_failed"
-    assert "Illegal option -o pipefail" in (setup_res.error or "")
-    assert len(executed_cmds) == 1
-    assert executed_cmds[0].startswith("sh -c ")
+    assert setup_res.status == ("ready" if setup_exit == 0 else "setup_failed")
+    if setup_exit:
+        assert setup_res.failure_class == "setup_command_failed"
     assert len(deleted) == 1

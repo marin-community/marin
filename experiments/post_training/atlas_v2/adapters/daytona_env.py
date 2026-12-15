@@ -17,6 +17,7 @@ from typing import Any, Protocol
 
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import Backend, UnsupportedMachineSpec
+from taskcompendium.runtime.environment import task_shell
 
 from experiments.post_training.atlas_v2.models import ControlMode, TaskSpec
 from experiments.post_training.atlas_v2.stages.build_env import (
@@ -235,7 +236,7 @@ class DaytonaSdkStartProber:
                 image=target.image,
                 backend=target.backend,
                 machine_role=target.machine_role,
-                status="ready",
+                status="unprobed",
                 startup_seconds=0.0,
                 declared_startup_timeout=target.declared_startup_timeout,
             )
@@ -255,7 +256,7 @@ class DaytonaSdkStartProber:
                 sandbox = await client.create(self._params_factory(snapshot_name))
                 try:
                     for idx, script in enumerate(target.setup_commands):
-                        exit_code, output = await self._command_runner(sandbox, f"sh -c {shlex.quote(script)}")
+                        exit_code, output = await self._command_runner(sandbox, shlex.join(task_shell(script)))
                         if exit_code != 0:
                             elapsed = max(0.0, self._clock() - t0)
                             return BackendStartProbeResult(
