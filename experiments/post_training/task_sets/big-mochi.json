@@ -40,13 +40,19 @@
       "rows": 88,
       "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-holdout-v2/2026.12.14.4071235/drops.parquet",
       "version": "2026.12.14.4071235"
+    },
+    {
+      "format": "task_spec",
+      "rows": 1700,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris/2026.12.12.3876565/drops.parquet",
+      "version": "2026.12.12.3876565"
     }
   ],
   "family_limits": {
     "calibforge": 1283,
     "if_calendar": 5582,
     "ifeval": 9937,
-    "polaris": 48057,
+    "polaris": 46357,
     "reasoning_gym": 1838,
     "stem_mcqa_rima": 1955
   },

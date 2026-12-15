@@ -100,7 +100,8 @@ uv run python -m experiments.post_training.mochi_rl \
 The six-family pilot lock `2026.12.14.1406668` has 2,000 training tasks. The full lock
 `2026.12.14.14583276` has 68,652. Both exclude the 88 Polaris tasks that match the v2 holdout audit,
 the version-3 IFEval paragraph-count and repeat-prompt tasks, and the 106 STEM MCQA tasks with a
-grader template that requires doubled braces.
+grader template that requires doubled braces. Both recipes also exclude 1,700 Polaris tasks that request
+a proof or have an incorrect answer contract.
 
 The Megatron learner projects logits in 1,024-token chunks. CalibForge uses `DAYTONA_RL_API_KEY` and
 limits turns to 45 minutes within a 60-minute attempt. Plan a fresh three-rack pilot for five updates
