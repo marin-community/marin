@@ -1129,7 +1129,7 @@ class _SqlAtlasTx:
         t = TABLES["source_locks"]
         self._conn.execute(delete(t).where(and_(t.c.source_id == lock.source_id, t.c.run_id == str(lock.run_id))))
 
-    def _extract_dedup_grading(
+    def _extract_grading(
         self,
         receipts: Mapping[StageName, StageReceipt],
     ) -> tuple[str | None, str | None, dict[str, Any] | None]:
@@ -1139,6 +1139,11 @@ class _SqlAtlasTx:
         raw_grader = dedup.output_ref.get("grader_type")
         raw_shared = dedup.output_ref.get("shared_vs_separate_grader")
         raw_env = dedup.output_ref.get("grading_environment")
+        decontam = receipts.get(StageName.DECONTAMINATE)
+        if decontam is not None:
+            final_environment = decontam.output_ref.get("grading_environment")
+            if final_environment is not None or decontam.output_ref.get("remediated_uri"):
+                raw_env = final_environment
         grader_type = str(raw_grader) if isinstance(raw_grader, str) and raw_grader else None
         shared_vs_separate = str(raw_shared) if isinstance(raw_shared, str) and raw_shared else None
         grading_env = dict(raw_env) if isinstance(raw_env, dict) else None
@@ -1185,7 +1190,7 @@ class _SqlAtlasTx:
             sid = str(row["source_id"])
             dup = dup_by_source.get(sid)
             receipts = self.get_valid_receipts(sid)
-            grader_type, shared_vs_separate, grading_env = self._extract_dedup_grading(receipts)
+            grader_type, shared_vs_separate, grading_env = self._extract_grading(receipts)
             qc_result, qc_issue_rate, qc_panel_uri, qc_panel_sha256 = self._extract_qc_review(receipts)
             inputs.append(
                 SnapshotSourceInput(

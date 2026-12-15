@@ -6,6 +6,7 @@
 import hashlib
 import re
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -191,21 +192,21 @@ def _task_grading_environment_kind(task: TaskSpec) -> str:
 
 
 def compute_grading_environment_evidence(
-    unique_tasks: list[TaskSpec],
+    tasks: Iterable[TaskSpec],
     *,
     evidence_url: str,
 ) -> GradingEnvironmentEvidence:
-    """Compute canonical GradingEnvironmentEvidence census directly over the deduplicated TaskSpecs."""
+    """Summarize grading environments for the supplied task population."""
     required_counts: Counter[str] = Counter()
     declared_counts: Counter[str] = Counter()
     status_counts: Counter[str] = Counter()
-    for task in unique_tasks:
+    for task in tasks:
         env_kind = _task_grading_environment_kind(task)
         required_counts[env_kind] += 1
         declared_counts[env_kind] += 1
         status_counts["assessed"] += 1
     return GradingEnvironmentEvidence(
-        assessed_tasks=len(unique_tasks),
+        assessed_tasks=sum(required_counts.values()),
         required_counts=dict(sorted(required_counts.items())),
         declared_counts=dict(sorted(declared_counts.items())),
         status_counts=dict(sorted(status_counts.items())),

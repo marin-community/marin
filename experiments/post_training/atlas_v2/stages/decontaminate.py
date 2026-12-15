@@ -18,9 +18,11 @@ from experiments.post_training.atlas_v2.models import (
     PrerequisiteMissingError,
     StageName,
     StageReceipt,
+    TaskSpec,
     sha256_json,
     slug,
 )
+from experiments.post_training.atlas_v2.stages.dedup import compute_grading_environment_evidence
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
 DECONTAM_LEASE_TTL = 1200
@@ -154,6 +156,10 @@ def run_decontaminate(
                 str(output_path / "remediated.parquet"), clean_rows
             )
 
+        grading_environment = compute_grading_environment_evidence(
+            (TaskSpec.from_row(row) for row in clean_rows),
+            evidence_url=remediated_uri or dedup.output_ref["tasks_uri"],
+        )
         with db.transaction() as tx:
             receipt = tx.insert_stage_receipt(
                 source_id=source_id,
@@ -167,6 +173,7 @@ def run_decontaminate(
                     "retained_tasks": len(clean_rows),
                     "remediated_uri": remediated_uri,
                     "remediated_sha256": remediated_sha256,
+                    "grading_environment": grading_environment.model_dump(mode="json"),
                 },
             )
             tx.release_source_lock(lock)

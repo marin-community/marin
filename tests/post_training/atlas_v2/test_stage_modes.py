@@ -5,6 +5,7 @@
 
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from taskcompendium.task_key import TaskKey, parse_task_key
@@ -18,6 +19,7 @@ from experiments.post_training.atlas_v2.models import (
     StageName,
     TriageClassification,
 )
+from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.runner import (
     format_infra_action_list,
     run_batch_pipeline,
@@ -230,7 +232,20 @@ def test_qc_review_never_excludes_even_on_bad_verdict(
     assert qc_out["verdict"] == "Bad"
     assert qc_out["disposition"] == "pass"
     assert qc_out["dropped_task_ids"] == expected_dropped
-    assert outcome.receipts[StageName.COMMIT_DB].output_ref["final_task_count"] == expected_final_count
+    published = outcome.receipts[StageName.COMMIT_DB].output_ref
+    assert published["final_task_count"] == expected_final_count
+    release = run_snapshot_db(
+        db=atlas_db,
+        specs=[source],
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+        main_commit_sha="1" * 40,
+    )
+    (frozen,) = atlas_db.list_load_sources(release.output_ref["load_id"])
+    assert frozen.grading_environment is not None
+    assert frozen.grading_environment["assessed_tasks"] == expected_final_count
+    assert frozen.grading_environment["evidence_url"] == published["final_tasks_uri"]
     panel_rows = object_store.read_parquet_verified(qc_out["panel_uri"], expected_sha256=qc_out["panel_sha256"])
     assert panel_rows
     for row in panel_rows:
