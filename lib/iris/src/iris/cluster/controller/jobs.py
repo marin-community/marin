@@ -1100,7 +1100,7 @@ def _insert_local_job(
                 Code.ALREADY_EXISTS,
                 f"Job {launch.job_id} already exists (concurrent submission)",
             )
-        submitted_at = ops.job.submit(
+        submission = ops.job.submit(
             cur,
             job_id=launch.job_id,
             request=request,
@@ -1108,9 +1108,10 @@ def _insert_local_job(
             priority_band=priority_band,
             submitting_user=launch.submitting_user,
         )
+        if submission.submitting_user != launch.submitting_user:
+            raise ConnectError(Code.ABORTED, "The parent job's submitter changed during admission")
     if credentials is not None:
         assert dependencies.storage_creds is not None
-        submission = reads.JobSubmission(launch.job_id, submitted_at, launch.submitting_user)
         dependencies.storage_creds.task_keys.seed(submission, credentials)
     dependencies.runtime.wake()
 

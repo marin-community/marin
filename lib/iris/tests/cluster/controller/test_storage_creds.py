@@ -66,6 +66,8 @@ from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
 from starlette.testclient import TestClient
 
+_KEY_EXPIRATION = "2099-01-01T00:00:00Z"
+
 
 @dataclass
 class _MintCall:
@@ -126,7 +128,7 @@ class _RecordingMinter:
         return TemporaryS3Credentials(
             access_key_id=f"AKIA-{oidc_role}",
             secret_access_key=f"secret-{oidc_role}-{duration_seconds}",
-            expiration="2099-01-01T00:00:00Z",
+            expiration=_KEY_EXPIRATION,
             session_token=self._session_token,
         )
 
@@ -265,7 +267,7 @@ def test_mint_storage_credentials_uses_default_role_for_permitted_callers(
 
     assert resp.access_key_id == "AKIA-cw-task-user"
     assert resp.secret_access_key == "secret-cw-task-user-3600"
-    assert resp.expiration == "2099-01-01T00:00:00Z"
+    assert resp.expiration == _KEY_EXPIRATION
     assert resp.session_token == "cw-sess-tok"
     assert minter.calls == [
         _MintCall(
@@ -477,7 +479,7 @@ def test_mint_storage_credentials_connect_endpoint_enforces_token_roles(
     assert ok_resp.json() == {
         "accessKeyId": "AKIA-cw-task-belay",
         "secretAccessKey": "secret-cw-task-belay-1800",
-        "expiration": "2099-01-01T00:00:00Z",
+        "expiration": _KEY_EXPIRATION,
         "sessionToken": "cw-sess-tok",
     }
 
@@ -539,7 +541,7 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
         "Version": 1,
         "AccessKeyId": "AKIA-cw-task-belay",
         "SecretAccessKey": "secret-cw-task-belay-1800",
-        "Expiration": "2099-01-01T00:00:00Z",
+        "Expiration": _KEY_EXPIRATION,
         "SessionToken": "cw-sess-tok",
     }
 

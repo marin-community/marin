@@ -113,7 +113,7 @@ class JobInsertResult:
     and audit steps the caller runs next."""
 
     replicas: int
-    effective_submission_ms: int
+    submission: reads.JobSubmission
     root_submitted_ms: int
     validation_error: str | None
 
@@ -126,8 +126,8 @@ def submit(
     ts: Timestamp,
     priority_band: int,
     submitting_user: str | None = None,
-) -> Timestamp:
-    """Insert the job and its tasks and return the effective submission time.
+) -> reads.JobSubmission:
+    """Insert the job and its tasks and return the stored submission identity.
 
     ``priority_band`` must already be resolved — see :func:`resolve_priority_band`.
     ``submitting_user`` is the authenticated principal for a root submission; a
@@ -146,7 +146,7 @@ def submit(
             cur,
             job_id=job_id,
             num_tasks=inserted.replicas,
-            submitted_at_ms=inserted.effective_submission_ms,
+            submitted_at_ms=inserted.submission.submitted_at.epoch_ms(),
             max_retries_failure=int(request.max_retries_failure),
             max_retries_preemption=int(request.max_retries_preemption),
             priority_root_submitted_ms=inserted.root_submitted_ms,
@@ -160,7 +160,7 @@ def submit(
             error=inserted.validation_error,
         )
     )
-    return Timestamp.from_ms(inserted.effective_submission_ms)
+    return inserted.submission
 
 
 def insert_job_and_config(
@@ -348,7 +348,7 @@ def insert_job_and_config(
 
     return JobInsertResult(
         replicas=replicas,
-        effective_submission_ms=effective_submission_ms,
+        submission=reads.JobSubmission(job_id, Timestamp.from_ms(effective_submission_ms), submitting_user),
         root_submitted_ms=root_submitted_ms,
         validation_error=validation_error,
     )

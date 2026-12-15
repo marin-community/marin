@@ -52,29 +52,36 @@ class StorageCredentialMinter(Protocol):
     ) -> TemporaryS3Credentials: ...
 
 
-def _valid_at(credentials: TemporaryS3Credentials, at: Timestamp) -> bool:
+@dataclass(frozen=True, slots=True)
+class _CachedKey:
+    credentials: TemporaryS3Credentials
+    expires_at: Timestamp
+
+
+def _cacheable_key(credentials: TemporaryS3Credentials) -> _CachedKey | None:
     try:
-        return datetime.fromisoformat(credentials.expiration).timestamp() > at.epoch_seconds()
+        expires_at = Timestamp.from_seconds(datetime.fromisoformat(credentials.expiration).timestamp())
     except ValueError:
         # A key without a usable expiration cannot serve a renewable profile.
-        return False
+        return None
+    return _CachedKey(credentials, expires_at) if expires_at > Timestamp.now() else None
 
 
 @dataclass
 class _JobKey:
-    credentials: TemporaryS3Credentials | None = None
+    key: _CachedKey | None = None
     retry_at: Timestamp | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def renew(self, mint: Callable[[], TemporaryS3Credentials]) -> None:
         try:
-            credentials = mint()
+            key = _cacheable_key(mint())
         except ConnectError as error:
             if error.code != Code.INTERNAL:
                 raise
         else:
-            if _valid_at(credentials, Timestamp.now()):
-                self.credentials = credentials
+            if key is not None:
+                self.key = key
                 self.retry_at = None
                 return
             logger.warning("CoreWeave returned a key without a valid expiration")
@@ -89,7 +96,7 @@ class TaskKeyCache:
         self._jobs: LRUCache[reads.JobSubmission, _JobKey] = LRUCache(_MAX_CACHED_JOBS)
 
     def seed(self, job: reads.JobSubmission, credentials: TemporaryS3Credentials) -> None:
-        self._jobs.put(job, _JobKey(credentials))
+        self._jobs.put(job, _JobKey(_cacheable_key(credentials)))
 
     def get_or_mint(
         self, job: reads.JobSubmission, mint: Callable[[], TemporaryS3Credentials]
@@ -97,13 +104,13 @@ class TaskKeyCache:
         entry = self._jobs.put(job, _JobKey())
         with entry.lock:
             now = Timestamp.now()
-            if entry.credentials and _valid_at(entry.credentials, now.add(TASK_KEY_REUSE_MARGIN)):
-                return entry.credentials
+            if entry.key and now.add(TASK_KEY_REUSE_MARGIN) < entry.key.expires_at:
+                return entry.key.credentials
             if entry.retry_at is None or now >= entry.retry_at:
                 entry.renew(mint)
             # A slow mint can outlast the previous key.
-            if entry.credentials and _valid_at(entry.credentials, Timestamp.now()):
-                return entry.credentials
+            if entry.key and Timestamp.now() < entry.key.expires_at:
+                return entry.key.credentials
             raise ConnectError(Code.INTERNAL, "Storage credential renewal temporarily unavailable")
 
 

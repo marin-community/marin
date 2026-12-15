@@ -268,7 +268,7 @@ def _coreweave_source() -> tuple[str, str] | ProcessProvider | None:
 
 
 def s3_auth_kwargs(store: StoreType) -> dict[str, str] | None:
-    """Let aiobotocore manage the process profile for the lifetime of the CoreWeave client."""
+    """Return explicit s3fs credentials, an empty dict for SDK-managed auth, or None if unconfigured."""
     if store == StoreType.COREWEAVE:
         pair = _coreweave_source()
         if isinstance(pair, ProcessProvider):

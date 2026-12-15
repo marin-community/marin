@@ -5,8 +5,10 @@
 
 import base64
 import json
+import shlex
 from configparser import ConfigParser
 from datetime import UTC, datetime, timedelta
+from pathlib import PurePosixPath
 
 import pytest
 from iris.cluster.backends.k8s.output_contract import OUTPUT_RELEASE_PATH
@@ -219,9 +221,9 @@ def test_task_and_output_uploader_use_separate_storage_profiles(k8s, openbao):
     files = storage_files(task)
     profile = ConfigParser(interpolation=None)
     profile.read_string(files[".aws-credentials"])
-    command = profile["default"]["credential_process"]
-    assert command == "python3 -I /run/rigging/storage-secrets/.aws-credential-refresh.py"
-    assert "task-token" not in files[".aws-credential-refresh.py"]
+    helper = PurePosixPath(shlex.split(profile["default"]["credential_process"])[-1])
+    assert helper.parent == PurePosixPath(env["AWS_CONFIG_FILE"]).parent
+    assert "task-token" not in files[helper.name]
 
     uploader = next(c for c in spec["containers"] if c["name"] == "output-uploader")
     assert "IRIS_TASK_TOKEN" not in {entry["name"] for entry in uploader["env"]}

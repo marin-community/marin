@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 
 _RPC_PATH = "/iris.cluster.ControllerService/MintStorageCredentials"
-_RETRYABLE = {429, 500, 502, 503, 504}
+_RETRYABLE = frozenset({429, 500, 502, 503, 504})
 _REQUEST_TIMEOUT = 30
 _RETRY_BUDGET = 600
 _MAX_RETRY_DELAY = 30

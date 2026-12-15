@@ -117,10 +117,7 @@ class TaskIsolation:
 
     @property
     def reaches_controller(self) -> bool:
-        """Whether tasks can call the controller with their task token.
-
-        OpenBao secret fetch and CoreWeave S3 key refresh both need this.
-        """
+        """Whether tasks can call the controller with their task token."""
         return (
             self.include_controller_address
             and self.include_task_token
