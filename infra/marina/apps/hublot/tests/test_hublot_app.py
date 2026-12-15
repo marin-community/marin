@@ -1364,11 +1364,11 @@ def test_archive_buffer_uses_quota_family_final_retry_and_actual_batch(
     params = {"run": resolved["run"]["id"], **resolved["window"]}
     data = api.get("/buffer-archive", params=params).json()
     assert data["events"] == [[START + 16, "fast", 1, 2], [START + 19, "fast", 1, 1], [START + 30, "slow", 1, 1]]
-    assert data["partial"] == 1 and data["stale"] == [START + 22]
+    assert data["excluded"] == 1 and data["stale"] == [START + 22]
     params["revision"] = data["revision"]
     assert api.get("/buffer-archive", params=params).json()["state"] == "unchanged"
     with closing(RolloutLog(ARCHIVE)) as store:
         store.write([attempt("e", 0, 1, 44)], {})
     updated = api.get("/buffer-archive", params=params).json()
     assert updated["events"] == data["events"] + [[START + 44, "slow", 1, 2]]
-    assert updated["partial"] == 0
+    assert updated["excluded"] == 0

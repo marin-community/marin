@@ -841,9 +841,9 @@ def hublot_api(
             next_page = f"{page[-1]['timestamp_ms']}:{page[-1]['seq']}"
         return _window_response(
             {
-                "rows": [row["body_json"] for row in page if row["name"] == "rollout_buffer_snapshot"],
+                "rows": [row["body_json"] for row in page if row["name"] == queries.BUFFER_EVENT],
                 "next": next_page,
-                "ended": any(row["name"] == "terminal" for row in page),
+                "ended": any(row["name"] == queries.TERMINAL_EVENT for row in page),
             }
         )
 
@@ -901,7 +901,7 @@ def hublot_api(
             return index
         if revision == index.revision:
             return JSONResponse({"state": "unchanged"}, headers=NO_STORE)
-        return _window_response({"state": "ready", "revision": index.revision, **index.result})
+        return _window_response({"state": "ready", "revision": index.revision, **asdict(index.result)})
 
     @api.get("/window")
     def get_window(

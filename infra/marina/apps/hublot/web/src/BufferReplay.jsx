@@ -1,24 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MAX_OVERVIEW_DAYS } from './contracts.js';
 import { LiveStatus, usePoll } from './Live.jsx';
 import { clock, elapsed, utc } from './display.js';
 import { atTime, counts, estimatedTimeline, recordedTimeline, snapshots } from './buffer.js';
 import './buffer.css';
 
 const overlap = 120000;
-const replayWindow = 7 * 86400000;
+const replayWindow = MAX_OVERVIEW_DAYS * 86400000;
 
-export default function BufferReplay({ resolved, date, read }) {
+function useBufferHistory(resolved, date, read, paused) {
   const { run, window: range } = resolved;
   const [ended, setEnded] = useState(run.end_ms != null);
   const [history, setHistory] = useState(null);
-  const [position, setPosition] = useState(null);
-  const [speed, setSpeed] = useState(60);
-  const [playing, setPlaying] = useState(false);
   const [checked, setChecked] = useState(null);
   const [error, setError] = useState(null);
   const [reload, setReload] = useState(0);
   const cache = useRef({});
-  const paused = position !== null;
   const polling = !paused && (!ended || !checked);
   const busy = usePoll(polling ? run.id + reload : null, 15000, async (signal) => {
     try {
@@ -60,6 +57,19 @@ export default function BufferReplay({ resolved, date, read }) {
     }
   }, true);
 
+  function refresh() {
+    setChecked(null);
+    setReload((n) => n + 1);
+  }
+  return { history, checked, ended, error, busy, refresh };
+}
+
+export default function BufferReplay({ resolved, date, read }) {
+  const [position, setPosition] = useState(null);
+  const [speed, setSpeed] = useState(60);
+  const [playing, setPlaying] = useState(false);
+  const paused = position !== null;
+  const { history, checked, ended, error, busy, refresh } = useBufferHistory(resolved, date, read, paused);
   const { frames, steps, archive, gaps, restarts } = history ?? {};
   const start = frames?.[0]?.time_ms;
   const end = frames?.at(-1)?.time_ms;
@@ -96,8 +106,7 @@ export default function BufferReplay({ resolved, date, read }) {
       {!ended && !paused && frames && <button onClick={() => jump({ time_ms: end })}>Pause live</button>}
       {(paused || ended || error) && <button onClick={() => {
         jump(null);
-        setChecked(null);
-        setReload(reload + 1);
+        refresh();
       }}>{ended || !paused ? 'Check latest' : 'Return to live'}</button>}
     </LiveStatus>
     {!frames ? <p className="buffer-empty" role="status">{history?.unavailable ?? (error ? 'Replay unavailable.' : 'Reading buffer history…')}</p> :
@@ -145,7 +154,7 @@ export default function BufferReplay({ resolved, date, read }) {
           {!!(gaps || restarts) && <p>Gaps or incomplete readings · {gaps} &nbsp; Restarts · {restarts}</p>}
           {archive && <p>Arrival uses the last response finish. Selection uses the end of the trainer wait.
             {' '}{archive.estimated} groups lack a batch record and use family completion order.
-            {' '}{archive.partial + archive.missing} incomplete or unmatched groups excluded. Unfinished work is unavailable.</p>}
+            {' '}Incomplete or unmatched groups excluded · {archive.excluded}. Unfinished work is unavailable.</p>}
           <p>Age counts updates from dispatch to the next batch. Stale drops so far · {frame?.stale ?? '—'}.
             {!archive && ' Leased groups include work waiting to start.'}</p>
         </footer>

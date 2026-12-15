@@ -7,7 +7,6 @@ import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from typing import Any
 from uuid import uuid4
 
 import pyarrow.compute as pc
@@ -17,7 +16,8 @@ from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE
 from rigging.filesystem import factory
 from rigging.filesystem.cluster_config import data_buckets
 
-from . import archive, rollouts
+from . import archive, queries, rollouts
+from .query_contract import PHASE_WINDOW_EVENT
 
 PAGE_SIZE = 2048
 STARTUP_MS = 2 * 60 * 60 * 1000
@@ -48,13 +48,12 @@ class Settings:
 
 def settings(lines: list[str]) -> Settings | None:
     """Accept a single rolling recipe only when its quotas account for the entire batch."""
-    if len(lines) >= SETTINGS_LIMIT or lines.count("    batch_policy: rolling") != 1:
+    if len(lines) >= SETTINGS_LIMIT or lines.count(queries.ROLLING_POLICY) != 1:
         return None
-    header = "    groups_per_family:"
-    if lines.count(header) != 1:
+    if lines.count(queries.FAMILY_HEADER) != 1:
         return None
     quotas = {}
-    for line in lines[lines.index(header) + 1 :]:
+    for line in lines[lines.index(queries.FAMILY_HEADER) + 1 :]:
         if not line.startswith("      "):
             break
         family, count = line.strip().split(": ")
@@ -115,43 +114,58 @@ def completed(rows: list[dict], labels: list[str], config: Settings) -> tuple[li
     return sorted(result, key=lambda g: g.finished), len(groups) - len(result)
 
 
-def replay(groups: list[Group], config: Settings, records: list[dict]) -> dict[str, Any]:
+@dataclass(frozen=True)
+class Unavailable:
+    unavailable: str
+
+
+@dataclass(frozen=True)
+class Replay:
+    quotas: dict[str, int]
+    limit: int
+    waits: dict[int, list[int]]
+    events: list[tuple[int, str, int, int]]
+    estimated: int
+    excluded: int
+    stale: list[int]
+
+
+def replay(groups: list[Group], config: Settings, records: list[dict], excluded: int) -> Replay | Unavailable:
     """Prefer the trainer's batch IDs. Estimate missing assignments in family completion order."""
     waits = {}
     decisions = {}
     for row in records:
         attributes = json.loads(row["attributes_json"])
         body = json.loads(row["body_json"])
-        if row["name"] == "async_phase_window":
+        if row["name"] == PHASE_WINDOW_EVENT:
             step = int(attributes["step"])
             if step in waits:
-                return {"unavailable": "The run has repeated training steps."}
+                return Unavailable("The run has repeated training steps.")
             waits[step] = [body["started_unix_ms"], body["finished_unix_ms"]]
         else:
             key = body["uid"], body["rollout_policy_step"]
             # A repeated uid at the same policy has no unambiguous archive join.
             decisions[key] = (attributes["disposition"], body["batch_id"]) if key not in decisions else None
     if not waits or sorted(waits) != list(range(1, len(waits) + 1)):
-        return {"unavailable": "A continuous history of trainer waits from step 1 is unavailable."}
+        return Unavailable("A continuous history of trainer waits from step 1 is unavailable.")
 
     counts = Counter()
     events = []
     stale = []
     estimated = 0
-    missing = 0
     occurrences = Counter((g.uid, g.policy) for g in groups)
     pending = []
     for group in groups:
         key = group.uid, group.policy
         if occurrences[key] != 1:
-            missing += 1
+            excluded += 1
             continue
         if key not in decisions:
             pending.append(group)
             continue
         decision = decisions[key]
         if decision is None:
-            missing += 1
+            excluded += 1
             continue
         outcome, batch = decision
         if outcome == "stale":
@@ -169,27 +183,19 @@ def replay(groups: list[Group], config: Settings, records: list[dict]) -> dict[s
             batch += 1
         next_batch[family] = batch
         if batch - group.policy > config.limit:
-            missing += 1
+            excluded += 1
             continue
         estimated += 1
         counts[family, batch] += 1
         events.append((group.finished, family, group.policy, batch))
 
     if not events:
-        return {"unavailable": "No complete groups match the training panel and quotas."}
-    return {
-        "quotas": config.quotas,
-        "limit": config.limit,
-        "waits": waits,
-        "events": sorted(events),
-        "estimated": estimated,
-        "missing": missing,
-        "stale": stale,
-    }
+        return Unavailable("No complete groups match the training panel and quotas.")
+    return Replay(config.quotas, config.limit, waits, sorted(events), estimated, excluded, stale)
 
 
 class ArchiveReplay(rollouts.ArchiveTables):
-    """Keep attempt metadata and the small trainer log tail across archive commits."""
+    """Cache projected attempts and trainer decisions across archive commits."""
 
     def __init__(
         self,
@@ -209,13 +215,13 @@ class ArchiveReplay(rollouts.ArchiveTables):
         self.records = {(row["timestamp_ms"], row["seq"]): row for row in records}
         if previous:
             self.records = {**previous.records, **self.records}
-        self.result = {"unavailable": "The archive has no matching training panel."}
+        self.result: Replay | Unavailable = Unavailable("The archive has no matching training panel.")
         self.tables = {ROLLOUT_ATTEMPTS_TABLE: None}
         self.labels = []
         self.uri = None
         table = ROLLOUT_ATTEMPTS_TABLE
         if sum(s.size_bytes for s in view.list_shards(table)) > _MAX_ATTEMPT_BYTES or len(self.records) >= HISTORY_LIMIT:
-            self.result = {"unavailable": "This run exceeds the archive replay limit."}
+            self.result = Unavailable("This run exceeds the archive replay limit.")
             return
         attempts = rollouts.summary_rows(view, table, _COLUMNS, lambda rows: rows, previous)
         self.tables[table] = attempts
@@ -232,6 +238,5 @@ class ArchiveReplay(rollouts.ArchiveTables):
         self.labels = previous.labels if previous and previous.uri == self.uri else panel_families(self.uri)
         if not self.labels:
             return
-        groups, partial = completed(rows, self.labels, config)
-        self.result = replay(groups, config, list(self.records.values()))
-        self.result["partial"] = partial
+        groups, excluded = completed(rows, self.labels, config)
+        self.result = replay(groups, config, list(self.records.values()), excluded)
