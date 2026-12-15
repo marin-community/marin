@@ -47,11 +47,11 @@ rebuild changes the environment and the staging mechanism, not the task.
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt and admitted | 1,303 |
+| Rebuilt and admitted | 1,299 |
 | Deferred | 732 |
 | Excluded by the decontamination list | 115 |
 | Excluded because its own setup fails | 1 |
-| Excluded because its verifier fails or grades correct work at zero | 53 |
+| Excluded because its verifier fails or grades correct work at zero | 57 |
 | Excluded because its untouched workspace already grades 1.0 | 1 |
 
 **Twelve** distinct snapshot identities: one shared offline bake per digest-pinned
@@ -146,10 +146,14 @@ silently reach the network at grade time.
 | `multi_solver/system-administration_20260417_112147_007` | `verifier_failure: the test comment says the backend could be on 8000 or 8080 and the app config says 8080, but the test demands port 8000` |
 | `contrastive_solver/software-engineering_20260604_194036_005` | `verifier_failure: the duplicate-key rule is hidden behind 'see tests', which the agent cannot see, so the correct deletion leaves 5 records where 6 are expected` |
 | `contrastive_solver/system-administration_20260601_053159_003` | `verifier_failure: the prompt says one line per alert while the test requires the whole webhook body to carry an alerts key` |
+| `contrastive_solver/system-administration_20260509_205636_002` | `verifier_failure: the test demands the backup secrets at /etc/rsyncd.secrets while the fixture config and setup use /etc/rsync.secrets and the prompt names no path` |
+| `contrastive_solver/software-engineering_20260615_143301_024` | `verifier_failure: the test comment states a header-overhead layout rule the prompt and the buddy_alloc.h header do not state, so the correct 8 x 64-byte pool layout fails` |
+| `multi_solver/debugging_20260416_184513_001` | `verifier_failure: the task makes TA-Lib work with numpy 2.2.0, but the image ships no TA-Lib and the pip install needs the index, so no offline solution exists without reimplementing talib` |
+| `contrastive_solver/data-science_20260604_193056_008` | `verifier_failure: the prompt's numpy, pandas, shapely and pyproj are visible only to the distro python the setup installs, while the rebuilt tb2 machine's agent python3 is the bare managed CPython 3.13; excluded until the grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row` |
 
 Rows 12 through 20 come from a GLM-5.3 rollout audit of the previous release, rows 22
-through 25 from a 30-row audit of this release, and rows 26 through 55 from the round-13
-through round-22 audits that followed (each confirmed against the archived verifier,
+through 25 from a 30-row audit of this release, and rows 26 through 59 from the round-13
+through round-23 audits that followed (each confirmed against the archived verifier,
 the
 task's own instruction, or an offline repro of the pinned base image; the git-ownership,
 venv-preference and ELF-linker findings are kept for insufficient evidence of
@@ -160,7 +164,7 @@ why the evidence was insufficient): correct work graded 0 because of a
 requirement the task text never states, one reference vector that contradicts the
 task's own protocol, one test whose truth-value rule contradicts the prompt's
 stated error handling, one test that grades through the network the offline policy
-denies, and solves that need the network the offline policy denies. A
+denies, one grader path the prompt does not name, and solves that need the network the offline policy denies. A
 spec must fully describe the graded behavior, so these rows leave the cohort.
 
 ## Qualification

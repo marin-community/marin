@@ -315,11 +315,33 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
 
     day = datetime.now(UTC).date()
     built = {}
-    for name in ("big-mochi", "big-mochi-pilot"):
-        lock = lock_task_set(name, (), directory=definitions, artifact_root=CANONICAL_ARTIFACT_ROOT, day=day)
-        built[name] = lock.model_dump(mode="json", exclude_defaults=True)
-        StoragePath(f"{job_root}/{name}.lock.json").write_text(json.dumps(built[name], indent=2, sort_keys=True) + "\n")
-        print(f"{name}@{lock.version} rows={lock.rows}")
+    attempts = 0
+    while True:
+        attempts += 1
+        assert attempts <= 2, "the shortfall retry must converge in one pass"
+        try:
+            for name in ("big-mochi", "big-mochi-pilot"):
+                lock = lock_task_set(name, (), directory=definitions, artifact_root=CANONICAL_ARTIFACT_ROOT, day=day)
+                built[name] = lock.model_dump(mode="json", exclude_defaults=True)
+                StoragePath(f"{job_root}/{name}.lock.json").write_text(
+                    json.dumps(built[name], indent=2, sort_keys=True) + "\n"
+                )
+                print(f"{name}@{lock.version} rows={lock.rows}")
+            break
+        except ValueError as error:
+            # Earlier drop lists and the holdout also remove released rows, so the
+            # family quota cannot be derived from the release alone: set it to the
+            # measured eligible count and rebuild once.
+            shortfall = re.search(r"Selection shortfall for (\w+): requested \d+, eligible (\d+)", str(error))
+            if shortfall is None:
+                raise
+            family, eligible = shortfall.group(1), int(shortfall.group(2))
+            print(f"shortfall: {family} eligible {eligible}; setting the quota and rebuilding once")
+            for name in ("big-mochi", "big-mochi-pilot"):
+                path = definitions / f"{name}.json"
+                document = json.loads(path.read_text())
+                document["family_limits"][family] = eligible
+                path.write_text(json.dumps(document, indent=2) + "\n")
 
     new_version = built["big-mochi"]["version"]
     verify(previous_version, CANONICAL_ARTIFACT_ROOT, new_version)

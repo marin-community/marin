@@ -73,10 +73,10 @@
       "family": "calibforge",
       "format": "task_spec",
       "license": "other",
-      "rows": 1303,
-      "sha256": "dd63900d107574e3df26a627a4824dc4d26670e134579f83f9549666e9449277",
-      "uri": "hf://datasets/open-athena/calibforge-v4-rebuilt-taskcompendium-20261209@e80d5c43738d4e83ed3053b42afd8fca8e135453/tasks.parquet",
-      "version": "2026.12.15.5"
+      "rows": 1299,
+      "sha256": "21ff48908f1a576874c6ef49e8a60fede33de8db53e704f956ea6a4aeeb73f20",
+      "uri": "hf://datasets/open-athena/calibforge-v4-rebuilt-taskcompendium-20261209@58fccdfe71ebabcbe6334c52f781859b779aa95e/tasks.parquet",
+      "version": "2026.12.15.6"
     },
     {
       "agentic": false,

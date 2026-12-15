@@ -353,6 +353,26 @@ VERIFIER_FAILURES = {
         "verifier_failure: the prompt says one line per alert while the test requires the whole "
         "webhook body to carry an alerts key (rollout audits rounds 21-22)"
     ),
+    "contrastive_solver/system-administration_20260509_205636_002": (
+        "verifier_failure: the test demands the backup secrets at /etc/rsyncd.secrets while the "
+        "fixture config and setup use /etc/rsync.secrets and the prompt names no path (rollout audit round 23)"
+    ),
+    "contrastive_solver/software-engineering_20260615_143301_024": (
+        "verifier_failure: the test comment states a header-overhead layout rule the prompt and "
+        "the buddy_alloc.h header do not state, so the correct 8 x 64-byte pool layout fails (rollout audit round 23)"
+    ),
+    "multi_solver/debugging_20260416_184513_001": (
+        "verifier_failure: the task makes TA-Lib work with numpy 2.2.0, but the image ships no "
+        "TA-Lib and the pip install needs the index, so no offline solution exists without "
+        "reimplementing talib (rollout audit round 23)"
+    ),
+    "contrastive_solver/data-science_20260604_193056_008": (
+        "verifier_failure: the prompt's numpy, pandas, shapely and pyproj are visible only to the "
+        "distro python the setup installs, while the rebuilt tb2 machine's agent python3 is the "
+        "bare managed CPython 3.13 ('No module named' in the audited rollout); excluded until the "
+        "grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row "
+        "(rollout audit round 23)"
+    ),
 }
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""
