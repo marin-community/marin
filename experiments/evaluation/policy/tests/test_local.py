@@ -19,7 +19,7 @@ from evalrecords.records import EvaluationSelection
 from finestore.rl.status_taxonomy import DataRestriction
 from fray.current_client import current_client, set_current_client
 from marin.evaluation.model_config import load_model_config
-from marin.rollouts.evaluation import EvaluationInfrastructureError, PromptTokenizeMode
+from marin.rollouts.evaluation import PromptTokenizeMode
 from rigging.config_discovery import find_project_root
 from shellbox.machine import Backend
 from taskcompendium.convert.answers import exact_answer_task
@@ -33,7 +33,6 @@ from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
-from experiments.evaluation.policy import local as local_mod
 from experiments.evaluation.policy.local import (
     JudgeOverride,
     LocalEndpoint,
@@ -87,6 +86,7 @@ def _start_mock_server(
     *,
     answers_by_prompt: dict[str, str] | None = None,
     static_files: dict[str, bytes] | None = None,
+    failing_prompts: frozenset[str] = frozenset(),
 ):
     received_requests: list[dict[str, Any]] = []
     answers = answers_by_prompt or {}
@@ -96,10 +96,19 @@ def _start_mock_server(
         def log_message(self, _fmt: str, *_args: object) -> None:
             return
 
-        def _send_bytes(self, status: int, content_type: str, raw: bytes) -> None:
+        def _send_bytes(
+            self,
+            status: int,
+            content_type: str,
+            raw: bytes,
+            *,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(raw)))
+            for header, value in (extra_headers or {}).items():
+                self.send_header(header, value)
             self.end_headers()
             self.wfile.write(raw)
 
@@ -120,6 +129,14 @@ def _start_mock_server(
             received_requests.append(payload)
             if self.path == "/v1/chat/completions":
                 user_text = payload["messages"][-1]["content"]
+                if user_text in failing_prompts:
+                    self._send_bytes(
+                        503,
+                        "application/json",
+                        b'{"error":{"message":"backend unavailable"}}',
+                        extra_headers={"Retry-After-Ms": "1"},
+                    )
+                    return
                 reply = answers.get(user_text, "red")
                 body = {
                     "id": "chatcmpl-test",
@@ -446,25 +463,29 @@ def test_execute_local_run_materializes_runs_and_scores_without_clobbering_or_le
 def test_execute_local_run_continues_after_infra_error_and_records_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Residual EvaluationInfrastructureError on one benchmark does not abort later benchmarks."""
+    """Residual HTTP infrastructure failures on one benchmark do not abort later benchmarks."""
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     tokenizer_dir = _save_tiny_tokenizer(tmp_path / "tok")
-    rows_bytes = "".join(json.dumps({"question": f"p{i}"}) + "\n" for i in range(2)).encode("utf-8")
-    server, origin, _ = _start_mock_server(
+    failing_rows = "".join(json.dumps({"question": f"p{i}"}) + "\n" for i in range(2)).encode("utf-8")
+    passing_rows = "".join(json.dumps({"question": f"p{i}"}) + "\n" for i in (2, 3)).encode("utf-8")
+    server, origin, requests = _start_mock_server(
         [{"id": "tiny-chat", "max_model_len": 4096}],
-        answers_by_prompt={"p0": "red", "p1": "red"},
-        static_files={"/colors.jsonl": rows_bytes},
+        answers_by_prompt={"p2": "red", "p3": "red"},
+        static_files={"/failing.jsonl": failing_rows, "/passing.jsonl": passing_rows},
+        failing_prompts=frozenset({"p0", "p1"}),
     )
     try:
-        benchmark = _local_colors_benchmark(f"{origin}/colors.jsonl", rows_bytes, name="colors")
-        monkeypatch.setattr("experiments.evaluation.curated.evaluation_benchmarks", lambda: {"colors": benchmark})
-        monkeypatch.setattr("experiments.evaluation.policy.schema.evaluation_benchmarks", lambda: {"colors": benchmark})
+        failing_benchmark = _local_colors_benchmark(f"{origin}/failing.jsonl", failing_rows, name="failing-colors")
+        passing_benchmark = _local_colors_benchmark(f"{origin}/passing.jsonl", passing_rows, name="passing-colors")
+        benchmarks = {"failing-colors": failing_benchmark, "passing-colors": passing_benchmark}
+        monkeypatch.setattr("experiments.evaluation.curated.evaluation_benchmarks", lambda: benchmarks)
+        monkeypatch.setattr("experiments.evaluation.policy.schema.evaluation_benchmarks", lambda: benchmarks)
         local_policy = Policy(
             version="local-test",
             baselines=(),
             evaluations=(
-                EvaluationSelection(benchmark="colors", label="first-fails"),
-                EvaluationSelection(benchmark="colors", label="second-succeeds"),
+                EvaluationSelection(benchmark="failing-colors", label="first-fails"),
+                EvaluationSelection(benchmark="passing-colors", label="second-succeeds"),
             ),
         )
         model = build_ad_hoc_model(tokenizer=str(tokenizer_dir), api_model="tiny-chat", context_window=4096)
@@ -474,26 +495,36 @@ def test_execute_local_run_continues_after_infra_error_and_records_failure(
             api_key="local-endpoint",
             context_window=4096,
         )
+        output_dir = tmp_path / "results"
         plan = plan_local_run(
             local_policy,
             model,
             endpoint,
-            output_dir=tmp_path / "results",
+            output_dir=output_dir,
             cache_dir=tmp_path / "cache",
         )
-
-        real_execute = local_mod.execute_with_retries
-
-        def flaky_execute(datasets, output, config, *args, **kwargs):
-            if Path(output).name == "first-fails":
-                raise EvaluationInfrastructureError(attempts=2, failures=1, transient_failures=1)
-            return real_execute(datasets, output, config, *args, **kwargs)
-
-        monkeypatch.setattr(local_mod, "execute_with_retries", flaky_execute)
         result = execute_local_run(plan, max_attempts=1)
     finally:
         server.shutdown()
 
+    # Every prompt hit the HTTP endpoint; failing prompts persisted infra errors and triggered continuation.
+    sent_prompts = {req["messages"][-1]["content"] for req in requests}
+    assert {"p0", "p1", "p2", "p3"}.issubset(sent_prompts)
     assert "first-fails" in result.failures
-    assert [row.evaluation for row in result.rows] == ["second-succeeds"]
-    assert result.rows[0].score == pytest.approx(1.0)
+    assert "second-succeeds" not in result.failures
+    rows_by_eval = {row.evaluation: row for row in result.rows}
+    assert set(rows_by_eval) == {"first-fails", "second-succeeds"}
+    failed_row = rows_by_eval["first-fails"]
+    assert failed_row.score is None
+    assert failed_row.n_scored == 0
+    assert failed_row.infra_errors == 2
+    assert failed_row.warnings
+    passed_row = rows_by_eval["second-succeeds"]
+    assert passed_row.score == pytest.approx(1.0)
+    assert passed_row.n_scored == 2
+    assert passed_row.infra_errors == 0
+    assert passed_row.warnings == ()
+    # Standalone rescoring recovers the same partial and completed archives from disk.
+    rescored = score_output_root(output_dir, local_policy)
+    assert rescored.failures == {}
+    assert rescored.rows == result.rows
