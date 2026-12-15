@@ -35,9 +35,10 @@ from marin.inference.types import OpenAIEndpoint, RunningModel
 from rigging.filesystem.conditional_object import ConditionalWriteError, VersionedBytes
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import launch_provenance
+from rigging.task_errors import API_CONNECTION_ERROR
 
 _ERROR_TAXONOMY = HarborErrorTaxonomy(
-    infrastructure=frozenset({"InfrastructureError", "InternalServerError", "APIConnectionError"}),
+    infrastructure=frozenset({"InfrastructureError", "InternalServerError", API_CONNECTION_ERROR}),
     agent=frozenset({"AgentError", "AgentTimeoutError", NONZERO_AGENT_EXIT_CODE_ERROR}),
     passthrough=frozenset({"PassthroughError"}),
     undecided=frozenset({"VerifierTimeoutError"}),
@@ -221,7 +222,7 @@ def test_read_trials_reads_every_result(tmp_path):
             "for url 'http://127.0.0.1:8788/v1/chat/completions'\nstderr: ",
             {"rewards": {"reward": 0.0}},
             False,
-            "APIConnectionError",
+            API_CONNECTION_ERROR,
         ),
         (
             NONZERO_AGENT_EXIT_CODE_ERROR,
@@ -230,7 +231,7 @@ def test_read_trials_reads_every_result(tmp_path):
             "Full redacted output: command-failures/0123.json",
             None,
             False,
-            "APIConnectionError",
+            API_CONNECTION_ERROR,
         ),
         (
             NONZERO_AGENT_EXIT_CODE_ERROR,
@@ -249,7 +250,7 @@ def test_read_trials_reads_every_result(tmp_path):
             True,
             NONZERO_AGENT_EXIT_CODE_ERROR,
         ),
-        (NONZERO_AGENT_EXIT_CODE_ERROR, "httpx.ReadTimeout: timed out", None, False, "APIConnectionError"),
+        (NONZERO_AGENT_EXIT_CODE_ERROR, "httpx.ReadTimeout: timed out", None, False, API_CONNECTION_ERROR),
     ],
 )
 def test_read_trial_applies_harbor_error_taxonomy(
