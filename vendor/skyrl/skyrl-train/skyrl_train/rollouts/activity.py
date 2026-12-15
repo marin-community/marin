@@ -62,10 +62,14 @@ class ResponseActivity:
         }
 
 
+def _coverage(workers: int, reporting: int) -> dict[str, int | str]:
+    return {"workers": workers, "reporting": reporting}
+
+
 def activity_fields(reports: Sequence[Snapshot | BaseException]) -> dict[str, int | str]:
     """Only a complete pool can report idle or a fleet-wide oldest response."""
     reporting = sum(not isinstance(report, BaseException) for report in reports)
-    fields: dict[str, int | str] = {"workers": len(reports), "reporting": reporting}
+    fields = _coverage(len(reports), reporting)
     if reporting != len(reports):
         return fields
     totals: dict[str, Activity] = {}
@@ -94,7 +98,7 @@ async def monitor_responses(readers: Sequence[Callable[[], Awaitable[Snapshot]]]
         try:
             done, _ = await asyncio.wait([batch], timeout=DEADLINE)
             if not done or time.monotonic() - started > DEADLINE:
-                fields = {"workers": len(readers), "reporting": 0}
+                fields = _coverage(len(readers), 0)
             else:
                 fields = activity_fields(batch.result())
             record_event("rollout_response_activity", fields, attributes={"role": TRAINER_ROLE})
