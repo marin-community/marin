@@ -13,7 +13,7 @@ dependencies = [
     # the controller embeds lives in the `controller` extra below.
     "marin-finelog >= 0.2.10",
     # Platform companion wheel containing the Rust-owned public proxy listener.
-    "marin-iris-native>=0.1.20.dev49350521796",
+    "marin-iris-native>=0.1.21.dev49466022940",
     "click>=8.3.1",
     "cloudpickle>=3.1.2",
     "connect-python>=0.9.0",

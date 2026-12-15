@@ -30,6 +30,8 @@ import numpy as np
 from skyrl_train.dataset import PromptDataset
 from skyrl_train.utils.tracking import Tracking
 from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
+from skyrl_train.rollouts.activity import monitor_responses
+from skyrl_train.rollouts.workers import RolloutWorkerPool
 from skyrl_train.rollouts.buffer import RolloutGroup
 from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
 from skyrl_train.trajectory_selection import trajectory_selector_from_config
@@ -143,6 +145,7 @@ from skyrl_train.telemetry import (
     record_event,
     record_policy_step,
     record_training_metrics,
+    telemetry,
 )
 from skyrl_train.rollout_observability import async_phase_window, monitor_event_loop_lag
 from skyrl_train.timing_observability import StepWallTime, publish_startup_timings, publish_step_timings
@@ -665,12 +668,25 @@ class RayPPOTrainer:
             if self._rollout_spans_enabled
             else None
         )
+        response_monitor = None
         try:
             if self._distillation_runtime is not None:
                 await self._distillation_runtime.start()
             await self._startup_trajectory_runner()
             if self.eval_trajectory_runner is not self.trajectory_runner:
                 await self.eval_trajectory_runner.startup()
+            if self._rollout_spans_enabled and telemetry.runtime_status().configured:
+                runners = [self.trajectory_runner]
+                if self.eval_trajectory_runner is not self.trajectory_runner:
+                    runners.append(self.eval_trajectory_runner)
+                readers = [
+                    read
+                    for runner in runners
+                    if isinstance(runner, RolloutWorkerPool)
+                    for read in runner.activity_readers()
+                ]
+                if readers:
+                    response_monitor = asyncio.create_task(monitor_responses(readers))
             await self._train_loop()
         except Exception as error:
             log_exception_as_text(f"Train loop failed at global_step {self.global_step}", error)
@@ -681,6 +697,9 @@ class RayPPOTrainer:
         finally:
             if loop_monitor is not None:
                 loop_monitor.cancel()
+            if response_monitor is not None:
+                response_monitor.cancel()
+                await asyncio.gather(response_monitor, return_exceptions=True)
             await self.shutdown()
 
     async def _startup_trajectory_runner(self) -> None:
@@ -1311,7 +1330,7 @@ class RayPPOTrainer:
                 self.global_step, self.loaded_checkpoint_path = self.load_checkpoints()
             logger.info(f"Resumed training from global_step {self.global_step}")
             if self._restored_rollout_state is not None:
-                await self.context.load_state_dict(self._restored_rollout_state)
+                await self.context.load_state_dict(self._restored_rollout_state, next_step=self.global_step + 1)
                 self._restored_rollout_state = None
                 restored_data = True
 
@@ -1462,8 +1481,8 @@ class RayPPOTrainer:
                 "policy_pp": megatron.get("pipeline_model_parallel_size"),
                 "policy_cp": megatron.get("context_parallel_size"),
                 "policy_ep": megatron.get("expert_model_parallel_size"),
-                # The dashboard's name for the most groups generating at once.
-                "generation_workers": buffer.max_concurrent_rollouts,
+                # The dashboard reports generation capacity in whole prompt groups.
+                "generation_workers": buffer.generation_capacity_groups,
                 "mini_batch_size": buffer.batch_size,
                 "max_staleness_steps": buffer.max_staleness_steps,
             },
@@ -3142,7 +3161,7 @@ class RayPPOTrainer:
             export_root=self.cfg.trainer.export_path,
         )
         existing = read_hf_export_request(checkpoint_path)
-        if existing is not None:
+        if existing is not None and existing.export_path == request.export_path:
             if existing.status is HFExportStatus.COMPLETE:
                 logger.info(f"HF export for global_step_{export_step} is already complete")
                 return

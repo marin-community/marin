@@ -48,6 +48,7 @@ sources = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
 addopts = "--durations=10 -v"
+markers = ["docker: starts a Docker container (the CI test job has Docker)"]
 filterwarnings = ["ignore::DeprecationWarning"]
 log_level = "INFO"
 

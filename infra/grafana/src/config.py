@@ -10,7 +10,7 @@ per entry and addresses it by name in the URL path.
 import dataclasses
 import os
 
-# Port finelog listens on, set in lib/finelog/config/{marin,marin-dev}.yaml.
+# Port finelog listens on, set in lib/finelog/config/marin-cw.yaml.
 FINELOG_PORT = 10001
 
 # Port the Iris controller's HTTP/RPC surface listens on.
@@ -105,13 +105,6 @@ CLUSTERS: tuple[ClusterTarget, ...] = (
         instance_filter="name = finelog-marin",
         controller_filter="labels.iris-marin-controller=true AND status=RUNNING",
     ),
-    ClusterTarget(
-        name="marin-dev",
-        project="hai-gcp-models",
-        zone="us-central1-a",
-        instance_filter="name = finelog-marin-dev",
-        controller_filter="labels.iris-marin-dev-controller=true AND status=RUNNING",
-    ),
 )
 
 
@@ -124,7 +117,7 @@ class K8sClusterTarget:
 
 
 # All requests authenticate with the single org-wide CW read-role token from the
-# CW_READ_TOKEN env var (Secret Manager: marin-grafana-cw-read-token).
+# CW_READ_TOKEN env var (OpenBao: secret/grafana/cw-read-token).
 K8S_CLUSTERS: tuple[K8sClusterTarget, ...] = (
     K8sClusterTarget("cw-us-east-02a", "https://208261-34513e48.k8s.us-east-02a.coreweave.com"),
     K8sClusterTarget("cw-us-east-08a", "https://208261-d2cd61ed.k8s.us-east-08a.coreweave.com"),
@@ -273,9 +266,11 @@ class BridgeConfig:
             repository = os.environ.get("LOOM_ALERT_REPOSITORY")
             if not profile or not repository:
                 raise ValueError("LOOM_ALERT_PROFILE and LOOM_ALERT_REPOSITORY are required when LOOM_ALERT_URL is set")
-            # The bridge is the only thing that announces critical alerts now that
-            # Grafana's own Slack receiver is gone, so a missing token would take
-            # alerting down silently. Fail the boot instead.
+            # With LOOM_ALERT_URL set, the bridge posts the Slack message for each
+            # alert, because the Loom session needs its ts. contact-points.yaml then
+            # routes to /alerts/loom instead of its native Slack receivers, so each
+            # alert gets one message. A missing token would stop that delivery
+            # silently, so fail the boot.
             # Both are stripped: a secret payload created from a shell pipeline
             # usually carries a trailing newline, and it would otherwise reach an
             # Authorization header and a request body verbatim.
