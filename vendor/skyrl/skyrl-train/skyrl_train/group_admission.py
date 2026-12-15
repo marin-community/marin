@@ -136,6 +136,7 @@ class AdmissionRejection(StrEnum):
     PHYSICAL_GROUP_SIZE = "physical_group_size"
     BELOW_MINIMUM_GROUP_SIZE = "below_minimum_group_size"
     MISSING_ROLLOUT_LOGPROBS = "missing_rollout_logprobs"
+    # This rejection covers missing and malformed rows. AdmissionDecision carries the specific failure.
     MISSING_BEHAVIOR_TOPK = "missing_behavior_topk"
     DUPLICATE_UID = "duplicate_uid"
 

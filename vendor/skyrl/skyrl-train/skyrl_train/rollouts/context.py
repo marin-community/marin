@@ -62,6 +62,7 @@ from skyrl_train.config.objective_spec import rollout_logprobs_required
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
 
 _T = TypeVar("_T")
+CANDIDATE_FIELDS = frozenset({"student_topk_indices", "behavior_topk_logprobs"})
 
 
 @dataclass(frozen=True)
@@ -290,13 +291,11 @@ class TrainingContext:
         # A resumed batch may mix saved candidate rows with new ordinary PPO
         # rows. Ignore unused channels before describing or concatenating them.
         batch = group.trajectory_batch
-        if self._admission.student_topk_width is not None:
-            return group
-        if "student_topk_indices" not in batch and "behavior_topk_logprobs" not in batch:
+        if self._admission.student_topk_width is not None or CANDIDATE_FIELDS.isdisjoint(batch):
             return group
         batch = batch.copy()
-        batch.pop("student_topk_indices", None)
-        batch.pop("behavior_topk_logprobs", None)
+        for field in CANDIDATE_FIELDS:
+            batch.pop(field, None)
         return dataclasses.replace(group, trajectory_batch=batch)
 
     async def next_batch(

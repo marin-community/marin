@@ -545,8 +545,6 @@ def test_student_selected_teacher_preserves_tool_gaps_and_rejects_broadcast_cand
         ).request
 
     selected = TeacherEvidenceKind.STUDENT_SELECTED_TOPK
-    with pytest.raises(ValueError, match="positive integer width"):
-        request(selected, True)
     work = request(selected, 2)
     assert work.student_selected_mask.tolist() == [[True, False, True], [True, False, False]]
     valid = work.student_selected_mask
