@@ -15,6 +15,7 @@ import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from itertools import repeat
 from typing import Protocol
 
@@ -505,6 +506,12 @@ class _SelectionStats:
         return metrics
 
 
+class _ExpiryReason(StrEnum):
+    ON_ARRIVAL = "on_arrival"
+    AT_NEXT_SLOT = "at_next_slot"
+    BEYOND_RUN = "beyond_run"
+
+
 @dataclass(frozen=True)
 class _ExpiredSlot:
     """The first available batch was too late for this group."""
@@ -512,10 +519,10 @@ class _ExpiredSlot:
     next_batch: int
     deadline: int
 
-    def reason(self, current_step: int, last_step: int | None) -> str:
+    def reason(self, current_step: int, last_step: int | None) -> _ExpiryReason:
         if last_step is not None and self.next_batch > last_step:
-            return "beyond_run"
-        return "on_arrival" if current_step > self.deadline else "at_next_slot"
+            return _ExpiryReason.BEYOND_RUN
+        return _ExpiryReason.ON_ARRIVAL if current_step > self.deadline else _ExpiryReason.AT_NEXT_SLOT
 
 
 class AsyncRolloutPolicy(Protocol):
