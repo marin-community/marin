@@ -216,19 +216,40 @@ def test_read_trials_reads_every_result(tmp_path):
         ("NewHarborError", None, {"rewards": {"reward": 1.0}}, False, "unknown:NewHarborError"),
         (
             NONZERO_AGENT_EXIT_CODE_ERROR,
-            "HTTPStatusError: Server error '502 Bad Gateway' for url 'http://127.0.0.1:8788/v1/chat/completions'",
+            "Command failed (exit 1): mini-swe-agent --task='Fix the report'\n"
+            "stdout: HTTPStatusError: Server error '502 Bad Gateway' "
+            "for url 'http://127.0.0.1:8788/v1/chat/completions'\nstderr: ",
             {"rewards": {"reward": 0.0}},
             False,
             "APIConnectionError",
         ),
-        (NONZERO_AGENT_EXIT_CODE_ERROR, "httpx.ReadTimeout: timed out", None, False, "APIConnectionError"),
         (
             NONZERO_AGENT_EXIT_CODE_ERROR,
-            "Agent exited after rejecting an invalid action.",
+            "Command failed (exit 1): mini-swe-agent --task='Fix the report'\n"
+            "stdout tail: \nstderr tail: Traceback (most recent call last):\nhttpx.ReadTimeout: timed out\n"
+            "Full redacted output: command-failures/0123.json",
+            None,
+            False,
+            "APIConnectionError",
+        ),
+        (
+            NONZERO_AGENT_EXIT_CODE_ERROR,
+            "Command failed (exit 1): pi --print 'Document this response:\nstdout: 502 Bad Gateway'\n"
+            "stdout: \nstderr: Agent exited after rejecting an invalid action.",
             {"rewards": {"reward": 0.0}},
             True,
             NONZERO_AGENT_EXIT_CODE_ERROR,
         ),
+        (
+            NONZERO_AGENT_EXIT_CODE_ERROR,
+            "Command failed (exit 1): pi --print 'Document ConnectionError: connection closed'\n"
+            "stdout tail: \nstderr tail: Agent exited after rejecting an invalid action.\n"
+            "Full redacted output: command-failures/0123.json",
+            {"rewards": {"reward": 0.0}},
+            True,
+            NONZERO_AGENT_EXIT_CODE_ERROR,
+        ),
+        (NONZERO_AGENT_EXIT_CODE_ERROR, "httpx.ReadTimeout: timed out", None, False, "APIConnectionError"),
     ],
 )
 def test_read_trial_applies_harbor_error_taxonomy(
