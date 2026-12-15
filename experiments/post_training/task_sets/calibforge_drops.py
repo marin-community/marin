@@ -305,7 +305,8 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
     build(local, staging / "drops.parquet")
     dropped_rows = pq.read_table(staging / "drops.parquet").num_rows
     digest = hashlib.sha256((staging / "drops.parquet").read_bytes()).hexdigest()
-    version = f"2026.12.15.{digest[:8]}"
+    # A calendar patch number derived from the content: artifact versions must stay CALVER.
+    version = f"2026.12.15.{int(digest[:8], 16) % 100_000_000:08d}"
     drops_uri = f"s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/{version}/drops.parquet"
     StoragePath(drops_uri).upload_from(str(staging / "drops.parquet"))
     print(f"drop list: {drops_uri} rows={dropped_rows} sha256={digest}")
