@@ -288,13 +288,21 @@ class ExpertBlockSync:
                 )
         return {
             "verify_seconds": time.perf_counter() - started,
+            "expert_block_sync/verified_receivers": float(len(receivers)),
+            "expert_block_sync/verified_trainers": float(len(trainer_reports)),
+            "expert_block_sync/verified_version": float(version),
             "expert_block_sync/receiver_replay_seconds": max(report.seconds for report in receivers),
             "expert_block_sync/trainer_replica_seconds": max(report.seconds for report in trainer_reports),
         }
 
     async def close(self) -> None:
+        if self.store is None and self.schedule is None:
+            return
         try:
-            await asyncio.gather(self._policy("shutdown"), self._receivers("shutdown"))
+            # A finished request can leave other vLLM ranks running DP padding
+            # collectives. Stop all schedulers before either side destroys groups.
+            async with self.client.hold_generation_paused():
+                await asyncio.gather(self._policy("shutdown"), self._receivers("shutdown"))
         finally:
             if self.store is not None:
                 self.store.close()
