@@ -312,10 +312,10 @@ class ConjunctionCountChecker(Instruction):
 		# Split the text into words
 		words = value.split()
 		# Count the number of coordinating conjunctions
-		conjunctions = [word for word in words if
-						word.strip(''.join(string.punctuation) + ' ').lower() in ['and', 'but', 'for', 'nor', 'or',
-																				  'so', 'yet']]
-		unique_conjunctions = set(conjunctions)
+		# Normalize case and punctuation before deduplicating, so "and", "And" and
+		# "and," count as one conjunction, not three.
+		normalized_words = {word.strip(''.join(string.punctuation) + ' ').lower() for word in words}
+		unique_conjunctions = normalized_words & {'and', 'but', 'for', 'nor', 'or', 'so', 'yet'}
 		return len(unique_conjunctions) >= self._num_conjunctions
 
 
@@ -1333,10 +1333,9 @@ class IndentStairsChecker(Instruction):
 
 	def check_following(self, value):
 		"""Checks if the response incrementally indents each new line."""
-		lines = value.split('\n')
-		for line in lines:
-			if not line.strip():
-				lines.remove(line)
+		# Build a new list: removing items from `lines` while iterating over it
+		# skipped the second of two consecutive blank lines.
+		lines = [line for line in value.split('\n') if line.strip()]
 		for i in range(len(lines) - 1):
 			if len(lines[i + 1]) - len(lines[i + 1].lstrip(' ')) <= len(lines[i]) - len(lines[i].lstrip(' ')):
 				return False
@@ -1362,7 +1361,7 @@ class QuoteExplanationChecker(Instruction):
 	def check_following(self, value):
 		"""Checks if there are no quotes next to each other
 		and the passage does not end with a quote."""
-		value = value.replace('"', '"').replace('"', '"')
+		value = value.replace('“', '"').replace('”', '"')
 		value = value.replace("'\"'", '')  # remove references to the character '"'
 		value = ''.join(value.split())  # remove all whitespace
 		if '""' in value:
@@ -1402,7 +1401,8 @@ class SpecialBulletPointsChecker(Instruction):
 
 	def check_following(self, value):
 		"""Checks if the response includes at least two instances of {sep} that start a new line."""
-		return len(re.findall(re.escape(self._bullet_marker), value)) >= 2
+		return sum(line.lstrip().startswith(self._bullet_marker)
+				   for line in value.splitlines()) >= 2
 
 
 class ItalicsThesisChecker(Instruction):
@@ -1869,7 +1869,7 @@ class QuotesCSVChecker(Instruction):
 		for row in data:
 			if len(row) != 5:
 				return False
-			# Upstream IFBench 1c40f0c reads field.strip()[0], which raises IndexError on an empty field.
+			# Upstream IFBench 36e538d reads field.strip()[0], which raises IndexError on an empty field.
 			if not all(field.strip().startswith('"') and field.strip().endswith('"') for field in row):
 				return False
 		return True
@@ -2102,21 +2102,23 @@ class RepeatChangeChecker(Instruction):
 		return ["prompt_to_repeat"]
 
 	def check_following(self, value):
-		"""Checks if the response contains the repeated request.
+		"""Checks if only the first word of the repeated request is changed.
 
 		Args:
 		  value: A string representing the response.
 
 		Returns:
-		  True if the repeated request is found in the response;
+		  True if the first word differs and all remaining words match;
 		  otherwise, False.
 		"""
-		if self._prompt_to_repeat == value:
+		prompt_words = self._prompt_to_repeat.split()
+		response_words = value.split()
+		if not prompt_words or not response_words:
 			return False
-		if " ".join(self._prompt_to_repeat.split()[1:]) == " ".join(value.split()[1:]):
-			return True
-		else:
-			return False
+		return (
+			prompt_words[0] != response_words[0]
+			and prompt_words[1:] == response_words[1:]
+		)
 
 
 class RepeatSimpleChecker(Instruction):

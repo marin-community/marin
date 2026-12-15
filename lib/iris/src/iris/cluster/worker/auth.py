@@ -10,7 +10,7 @@ from rigging.auth import BearerTokenInjector, RefreshingTokenProvider, StaticTok
 from iris.rpc import controller_pb2
 from iris.rpc.controller_connect import ControllerServiceClientSync
 
-WORKER_TOKEN_REFRESH_MARGIN = 86400
+WORKER_TOKEN_REFRESH_MARGIN = 14400  # 4 hours (for 24h WORKER_TOKEN_TTL_SECONDS)
 
 
 def worker_token_provider(controller_address: str, token: str, cache_dir: Path) -> RefreshingTokenProvider:

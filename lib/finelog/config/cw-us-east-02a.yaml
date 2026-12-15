@@ -1,9 +1,9 @@
 # finelog log server for the CoreWeave US-EAST-02A cluster (cw-us-east-02a): k8s
-# Deployment in the `iris` namespace, archiving to Cloudflare R2. See infra/finelog/README.md.
+# Deployment in the `iris` namespace, archiving to CoreWeave AI Object Storage. See infra/finelog/README.md.
 name: finelog-cw-use02a
 port: 10001
 image: ghcr.io/marin-community/finelog:latest
-remote_log_dir: s3://marin-na/finelog/cw-us-east-02a-vnext
+remote_log_dir: s3://marin-us-east-02a/finelog/cw-us-east-02a-vnext
 deployment:
   k8s:
     namespace: iris
@@ -13,8 +13,8 @@ deployment:
     # node's local disk so VAST availability cannot block Finelog persistence.
     cache_storage: node-local
     storage_gb: 250
-    # R2 endpoint for the s3:// archive.
-    object_storage_endpoint: https://74981a43be0de7712369306c7b19133d.r2.cloudflarestorage.com
+    # CoreWeave AI Object Storage via LOTA (in-cluster cache endpoint).
+    object_storage_endpoint: http://cwlota.com
     # Control-plane priority owned by the cluster substrate stack.
     priority_class_name: iris-system
 # cidr admits this cluster's private network and loopback; no jwt layer, since this
@@ -26,4 +26,6 @@ auth:
 forwarding:
   target: https://finelog.oa.dev
   cluster: cw-us-east-02a
-  signing_key: gcp-secret://projects/748532799086/secrets/finelog-cw-us-east-02a-signing-key/versions/1
+  signing_key:
+    - file:/run/rigging/secrets/FINELOG_SIGNING_KEY
+    - gcp-secret://projects/748532799086/secrets/finelog-cw-us-east-02a-signing-key/versions/1

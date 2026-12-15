@@ -47,5 +47,4 @@ def format_task_key(source_id: str, task_id: str) -> str:
 
 
 def parse_task_key(raw: str) -> TaskKey:
-    """Parse canonical ``<source_id>::<task_id>`` into a validated ``TaskKey``."""
     return TaskKey.parse(raw)

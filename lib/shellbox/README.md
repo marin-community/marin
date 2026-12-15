@@ -73,6 +73,10 @@ addresses; `DENY` denies external traffic. Neither grants cluster access.
 
 Iris commands and file transfer use the existing `ExecInContainer` RPC and require
 `/bin/sh`, `base64`, `tar`, `head`, `tail` and `wc` in the task image.
+Reusable command timeouts also require `sleep` and either `setsid` that preserves
+the command's exit status (with or without `-w`) or `python3` for session creation.
+Without a session launcher, a timed
+command uses its client RPC deadline and closes the sandbox on expiry.
 Daytona uses its filesystem API and requires `/bin/sh`, `tar`, `head` and `wc`
 for commands and directory transfer; `open_process` also needs Python 3.8 or newer.
 Daytona uploads each control wrapper into a private command directory before execution,
@@ -304,6 +308,34 @@ Docker and Daytona stop the command's process group on a timeout. A successful s
 A failed stop without confirmed completion raises an infrastructure error and closes the machine.
 Docker and Daytona also stop the process group on caller cancellation. Daytona preserves the machine only after confirming the stop and removing private command files; otherwise it closes the machine.
 
+Iris runs timed commands in the foreground inside a new session and process group
+(via `setsid`, or `python3` when `setsid` cannot preserve the child's exit status). Supervisor
+helpers use the image's environment; caller environment overrides apply inside
+the command session. Each exec attempt gets a controller backstop deadline
+(`timeout + 30s`) and a client RPC deadline 60s later; admission refusals and their
+backoff do not consume these budgets. On timeout, Iris sends `SIGTERM` to the
+process group, escalates to `SIGKILL` after 5s if any member remains alive,
+confirms no live process-group members remain, captures partial output, and
+returns `ExitReason.TIMED_OUT` while preserving the sandbox for later commands.
+A complete outcome marker on exec stdout carries the normal exit code or
+confirms timeout teardown, preserving the outcome even if the controller deadline
+fires after the marker flushes.
+
+Missing or incomplete markers and upstream RPC deadlines are unknown outcomes.
+Iris checks task status for an existing termination or OOM cause, closes the
+sandbox, and raises `MachineTerminated`, `MachineResourceExhausted`, or
+`CommandOutcomeUnknown`. Expiry of the local client deadline or the worker's
+execution backstop returns `TIMED_OUT` and closes the sandbox. Without a session
+launcher, Iris reports that no command started, then dispatches the direct command
+with a client deadline equal to its timeout and a controller deadline 60s later.
+Caller cancellation also closes the sandbox. A failed close preserves the
+classified outcome; its error is logged for a returned timeout result or attached
+as a note to the raised exception.
+
+Iris reset runs as a trusted helper with a 30s controller deadline and the padded
+client deadline. It uses the image environment and bypasses command supervision,
+whose timer would otherwise be killed by reset's process cleanup.
+
 Daytona repeats a request that failed in transit: one that lost its connection or got a 502, 503, or 504 status.
 A command whose request failed in transit runs once: the command script claims its private directory before it runs,
 and the exit trap records the exit code that the machine then reads. The machine waits for that exit code until the command's timeout.
@@ -315,9 +347,10 @@ Daytona records process-group leader PIDs as root in a root-only directory befor
 Daytona images require `setsid`. Non-root commands require an account in the task machine and util-linux `su --session-command`.
 Model commands that run as root can stop other root-owned processes.
 
-For Daytona, set `DAYTONA_API_KEY`. The API URL and target region are constants
-(`https://app.daytona.io/api` and `us`).
-Alternatively, supply a function that creates a configured `AsyncDaytona` client to `DaytonaMachineFactory`.
+For Daytona, store the account key in a [named credential file](../../docs/tutorials/installation.md#credentials-for-iris-jobs)
+and set `options.daytona.api_key_env` to its filename. The deployment uses
+`https://app.daytona.io/api` and the `us` region. If you construct
+`DaytonaMachineFactory` directly, pass a function that creates your configured `AsyncDaytona` client.
 Each machine owns and closes its client. In the default build mode, the factory
 creates sandboxes from shared snapshots. Snapshot names derive from the registry
 reference or build-context contents and the requested resources. Use immutable
@@ -372,6 +405,13 @@ driver that supports `--storage-opt size`, and GPU allocation requires a GPU
 runtime. Daytona applies CPU, memory, storage, and GPU settings through its SDK.
 It rounds memory and storage up to whole GiB. Iris applies CPU, memory, and storage settings. QEMU applies CPU and
 memory settings. Backends reject resource overrides that they cannot apply.
+
+Inside container backends, `nproc`, `os.cpu_count()` and `/proc/meminfo` report the host, not
+the machine's `cpus` and `memory_mb` limits. `ShellboxContext` starts a machine that has a CPU
+limit with each variable in `shellbox.context.CPU_LIMIT_ENV_VARS`, such as `OMP_THREAD_LIMIT`,
+`PYTEST_XDIST_AUTO_NUM_WORKERS` and `PYTHON_CPU_COUNT`, set to the limit. `nproc`,
+`pytest -n auto` and common thread pools then follow the limit, and `os.cpu_count()` follows it
+from Python 3.13. The machine's `env` and each command's `env` override these values.
 
 `Command.user` selects the execution user for one command. Docker accepts a
 username or UID string. An omitted user retains the image's user. ShellSim and

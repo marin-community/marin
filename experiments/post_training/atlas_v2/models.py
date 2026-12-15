@@ -627,7 +627,7 @@ class DeprecationEvent:
     event_id: UUID
     source_id: str
     previous_status: SourceStatus
-    replacement_source_id: str
+    replacement_source_id: str | None
     reason: str
     created_at: datetime
 

@@ -449,9 +449,19 @@ class AtlasTx(Protocol):
         self,
         *,
         source_id: str,
-        replacement_source_id: str,
+        replacement_source_id: str | None = None,
         reason: str,
     ) -> DeprecationEvent: ...
+
+    def record_source_audit_event(
+        self,
+        *,
+        event_type: str,
+        source_id: str,
+        previous_status: str,
+        new_status: str,
+        reason: str,
+    ) -> None: ...
 
     def update_registry_digests(
         self,
@@ -788,13 +798,13 @@ class _SqlAtlasTx:
         self,
         *,
         source_id: str,
-        replacement_source_id: str,
+        replacement_source_id: str | None = None,
         reason: str,
     ) -> DeprecationEvent:
-        """Atomically transition source_id to Deprecated with replacement_source_id and append audit event."""
+        """Atomically transition source_id to Deprecated with optional replacement_source_id and audit event."""
         if not reason.strip():
             raise ValueError("deprecation reason must be non-empty")
-        if source_id == replacement_source_id:
+        if replacement_source_id is not None and source_id == replacement_source_id:
             raise ValueError(f"Source {source_id!r} cannot deprecate itself as its own replacement")
 
         reg_t = TABLES["registry"]
@@ -804,11 +814,14 @@ class _SqlAtlasTx:
         if src_row is None:
             raise ValueError(f"Unknown source_id: {source_id!r}")
 
-        rep_row = self._conn.execute(select(reg_t).where(reg_t.c.source_id == replacement_source_id)).mappings().first()
-        if rep_row is None:
-            raise ValueError(f"Unknown replacement_source_id: {replacement_source_id!r}")
-        if str(rep_row["status"]) == SourceStatus.DEPRECATED.value:
-            raise ValueError(f"Replacement source {replacement_source_id!r} is itself Deprecated")
+        if replacement_source_id is not None:
+            rep_row = (
+                self._conn.execute(select(reg_t).where(reg_t.c.source_id == replacement_source_id)).mappings().first()
+            )
+            if rep_row is None:
+                raise ValueError(f"Unknown replacement_source_id: {replacement_source_id!r}")
+            if str(rep_row["status"]) == SourceStatus.DEPRECATED.value:
+                raise ValueError(f"Replacement source {replacement_source_id!r} is itself Deprecated")
 
         now = self._now()
         now_iso = _to_iso(now)
@@ -844,6 +857,29 @@ class _SqlAtlasTx:
             replacement_source_id=replacement_source_id,
             reason=reason.strip(),
             created_at=now,
+        )
+
+    def record_source_audit_event(
+        self,
+        *,
+        event_type: str,
+        source_id: str,
+        previous_status: str,
+        new_status: str,
+        reason: str,
+    ) -> None:
+        audit_t = TABLES["source_audit_events"]
+        self._conn.execute(
+            insert(audit_t).values(
+                event_id=str(uuid4()),
+                event_type=event_type,
+                source_id=source_id,
+                previous_status=previous_status,
+                new_status=new_status,
+                replacement_source_id=None,
+                reason=reason.strip(),
+                created_at=_to_iso(self._now()),
+            )
         )
 
     def update_registry_digests(
@@ -1854,6 +1890,7 @@ class PostgresAtlasDb(SqlAtlasDb):
 
 
 POSTGRES_DSN_PREFIXES: tuple[str, ...] = ("postgresql://", "postgresql+pg8000://", "postgresql+psycopg://")
+MARINA_DSN_PREFIX: str = "marina://"
 
 
 def open_atlas_db(dsn: str) -> AtlasDb:
@@ -1915,10 +1952,10 @@ def deprecate_source(
     db: AtlasDb,
     *,
     source_id: str,
-    replacement_source_id: str,
+    replacement_source_id: str | None = None,
     reason: str,
 ) -> DeprecationEvent:
-    """Atomically deprecate source_id in favor of replacement_source_id with an immutable audit record."""
+    """Atomically deprecate source_id (optionally pointing to replacement_source_id) with an audit record."""
     with db.transaction() as tx:
         return tx.deprecate_source(
             source_id=source_id,

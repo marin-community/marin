@@ -98,6 +98,7 @@ def test_empty_env_name_raises():
 @pytest.mark.parametrize(
     "value,expected",
     [
+        ("secret:X", True),
         ("env:X", True),
         ("file:/etc/x", True),
         ("gcp-secret://projects/p/secrets/s/versions/1", True),
@@ -125,6 +126,7 @@ def test_named_secret_file_overrides_environment_and_reads_rotation(tmp_path, mo
     replacement.write_text("rotated-value")
     replacement.replace(path)
     assert require_secret("API_KEY") == "rotated-value"
+    assert resolve_secret_spec("secret:API_KEY").value == "rotated-value"
     assert "rotated-value" not in repr(resolve_secret_spec(f"file:{path}"))
     explicit = tmp_path / "explicit"
     explicit.mkdir()

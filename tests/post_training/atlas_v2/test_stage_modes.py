@@ -3,6 +3,7 @@
 
 """Tests for Stage 5/6/7/8 modes, LLM triage auto-resume, and Release Stage 3 auto-rollback."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from experiments.post_training.atlas_v2.models import (
     SourceStatus,
     StageModes,
     StageName,
+    TaskSpec,
     TriageClassification,
 )
 from experiments.post_training.atlas_v2.runner import (
@@ -22,6 +24,7 @@ from experiments.post_training.atlas_v2.runner import (
     run_batch_pipeline,
     run_release_pipeline,
 )
+from experiments.post_training.atlas_v2.stages.convert import AllRowsRejectedError
 from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCorpusPin
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
@@ -430,3 +433,42 @@ def test_convert_distinguishes_format_mismatch_from_truly_empty_dataset(
     assert out_empty.outcomes[0].final_status == SourceStatus.EXCLUDED
     row_empty = atlas_db.get_registry_row("demo/truly-empty")
     assert row_empty is not None and row_empty.exclusion_reason == "empty-source"
+
+    # 3) Archive has valid rows, but converter rejects every row -> all-rows-rejected with histogram.
+    rej_dir = tmp_path / "all_rejected"
+    rej_dir.mkdir()
+    (rej_dir / "tasks.jsonl").write_text('{"prompt": "p1"}\n{"prompt": "p2"}\n', encoding="utf-8")
+    src_rej = make_source(source_id="demo/all-rejected", repo="demo/all-rejected")
+
+    class _AllRejectConverter:
+        def convert_rows(self, **kwargs: object) -> list[TaskSpec] | None:
+            _ = kwargs
+            raise AllRowsRejectedError(
+                raw_rows=2,
+                rejected_rows=2,
+                rejection_reasons={"proof_excluded": 2},
+            )
+
+    deps_rej = replace(
+        make_per_source_deps(
+            store=object_store,
+            fixtures_by_repo={"demo/all-rejected": rej_dir},
+            licenses_by_repo={"demo/all-rejected": ("MIT",)},
+        ),
+        row_converter=_AllRejectConverter(),
+    )
+    out_rej = run_batch_pipeline(
+        db=atlas_db,
+        deps=deps_rej,
+        specs=[src_rej],
+        stage_commit_sha="1" * 40,
+        main_commit_sha="1" * 40,
+    )
+    assert out_rej.outcomes[0].final_status == SourceStatus.EXCLUDED
+    row_rej = atlas_db.get_registry_row("demo/all-rejected")
+    assert row_rej is not None and row_rej.exclusion_reason == "all-rows-rejected"
+    conv_rej = atlas_db.get_valid_receipt("demo/all-rejected", StageName.CONVERT)
+    assert conv_rej is not None
+    assert conv_rej.output_ref["raw_rows"] == 2
+    assert conv_rej.output_ref["rejected_rows"] == 2
+    assert conv_rej.output_ref["rejection_reasons"] == {"proof_excluded": 2}

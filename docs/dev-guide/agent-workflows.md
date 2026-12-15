@@ -36,7 +36,7 @@ publishing. Reuse passing checks while their inputs remain unchanged.
 | `query-finelog` | Log and telemetry queries, schemas, counter semantics, and forwarding diagnosis | Iris remains the source of job liveness and execution operations |
 | `use-fsutil` | Object-storage operations through Marin bucket routing | Accessing storage does not require launching compute |
 | `manage-hero-run` | Production run identity, retention, recovery, monitoring, cutovers, and closure | Domain skills own recipes; code-cutover trial gates override ordinary recovery |
-| `run-ferries` | Canary and daily ferry recipes, interpretation, and closure | Uses Iris for execution; CI failure diagnosis follows its diagnosis-only procedure |
+| `run-ferries` | Canary ferry operation and interpretation | Uses Iris for execution; CI failure diagnosis follows its diagnosis-only procedure |
 | `ab-test-zephyr` | Controlled Zephyr comparisons with equivalent workloads | Measures stage efficiency and latency; monitoring belongs to Iris |
 | `profile-training` | Training-profile capture and interpretation | Measures bottlenecks; implementation changes use the relevant domain workflow |
 | `audit-grader` | Audits of programmatic checkers, LLM judges, RL rewards, and agent-task verifiers against their task text, with score effects and a blinded error-rate estimate | Recommends admitting the grader, fixing it, or replacing the benchmark; the fix is ordinary implementation, and routine grader changes need no audit |

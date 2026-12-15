@@ -80,7 +80,9 @@ def test_get_tracker_by_name(monkeypatch):
     if wandb_config is None:
         pytest.skip("wandb not installed")
 
-    wandb1 = wandb_config(mode="offline").init(None)
+    monkeypatch.setenv("WANDB_MODE", "disabled")
+    monkeypatch.setattr(wandb_tracker_mod, "get_secret", lambda name: pytest.fail(f"unexpected lookup of {name}"))
+    wandb1 = wandb_config(save_code=False).init(None)
     tracker = CompositeTracker([wandb1, NoopTracker()])
 
     with tracker:

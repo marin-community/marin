@@ -80,6 +80,15 @@ an exact `vllm_version`, and a plugin requirement pinned to a release or commit.
 part of the model catalog and the recorded effective serving configuration. The plugin is installed
 in the same isolated environment as vLLM; TPU serving does not accept these GPU-specific settings.
 
+Workspace tool-call parsers live in `experiments/evaluation/serve/vllm_plugins/`. Pass the parser's
+repository-relative path with `--tool-parser-plugin` in `vllm_extra_args` and select its registered
+name with `tool_call_parser`. Iris starts vLLM at the workspace root. vLLM fails to start if the file
+is missing or the parser name is unregistered.
+
+The configuration digest hashes the parser path and name, leaving the file contents outside the
+digest. Give behavior changes a new file path and registered parser name so evaluations record a
+new configuration digest.
+
 A GPU model that needs upstream support not yet in a vLLM release can pin a nightly build. Set
 `vllm_source: upstream`, `vllm_nightly.commit` to the full upstream `main` commit,
 `vllm_nightly.torch_backend` to the CUDA build its wheels target (for example `cu132`),

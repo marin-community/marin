@@ -66,7 +66,6 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
         exact_gate=False,
     )
     environment = required_grader_environment(context)
-    environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})
     grader = ScriptGrader(
         argv=GRADE_ARGV,
         placement=GraderMachine(environment=environment),

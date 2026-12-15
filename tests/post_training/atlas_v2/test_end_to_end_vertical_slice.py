@@ -315,3 +315,21 @@ def test_cli_deprecate_validation_audit_snapshot_and_enrich_overlap(tmp_path: Pa
         assert by_id["demo/old-v1"]["replacement_source_id"] == "demo/new-v2"
     finally:
         db2.close()
+
+    # Optional --replacement: retiring a source without a replacement succeeds with replacement_source_id=None.
+    retire_res = runner.invoke(
+        cli,
+        [
+            "deprecate",
+            "--dsn",
+            str(db_file),
+            "--source",
+            "demo/new-v2",
+            "--reason",
+            "retired without replacement",
+        ],
+    )
+    assert retire_res.exit_code == 0, retire_res.output
+    retire_payload = json.loads(retire_res.stdout)
+    assert retire_payload["status"] == "Deprecated"
+    assert retire_payload["replacement_source_id"] is None

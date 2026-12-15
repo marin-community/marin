@@ -8,13 +8,18 @@ against a local parquet directory.
 """
 
 import json
+import subprocess
+import threading
+import time
 from contextlib import contextmanager
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
 import duckdb
 import fsspec
+import jwt
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -33,7 +38,14 @@ from finelog.policy import StoragePolicy
 from finelog.rpc import finelog_stats_pb2 as stats_pb2
 from finelog.schema import Column, Schema
 from rigging import credentials as rigging_credentials
-from rigging.auth import MARIN_DESKTOP_OAUTH_CLIENT, IapServiceAccountTokenProvider
+from rigging.auth import (
+    CF_ACCESS_CLIENT_ID_ENV,
+    CF_ACCESS_CLIENT_SECRET_ENV,
+    MARIN_DESKTOP_OAUTH_CLIENT,
+    CfAccessLoginRequired,
+    IapServiceAccountTokenProvider,
+)
+from rigging.connect import DirectTransport, Endpoint
 
 
 def _write_segment(path: Path, level: int, seq: int, rows: list[dict[str, object]]) -> Path:
@@ -261,10 +273,84 @@ def test_iap_client_mints_a_service_account_token_without_a_cached_login(monkeyp
             super().__init__(audience)
 
     monkeypatch.setattr(rigging_credentials, "IapServiceAccountTokenProvider", _RecordingProvider)
-    monkeypatch.setattr(deploy_connect, "connect", lambda url, factory, **kw: _FakeLogClient())
-    monkeypatch.setattr(deploy_connect, "disconnect", lambda client: None)
+    monkeypatch.setattr(deploy_connect.LogClient, "connect", lambda url, **kw: _FakeLogClient())
 
     with deploy_connect.open_client(load_finelog_config("marin"), "marin"):
         pass
 
     assert minted_for == [MARIN_DESKTOP_OAUTH_CLIENT.client_id]
+
+
+def test_marin_cw_client_uses_cloudflare_access_instead_of_iap(monkeypatch) -> None:
+    """``open_client`` against ``marin-cw`` sends ``cf-access-token`` minted for
+    ``https://iris.oa.dev`` over the wire and omits Google IAP ``proxy-authorization``."""
+    monkeypatch.delenv(CF_ACCESS_CLIENT_ID_ENV, raising=False)
+    monkeypatch.delenv(CF_ACCESS_CLIENT_SECRET_ENV, raising=False)
+    token = jwt.encode({"exp": int(time.time()) + 3600}, "test-secret-with-at-least-32-bytes!", algorithm="HS256")
+    cloudflared_calls: list[list[str]] = []
+    received_requests: list[tuple[str, dict[str, str]]] = []
+    opened_transport_urls: list[str] = []
+
+    def fake_run(argv, **_kwargs):
+        cloudflared_calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout=f"{token}\n", stderr="")
+
+    monkeypatch.setattr("rigging.auth.subprocess.run", fake_run)
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            received_requests.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
+            payload = stats_pb2.ListNamespacesResponse().SerializeToString()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/proto")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            del fmt, args
+
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        local_base_url = f"http://127.0.0.1:{server.server_port}"
+        orig_open = DirectTransport.open
+
+        def _redirect_to_local_http(self: DirectTransport, stack, timeout: float) -> Endpoint:
+            opened_transport_urls.append(orig_open(self, stack, timeout).url)
+            return Endpoint(local_base_url)
+
+        monkeypatch.setattr(DirectTransport, "open", _redirect_to_local_http)
+
+        with deploy_connect.open_client(load_finelog_config("marin-cw"), "marin-cw") as client:
+            assert client.list_namespaces() == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert opened_transport_urls == ["https://iris.oa.dev"]
+    assert cloudflared_calls == [["cloudflared", "access", "token", "-app=https://iris.oa.dev"]]
+    assert len(received_requests) == 1
+    path, headers = received_requests[0]
+    assert path == "/proxy/system.log-server/finelog.stats.StatsService/ListNamespaces"
+    assert headers.get("cf-access-token") == token
+    assert "proxy-authorization" not in headers
+
+
+def test_query_reports_cf_access_login_required_without_python_traceback() -> None:
+    @contextmanager
+    def _unauthenticated(*args, **kwargs):
+        raise CfAccessLoginRequired(
+            "no cached Cloudflare Access token; run `cloudflared access login https://iris.oa.dev`"
+        )
+        yield  # pragma: no cover
+
+    with patch("finelog.deploy.cli.open_client", side_effect=_unauthenticated):
+        result = CliRunner().invoke(cli, ["query", "marin-cw", "SELECT 1"])
+
+    assert result.exit_code == 1
+    assert "cloudflared access login https://iris.oa.dev" in result.output
+    assert "Traceback" not in result.output

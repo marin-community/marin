@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Bridge reusing origin/main CurationRecipe converters and taskcompendium/verifyit graders."""
+"""Bridge reusing CurationRecipe converters and taskcompendium/verifyit graders."""
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -38,6 +38,7 @@ from experiments.post_training.atlas_v2.models import (
     RLSource,
     TaskSpec,
 )
+from experiments.post_training.atlas_v2.stages.convert import AllRowsRejectedError
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure, ControlRunResult
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.source import RlDataSource
@@ -158,12 +159,19 @@ class MainRecipeRowConverter:
         raw_source = self._raw_sources.get(source.source_id)
         if raw_source is None or not isinstance(raw_source.config, CurationRecipe):
             return None
-        return convert_raw_rows_with_main_recipe(
+        converted = convert_raw_rows_with_main_recipe(
             source=raw_source,
             rows=raw_rows,
             revision=revision,
             importer_revision=stage_commit_sha,
-        ).tasks
+        )
+        if not converted.tasks and converted.rejected_rows > 0:
+            raise AllRowsRejectedError(
+                raw_rows=len(raw_rows),
+                rejected_rows=converted.rejected_rows,
+                rejection_reasons=converted.rejection_reasons,
+            )
+        return converted.tasks
 
 
 class MainTaskGraderBackend:

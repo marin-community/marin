@@ -171,6 +171,14 @@ def test_math_positive_symbols_accept_equivalent_ratio_powers(power):
     assert grade_math.grade_math_candidate(MathSpec(expected=reference), regrouped).reward == 0.0
 
 
+def test_math_positive_symbols_accept_a_named_result():
+    reference = r"\frac{a_{1} \left(\frac{a_{3}}{a_{2}}\right)^{\frac{20}{17}}}{a_{3}}"
+    spec = MathSpec(expected=reference, positive_symbols=("a_1", "a_2", "a_3"))
+
+    assert grade_math.grade_math_candidate(spec, r"\epsilon = \frac{a_1 a_3^{3/17}}{a_2^{20/17}}").reward == 1.0
+    assert grade_math.grade_math_candidate(spec, r"\epsilon = \frac{a_1 a_3^{4/17}}{a_2^{20/17}}").reward == 0.0
+
+
 def test_math_positive_symbols_apply_only_to_explicitly_named_symbols():
     assert grade_math.grade_math_candidate(MathSpec(expected=r"\sqrt{x^2}"), "x").reward == 0.0
     assert grade_math.grade_math_candidate(MathSpec(expected=r"\sqrt{x^2}", positive_symbols=("x",)), "x").reward == 1.0

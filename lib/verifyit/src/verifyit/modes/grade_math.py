@@ -528,8 +528,14 @@ def _additive_constant_match(expected: list, candidate: list) -> bool:
 def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tuple[str, ...]) -> bool:
     """Prove scalar equality after applying only the contract's positive assumptions."""
     from math_verify.utils import timeout  # noqa: PLC0415
-    from sympy import Expr, Symbol, simplify  # noqa: PLC0415
+    from sympy import Eq, Expr, Symbol, simplify  # noqa: PLC0415
     from sympy.matrices.expressions import MatrixExpr  # noqa: PLC0415
+
+    def value_of(target, gold):
+        # A single equation can label the scalar result with a symbol absent from the reference.
+        if isinstance(target, Eq) and isinstance(target.lhs, Symbol) and target.lhs not in gold.free_symbols:
+            return target.rhs
+        return target
 
     @timeout(_timeout())
     def equal_under_assumptions(gold, target) -> bool:
@@ -543,14 +549,14 @@ def _positive_symbol_match(expected: list, candidate: list, positive_symbols: tu
     return any(
         equal_under_assumptions(gold, target)
         for gold in expected
-        for target in candidate
         if isinstance(gold, Expr)
-        and isinstance(target, Expr)
         and not isinstance(gold, MatrixExpr)
-        and not isinstance(target, MatrixExpr)
         and gold.is_commutative
-        and target.is_commutative
         and not _is_undefined(gold)
+        for target in (value_of(reply, gold) for reply in candidate)
+        if isinstance(target, Expr)
+        and not isinstance(target, MatrixExpr)
+        and target.is_commutative
         and not _is_undefined(target)
     )
 

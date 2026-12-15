@@ -1,41 +1,37 @@
 # Finelog Operations
 
-## Access through the Iris IAP endpoint
+## Access through the Iris controller endpoint
 
 The Iris controller exposes its finelog server as the `/system/log-server`
 endpoint. For `iris.oa.dev`, the public path prefix is
-`https://iris.oa.dev/proxy/system.log-server/`.
+`https://iris.oa.dev/proxy/system.log-server/`, fronted by Cloudflare Access.
 
-Authenticate once with the built-in Marin desktop OAuth client (it is
-registered as an IAP programmatic client):
+Authenticate once with `cloudflared` through the Iris CLI:
 
 ```bash
-uv run iris --cluster marin login
+uv run iris --cluster=marin login
 ```
 
-The command caches a refresh token in `~/.config/marin/credentials/marin.json`.
-That refresh token mints a short-lived ID token without opening the browser
-again:
+`iris login` runs `cloudflared access login https://iris.oa.dev` and caches an
+Access JWT under `~/.cloudflared/` (or supply `CF_ACCESS_CLIENT_ID` and
+`CF_ACCESS_CLIENT_SECRET` for unattended callers):
 
 ```bash
-IAP_TOKEN="$(uv run python -c 'from rigging.credentials import iap_edge_provider; print(iap_edge_provider("marin").get_token())')"
+CF_TOKEN="$(cloudflared access token -app=https://iris.oa.dev)"
 curl --fail-with-body \
-  --header "Proxy-Authorization: Bearer ${IAP_TOKEN}" \
+  --header "cf-access-token: ${CF_TOKEN}" \
   https://iris.oa.dev/proxy/system.log-server/health
 ```
-
-IAP consumes `Proxy-Authorization`. Use `Authorization` separately if the
-target Iris route also requires an Iris JWT.
 
 The endpoint proxy replaces `/` in endpoint names with `.`. Use
 `system.log-server` for `/system/log-server`; `/proxy/system/finelog` addresses
 a different endpoint and does not reach finelog.
 
-The finelog CLI uses the same cached credentials when its deployment config
-sets `client_url`:
+The finelog CLI uses the same cached Cloudflare Access credentials when its
+deployment config sets a `cf-access+https://` `client_url`:
 
 ```bash
-uv run finelog query marin 'SELECT * FROM "iris.profile" LIMIT 10'
+uv run finelog query marin-cw 'SELECT * FROM "iris.profile" LIMIT 10'
 ```
 
 `query` prints JSONL by default. Pass a short query as one shell-quoted

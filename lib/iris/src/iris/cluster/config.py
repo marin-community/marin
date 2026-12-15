@@ -28,6 +28,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, field_validator, model_validator
+from rigging.cw_oidc import DEFAULT_CW_OBJECT_ENDPOINT, DEFAULT_CW_ORG_ID, DEFAULT_CW_TTL_SECONDS
 from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.secrets import (
     as_secret_spec,
@@ -39,6 +40,7 @@ from rigging.timing import Duration
 from iris.cluster.egress import parse_egress_rules
 from iris.cluster.platforms.k8s.constants import DEFAULT_SANDBOX_RUNTIME_CLASS
 from iris.cluster.platforms.k8s.coreweave_topology import TopologyMode
+from iris.cluster.secrets import validate_task_credentials
 from iris.cluster.tpu_topology import TPU_FAMILY_VARIANT_PREFIX, get_tpu_topology, tpu_variant_name
 from iris.cluster.types import (
     AUTO_DEVICE_VARIANT,
@@ -131,8 +133,8 @@ class SecretRef:
     """
 
 
-# A secret-bearing config field: a bare reference (``env:`` / ``file:`` /
-# ``gcp-secret://``) or an ordered list of them (first-present-wins). Empty means
+# A secret-bearing config field: a Rigging source reference or an ordered list
+# of references (first-present-wins). Empty means
 # unset. Marked with :class:`SecretRef` so the resolver / render guard find it.
 SecretRefSpec = Annotated[str | tuple[str, ...], SecretRef()]
 
@@ -519,10 +521,13 @@ class CoreweaveControllerConfig(_Config):
     service_name: str = ""  # K8s Service name for discovery
     scale_group: str = ""  # scale group whose NodePool runs the controller
     hostname: str = ""  # pins node-local controller state across restarts
-    storage_credentials_ref: str | None = None  # deploy-only reference to the S3 key pair
+    storage_credentials_ref: SecretRefSpec = ""  # deploy-only reference(s) to the S3 key pair
     # IngressClass the operator-managed federation ingress binds to; see
     # scripts/install_cw_network.py and docs/coreweave.md.
     ingress_class: str = "traefik"
+    # Optional pod scheduling constraints (e.g. targeting a tainted control-plane NodePool).
+    node_selector: dict[str, str] = Field(default_factory=dict)
+    tolerations: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ControllerVmConfig(_OneofConfig):
@@ -603,7 +608,7 @@ class IapAuthConfig(_Config):
     url: str = ""
     # Desktop OAuth client the CLI drives for the browser edge-login flow.
     oauth_client_id: str = ""
-    # A secret reference (env: / file: / gcp-secret://), never an inlined value.
+    # A secret reference (secret: / env: / file: / gcp-secret://), never an inlined value.
     oauth_client_secret: SecretRefSpec = ""
     # Audiences a service-account (CI / in-cluster) caller mints its IAP *edge*
     # token for. Empty falls back to the desktop client id, which IAP registers as
@@ -616,9 +621,57 @@ class IapAuthConfig(_Config):
     unprovisioned_role: UserRole = "dashboard"
 
 
+class CfAccessServiceTokenConfig(_Config):
+    """Friendly principal name and role granted to a Cloudflare Access service token."""
+
+    user_id: str
+    role: UserRole = "user"
+
+    @field_validator("user_id")
+    @classmethod
+    def _non_empty_user_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("service_tokens[].user_id must not be empty")
+        return stripped
+
+
+class CfAccessAuthConfig(_Config):
+    url: str = ""
+    team_domain: str = ""
+    audience: str = ""
+    allowed_domains: list[str] = Field(default_factory=list)
+    domain_role: UserRole = "user"
+    service_tokens: dict[str, CfAccessServiceTokenConfig] = Field(default_factory=dict)
+    # Role for an authenticated email outside user_roles/admin_users/allowed_domains.
+    # None (default) fails closed and rejects unprovisioned callers.
+    unprovisioned_role: UserRole | None = None
+
+
+class StorageCredentialsBrokerConfig(_Config):
+    """OpenBao OIDC -> CoreWeave WIF storage credential broker settings."""
+
+    openbao_addr: str = ""
+    k8s_auth_mount: str = "kubernetes"
+    k8s_auth_role: str = ""
+    cw_object_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT
+    cw_org_id: str = DEFAULT_CW_ORG_ID
+    default_oidc_role: str = "cw-task-user"
+    user_oidc_roles: dict[str, str] = Field(default_factory=dict)
+    ttl_seconds: int = DEFAULT_CW_TTL_SECONDS
+
+    @field_validator("ttl_seconds")
+    @classmethod
+    def _positive_ttl(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("storage_credentials_broker.ttl_seconds must be positive")
+        return value
+
+
 class AuthConfig(_OneofConfig):
-    _ONEOF_ARMS = ("iap",)
+    _ONEOF_ARMS = ("iap", "cf_access")
     iap: IapAuthConfig | None = None
+    cf_access: CfAccessAuthConfig | None = None
     # Network-location trust, orthogonal to the login-provider arm: a tokenless
     # request whose *direct transport peer* is inside one of these CIDRs
     # authenticates as the anonymous admin identity (like loopback). Requests
@@ -635,7 +688,7 @@ class AuthConfig(_OneofConfig):
     # requests fall through as anonymous admin; invalid tokens still rejected.
     optional: bool = False
     # The controller's per-cluster EdDSA private signing key, as a secret
-    # reference (env: / file: / gcp-secret://). Empty = unset → the controller
+    # reference (secret: / env: / file: / gcp-secret://). Empty = unset → the controller
     # mints an ephemeral in-process keypair (dev / null-auth; tokens do not
     # survive a restart). Never inlined; never stored in the DB.
     signing_key: SecretRefSpec = ""
@@ -656,6 +709,7 @@ class AuthConfig(_OneofConfig):
     # it explicitly, e.g. ["*@openathena.ai"]. A local_admin (CIDR/loopback) identity
     # is never a valid federation submitter regardless of this list.
     allowed_submitters: list[str] = Field(default_factory=list)
+    storage_credentials_broker: StorageCredentialsBrokerConfig | None = None
 
     @field_validator("trusted_cidrs")
     @classmethod
@@ -919,7 +973,8 @@ class IrisClusterConfig(_OneofConfig):
 
 def _validate_provider_platform_compat(config: IrisClusterConfig) -> None:
     is_coreweave = config.platform.platform_kind() == "coreweave"
-    if is_coreweave and config.provider_kind() == "worker_provider":
+    is_pure_federation_hub = not config.scale_groups and bool(config.peers)
+    if is_coreweave and config.provider_kind() == "worker_provider" and not is_pure_federation_hub:
         raise ValueError(
             "CoreWeave platform does not support worker_provider (CoreweavePlatform no longer "
             "manages slices). Use kubernetes_provider instead."
@@ -1185,6 +1240,8 @@ def validate_config(config: IrisClusterConfig) -> None:
     _validate_slice_templates(config)
     _validate_worker_settings(config)
     _validate_worker_defaults(config)
+    validate_task_credentials(config.defaults.task_env, {})
+    validate_task_credentials(config.defaults.worker.task_env, {})
     _validate_gcp_service_accounts(config)
     validate_autoscaler_config(config.defaults.autoscaler, context="config.defaults.autoscaler")
 
@@ -1308,7 +1365,7 @@ def assert_no_inlined_secrets(config: IrisClusterConfig) -> None:
             if ref and not is_secret_reference(ref):
                 raise ValueError(
                     f"{type(model).__name__}.{field} holds an inlined secret literal; a SecretRefSpec "
-                    "field must be a reference (env: / file: / gcp-secret://) so plaintext is never "
+                    "field must be a reference (secret: / env: / file: / gcp-secret://) so plaintext is never "
                     "serialized into a ConfigMap or GCE metadata (#6873). Provision the secret and set "
                     "the field to its reference."
                 )

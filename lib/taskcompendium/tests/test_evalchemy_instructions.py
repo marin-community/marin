@@ -317,6 +317,21 @@ IFBENCH_CASES = {
     ),
     "F9-opening-quote": ("custom:sentence_alphabet", {}, ALPHABET, True),
     "F15-empty-field": ("custom:csv_quotes", {}, EMPTY_FIELD_TABLE, False),
+    "F4-hyphens-inside-words": ("format:list", {"sep": "-"}, "A well-known and up-to-date answer.", False),
+    "F11-adjacent-curly-quotes": ("format:quote_unquote", {}, "He said “hi”“there”", False),
+    "F13-one-conjunction-three-spellings": (
+        "count:conjunctions",
+        {"small_n": 3},
+        "Cats and dogs. And birds and, sadly, fish.",
+        False,
+    ),
+    "F20-two-blank-lines": ("format:line_indent", {}, "a\n\n\n  b\n    c", True),
+    "F23-unchanged-first-word": (
+        "repeat:repeat_change",
+        {"prompt_to_repeat": "Write a poem about rain."},
+        "Write a poem about rain.\n",
+        False,
+    ),
 }
 
 

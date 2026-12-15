@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Stage 6: runtime_check (deterministic no-op/oracle controls + mandatory LLM failure triage)."""
+"""Stage 6: runtime_check (no-op + oracle controls at concurrency + mandatory LLM triage)."""
 
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
@@ -263,6 +263,16 @@ def run_runtime_check(
         )
         env_dropped = set(env.output_ref.get("dropped_task_ids") or ())
         retained = [TaskSpec.from_row(r) for r in raw_rows if str(r["task_id"]) not in env_dropped]
+        report_path = str(StoragePath.parse(storage_root) / "runtime" / slug(source.source_id) / f"{run_id}.json")
+
+        input_pin = {
+            "dedup_receipt_id": str(dedup.receipt_id),
+            "build_env_receipt_id": str(env.receipt_id),
+            "grader_digest": source.grader.digest(),
+            "runtime_mode": runtime_mode.value,
+            "triage_judge_pin": triage_judge.model_pin,
+        }
+
         sample = seeded_sample(retained, n=min(sample_size, len(retained)), seed=0)
 
         has_oracle = bool(dedup.output_ref["has_oracle"])
@@ -277,19 +287,11 @@ def run_runtime_check(
         )
 
         triage = triage_judge.judge(failures=results.failures, backend=backend) if results.failures else TriageSummary()
-        report_path = str(StoragePath.parse(storage_root) / "runtime" / slug(source.source_id) / f"{run_id}.json")
         report_uri, report_sha256 = store.write_json_immutable(
             report_path,
             {"controls": results.summary(), "triage": triage.summary()},
         )
 
-        input_pin = {
-            "dedup_receipt_id": str(dedup.receipt_id),
-            "build_env_receipt_id": str(env.receipt_id),
-            "grader_digest": source.grader.digest(),
-            "runtime_mode": runtime_mode.value,
-            "triage_judge_pin": triage_judge.model_pin,
-        }
         return _commit_runtime_outcome(
             db=db,
             lock=lock,

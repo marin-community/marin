@@ -33,7 +33,7 @@ from experiments.post_training.atlas_v2.release.compat_probe import (
 from experiments.post_training.atlas_v2.runner import PerSourceDeps, ReleaseDeps
 from experiments.post_training.atlas_v2.stages.archive import LocalDirectoryUpstreamFetcher
 from experiments.post_training.atlas_v2.stages.build_env import EnvBuildResult, UniqueEnvSpec
-from experiments.post_training.atlas_v2.stages.decontaminate import BenchmarkCorpusPin
+from experiments.post_training.atlas_v2.stages.decontaminate import SYNTHETIC_LOCAL_SMOKE_CORPUS, BenchmarkCorpusPin
 from experiments.post_training.atlas_v2.stages.license_check import StaticLicenseFetcher
 from experiments.post_training.atlas_v2.stages.qc_review import QcPanelJudgment
 from experiments.post_training.atlas_v2.stages.runtime_check import (
@@ -271,7 +271,7 @@ def make_per_source_deps(
         runtime_runner=runtime_runner or FakeRuntimeRunner(),
         triage_judge=triage_judge or FakeTriageJudge(),
         qc_judge=qc_judge or FakeQcJudge(),
-        benchmark_corpus=benchmark_corpus or BenchmarkCorpusPin(name="empty", benchmarks={}),
+        benchmark_corpus=benchmark_corpus or SYNTHETIC_LOCAL_SMOKE_CORPUS,
         git_ancestor_fn=_is_ancestor,
     )
 

@@ -20,9 +20,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.storage_path import prefix_join
+from verifyit.spec import validate_judge_extra_body
 
 logger = logging.getLogger(__name__)
 
@@ -370,6 +371,13 @@ class JudgeIdentity(BaseModel):
     deployment: str = Field(min_length=1)
     models: dict[str, str]
     default_model: str | None = None
+    extra_body: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """Allowlisted fields added to every judge request body, currently OpenRouter's ``provider`` routing."""
+
+    @field_validator("extra_body")
+    @classmethod
+    def _validate_extra_body(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return validate_judge_extra_body(value)
 
 
 class TaskMachineSettings(BaseModel):
@@ -531,7 +539,7 @@ class CuratedRef(BaseModel):
     settings: CuratedSettings
     selection: ResolvedEvaluationSelection | None = Field(default=None, exclude_if=lambda value: value is None)
     agent: CuratedAgentRef | None = Field(default=None, exclude_if=lambda value: value is None)
-    """Present for agent-episode benchmarks; the backend is ``settings.task_machine.backend``."""
+    archive_context_window: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
     @model_validator(mode="before")
     @classmethod
@@ -597,6 +605,7 @@ class Provenance(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     git_sha: str
+    git_dirty: bool = Field(default=False, exclude_if=lambda value: not value)
     eval_runtime: str | None = Field(
         default=None,
         validation_alias=AliasChoices("eval_runtime", "eval_image", "evalchemy_image"),
@@ -697,6 +706,7 @@ class TaskCoverage(BaseModel):
     n_scored: int
     n_correct: int | None = None
     n_unanswered: int = 0
+    n_undecided: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     errors: dict[str, int] = Field(default_factory=dict)
 
 
@@ -848,6 +858,49 @@ def _directory_children(fs, path: str) -> list[str]:
     except FileNotFoundError:
         return []
     return sorted(child["name"] for child in children if child.get("type") == "directory")
+
+
+_SERVE_THROUGHPUT_FIELDS = frozenset({"max_num_batched_tokens", "max_num_seqs", "gpu_memory_utilization"})
+_EVALCHEMY_THROUGHPUT_FIELDS = frozenset({"num_concurrent"})
+
+
+def model_identity(model: ModelRef) -> dict[str, Any]:
+    """Return the model fields that define a run, excluding throughput-only serving knobs."""
+    return model.model_copy(update={"source_config": model.source_config or model.config}).model_dump(
+        mode="json",
+        exclude={
+            "config_digest": True,
+            "config": {
+                "serve": _SERVE_THROUGHPUT_FIELDS,
+                "evaluation_num_concurrent": True,
+                "evaluation_request_timeout": True,
+            },
+            "source_config": {
+                "serve": _SERVE_THROUGHPUT_FIELDS,
+                "evaluation_num_concurrent": True,
+                "evaluation_request_timeout": True,
+            },
+        },
+    )
+
+
+def evaluation_identity(evaluation: EvalRef) -> dict[str, Any]:
+    """Return the evaluation fields that define a run, excluding throughput-only and archive-derived fields."""
+    excluded: dict[str, Any] = {"tasks": {"__all__": {"benchmark"}}}
+    if evaluation.evalchemy is not None:
+        excluded.update({"source_digest": True, "evalchemy": _EVALCHEMY_THROUGHPUT_FIELDS})
+    identity = evaluation.model_dump(mode="json", exclude=excluded)
+    if evaluation.curated is not None:
+        identity["tasks"] = []
+        identity["curated"].pop("archive_context_window", None)
+        identity["curated"]["settings"] = scoring_settings(evaluation.curated.settings.model_dump(mode="json"))
+    return identity
+
+
+def list_run_dirs(prefix: str) -> list[str]:
+    """Return the immediate run directory names under ``prefix`` without recursing into results."""
+    fs, root = url_to_fs(prefix)
+    return [directory.rstrip("/").rsplit("/", 1)[-1] for directory in _directory_children(fs, root)]
 
 
 def list_record_paths(prefix: str) -> list[str]:

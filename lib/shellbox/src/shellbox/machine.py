@@ -213,6 +213,7 @@ class MachineSpec:
     required_command_user: str | None = None
     capabilities: MachineCapability = MachineCapability.NONE
     required_image: str | None = None
+    required_backend: Backend | None = None
 
     def __post_init__(self) -> None:
         if self.cpus is not None and self.cpus <= 0:
@@ -223,11 +224,7 @@ class MachineSpec:
 
 @dataclass(frozen=True)
 class Command:
-    """A command and its execution limits.
-
-    Set ``timeout_in_guest`` to let a backend enforce the command deadline
-    inside the guest if its outer deadline would destroy the machine.
-    """
+    """A command and its execution limits."""
 
     argv: tuple[str, ...]
     cwd: str | None = None
@@ -236,7 +233,6 @@ class Command:
     timeout: float | None = None
     output_limit_bytes: int = DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES
     user: str | None = None
-    timeout_in_guest: bool = False
 
 
 @dataclass(frozen=True)
@@ -258,13 +254,19 @@ def matches_execution_requirements(
     *,
     capabilities: MachineCapability,
     image_reference: str | None = None,
+    backend: Backend | None = None,
 ) -> bool:
-    """Match the required capabilities and image. A network capability needs allowed egress."""
+    """Match the required capabilities, image, and declared backend.
+
+    A network capability needs allowed egress. A spec that declares one backend
+    matches only that backend's factory.
+    """
     required = spec.capabilities
     if spec.required_command_user is not None:
         required |= MachineCapability.CUSTOM_USER
     return (
         required in capabilities
+        and (spec.required_backend is None or spec.required_backend == backend)
         and (MachineCapability.NETWORK not in required or spec.network == NetworkPolicy.ALLOW)
         and (spec.required_image is None or spec.required_image == image_reference)
     )

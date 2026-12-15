@@ -65,14 +65,42 @@ To push images to GHCR, log in with a **classic** personal access token (PAT) th
 `write:packages` scope:
 
 ```bash
-echo $GH_TOKEN | docker login ghcr.io -u USERNAME --password-stdin
+docker login ghcr.io -u USERNAME --password-stdin < /path/to/registry-token
 ```
 
-Fine-grained tokens do not support the Container Registry; use a classic token.
+Keep this workstation registry token outside `RIGGING_SECRETS_DIR`. Iris rejects classic
+tokens in job submissions.
 
 In CI (GitHub Actions), use the automatic `GITHUB_TOKEN` secret instead — see
 `.github/workflows/marin-canary-ferry-coreweave.yaml` for an example. The workflow needs
 `packages: write` permission.
+
+## Secret scanning
+
+GHCR images are public. `lib/iris/Dockerfile.dockerignore` admits only the paths
+the Dockerfile copies, and drops hidden files and credential-shaped files such as
+`*.pem` and `*credentials*.json` within them.
+
+The Iris and Finelog publishing paths run Trivy's secret scanner
+(`rigging.image_scan`) and stop before pushing when it reports a finding:
+
+- `iris build --push`, cluster start and restart, and `finelog build-image` scan
+  the build context Docker would send.
+- `iris build push` scans every layer and the configuration of the local image
+  before pushing it.
+- `ops-docker-images.yaml` builds each Iris image to a local OCI layout and scans
+  every layer and the configuration before pushing.
+
+Image scans extract each layer and scan it as a directory, because Trivy's image
+mode skips layers it attributes to a base image. Trivy's built-in exemptions for
+test paths, `examples/`, and Markdown are disabled. Installed Python packages
+under `site-packages/` and `dist-packages/` are exempt, since they come from
+public package indexes.
+
+When the scan reports a file, remove it from the checkout or exclude it in the
+Dockerfile's ignore file. Committed test fixtures that look like secrets belong
+in `CONTEXT_SCAN_ALLOWED_PATHS` in `lib/iris/src/iris/cli/build.py` or
+`lib/finelog/src/finelog/deploy/build.py`.
 
 ## Infrastructure Setup
 

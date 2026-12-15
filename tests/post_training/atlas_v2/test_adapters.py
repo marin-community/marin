@@ -40,6 +40,8 @@ from experiments.post_training.atlas_v2.adapters.marina_release import (
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
+    extract_spdx_licenses_from_tags,
+    extract_upstream_provenance_pins,
 )
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
@@ -67,6 +69,7 @@ from experiments.post_training.atlas_v2.stages.runtime_check import (
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
+from experiments.post_training.task_curation.sources import all_sources
 from tests.post_training.atlas_v2.support import make_source
 
 
@@ -675,3 +678,13 @@ def test_projection_api_sources_matches_rl_data_catalog_frontend_contract(atlas_
     assert payload["sources"][0]["result"] == "GOOD"
     assert payload["sources"][0]["issue_rate"] == 0.0
     assert payload["sources"][0]["assessment"]["status"] == "complete"
+
+
+def test_license_check_subset_tag_and_upstream_url_provenance() -> None:
+    assert extract_spdx_licenses_from_tags(["lean", "license:check-subset", "license:other", "license:unknown"]) == ()
+    assert extract_spdx_licenses_from_tags(["license:check-subset", "license:apache-2.0"]) == ("apache-2.0",)
+
+    raw = all_sources()
+    if "TaskTrove:tasktrove-taco-built-image" in raw:
+        pins = extract_upstream_provenance_pins(raw["TaskTrove:tasktrove-taco-built-image"], raw)
+        assert any(p.repo == "open-thoughts/TaskTrove" for p in pins)

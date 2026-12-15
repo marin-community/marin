@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from shellbox.image import DockerBuildContext, DockerfileSource, RegistryImage, TaskResource
 from shellbox.machine import (
     DEFAULT_MACHINE_WORKDIR,
+    Backend,
     CommandSemantics,
     HostImage,
     MachineCapability,
@@ -92,6 +93,7 @@ class MachineRequirements(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     capabilities: tuple[str, ...] = ()
+    required_backend: Backend | None = Field(default=None, exclude_if=lambda value: value is None)
     command_semantics: CommandSemantics | None = None
     docker_image: str | None = Field(default=None, pattern=DOCKER_IMAGE_PATTERN)
     docker_build: DockerBuildContext | None = None
@@ -179,6 +181,7 @@ def apply_machine_requirements(requirements: MachineRequirements, spec: MachineS
         required_command_user=requirements.execution_user,
         capabilities=spec.capabilities | capabilities,
         required_image=requirements.docker_image,
+        required_backend=requirements.required_backend,
     )
 
 

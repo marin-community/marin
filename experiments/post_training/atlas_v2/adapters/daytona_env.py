@@ -4,6 +4,8 @@
 """Concrete Stage 5 Daytona EnvBuilder and Stage 6 concurrent RuntimeControlExecutor adapters."""
 
 import asyncio
+import math
+import shlex
 import tempfile
 import time
 from collections.abc import Awaitable, Callable
@@ -13,11 +15,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from shellbox.image import DockerfileSource
+from shellbox.image import DockerfileSource, RegistryImage
+from shellbox.machine import Backend
 from taskcompendium.runtime.environment import UnsupportedMachineSpec
 
 from experiments.post_training.atlas_v2.models import ControlMode, TaskSpec
-from experiments.post_training.atlas_v2.stages.build_env import EnvBuildResult, UniqueEnvSpec
+from experiments.post_training.atlas_v2.stages.build_env import (
+    DEFAULT_DAYTONA_RUNTIME,
+    BackendStartProbeResult,
+    BackendStartTarget,
+    EnvBuildResult,
+    UniqueEnvSpec,
+)
 from experiments.post_training.atlas_v2.stages.runtime_check import (
     ControlFailure,
     ControlRunResult,
@@ -60,7 +69,7 @@ type SnapshotEnsurer = Callable[[DaytonaSandboxClient, DockerfileSource], Awaita
 
 async def _shellbox_ensure_snapshot(
     client: DaytonaSandboxClient,
-    source: DockerfileSource,
+    source: DockerfileSource | RegistryImage,
     *,
     cpu: int,
     memory: int,
@@ -179,6 +188,121 @@ class DaytonaEnvBuilder:
             ghcr_uri=outcome.ghcr_uri,
             error=outcome.error,
         )
+
+
+def _classify_start_probe_error(message: str) -> str:
+    lowered = message.lower()
+    if "exceeds maximum allowed size" in lowered or "snapshot size" in lowered:
+        return "snapshot_size_exceeded"
+    if "manifest" in lowered or "pull" in lowered or "not found" in lowered or "no matching manifest" in lowered:
+        return "image_pull_failed"
+    if "timeout" in lowered or "timed out" in lowered:
+        return "startup_timeout"
+    return "start_error"
+
+
+type RegistrySnapshotEnsurer = Callable[[DaytonaSandboxClient, RegistryImage, int, int, int], Awaitable[str]]
+type SandboxCommandRunner = Callable[[Any, str], Awaitable[tuple[int, str]]]
+
+
+async def _daytona_exec_command(sandbox: Any, command: str) -> tuple[int, str]:
+    response = await sandbox.process.exec(command)
+    exit_code = int(getattr(response, "exit_code", 0))
+    output = str(getattr(response, "result", "") or "")
+    return exit_code, output
+
+
+class DaytonaSdkStartProber:
+    """Stage 5 BackendStartProber verifying Daytona snapshot start + setup commands for admitted targets."""
+
+    def __init__(
+        self,
+        *,
+        client_factory: Callable[[], AbstractAsyncContextManager[DaytonaSandboxClient]],
+        snapshot_ensurer: RegistrySnapshotEnsurer | None = None,
+        params_factory: Callable[[str], Any] = _build_snapshot_sandbox_params,
+        command_runner: SandboxCommandRunner = _daytona_exec_command,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._client_factory = client_factory
+        self._snapshot_ensurer = snapshot_ensurer
+        self._params_factory = params_factory
+        self._command_runner = command_runner
+        self._clock = clock
+
+    async def _probe_async(self, target: BackendStartTarget) -> BackendStartProbeResult:
+        if target.backend != Backend.DAYTONA.value or "@sha256:" not in target.image:
+            return BackendStartProbeResult(
+                signature_digest=target.signature_digest,
+                image=target.image,
+                backend=target.backend,
+                machine_role=target.machine_role,
+                status="ready",
+                startup_seconds=0.0,
+                declared_startup_timeout=target.declared_startup_timeout,
+            )
+
+        cpu = target.cpus or DEFAULT_DAYTONA_RUNTIME.cpus or 2
+        memory = math.ceil((target.memory_mb or DEFAULT_DAYTONA_RUNTIME.memory_mb or 4096) / 1024)
+        disk = math.ceil((target.storage_mb or DEFAULT_DAYTONA_RUNTIME.storage_mb or 10240) / 1024)
+        t0 = self._clock()
+        snapshot_name: str | None = None
+        try:
+            async with self._client_factory() as client:
+                image = RegistryImage(target.image)
+                if self._snapshot_ensurer is not None:
+                    snapshot_name = await self._snapshot_ensurer(client, image, cpu, memory, disk)
+                else:
+                    snapshot_name = await _shellbox_ensure_snapshot(client, image, cpu=cpu, memory=memory, disk=disk)
+                sandbox = await client.create(self._params_factory(snapshot_name))
+                try:
+                    for idx, script in enumerate(target.setup_commands):
+                        exit_code, output = await self._command_runner(sandbox, f"sh -c {shlex.quote(script)}")
+                        if exit_code != 0:
+                            elapsed = max(0.0, self._clock() - t0)
+                            return BackendStartProbeResult(
+                                signature_digest=target.signature_digest,
+                                image=target.image,
+                                backend=target.backend,
+                                machine_role=target.machine_role,
+                                status="setup_failed",
+                                startup_seconds=elapsed,
+                                declared_startup_timeout=target.declared_startup_timeout,
+                                failure_class="setup_command_failed",
+                                snapshot_name=snapshot_name,
+                                error=f"setup_commands[{idx}] exited {exit_code}: {output.strip()[:512]}",
+                            )
+                    elapsed = max(0.0, self._clock() - t0)
+                    return BackendStartProbeResult(
+                        signature_digest=target.signature_digest,
+                        image=target.image,
+                        backend=target.backend,
+                        machine_role=target.machine_role,
+                        status="ready",
+                        startup_seconds=elapsed,
+                        declared_startup_timeout=target.declared_startup_timeout,
+                        snapshot_name=snapshot_name,
+                    )
+                finally:
+                    await client.delete(sandbox)
+        except (RuntimeError, ValueError, TimeoutError, UnsupportedMachineSpec) as exc:
+            elapsed = max(0.0, self._clock() - t0)
+            msg = str(exc)
+            return BackendStartProbeResult(
+                signature_digest=target.signature_digest,
+                image=target.image,
+                backend=target.backend,
+                machine_role=target.machine_role,
+                status="start_failed",
+                startup_seconds=elapsed,
+                declared_startup_timeout=target.declared_startup_timeout,
+                failure_class=_classify_start_probe_error(msg),
+                snapshot_name=snapshot_name,
+                error=msg,
+            )
+
+    def probe_start(self, target: BackendStartTarget) -> BackendStartProbeResult:
+        return asyncio.run(self._probe_async(target))
 
 
 @dataclass(frozen=True)

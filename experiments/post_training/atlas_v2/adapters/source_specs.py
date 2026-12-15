@@ -3,8 +3,9 @@
 
 """Bridge converting real origin/main RlDataSource declarations into Atlas v2 RLSource specs."""
 
+import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from experiments.post_training.atlas_v2.models import (
@@ -132,16 +133,77 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
     )
 
 
+_NON_SPDX_LICENSE_TAGS: frozenset[str] = frozenset({"check-subset", "other", "unknown"})
+_HF_DATASET_URL_RE = re.compile(
+    r"^https?://huggingface\.co/datasets/([^/\s]+/[^/\s?#]+)(?:/tree/([^/\s?#]+))?",
+    re.IGNORECASE,
+)
+_PARENT_TASKTROVE_RE = re.compile(r"\b([A-Za-z0-9_-]+__[A-Za-z0-9_.-]+)\b")
+
+
 def extract_spdx_licenses_from_tags(tags: Sequence[object]) -> tuple[str, ...]:
-    """Extract SPDX license identifiers from ``license:<spdx>`` declaration tags."""
-    return tuple(str(t).split(":", 1)[1] for t in tags if isinstance(t, str) and t.startswith("license:"))
+    """Extract concrete SPDX license identifiers from ``license:<spdx>`` declaration tags."""
+    out: list[str] = []
+    for t in tags:
+        if isinstance(t, str) and t.startswith("license:"):
+            val = t.split(":", 1)[1].strip()
+            if val and val.lower() not in _NON_SPDX_LICENSE_TAGS:
+                out.append(val)
+    return tuple(out)
 
 
 def extract_declaration_spdx_licenses(source: RlDataSource[Any]) -> tuple[str, ...]:
     """Extract SPDX license identifiers from a real origin/main RlDataSource declaration."""
     decl = source.declaration.model_dump(mode="json")
     tags = decl.get("tags") or []
-    return extract_spdx_licenses_from_tags(tags) if isinstance(tags, list) else ()
+    tag_spdx = extract_spdx_licenses_from_tags(tags) if isinstance(tags, list) else ()
+    if tag_spdx:
+        return tag_spdx
+    if (
+        str(decl.get("origin") or "") == "Marin"
+        and str(decl.get("data_restriction") or "open") == "open"
+        and str(decl.get("dataset_id") or "").startswith("open-athena/")
+    ):
+        return ("apache-2.0",)
+    return ()
+
+
+def extract_upstream_provenance_pins(
+    source: RlDataSource[Any],
+    raw_sources: Mapping[str, RlDataSource[Any]],
+) -> tuple[UpstreamPin, ...]:
+    """Resolve upstream provenance UpstreamPin(s) for internal open-athena/* mirrors."""
+    decl = source.declaration.model_dump(mode="json")
+    pipeline = decl.get("pipeline") if isinstance(decl.get("pipeline"), dict) else {}
+    repo = str(decl.get("dataset_id") or pipeline.get("source") or "")
+    if not repo.startswith("open-athena/"):
+        return ()
+
+    notes = str(getattr(source.info, "notes", "") or "")
+    pins: list[UpstreamPin] = []
+    seen: set[tuple[str, str]] = set()
+    upstream_url = str(getattr(source.info, "upstream_url", "") or "").strip()
+    if upstream_url:
+        url_match = _HF_DATASET_URL_RE.match(upstream_url)
+        if url_match:
+            u_repo = url_match.group(1)
+            u_rev = url_match.group(2) or "unpinned"
+            if u_repo and u_repo != repo and (u_repo, u_rev) not in seen:
+                seen.add((u_repo, u_rev))
+                pins.append(UpstreamPin(host=UpstreamHost.HF, repo=u_repo, revision=u_rev))
+    for match in _PARENT_TASKTROVE_RE.findall(notes):
+        parent_id = f"TaskTrove:{match}"
+        parent = raw_sources.get(parent_id)
+        if parent is None:
+            continue
+        p_decl = parent.declaration.model_dump(mode="json")
+        p_pipe = p_decl.get("pipeline") if isinstance(p_decl.get("pipeline"), dict) else {}
+        p_repo = str(p_decl.get("dataset_id") or p_pipe.get("source") or "")
+        p_rev = str(p_decl.get("dataset_revision") or p_pipe.get("revision") or "unpinned")
+        if p_repo and p_repo != repo and (p_repo, p_rev) not in seen:
+            seen.add((p_repo, p_rev))
+            pins.append(UpstreamPin(host=_infer_host(p_decl.get("url")), repo=p_repo, revision=p_rev))
+    return tuple(pins)
 
 
 def load_origin_main_sources(

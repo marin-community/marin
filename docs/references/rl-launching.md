@@ -43,11 +43,10 @@ Outside Iris, `--run` submits a 4-CPU coordinator with 16 GB RAM and 64 GB disk.
 `IrisSkyRLExecution` sets the coordinator deadline for its workload. CoreWeave coordinators route
 through the Marin hub to their target cluster. The coordinator runs the same module and arguments
 inside Iris, where `--run` executes the artifact graph. This preserves one construction and
-validation path. The submitter forwards `DAYTONA_API_KEY`, `DAYTONA_RL_API_KEY`,
-`DAYTONA_EVAL_API_KEY`, and `TOGETHER_API_KEY` when present in its environment.
-The RL and eval keys let rollout and evaluation use separate Daytona credentials.
-Iris forwards available HF/W&B/CoreWeave credentials and the current application-secret
-bundle as read-only files; ordinary child jobs inherit that bundle by default.
+validation path. Use named files for application credentials, including `DAYTONA_RL_API_KEY` for rollouts,
+`DAYTONA_EVAL_API_KEY` for evaluation, and `TOGETHER_API_KEY` for judges that use Together.
+Iris delivers the bundle as read-only files to ordinary jobs and their children.
+The Marin hub issues temporary CoreWeave storage credentials.
 See [secret delivery](https://github.com/marin-community/marin/blob/main/lib/iris/docs/secrets.md).
 
 Use `--sft PRESET` on the RL command to train a starting model and use its export for RL.
@@ -347,6 +346,11 @@ coordinator and trainer jobs. Enum names are serialized at the launch boundary. 
 which leaves the Iris default in effect. In-pod sandbox graders need namespace capabilities: use
 `job_pb2.CONTAINER_PROFILE_PRIVILEGED` and give CPU preflight children the same profile. Iris requires
 admin authorization for this elevated profile. Grader commands still run inside their own sandbox.
+
+On clusters that default to an egress allowlist, SkyRL jobs request access to
+their configured Shellbox backends and remote judge. These destinations are
+added to the [Iris allowlist](https://github.com/marin-community/marin/blob/main/lib/iris/docs/container-profiles.md#allowlist)
+for the job.
 
 Use artifact dependencies for model and data handoffs. A raw checkpoint path hides provenance and
 can point at an incomplete export. Keep resume behavior and terminal export explicit. Use Marin's

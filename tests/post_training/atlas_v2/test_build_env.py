@@ -1,0 +1,607 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Regression tests for Stage 5 (build_env) multi-platform Shellbox admission, static hygiene, and live start smoke."""
+
+import base64
+from contextlib import asynccontextmanager
+from typing import Any
+from uuid import uuid4
+
+import pytest
+
+from experiments.post_training.atlas_v2.adapters.daytona_env import DaytonaSdkStartProber
+from experiments.post_training.atlas_v2.clean_room import resolve_exclusion_stage
+from experiments.post_training.atlas_v2.db import LocalAtlasDb
+from experiments.post_training.atlas_v2.models import (
+    ExecutionMode,
+    GraderType,
+    SourceStatus,
+    StageName,
+    TaskSpec,
+)
+from experiments.post_training.atlas_v2.stages.build_env import (
+    TASKCOMPENDIUM_SPEC_KEY,
+    BackendStartProbeResult,
+    BackendStartTarget,
+    check_shellbox_admission,
+    run_build_env,
+)
+from experiments.post_training.atlas_v2.storage import LocalObjectStore
+from tests.post_training.atlas_v2.support import FakeEnvBuilder
+
+_MATH_TIR_IMAGE = "ghcr.io/marin-community/rl-data-nemo-skills-sandbox@sha256:" + ("f" * 64)
+_SWE_IMAGE = "ghcr.io/marin-community/swe-rebench-base@sha256:" + ("a" * 64)
+
+
+def _task_with_spec(
+    *,
+    task_id: str,
+    task_env: dict[str, Any] | None = None,
+    grader: dict[str, Any] | None = None,
+    declared_startup_timeout: float = 120.0,
+) -> TaskSpec:
+    return TaskSpec(
+        task_id=task_id,
+        prompt="Solve the task.",
+        grader_type=GraderType.UNIT_TEST,
+        declared_startup_timeout=declared_startup_timeout,
+        grader_config={
+            TASKCOMPENDIUM_SPEC_KEY: {
+                "id": task_id,
+                "environment_requirements": task_env if task_env is not None else {},
+                "grader": grader if grader is not None else {"kind": "verifyit", "mode": "math", "placement": None},
+            }
+        },
+    )
+
+
+def _docker_build_context(dockerfile_text: str) -> dict[str, Any]:
+    return {
+        "files": [
+            {
+                "path": "Dockerfile",
+                "source": {
+                    "content_base64": base64.b64encode(dockerfile_text.encode("utf-8")).decode("ascii"),
+                },
+            }
+        ]
+    }
+
+
+def _seed_stage5_prereqs(
+    *,
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+    source_id: str,
+    tasks: list[TaskSpec],
+) -> None:
+    tasks_uri, tasks_sha = object_store.write_parquet_immutable(
+        f"s3://bucket/{source_id}/tasks.parquet",
+        [t.to_row() for t in tasks],
+    )
+    with atlas_db.transaction() as tx:
+        tx.upsert_registry_status(source_id=source_id, status=SourceStatus.PENDING)
+        tx.insert_stage_receipt(
+            source_id=source_id,
+            stage=StageName.DEDUP,
+            stage_commit_sha="1" * 40,
+            input_pin={},
+            output_ref={
+                "disposition": "pass",
+                "tasks_uri": tasks_uri,
+                "tasks_sha256": tasks_sha,
+                "has_oracle": False,
+                "assigned_backend": "daytona",
+            },
+        )
+
+
+class _RecordingStartProber:
+    def __init__(self, outcomes_by_image: dict[str, BackendStartProbeResult] | None = None) -> None:
+        self.probed_targets: list[BackendStartTarget] = []
+        self._outcomes = outcomes_by_image or {}
+
+    def probe_start(self, target: BackendStartTarget) -> BackendStartProbeResult:
+        self.probed_targets.append(target)
+        if target.image in self._outcomes:
+            override = self._outcomes[target.image]
+            return BackendStartProbeResult(
+                signature_digest=target.signature_digest,
+                image=target.image,
+                backend=target.backend,
+                machine_role=target.machine_role,
+                status=override.status,
+                startup_seconds=override.startup_seconds,
+                declared_startup_timeout=target.declared_startup_timeout,
+                failure_class=override.failure_class,
+                snapshot_name=override.snapshot_name,
+                snapshot_size_gb=override.snapshot_size_gb,
+                error=override.error,
+            )
+        return BackendStartProbeResult(
+            signature_digest=target.signature_digest,
+            image=target.image,
+            backend=target.backend,
+            machine_role=target.machine_role,
+            status="ready",
+            startup_seconds=4.0,
+            declared_startup_timeout=target.declared_startup_timeout,
+            snapshot_name="shellbox-probe-ok",
+            snapshot_size_gb=2.1,
+        )
+
+
+def test_clean_room_maps_stage5_backend_gate_exclusions() -> None:
+    assert resolve_exclusion_stage("shellbox-admission-failed") == StageName.BUILD_ENV
+    assert resolve_exclusion_stage("backend-start-failed") == StageName.BUILD_ENV
+
+
+def test_admission_rejects_local_registry_image_on_arm64_and_admits_daytona() -> None:
+    local_pinned = _task_with_spec(
+        task_id="math_tir_local",
+        task_env={
+            "command_semantics": "linux_process",
+            "docker_image": _MATH_TIR_IMAGE,
+            "working_directory": "/workspace",
+            "required_backend": "local",
+            "network": "deny",
+        },
+    )
+    daytona_admissible = _task_with_spec(
+        task_id="math_tir_daytona",
+        task_env={
+            "command_semantics": "linux_process",
+            "docker_image": _MATH_TIR_IMAGE,
+            "working_directory": "/workspace",
+            "network": "deny",
+        },
+    )
+
+    rejected = check_shellbox_admission([local_pinned])
+    assert rejected.passed is False
+    assert rejected.platforms_checked == ("amd64", "arm64")
+    arm64_failures = [f for f in rejected.failures if f.platform == "arm64"]
+    assert len(arm64_failures) == 1
+    assert arm64_failures[0].task_id == "math_tir_local"
+    assert arm64_failures[0].machine_role == "task_machine"
+    assert arm64_failures[0].required_backend == "local"
+    assert arm64_failures[0].failure_class == "arm64_arch_rejection"
+
+    admitted = check_shellbox_admission([daytona_admissible])
+    assert admitted.passed is True
+    assert admitted.failures == []
+    assert len(admitted.admitted_targets) == 1
+    assert admitted.admitted_targets[0].backend == "daytona"
+    assert admitted.admitted_targets[0].platforms == ("amd64", "arm64")
+
+
+def test_admission_rejects_local_registry_image_grader_machine_on_arm64() -> None:
+    task = _task_with_spec(
+        task_id="separate_grader_local",
+        grader={
+            "kind": "script",
+            "placement": {
+                "kind": "grader_machine",
+                "environment": {
+                    "command_semantics": "linux_process",
+                    "docker_image": _MATH_TIR_IMAGE,
+                    "required_backend": "local",
+                    "network": "deny",
+                },
+            },
+        },
+    )
+    result = check_shellbox_admission([task])
+    assert result.passed is False
+    arm64_failures = [f for f in result.failures if f.platform == "arm64"]
+    assert len(arm64_failures) == 1
+    assert arm64_failures[0].machine_role == "grader_machine"
+    assert arm64_failures[0].failure_class == "arm64_arch_rejection"
+
+
+def test_admission_rejects_judged_script_grader_network_egress_and_verifier_network_conflict() -> None:
+    judged_with_network = _task_with_spec(
+        task_id="facts_judged_network",
+        grader={
+            "kind": "script",
+            "judge": {"model": "gpt-4o-mini"},
+            "placement": {
+                "kind": "grader_machine",
+                "environment": {
+                    "command_semantics": "linux_process",
+                    "docker_image": _MATH_TIR_IMAGE,
+                    "capabilities": ["network"],
+                },
+            },
+        },
+    )
+    result = check_shellbox_admission([judged_with_network])
+    assert result.passed is False
+    assert any(
+        f.machine_role == "grader_machine" and f.failure_class == "network_policy_conflict" for f in result.failures
+    )
+
+
+def test_admission_rejects_user_alias_mismatches_on_daytona_and_local() -> None:
+    daytona_user_group = _task_with_spec(
+        task_id="daytona_uid_gid",
+        task_env={
+            "command_semantics": "linux_process",
+            "docker_image": _MATH_TIR_IMAGE,
+            "execution_user": "10001:10001",
+        },
+    )
+    result = check_shellbox_admission([daytona_user_group])
+    assert result.passed is False
+    assert all(f.failure_class == "user_alias_mismatch" for f in result.failures)
+
+    # Numeric uid without explicit group is admitted by Daytona.
+    daytona_uid_only = _task_with_spec(
+        task_id="daytona_uid_only",
+        task_env={
+            "command_semantics": "linux_process",
+            "docker_image": _MATH_TIR_IMAGE,
+            "execution_user": "10001",
+        },
+    )
+    assert check_shellbox_admission([daytona_uid_only]).passed is True
+
+
+@pytest.mark.parametrize(
+    "bad_setup",
+    [
+        "set -euo pipefail\nsource /opt/conda/etc/profile.d/conda.sh\nconda activate testbed",
+        "#!/bin/bash\nset -euo pipefail\necho hi",
+        "source /opt/conda/etc/profile.d/conda.sh",
+        "if [[ -f /app/setup.py ]]; then echo ok; fi",
+    ],
+)
+def test_admission_rejects_bash_only_setup_commands_under_sh(bad_setup: str) -> None:
+    task = _task_with_spec(
+        task_id="swe_rebench_pipefail",
+        task_env={
+            "command_semantics": "linux_process",
+            "docker_image": _SWE_IMAGE,
+            "setup_commands": [bad_setup],
+        },
+    )
+    result = check_shellbox_admission([task])
+    assert result.passed is False
+    assert any(f.failure_class == "setup_shell_mismatch" for f in result.failures)
+
+
+def test_admission_accepts_explicit_bash_wrapper_and_posix_sh_setup() -> None:
+    bash_wrapped = _task_with_spec(
+        task_id="swe_rebench_bash_wrapped",
+        task_env={
+            "command_semantics": "linux_process",
+            "docker_image": _SWE_IMAGE,
+            "setup_commands": ["bash -lc 'set -euo pipefail; source /opt/conda/etc/profile.d/conda.sh'"],
+        },
+    )
+    posix_sh = _task_with_spec(
+        task_id="swe_rebench_posix",
+        task_env={
+            "command_semantics": "linux_process",
+            "docker_image": _SWE_IMAGE,
+            "setup_commands": ["set -eu\n. /opt/conda/etc/profile.d/conda.sh\ncd /app"],
+        },
+    )
+    result = check_shellbox_admission([bash_wrapped, posix_sh])
+    assert result.passed is True
+    assert result.failures == []
+
+
+def test_admission_rejects_agent_and_grader_machine_placement_mismatches() -> None:
+    stray_agent = _task_with_spec(
+        task_id="calibforge_bad_agent",
+        task_env={"command_semantics": "linux_process", "docker_image": _MATH_TIR_IMAGE},
+        grader={
+            "kind": "script",
+            "placement": {
+                "kind": "agent_machine",
+                "environment": {"command_semantics": "linux_process", "docker_image": _MATH_TIR_IMAGE},
+            },
+        },
+    )
+    agent_without_task_env = _task_with_spec(
+        task_id="calibforge_orphan_agent",
+        task_env={},
+        grader={"kind": "script", "placement": {"kind": "agent_machine"}},
+    )
+    grader_with_tools = _task_with_spec(
+        task_id="grader_with_tool_providers",
+        grader={
+            "kind": "script",
+            "placement": {
+                "kind": "grader_machine",
+                "environment": {
+                    "command_semantics": "linux_process",
+                    "docker_image": _MATH_TIR_IMAGE,
+                    "tool_providers": ["python"],
+                },
+            },
+        },
+    )
+
+    for bad_task in (stray_agent, agent_without_task_env, grader_with_tools):
+        res = check_shellbox_admission([bad_task])
+        assert res.passed is False
+        assert any(f.failure_class == "placement_mismatch" for f in res.failures)
+
+
+def test_admission_rejects_unpinned_image_and_bad_docker_build() -> None:
+    unpinned = _task_with_spec(
+        task_id="unpinned_image",
+        task_env={
+            "command_semantics": "linux_process",
+            "docker_image": "ghcr.io/marin-community/math:latest",
+        },
+    )
+    latest_build = _task_with_spec(
+        task_id="latest_dockerfile",
+        task_env={
+            "command_semantics": "linux_process",
+            "docker_build": _docker_build_context("FROM ubuntu:latest\nRUN echo hi"),
+        },
+    )
+    add_build = _task_with_spec(
+        task_id="daytona_add_dockerfile",
+        task_env={
+            "command_semantics": "linux_process",
+            "docker_build": _docker_build_context("FROM python:3.12-slim\nADD app.tar.gz /app"),
+        },
+    )
+
+    for bad_task in (unpinned, latest_build, add_build):
+        res = check_shellbox_admission([bad_task])
+        assert res.passed is False
+        assert any(f.failure_class == "image_hygiene" for f in res.failures)
+
+
+def test_stage5_build_env_excludes_static_admission_failure_before_probe(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    source_id = "nemotron/math-tir-local"
+    _seed_stage5_prereqs(
+        atlas_db=atlas_db,
+        object_store=object_store,
+        source_id=source_id,
+        tasks=[
+            _task_with_spec(
+                task_id="math_tir_bad",
+                task_env={
+                    "command_semantics": "linux_process",
+                    "docker_image": _MATH_TIR_IMAGE,
+                    "required_backend": "local",
+                    "network": "deny",
+                },
+            )
+        ],
+    )
+    prober = _RecordingStartProber()
+    receipt = run_build_env(
+        db=atlas_db,
+        store=object_store,
+        builder=FakeEnvBuilder(),
+        source_id=source_id,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+        start_prober=prober,
+    )
+    assert prober.probed_targets == []
+    assert receipt.output_ref["disposition"] == "failed"
+    assert receipt.output_ref["admission"]["failure_count"] >= 1
+    row = atlas_db.get_registry_row(source_id)
+    assert row is not None
+    assert row.status == SourceStatus.EXCLUDED
+    assert row.exclusion_reason == "shellbox-admission-failed"
+
+
+def test_stage5_build_env_excludes_oversized_daytona_snapshot_and_deduplicates_probes(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    # Two math_tir tasks sharing one image/backend signature -> probed once, rejected for 5.84GB > 5GB (#13001).
+    bad_source = "nemotron/math-tir-oversized"
+    _seed_stage5_prereqs(
+        atlas_db=atlas_db,
+        object_store=object_store,
+        source_id=bad_source,
+        tasks=[
+            _task_with_spec(
+                task_id="math_tir_1",
+                task_env={"command_semantics": "linux_process", "docker_image": _MATH_TIR_IMAGE},
+            ),
+            _task_with_spec(
+                task_id="math_tir_2",
+                task_env={"command_semantics": "linux_process", "docker_image": _MATH_TIR_IMAGE},
+            ),
+        ],
+    )
+    oversized_prober = _RecordingStartProber(
+        outcomes_by_image={
+            _MATH_TIR_IMAGE: BackendStartProbeResult(
+                signature_digest="",
+                image=_MATH_TIR_IMAGE,
+                backend="daytona",
+                machine_role="task_machine",
+                status="ready",
+                startup_seconds=12.0,
+                declared_startup_timeout=120.0,
+                snapshot_name="shellbox-5be06320",
+                snapshot_size_gb=5.84,
+            )
+        }
+    )
+    bad_receipt = run_build_env(
+        db=atlas_db,
+        store=object_store,
+        builder=FakeEnvBuilder(),
+        source_id=bad_source,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+        start_prober=oversized_prober,
+    )
+    assert len(oversized_prober.probed_targets) == 1
+    assert bad_receipt.output_ref["disposition"] == "failed"
+    assert bad_receipt.output_ref["start_probes_failed"] == 1
+    bad_row = atlas_db.get_registry_row(bad_source)
+    assert bad_row is not None
+    assert bad_row.status == SourceStatus.EXCLUDED
+    assert bad_row.exclusion_reason == "backend-start-failed"
+
+    probe_rows = object_store.read_parquet_verified(
+        bad_receipt.output_ref["start_probes_uri"],
+        expected_sha256=bad_receipt.output_ref["start_probes_sha256"],
+    )
+    assert len(probe_rows) == 1
+    assert probe_rows[0]["failure_class"] == "snapshot_size_exceeded"
+    assert "5.84GB" in str(probe_rows[0]["error"])
+
+    # Repaired slim image (< 5GB) passes Stage 5 cleanly.
+    good_source = "nemotron/math-tir-slim"
+    _seed_stage5_prereqs(
+        atlas_db=atlas_db,
+        object_store=object_store,
+        source_id=good_source,
+        tasks=[
+            _task_with_spec(
+                task_id="math_tir_ok",
+                task_env={"command_semantics": "linux_process", "docker_image": _MATH_TIR_IMAGE},
+            )
+        ],
+    )
+    healthy_prober = _RecordingStartProber()
+    good_receipt = run_build_env(
+        db=atlas_db,
+        store=object_store,
+        builder=FakeEnvBuilder(),
+        source_id=good_source,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+        start_prober=healthy_prober,
+    )
+    assert good_receipt.output_ref["disposition"] == "pass"
+    assert good_receipt.output_ref["admission_platforms"] == ["amd64", "arm64"]
+    assert good_receipt.output_ref["start_probes_checked"] == 1
+    assert good_receipt.output_ref["start_probes_failed"] == 0
+
+
+def test_stage5_build_env_strict_excludes_on_probe_timeout_undersized(
+    atlas_db: LocalAtlasDb,
+    object_store: LocalObjectStore,
+) -> None:
+    source_id = "demo/slow-start"
+    _seed_stage5_prereqs(
+        atlas_db=atlas_db,
+        object_store=object_store,
+        source_id=source_id,
+        tasks=[
+            _task_with_spec(
+                task_id="slow_1",
+                task_env={"command_semantics": "linux_process", "docker_image": _SWE_IMAGE},
+                declared_startup_timeout=20.0,
+            )
+        ],
+    )
+    slow_prober = _RecordingStartProber(
+        outcomes_by_image={
+            _SWE_IMAGE: BackendStartProbeResult(
+                signature_digest="",
+                image=_SWE_IMAGE,
+                backend="daytona",
+                machine_role="task_machine",
+                status="ready",
+                startup_seconds=18.0,
+                declared_startup_timeout=20.0,
+                snapshot_size_gb=1.2,
+            )
+        }
+    )
+    receipt = run_build_env(
+        db=atlas_db,
+        store=object_store,
+        builder=FakeEnvBuilder(),
+        source_id=source_id,
+        run_id=uuid4(),
+        iris_job_id=None,
+        stage_commit_sha="1" * 40,
+        build_mode=ExecutionMode.STRICT,
+        start_prober=slow_prober,
+    )
+    assert receipt.output_ref["disposition"] == "failed"
+    row = atlas_db.get_registry_row(source_id)
+    assert row is not None
+    assert row.status == SourceStatus.EXCLUDED
+    assert row.exclusion_reason == "environment-timeout-undersized"
+
+
+def test_daytona_sdk_start_prober_catches_snapshot_size_and_setup_exit_code() -> None:
+    deleted: list[object] = []
+
+    class _FakeClient:
+        async def create(self, params: Any) -> Any:
+            return {"snapshot": params}
+
+        async def delete(self, sandbox: Any) -> Any:
+            deleted.append(sandbox)
+
+    @asynccontextmanager
+    async def _client_factory():
+        yield _FakeClient()
+
+    # 1. Daytona snapshot size rejection (#13001).
+    async def _oversized_snapshot(client: Any, image: Any, cpu: int, mem: int, disk: int) -> str:
+        del client, image, cpu, mem, disk
+        raise RuntimeError("Snapshot size (5.84GB) exceeds maximum allowed size of 5GB")
+
+    oversized_prober = DaytonaSdkStartProber(
+        client_factory=_client_factory,
+        snapshot_ensurer=_oversized_snapshot,
+        params_factory=lambda name: {"snapshot": name},
+    )
+    target = BackendStartTarget(
+        signature_digest="sig1",
+        image=_MATH_TIR_IMAGE,
+        backend="daytona",
+        platforms=("amd64", "arm64"),
+        machine_role="task_machine",
+        network="allow",
+        setup_commands=("bash -lc 'echo ok'",),
+    )
+    oversized_res = oversized_prober.probe_start(target)
+    assert oversized_res.status == "start_failed"
+    assert oversized_res.failure_class == "snapshot_size_exceeded"
+    assert "5.84GB" in (oversized_res.error or "")
+
+    # 2. Live setup_command execution failure under sh -c (#13002) still cleans up sandbox.
+    executed_cmds: list[str] = []
+
+    async def _ok_snapshot(client: Any, image: Any, cpu: int, mem: int, disk: int) -> str:
+        del client, image, cpu, mem, disk
+        return "shellbox-a56b4cce"
+
+    async def _failing_setup(sandbox: Any, cmd: str) -> tuple[int, str]:
+        del sandbox
+        executed_cmds.append(cmd)
+        return 2, "sh: 1: set: Illegal option -o pipefail"
+
+    setup_prober = DaytonaSdkStartProber(
+        client_factory=_client_factory,
+        snapshot_ensurer=_ok_snapshot,
+        params_factory=lambda name: {"snapshot": name},
+        command_runner=_failing_setup,
+    )
+    setup_res = setup_prober.probe_start(target)
+    assert setup_res.status == "setup_failed"
+    assert setup_res.failure_class == "setup_command_failed"
+    assert "Illegal option -o pipefail" in (setup_res.error or "")
+    assert len(executed_cmds) == 1
+    assert executed_cmds[0].startswith("sh -c ")
+    assert len(deleted) == 1

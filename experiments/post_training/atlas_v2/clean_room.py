@@ -70,6 +70,7 @@ EXCLUSION_REASON_TO_STAGE: dict[str, StageName] = {
     "grading-census-incomplete": StageName.CONVERT,
     "conversion-failed": StageName.CONVERT,
     "converter-format-mismatch": StageName.CONVERT,
+    "all-rows-rejected": StageName.CONVERT,
     "empty-source": StageName.CONVERT,
     # Stage 4: dedup (within-source dedup & static population retention)
     "duplicate-of-source": StageName.DEDUP,
@@ -80,6 +81,8 @@ EXCLUSION_REASON_TO_STAGE: dict[str, StageName] = {
     "execution-requirement-missing": StageName.BUILD_ENV,
     "environment-build-failed": StageName.BUILD_ENV,
     "environment-timeout-undersized": StageName.BUILD_ENV,
+    "shellbox-admission-failed": StageName.BUILD_ENV,
+    "backend-start-failed": StageName.BUILD_ENV,
     # Stage 6: runtime_check (deterministic runtime & oracle controls)
     "grader-defect": StageName.RUNTIME_CHECK,
     "oracle-filtration-retained-zero": StageName.RUNTIME_CHECK,

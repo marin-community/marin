@@ -83,6 +83,12 @@ same state asynchronously. Object uploads use a separate bounded async pool and
 do not occupy Parquet flush capacity. SIGTERM does no special forwarding drain;
 the replacement resumes from the published state and downstream cursor.
 
+On a node-local cache, a table registered without a table specification starts
+at version 1. At startup, a version-0 table that was never written, such as the
+`log` table on a fresh disk, also moves to version 1. A version-0 table that
+holds rows or has a forwarding cursor keeps its format, and the server logs a
+warning for it until it is migrated as described below.
+
 The first transition from a version-0 node-local store needs an operator drain
 because version-0 tables have no object-state acknowledgement boundary. Before
 replacing it, confirm every namespace's forwarding cursor has reached its
