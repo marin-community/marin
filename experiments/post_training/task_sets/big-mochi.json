@@ -73,10 +73,10 @@
       "family": "calibforge",
       "format": "lowered",
       "license": "other",
-      "rows": 1347,
-      "sha256": "66d65427ee699f449204539177ce6f3b84bb0792c335dfd0bbd28e807e2cfaa8",
-      "uri": "hf://datasets/open-athena/calibforge-v3-agent-machine-repair-20261207-v1@473d244ce76980bdab0fedc5d467f411858bccc8/tasks.parquet",
-      "version": "2026.12.07.1"
+      "rows": 1303,
+      "sha256": "dd63900d107574e3df26a627a4824dc4d26670e134579f83f9549666e9449277",
+      "uri": "hf://datasets/open-athena/calibforge-v4-rebuilt-taskcompendium-20261209@e80d5c43738d4e83ed3053b42afd8fca8e135453/tasks.parquet",
+      "version": "2026.12.15.5"
     },
     {
       "agentic": false,

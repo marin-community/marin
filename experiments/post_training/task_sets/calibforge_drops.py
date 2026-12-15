@@ -1,0 +1,329 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Build the Big Mochi CalibForge drop list from evidence.
+
+Big Mochi runs CalibForge solvers offline after setup (#13479). A row leaves the
+training set when its solve or its grader needs something the offline machine cannot
+provide, and the release itself does not already exclude the row. Two classes, both
+checked per row against the release's own bytes:
+
+- **grader installs at run time** (the original 724-row class): the archived grader's
+  test code invokes ``pip``/``apt`` installs, ``unzip``, or network downloads that the
+  image build does not serve. The producer bakes everything its parser sees in
+  ``test.sh``, so the surviving members of this class are invisible to that parser:
+  installs the test *code* runs itself.
+- **prompt needs a tool or download that setup does not provide** (the original
+  44-row class): the instruction tells the agent to install or build a tool from the
+  verified-missing set, or to ``pip install`` a package, where the recipe's own setup
+  does not provide it.
+
+The published parquet format matches the other Big Mochi drop lists: one row per
+dropped task, the TaskSpec JSON in a ``task_spec`` column, in source-row order.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import re
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+BASE_MISSING_TOOLS = frozenset(
+    {"gcc", "make", "g++", "clang", "unzip", "dnsmasq", "valgrind", "cmake", "xxd"}
+)
+"""Tools the digest-pinned base images ship without (verified in the pinned images);
+a setup that apt-installs one covers it for its rows."""
+
+_TEST_INSTALL = re.compile(
+    r"\b(?:pip3?|uv pip) install\b|\bapt(?:-get)? install\b|\bunzip\b|\b(?:curl|wget)\b"
+)
+"""Grader-code invocations the image build does not serve: package installs and downloads."""
+
+_LOCAL_INSTALL = re.compile(
+    r"(?:pip3?|uv pip) install\s+(?:-e\s+)?[./]|(?:pip3?|uv pip) install\s+\S*/"
+)
+"""An install from a local directory: the seeded grader venv serves these offline."""
+
+
+def _install_targets_local(window: str) -> bool:
+    """Whether every install target in the window is a local directory.
+
+    The seeded grader venv (pip, setuptools, wheel, no build isolation) installs
+    local packages offline; named requirements need an index.
+    """
+    after_install = re.split(r"\binstall\b", window, maxsplit=1)
+    if len(after_install) != 2:
+        return False
+    tokens = [token for token in after_install[1].split() if not token.startswith("-")]
+    targets = [token for token in tokens if "=" not in token or token.startswith("/")]
+    return bool(targets) and all(token.startswith(("/", "./", ".")) for token in targets)
+
+
+def _fetches_nonlocal(window: str) -> bool:
+    """Whether the fetch window targets a host beyond the sandbox's own services."""
+    urls = re.findall(r"https?://[^\s'\"]+", window)
+    return bool(urls) and all(
+        host.split(":")[0] not in ("localhost", "127.0.0.1")
+        for url in urls
+        for host in (url.split("://", 1)[1].split("/")[0].lower(),)
+    )
+
+_PROMPT_SYSTEM_INSTALL = re.compile(
+    r"(?:apt(?:-get)?\s+install|install[^.\n;]{0,40}\b(?:%s)\b|build[^.\n;]{0,60}\bfrom source\b)"
+    % "|".join(sorted(BASE_MISSING_TOOLS - {"make"})),
+    re.IGNORECASE,
+)
+"""Instruction text that requires installing or building one of the missing tools.
+
+``make`` rides the build-from-source and apt forms: "make sure" and its kin must not
+trip the bare-name alternative.
+"""
+
+_PROMPT_PIP_INSTALL = re.compile(r"`pip3? install\s+[A-Za-z_][A-Za-z0-9._-]*`")
+"""Instruction text that requires installing a named package from an index, quoted as code."""
+
+_PROVIDES_EQUIVALENTS = {
+    "gcc": ("gcc", "build-essential"),
+    "make": ("make", "build-essential"),
+    "g++": ("g++", "build-essential"),
+}
+"""Setup packages that provide a tool without naming it."""
+
+TEST_SOURCE_NAME = "test.source.sh"
+"""The staged grader script whose needs the image build serves."""
+
+
+def _instruction(document: dict) -> str:
+    return "\n".join(
+        str(event.get("content"))
+        for event in (document.get("context") or {}).get("events", [])
+        if event.get("type") == "message"
+    )
+
+
+def _setup_provides(task_id: str, row: dict, tools: tuple[str, ...]) -> bool:
+    """Whether the recipe's own setup apt-installs any of ``tools`` for this row."""
+    wanted: list[str] = []
+    for tool in tools:
+        wanted.extend(_PROVIDES_EQUIVALENTS.get(tool, (tool,)))
+    for resource in (row.get("resources") or {}).get("all", []):
+        source = resource.get("source", {})
+        if "initialize" not in resource.get("path", "") or "content_base64" not in source:
+            continue
+        script = base64.b64decode(source["content_base64"]).decode(errors="replace")
+        if any(re.search(rf"install[^|;&]*\b{re.escape(tool)}\b", script) for tool in wanted):
+            return True
+    return False
+
+
+def _verifier_files(document: dict) -> list[tuple[str, str]]:
+    files = []
+    for resource in (document.get("resources") or {}).get("verifier", []):
+        source = resource.get("source", {})
+        if "content_base64" in source:
+            files.append(
+                (resource.get("path", "?"), base64.b64decode(source["content_base64"]).decode(errors="replace"))
+            )
+    return files
+
+
+def _verifier_test_code(document: dict) -> list[tuple[str, str]]:
+    """The grader's test-code files: everything the ``test.sh`` parser does not own.
+
+    ``test.sh``-level downloads are baked by construction — the producer serves every
+    install it parses there and defers the rows it cannot. Installs the test *code*
+    runs itself (``subprocess.run([sys.executable, "-m", "pip", ...])``) are invisible
+    to that parser and survive into the release.
+    """
+    return [
+        (path, content)
+        for path, content in _verifier_files(document)
+        if not path.endswith(TEST_SOURCE_NAME)
+    ]
+
+
+_INSTALLER_WINDOW = re.compile(r"\binstall\b")
+_COMMAND_STRING = re.compile(r"^\s*(?:pip3?|uv pip|apt(?:-get)?|apt)\s+install\b")
+
+
+def _grade_time_invocations(content: str) -> list[str]:
+    """Install and download fragments in the test code's own subprocess invocations.
+
+    String constants carry both argv lists (``["pip", "install", name]``) and shell
+    strings (``"pip install -e /app/x"``). Comments, error-message strings and
+    multi-line docstrings do not invoke anything and stay out.
+    """
+    import ast
+
+    hits: list[str] = []
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return hits
+    for node in ast.walk(tree):
+        if isinstance(node, ast.List):
+            tokens = [element.value for element in node.elts if isinstance(element, ast.Constant) and isinstance(element.value, str)]
+            for index, token in enumerate(tokens):
+                low = token.lower()
+                if low not in {"pip", "pip3", "apt", "apt-get", "unzip", "curl", "wget"}:
+                    continue
+                window = " ".join(tokens[index : index + 8])
+                if low in {"curl", "wget"}:
+                    if _fetches_nonlocal(window):
+                        hits.append(window[:200])
+                    continue
+                if low == "unzip":
+                    hits.append(window[:200])
+                    continue
+                if _INSTALLER_WINDOW.search(window) and not _install_targets_local(window):
+                    hits.append(window[:200])
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = node.value
+            if "\n" in text or "failed" in text.lower():
+                continue
+            if _COMMAND_STRING.match(text) and not _install_targets_local(text):
+                hits.append(text[:200])
+    return hits
+
+
+def classify(document: dict) -> list[dict]:
+    """The drop reasons one released row raises, each with quoted evidence."""
+    task_id = document["id"]
+    reasons: list[dict] = []
+    for path, content in _verifier_test_code(document):
+        for fragment in _grade_time_invocations(content):
+            reasons.append(
+                {
+                    "task_id": task_id,
+                    "check": "grader_installs_at_run_time",
+                    "path": path,
+                    "evidence": fragment[:200],
+                }
+            )
+    instruction = _instruction(document)
+    for match in _PROMPT_PIP_INSTALL.finditer(instruction):
+        reasons.append(
+            {
+                "task_id": task_id,
+                "check": "prompt_pip_install",
+                "path": "instruction",
+                "evidence": instruction[max(0, match.start() - 60) : match.end() + 60].replace("\n", " ")[:200],
+            }
+        )
+    for match in _PROMPT_SYSTEM_INSTALL.finditer(instruction):
+        fragment = instruction[max(0, match.start() - 80) : match.end() + 80].replace("\n", " ")
+        named = sorted(
+            tool
+            for tool in BASE_MISSING_TOOLS
+            if re.search(rf"\b{re.escape(tool)}\b", fragment, re.IGNORECASE)
+        ) or ["gcc", "make"]
+        if _setup_provides(task_id, document, tuple(named)):
+            continue
+        reasons.append(
+            {
+                "task_id": task_id,
+                "check": "prompt_needs_missing_tool",
+                "path": "instruction",
+                "evidence": fragment[:220],
+                "tools": named,
+            }
+        )
+    return reasons
+
+
+def build(release: Path, output: Path) -> None:
+    """Write the drop parquet and print the per-row evidence for the release."""
+    table = pq.read_table(release)
+    rows = table.to_pylist()
+    dropped: list[dict] = []
+    evidence: list[dict] = []
+    for row in rows:
+        document = json.loads(row["task_spec"])
+        reasons = classify(document)
+        if reasons:
+            dropped.append({"task_spec": row["task_spec"]})
+            evidence.extend(reasons)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table({"task_spec": [row["task_spec"] for row in dropped]}), output)
+    digest = hashlib.sha256(output.read_bytes()).hexdigest()
+    print(json.dumps({"dropped": len(dropped), "sha256": digest, "evidence": evidence}, indent=2))
+
+
+def apply(drops_uri: str, drops_version: str, dropped: int, definition_directory: Path) -> None:
+    """Point both Big Mochi definitions at the new drop list and set the full-recipe limit."""
+    for name in ("big-mochi", "big-mochi-pilot"):
+        path = definition_directory / f"{name}.json"
+        document = json.loads(path.read_text())
+        kept = [
+            item for item in document["exclusions"] if "big-mochi-drops-calibforge" not in item["uri"]
+        ]
+        kept.append(
+            {"format": "task_spec", "rows": dropped, "uri": drops_uri, "version": drops_version}
+        )
+        document["exclusions"] = kept
+        if name == "big-mochi":
+            released_rows = next(
+                item["rows"] for item in document["released"] if item["family"] == "calibforge"
+            )
+            # The full recipe takes every eligible task, as the pinned release's audit did.
+            document["family_limits"]["calibforge"] = released_rows - dropped
+        path.write_text(json.dumps(document, indent=2) + "\n")
+        print(f"{name}: calibforge limit {document['family_limits']['calibforge']}, drops {drops_version}")
+
+
+def verify(previous_version: str, root: str, new_version: str) -> None:
+    """Assert the new selection keeps main's non-CalibForge rows exactly."""
+    import pyarrow.parquet as pq_read
+
+    from experiments.post_training.task_sets import TASK_SETS_DIRECTORY
+    from experiments.post_training.task_curation.selection import TRAIN_FILENAME
+
+    def families(version: str) -> dict[str, str]:
+        panel = f"{root}/rl-data/task-selection/big-mochi/{version}/{TRAIN_FILENAME}"
+        counts: dict[str, str] = {}
+        for batch in pq_read.ParquetFile(panel).iter_batches(batch_size=256, columns=["task_id", "family"]):
+            for row in batch.to_pylist():
+                counts[row["task_id"]] = row["family"]
+        return counts
+
+    before, after = families(previous_version), families(new_version)
+    kept_before = {task for task, family in before.items() if family != "calibforge"}
+    kept_after = {task for task, family in after.items() if family != "calibforge"}
+    if kept_before != kept_after:
+        raise ValueError(
+            "Non-CalibForge rows differ from main's lock: "
+            f"missing={sorted(kept_before - kept_after)[:5]} extra={sorted(kept_after - kept_before)[:5]}"
+        )
+    print(json.dumps({"non_calibforge_rows": len(kept_after), "identical_to_main": True}))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    build_parser = sub.add_parser("build")
+    build_parser.add_argument("--release", type=Path, required=True, help="released tasks.parquet")
+    build_parser.add_argument("--output", type=Path, required=True, help="drops.parquet destination")
+    apply_parser = sub.add_parser("apply")
+    apply_parser.add_argument("--drops-uri", required=True)
+    apply_parser.add_argument("--drops-version", required=True)
+    apply_parser.add_argument("--dropped", type=int, required=True)
+    apply_parser.add_argument("--definitions", type=Path, default=Path("experiments/post_training/task_sets"))
+    verify_parser = sub.add_parser("verify")
+    verify_parser.add_argument("--previous-version", required=True, help="main's lock version")
+    verify_parser.add_argument("--new-version", required=True, help="the rebuilt lock version")
+    verify_parser.add_argument("--root", default="s3://marin-us-east-02a/marin")
+    args = parser.parse_args()
+    if args.command == "build":
+        build(args.release, args.output)
+    elif args.command == "apply":
+        apply(args.drops_uri, args.drops_version, args.dropped, args.definitions)
+    else:
+        verify(args.previous_version, args.root, args.new_version)
+
+
+if __name__ == "__main__":
+    main()
