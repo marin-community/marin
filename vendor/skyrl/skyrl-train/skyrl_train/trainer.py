@@ -1462,7 +1462,7 @@ class RayPPOTrainer:
                 "policy_pp": megatron.get("pipeline_model_parallel_size"),
                 "policy_cp": megatron.get("context_parallel_size"),
                 "policy_ep": megatron.get("expert_model_parallel_size"),
-                # The dashboard's name for the most groups generating at once.
+                # The dashboard reports generation capacity in whole prompt groups.
                 "generation_workers": buffer.generation_capacity_groups,
                 "mini_batch_size": buffer.batch_size,
                 "max_staleness_steps": buffer.max_staleness_steps,

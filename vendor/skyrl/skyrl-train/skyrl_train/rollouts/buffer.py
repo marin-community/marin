@@ -56,8 +56,9 @@ from skyrl_train.trajectory_runners.types import BatchFields, RewardShapingCompo
 class RolloutBufferConfig:
     """Batch shape, generation concurrency, and selection rules of one training run.
 
-    ``max_in_flight`` caps concurrent rollouts and ``max_candidate_groups`` bounds the dynamic-sampling candidates
-    one batch may inspect; None leaves either unbounded.
+    ``max_in_flight`` caps generation in prompt groups. Completion refill converts the cap to response slots
+    by multiplying it by ``samples_per_prompt``. The rollout window bounds outstanding groups in both modes.
+    ``max_candidate_groups`` limits how many dynamic-sampling candidates one batch may inspect.
     """
 
     batch_size: int

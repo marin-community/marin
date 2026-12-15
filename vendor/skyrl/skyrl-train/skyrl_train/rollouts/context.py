@@ -140,14 +140,12 @@ class TrainingContext:
         workers: RolloutWorkers,
         payloads: PayloadStore,
         *,
-        samples_per_prompt: int,
         sampling_params: dict,
         rollout_spans: bool,
         grader_report: _GraderReportTarget | None = None,
     ):
         self.loader = loader
         self.config = config
-        self._samples_per_prompt = samples_per_prompt
         self._sampling_params = sampling_params
         self._workers = workers
         self._rollout_spans = rollout_spans
@@ -241,7 +239,6 @@ class TrainingContext:
             ),
             workers,
             ObjectStorePayloads(object_store_root) if object_store_root is not None else MemoryPayloads(),
-            samples_per_prompt=buffer_config.samples_per_prompt,
             sampling_params=get_sampling_params_for_backend(config.generator.backend, config.generator.sampling_params),
             rollout_spans=config.trainer.rollout_spans,
             grader_report=(
@@ -442,7 +439,7 @@ class TrainingContext:
                 # single acquired lease, but do not submit its generation yet.
                 await self._submission_allowed.wait()
                 request, _ = prepare_trajectory_request(
-                    [prompt], self._samples_per_prompt, self._sampling_params, "train", lease.policy_step
+                    [prompt], self.config.samples_per_prompt, self._sampling_params, "train", lease.policy_step
                 )
                 task = RolloutTask(lease, prompt, request)
                 self._in_flight[lease.lease_id] = task

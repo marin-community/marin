@@ -423,6 +423,23 @@ def _unkeyed_trajectory_ids(task_ids: Sequence[str]) -> tuple[TrajectoryID, ...]
     return tuple(result)
 
 
+async def _collect_responses(
+    specs: Sequence[TaskRolloutSpec],
+    run: Callable[[int, TaskRolloutSpec], Awaitable[TrainingRollout]],
+    finish_response: Callable[[int], Awaitable[None]] | None,
+) -> list[TrainingRollout]:
+    """Release slots in completion order and return results in request order."""
+    async def response(index: int, spec: TaskRolloutSpec) -> TrainingRollout:
+        result = await run(index, spec)
+        if finish_response is not None:
+            await finish_response(index)
+        return result
+
+    async with asyncio.TaskGroup() as tasks:
+        pending = [tasks.create_task(response(index, spec)) for index, spec in enumerate(specs)]
+    return [task.result() for task in pending]
+
+
 class TaskRolloutWorker:
     """Run canonical task rollouts and submit complete groups to the buffer."""
 
@@ -648,15 +665,8 @@ class TaskRolloutWorker:
                 retries += 1
                 attempt_id = f"{session_id}:retry-{retries}"
 
-        async def response(index, lowered):
-            result = await run(index, lowered)
-            if finish_response is not None:
-                await finish_response(index)
-            return result
-
         with rollout_phase("collect"):
-            async with asyncio.TaskGroup() as tasks_in_flight:
-                pending = [tasks_in_flight.create_task(response(index, item)) for index, item in enumerate(lowered_tasks)]
+            responses = await _collect_responses(lowered_tasks, run, finish_response)
             if evidence:
                 assert self.task_health_export is not None
                 await asyncio.to_thread(write_attempt_receipts, self.task_health_export, evidence)
@@ -665,7 +675,7 @@ class TaskRolloutWorker:
                 group_graders,
                 # Attach the timeout identity before grading so group graders see
                 # the same loss eligibility the training decision will make.
-                [with_timeout_failure(task.result(), self.error_handling) for task in pending],
+                [with_timeout_failure(response, self.error_handling) for response in responses],
                 [item.instance_id for item in trajectory_ids],
                 self.group_graders,
                 phase,
