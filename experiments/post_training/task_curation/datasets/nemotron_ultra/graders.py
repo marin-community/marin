@@ -288,6 +288,32 @@ INVALID_REASONING_GYM_ROWS = {
         "The row asks what Olivia is to Finn and stores father-in-law, Finn's relation to Olivia; Olivia is married to "
         "Finn's son Harry, so she is Finn's daughter-in-law"
     ),
+    # Five knight_swap entries, one of them under its rlvr1, rlvr2 and mopd uuids.
+    **dict.fromkeys(
+        (
+            "d329ec51-b943-4374-a922-05ef90c0dde4",
+            "08278e5b-ef92-4a66-8132-3c68f18ab030",
+            "3634bc55-aa3b-42ce-9add-e8c60279ec0c",
+        ),
+        "The row stores No, but on the squares the question shows the knights swap in 20 moves; the "
+        "generator removed the knight move A2-C3 from the board it scores on",
+    ),
+    "b8ac6344-c005-4900-b387-a0d1a270a18e": (
+        "The row stores No, but on the squares the question shows the knights swap in 6 moves; the "
+        "generator removed the knight move B2-D1 from the board it scores on"
+    ),
+    "a7095cc0-bad3-48e4-b868-d05465a3ed6d": (
+        "The row stores No, but on the squares the question shows the knights swap in 10 moves; the "
+        "generator removed the knight move B1-D2 from the board it scores on"
+    ),
+    "62367bc9-01e1-4f91-9a5d-cd9d9eab4c4a": (
+        "The row stores No, but on the squares the question shows the knights swap in 14 moves; the "
+        "generator removed the knight move B3-D2 from the board it scores on"
+    ),
+    "cf774b33-6f74-436a-a6e9-585360fcbec1": (
+        "The row stores No, but on the squares the question shows the knights swap in 22 moves; the "
+        "generator removed the knight move A3-B1 from the board it scores on"
+    ),
 }
 INVALID_CODE_ROWS = {
     "2a48b444-3b6f-498c-ba55-b9d6be73a0ed": (

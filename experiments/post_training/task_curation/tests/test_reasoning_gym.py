@@ -200,6 +200,9 @@ def test_row_whose_reference_is_an_unevaluated_integral_is_rejected(recipe):
         ("family_relationships", 3, "mother-in-law"),
         # Entry 1 gives Susan's circle 5 women and James's 6, so Matilda has (5 - 1) + (6 - 1) + 1 = 10.
         ("aiw", 1, "6"),
+        # To make entry 4 impossible, the generator removed the knight move A3-B1 from the board it scores on, but on
+        # the squares the question shows, the knights swap in 18 moves.
+        ("knight_swap", 4, "No"),
     ],
 )
 def test_row_whose_generator_computes_a_wrong_reference_is_rejected(recipe, task_name, index, answer):
@@ -217,6 +220,25 @@ def test_other_family_relationships_and_aiw_rows_are_kept(recipe, task_name, ind
     row = generated_row(task_name, index)
     entry = row["entry"]
     assert entry["answer"] == answer
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
+    assert isinstance(result, TaskSpec | NormalizedTask)
+
+
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+@pytest.mark.parametrize(
+    ("index", "num_steps"),
+    [
+        # The generator removed the knight move C3-D1 from entry 0's board, and the knights cannot swap on the
+        # squares the question shows either, so its "No" (zero steps) is right.
+        (0, 0),
+        # Entry 1 stores a 14-move swap.
+        (1, 14),
+    ],
+)
+def test_knight_swap_row_whose_reference_holds_on_the_shown_board_is_kept(recipe, index, num_steps):
+    row = generated_row("knight_swap", index)
+    entry = row["entry"]
+    assert entry["metadata"]["num_steps"] == num_steps
     result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
     assert isinstance(result, TaskSpec | NormalizedTask)
 

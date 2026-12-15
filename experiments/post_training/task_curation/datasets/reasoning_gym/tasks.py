@@ -12,8 +12,9 @@ wrong answer that earns full reward is also rejected.
 ``tasktrove-reasoning-gym`` uses ``ReasoningGymSpec`` to preserve fractional reward where applicable.
 Both run with the grader packages (``GRADER_PACKAGES``), including Marin's repairs to pinned scorers.
 Both also reject a row whose reference names a class that the repaired scorer scores 0, such as an
-``Integral`` the generator left unevaluated, and the ``family_relationships`` in-law and ``aiw``
-colleagues rows, whose references reasoning-gym computes wrongly up to 0.1.25.
+``Integral`` the generator left unevaluated, the ``family_relationships`` in-law and ``aiw``
+colleagues rows, whose references reasoning-gym computes wrongly up to 0.1.25, and a ``knight_swap``
+row whose reference is "No" although the board the question shows has a swap.
 """
 
 import json
@@ -31,6 +32,7 @@ from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import BaseModel, ValidationError
+from reasoning_gym.games.knight_swap import KnightSwapLogic
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import replace_phrases, rewritten_task
@@ -276,7 +278,9 @@ def _wrong_reference_defect(task_name: str, metadata: Mapping[str, Any]) -> Impo
     relation to person1 (fixed by https://github.com/open-thought/reasoning-gym/pull/542). An ``aiw``
     colleagues answer counts the female colleagues of only the first circle (fixed by
     https://github.com/open-thought/reasoning-gym/pull/576); the metadata does not record the counts, so
-    every colleagues entry is rejected.
+    every colleagues entry is rejected. To make a ``knight_swap`` puzzle impossible, the generator removes a
+    knight move between a white and a black knight from the board it solves and scores on, but the question
+    shows only the squares, so a "No" entry is rejected when the knights can swap on those squares.
     """
     relationship = metadata.get("relationship")
     if task_name == "family_relationships" and relationship in INVERTED_IN_LAW_RELATIONSHIPS:
@@ -289,6 +293,18 @@ def _wrong_reference_defect(task_name: str, metadata: Mapping[str, Any]) -> Impo
         return source_defect(
             "wrong_reference", "The aiw colleagues reference counts the female colleagues of only the first circle"
         )
+    if task_name == "knight_swap" and not metadata["is_possible"]:
+        pieces = metadata["pieces"]
+        shown_board = {
+            square: [other for other in pieces if KnightSwapLogic.is_knight_move(square, other)] for square in pieces
+        }
+        swap = KnightSwapLogic.solve_swap(shown_board, pieces, metadata["start_turn"])
+        if swap is not None:
+            return source_defect(
+                "wrong_reference",
+                f"The knight_swap reference is No, but on the squares the question shows the knights swap in "
+                f"{len(swap)} moves",
+            )
     return None
 
 
