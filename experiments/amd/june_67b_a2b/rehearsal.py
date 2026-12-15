@@ -74,20 +74,23 @@ DOUBLED_BATCH = 256
 COOLDOWN_BATCH = DOUBLED_BATCH * SEQ_LEN // COOLDOWN_SEQ_LEN
 COOLDOWN_MICROBATCHES = 2
 
-PRETRAIN_STEPS = 400
-DOUBLE_STEP = 300
-DOUBLE_RAMP_STEPS = 20
-DOUBLE_END_STEP = 400
-COOLDOWN_STEPS = 30
-LR_HORIZON = 1000
+PRETRAIN_STEPS = 24_000
+DOUBLE_STEP = 24_000
+DOUBLE_RAMP_STEPS = 1_600
+DOUBLE_END_STEP = 32_000
+COOLDOWN_STEPS = 2_400
+LR_HORIZON = 80_000
 """Steps of the pretrain and doubled-batch learning-rate schedule; training stops before its end, as June's
 pretrain stopped at step 39k of a 10T-token schedule."""
 MIN_LR_RATIO = 0.05
 
-CHECKPOINT_EVERY = 50
-STEPS_PER_EVAL = 100
-COOLDOWN_STEPS_PER_EVAL = 15
+CHECKPOINT_EVERY = 4_000
+STEPS_PER_EVAL = 2_000
+COOLDOWN_STEPS_PER_EVAL = 400
 STEP_TIMEOUT = 600.0
+# June 67B's logit z-loss weight and its choices outside the heuristic: beta2 0.95, RMSNorm scales in Adam.
+Z_LOSS_WEIGHT = 1e-4
+JUNE_BETA2 = 0.95
 
 # YaRN attention temperature for 65,536 tokens, as in June's cooldown: 1.3 x (0.1 ln(65536 / 8192) + 1).
 COOLDOWN_QK_MULT = 1.3 * (0.1 * math.log(COOLDOWN_SEQ_LEN / SEQ_LEN) + 1.0)
@@ -143,18 +146,22 @@ def build_model(seq_len: int) -> GrugModelConfig:
     return model
 
 
+def _june(config: GrugMoeMuonHConfig) -> GrugMoeMuonHConfig:
+    return dataclasses.replace(config, beta2=JUNE_BETA2, rmsnorm_to_adam=True)
+
+
 def _horizon_tokens(batch: int) -> float:
     return float(LR_HORIZON * batch * SEQ_LEN)
 
 
 def pretrain_optimizer() -> GrugMoeMuonHConfig:
-    base = _HEURISTIC.build_muonh_config(BATCH, _horizon_tokens(BATCH), HIDDEN_DIM, seq_len=SEQ_LEN)
+    base = _june(_HEURISTIC.build_muonh_config(BATCH, _horizon_tokens(BATCH), HIDDEN_DIM, seq_len=SEQ_LEN))
     return dataclasses.replace(base, schedule_num_train_steps_override=LR_HORIZON)
 
 
 def _doubled_base() -> GrugMoeMuonHConfig:
     # Same token horizon at twice the batch: the heuristic's learning rate grows by sqrt(2), as June's did.
-    return _HEURISTIC.build_muonh_config(DOUBLED_BATCH, _horizon_tokens(BATCH), HIDDEN_DIM, seq_len=SEQ_LEN)
+    return _june(_HEURISTIC.build_muonh_config(DOUBLED_BATCH, _horizon_tokens(BATCH), HIDDEN_DIM, seq_len=SEQ_LEN))
 
 
 def _doubled_lr_at(step: int) -> float:
@@ -177,7 +184,9 @@ def double_optimizer() -> GrugMoeMuonHResumeConfig:
 
 def cooldown_optimizer() -> GrugMoeMuonHResumeConfig:
     """Decay linearly from the doubled schedule's LR at the cooldown start to its floor, as June's cooldown does."""
-    base = _HEURISTIC.build_muonh_config(COOLDOWN_BATCH, _horizon_tokens(BATCH), HIDDEN_DIM, seq_len=COOLDOWN_SEQ_LEN)
+    base = _june(
+        _HEURISTIC.build_muonh_config(COOLDOWN_BATCH, _horizon_tokens(BATCH), HIDDEN_DIM, seq_len=COOLDOWN_SEQ_LEN)
+    )
     doubled = _doubled_base()
     lr_at_resume = _doubled_lr_at(DOUBLE_END_STEP)
     # Keep the doubled run's peak, so the floor (min_lr_ratio x peak) and the adam/muonh ratio are its own.
@@ -260,6 +269,7 @@ def pretrain_config(args: argparse.Namespace) -> GrugRunConfig:
             trainer=trainer,
             expert_axis_size=EXPERT_AXIS,
             replica_axis_size=args.nodes,
+            z_loss_weight=Z_LOSS_WEIGHT,
             diagnose_numerics=True,
             step_timeout=STEP_TIMEOUT,
         ),
@@ -297,6 +307,7 @@ def double_config(args: argparse.Namespace) -> GrugRunConfig:
             ),
             expert_parallel=EXPERT_AXIS,
             replica_parallel=args.nodes,
+            z_loss_weight=Z_LOSS_WEIGHT,
             diagnose_numerics=True,
             step_timeout=STEP_TIMEOUT,
             checkpoint_keep=[{"every": CHECKPOINT_EVERY}],
@@ -336,6 +347,7 @@ def cooldown_config(args: argparse.Namespace) -> GrugRunConfig:
             replica_parallel=args.nodes,
             microbatches=COOLDOWN_MICROBATCHES,
             zero1=args.zero1,
+            z_loss_weight=Z_LOSS_WEIGHT,
             diagnose_numerics=True,
             step_timeout=STEP_TIMEOUT,
             checkpoint_keep=[{"every": CHECKPOINT_EVERY}],

@@ -61,6 +61,7 @@ class AmdLaunchConfig2xBS:
     replica_parallel: int | None = None
     microbatches: int = 1
     zero1: bool = False
+    z_loss_weight: float = 0.0
     diagnose_numerics: bool = False
     step_timeout: float | None = None
     checkpoint_keep: list[dict] | None = None
@@ -127,6 +128,7 @@ def build_2x_bs_run_config(config: AmdLaunchConfig2xBS) -> GrugRunConfig:
             replica_axis_size=config.replica_parallel,
             microbatches=config.microbatches,
             zero1=config.zero1,
+            z_loss_weight=config.z_loss_weight,
             diagnose_numerics=config.diagnose_numerics,
             step_timeout=config.step_timeout,
         ),
