@@ -68,3 +68,8 @@ uv run iris --cluster=marin job run --no-wait --job-name sft-1005-decontaminate 
 
 Pass `--manifest` to decontaminate another manifest in this layout, and
 `--scanned-manifest` and `--drop-list` when the drop list comes from another scan.
+
+## Bundle 1 stores
+
+`exp12738_mochi_sft_stores.py` builds the SFT stores of Bundle 1. It is not the production Mochi SFT recipe;
+see [README_exp12738_bundles.md](README_exp12738_bundles.md).
