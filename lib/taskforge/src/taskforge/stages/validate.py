@@ -168,7 +168,7 @@ async def run_adversary(
             rendered = render(proposal)
         case Repaired():
             rendered = NO_PROPOSAL
-    env = await resources.envs.create(host_requirements(requested))
+    env = await resources.envs.create(host_requirements(requested), role=f"adversary:{name}")
     try:
         async with ctx.scope(f"adversary:{name}"):
             install_env(ctx, env)

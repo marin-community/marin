@@ -168,13 +168,13 @@ async def author_machine(workpiece: Workpiece, policy: Policy, resources: Resour
     fallback = host_requirements(author_image_requirements(policy))
     own = source_environment(workpiece, policy)
     if own is None:
-        return AuthorMachine(await resources.envs.create(fallback), fallback, None)
+        return AuthorMachine(await resources.envs.create(fallback, role="author"), fallback, None)
     assert workpiece.submission is not None
     files = (*workpiece.submission.task.resources.all, *workpiece.submission.task.resources.worker)
     try:
-        return AuthorMachine(await resources.envs.create(own, files), own, None, hydrated=True)
+        return AuthorMachine(await resources.envs.create(own, files, role="author"), own, None, hydrated=True)
     except EnvironmentSetupFailed as error:
-        return AuthorMachine(await resources.envs.create(fallback), fallback, str(error))
+        return AuthorMachine(await resources.envs.create(fallback, role="author"), fallback, str(error))
 
 
 async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Exit:

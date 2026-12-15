@@ -48,7 +48,7 @@ from taskforge.lowering import (
 from taskforge.model.content_hash import digest
 from taskforge.model.review import BandOutcome, BandRules, Budget
 from taskforge.model.workpiece import Submission
-from taskforge.policy import Policy, load_policy, resolution_lines
+from taskforge.policy import GRADER_BASE_IMAGE, Policy, load_policy, resolution_lines
 from taskforge.policy import sampling as policy_sampling
 from taskforge.resources.bundle import Resources
 from taskforge.resources.clock import Clock, Now, now
@@ -59,6 +59,7 @@ from taskforge.resources.inference import CompletionBackend, GlmInference, Infer
 from taskforge.resources.judge import JudgeEngine
 from taskforge.resources.provider import WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
+from taskforge.resources.sandbox.pool import EnvMachinePool
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, UnavailableWeb, WebClient, WebFetch, WebSearch, fetch, search
 from taskforge.stages.rules import default_review
@@ -120,6 +121,8 @@ def install(ctx: Context, resources: Resources) -> None:
     ctx.observe(Resolved, cleanup_notes)
     if resources.verifiers is not None:
         resources.verifiers.notify = ctx.emit
+    if resources.env_pool is not None:
+        resources.env_pool.notify = ctx.emit
     for event, execute, resource in (
         (InferenceRequest, partial(complete, notify=ctx.emit), resources.inference_for("author")),
         (SolverRollout, partial(run_rollout, notify=ctx.emit), rollouts),
@@ -137,15 +140,22 @@ def install(ctx: Context, resources: Resources) -> None:
 class Environments(EnvFactory):
     machines: ShellboxContext
     settings: LoweringSettings
+    pool: EnvMachinePool | None = None
 
     @override
-    async def create(self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()) -> Env:
+    async def create(
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
+    ) -> Env:
         requirements = host_requirements(requirements)
         runtime = machine_runtime(self.settings.runtime, requirements)
         cleanup = self.settings.limits.cleanup_timeout
         if cleanup is None:
             raise ValueError("Environment cleanup timeout must be explicit")
-        return await ShellboxEnvFactory(self.machines, runtime, cleanup, logging.info).create(requirements, resources)
+        if self.pool is not None and self.pool.is_poolable(requirements, runtime, resources):
+            return await self.pool.acquire(self.machines, runtime, requirements, role=role)
+        return await ShellboxEnvFactory(self.machines, runtime, cleanup, logging.info).create(
+            requirements, resources, role=role
+        )
 
 
 async def solver_turn(client: CompletionBackend, sampling: LLMPolicy, request: ModelRequest) -> ModelTurn:
@@ -161,6 +171,7 @@ def build_resources(
     command_timeout = policy.setting("solver.command_timeout", float)
     base_engine = rollout_engine(machines, command_timeout=command_timeout)
     verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
+    env_pool = EnvMachinePool(settings.limits.cleanup_timeout, frozenset({GRADER_BASE_IMAGE}))
     execution = digest((settings, command_timeout))
     provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}
     sampling = policy_sampling(policy)
@@ -179,7 +190,7 @@ def build_resources(
         for role, client in clients.items()
     }
     return Resources(
-        Environments(machines, settings),
+        Environments(machines, settings, env_pool),
         inference["author"],
         RolloutResource(
             verifiers.rollouts,
@@ -193,6 +204,7 @@ def build_resources(
         web,
         inference,
         verifiers,
+        env_pool=env_pool,
     )
 
 
@@ -353,6 +365,5 @@ async def runtime(
             web = UnavailableWeb()
         machines = await owned.enter_async_context(deployment.context())
         resources = build_resources(policy, clients, machines, web)
-        if resources.verifiers is not None:
-            owned.push_async_callback(resources.verifiers.shutdown)
+        owned.push_async_callback(resources.close)
         yield build_config(policy, arm, machines), resources

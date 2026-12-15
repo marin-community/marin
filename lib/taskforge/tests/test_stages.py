@@ -788,7 +788,7 @@ async def test_author_cleanup_warns_without_replacing_result(
     bundle = resources(ctx)
     assert isinstance(bundle.envs, Environments)
     # Pilots n/o: cleanup after an authored result must not replace it (or its primary failure).
-    env = await bundle.envs.create(EnvironmentRequirements())
+    env = await bundle.envs.create(EnvironmentRequirements(), role="author")
     monkeypatch.setattr(env, "close", AsyncMock(side_effect=RuntimeError("Machine cleanup failed: ['machine_close']")))
     monkeypatch.setattr(bundle.envs, "create", AsyncMock(return_value=env))
     outcome = Restart("primary failure") if primary_failure else Stopped(StopReason.FINISHED, Conversation((), ()))

@@ -86,7 +86,7 @@ class Envs(EnvFactory):
 
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> RecordingEnv:
         env = RecordingEnv(self.commands, self.fail)
         self.created.append(env)
@@ -447,9 +447,9 @@ async def test_stage_restart_replays_on_fresh_machine_without_repeating_inferenc
     class Recovers(Envs):
         @override
         async def create(
-            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
         ) -> RecordingEnv:
-            env = await super().create(requirements)
+            env = await super().create(requirements, role=role)
             self.fail = False
             return env
 
@@ -539,12 +539,12 @@ async def test_environment_startup_transient_replays_stage_or_holds_without_bug(
 
         @override
         async def create(
-            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
         ) -> RecordingEnv:
             self.calls += 1
             if self.calls <= failures:
                 raise Transient("Environment startup did not resolve")
-            return await super().create(requirements)
+            return await super().create(requirements, role=role)
 
     envs = Starting()
 
@@ -638,7 +638,7 @@ class HelperlessMachine(Machine):
 class HelperlessEnvs(EnvFactory):
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> ShellboxEnv:
         return ShellboxEnv(HelperlessMachine(), "image", lambda _: None, AsyncExitStack())
 
@@ -683,7 +683,7 @@ class LocalIrisEnvs(EnvFactory):
 
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str
     ) -> ShellboxEnv:
         workdir = self.root / f"sandbox-{len(self.created)}"
         workdir.mkdir(parents=True)
@@ -738,9 +738,9 @@ async def test_lost_upload_reply_never_reads_back_a_doubled_write(
     class FirstSandboxFaulted(LocalIrisEnvs):
         @override
         async def create(
-            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
         ) -> ShellboxEnv:
-            env = await super().create(requirements)
+            env = await super().create(requirements, role=role)
             self.faults = ()
             return env
 

@@ -225,7 +225,16 @@ Lowering accepts three task environments: none (the solver answers in the conver
 ShellSim, and the one pinned python container (`GRADER_BASE_IMAGE`). Any other image is refused
 at the author's `validate`/`submit` with a message naming the fix. The author works in
 the pinned container, and the adversary in the task's own machine when it has one, with the task's
-resources hydrated.
+resources hydrated. Within a workpiece, `EnvMachinePool` reuses `GRADER_BASE_IMAGE` containers per
+role (so author and adversary visits do not share containers) when the environment has a reset-safe
+workspace directory under `/app`, `/workspace`, `/tests`, or `/tmp` (excluding `/tmp/.shellbox*`)
+and no setup commands, packages, build context, custom execution user, or pre-setup resources.
+Between leases (on the next checkout), `Machine.reset()` clears `/app`, `/workspace`, `/tests`,
+`/tmp` (preserving `/tmp/.shellbox*`), the workdir, and new top-level entries. The pool discards
+machines after unexpected operation failures or file-tool writes targeting outside the reset roots
+(including symlink escapes and `/tmp/.shellbox*`). Changes made by shell commands in existing
+directories outside those roots can survive into the next lease. Custom source-task images and
+environments with setup commands or pre-setup resources are never pooled.
 
 A task from another source usually brings its own containers: a SWE-rebench task names the
 image that holds its repository and tests, and often a separate grader image. The driver admits
