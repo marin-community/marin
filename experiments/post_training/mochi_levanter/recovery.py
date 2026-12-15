@@ -144,7 +144,7 @@ def restore_learner(
     metadata = load_checkpoint_metadata(path)
     step = metadata["step"]
     if metadata["learner"] != _contract(model_config, mesh, provenance):
-        raise ValueError(f"Checkpoint path or learner provenance mismatch at {path}")
+        raise ValueError(f"Learner provenance mismatch at {path}")
     with jax.set_mesh(mesh):
         template = _restore_template(model_config, config, mesh)
         _log_memory("read", step)

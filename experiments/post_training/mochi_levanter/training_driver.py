@@ -215,10 +215,10 @@ class MochiTrainer(RayPPOTrainer):
         marker = join_resource_path(self.cfg.trainer.ckpt_path, LATEST_CHECKPOINT_FILE)
         if io.exists(marker) and int(io.read_bytes(marker)) >= self.global_step:
             raise RuntimeError(f"Refusing to replace a committed checkpoint at step {self.global_step}")
+        if self.policy_model.step != self.global_step:
+            raise RuntimeError(f"Learner step {self.policy_model.step} differs from checkpoint step {self.global_step}")
         path = learner_checkpoint_path(policy_save_dir, self.cfg.runtime.attempt_id, self.global_step)
-        checkpoint = self.policy_model.save(path)
-        if checkpoint != path:
-            raise RuntimeError(f"Checkpoint version mismatch at {checkpoint}")
+        self.policy_model.save(path)
 
     def _finish_policy_checkpoint(self) -> None:
         # Native writes include all shards and a barrier before save() returns.

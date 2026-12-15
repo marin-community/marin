@@ -20,7 +20,6 @@ from experiments.grug.moe_hero_ep.ops.upload_hf import export_portable_hf
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
 from experiments.post_training.mochi_levanter.initialization import MOCHI_MODEL
 from experiments.post_training.mochi_levanter.recovery import learner_model_identity
-from vendor.skyrl.marinskyrl.hf_export_budget import MOCHI_LEARNER_READ_HOST_BUDGET_BYTES
 from vendor.skyrl.marinskyrl.hf_model import (
     TOKENIZER_CONFIG_NAME,
     TOKENIZER_JSON_NAME,
@@ -31,7 +30,14 @@ from vendor.skyrl.marinskyrl.model_manifest import ModelManifestFile, build_mode
 
 
 def export_checkpoint(
-    checkpoint: str, destination: str, *, step: int, source_revision: str, tokenizer_uri: str, tokenizer_revision: str
+    checkpoint: str,
+    destination: str,
+    *,
+    step: int,
+    source_revision: str,
+    tokenizer_uri: str,
+    tokenizer_revision: str,
+    read_host_budget_bytes: int,
 ) -> None:
     metadata = load_checkpoint_metadata(checkpoint)
     identity = learner_model_identity(MOCHI_MODEL)
@@ -44,7 +50,7 @@ def export_checkpoint(
             MOCHI_MODEL,
             destination,
             source_revision,
-            read_host_budget_bytes=MOCHI_LEARNER_READ_HOST_BUDGET_BYTES,
+            read_host_budget_bytes=read_host_budget_bytes,
             stored_router_bias=True,
         ),
         tokenizer_uri=tokenizer_uri,
@@ -75,6 +81,7 @@ def export_checkpoint(
 @click.option("--source-revision", required=True)
 @click.option("--tokenizer-uri", required=True)
 @click.option("--tokenizer-revision", required=True)
+@click.option("--read-host-budget-bytes", type=click.IntRange(min=1), required=True)
 def main(**options) -> None:
     configure_coreweave_s3()
     configure_logging(logging.INFO)

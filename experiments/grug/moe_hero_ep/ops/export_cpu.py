@@ -46,9 +46,10 @@ from experiments.grug.moe_hero_ep.weights import (
     checkpoint_weight_path,
     validate_checkpoint_metadata,
 )
-from vendor.skyrl.marinskyrl.hf_export_budget import DEFAULT_EXPORT_HOST_BUDGET_BYTES, DEFAULT_READ_HOST_BUDGET_BYTES
 
 logger = logging.getLogger(__name__)
+DEFAULT_READ_HOST_BUDGET_BYTES = 96 * 1024**3
+DEFAULT_EXPORT_HOST_BUDGET_BYTES = 32 * 1024**3
 BF16_BYTES = 2
 EXPERT_PATH = "/expert_mlp/"
 ROUTER_BIAS_PATH = "stacked_blocks/stacked/mlp/router_bias"
@@ -151,8 +152,6 @@ class CpuCheckpointWeights:
                 for path, store in self.stores.items()
             }
         )
-        if config.stored_router_bias:
-            self.ordinary_bytes += math.prod(self.stores[ROUTER_BIAS_PATH].shape) * BF16_BYTES
         if self.ordinary_bytes + largest_block > config.read_host_budget_bytes:
             raise ValueError(
                 f"Chunk-aligned reads need {self.ordinary_bytes + largest_block} bytes; "

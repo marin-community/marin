@@ -125,6 +125,8 @@ def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
         "tokenizer",
         "--tokenizer-revision",
         "b" * 40,
+        "--read-host-budget-bytes",
+        str(2**20),
     )
     for _ in range(2):
         result = CliRunner().invoke(checkpoint_export.main, argv)
@@ -151,6 +153,7 @@ def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
                 source_revision="a" * 40,
                 tokenizer_uri="tokenizer",
                 tokenizer_revision="b" * 40,
+                read_host_budget_bytes=2**20,
             )
         assert not declined.exists()
 

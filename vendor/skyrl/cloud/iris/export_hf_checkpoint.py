@@ -54,7 +54,6 @@ from rigging.timing import Duration
 
 from cloud.iris.launch_config import RunMode, SubmissionMode, load_launch_config, validate_launch_config
 from cloud.iris.paths import PROJECT_ROOT
-from cloud.iris.rl_config_translation import RL_ENTRYPOINTS
 from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, IRIS_TASK_IMAGE
 from cloud.iris.runtime_environment import RuntimeMode, RuntimeProfile, runtime_profile_for_strategy, task_setup_command
 from cloud.iris.submission import submission_client
@@ -67,7 +66,6 @@ from marinskyrl.checkpoint_paths import (
     score_export_lease_path,
     selected_export_checkpoint,
 )
-from marinskyrl.hf_export_budget import MOCHI_LEARNER_EXPORT_MEMORY_BYTES
 from marinskyrl.resource_locator import ModelLocatorError, join_resource_path, validate_export_source_revision
 from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 from marinskyrl.model_manifest import ModelManifest
@@ -89,7 +87,9 @@ from skyrl_train.hf_export_schema import (
 from skyrl_train.hf_publisher import publish_verified_hf_export
 from skyrl_train.hf_model_io import has_completed_hf_model_export, verify_hf_model_export
 from skyrl_train.io import io
-from skyrlrecipe import RLEntrypoint
+
+LEVANTER_EXPORT_MODULE = "experiments.post_training.mochi_levanter.checkpoint_export"
+LEVANTER_EXPORT_MEMORY_BYTES = 448 * 1024**3
 
 
 @dataclass(frozen=True)
@@ -226,17 +226,16 @@ def write_checkpoint_export_config(
     return destination
 
 
-def build_command(
-    spec: ExportJobSpec, *, forward_env: tuple[str, ...] = (), checkpoint: str | None = None
-) -> list[str]:
+def build_command(spec: ExportJobSpec, *, forward_env: tuple[str, ...] = (), checkpoint: str | None = None) -> list[str]:
     """Return the config-native command for an export-only run."""
     if native := spec.levanter:
         request = spec.request
         return [
-            "python", "-m", RL_ENTRYPOINTS[RLEntrypoint.LEVANTER_EXPORT],
+            "python", "-m", LEVANTER_EXPORT_MODULE,
             "--checkpoint", checkpoint or request.checkpoint_path, "--destination", policy_export_path(request.export_path, request.step),
             "--step", str(request.step), "--source-revision", native.source_revision,
             "--tokenizer-uri", native.tokenizer_uri, "--tokenizer-revision", native.tokenizer_revision,
+            "--read-host-budget-bytes", str(LEVANTER_EXPORT_MEMORY_BYTES - 64 * 1024**3),
         ]
     if spec.launch_config_path is None:
         raise ValueError("checkpoint export requires a generated launch config")
@@ -255,14 +254,11 @@ def build_command(
     return command
 
 
-def _with_checkpoint_export_config(
-    training: DictConfig,
-    spec: ExportJobSpec,
-) -> ExportJobSpec:
+def _with_checkpoint_export_config(training: DictConfig, spec: ExportJobSpec) -> ExportJobSpec:
     if training.skyrl.trainer.strategy == "levanter":
         tokenizer_uri, tokenizer_revision = _pinned_tokenizer(training)
         return replace(spec, levanter=LevanterExport(
-            source_revision=validate_export_source_revision(training.run.index.source_revision),
+            source_revision=validate_export_source_revision(str(OmegaConf.select(training, "run.index.source_revision"))),
             tokenizer_uri=tokenizer_uri,
             tokenizer_revision=tokenizer_revision,
         ))
@@ -435,7 +431,7 @@ def _run_levanter_export(spec: ExportJobSpec) -> None:
     _submit_cpu_job(
         spec, name=spec.job_name or f"levanter-export-{request.step}", source=checkpoint,
         entrypoint=Entrypoint.from_command(*build_command(spec, checkpoint=checkpoint)),
-        resources=ResourceSpec(cpu=16, memory=MOCHI_LEARNER_EXPORT_MEMORY_BYTES, disk="64GiB"),
+        resources=ResourceSpec(cpu=16, memory=LEVANTER_EXPORT_MEMORY_BYTES, disk="64GiB"),
         environment=EnvironmentSpec(env_vars={"JAX_PLATFORMS": "cpu"}, extras=["cpu", "dedup"], sync_packages=["marin-core"]),
     )
 
@@ -554,7 +550,7 @@ def _training_export_request(training_config: DictConfig, step: int) -> HFExport
 
 def validate_checkpoint_export(training_config: DictConfig) -> None:
     """Validate the derived policy export without reading a checkpoint or submitting a job."""
-    if training_config.runtime.profile == RuntimeProfile.LEVANTER:
+    if training_config.skyrl.trainer.strategy == "levanter":
         _pinned_tokenizer(training_config)
         return
     step = training_config.skyrl.trainer.max_steps
@@ -637,7 +633,7 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
     spec = _export_job_spec(training, request)
     spec = replace(
         spec,
-        priority=spec.priority if training.runtime.profile == RuntimeProfile.LEVANTER else "batch",
+        priority=spec.priority if training.skyrl.trainer.strategy == "levanter" else "batch",
         job_name=f"{training.iris.job_name}-score-export-{step}",
         attempts_root=str(StoragePath(output).parent / "export-attempts"),
     )

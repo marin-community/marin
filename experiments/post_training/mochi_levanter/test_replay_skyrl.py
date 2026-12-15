@@ -24,9 +24,8 @@ from experiments.post_training.mochi_levanter.replay_online import (
 
 if importlib.util.find_spec("skyrl_train") is not None:
     import torch
-    from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, score_export_lease_path
+    from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME
     from omegaconf import open_dict
-    from rigging.filesystem.distributed_lock import create_lock
     from rolloutengine.models import ModelTurn
     from skyrl_train.config.utils import get_default_config
     from skyrl_train.config.worker_environment import configured_ray_worker_environment
@@ -565,22 +564,16 @@ def test_incomplete_upload_does_not_displace_a_recoverable_checkpoint(driver, tm
     driver.cfg.trainer.max_ckpts_to_keep = 2
     with open_dict(driver.cfg.trainer):
         driver.cfg.trainer.checkpoint_keep_every = 6
-    for step in (3, 4, 6, 10, 15, 20):
+    for step in (3, 6, 10, 15, 20):
         path = tmp_path / f"global_step_{step}"
         path.mkdir()
         (path / "trainer_state.pt").touch()
         if step != 15:
             (path / "data.pt").touch()
     (tmp_path / BEST_CHECKPOINT_FILENAME).write_text(json.dumps({"step": 3}))
-    lease = create_lock(score_export_lease_path(str(tmp_path / "global_step_4")))
-    assert lease.try_acquire()
-    try:
-        driver._cleanup_old_checkpoints(20)
-    finally:
-        lease.release()
+    driver._cleanup_old_checkpoints(20)
     assert {path.name for path in tmp_path.glob("global_step_*")} == {
         "global_step_3",
-        "global_step_4",
         "global_step_6",
         "global_step_10",
         "global_step_20",
@@ -632,16 +625,23 @@ def checkpoint_driver(tmp_path):
             trajectory_runner=None,
             context=None,
         )
-        trainer.policy_model = SimpleNamespace(save=save, restore=restore)
+        trainer.policy_model = SimpleNamespace(step=200, save=save, restore=restore)
         return trainer
 
     return fresh
 
 
-def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path, checkpoint_driver):
+@pytest.mark.parametrize("learner_step", [199, 200], ids=["stale-learner", "current-learner"])
+def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path, checkpoint_driver, learner_step):
     writer = checkpoint_driver("writer")
     writer.global_step = 200
+    writer.policy_model.step = learner_step
     rollout = TrainingContextState(PromptLoaderState({"offset": 27}, [{"uid": "retry"}]), [], None)
+    if learner_step == 199:
+        with pytest.raises(RuntimeError, match="differs from checkpoint step"):
+            writer._snapshot_checkpoint(rollout)
+        assert not list(tmp_path.rglob("version"))
+        return
     staged = writer._snapshot_checkpoint(rollout)
     assert checkpoint_driver().load_checkpoints() == (0, None)
     writer._finish_checkpoint_upload_blocking(staged)

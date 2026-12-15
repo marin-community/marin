@@ -3051,14 +3051,16 @@ class RayPPOTrainer:
 
         # Define paths for different checkpoint components
         policy_ckpt_dir = os.path.join(checkpoint_path, POLICY_CHECKPOINT_SUBDIRECTORY)
+        trainer_state_path = os.path.join(checkpoint_path, TRAINER_STATE_FILENAME)
         rollout_state_path = os.path.join(checkpoint_path, ROLLOUT_STATE_FILENAME)
 
-        # 1. Load and validate trainer state
-        trainer_state_path = os.path.join(checkpoint_path, TRAINER_STATE_FILENAME)
+        # Validate that required checkpoint files exist
         if not io.exists(trainer_state_path):
             raise FileNotFoundError(f"Trainer state file not found: {trainer_state_path}")
-        with io.open_file(trainer_state_path, "rb") as source:
-            trainer_state = torch.load(source, map_location="cpu", weights_only=False)
+
+        # 1. Load and validate trainer state
+        with io.open_file(trainer_state_path, "rb") as f:
+            trainer_state = torch.load(f, map_location="cpu", weights_only=False)
         saved_global_step = trainer_state.get("global_step", global_step)
         saved_config = trainer_state["config"]
         saved_attempt = saved_config.get("runtime", {}).get("attempt_id")

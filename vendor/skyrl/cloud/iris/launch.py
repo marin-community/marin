@@ -32,7 +32,6 @@ from skyrl_train.hf_export_schema import ExportFailed
 
 from cloud.iris.artifacts import terminal_checkpoint_step, write_json
 from cloud.iris.launch_config import RunMode, SubmissionMode, hugging_face_models, load_launch_config
-from cloud.iris.rl_config_translation import RL_ENTRYPOINTS
 from cloud.iris.hf_model_cache import UnsupportedHuggingFaceSnapshot, ensure_hugging_face_model_cache
 from marinskyrl.distillation import TeacherSource, compile_distillation_plan_from_config
 from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, policy_export_path, selected_export_checkpoint
@@ -52,7 +51,6 @@ from skyrl_train.checkpoint_listing import (
 )
 from skyrl_train.hf_export import protected_hf_export_steps
 from skyrl_train.io import io as checkpoint_io
-from skyrlrecipe import RLEntrypoint
 
 
 @dataclass(frozen=True)
@@ -279,7 +277,7 @@ def _record_prepared_attempt(config: DictConfig) -> None:
     export_root = str(config.artifacts.export_root)
     attempt_id = str(config.run.attempt_id)
     raw_index = config.run.get("index")
-    if config.run.export_hf and config.runtime.entrypoint == RL_ENTRYPOINTS[RLEntrypoint.LEVANTER_TRAIN]:
+    if config.run.export_hf and config.skyrl.trainer.strategy == "levanter":
         validate_export_source_revision(str(OmegaConf.select(config, "run.index.source_revision")))
     index = RunIndexIdentity.model_validate(OmegaConf.to_container(raw_index)) if raw_index is not None else None
     record = read_attempt(export_root, attempt_id)

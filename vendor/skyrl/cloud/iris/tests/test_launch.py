@@ -118,10 +118,25 @@ def test_existing_run_rejects_changed_starting_checkpoint(tmp_path, previous_ste
     assert resolved.read_text() == snapshot
 
 
-def test_detach_submits_without_exporting(tmp_path: Path) -> None:
+@pytest.mark.parametrize("levanter", [False, True], ids=["megatron", "levanter-missing-revision"])
+def test_detach_submits_without_exporting(tmp_path: Path, levanter: bool) -> None:
     backend = RecordingBackend()
+    path = _config_path(tmp_path, submission="detach")
+    if levanter:
+        config = yaml.safe_load(path.read_text())
+        config["runtime"].update(profile="levanter", entrypoint="experiments.post_training.mochi_levanter.training_driver")
+        config["skyrl"]["entrypoint"] = "levanter_train"
+        config["skyrl"]["trainer"]["strategy"] = "levanter"
+        config["skyrl"]["trainer"]["placement"]["colocate_all"] = False
+        config["skyrl"]["generator"].update(weight_sync_transport="expert_block", expert_block_sync={"verify": True})
+        path.write_text(yaml.safe_dump(config))
+        with pytest.raises(ValueError, match="source_revision must be a 40-character"):
+            execute_launch(path, backend=backend)
+        assert not backend.launched
+        assert read_attempt(str(tmp_path / "exports"), "attempt-1") is None
+        return
 
-    result = execute_launch(_config_path(tmp_path, submission="detach"), backend=backend)
+    result = execute_launch(path, backend=backend)
 
     assert result.state is LaunchState.SUBMITTED
     assert backend.launched
