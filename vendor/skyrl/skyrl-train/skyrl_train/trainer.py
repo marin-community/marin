@@ -627,6 +627,10 @@ class RayPPOTrainer:
         if trainer_reaps_model_workers:
             self._guarded_sync(self._kill_ray_actors, label="Ray actor cleanup")
 
+    async def _close_rollout_context(self) -> None:
+        if metrics := await self.context.close():
+            self._log_metrics_stdout(metrics, step=self.global_step, kind="rollout_drain")
+
     async def shutdown(self) -> None:
         """Run trainer teardown once, including after partial startup."""
         if self._shutdown_started:
@@ -639,7 +643,7 @@ class RayPPOTrainer:
         finally:
             try:
                 await self._guarded_async(
-                    self.context.close(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Rollout context shutdown"
+                    self._close_rollout_context(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Rollout context shutdown"
                 )
             finally:
                 await self._teardown()
@@ -1494,7 +1498,7 @@ class RayPPOTrainer:
     async def _publish(self, step: int) -> None:
         """Open rollout leases for training step ``step``, whose policy weights the engines now hold."""
         await self._begin_speculator_capture(step)
-        await self.context.publish(step)
+        await self.context.publish(step, last_step=self.total_training_steps)
 
     @asynccontextmanager
     async def _admission_window(self, step_wall: StepWallTime):
