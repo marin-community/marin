@@ -384,8 +384,13 @@ def write_big_mochi_selections(preset, *bindings):
         write_fixture_selection_manifest(name, target)
 
 
-@pytest.mark.usefixtures("source_provenance")
-def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, tmp_path, monkeypatch):
+BIG_MOCHI_PREFIX = "s3://marin-us-east-02a/marin"
+BIG_MOCHI_PILOT_ARGS = ("--tasks", "big-mochi-pilot", "--set", "trainer.max_steps=10")
+
+
+@pytest.fixture
+def big_mochi_plans(selection, source_provenance, monkeypatch):
+    """A one-preset Big Mochi table on fake S3 and the run steps its plans compose, in order."""
     preset = MOCHI.by_name["big-mochi"]
     monkeypatch.setattr(rl_compose, "artifact_prefix", artifact_prefix)
     monkeypatch.setenv("MARIN_TEMP_PREFIX", "s3://marin-us-east-02a")
@@ -394,11 +399,16 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     marker = StoragePath(preset.model.step.path()) / MODEL_MANIFEST_FILENAME
     fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
     write_big_mochi_selections(preset, preset.tasks, task_sets.task_set_ref("big-mochi-pilot"))
-
-    prefix = "s3://marin-us-east-02a/marin"
     steps = []
     table = replace(MOCHI, presets=(replace(preset, then=lambda step: steps.append(step) or step),))
-    pilot_args = ("--tasks", "big-mochi-pilot", "--set", "trainer.max_steps=10")
+    return table, steps
+
+
+def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(big_mochi_plans, tmp_path, monkeypatch):
+    table, steps = big_mochi_plans
+    (preset,) = table.presets
+    prefix = BIG_MOCHI_PREFIX
+    pilot_args = BIG_MOCHI_PILOT_ARGS
     for args in (pilot_args, (*pilot_args, "--racks", "3"), ()):
         planned = plan(table, preset.name, *args)
         assert planned.exit_code == 0, (planned.output, planned.exception)
@@ -452,6 +462,73 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     scaled_trainer = scaled_launch["skyrl"]["trainer"]
     assert scaled_trainer["placement"] == source_trainer["placement"]
     assert scaled_trainer["policy"]["megatron_config"] == source_trainer["policy"]["megatron_config"]
+
+
+def batch_mix_args(**weights):
+    return tuple(arg for family, weight in weights.items() for arg in ("--batch-mix", f"{family}={weight}"))
+
+
+def test_batch_mix_flag_sets_family_groups_and_records_the_mix(big_mochi_plans):
+    table, steps = big_mochi_plans
+    (preset,) = table.presets
+    even = {
+        "calibforge": 8,
+        "if_calendar": 4,
+        "ifeval": 4,
+        "polaris": 8,
+        "reasoning_gym": 4,
+        "stem_mcqa_rima": 4,
+    }
+    default = {"calibforge": 6, "if_calendar": 5, "ifeval": 5, "polaris": 8, "reasoning_gym": 5, "stem_mcqa_rima": 3}
+    invocations = (
+        batch_mix_args(**even),
+        batch_mix_args(**{family: weight * 3 for family, weight in even.items()}),
+        (),
+        batch_mix_args(**default),
+    )
+    statuses = []
+    for mix in invocations:
+        planned = plan(table, preset.name, *BIG_MOCHI_PILOT_ARGS, *mix)
+        assert planned.exit_code == 0, (planned.output, planned.exception)
+        statuses.append(printed_status(planned.stdout))
+    custom, scaled, preset_default, explicit_default = steps
+
+    assert statuses[0]["groups_per_family"] == even
+    assert statuses[0]["run_options"]["batch_mix"] == {
+        "calibforge": "1/4",
+        "if_calendar": "1/8",
+        "ifeval": "1/8",
+        "polaris": "1/4",
+        "reasoning_gym": "1/8",
+        "stem_mcqa_rima": "1/8",
+    }
+    launch = yaml.safe_load(materialized_config(custom, BIG_MOCHI_PREFIX).launch_config_yaml)
+    assert launch["skyrl"]["trainer"]["rollout_buffer"]["groups_per_family"] == even
+    assert statuses[2]["groups_per_family"] == default
+    # Weights name the same mix at any scale, and naming the preset's own mix changes nothing.
+    assert custom.name == scaled.name
+    assert preset_default.name == explicit_default.name
+    assert custom.name != preset_default.name
+
+
+def test_batch_mix_needs_whole_groups_at_the_chosen_rack_layout(big_mochi_plans):
+    table, _ = big_mochi_plans
+    (preset,) = table.presets
+    # Shares in 64ths: half groups at 32 per batch on three racks, whole groups at 128 on ten.
+    mix = batch_mix_args(calibforge=13, if_calendar=10, ifeval=10, polaris=15, reasoning_gym=10, stem_mcqa_rima=6)
+    refused = plan(table, preset.name, *BIG_MOCHI_PILOT_ARGS, "--racks", "3", *mix)
+    assert refused.exit_code != 0
+    assert "whole number of groups per family at batch size 32" in refused.output
+    planned = plan(table, preset.name, *BIG_MOCHI_PILOT_ARGS, "--racks", "10", *mix)
+    assert planned.exit_code == 0, (planned.output, planned.exception)
+    assert printed_status(planned.stdout)["groups_per_family"] == {
+        "calibforge": 26,
+        "if_calendar": 20,
+        "ifeval": 20,
+        "polaris": 30,
+        "reasoning_gym": 20,
+        "stem_mcqa_rima": 12,
+    }
 
 
 @pytest.mark.parametrize("source", (None, "same-root", "temporary"), ids=("fresh", "resume", "resume-temp-source"))

@@ -120,6 +120,15 @@ uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks b
   --version "$RUN_VERSION" --set trainer.max_steps=5 --plan
 ```
 
+Big Mochi's preset sets how many prompt groups each family gets in every training batch. To try a different mix without editing the preset, pass `--batch-mix FAMILY=WEIGHT` once for every family in the training selection. Each family's share of the batch is its weight divided by the sum of the weights, so the weights can be the group counts at three racks. The mix must give a whole number of groups per family at the layout's batch size: 32 at three racks and 128 at ten. The plan prints the shares under `run_options.batch_mix` and the derived counts under `groups_per_family`. The run records both, and a different mix gives a different run name. Presets without a batch mix and gated presets refuse the flag.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot \
+  --version "$RUN_VERSION" --set trainer.max_steps=5 \
+  --batch-mix calibforge=8 --batch-mix if_calendar=4 --batch-mix ifeval=4 \
+  --batch-mix polaris=8 --batch-mix reasoning_gym=4 --batch-mix stem_mcqa_rima=4 --plan
+```
+
 After approval, replace `--plan` with `--run`. Check that the first save at step 5 writes
 `checkpoints/global_step_5/trainer_state.pt` and updates `checkpoints/latest_ckpt_global_step.txt` under
 that run’s output. For the full run, omit `--tasks big-mochi-pilot`.
@@ -138,7 +147,7 @@ Keep `--tasks big-mochi-pilot` when continuing the pilot in a new segment. For a
 re-lock `big-mochi`, use the updated checkout, and plan with `--resume "$SOURCE_RUN"`. The new segment
 starts the new task set at its beginning. By default, a new segment restores a saved rollout position when
 the immutable training inputs and loader settings match. Switching from three racks to ten changes the batch
-size and starts a fresh rollout cursor. The trainer runs with evaluation disabled.
+size and starts a fresh rollout cursor. A segment does not inherit its source's `--batch-mix`: repeat the flag to keep a custom mix. A different mix also starts a fresh rollout cursor. The trainer runs with evaluation disabled.
 
 The cluster writes durable output under
 `s3://marin-us-east-02a/marin/users/<login>/checkpoints/mochi-rl/<run>/<version>/`. It contains the

@@ -5,7 +5,6 @@
 
 import os
 from dataclasses import replace
-from fractions import Fraction
 from pathlib import Path
 
 from marin.execution.lazy import ArtifactStep
@@ -326,9 +325,7 @@ _BIG_MOCHI_GROUPS = {
     "reasoning_gym": 5,
     "stem_mcqa_rima": 3,
 }
-_BIG_MOCHI_BATCH_MIX = BatchMix(
-    {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
-)
+_BIG_MOCHI_BATCH_MIX = BatchMix.from_weights(_BIG_MOCHI_GROUPS)
 
 
 def _big_mochi_preset() -> Preset:

@@ -216,14 +216,18 @@ class RunOptions(BaseModel, frozen=True):
     checkpoint_every: int | None
     export: presets.CheckpointPolicy
     priority: str
+    # Family shares of each training batch as exact fractions, such as {"polaris": "1/4"}.
+    batch_mix: dict[str, str] | None = None
 
     @classmethod
     def from_preset(cls, preset: presets.Preset) -> RunOptions:
+        mix = preset.batch_mix
         return cls(
             checkpoints=preset.checkpoints,
             checkpoint_every=preset.checkpoint_every,
             export=preset.export,
             priority=preset.recipe.layout.priority,
+            batch_mix={family: str(share) for family, share in sorted(mix.shares.items())} if mix else None,
         )
 
 
