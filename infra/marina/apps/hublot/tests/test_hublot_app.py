@@ -526,10 +526,10 @@ def test_rollout_search_starts_on_demand_and_leaves_the_table_ready(
     release = Event()
     find_matches = rollouts._find_rollout_matches
 
-    def delayed_search(view: ReadView, term: str) -> tuple[rollouts.SearchHit, ...]:
+    def delayed_search(view: ReadView, term: str, attempt_id: str | None) -> tuple[rollouts.SearchHit, ...]:
         started.set()
         assert release.wait(timeout=10)
-        return find_matches(view, term)
+        return find_matches(view, term, attempt_id)
 
     monkeypatch.setattr(rollouts, "_find_rollout_matches", delayed_search)
     assert rollout_page(api)["total"] == 28
