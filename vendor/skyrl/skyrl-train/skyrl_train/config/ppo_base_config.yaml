@@ -232,8 +232,8 @@ trainer:
     dispatch_batches: null
     # How committed groups form batches when max_staleness_steps > 0. full_batch trains each step on exactly the
     # groups leased for it, waiting for the slowest, so training never favors rollouts that finish quickly. rolling
-    # fills batches in commit order and regenerates groups that miss the staleness window. Faster groups can pass
-    # slower ones when the dispatch window has spare slots. With a one-batch window both policies wait for all groups.
+    # fills slots in commit order within each family when groups_per_family is set, or across the whole batch
+    # otherwise. This favors quick rollouts. The loader retries prompts that miss the staleness window.
     batch_policy: full_batch
     # How many times in a row rolling regenerates a prompt whose group missed the staleness window; after that the
     # prompt waits until the prompt order offers it again.
