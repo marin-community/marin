@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 from transformers import PreTrainedTokenizerBase
-from marinskyrl.runtime_options import PREFERENCE_PAIR_ENV_CLASS
+from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 
 from skyrl_train.dataset.dataset import dataset_num_proc, PromptDataset, read_prompt_files
 from skyrl_train.task_inputs import PreferenceInput, TrajectoryMetadata

@@ -8,7 +8,7 @@ from skyrl_train.config.ftpo import FTPOBoundary
 from skyrl_train.config.objective_spec import KLEstimator, LossReduction
 from skyrl_train.config.query_bias import GrugQueryBiasUpdateMode
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyTarget
-from skyrl_train.config.rollout_validation import BatchPolicy
+from skyrl_train.config.rollout_validation import BatchPolicy, Refill
 from skyrl_train.config.trajectory_selection import TrajectorySelectorKind
 from skyrl_train.config.weight_sync_pause import WeightSyncPauseMode
 from skyrl_train.curriculum import SamplingKind, WeightingKind
@@ -64,6 +64,7 @@ TYPES = MappingProxyType(
         "trainer.ref.megatron_config.optimizer_checkpoint_sharding_type": OPTIMIZER_CHECKPOINT_SHARDING,
         "trainer.rollout_buffer.max_staleness_steps": "NonNegativeInt",
         "trainer.rollout_buffer.batch_policy": _literal(BatchPolicy),
+        "trainer.rollout_buffer.refill": _literal(Refill),
         "trainer.hf_upload_mode": _literal(HFUploadMode),
         "trainer.policy.grug_query_bias_update_mode": _literal(GrugQueryBiasUpdateMode),
         "trainer.algorithm.advantage_estimator": _literal(AdvantageEstimatorRegistry.list_available()),
@@ -133,6 +134,7 @@ TYPES = MappingProxyType(
         "trainer.eval_num_prompts": "PositiveInt | None",
         "trajectory_runner.max_concurrent_training_machine_tasks": "PositiveInt | None",
         "trainer.callbacks": "tuple[Callback, ...] | None",
+        "trainer.rollout_buffer.dispatch_batches": "PositiveInt | None",
         "trainer.rollout_buffer.max_in_flight": "PositiveInt | None",
         "trainer.rollout_buffer.object_store_root": "str | None",
         "trainer.policy.megatron_config.expert_tensor_parallel_size": "PositiveInt | None",
@@ -149,6 +151,9 @@ TYPES = MappingProxyType(
         "generator.eval_sampling_params.stop": "tuple[str, ...] | None",
         "generator.sampling_params.stop_token_ids": "tuple[int, ...] | None",
         "generator.eval_sampling_params.stop_token_ids": "tuple[int, ...] | None",
+        "generator.loop_judge.penalty": "NonNegativeFloat",
+        "generator.loop_judge.reward_floor": "float",
+        "generator.loop_judge.max_concurrent": "PositiveInt",
         "data.sampling.kind": _literal(SamplingKind) + " | None",
         "data.sampling.weighting": _literal(WeightingKind),
         "data.sampling.domain_weights": "NumberMap",
@@ -157,7 +162,6 @@ TYPES = MappingProxyType(
         "generator.error_handling.passthrough_exceptions": "tuple[str, ...]",
         "generator.error_handling.mask_exceptions": "tuple[str, ...]",
         "generator.error_handling.zero_exceptions": "tuple[str, ...]",
-        "generator.trajectory_retention.redact_fields": "tuple[str, ...]",
         "trainer.trajectory_selector.type": _literal(TrajectorySelectorKind) + " | None",
         "trainer.policy.grug_query_bias_interpolation_weight": "int | float | None",
         "trainer.policy.grug_query_bias_update_rate": "int | float | None",

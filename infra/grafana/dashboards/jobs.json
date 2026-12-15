@@ -21,7 +21,7 @@
         "label": "Cluster",
         "type": "custom",
         "description": "The clusters the bridge serves (infra/grafana/src/config.py). A custom list rather than a query so a cluster that has gone silent -- exactly when you want to select it -- is still in the dropdown.",
-        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin,marin-dev",
+        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin",
         "options": [
           {
             "selected": false,
@@ -42,11 +42,6 @@
             "selected": false,
             "text": "marin",
             "value": "marin"
-          },
-          {
-            "selected": false,
-            "text": "marin-dev",
-            "value": "marin-dev"
           }
         ],
         "current": {
@@ -231,108 +226,6 @@
       "panelRef": "fleet_jobs_stuck"
     },
     {
-      "id": 3,
-      "type": "stat",
-      "title": "Provisioning failures",
-      "description": "Slice provisioning attempts that ended in stockout or error over the dashboard window. A wall of these is capacity, not code.",
-      "datasource": {
-        "type": "yesoreyeram-infinity-datasource",
-        "uid": "finelog-marin"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 0
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 1
-              },
-              {
-                "color": "red",
-                "value": 100
-              }
-            ]
-          },
-          "color": {
-            "mode": "thresholds"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "textMode": "auto"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "table",
-          "parser": "backend",
-          "url": "/v1/jobs/overview",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "clusters",
-                "value": "${cluster:csv}"
-              },
-              {
-                "key": "jobs",
-                "value": "${job:csv}"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              },
-              {
-                "key": "bucket_ms",
-                "value": "${__interval_ms}"
-              },
-              {
-                "key": "view",
-                "value": "provisioning_failures"
-              }
-            ]
-          },
-          "columns": [
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
-        }
-      ],
-      "maxDataPoints": 360
-    },
-    {
       "id": 4,
       "type": "stat",
       "title": "Warning events",
@@ -343,8 +236,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 18,
+        "w": 12,
+        "x": 12,
         "y": 0
       },
       "fieldConfig": {
@@ -700,21 +593,6 @@
                 }
               }
             ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "marin-dev"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "#008300"
-                }
-              }
-            ]
           }
         ]
       },
@@ -802,275 +680,6 @@
       "panelRef": "warning_events_by_reason"
     },
     {
-      "id": 9,
-      "type": "timeseries",
-      "title": "Provisioning attempts by outcome",
-      "description": "Every slice the autoscaler tried to create, by outcome. A stockout wall is the cloud saying no; errors are ours.",
-      "datasource": {
-        "type": "yesoreyeram-infinity-datasource",
-        "uid": "finelog-marin"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 21
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 22,
-            "showPoints": "never",
-            "spanNulls": false,
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          },
-          "min": 0
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "ready"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "green"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "preempted"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "yellow"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "stockout"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "orange"
-                }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "error"
-            },
-            "properties": [
-              {
-                "id": "color",
-                "value": {
-                  "mode": "fixed",
-                  "fixedColor": "red"
-                }
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "legend": {
-          "showLegend": true,
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "timeseries",
-          "parser": "backend",
-          "url": "/v1/jobs/overview",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "clusters",
-                "value": "${cluster:csv}"
-              },
-              {
-                "key": "jobs",
-                "value": "${job:csv}"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              },
-              {
-                "key": "bucket_ms",
-                "value": "${__interval_ms}"
-              },
-              {
-                "key": "view",
-                "value": "provisioning_outcomes"
-              }
-            ]
-          },
-          "columns": [
-            {
-              "selector": "t",
-              "text": "time",
-              "type": "timestamp_epoch"
-            },
-            {
-              "selector": "series",
-              "text": "series",
-              "type": "string"
-            },
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
-        }
-      ],
-      "maxDataPoints": 360
-    },
-    {
-      "id": 10,
-      "type": "timeseries",
-      "title": "Provisioning latency by accelerator",
-      "description": "Create-to-ready time for slices that came up, by accelerator variant. Climbing latency precedes stockouts.",
-      "datasource": {
-        "type": "yesoreyeram-infinity-datasource",
-        "uid": "finelog-marin"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 21
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ms",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 0,
-            "showPoints": "never",
-            "spanNulls": false
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "showLegend": true,
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "timeseries",
-          "parser": "backend",
-          "url": "/v1/jobs/overview",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "clusters",
-                "value": "${cluster:csv}"
-              },
-              {
-                "key": "jobs",
-                "value": "${job:csv}"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              },
-              {
-                "key": "bucket_ms",
-                "value": "${__interval_ms}"
-              },
-              {
-                "key": "view",
-                "value": "provisioning_latency"
-              }
-            ]
-          },
-          "columns": [
-            {
-              "selector": "t",
-              "text": "time",
-              "type": "timestamp_epoch"
-            },
-            {
-              "selector": "series",
-              "text": "series",
-              "type": "string"
-            },
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
-        }
-      ],
-      "maxDataPoints": 360
-    },
-    {
       "id": 11,
       "type": "timeseries",
       "title": "Waiting tasks by job",
@@ -1083,7 +692,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 29
+        "y": 21
       },
       "fieldConfig": {
         "defaults": {
@@ -1182,7 +791,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 37
+        "y": 29
       },
       "fieldConfig": {
         "defaults": {
@@ -1377,7 +986,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 47
+        "y": 39
       },
       "fieldConfig": {
         "defaults": {
@@ -1476,148 +1085,15 @@
       "maxDataPoints": 360
     },
     {
-      "id": 14,
-      "type": "row",
-      "title": "GCE controllers (marin, marin-dev)",
-      "collapsed": false,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 56
-      },
-      "panels": []
-    },
-    {
-      "id": 15,
-      "type": "table",
-      "title": "marin jobs by state",
-      "description": "Root-job counts from the marin controller: in flight now, plus terminal states over the trailing 24h. GCE controllers emit no iris.task_state, so they are queried live.",
-      "datasource": {
-        "type": "yesoreyeram-infinity-datasource",
-        "uid": "iris-marin"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 57
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "auto",
-            "filterable": true
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "table",
-          "parser": "backend",
-          "url": "/job_counts",
-          "url_options": {
-            "method": "GET",
-            "params": []
-          },
-          "columns": [
-            {
-              "selector": "bucket",
-              "text": "bucket",
-              "type": "string"
-            },
-            {
-              "selector": "state",
-              "text": "state",
-              "type": "string"
-            },
-            {
-              "selector": "count",
-              "text": "count",
-              "type": "number"
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": 16,
-      "type": "table",
-      "title": "marin-dev jobs by state",
-      "description": "The same counts from the marin-dev controller.",
-      "datasource": {
-        "type": "yesoreyeram-infinity-datasource",
-        "uid": "iris-marin-dev"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 57
-      },
-      "fieldConfig": {
-        "defaults": {
-          "custom": {
-            "align": "auto",
-            "filterable": true
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "table",
-          "parser": "backend",
-          "url": "/job_counts",
-          "url_options": {
-            "method": "GET",
-            "params": []
-          },
-          "columns": [
-            {
-              "selector": "bucket",
-              "text": "bucket",
-              "type": "string"
-            },
-            {
-              "selector": "state",
-              "text": "state",
-              "type": "string"
-            },
-            {
-              "selector": "count",
-              "text": "count",
-              "type": "number"
-            }
-          ]
-        }
-      ]
-    },
-    {
       "id": 30,
       "type": "row",
-      "title": "GCE task and worker resources",
+      "title": "Task resources",
       "collapsed": true,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 65
+        "y": 48
       },
       "panels": [
         {
@@ -1794,204 +1270,6 @@
                   {
                     "key": "view",
                     "value": "task_cpu"
-                  }
-                ]
-              },
-              "columns": [
-                {
-                  "selector": "t",
-                  "text": "time",
-                  "type": "timestamp_epoch"
-                },
-                {
-                  "selector": "series",
-                  "text": "series",
-                  "type": "string"
-                },
-                {
-                  "selector": "value",
-                  "text": "value",
-                  "type": "number"
-                }
-              ]
-            }
-          ],
-          "maxDataPoints": 360
-        },
-        {
-          "id": 33,
-          "type": "timeseries",
-          "title": "Top workers by host CPU",
-          "description": "Twenty busiest GCE workers by host CPU.",
-          "datasource": {
-            "type": "yesoreyeram-infinity-datasource",
-            "uid": "finelog-marin"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 0,
-            "y": 8
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percent",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 0,
-                "showPoints": "never",
-                "spanNulls": false
-              },
-              "min": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "showLegend": true,
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": []
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "type": "json",
-              "source": "url",
-              "format": "timeseries",
-              "parser": "backend",
-              "url": "/v1/jobs/overview",
-              "url_options": {
-                "method": "GET",
-                "params": [
-                  {
-                    "key": "clusters",
-                    "value": "${cluster:csv}"
-                  },
-                  {
-                    "key": "jobs",
-                    "value": "${job:csv}"
-                  },
-                  {
-                    "key": "from",
-                    "value": "${__from}"
-                  },
-                  {
-                    "key": "to",
-                    "value": "${__to}"
-                  },
-                  {
-                    "key": "bucket_ms",
-                    "value": "${__interval_ms}"
-                  },
-                  {
-                    "key": "view",
-                    "value": "worker_cpu"
-                  }
-                ]
-              },
-              "columns": [
-                {
-                  "selector": "t",
-                  "text": "time",
-                  "type": "timestamp_epoch"
-                },
-                {
-                  "selector": "series",
-                  "text": "series",
-                  "type": "string"
-                },
-                {
-                  "selector": "value",
-                  "text": "value",
-                  "type": "number"
-                }
-              ]
-            }
-          ],
-          "maxDataPoints": 360
-        },
-        {
-          "id": 34,
-          "type": "timeseries",
-          "title": "Top workers by host memory",
-          "description": "Twenty highest-memory GCE workers.",
-          "datasource": {
-            "type": "yesoreyeram-infinity-datasource",
-            "uid": "finelog-marin"
-          },
-          "gridPos": {
-            "h": 8,
-            "w": 12,
-            "x": 12,
-            "y": 8
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "bytes",
-              "custom": {
-                "drawStyle": "line",
-                "lineWidth": 2,
-                "fillOpacity": 0,
-                "showPoints": "never",
-                "spanNulls": false
-              },
-              "min": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "showLegend": true,
-              "displayMode": "list",
-              "placement": "bottom",
-              "calcs": []
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "type": "json",
-              "source": "url",
-              "format": "timeseries",
-              "parser": "backend",
-              "url": "/v1/jobs/overview",
-              "url_options": {
-                "method": "GET",
-                "params": [
-                  {
-                    "key": "clusters",
-                    "value": "${cluster:csv}"
-                  },
-                  {
-                    "key": "jobs",
-                    "value": "${job:csv}"
-                  },
-                  {
-                    "key": "from",
-                    "value": "${__from}"
-                  },
-                  {
-                    "key": "to",
-                    "value": "${__to}"
-                  },
-                  {
-                    "key": "bucket_ms",
-                    "value": "${__interval_ms}"
-                  },
-                  {
-                    "key": "view",
-                    "value": "worker_memory"
                   }
                 ]
               },

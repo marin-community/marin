@@ -2,6 +2,7 @@
 
 import math
 import os
+from collections.abc import Mapping
 
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
@@ -29,7 +30,12 @@ from skyrl_train.config.query_bias import resolve_grug_query_bias_update
 from skyrl_train.config.reward_shaping import parse_trajectory_reward_shaping_config
 from skyrl_train.config.rollout_validation import EntrypointOperation, validate_rollout_launch
 from skyrl_train.config.trajectory_selection import best_of_n_sample_count, optimization_samples_per_prompt
-from skyrl_train.config.utils import generation_context_limit, model_expert_count, normalize_logging_backends
+from skyrl_train.config.utils import (
+    DATASET_ROLLOUT_OVERRIDES,
+    generation_context_limit,
+    model_expert_count,
+    normalize_logging_backends,
+)
 from skyrl_train.config.validation import (
     validate_batch_invariant_config,
     validate_megatron_config,
@@ -251,6 +257,22 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
     assert cfg.trainer.algorithm.advantage_estimator in available_advantage_estimators, (
         f"invalid advantage_estimator: {cfg.trainer.algorithm.advantage_estimator}. Must be one of {available_advantage_estimators}"
     )
+    if bool(cfg.trainer.algorithm.rloo_clamp_all_fail_positive_advantage) and str(
+        cfg.trainer.algorithm.advantage_estimator
+    ) not in ("rloo_n", "rloo_n_pbs"):
+        raise ValueError(
+            "trainer.algorithm.rloo_clamp_all_fail_positive_advantage requires the rloo_n or rloo_n_pbs "
+            f"advantage estimator; got {cfg.trainer.algorithm.advantage_estimator}"
+        )
+    if bool(cfg.trainer.algorithm.rloo_clamp_all_fail_positive_advantage):
+        shaping_enabled = bool(cfg.generator.get("trajectory_reward_shaping", {}).get("enabled", False))
+        judge_enabled = bool(cfg.generator.get("loop_judge", {}).get("enabled", False))
+        if not shaping_enabled and not judge_enabled:
+            raise ValueError(
+                "trainer.algorithm.rloo_clamp_all_fail_positive_advantage does nothing without "
+                "generator.trajectory_reward_shaping.enabled or generator.loop_judge.enabled; "
+                "enable one of them or drop the clamp flag"
+            )
     contract = group_contract(cfg.trainer.algorithm.advantage_estimator)
     if uses_trajectory_selector and not isinstance(contract, NoGroupAdvantage):
         raise ValueError("best-of-N selection requires a no-group advantage estimator")
@@ -290,6 +312,20 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
 
     parse_trajectory_reward_shaping_config(cfg.generator.get("trajectory_reward_shaping"))
     parse_trajectory_retention_config(cfg.generator.get("trajectory_retention"))
+    overrides = OmegaConf.select(cfg, DATASET_ROLLOUT_OVERRIDES, default={})
+    if not isinstance(overrides, Mapping):
+        raise ValueError(f"{DATASET_ROLLOUT_OVERRIDES} must map dataset names to rollout limits")
+    context_limit = generation_context_limit(cfg.generator)
+    fields = {"max_turns": (int,), "max_tokens": (int,), "total_turn_timeout": (int, float), "attempt_timeout": (int, float)}
+    for dataset, limits in overrides.items():
+        path = f"{DATASET_ROLLOUT_OVERRIDES}[{dataset!r}]"
+        if not isinstance(dataset, str) or not dataset or not isinstance(limits, Mapping):
+            raise ValueError(f"{path} must name a dataset and map its rollout limits")
+        for field, value in limits.items():
+            if type(value) not in fields.get(field, ()) or not 0 < value < math.inf:
+                raise ValueError(f"{path}.{field} must be a supported positive rollout limit")
+            if field == "max_tokens" and value >= context_limit:
+                raise ValueError(f"{path}.{field} must be below {context_limit}")
 
     if cfg.generator.max_turns == 1:
         assert cfg.generator.max_input_length == cfg.trainer.max_prompt_length, (

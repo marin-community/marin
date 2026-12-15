@@ -18,10 +18,14 @@ from skyrl_train.trajectory_runners.types import (
 from skyrl_train.trajectory_runners.trajectory_retention import RETENTION_METRIC_PREFIX
 from skyrl_train.metric_names import (
     ENVIRONMENT_METRIC_PREFIX,
+    LOOP_JUDGE_METRIC_PREFIX,
     GENERATE_OUTCOME_METRIC_PREFIX,
     IDENTITY_AWARE_REWARD_METRIC_PREFIX,
+    MASKED_TIMEOUTS_METRIC,
+    MASKED_TIMEOUT_FRACTION_METRIC,
     TASK_ROLLOUT_METRIC_PREFIX,
     TASK_TIMING_KEYS,
+    TIMEOUTS_METRIC,
     TIS_ALIGNED_TOKENS_METRIC,
     TIS_ALIGNMENT_ALERT_METRIC,
     TIS_EXACT_MATCH_FRACTION_METRIC,
@@ -421,7 +425,7 @@ def normalize_trajectory_batches(
         result["exclude_from_baseline"] = baseline_exclusions_concat
 
     _concatenate_environment_metrics(result, trajectory_batches, fields=fields)
-    for key in ("verification_results", "evidence_messages", "task_ids", "task_outcomes"):
+    for key in ("verification_results", "evidence_messages", "task_ids", "task_outcomes", "rollout_ids"):
         if key in fields.present:
             result[key] = [
                 value
@@ -515,6 +519,7 @@ def rollout_counter_metrics(group_metrics: Sequence[dict[str, float]]) -> dict[s
         for name, value in output.items():
             if name.startswith(
                 (
+                    LOOP_JUDGE_METRIC_PREFIX,
                     RETENTION_METRIC_PREFIX,
                     IDENTITY_AWARE_REWARD_METRIC_PREFIX,
                     TASK_ROLLOUT_METRIC_PREFIX,
@@ -522,6 +527,14 @@ def rollout_counter_metrics(group_metrics: Sequence[dict[str, float]]) -> dict[s
                 )
             ):
                 rollout_metrics[name] = rollout_metrics.get(name, 0.0) + value
+
+    # The masked-timeout fraction is derived from the summed counts here;
+    # summing the per-batch fractions would weight batches wrongly.
+    total_timeouts = rollout_metrics.get(TIMEOUTS_METRIC, 0.0)
+    if total_timeouts:
+        rollout_metrics[MASKED_TIMEOUT_FRACTION_METRIC] = (
+            rollout_metrics.get(MASKED_TIMEOUTS_METRIC, 0.0) / total_timeouts
+        )
 
     return rollout_metrics
 

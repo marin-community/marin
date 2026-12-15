@@ -27,6 +27,7 @@ from levanter.data.text.datasets import (
     LmDataConfig,
 )
 from levanter.data.text.formats import TextLmDatasetFormat
+from levanter.grug.grug_moe import ShadowExperts
 from levanter.tracker.wandb import WandbConfig
 from marin.execution.build_context import resolve_version
 from marin.execution.lazy import ArtifactStep, StepContext
@@ -75,6 +76,7 @@ from experiments.grug.moe_hero_ep.launch_scaling_ladder import (
 )
 from experiments.grug.moe_hero_ep.model import GrugModelConfig
 from experiments.grug.moe_hero_ep.train import (
+    HERO_TERMINATION_GRACE_SECONDS,
     GrugEvalConfig,
     GrugRunConfig,
     RouterBiasMode,
@@ -83,13 +85,15 @@ from experiments.grug.moe_hero_ep.train import (
     WatchMode,
     run_grug,
 )
+from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER
+from experiments.sft.launcher import PreparedData
 
 logger = logging.getLogger(__name__)
 
 SFT_WANDB_PROJECT = "marin_moe_sft"
 # CoreWeave copies of gs://marin-us-central2/grug_sft/stores/full-ab-packed-2026.09.29.json, the 10.05 stores.
 SFT_STORES_MANIFEST = Path(__file__).with_name("hero_sft_stores_2026_09_29.json")
-SFT_TOKENIZER = "s3://marin-us-east-02a/marin/grug_sft/tokenizer/2026.09.18"
+SFT_TOKENIZER = SFT_MIX_TOKENIZER
 # The 10.05 run's 64,000-sequence mixture blocks, rounded up to whole training steps.
 SFT_TARGET_BLOCK_SIZE = 64_000
 SFT_COMPONENT_PREFIX = "sft/source/"
@@ -99,9 +103,11 @@ REPLAY_COMPONENT_PREFIX = "replay/"
 SFT_DECAY_FRACTION = 0.1
 SFT_MIN_LR_RATIO = 0.1
 SPECIAL_TOKEN_LR_MULTIPLIER = math.sqrt(32)
-# The highest routed capacity factor that fits at CP4 x EP16 with the default remat slop. At 1.6875 the
-# first all-to-all runs out of HBM, and at 1.75 and 2.0 the rematerialization check fails during compile.
-SFT_CAPACITY_FACTOR = 1.625
+# Each EP group computes its six most-loaded experts outside the all-to-all, and the transport gives up
+# capacity for the shadow buffer. Restored from the v2 run's step-399500, this cut drops from 0.88% (CF 1.625,
+# unshadowed, the most that fits in HBM) to 0.053% for 4.3% step time and no extra peak memory.
+SFT_SHADOW_EXPERTS = ShadowExperts(count=6, rows_per_token=1.5)
+SFT_CAPACITY_FACTOR = 1.5
 # Chat special tokens of the 09.18 tokenizer and the single ordinary token each LM-head column copies.
 SPECIAL_TOKEN_ANCHORS = (
     (128006, " role"),
@@ -161,7 +167,48 @@ class SftMixturePlan:
 
     @property
     def decay_steps(self) -> int:
-        return max(2, round(self.steps * SFT_DECAY_FRACTION))
+        return _sft_decay_steps(self.steps)
+
+
+def _sft_decay_steps(updates: int) -> int:
+    return max(2, round(updates * SFT_DECAY_FRACTION))
+
+
+def _single_stage_weights(
+    train_weights: dict[str, float] | list[tuple[int, dict[str, float]]] | None,
+) -> dict[str, float] | None:
+    """Collapse a staged schedule whose stages all carry the same weights.
+
+    Stage steps are counted in the batch size the manifest was written for. Mochi trains at another
+    batch size, so a boundary would land on a different sequence and off the mixture's block grid.
+    Identical stages need no boundary; differing ones are refused.
+    """
+    if not isinstance(train_weights, list):
+        return train_weights
+    first = train_weights[0][1]
+    if any(weights != first for _, weights in train_weights[1:]):
+        raise ValueError(
+            "Mochi SFT does not support prepared data whose train_weights stages differ: "
+            "stage steps are counted in the manifest's batch size"
+        )
+    return first
+
+
+def _prepared_data_config(ctx: StepContext, prepared_data: PreparedData, start_step: int) -> LmDataConfig:
+    """Start the published mixture's clock at the restored step, as one weight stage."""
+    if ctx.is_fingerprint:
+        return LmDataConfig(
+            tokenizer=prepared_data.tokenizer,
+            cache_dir=prefix_join(ctx.artifact_path(prepared_data.step), prepared_data.file),
+            auto_build_caches=False,
+            mixture_start_step=start_step,
+        )
+    data = prepared_data.load(ctx)
+    if data.mixture_start_step not in (None, start_step):
+        raise ValueError("Prepared data mixture_start_step differs from the Mochi initializer")
+    return dataclasses.replace(
+        data, mixture_start_step=start_step, train_weights=_single_stage_weights(data.train_weights)
+    )
 
 
 def plan_sft_mixture(stores: Mapping[str, SftStore], *, batch_size: int, replay_fraction: float) -> SftMixturePlan:
@@ -325,8 +372,9 @@ def sft_resources(dp_racks: int) -> ResourceConfig:
     )
 
 
-def sft_model_config(capacity_factor: float) -> GrugModelConfig:
-    return with_transport_remat_mode(dataclasses.replace(HERO_MODEL_CONFIG, capacity_factor=capacity_factor))
+def sft_model_config(capacity_factor: float, shadow_experts: ShadowExperts | None) -> GrugModelConfig:
+    model = dataclasses.replace(HERO_MODEL_CONFIG, capacity_factor=capacity_factor, shadow_experts=shadow_experts)
+    return with_transport_remat_mode(model)
 
 
 def build_sft_run(
@@ -341,6 +389,7 @@ def build_sft_run(
     dp_racks: int,
     router_bias_mode: RouterBiasMode,
     capacity_factor: float,
+    shadow_experts: ShadowExperts | None,
     stop_after_steps: int | None = None,
     eval_every: int = 0,
     checkpoint_root: str | None = None,
@@ -348,25 +397,37 @@ def build_sft_run(
     version: str | None = None,
     resources: ResourceConfig | None = None,
     checkpoints: Literal["periodic", "final", "none"] = "periodic",
+    prepared_data: PreparedData | None = None,
+    updates: int | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
     ``stop_after_steps`` bounds a smoke test to that many updates of the full one-epoch schedule.
+    ``prepared_data`` replaces the Harrier store plan with a published LM data manifest. A manifest
+    defines no epoch, so ``updates`` is then required and sets the optimizer horizon and decay; the
+    mixture clock starts at ``start_step``.
     ``checkpoint_root`` puts every checkpoint, permanent ones included, below one lifecycle-managed prefix.
     ``checkpoints`` selects periodic saves, a single final save, or training without checkpoint writes.
     ``eval_every`` counts absolute steps, so the first eval lands on the first multiple after ``start_step``;
     the trainer's first-step eval never fires on a restored run. ``capacity_factor`` replaces the hero's routed
-    expert capacity; with a frozen bias, SFT data overflows the hero's 1.5. ``expert_placement`` renumbers the
+    expert capacity; with a frozen bias, SFT data overflows the hero's 1.5. ``shadow_experts`` takes each EP
+    group's most-loaded experts out of that capacity. ``expert_placement`` renumbers the
     routed experts of ``initialize_from`` so each capacity block carries a similar load.
     """
     allocation = sft_resources(dp_racks)
+    if (prepared_data is None) != (updates is None):
+        raise ValueError("prepared_data and updates must be set together")
+    if prepared_data is not None and replay_fraction != 0:
+        raise ValueError("prepared_data carries its own mixture, so replay_fraction must be 0")
+    if prepared_data is not None and prepared_data.tokenizer != SFT_TOKENIZER:
+        raise ValueError("prepared_data.tokenizer must match the Mochi SFT tokenizer")
     if muon_lr <= 0 or adam_lr <= 0:
         raise ValueError("learning rates must be positive")
     if expert_placement is not None and not expert_placement.permutes(initialize_from):
         raise ValueError(f"the expert placement permutes {expert_placement.source_checkpoint}, not {initialize_from}")
     if capacity_factor <= 0:
         raise ValueError(f"capacity_factor must be positive, got {capacity_factor}")
-    model = sft_model_config(capacity_factor)
+    model = sft_model_config(capacity_factor, shadow_experts)
     context_axis_size = HERO_CONTEXT_AXIS_SIZE
     expert_axis_size = hero_expert_axis_size(context_axis_size)
     if expert_placement is not None:
@@ -375,12 +436,18 @@ def build_sft_run(
             num_layers=model.num_layers, num_experts=model.num_experts, expert_axis_size=expert_axis_size
         )
     batch_size = hero_rack_batch_size(model.max_seq_len) * dp_racks
-    stores = load_sft_stores()
-    plan = plan_sft_mixture(stores, batch_size=batch_size, replay_fraction=replay_fraction)
-    num_train_steps = start_step + plan.steps
+    if prepared_data is None:
+        stores = load_sft_stores()
+        plan = plan_sft_mixture(stores, batch_size=batch_size, replay_fraction=replay_fraction)
+        updates = plan.steps
+        decay_steps = plan.decay_steps
+    else:
+        assert updates is not None
+        decay_steps = _sft_decay_steps(updates)
+    num_train_steps = start_step + updates
     stop_step = num_train_steps if stop_after_steps is None else start_step + stop_after_steps
     if stop_step > num_train_steps:
-        raise ValueError(f"stop_after_steps={stop_after_steps} is past the {plan.steps}-step epoch")
+        raise ValueError(f"stop_after_steps={stop_after_steps} is past the {updates}-step epoch")
 
     # The restored optimizer state comes from the hero's pretraining recipe, which fixes beta2 and epsilon.
     _, pretrain_optimizer = build_hero_configs(
@@ -392,7 +459,7 @@ def build_sft_run(
         learning_rate=muon_lr,
         adam_lr=adam_lr,
         warmup=0,
-        decay=plan.decay_steps,
+        decay=decay_steps,
         min_lr_ratio=SFT_MIN_LR_RATIO,
         weight_decay=0.0,
         gate_router_weight_decay=0.0,
@@ -425,18 +492,20 @@ def build_sft_run(
     train_resources = allocation if resources is None else resources
     name = f"grug/{run_id}"
     version = resolve_version(name, version)
-    validation = validation_datasets() if eval_every > 0 else []
-    length_statistics = harrier_length_statistics()
+    if prepared_data is None:
+        validation = validation_datasets() if eval_every > 0 else []
+        length_statistics = harrier_length_statistics()
+        data_deps = (HARRIER_MIX_2026_08_18_STORE, length_statistics, *validation)
+    else:
+        data_deps = (prepared_data.step,)
     logger.info(
-        "Hero SFT %s: %d updates of %d sequences, %d blocks of %d, replay %.4f, decay over the last %d updates, "
+        "Hero SFT %s: %d updates of %d sequences, data %s, decay over the last %d updates, "
         "router bias %s, capacity factor %g",
         run_id,
-        plan.steps,
-        plan.batch_size,
-        plan.num_blocks,
-        plan.block_size,
-        plan.replay_fraction,
-        plan.decay_steps,
+        updates,
+        batch_size,
+        prepared_data.step.name if prepared_data is not None else str(SFT_STORES_MANIFEST),
+        decay_steps,
         router_bias_mode.value,
         capacity_factor,
     )
@@ -505,18 +574,22 @@ def build_sft_run(
             ),
             context_axis_size=context_axis_size,
         )
-        replay = harrier_long_context_data_config(
-            ctx=ctx,
-            start_step=0,
-            max_seq_len=model.max_seq_len,
-            validation=[],
-            stats_path=ctx.artifact_path(length_statistics),
-        )
-        data = sft_data_config(
-            stores, plan, start_step=start_step, replay=replay, validation=validation_components(ctx, validation)
-        )
+        if prepared_data is None:
+            replay = harrier_long_context_data_config(
+                ctx=ctx,
+                start_step=0,
+                max_seq_len=model.max_seq_len,
+                validation=[],
+                stats_path=ctx.artifact_path(length_statistics),
+            )
+            data = sft_data_config(
+                stores, plan, start_step=start_step, replay=replay, validation=validation_components(ctx, validation)
+            )
+        else:
+            data = _prepared_data_config(ctx, prepared_data, start_step)
         return GrugRunConfig(
             model=model,
+            termination_grace_seconds=None if ctx.is_fingerprint else HERO_TERMINATION_GRACE_SECONDS,
             data=data,
             resources=ctx.runtime_arg("train_resources"),
             tensorstore_cache_bytes=HERO_TENSORSTORE_CACHE_BYTES,
@@ -531,7 +604,7 @@ def build_sft_run(
                     compute_bpb=True,
                     dropless_eval=True,
                 )
-                if validation
+                if eval_every > 0
                 else None
             ),
             stop_after_steps=stop_step,
@@ -544,7 +617,7 @@ def build_sft_run(
         artifact_type=HeroThroughputResult,
         run=run_grug,
         build_config=build_config,
-        deps=(HARRIER_MIX_2026_08_18_STORE, length_statistics, *validation),
+        deps=data_deps,
         runtime_args={"train_resources": train_resources},
     )
 
@@ -609,7 +682,15 @@ def _grad_norm(value: str) -> float | None:
     default=SFT_CAPACITY_FACTOR,
     show_default=True,
     help=f"Routed expert capacity per shard as a multiple of the even share; the hero trained at "
-    f"{HERO_MODEL_CONFIG.capacity_factor:g}. The default is the highest that fits in HBM.",
+    f"{HERO_MODEL_CONFIG.capacity_factor:g}. The default leaves HBM for the shadow buffer.",
+)
+@click.option(
+    "--shadow-count",
+    type=click.IntRange(min=0),
+    default=SFT_SHADOW_EXPERTS.count,
+    show_default=True,
+    help=f"Most-loaded experts per EP group computed outside the all-to-all, with "
+    f"{SFT_SHADOW_EXPERTS.rows_per_token:g} rows per token; 0 sends every assignment through the transport.",
 )
 @click.option(
     "--eval-every",
@@ -642,6 +723,7 @@ def main(
     stop_after_steps: int | None,
     router_bias: str,
     capacity_factor: float,
+    shadow_count: int,
     eval_every: int,
     checkpoint_root: str | None,
     expert_placement_path: Path | None,
@@ -657,6 +739,7 @@ def main(
         dp_racks=dp_racks,
         router_bias_mode=RouterBiasMode(router_bias),
         capacity_factor=capacity_factor,
+        shadow_experts=(dataclasses.replace(SFT_SHADOW_EXPERTS, count=shadow_count) if shadow_count > 0 else None),
         stop_after_steps=stop_after_steps,
         eval_every=eval_every,
         checkpoint_root=checkpoint_root,

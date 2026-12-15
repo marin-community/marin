@@ -2,7 +2,7 @@
 
 Iris delivers entries in `EnvironmentSpec.secrets` as read-only files. By default,
 the submitting client includes its current rigging secrets bundle and available
-`HF_TOKEN`, `WANDB_API_KEY`, `CW_KEY_ID` and `CW_KEY_SECRET` defaults, using file-first lookup with environment
+`HF_TOKEN` and `WANDB_API_KEY` defaults, using file-first lookup with environment
 fallback. Explicit secrets or environment entries take precedence.
 `SecretBehavior.ISOLATE` sends only explicitly supplied secrets.
 Iris supplies no cluster default application credentials. Ordinary `env_vars`,
@@ -10,7 +10,21 @@ CLI `-e` values and cluster `defaults.task_env` retain environment delivery.
 
 ## Submit and read secrets
 
-Use the default HF/W&B/CoreWeave forwarding, or pass other credentials explicitly:
+Keep one file per credential in `/run/rigging/secrets` on the submitting machine,
+or set `RIGGING_SECRETS_DIR` to another dedicated directory. Iris uses each
+filename as the secret name and forwards every named file there to ordinary jobs.
+You can replace one key at a time and use it without exporting its value in
+your shell.
+
+To give a job a single application credential, keep its file outside the shared
+directory and pass its path at submission. The job receives it as
+`/run/rigging/secrets/SERVICE_KEY`.
+
+```bash
+iris job run --secret-behavior isolate --secret SERVICE_KEY file:/path/to/service-key -- python app.py
+```
+
+In Python, pass explicit credentials through `EnvironmentSpec.secrets`.
 
 ```python
 from iris.cluster.types import EnvironmentSpec
@@ -33,9 +47,14 @@ reading its value. `list_secret_names()` lists mounted names without reading
 values; it excludes Kubernetes projection metadata and does not guess which
 environment variables contain secrets.
 If only an environment value exists, `secret_path` still returns the prospective
-file path; it does not create a file. The CLI also supports source references without putting values in argv:
-`iris job run --secret SERVICE_KEY env:SERVICE_KEY -- python app.py`.
-Repeat `--secret NAME SOURCE` for other credentials; `-e` supplies environment values.
+file path; it does not create a file.
+
+The submitting client checks the job's environment and secrets before sending them.
+The controller repeats the check before storing the job.
+Both reject classic GitHub PATs in secrets and environment variables.
+Use a fine-grained token or a GitHub App instead.
+Credential env names such as `*_API_KEY` and recognizable token values are rejected in
+job env vars and cluster task env. File locations such as `HF_TOKEN_PATH` belong in env vars.
 
 Fray exposes the same explicit `secrets` map through `create_environment` and
 `EnvironmentConfig` for its Iris backend. Fray's in-process `LocalClient` runs
@@ -68,26 +87,94 @@ inherit neither parent `env_vars` nor secrets. A sandbox always receives only
 its own explicit secrets, even with `INHERIT`, and no cluster credentials. See
 [container profiles](container-profiles.md).
 
-## Source references
+## OpenBao secret references
 
-Rigging also resolves explicit source references:
+On Kubernetes clusters configured with OpenBao workload identity, tasks can fetch
+secrets directly from OpenBao at startup without storing plaintext secret values
+in Iris job state.
 
-```python
-from rigging.secrets import resolve_secret_spec
+Store personal credentials under `secret/tasks/users/<email>/<name>` using the
+OpenBao CLI:
 
-credential = resolve_secret_spec((
-    "file:/private/service-key",
-    "env:SERVICE_KEY",
-    "gcp-secret://projects/example/secrets/service-key/versions/1",
-)).value
+```bash
+export BAO_ADDR=https://openbao.oa.dev
+bao login -method=oidc -role=human-s3
+bao kv put secret/tasks/users/<your-email>/hf HF_TOKEN=hf_...
 ```
 
-Lists select the first present source. Missing env variables, missing files and
-cloud NOT_FOUND responses advance to the next reference. Denied, unreachable,
-unreadable or malformed sources fail immediately. An empty source is present.
+Reference personal or shared team secrets when submitting a job:
+
+```bash
+iris job run \
+  --secret-behavior isolate \
+  --secret-ref secret/tasks/users/me/hf \
+  --secret-ref secret/tasks/teams/research/wandb \
+  -- python app.py
+```
+
+Pass `--secret-behavior isolate` on root jobs if you do not want local
+`HF_TOKEN`/`WANDB_API_KEY` environment variables or mounted files forwarded as
+plaintext alongside your OpenBao refs.
+
+In Python, pass `EnvironmentSpec(secret_refs=("secret/tasks/users/me/hf",))`.
+The controller expands `secret/tasks/users/me/...` to the submitting user's
+namespace, checks ownership and team membership, and inherits parent references
+onto non-sandbox children unless `SecretBehavior.ISOLATE` is set. Fetched keys
+are recorded in `.openbao-secret-names` so `INHERIT` children never copy fetched
+OpenBao values back into plaintext `environment.secrets`; children re-fetch from
+OpenBao via their inherited `secret_refs`. Fetched keys are merged with any
+inline or brokered storage credentials and delivered as read-only files under
+`/run/rigging/secrets`. OpenBao secret references require the Kubernetes
+backend, a non-sandbox profile, and `CLUSTER` or `ALLOWLIST` egress.
+
+The OpenBao access boundary for a non-sandbox task is **the submitting user**
+(`secret/tasks/users/<email>/*` plus the user's admitted team groups), not the
+individual `secret_refs` listed on one job: the main container holds the same
+`IRIS_TASK_TOKEN` as `fetch-secrets` and can call `MintOpenBaoToken` or launch a
+child job naming other paths under `secret/tasks/users/me/*`. Inference serving
+jobs isolate child workers from ambient parent secrets; pass explicit
+`--secret-ref` (or `EnvironmentConfig(secret_refs=...)`) for credentials such as
+`HF_TOKEN` that inference workers need.
+
+To enable OpenBao task secrets on a Kubernetes cluster, set `auth.openbao_api_addr`
+and explicit team membership patterns in `auth.secret_group_members`:
+
+```yaml
+auth:
+  openbao_api_addr: https://openbao.oa.dev
+  secret_group_members:
+    research:
+      - "*@openathena.ai"
+```
+
+Smoke and CI clusters declared under `smokeClusters` in `infra/openbao-config`
+(such as `cw-us-west-04a`) are isolated from production secrets: their OpenBao
+JWT mount grants read access only to `secret/tasks/users/<email>/smoke/*` and
+the `smoke` team group (`secret/tasks/teams/smoke/*`), never production user
+secrets or `secret/tasks/teams/research/*`. Store smoke-test credentials under
+`secret/tasks/users/<your-email>/smoke/<name>` and reference them as
+`secret/tasks/users/me/smoke/<name>`.
+
+## Source references
+
+OpenBao on the CoreWeave control plane (`openbao.oa.dev`) is Marin's canonical
+secret store; see
+[infra/control-plane/README.md](../../../infra/control-plane/README.md) for
+cluster setup, Vault Secrets Operator (VSO) sync, and authentication. Store and
+read infrastructure secrets with the OpenBao CLI (`bao kv put secret/<path>
+KEY=VALUE` / `bao kv get -field=KEY secret/<path>`); VSO syncs them into
+Kubernetes Secrets mounted as files (for example,
+`file:/run/rigging/secrets/IRIS_SIGNING_KEY`).
+
+In a configuration file, `secret:NAME` looks for the named file in the Rigging
+secrets directory, then the local environment. `file:/path` reads a specific
+file. `env:NAME` reads only the local environment.
+
+Lists select the first present source. Missing environment variables and files
+advance to the next reference. Unreadable or malformed sources fail immediately.
+An empty source is present.
 The result's `.source` identifies the selected reference; `.value` contains the
-credential and is excluded from its representation. Cloud sources require
-`marin-rigging[secrets]` and access to the referenced version.
+credential and is excluded from its representation.
 If every reference is absent, resolution raises `SecretResolutionError`.
 
 Kubernetes Secrets and CSI providers can supply files using the same named
@@ -108,23 +195,51 @@ native W&B login remain available.
 Rigging's S3 clients read named AWS credentials or an explicitly configured
 fsspec credential set. Credentials remain together as one provider's key,
 secret and optional token. Custom consumers must read rigging or receive a
-credential explicitly. Supplying a value in `env_vars` keeps it in the process
-environment even if its name looks sensitive.
+credential explicitly.
 The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
-CoreWeave tasks require the submitter's complete `CW_KEY_ID`/`CW_KEY_SECRET`
-pair. Rigging prepares a native AWS credentials file alongside the named files;
-Iris sets `AWS_SHARED_CREDENTIALS_FILE` so boto3, TensorStore and other native
-clients use the submitted pair. Explicit CW environment entries retain their
-precedence and supply the same file. The output uploader receives only that
-storage file, through a separate projection of the attempt Secret. Tasks never
-mount the operator's storage Secret.
+
+### CoreWeave storage keys
+
+When you configure `auth.storage_credentials_broker`, the controller removes
+the caller's `CW_KEY_ID` and `CW_KEY_SECRET`. It uses OpenBao OIDC to get a
+temporary CoreWeave key for each non-sandbox job, including child jobs.
+A spoke with a broker gets its own key when it accepts a job from the hub.
+
+On Kubernetes, the task container renews its key if the controller has a
+broker and the task has an attempt token and `CLUSTER` or `ALLOWLIST` egress.
+The task image must supply `python3`. Before setup, a background process
+writes the launch key and its expiration to a memory-backed volume. If the
+launch key expired in the queue, the task waits for a new key.
+
+For a 12-hour key, the process requests a new key 30 to 35 minutes before
+expiration. It calls `MintStorageCredentials` with `IRIS_TASK_TOKEN`. The
+controller verifies the active attempt and uses the original submitter's
+storage role. The controller can process 16 renewal requests at a time.
+If all 16 workers are busy, it returns HTTP 429. Each task retries temporary
+failures and keeps its last key until a new key is available. An authorization
+failure stops renewal.
+
+When a child job inherits a CoreWeave key, it also gets the expiration
+and session token, if present. A controller with a broker replaces all
+these values with the child's own credentials.
+
+Iris sets `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` to a read-only
+profile with virtual-hosted S3 addressing. The AWS SDK reads the current
+key through `credential_process`. New Polars scans use the SDK credentials.
+A scan keeps its initial key.
+
+The output uploader has read-only access to the same key and profile.
+Only the task receives the task token. Renewal stops when the task exits.
+If the last key expires before the upload finishes, the upload can fail.
+
+VM tasks and Kubernetes tasks without renewal keep the launch key.
+Clients that read `CW_KEY_ID` and `CW_KEY_SECRET` directly also keep that key.
 
 Supply complete pairs when overriding generic AWS credentials. Named AWS
 secrets override storage credentials for rigging clients;
 native boto3 clients continue using `AWS_SHARED_CREDENTIALS_FILE` unless the
-application configures them explicitly. AWS values in `env_vars` override the
-native file for both clients.
+application configures them explicitly.
 
 ## Runtime and persistence
 
@@ -138,7 +253,7 @@ a development backend, without container isolation.
 Kubernetes creates an attempt Secret owned by the Pod. The task mounts it
 read-only with mode `0440` and a supplemental group. A required volume prevents
 startup before the Secret exists. Init containers and sidecars do not mount
-application secrets. The output uploader mounts only the derived storage file.
+application secrets. The output uploader mounts only the storage profile and key.
 Pod garbage collection and Iris cleanup remove the Secret.
 
 Secret values still travel through authenticated job RPCs and remain in the
@@ -158,20 +273,16 @@ CI bootstraps these objects in `iris-ci`. Before the first IaC apply on
 [Pulumi import procedure](https://github.com/marin-community/marin/blob/main/infra/pulumi/README.md#adopting-live-resources).
 The other CoreWeave stacks create them normally. No GCP IAM changes are needed.
 
-Deploy updated controller, worker and task images. For GCP workers, use
-`iris --config <cluster.yaml> controller worker-restart`; see
-[Iris operations](../OPS.md) for deployment commands. Existing running containers
+Deploy updated controller, worker and task images; see
+[Iris operations](../OPS.md) for deployment and restart commands. Existing running containers
 keep their original environment. No HF/W&B cloud resources or grants are needed
 unless an application chooses a cloud reference.
 
 Remove `defaults.inject_env` and any former `defaults.secrets` or worker secret
-source configuration. HF/W&B/CoreWeave credentials are forwarded from the user's client;
-pass other application credentials in the root submission. Each submitting
-client forwards its current bundle unless isolated. Operator object-storage
+source configuration. The client forwards its current application secret files unless isolated. Operator object-storage
 credentials remain in an infrastructure-only read-only mount for the controller
-and storage health agents. Tasks and their output uploaders use the submitter's
-credentials. Resume legacy jobs with personal CoreWeave keys and resubmit queued
-jobs lacking them before rollout; existing submitted values are not refreshed.
+and storage health agents. On the Marin hub, tasks and their uploaders receive temporary storage credentials
+issued for the submitting user.
 Controller auth source references remain in
 `auth.signing_key` and `auth.principal_directory`; Kubernetes deployment resolves
 them into a controller-only Secret and renders file references.

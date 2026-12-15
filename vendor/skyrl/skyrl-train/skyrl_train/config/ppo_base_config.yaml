@@ -184,6 +184,7 @@ trainer:
     loss_reduction: "token_mean"
     grpo_norm_by_std: true
     rloo_n_filter_zero_reward_groups: true
+    rloo_clamp_all_fail_positive_advantage: false
     gamma: 1.0
     eps_clip_low: 0.2
     eps_clip_high: 0.2
@@ -226,10 +227,13 @@ trainer:
   rollout_buffer:
     # How many steps the generating policy may lag the step that trains on its group. colocate_all requires 0.
     max_staleness_steps: 0
+    # Maximum outstanding prompt groups in units of training batches, including the current batch.
+    # Defaults to max_staleness_steps + 1. A smaller window lets late rolling groups keep their original deadline.
+    dispatch_batches: null
     # How committed groups form batches when max_staleness_steps > 0. full_batch trains each step on exactly the
     # groups leased for it, waiting for the slowest, so training never favors rollouts that finish quickly. rolling
-    # fills each batch in commit order and regenerates groups that miss the staleness window, so a slow rollout never
-    # blocks training, but quick rollouts train more often and at lower staleness.
+    # fills slots in commit order within each family when groups_per_family is set, or across the whole batch
+    # otherwise. This favors quick rollouts. The loader retries prompts that miss the staleness window.
     batch_policy: full_batch
     # How many times in a row rolling regenerates a prompt whose group missed the staleness window; after that the
     # prompt waits until the prompt order offers it again.
@@ -238,8 +242,11 @@ trainer:
     # prompt may produce before it sits out 10 training steps. Each pool keeps enough eligible prompts to fill its
     # open batches and one spare.
     max_unusable_groups: 3
-    # Cap on prompt groups generating at once. Iris defaults to 1.5 training batches, rounded up.
-    # Elsewhere null bounds generation only by staleness.
+    # group frees capacity on commit. completion starts a prompt when a full group's worth of responses
+    # have finished across any prompts. Both train only complete groups.
+    refill: group
+    # Generation capacity in prompt groups. Iris defaults to 1.5 training batches, rounded up.
+    # Elsewhere null bounds generation only by the dispatch window.
     max_in_flight: null
     # Directory, usually an S3 prefix, that holds each trainable group as its own object; a checkpoint then
     # records URIs instead of copying groups. Nothing deletes the objects, so use an expiring prefix. null keeps
@@ -450,8 +457,15 @@ generator:
 
   eval_n_samples_per_prompt: 1
 
+  loop_judge:
+    enabled: false
+    penalty: 1.0
+    # Terminal-reward floor for judged failed rows; 0 disables the floor.
+    reward_floor: -2.0
+    max_concurrent: 4
+    trace_root: ""
   trajectory_reward_shaping:
-    schema_version: 2
+    schema_version: 3
     enabled: false
     loop:
       max_period_tokens: 64
@@ -459,6 +473,22 @@ generator:
       minimum_occurrences: 4
       advantage_penalty_per_token: 0.0
       max_advantage_penalty: 0.2
+      # Outcome-gated trajectory charge when the loop-detector family fires on a
+      # failed final row. The family detects near-duplicate action chains, action
+      # cycles, a non-anchored periodic token run in the family window, and
+      # n-gram degeneration. The acting turns are derived from evidence_messages.
+      penalty: 0.0
+      family:
+        # The family's own periodic-run rule, independent of the token-credit tail window above.
+        periodic_max_period_tokens: 512
+        periodic_tail_tokens: 4096
+        periodic_minimum_occurrences: 4
+        ngram: 8
+        ngram_ratio_threshold: 0.5
+        ngram_min_tokens: 64
+        near_dup_jaccard: 0.8
+        near_dup_window: 8
+        near_dup_chain: 3
     passthrough:
       # Subtract from optimization reward for terminal exceptions classified as PASSTHROUGH.
       penalty: 0.0
@@ -480,6 +510,7 @@ generator:
       # where each span goes wrong, or charges the reward when a violation has no such token.
       target: rollout
 
+  # Sampled export for static preference pairs.
   trajectory_retention:
     enabled: true
     output_path: ${trainer.export_path}/training_trajectories
@@ -502,7 +533,6 @@ generator:
     required: false
     publish_timeout_seconds: 120
     shutdown_timeout_seconds: 30
-    redact_fields: []
     model_path: ${trainer.policy.model.path}
     model_source_identity: ${trainer.policy.model.source_identity}
     # Evaluation-only runs have no optimizer step; retain the bound checkpoint provenance.

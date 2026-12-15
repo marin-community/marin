@@ -47,7 +47,6 @@ def judged_corpus(tmp_path, monkeypatch):
         lambda file: write_simpleqa(file, reference["rows"]),
         tmp_path,
         monkeypatch,
-        len(reference["rows"]),
     )
     return reference, cases
 
@@ -152,7 +151,7 @@ def test_simpleqa_verified_publishes_bare_question_and_judges_only_the_final_ans
                 dict(zip(fields, ("3", "Who wrote it?", "Ada", "Art", "Person", "False", "False", "u"), strict=True))
             )
 
-    (case,) = published_cases(simpleqa_verified_source(thinking=False), write_rows, tmp_path, monkeypatch, 1)
+    (case,) = published_cases(simpleqa_verified_source(thinking=False), write_rows, tmp_path, monkeypatch)
     assert conversation_messages(case.task.context.events) == [{"role": "user", "content": "Who wrote it?"}]
     assert case.item.operation.response_selection == "final_only"
     assert case.item.groups == {"source_index": "0"}
@@ -187,7 +186,7 @@ def test_multichallenge_replays_history_and_passes_on_the_expected_verdict(
         pq.write_table(pa.Table.from_pylist([row]), file)
 
     (source,) = multichallenge_sources()
-    (case,) = published_cases(source, write_rows, tmp_path, monkeypatch, 1)
+    (case,) = published_cases(source, write_rows, tmp_path, monkeypatch)
     assert conversation_messages(case.task.context.events) == [
         {"role": role, "content": content}
         for role, content in zip(conversation["role"], conversation["content"], strict=True)
@@ -225,7 +224,7 @@ def test_physics_verified_drops_figure_rows_and_judges_each_labelled_answer(tmp_
         file.write_text("".join(json.dumps(item) + "\n" for item in (row, figure_row)))
 
     [source] = evaluation_benchmarks()["physics-verified"].resolve()
-    (case,) = published_cases(source, write_rows, tmp_path, monkeypatch, 1)
+    (case,) = published_cases(source, write_rows, tmp_path, monkeypatch)
     _, user = conversation_messages(case.task.context.events)
     assert user == {"role": "user", "content": "(a) Find f. (b) Find n."}
     state, connection = judge_http

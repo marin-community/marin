@@ -1,0 +1,308 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# CoreWeave cw-us-east-02a deployment for Marin Grafana (namespace: grafana).
+# Namespace and Kubernetes NetworkPolicies live in infra/control-plane/substrate.py.
+# The CiliumNetworkPolicy at the end of this file is the egress allowlist.
+# Storage uses an emptyDir mounted at GF_PATHS_DATA (/var/lib/grafana-data) so
+# SQLite never runs on NFS (shared-vast) and /var/lib/grafana/plugins stays
+# visible from the image.
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: grafana
+      namespace: grafana
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultAuth
+    metadata:
+      name: grafana-auth
+      namespace: grafana
+    spec:
+      vaultConnectionRef: openbao/default
+      method: kubernetes
+      mount: kubernetes
+      kubernetes:
+        role: grafana
+        serviceAccount: grafana
+        audiences:
+          - vault
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-iris-cf-access
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/iris-cf-access
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-iris-cf-access
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-finelog
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/finelog
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-finelog
+    # CoreWeave token with only the read role. The bridge reads the k8s APIs with it.
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-cw-read-token
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/cw-read-token
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-cw-read-token
+    # CoreWeave token with the Observability Viewer role, for the Prometheus datasource.
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-coreweave-observe
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/coreweave-observe
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-coreweave-observe
+    # Slack bot token for the Slack contact points. This secret is optional
+    # (see entrypoint.sh).
+  - apiVersion: secrets.hashicorp.com/v1beta1
+    kind: VaultStaticSecret
+    metadata:
+      name: grafana-slack-alerts
+      namespace: grafana
+    spec:
+      vaultAuthRef: grafana-auth
+      mount: secret
+      type: kv-v2
+      path: grafana/slack-alerts
+      refreshAfter: 5m
+      destination:
+        create: true
+        name: grafana-slack-alerts
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: grafana
+      namespace: grafana
+      labels:
+        app: grafana
+        marin.oa.dev/plane: control-plane
+    spec:
+      replicas: 1
+      strategy:
+        type: Recreate
+      selector:
+        matchLabels:
+          app: grafana
+      template:
+        metadata:
+          labels:
+            app: grafana
+            marin.oa.dev/plane: control-plane
+        spec:
+          serviceAccountName: grafana
+          automountServiceAccountToken: false
+          nodeSelector:
+            marin.oa.dev/control-plane: "true"
+          tolerations:
+            - key: marin.oa.dev/control-plane
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+          securityContext:
+            fsGroup: 472
+          terminationGracePeriodSeconds: 30
+          containers:
+            - name: grafana
+              image: ghcr.io/marin-community/grafana:cw-cutover-amd64@sha256:baa288dcfda2dae7c05f85eaaafc9b70005e8eed1e757f9793ea90905124864e
+              imagePullPolicy: IfNotPresent
+              ports:
+                - name: http
+                  containerPort: 8080
+                  protocol: TCP
+              env:
+                - name: PORT
+                  value: "8080"
+                - name: GF_PATHS_DATA
+                  value: /var/lib/grafana-data
+                - name: GF_PATHS_PLUGINS
+                  value: /var/lib/grafana/plugins
+                - name: GF_SERVER_ROOT_URL
+                  value: https://grafana.oa.dev
+                - name: GF_AUTH_PROXY_HEADER_NAME
+                  value: Cf-Access-Authenticated-User-Email
+                - name: GF_AUTH_PROXY_HEADER_PROPERTY
+                  value: email
+                - name: MARIN_FINELOG_URL
+                  value: http://finelog-marin-hub.finelog-hub.svc.cluster.local:10001
+                - name: MARIN_IRIS_URL
+                  value: https://iris.oa.dev
+                - name: CF_ACCESS_CLIENT_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-iris-cf-access
+                      key: CF_ACCESS_CLIENT_ID
+                - name: CF_ACCESS_CLIENT_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-iris-cf-access
+                      key: CF_ACCESS_CLIENT_SECRET
+                - name: FINELOG_SIGNING_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-finelog
+                      key: FINELOG_SIGNING_KEY
+                - name: FINELOG_SIGNING_ISSUER
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-finelog
+                      key: FINELOG_SIGNING_ISSUER
+                - name: CW_READ_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-cw-read-token
+                      key: CW_READ_TOKEN
+                - name: COREWEAVE_OBSERVE_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-coreweave-observe
+                      key: COREWEAVE_OBSERVE_TOKEN
+                - name: SLACK_ALERTS_BOT_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: grafana-slack-alerts
+                      key: SLACK_ALERTS_BOT_TOKEN
+                      optional: true
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 2Gi
+                limits:
+                  cpu: "2"
+                  memory: 4Gi
+              readinessProbe:
+                httpGet:
+                  path: /api/health
+                  port: http
+                initialDelaySeconds: 10
+                periodSeconds: 10
+              livenessProbe:
+                httpGet:
+                  path: /api/health
+                  port: http
+                initialDelaySeconds: 30
+                periodSeconds: 20
+              volumeMounts:
+                - name: grafana-data
+                  mountPath: /var/lib/grafana-data
+          volumes:
+            - name: grafana-data
+              emptyDir: {}
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: grafana
+      namespace: grafana
+      labels:
+        app: grafana
+        marin.oa.dev/plane: control-plane
+    spec:
+      type: ClusterIP
+      selector:
+        app: grafana
+      ports:
+        - name: http
+          port: 8080
+          targetPort: http
+          protocol: TCP
+  # Egress allowlist (the same mechanism as
+  # lib/iris/src/iris/cluster/platforms/k8s/egress_allowlist.py). Cilium blocks
+  # all other egress from the Grafana pod. The Cilium DNS proxy gives REFUSED for
+  # names that are not on the list.
+  # - DNS: the cluster.local patterns let each search-domain candidate get to
+  #   CoreDNS. Each depth needs a pattern because "*" matches one label.
+  # - The Finelog hub is in the cluster, so it needs an endpoint rule.
+  #   toFQDNs admits only addresses outside the cluster.
+  # - HTTPS: Iris through Cloudflare, the k8s API servers in K8S_CLUSTERS of
+  #   src/config.py, the CoreWeave Prometheus API, W&B, and Slack.
+  # toFQDNs admits the IP addresses that DNS gives for these names. Cloudflare
+  # also serves other names from some of these addresses.
+  - apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      name: grafana-egress-allowlist
+      namespace: grafana
+      labels:
+        marin.oa.dev/plane: control-plane
+    spec:
+      endpointSelector:
+        matchLabels:
+          app: grafana
+      egress:
+        - toEndpoints:
+            - matchLabels:
+                k8s:io.kubernetes.pod.namespace: kube-system
+          toPorts:
+            - ports:
+                - port: "53"
+                  protocol: ANY
+              rules:
+                dns:
+                  - matchPattern: "*.cluster.local"
+                  - matchPattern: "*.*.cluster.local"
+                  - matchPattern: "*.*.*.cluster.local"
+                  - matchPattern: "*.*.*.*.cluster.local"
+                  - matchPattern: "*.*.*.*.*.cluster.local"
+                  - matchPattern: "*.*.*.*.*.*.cluster.local"
+                  - matchPattern: "*.*.*.*.*.*.*.cluster.local"
+                  - matchName: iris.oa.dev
+                  - matchName: 208261-34513e48.k8s.us-east-02a.coreweave.com
+                  - matchName: 208261-d2cd61ed.k8s.us-east-08a.coreweave.com
+                  - matchName: 208261-6670debc.k8s.rno2a.coreweave.com
+                  - matchName: observe.coreweave.com
+                  - matchName: api.wandb.ai
+                  - matchName: slack.com
+        - toEndpoints:
+            - matchLabels:
+                k8s:io.kubernetes.pod.namespace: finelog-hub
+                k8s:app: finelog-marin-hub
+          toPorts:
+            - ports:
+                - port: "10001"
+                  protocol: TCP
+        - toFQDNs:
+            - matchName: iris.oa.dev
+            - matchName: 208261-34513e48.k8s.us-east-02a.coreweave.com
+            - matchName: 208261-d2cd61ed.k8s.us-east-08a.coreweave.com
+            - matchName: 208261-6670debc.k8s.rno2a.coreweave.com
+            - matchName: observe.coreweave.com
+            - matchName: api.wandb.ai
+            - matchName: slack.com
+          toPorts:
+            - ports:
+                - port: "443"
+                  protocol: TCP

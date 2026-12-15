@@ -25,6 +25,7 @@ from skyrlrecipe.sampling import EvalSamplingParams
 
 from experiments.post_training import rl
 from experiments.post_training.rl_agentic_recipe import (
+    IMAGE_SANDBOX_DEPLOYMENT,
     NO_AGENTIC_TASKS,
     NO_IMAGE_SANDBOX,
     agentic_limits,
@@ -35,7 +36,6 @@ from experiments.post_training.rl_compose import BATCH_SETTINGS
 from experiments.post_training.rl_presets import (
     CHECKPOINT_EVALUATION,
     RL_TRAINING_BASE,
-    SAMPLED_TRAJECTORIES,
     STOP_TOKEN_IDS,
     UPDATE_SECONDS_METRIC,
     Evaluation,
@@ -47,24 +47,23 @@ from experiments.post_training.rl_presets import (
     Recipe,
     Training,
     WindowStatistic,
+    curriculum_preset,
 )
 from experiments.post_training.task_curation.selection import (
     FULL_VALIDATION_FILENAME,
     TRAIN_FILENAME,
     VALIDATION_FILENAME,
 )
+from experiments.post_training.task_sets import task_set_ref
 
 SEED = 20261020
 MODEL_ID = "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
 MODEL_REVISION = "fe666478454e79fe6027a0bab0388d9abd68f51a"
 MODEL_URI = "s3://marin-us-east-02a/models/open-athena--Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
-DEFAULT_SELECTION_VERSION = "2026.11.25.1"
-DEFAULT_EVAL_LITE_NAME = "eval-lite"
-DEFAULT_EVAL_LITE_VERSION = "2026.11.25.1"
 EVAL_REPLY_TOKENS = 8192
 _RENO_CLUSTER = "cw-rno2a"
-_DEFAULT_TASKS = f"snowball-100k@{DEFAULT_SELECTION_VERSION}"
-_DEFAULT_EVAL_LITE = f"{DEFAULT_EVAL_LITE_NAME}@{DEFAULT_EVAL_LITE_VERSION}"
+_DEFAULT_TASKS = task_set_ref("snowball-100k")
+_DEFAULT_EVAL_LITE = task_set_ref("eval-lite", "eval_lite")
 
 _DSPARK = sections.SpeculatorModel(
     source_uri="hf://atutej/dspark_grug-67b-a2b-datakit-sft-dr-doom_datakit-sft-mix_targetgen-warm80k-20261020",
@@ -189,7 +188,7 @@ P40 = Layout(
     host_disk="2TB",
     priority="interactive",
     coordinator_timeout_hours=72,
-    job_timeout_seconds=72 * 3600,
+    job_timeout_seconds=12 * 3600,
 )
 
 E8 = replace(
@@ -358,6 +357,7 @@ _TRAIN_LONG = _snowball(
     owned_keys=_OWNED_KEYS,
     updates=100,
     measured=range(1, 101),
+    budget="about 6 h; about 230 H100-h",
     tasks_input="optional",
     accepts_init=True,
     checkpoint_every=10,
@@ -403,7 +403,6 @@ _AGENTIC_PATCH = RecipePatch(
         sampling_params=sections.SamplingParams(
             temperature=0.7, stop_token_ids=STOP_TOKEN_IDS, skip_special_tokens=False
         ),
-        trajectory_retention=SAMPLED_TRAJECTORIES,
     ),
 )
 
@@ -532,12 +531,35 @@ _PRESETS = (
         data_settings=frozenset(),
     ),
     replace(_TRAIN_LONG, recipe=_PACKED_TRAIN_LONG_RECIPE),
+    replace(
+        _TRAIN_LONG,
+        name="train-long-rno2a",
+        recipe=replace(
+            _PACKED_TRAIN_LONG_RECIPE,
+            layout=replace(_PACKED_TRAIN_LONG_RECIPE.layout, name="p40-rno2a", cluster=_RENO_CLUSTER),
+        ),
+    ),
     _TRAIN_MEDIUM_AGENTIC,
     _TRAIN_LONG_AGENTIC,
+    # 36 * 64 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
+    curriculum_preset(
+        _TRAIN_LONG_AGENTIC.with_updates(36),
+        name="train-long-agentic-curriculum",
+        holdout=200,
+        every=3,
+        window=3,
+    ),
     _TRAIN_MEDIUM_TOOLS,
     replace(
         _TRAIN_LONG,
         name="train-long-checkpoint-eval",
+        # Eleven agentic checkpoint evaluations of about 47 minutes each run inside the training job.
+        recipe=replace(
+            _TRAIN_LONG.recipe,
+            config=_TRAIN_LONG.recipe.config.merge(IMAGE_SANDBOX_DEPLOYMENT),
+            layout=replace(_TRAIN_LONG.recipe.layout, job_timeout_seconds=24 * 3600),
+        ),
+        budget="about 14 h; about 570 H100-h plus Daytona sandboxes",
         checkpoint_evaluation=CHECKPOINT_EVALUATION,
         gaps=(*_TRAIN_LONG.gaps, "agentic-eval-on-daytona"),
     ),

@@ -8,6 +8,7 @@ description: Operate Iris jobs, tasks, clusters, and dev accelerators, including
 Read only the material needed for the request:
 
 - Normal jobs, tasks, scheduling, auth, or CoreWeave: `lib/iris/OPS.md`.
+- Job secrets (OpenBao `--secret-ref` and Rigging): `lib/iris/docs/secrets.md#openbao-secret-references`.
 - Federation: `lib/iris/docs/federation.md`.
 - Continuous job monitoring: [references/monitor-job.md](references/monitor-job.md).
 - Zephyr pipeline babysitting: [references/monitor-zephyr.md](references/monitor-zephyr.md).
@@ -19,6 +20,8 @@ Read only the material needed for the request:
 - Logs or measurements: use `query-finelog`.
 
 Resolve cluster facts from `lib/iris/config/<cluster>.yaml`; do not copy live coordinates from memory.
+
+When you submit a root job, tag it with `--tracking-category`, say what it does with `--description`, and pass the GitHub issue URL with `--tracking-gh-issue` when the job is for an issue; the categories are in [references/job-tags.md](references/job-tags.md).
 
 Use `manage-hero-run` for production lineage, checkpoint retention, and recovery
 decisions; `launch-rl` and `run-ferries` own their recipes. This skill supplies
@@ -44,6 +47,19 @@ uv run iris --cluster=<parent> query \
 ```
 
 Only root jobs federate; their whole tree stays on the peer. Parent `job describe` is the liveness source, while forwarded logs may lag. CoreWeave tasks normally read regional S3 and GCP tasks read GCS.
+
+## Job secrets
+
+When running `iris job run` on CoreWeave, prefer OpenBao secret references with `--secret-behavior isolate` instead of forwarding local plaintext credentials:
+
+```bash
+uv run iris --cluster=marin job run --secret-behavior isolate \
+  --secret-ref secret/tasks/users/me/hf \
+  --secret-ref secret/tasks/teams/research/wandb \
+  -- python app.py
+```
+
+Submitting with `--secret-ref` requires no `bao` CLI or `BAO_TOKEN` on the submitting machine. Non-sandbox child jobs inherit `secret_refs` server-side unless `SecretBehavior.ISOLATE` is set. For inference serving, pass explicit refs (`marin-serve --secret-ref secret/tasks/users/me/hf ...`) because inference isolates workers from ambient parent secrets. Use local `RIGGING_SECRETS_DIR` / `--secret` only for local runs, sandboxes, or non-Kubernetes backends. See `lib/iris/docs/secrets.md#openbao-secret-references`.
 
 ## Temporary outputs
 

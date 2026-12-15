@@ -281,25 +281,22 @@ def _rows(path: str, query: str) -> list[dict] | dict:
                 ("cw-rno2a", "reachable", 8),
             )
         ]
-    if path == "/iris/marin/workers":
-        return [
-            {
-                "region": region,
-                "healthy": healthy,
-                "cpu_millicores": healthy * 96_000,
-                "memory_bytes": healthy * 412_316_860_416,
-                "tpu_chips": chips,
-            }
-            for region, healthy, chips in (("us-east5", 84, 512), ("us-central2", 51, 256), ("cw-us-east", 37, 0))
-        ]
-    if path == "/iris/marin/job_counts":
-        return [
-            {"bucket": "inflight", "state": "running", "count": 43},
-            {"bucket": "last24h", "state": "succeeded", "count": 318},
-            {"bucket": "last24h", "state": "failed", "count": 9},
-        ]
     if path == "/iris/marin/jobs":
         return [{"job": job} for job in ("/alice/llama", "/bob/eval", "/carol/embed", "/ops/loader", "/dave/train")]
+    if path == "/finelog/marin/table_segments":
+        return [
+            {
+                "namespace": namespace,
+                "segment_count": segments,
+                "l0_segment_count": 18,
+                "l1_segment_count": 30,
+                "l2_segment_count": 30,
+                "l3_segment_count": segments - 78,
+                "row_count": segments * 40_000,
+                "byte_size": segments << 22,
+            }
+            for namespace, segments in (("log", 2_780), ("levanter.metrics", 2_132), ("iris.task", 328))
+        ]
     if path == "/finelog/marin/fleet_health":
         return [
             {

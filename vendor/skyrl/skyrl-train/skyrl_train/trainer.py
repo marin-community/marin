@@ -19,6 +19,7 @@ from finestore.rl.run_records import CheckpointReference
 import torch
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
+from skyrlrecipe.rules import static_preference_pairs_requested
 from ray.util.placement_group import PlacementGroup, placement_group
 from skyrl_train.utils.progress import tqdm
 from transformers import AutoTokenizer
@@ -40,7 +41,6 @@ import copy
 from skyrl_train.trajectory_runners.trajectory_processing import (
     concatenate_trajectory_batches,
 )
-from skyrl_train.trajectory_runners.trajectory_retention import make_trajectory_sink
 from skyrl_train.dataset.preprocess import (
     convert_prompts_responses_to_batch_tensors,
 )
@@ -110,13 +110,13 @@ from skyrl_train.checkpoint_listing import (
     best_checkpoint_step,
     cleanup_old_checkpoints,
     extract_step_from_path,
+    list_checkpoint_dirs,
     periodic_checkpoint_steps,
 )
 from skyrl_train.utils.trainer_utils import (
     async_step_metrics,
     run_on_each_node,
     get_node_ids,
-    validate_consistency_for_latest_checkpoint,
     ResumeMode,
     build_eval_dataloader,
 )
@@ -152,7 +152,7 @@ from skyrl_train.hf_export import (
     write_hf_export_request,
 )
 from marinskyrl.checkpoint_paths import POLICY_CHECKPOINT_SUBDIRECTORY, policy_export_path
-from marinskyrl.runtime_options import WeightSyncTransport
+from marinskyrl.runtime_options import RayTeardownOwner, WeightSyncTransport
 from skyrl_train.utils.logging_utils import log_exception_as_text
 from skyrl_train.weight_sync.expert_block.driver import ExpertBlockSync
 from skyrl_train.hf_export_schema import (
@@ -191,6 +191,8 @@ class CheckpointSnapshot:
 
 
 _MODEL_INITIALIZATION_TIMEOUT = 60 * 60
+_RESOURCE_SHUTDOWN_TIMEOUT = 30
+_TRAJECTORY_RUNNER_SHUTDOWN_TIMEOUT = 60
 
 
 def _active_online_eagle_results(results: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -239,6 +241,54 @@ def batch_summary(plan: BatchPlan) -> BatchSummary:
 EVALUATION_TIMER_KEY = "eval"
 
 
+def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None:
+    """Identify the first difference in the inputs and settings that define the rollout cursor."""
+
+    def sources(config: DictConfig) -> list:
+        artifacts = OmegaConf.select(config, "runtime.input_artifacts") or {}
+        paths = OmegaConf.select(config, "data.train_data") or ()
+        return [artifacts.get(path) if isinstance(path, str) else None for path in paths]
+
+    pinned, previous = sources(current), sources(saved)
+    if any(not rows or any(not source or not source[1] for source in rows) for rows in (pinned, previous)):
+        return "no provenance"
+    if pinned != previous:
+        return "data.train_data"
+    pairs = static_preference_pairs_requested(current)
+    if pairs != static_preference_pairs_requested(saved):
+        return "environment.env_class"
+    keys = (
+        "trainer.seed",
+        "data.shuffle",
+        "data.sampling",
+        "trainer.train_batch_size",
+        "generator.n_samples_per_prompt",
+        "trainer.rollout_buffer.groups_per_family",
+        "trainer.step_wise_training",
+        "trainer.max_prompt_length",
+        "trainer.disable_fast_tokenizer",
+        "runtime.tokenizer_source",
+        "generator.chat_template",
+        "generator.chat_template_kwargs",
+        "environment.task_sessions.task_spec",
+    )
+    if pairs:
+        keys += ("data.preference_pair_format", "generator.sampling_params.max_generate_length")
+    for key in keys:
+        value, earlier = OmegaConf.select(current, key), OmegaConf.select(saved, key)
+        if key == "runtime.tokenizer_source" and (not value or not earlier):
+            return "no provenance"
+        if key == "environment.task_sessions.task_spec" and value is not None and earlier is not None:
+            value, earlier = dict(value), dict(earlier)
+            for settings in (value, earlier):
+                settings.pop("by_dataset", None)
+                settings.pop("max_tokens_by_dataset", None)
+                settings.pop("max_turns_by_dataset", None)
+        if value != earlier:
+            return key
+    return None
+
+
 class RayPPOTrainer:
     """The rollout-buffer training loop.
 
@@ -256,6 +306,8 @@ class RayPPOTrainer:
     _training_metrics_enabled: bool = False
     _rollout_spans_enabled: bool = False
 
+    _checkpoint_resume_step: int | None = None
+
     def __init__(
         self,
         cfg: DictConfig,
@@ -270,6 +322,8 @@ class RayPPOTrainer:
         eval_trajectory_runner: TrajectoryRunner | None = None,
         callbacks: Optional[List[TrainerCallback]] = None,
         additional_eval_datasets: Mapping[str, PromptDataset] | None = None,
+        ray_teardown_owner: RayTeardownOwner = RayTeardownOwner.TRAINER,
+        shutdown_watchdog_timeout: int | None = None,
     ):
         self.additional_eval_dataloaders = {
             name: build_eval_dataloader(cfg, dataset) for name, dataset in (additional_eval_datasets or {}).items()
@@ -292,17 +346,6 @@ class RayPPOTrainer:
         self.trajectory_runner = trajectory_runner
         self.eval_trajectory_runner = eval_trajectory_runner or trajectory_runner
         self.trajectory_selector = trajectory_selector_from_config(cfg)
-        self.trajectory_sink = make_trajectory_sink(cfg.generator, tokenizer)
-        self.trajectory_runner.set_trajectory_sink(self.trajectory_sink)
-        self.eval_trajectory_sink = self.trajectory_sink
-        if self.eval_trajectory_runner is not self.trajectory_runner:
-            evaluation_config = OmegaConf.create(OmegaConf.to_container(cfg.generator, resolve=True))
-            if evaluation_config.trajectory_retention.enabled:
-                evaluation_config.trajectory_retention.output_path = join_resource_path(
-                    evaluation_config.trajectory_retention.output_path, "validation"
-                )
-            self.eval_trajectory_sink = make_trajectory_sink(evaluation_config, tokenizer)
-            self.eval_trajectory_runner.set_trajectory_sink(self.eval_trajectory_sink)
         self.total_training_steps = None
         self._configure_training_schedule()
 
@@ -317,7 +360,9 @@ class RayPPOTrainer:
         self.evaluation_wall_time = 0.0
         self._checkpoint_save_failures = 0.0
         self._ftpo_stopped = False
-        self._shutdown_complete = False
+        self._shutdown_started = False
+        self._shutdown_watchdog_timeout = shutdown_watchdog_timeout
+        self._ray_teardown_owner = ray_teardown_owner
         self._restored_rollout_state: TrainingContextState | None = None
         self.global_step = 0
         self.loaded_checkpoint_path: str | None = None
@@ -423,6 +468,7 @@ class RayPPOTrainer:
             is_epoch_end=(self.global_step % num_steps_per_epoch == 0) if num_steps_per_epoch > 0 else False,
             metrics=dict(self.all_metrics),
             timings=timings,
+            checkpoint_resume_step=self._checkpoint_resume_step,
         )
 
     def _get_ref_update_callback(self) -> Optional[RefModelUpdateCallback]:
@@ -442,7 +488,7 @@ class RayPPOTrainer:
     ) -> Dict[str, float]:
         """Evaluate the current policy with a named dataset and sampling profile."""
         profile = profile or EvaluationProfile()
-        cfg = evaluation_profile_config(self.cfg, profile, val_set_name)
+        cfg = evaluation_profile_config(self.cfg, profile)
         dataloader = (
             self.additional_eval_dataloaders[val_set_name] if profile.data_files is not None else self.eval_dataloader
         )
@@ -455,10 +501,8 @@ class RayPPOTrainer:
                 cfg=cfg,
                 global_step=self.global_step,
                 tokenizer=self.tokenizer,
-                trajectory_sink=self.eval_trajectory_sink,
                 val_set_name=val_set_name,
                 evaluation_pool=pool,
-                records_export_root=str(self.cfg.trainer.export_path),
             )
 
     # ------------------------------------------------------------------
@@ -532,69 +576,77 @@ class RayPPOTrainer:
                 logger.info(f"Killed {n_killed} inference engine actor(s)")
 
     async def _teardown(self) -> None:
-        """Release trainer resources within cooperative and process deadlines.
-
-        Cleanup errors remain warnings so teardown can continue.
-        """
-        # Teacher cleanup can block or resist cancellation. Arm the process guard
-        # before any teardown awaits, including executor shutdown after asyncio.run.
-        self._start_exit_watchdog()
-        if self._expert_block_sync is not None:
-            await self._guarded_async(
-                self._expert_block_sync.close(),
-                timeout=30,
-                label="Expert-block weight sync shutdown",
-            )
-        if self._distillation_runtime is not None:
-            await self._guarded_async(self._distillation_runtime.close(), timeout=30, label="Teacher oracle shutdown")
-        if self.inference_engine_client is not None:
-            self._guarded_sync(
-                self.inference_engine_client.shutdown_http_endpoint,
-                label="HTTP endpoint shutdown",
-            )
-        await self._guarded_async(
-            self.trajectory_runner.shutdown(),
-            timeout=60,
-            label="Trajectory runner shutdown",
-        )
+        """Stop rollout workers before tearing down the model workers."""
+        self._guarded_sync(self.inference_engine_client.shutdown_http_endpoint, label="HTTP endpoint shutdown")
+        runners = [(self.trajectory_runner, "Trajectory runner shutdown")]
         if self.eval_trajectory_runner is not self.trajectory_runner:
-            await self._guarded_async(
-                self.eval_trajectory_runner.shutdown(), timeout=60, label="Evaluation trajectory runner shutdown"
+            runners.append((self.eval_trajectory_runner, "Evaluation trajectory runner shutdown"))
+        shutdowns = [
+            self._guarded_async(runner.shutdown(), timeout=_TRAJECTORY_RUNNER_SHUTDOWN_TIMEOUT, label=label)
+            for runner, label in runners
+        ]
+        if self._distillation_runtime is not None:
+            shutdowns.append(
+                self._guarded_async(
+                    self._distillation_runtime.close(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Teacher oracle shutdown"
+                )
             )
-        self._guarded_sync(self.trajectory_sink.close, label="Trajectory retention shutdown")
-        if self.eval_trajectory_sink is not self.trajectory_sink:
-            self._guarded_sync(self.eval_trajectory_sink.close, label="Evaluation retention shutdown")
+        if self._ray_teardown_owner == RayTeardownOwner.TRAINER and self._expert_block_sync is not None:
+            shutdowns.append(
+                self._guarded_async(
+                    self._expert_block_sync.close(),
+                    timeout=_RESOURCE_SHUTDOWN_TIMEOUT,
+                    label="Expert-block weight sync shutdown",
+                )
+            )
+        await asyncio.gather(*shutdowns)
+        await self._teardown_model_workers()
+
+    async def _teardown_model_workers(self) -> None:
+        trainer_reaps_model_workers = self._ray_teardown_owner == RayTeardownOwner.TRAINER
         self._draft_trainer_update_ref = None
         if self._speculator_refresh_task is not None:
-            await self._guarded_async(
-                self._speculator_refresh_task,
-                timeout=30,
-                label="Draft refresh completion",
-            )
+            if trainer_reaps_model_workers:
+                await self._guarded_async(
+                    self._speculator_refresh_task,
+                    timeout=_RESOURCE_SHUTDOWN_TIMEOUT,
+                    label="Draft refresh completion",
+                )
+            else:
+                self._speculator_refresh_task.cancel()
             self._speculator_refresh_task = None
-        await self._guarded_async(
-            self.inference_engine_client.teardown(),
-            timeout=30,
-            label="Inference engine teardown",
-        )
-        self._guarded_sync(self._kill_ray_actors, label="Ray actor cleanup")
+
+        # The cluster owner reaps local inference workers and their weight groups.
+        # A remote inference server can outlive the cluster and needs its RPC.
+        if trainer_reaps_model_workers or not self.cfg.generator.run_engines_locally:
+            await self._guarded_async(
+                self.inference_engine_client.teardown(),
+                timeout=_RESOURCE_SHUTDOWN_TIMEOUT,
+                label="Inference engine teardown",
+            )
+        if trainer_reaps_model_workers:
+            self._guarded_sync(self._kill_ray_actors, label="Ray actor cleanup")
 
     async def shutdown(self) -> None:
         """Run trainer teardown once, including after partial startup."""
-        if getattr(self, "_shutdown_complete", False):
+        if self._shutdown_started:
             return
+        self._shutdown_started = True
+        if self._shutdown_watchdog_timeout is not None:
+            self._start_exit_watchdog(self._shutdown_watchdog_timeout)
         try:
             await self._drain_checkpoint_upload()
         finally:
             try:
-                await self._guarded_async(self.context.close(), timeout=30, label="Rollout context shutdown")
+                await self._guarded_async(
+                    self.context.close(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Rollout context shutdown"
+                )
             finally:
                 await self._teardown()
-                self._shutdown_complete = True
 
     @staticmethod
-    def _start_exit_watchdog(timeout: int = 120) -> None:
-        """Start a daemon thread that force-exits the process after *timeout* seconds."""
+    def _start_exit_watchdog(timeout: int) -> None:
+        """Bound shutdown of the single-use trainer worker, including executor joins."""
 
         def _force_exit():
             logger.error(
@@ -602,9 +654,9 @@ class RayPPOTrainer:
             )
             os._exit(1)
 
-        t = threading.Timer(timeout, _force_exit)
-        t.daemon = True
-        t.start()
+        watchdog = threading.Timer(timeout, _force_exit)
+        watchdog.daemon = True
+        watchdog.start()
 
     async def train(self):
         """Run the rollout-buffer training loop, then release every resource it started."""
@@ -1259,7 +1311,7 @@ class RayPPOTrainer:
                 self.global_step, self.loaded_checkpoint_path = self.load_checkpoints()
             logger.info(f"Resumed training from global_step {self.global_step}")
             if self._restored_rollout_state is not None:
-                await self.context.load_state_dict(self._restored_rollout_state)
+                await self.context.load_state_dict(self._restored_rollout_state, next_step=self.global_step + 1)
                 self._restored_rollout_state = None
                 restored_data = True
 
@@ -1410,8 +1462,8 @@ class RayPPOTrainer:
                 "policy_pp": megatron.get("pipeline_model_parallel_size"),
                 "policy_cp": megatron.get("context_parallel_size"),
                 "policy_ep": megatron.get("expert_model_parallel_size"),
-                # The dashboard's name for the most groups generating at once.
-                "generation_workers": buffer.max_concurrent_rollouts,
+                # The dashboard reports generation capacity in whole prompt groups.
+                "generation_workers": buffer.generation_capacity_groups,
                 "mini_batch_size": buffer.batch_size,
                 "max_staleness_steps": buffer.max_staleness_steps,
             },
@@ -1658,9 +1710,7 @@ class RayPPOTrainer:
         try:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
                 await self.context.pause_and_drain()
-            async with evaluation_session(
-                self.eval_trajectory_runner, self.cfg, self.global_step, self.eval_trajectory_sink
-            ) as pool:
+            async with evaluation_session(self.eval_trajectory_runner, self.cfg, self.global_step) as pool:
                 if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
                     await self._sync_policy_for_rollouts(reason="evaluation")
                 yield pool
@@ -2449,6 +2499,14 @@ class RayPPOTrainer:
             gamma = self.cfg.trainer.algorithm.gamma
             grpo_norm_by_std = self.cfg.trainer.algorithm.grpo_norm_by_std
             last_step_rewards = token_level_rewards[is_last_step]
+            unshaped_outcomes = data.metadata.get("unshaped_outcomes") if bool(
+                getattr(config, "rloo_clamp_all_fail_positive_advantage", False)
+            ) else None
+            last_step_outcomes = (
+                [outcome for outcome, last in zip(unshaped_outcomes, is_last_step.tolist(), strict=True) if last]
+                if unshaped_outcomes is not None
+                else None
+            )
             # compatible with any advantage estimator
             last_step_advantages, _ = compute_advantages_and_returns(
                 token_level_rewards=last_step_rewards,
@@ -2459,6 +2517,7 @@ class RayPPOTrainer:
                 gamma=gamma,
                 grpo_norm_by_std=grpo_norm_by_std,
                 group_advantage_invariant=self.group_advantage_invariant,
+                unshaped_outcomes=last_step_outcomes,
             )
             traj_ids = (
                 torch.cat([torch.tensor([False], device=is_last_step.device), is_last_step[:-1]]).int().cumsum(dim=0)
@@ -2562,6 +2621,10 @@ class RayPPOTrainer:
                 # Extend numpy bool arrays so they stay aligned with the padded batch
                 if key == "exclude_from_baseline" and isinstance(value, np.ndarray):
                     new_training_input.metadata[key] = np.concatenate([value, np.ones(pad_size, dtype=value.dtype)])
+                elif key == "unshaped_outcomes" and isinstance(value, list):
+                    # Positive sentinel outcomes keep the padded rows out of all-fail
+                    # groups, so the clamp leaves the padding rows' zero advantage alone.
+                    new_training_input.metadata[key] = list(value) + [1.0] * pad_size
                 else:
                     new_training_input.metadata[key] = copy.deepcopy(value)
         return new_training_input
@@ -2896,6 +2959,7 @@ class RayPPOTrainer:
                 self.cfg.trainer.ckpt_path,
                 max_ckpts,
                 protected_steps,
+                latest_step=step,
             )
         except ray.exceptions.RayError as e:
             # Best-effort: cleanup runs only after a successful checkpoint save,
@@ -2907,7 +2971,7 @@ class RayPPOTrainer:
 
         # Driver-side cleanup. For a shared ckpt_path (GPFS, S3) this alone
         # suffices; the per-node fan-out above only matters for node-local dirs.
-        cleanup_old_checkpoints(self.cfg.trainer.ckpt_path, max_ckpts, protected_steps)
+        cleanup_old_checkpoints(self.cfg.trainer.ckpt_path, max_ckpts, protected_steps, latest_step=step)
 
     def load_checkpoints(self) -> Tuple[int, str]:
         """
@@ -2928,21 +2992,21 @@ class RayPPOTrainer:
             return 0, None
         # first, let's get resume_path
         elif self.resume_mode == ResumeMode.LATEST:
-            latest_checkpoint_file = os.path.join(self.cfg.trainer.ckpt_path, LATEST_CHECKPOINT_FILE)
+            root = self.cfg.trainer.ckpt_path
+            latest_checkpoint_file = os.path.join(root, LATEST_CHECKPOINT_FILE)
+            ckpt_iteration = 0
             if io.exists(latest_checkpoint_file):
                 recovering_own_checkpoint = True
                 with io.open_file(latest_checkpoint_file, "r") as f:
                     ckpt_iteration = int(f.read().strip())
-                checkpoint_path = os.path.join(self.cfg.trainer.ckpt_path, f"{GLOBAL_STEP_PREFIX}{ckpt_iteration}")
-                # A corrupt or incomplete current-run checkpoint must still fail validation.
-                validate_consistency_for_latest_checkpoint(
-                    self.cfg.trainer.ckpt_path,
-                    ckpt_iteration,
-                    checkpoint_path,
-                    latest_checkpoint_file,
-                    self.cfg.trainer.ckpt_interval,
+                checkpoint_path = os.path.join(root, f"{GLOBAL_STEP_PREFIX}{ckpt_iteration}")
+            self._checkpoint_resume_step = ckpt_iteration
+            unfinished = [name for name in list_checkpoint_dirs(root) if extract_step_from_path(name) > ckpt_iteration]
+            if unfinished:
+                logger.warning(
+                    "Ignoring unfinished checkpoint folders in {} above step {}: {}", root, ckpt_iteration, unfinished
                 )
-            elif not self.cfg.trainer.get("resume_path"):
+            if not recovering_own_checkpoint and not self.cfg.trainer.get("resume_path"):
                 logger.warning(
                     f"resume_mode=latest found no checkpoint marker at {latest_checkpoint_file}; "
                     "starting training from global_step 0"
@@ -3007,8 +3071,12 @@ class RayPPOTrainer:
             logger.warning(f"Global step mismatch: path={global_step}, saved={saved_global_step}. Using path value.")
 
         # 2. Load rollout state if requested and available
+        reset_step = not recovering_own_checkpoint and self.cfg.trainer.get("reset_global_step_on_resume", False)
+        data_restart_reason = None
         if self.resume_mode == ResumeMode.LATEST and not recovering_own_checkpoint:
-            logger.info("Starting checkpoint imported; starting the configured dataset from the beginning")
+            data_restart_reason = "step reset" if reset_step else _rollout_data_mismatch(self.cfg, saved_config)
+        if data_restart_reason is not None:
+            logger.info("Starting the configured dataset from the beginning ({})", data_restart_reason)
         elif not self.cfg.trainer.restore_dataloader_state:
             logger.info("Rollout state restoration disabled; starting the configured dataset from the beginning")
         elif io.exists(rollout_state_path):
@@ -3042,7 +3110,7 @@ class RayPPOTrainer:
         logger.info(f"Successfully loaded complete checkpoint state from global_step_{global_step}")
         if recovering_own_checkpoint:
             self._last_saved_step = global_step
-        if not recovering_own_checkpoint and self.cfg.trainer.get("reset_global_step_on_resume", False):
+        if reset_step:
             logger.info("Resetting the trainer step to 0 at the explicit stage boundary")
             global_step = 0
         return global_step, str(checkpoint_path)
@@ -3074,7 +3142,7 @@ class RayPPOTrainer:
             export_root=self.cfg.trainer.export_path,
         )
         existing = read_hf_export_request(checkpoint_path)
-        if existing is not None:
+        if existing is not None and existing.export_path == request.export_path:
             if existing.status is HFExportStatus.COMPLETE:
                 logger.info(f"HF export for global_step_{export_step} is already complete")
                 return

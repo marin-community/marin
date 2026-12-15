@@ -14,7 +14,6 @@ from iac.config import FederationDnsSpec
 @dataclass(frozen=True)
 class FederationDnsArgs:
     spec: FederationDnsSpec
-    api_token: pulumi.Input[str]
 
 
 class FederationDns(pulumi.ComponentResource):
@@ -29,12 +28,12 @@ class FederationDns(pulumi.ComponentResource):
     ) -> None:
         super().__init__("marin:coreweave:FederationDns", name, None, opts)
 
+        # Reads CLOUDFLARE_API_TOKEN from the operator/CI environment; never stored in state.
         provider = cloudflare.Provider(
             "cloudflare",
-            api_token=args.api_token,
             opts=pulumi.ResourceOptions(parent=self),
         )
-        record = cloudflare.DnsRecord(
+        self.record = cloudflare.DnsRecord(
             "federation-cname",
             zone_id=args.spec.zone_id,
             name=args.spec.hostname,
@@ -44,4 +43,4 @@ class FederationDns(pulumi.ComponentResource):
             proxied=False,
             opts=pulumi.ResourceOptions(parent=self, provider=provider, protect=True),
         )
-        self.register_outputs({"hostname": record.name})
+        self.register_outputs({"hostname": self.record.name})
