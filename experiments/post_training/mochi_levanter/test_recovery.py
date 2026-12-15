@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import os
+import subprocess
 from dataclasses import replace
-from pathlib import Path
 
 import equinox as eqx
 import jax
@@ -12,6 +13,7 @@ import pytest
 from click.testing import CliRunner
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.testing.devices import use_test_devices
+from marin.rl.skyrl import skyrl_cpu_command, skyrl_project_root
 from safetensors import safe_open
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, Transformer
@@ -102,11 +104,6 @@ def checkpoint(tmp_path):
 
 
 def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
-    skyrl = Path(__file__).resolve().parents[3] / "vendor" / "skyrl"
-    monkeypatch.syspath_prepend(str(skyrl))
-    monkeypatch.syspath_prepend(str(skyrl / "skyrl-train"))
-    from skyrl_train.hf_model_io import verify_completed_hf_model_export  # noqa: PLC0415 - load the vendored verifier
-
     check, state, _, _ = checkpoint
     destination = tmp_path / "hf"
 
@@ -144,7 +141,14 @@ def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
             bias = shard.get_tensor(key)
             np.testing.assert_array_equal(bias, expected)
             assert bias.dtype == np.float32
-    verify_completed_hf_model_export(str(destination))
+    skyrl = skyrl_project_root()
+    subprocess.run(
+        skyrl_cpu_command("python", "-m", "cloud.iris.tests.verify_hf_export", str(destination), project_root=skyrl),
+        cwd=skyrl,
+        env=os.environ | {"PYTHONPATH": "skyrl-train:skyrl-gym"},
+        check=True,
+        timeout=90,
+    )
     wrong_step = tmp_path / "wrong-step"
     with pytest.raises(ValueError, match="model at step 2"):
         checkpoint_export.export_checkpoint(
