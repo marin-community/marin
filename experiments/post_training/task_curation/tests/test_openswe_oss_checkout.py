@@ -25,7 +25,12 @@ def _task_row(dockerfile: str) -> dict:
     task = {
         "id": "Zac-HD__shed-91.tar.gz",
         "context": {"events": [{"type": "message", "role": "user", "content": "Fix the issue."}]},
-        "source": {"dataset": "tasktrove-gair__openswe__openswe_oss", "revision": "1", "row": "0", "importer_revision": "1"},
+        "source": {
+            "dataset": "tasktrove-gair__openswe__openswe_oss",
+            "revision": "1",
+            "row": "0",
+            "importer_revision": "1",
+        },
         "answer_type": "workspace_state",
         "answer_format": {"kind": "plain_text"},
         "environment_requirements": {"setup_commands": []},
@@ -102,6 +107,5 @@ def test_repair_repository_dockerfile_fails_closed() -> None:
         checkout.repair_repository_dockerfile("FROM alpine/git:2.49.1\n")
     with pytest.raises(ValueError, match="still contains a git clone"):
         checkout.repair_repository_dockerfile(
-            f"RUN git clone {REPO_URL} repo && git -C repo checkout {'a' * 40}\n"
-            f"RUN git clone {REPO_URL} extra\n"
+            f"RUN git clone {REPO_URL} repo && git -C repo checkout {'a' * 40}\n" f"RUN git clone {REPO_URL} extra\n"
         )
