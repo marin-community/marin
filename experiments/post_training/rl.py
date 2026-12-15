@@ -1178,8 +1178,7 @@ def command(
         if control is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", control):
             raise click.BadParameter("use a 1-48 character control batch identifier", param_hint="--control")
         if control and (
-            mini_during_run
-            or any(value is not None for value in (checkpoints, checkpoint_every, export, mini, racks))
+            mini_during_run or any(value is not None for value in (checkpoints, checkpoint_every, export, mini, racks))
         ):
             raise click.BadParameter("controls use only the preset's default run options")
         preset = _with_run_options(
