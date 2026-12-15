@@ -386,7 +386,7 @@ def qc_drop_cmd(
 )
 @click.option("--reason", required=True, help="Mandatory audit reason for deprecation.")
 def deprecate_cmd(dsn: str, source_id: str, replacement_source_id: str | None, reason: str) -> None:
-    """Atomically transition a source to Deprecated with a verified replacement and immutable audit event."""
+    """Deprecate a source with an audit record and optional replacement."""
     db = _open_db(dsn)
     try:
         event = deprecate_source(

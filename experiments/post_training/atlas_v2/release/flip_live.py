@@ -85,44 +85,42 @@ def run_flip_live(
                 flipped_by_run_id=run_id,
             )
 
-        base = live_base_url.rstrip("/")
-        if api_prober is not None:
-            live_api = api_prober.probe(base_url=base, live_counts={"available_sources": len(expected_available_ids)})
-            consistency_errors = validate_available_sources_consistency(
-                expected_available_ids=expected_available_ids,
-                api_report=live_api,
-            )
-            if not live_api.ok or consistency_errors:
-                _rollback_pointer(db, prev_load_id=prev_load_id, failed_load_id=load_id, run_id=run_id)
-                all_errors = [*live_api.errors, *consistency_errors]
-                raise PostFlipSmokeFailedError(
-                    f"post-flip API consistency check failed on {live_base_url}: {all_errors}; "
-                    f"rolled back pointer to {prev_load_id or '<unset>'}"
+        try:
+            base = live_base_url.rstrip("/")
+            if api_prober is not None:
+                live_api = api_prober.probe(
+                    base_url=base, live_counts={"available_sources": len(expected_available_ids)}
                 )
+                consistency_errors = validate_available_sources_consistency(
+                    expected_available_ids=expected_available_ids,
+                    api_report=live_api,
+                )
+                if not live_api.ok or consistency_errors:
+                    all_errors = [*live_api.errors, *consistency_errors]
+                    raise PostFlipSmokeFailedError(f"post-flip API consistency check failed on {base}: {all_errors}")
 
-        live_smoke = playwright.run_smoke(base_url=base, routes=PLAYWRIGHT_ROUTES)
-        if not live_smoke.ok:
+            live_smoke = playwright.run_smoke(base_url=base, routes=PLAYWRIGHT_ROUTES)
+            if not live_smoke.ok:
+                raise PostFlipSmokeFailedError(f"post-flip Playwright smoke failed on {base}")
+
+            with db.transaction() as tx:
+                receipt = tx.insert_release_receipt(
+                    load_id=load_id,
+                    stage=ReleaseStageName.FLIP_LIVE,
+                    stage_commit_sha=stage_commit_sha,
+                    input_pin={
+                        "snapshot_receipt_id": str(snap.receipt_id),
+                        "compat_probe_receipt_id": str(probe.receipt_id),
+                    },
+                    output_ref={
+                        "load_id": load_id,
+                        "previous_load_id": prev_load_id,
+                    },
+                )
+                tx.release_release_lock(lock)
+        except Exception:
             _rollback_pointer(db, prev_load_id=prev_load_id, failed_load_id=load_id, run_id=run_id)
-            raise PostFlipSmokeFailedError(
-                f"post-flip Playwright smoke failed on {live_base_url}; "
-                f"rolled back pointer to {prev_load_id or '<unset>'}"
-            )
-
-        with db.transaction() as tx:
-            receipt = tx.insert_release_receipt(
-                load_id=load_id,
-                stage=ReleaseStageName.FLIP_LIVE,
-                stage_commit_sha=stage_commit_sha,
-                input_pin={
-                    "snapshot_receipt_id": str(snap.receipt_id),
-                    "compat_probe_receipt_id": str(probe.receipt_id),
-                },
-                output_ref={
-                    "load_id": load_id,
-                    "previous_load_id": prev_load_id,
-                },
-            )
-            tx.release_release_lock(lock)
+            raise
         return receipt
     except Exception:
         db.release_release_lock(lock)

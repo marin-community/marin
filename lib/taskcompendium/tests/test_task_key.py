@@ -18,6 +18,7 @@ from taskcompendium import (
     [
         ("demo/math", "0"),
         ("AI-MO:numina_math", "42"),
+        ("AI-MO:numina_math", ":42"),
         ("TaskTrove:tasktrove-nl2bash-rebuilt-v1", "nl2bash/train/0001"),
         ("org/repo@v2:subset", "tests/test_app.py::TestSuite::test_case[a:b/c@d]"),
         ("swebench:verified", "django__django-12345::patch::1"),
@@ -44,6 +45,7 @@ def test_task_key_lossless_roundtrip(source_id: str, task_id: str) -> None:
         (" demo/math", "t1", "source_id"),
         ("demo/math ", "t1", "source_id"),
         ("demo::math", "t1", "separator"),
+        ("demo/math:", "t1", "separator"),
         ("demo/math", "", "task_id"),
         ("demo/math", "   ", "task_id"),
         ("demo/math", " t1", "task_id"),

@@ -35,7 +35,7 @@ def _classify_pair_verdict(
     size_b: int,
 ) -> PairVerdict:
     overlap = max(exact_containment, minhash_jaccard)
-    if overlap >= 0.95 and min(size_a, size_b) >= 0.9 * max(size_a, size_b, 1):
+    if overlap == 1.0 and min(size_a, size_b) >= 0.9 * max(size_a, size_b, 1):
         label = DuplicateLabel.DUPLICATE
     else:
         label = DuplicateLabel.PARTIAL_OVERLAP
@@ -97,7 +97,7 @@ def compute_cross_source_overlap(
             exact_cont = (shared / denom) if denom > 0 else 0.0
             mh_jacc = _minhash_jaccard(minhash_sigs[sid_a], minhash_sigs[sid_b])
 
-            if exact_cont >= exact_threshold or mh_jacc >= jaccard_threshold:
+            if max(exact_cont, mh_jacc) > 0 and (exact_cont >= exact_threshold or mh_jacc >= jaccard_threshold):
                 verdict = _classify_pair_verdict(
                     exact_containment=exact_cont,
                     minhash_jaccard=mh_jacc,

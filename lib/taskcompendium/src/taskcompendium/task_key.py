@@ -11,8 +11,8 @@ TASK_KEY_SEPARATOR = "::"
 def _validate_component(value: str, *, field_name: str, forbid_separator: bool = False) -> None:
     if not isinstance(value, str) or not value or value.strip() != value:
         raise ValueError(f"{field_name} must be a non-empty string without leading or trailing whitespace: {value!r}")
-    if forbid_separator and TASK_KEY_SEPARATOR in value:
-        raise ValueError(f"{field_name} must not contain separator {TASK_KEY_SEPARATOR!r}: {value!r}")
+    if forbid_separator and (TASK_KEY_SEPARATOR in value or value.endswith(TASK_KEY_SEPARATOR[0])):
+        raise ValueError(f"{field_name} must not contain or overlap separator {TASK_KEY_SEPARATOR!r}: {value!r}")
 
 
 @dataclass(frozen=True)

@@ -11,7 +11,7 @@ import pytest
 from click.testing import CliRunner
 
 from experiments.post_training.atlas_v2.cli import cli
-from experiments.post_training.atlas_v2.db import LocalAtlasDb, deprecate_source
+from experiments.post_training.atlas_v2.db import LocalAtlasDb, deprecate_source, revoke_source
 from experiments.post_training.atlas_v2.models import (
     PER_SOURCE_STAGES,
     PLAYWRIGHT_ROUTES,
@@ -313,6 +313,14 @@ def test_cli_deprecate_validation_audit_snapshot_and_enrich_overlap(tmp_path: Pa
         by_id = {row["id"]: row for row in project_api_sources(db2, load_id)["sources"]}
         assert by_id["demo/old-v1"]["status"] == "Deprecated"
         assert by_id["demo/old-v1"]["replacement_source_id"] == "demo/new-v2"
+
+        revoke_source(db2, source_id=old_src.source_id, stage=StageName.DECONTAMINATE, reason="refresh checks")
+        refreshed = run_batch_pipeline(
+            db=db2, deps=deps, specs=[old_src, new_src], stage_commit_sha=sha, main_commit_sha=sha
+        )
+        refreshed_old = next(outcome for outcome in refreshed.outcomes if outcome.source_id == old_src.source_id)
+        assert refreshed_old.final_status == SourceStatus.DEPRECATED
+        assert StageName.COMMIT_DB not in refreshed_old.receipts
     finally:
         db2.close()
 
