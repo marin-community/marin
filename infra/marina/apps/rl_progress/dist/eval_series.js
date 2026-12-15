@@ -15,12 +15,12 @@ const suiteDetail = (point) => version(point) ? `Suite version ${version(point)}
   : point.suite === 'eval_lite_100' ? point.attempt.evaluation_data_identity : null;
 function miniName(point) {
   const pool = pooled(point) ? point : point.attempt?.evals.find((row) => pooled(row) && row.suite === point.suite && row.panel === point.panel);
-  return { 'Full mini': 'Full mini (23)', 'Mini-lite': 'Mini-lite (16)' }[pool?.suite_name] ?? null;
+  return ['Full mini', 'Mini-lite'].includes(pool?.suite_name) ? `${pool.suite_name} (${pool.n_expected})` : null;
 }
 const suiteName = (point) => miniName(point)
   ?? (point.suite === 'eval_lite_100' ? 'EvalLite 100' : version(point) ? 'Checkpoint evaluation' : point.suite);
 const chartLabel = (point) => [suiteName(point), point.benchmark ?? (point.metric === 'benchmark_mean' ? null : point.metric.replaceAll('_', ' ')),
-  final(point) && miniName(point) !== 'Full mini (23)' ? 'Final' : null].filter(Boolean).join(' · ');
+  final(point) && !miniName(point)?.startsWith('Full mini') ? 'Final' : null].filter(Boolean).join(' · ');
 const groupBy = (rows, key) => {
   const groups = new Map();
   for (const row of rows) {

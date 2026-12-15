@@ -5,18 +5,22 @@
 
 import hashlib
 import json
+import logging
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from statistics import mean
+from typing import Literal
 
 import pyarrow as pa
 from evalrecords.records import CheckpointSamplingDefaults, EvalRunRecord, RunStatus, evaluation_identity, read_record
-from finestore.rl.rl_progress import MIN_COVERAGE, Comparison, ComparisonRole, Count, EvalPoint, Fraction
+from finestore.rl.rl_progress import Comparison, ComparisonRole, Count, EvalPoint, Fraction
 from pydantic import BaseModel, Field, FiniteFloat
 
 from experiments.post_training.rl_scoring import score_answers, score_membership, score_slices
 from vendor.skyrl.marinskyrl.checkpoint_paths import checkpoint_scores_path
+
+logger = logging.getLogger(__name__)
 
 
 def _digest(value: object) -> str:
@@ -86,29 +90,18 @@ class _ReceiptScore(BaseModel):
     n_excused_outages: Count = 0
     length_stop_fraction: Fraction | None = None
     trial_reduction: tuple[str, int | None] | None = None
-
-    def eligible(self, minimum: float) -> bool:
-        expected, scored = self.n_expected, self.n_scored
-        return (
-            self.value is not None
-            and expected is not None
-            and expected > 0
-            and scored is not None
-            and self.n_attempted == expected
-            and scored >= minimum * expected
-            and scored + self.n_excused_outages == expected
-        )
+    trial_scores: dict[str, tuple[FiniteFloat, FiniteFloat]] | None = None
 
 
 class _Receipt(BaseModel):
     attempt_id: str
     step: Count
-    status: str
+    status: Literal["complete", "incomplete"]
     scores: dict[str, _ReceiptScore] = Field(default_factory=dict)
     pooled_score: FiniteFloat | None = None
     settings_key: str | None = None
     sampling_defaults: CheckpointSamplingDefaults | None = None
-    min_trial_coverage: Fraction = MIN_COVERAGE
+    min_trial_coverage: Fraction | None = None
     error: str | None = None
 
 
@@ -145,6 +138,8 @@ def checkpoint_points(
     receipts = list(_receipts(run_output, attempt_id))
     if not receipts:
         return []
+    from experiments.post_training.rl_mini_scoring import eligible_mini_coverage  # noqa: PLC0415
+
     version, lite, full = _mini_rosters()
     if cached is None:
         cached = {}
@@ -154,6 +149,9 @@ def checkpoint_points(
         try:
             return path, read_record(path)
         except (FileNotFoundError, ValueError):
+            return path, None
+        except OSError as error:
+            logger.warning("Could not read a checkpoint evaluation record (%s)", type(error).__name__)
             return path, None
 
     records = {path: cached[path] for path in paths & cached.keys()}
@@ -166,10 +164,8 @@ def checkpoint_points(
                         cached[path] = record
     points = []
     for receipt, final in receipts:
-        names = receipt.scores.keys()
-        # A final receipt can come from an explicitly requested lite round. A full-only
-        # member identifies full even when other records have yet to appear.
-        roster = lite if not final or names == lite else full if names & (full - lite) else frozenset()
+        # The during-run producer scores lite checkpoints and writes its full terminal round to final/.
+        roster = full if final else lite
         rows = {}
         for name, observed in receipt.scores.items():
             record = records.get(observed.record_path)
@@ -182,6 +178,24 @@ def checkpoint_points(
             ):
                 continue
             defaults = ref.sampling_defaults or receipt.sampling_defaults
+            if (
+                ref.sampling_defaults
+                and receipt.sampling_defaults
+                and ref.sampling_defaults != receipt.sampling_defaults
+            ):
+                continue
+            membership = (
+                {trial: pair[1] for trial, pair in observed.trial_scores.items()} if observed.trial_scores else None
+            )
+            comparable = (
+                evaluation_identity(record.evaluation),
+                record.provenance.git_sha,
+                defaults.model_dump() if defaults else None,
+                observed.trial_reduction,
+                membership,
+            )
+            if membership is None and (name in lite or observed.n_scored != observed.n_expected):
+                comparable = (record.run_id,)
             rows[name] = EvalPoint(
                 suite=record.version or version,
                 panel="final" if final else None,
@@ -192,38 +206,37 @@ def checkpoint_points(
                 n_scored=observed.n_scored,
                 n_expected=observed.n_expected,
                 truncated=observed.length_stop_fraction,
-                eligible=observed.eligible(receipt.min_trial_coverage),
-                comparability=_digest(
-                    (
-                        evaluation_identity(record.evaluation),
-                        defaults.model_dump() if defaults else None,
-                        observed.trial_reduction,
-                    )
+                eligible=receipt.min_trial_coverage is not None
+                and eligible_mini_coverage(
+                    observed.n_expected,
+                    observed.n_attempted,
+                    observed.n_scored,
+                    observed.n_excused_outages,
+                    receipt.min_trial_coverage,
                 ),
+                comparability=_digest(comparable),
                 record=record.run_id,
             )
         points.extend(rows.values())
         qualified = {name: rows[name] for name in roster & rows.keys() if rows[name].complete}
         releases = {row.suite for row in rows.values()}
         suite = next(iter(releases)) if len(releases) == 1 else version
-        comparability = receipt.settings_key
         pooled = None
-        if roster and len(qualified) == len(roster) and len(releases) == 1 and not receipt.error:
-            if roster == lite:
-                pooled = receipt.pooled_score if receipt.status == "complete" else None
-            else:
-                pooled = mean(row.value for row in qualified.values() if row.value is not None)
-                comparability = _digest(dict(sorted((name, row.comparability) for name, row in qualified.items())))
+        if len(qualified) == len(roster) and len(releases) == 1 and receipt.status == "complete" and not receipt.error:
+            measured = mean(row.value for row in qualified.values() if row.value is not None)
+            if final or measured == receipt.pooled_score:
+                pooled = measured
+        comparability = _digest((receipt.settings_key, {name: row.comparability for name, row in qualified.items()}))
         points.append(
             EvalPoint(
                 suite=suite,
-                suite_name="Full mini" if roster == full else "Mini-lite" if roster == lite else None,
+                suite_name="Full mini" if final else "Mini-lite",
                 panel="final" if final else None,
                 metric="benchmark_mean",
                 step=receipt.step,
                 value=pooled,
                 n_scored=len(qualified),
-                n_expected=len(roster) or None,
+                n_expected=len(roster),
                 comparability=comparability,
             )
         )

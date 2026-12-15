@@ -18,7 +18,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
-from evalrecords.records import EvalRunRecord, TaskCoverage, write_record
+from evalrecords.records import EvalRunRecord, TaskCoverage, read_record, write_record
 from finestore.rl.rl_progress import Verdict
 from finestore.rl.rollouts import RolloutAttempt, RolloutLog, RolloutOutcome, RolloutRecord
 from finestore.rl.run_records import (
@@ -335,8 +335,8 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
     monkeypatch.setattr(rl_mini_scoring, "benchmark_scores", lambda reader, **_: measurements[reader.path])
     monkeypatch.setattr(rl_mini_scoring, "_excused_outages", lambda reader: excused.get(reader.path, 0))
 
-    def receipt(step, *, final=False, outage=False, excused_outage=False, missing=False, temperature=0.6):
-        names = full if final else lite
+    def receipt(step, *, final=False, outage=False, excused_outage=False, missing=False, temperature=0.6, partial=False):
+        names = full if final and not partial else lite
         export = root / f"policy-{step}-{final}"
         export.mkdir()
         sample = {"temperature": temperature, "top_p": 0.95}
@@ -449,28 +449,45 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
     receipt(2, outage=True, excused_outage=True, temperature=0.8)
     receipt(3, missing=True)
     receipt(3, final=True)
-    publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
+    receipt(4, temperature=0.8)
+    receipt(4, final=True, partial=True)
+    unreadable = json.loads((root / "checkpoint-scores/live/3.json").read_text())["scores"][lite[0]]["record_path"]
+
+    def read_one(path):
+        if path == unreadable:
+            raise OSError("temporary evaluation record read failure")
+        return read_record(path)
+
+    with monkeypatch.context() as reader:
+        reader.setattr("experiments.post_training.rl_eval_points.read_record", read_one)
+        publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
     assert len(marina.history) == 2
     live = marina.by_attempt("live").evals
     second = next(point for point in live if point.step == 2 and point.benchmark is None)
     native = json.loads((root / "checkpoint-scores/live/2.json").read_text())
-    assert (second.value, second.complete, second.comparability) == (
-        native["pooled_score"],
-        True,
-        native["settings_key"],
-    )
+    assert (second.value, second.complete) == (native["pooled_score"], True)
+    fourth = next(point for point in live if point.step == 4 and point.panel is None and point.benchmark is None)
+    assert fourth.complete and fourth.comparability != second.comparability
+    assert json.loads((root / "checkpoint-scores/live/4.json").read_text())["settings_key"] == native["settings_key"]
     recovered = next(point for point in live if point.record == "eval-2-0-0")
     assert recovered.complete and recovered.comparability != failed.comparability
     assert (
         next(point for point in live if point.step == 3 and point.panel is None and point.benchmark is None).value
         is None
     )
-    terminal = [point for point in live if point.panel == "final"]
+    terminal = [point for point in live if point.panel == "final" and point.step == 3]
     *members, full_pool = terminal
     assert len(members) == 23 and {row.benchmark for row in members} == set(full)
     assert (full_pool.suite_name, full_pool.n_expected, full_pool.complete) == ("Full mini", 23, True)
     assert full_pool.value == pytest.approx((16 * 0.25 + 7 * 0.9) / 23)
     assert full_pool.value != json.loads((root / "checkpoint-scores/final/live/3.json").read_text())["pooled_score"]
+    incomplete = next(point for point in live if point.panel == "final" and point.step == 4 and point.benchmark is None)
+    assert (incomplete.suite_name, incomplete.n_expected, incomplete.n_scored, incomplete.complete) == (
+        "Full mini",
+        23,
+        16,
+        False,
+    )
 
     monkeypatch.setattr(publication, "checkpoint_points", Mock(side_effect=OSError("temporary read failure")))
     publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
