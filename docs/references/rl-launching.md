@@ -315,8 +315,20 @@ parallelism. An omitted or null ETP inherits the role's TP before these checks.
 Context-parallel ranks participate in the expert grid, so EP need not divide dense
 data parallelism.
 
-A rollout window holds `max_staleness_steps + 1` batches. The training pool needs a distinct
-prompt for each group slot in the window and one spare after dataset preparation.
+The rollout window limits outstanding groups, including the current training batch. By default it
+holds `max_staleness_steps + 1` batches. Set `trainer.rollout_buffer.dispatch_batches` between 1 and
+that default to limit how far ahead workers can start prompts. The training pool needs one distinct
+prompt per slot in the window and one spare after dataset preparation.
+
+For example, at 32 groups per batch, `dispatch_batches: 2` allows 64 outstanding groups. With group refill
+and `max_in_flight: 32`, at most 32 of them can generate at once. With rolling admission and
+`max_staleness_steps: 8`, a group can still train up to eight updates after dispatch. Faster groups
+can fill earlier batches while it runs. A one-batch window needs all slots to finish.
+With `full_batch`, groups keep their assigned batch, so the window also limits their age to
+`dispatch_batches - 1` updates.
+
+When resuming, the window must fit all saved groups. With `full_batch`, each saved assignment must fit
+its original batch within the new window and meet the configured staleness limit.
 
 By default, a prompt frees generation capacity when its group commits. Set
 `trainer.rollout_buffer.refill: completion` to pool finished responses across prompts.
@@ -338,7 +350,8 @@ counts groups with at least one finished response and at least one unfinished re
 Set `trainer.rollout_buffer.groups_per_family` for fixed numbers of prompt groups per task family in
 each training batch. Each Parquet training row supplies its `family`. The counts must sum to
 `trainer.train_batch_size`. Leave `data.sampling.kind` unset. Each family needs at least
-`(max_staleness_steps + 1) * groups_per_family[family] + 1` distinct prompts.
+`dispatch_batches * groups_per_family[family] + 1` distinct prompts. The dispatch window defaults to
+`max_staleness_steps + 1`.
 
 The default `full_batch` policy waits for the groups leased for each batch. To fill each family’s
 slots in commit order, set `trainer.rollout_buffer.batch_policy` to `rolling`. For example, a

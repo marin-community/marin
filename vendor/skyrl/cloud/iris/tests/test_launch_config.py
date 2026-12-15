@@ -1055,7 +1055,8 @@ def test_source_launch_preserves_nested_open_mappings(tmp_path):
     ids=["no-spare", "unlisted-family", "pool-with-spare"],
 )
 @pytest.mark.parametrize("batch_policy", ["full_batch", "rolling"])
-def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error, batch_policy):
+@pytest.mark.parametrize("window", [{}, {"max_staleness_steps": 8, "dispatch_batches": 2}])
+def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error, batch_policy, window):
     data_path = tmp_path / "tasks.parquet"
     pq.write_table(pa.table({"family": ["math"] * 9 + remaining_families}), data_path)
     raw = raw_launch_config()
@@ -1070,6 +1071,7 @@ def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error
         "batch_policy": batch_policy,
         "groups_per_family": {"math": 4, "code": 4},
         "max_staleness_steps": 1,
+        **window,
     }
     trainer["placement"]["colocate_all"] = False
     trainer["algorithm"]["off_policy_correction"] = "none"

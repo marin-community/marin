@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -36,15 +37,17 @@ async def commit(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("age,window", [(1, None), (8, 2)])
 @pytest.mark.parametrize("refill", list(Refill))
-async def test_family_leases_fill_batches_reject_wrong_family_and_reopen_slots(refill):
+async def test_family_leases_fill_batches_reject_wrong_family_and_reopen_slots(refill, age, window):
     buffer = RolloutBuffer(
         RolloutBufferConfig(
             batch_size=2,
-            max_in_flight=4,
+            max_in_flight=None,
             refill=refill,
             samples_per_prompt=2,
-            max_staleness_steps=1,
+            max_staleness_steps=age,
+            dispatch_batches=window,
             batch_policy=BatchPolicy.FULL_BATCH,
             dynamic_sampling=None,
             max_candidate_groups=None,
@@ -52,22 +55,25 @@ async def test_family_leases_fill_batches_reject_wrong_family_and_reopen_slots(r
         )
     )
 
-    async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
+    async with asyncio.timeout(BUFFER_TEST_TIMEOUT), asyncio.TaskGroup() as tasks:
         await buffer.publish(1)
         first, rejected, *later = [await buffer.acquire_lease() for _ in range(4)]
+        pending = tasks.create_task(buffer.acquire_lease())
         assert (first.family, rejected.family) == ("agentic", "math")
         if refill is Refill.COMPLETION:
             for lease in (first, rejected, *later):
                 for index in range(2):
                     await buffer.finish_response(lease.lease_id, index)
+        await asyncio.sleep(0)  # Finished responses still hold their assigned family slots.
+        assert not pending.done()
         with pytest.raises(ValueError, match="family does not match its rollout lease"):
             await commit(buffer, first, family=rejected.family)
         others = [first, *later]
         for lease in reversed(others):
             await commit(buffer, lease)
         await commit(buffer, rejected, rejected=True)
-        replacement = await buffer.acquire_lease()
-        assert (replacement.batch_id, replacement.family) == (1, rejected.family)
+        replacement = await pending
+        assert (replacement.policy_step, replacement.batch_id, replacement.family) == (1, 1, rejected.family)
         if refill is Refill.COMPLETION:
             for index in range(2):
                 await buffer.finish_response(replacement.lease_id, index)
@@ -81,6 +87,100 @@ async def test_family_leases_fill_batches_reject_wrong_family_and_reopen_slots(r
             assert set(buffer.payload_refs(step, [rollout.index for rollout in admission.admitted])) == (
                 {first.lease_id, replacement.lease_id} if step == 1 else {lease.lease_id for lease in later}
             )
+
+
+async def commit_group(buffer: RolloutBuffer, lease: RolloutLease) -> None:
+    verdict = RolloutVerdict(
+        lease.lease_id, (), GroupSelectionResult.KEEP, GroupRewards((0.0, 1.0), (0.0, 1.0), True), GeneratedWork(2, 2, 20)
+    )
+    await buffer.commit(lease.lease_id, {"uid": lease.lease_id}, verdict, PayloadReference(lease.lease_id))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age", [1, 2])
+async def test_rolling_expiry_follows_age_at_fixed_dispatch_window(age):
+    """A two-batch window can train a group two steps late only if the age limit allows it."""
+    buffer = RolloutBuffer(
+        RolloutBufferConfig(
+            batch_size=1,
+            max_in_flight=None,
+            max_staleness_steps=age,
+            dispatch_batches=2,
+            batch_policy=BatchPolicy.ROLLING,
+            dynamic_sampling=None,
+            max_candidate_groups=None,
+        )
+    )
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        await buffer.publish(1)
+        slow = await buffer.acquire_lease()
+        fast = await buffer.acquire_lease()
+        for step in (1, 2):
+            pending = tasks.create_task(buffer.acquire_lease())
+            await commit_group(buffer, fast)
+            assert (await buffer.admit(1)).selection is not None
+            await asyncio.sleep(0)
+            assert not pending.done()
+            await buffer.publish(step + 1)
+            fast = await pending
+            assert fast.policy_step == step + 1
+
+        await commit_group(buffer, slow)
+        result = await buffer.admit(1)
+        if age == 1:
+            assert result.selection is None
+            assert result.retries == [{"uid": slow.lease_id}]
+        else:
+            assert result.selection is not None
+            assert not result.retries
+            assert [(r.uid, r.policy_step) for r in result.admitted] == [(slow.lease_id, 1)]
+
+
+@pytest.mark.asyncio
+async def test_resume_requires_space_for_saved_groups_and_their_full_batch_ids():
+    config = RolloutBufferConfig(
+        batch_size=1,
+        max_in_flight=None,
+        max_staleness_steps=2,
+        batch_policy=BatchPolicy.FULL_BATCH,
+        dynamic_sampling=None,
+        max_candidate_groups=None,
+    )
+    buffer = RolloutBuffer(config)
+    async with asyncio.timeout(5):
+        await buffer.publish(1)
+        for _ in range(3):
+            lease = await buffer.acquire_lease()
+            await commit_group(buffer, lease)
+        assert (await buffer.admit(1)).selection is not None
+        saved = buffer.snapshot()
+
+        small = RolloutBuffer(replace(config, dispatch_batches=1))
+        with pytest.raises(ValueError, match="dispatch window"):
+            await small.restore(saved, next_step=2)
+        # Even a single saved group may be assigned to a later batch.
+        with pytest.raises(ValueError, match="dispatch window"):
+            await small.restore(replace(saved, ready=saved.ready[-1:]), next_step=2)
+
+        # Two groups cannot share one slot even when there is room in the next batch.
+        crowded = RolloutBuffer(replace(config, batch_size=2))
+        await crowded.publish(2)
+        for _ in range(2):
+            await commit_group(crowded, await crowded.acquire_lease())
+        with pytest.raises(ValueError, match="dispatch window"):
+            await RolloutBuffer(config).restore(crowded.snapshot(), next_step=2)
+
+        # Both assignments fit a two-batch window, but batch 3 was generated at step 1.
+        stricter = RolloutBuffer(replace(config, max_staleness_steps=1))
+        with pytest.raises(ValueError, match="staleness"):
+            await stricter.restore(saved, next_step=2)
+
+        resumed = RolloutBuffer(replace(config, dispatch_batches=2))
+        await resumed.restore(saved, next_step=2)
+        for step in (2, 3):
+            await resumed.publish(step)
+            assert (await resumed.admit(1)).selection is not None
 
 
 @pytest.mark.asyncio
@@ -112,8 +212,11 @@ async def test_rolling_fills_each_family_in_commit_order():
 
 
 @pytest.mark.asyncio
-async def test_rolling_expires_slow_group_when_its_family_fills_the_window():
-    buffer = RolloutBuffer(RolloutBufferConfig(3, 3, 1, BatchPolicy.ROLLING, None, None, {"a": 1, "b": 2}))
+@pytest.mark.parametrize("age", [1, 8])
+async def test_rolling_expires_slow_group_when_its_family_fills_the_window(age):
+    buffer = RolloutBuffer(
+        RolloutBufferConfig(3, 3, age, BatchPolicy.ROLLING, None, None, {"a": 1, "b": 2}, dispatch_batches=2)
+    )
     async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
         await buffer.publish(1)
         slow_a, b1, b2 = [await buffer.acquire_lease() for _ in range(3)]
@@ -133,11 +236,15 @@ async def test_rolling_expires_slow_group_when_its_family_fills_the_window():
         await commit(buffer, slow_a)
         partial = await buffer.admit(1)
         assert partial.selection is None
-        assert partial.retries == [{"uid": slow_a.lease_id, "family": "a"}]
+        if age == 1:
+            assert partial.retries == [{"uid": slow_a.lease_id, "family": "a"}]
+        else:
+            assert not partial.retries
+            assert partial.ready_count == 1
         await commit(buffer, b4)
         batch = await buffer.admit(1)
         assert batch.selection is not None
-        assert batch.selection.metrics["async/rejected_count/stale"] == 1
+        assert batch.selection.metrics["async/rejected_count/stale"] == int(age == 1)
         assert buffer.payload_refs(2, range(3)) == [b3.lease_id, a3.lease_id, b4.lease_id]
 
 
@@ -156,7 +263,14 @@ async def test_rolling_refills_rejection_and_restores_assigned_batches():
         assert (await buffer.admit(1)).selection is not None
 
         restored = RolloutBuffer(config)
-        await restored.restore(buffer.snapshot())
+        # Two ready groups fit the smaller window in aggregate but both need the same family slot.
+        saved = buffer.snapshot()
+        one_family = [row for row in saved.ready if row.prompt["family"] == "a"]
+        with pytest.raises(ValueError, match="dispatch window"):
+            await RolloutBuffer(replace(config, dispatch_batches=1)).restore(
+                replace(saved, ready=one_family), next_step=2
+            )
+        await restored.restore(saved, next_step=2)
         for step, expected in ((2, (a3, b3)), (3, (replacement, a2))):
             await restored.publish(step)
             assert (await restored.admit(1)).selection is not None
@@ -190,7 +304,8 @@ async def test_completion_refill_pools_slots_but_trains_only_complete_groups(mon
         RolloutBufferConfig(
             batch_size=1,
             max_in_flight=2,
-            max_staleness_steps=2,
+            max_staleness_steps=8,
+            dispatch_batches=3,
             batch_policy=BatchPolicy.ROLLING,
             dynamic_sampling=None,
             max_candidate_groups=None,
