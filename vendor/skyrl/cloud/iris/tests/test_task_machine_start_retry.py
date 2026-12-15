@@ -1,6 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
+import json
+from contextlib import ExitStack
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -24,6 +27,7 @@ from shellbox.machine import Machine as ShellboxMachine
 from shellbox.machine import Backend, Command, Machine, MachineOperationFailed, MachineSpec, Result
 from shellbox.task import MachineFactory
 from skyrl_train.config.rollout_validation import Refill
+from skyrl_train.rollouts.activity import ResponseActivity, activity_fields
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, TaskRolloutWorkerSpec
@@ -386,9 +390,11 @@ async def test_completion_refill_keeps_slot_across_machine_retries(worker_config
     events = []
 
     async def wait(_delay):
+        assert worker.activity.snapshot()["fixture"].count == 1
         events.append("retry")
 
     async def finish_response(lease_id, index):
+        assert not worker.activity.snapshot()
         events.append((lease_id, index))
 
     async def write_rollout(_lease, _group):
@@ -415,3 +421,59 @@ async def test_completion_refill_keeps_slot_across_machine_retries(worker_config
     finally:
         await worker.shutdown()
     assert events == ["retry", "retry", ("prompt", 0), "commit"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_response_leaves_no_unfinished_work(worker_config):
+    retrying = asyncio.Event()
+
+    async def backoff(_delay):
+        retrying.set()
+        await asyncio.Future()
+
+    worker = TaskRolloutWorker(
+        worker_config,
+        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        ScriptedClient([]),
+        ShellboxContext((ResettingFactory(failures=1),)),
+        retry_wait=backoff,
+        retry=RETRY_SETTINGS,
+        shutdown_timeout=5,
+    )
+    spec = text_task(source="shell").model_copy(update={"environment_requirements": SHELL_ENVIRONMENT})
+    request = TaskRequestBatch(rows=(task_input(lowered_task(spec, machine=True)),))
+    pending = asyncio.create_task(worker.generate(request))
+    try:
+        await asyncio.wait_for(retrying.wait(), timeout=5)
+        assert worker.activity.snapshot()["shell"].count == 1
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert not worker.activity.snapshot()
+    finally:
+        await worker.shutdown()
+
+
+def test_pool_reports_oldest_response_and_withholds_totals_after_worker_loss():
+    now = 0.0
+    first, second = ResponseActivity(lambda: now), ResponseActivity(lambda: now)
+    with first.response("shell"):
+        now = 5.0
+        with second.response("shell"), first.response("math"):
+            now = 8.5
+            report = activity_fields([first.snapshot(), second.snapshot()])
+            assert json.loads(report["families"]) == {"shell": [2, 8500], "math": [1, 3500]}
+            assert activity_fields([first.snapshot(), TimeoutError()]) == {"workers": 2, "reporting": 1}
+        assert json.loads(activity_fields([first.snapshot(), second.snapshot()])["families"]) == {"shell": [1, 8500]}
+    assert json.loads(activity_fields([first.snapshot(), second.snapshot()])["families"]) == {}
+
+
+def test_many_task_sources_fit_in_one_event_and_keep_total_count():
+    workers = [ResponseActivity(), ResponseActivity()]
+    with ExitStack() as stack:
+        for index in range(100):
+            stack.enter_context(workers[index % 2].response(f"{index:02}" + "x" * 90))
+        stack.enter_context(workers[0].response("λ" * 2000))
+        encoded = activity_fields([worker.snapshot() for worker in workers])["families"]
+        assert len(encoded.encode()) <= 4096
+        assert sum(count for count, _ in json.loads(encoded).values()) == 101

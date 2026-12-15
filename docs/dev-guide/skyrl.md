@@ -126,6 +126,21 @@ recorded rollout steps and confirmed cleanup, and it keeps passthrough results t
 do not discard usable verifier output; failures after sampled work retain their original retry
 disposition but do not restart the task.
 
+## Unfinished responses
+
+With telemetry and `trainer.rollout_spans` enabled, the trainer samples its
+task workers every 15 seconds. The `rollout_response_activity` event in
+`telemetry_v1.marinskyrl` gives the count and oldest age in milliseconds
+for each active source dataset. A response starts when the worker begins
+collecting it. It includes local queueing, retries and individual grading.
+It ends before group grading, buffer writes and archiving.
+
+A complete snapshot with no families means idle. If any worker fails to
+report within five seconds, the trainer withholds the totals. It waits for
+outstanding reads before polling again. Treat missing or old snapshots as
+unknown. Up to 24 dataset names fit in a snapshot. Longer names and overflow
+share the Other row. Workers send no task IDs or response content.
+
 ## Run records
 
 Native receipts and numeric metrics use the [FineStore run-record contract](https://github.com/marin-community/marin/blob/main/lib/finestore/README.md#package-boundary).
