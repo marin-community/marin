@@ -126,6 +126,9 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, RawRow, SourceRecipe
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import PreTrainedTokenizerFast
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import (
     EmptyOutputPolicy,
@@ -1849,6 +1852,194 @@ async def test_an_error_in_every_attempt_stops_the_run_after_the_first_repeated_
     [error] = stopped.value.subgroup(RepeatedAttemptError).exceptions
     assert isinstance(error.__cause__, TypeError)
     assert finished_outcomes(output) == ["infra_error"] * evaluation.REPEATED_ERROR_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_final_pass_seals_partial_archive_within_infra_limit_and_retry_tail_does_not_abort(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, tuple(f"episode/{index}" for index in range(8)), PiAgent())
+    failing = {"episode/6", "episode/7"}
+
+    async def run_pi(context, complete):
+        if context.task.context.events[0].content in failing:
+            raise TypeError("persistent task-specific bug")
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    model, arguments = pi_run(run_pi)
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+
+    # Pass 1 (non-final) still raises even when within budget so retries always run first.
+    with pytest.raises(EvaluationInfrastructureError) as pass1:
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=False, max_infra_failure_fraction=0.25
+        )
+    assert (pass1.value.attempts, pass1.value.failures) == (8, 2)
+    assert not ReadView(output).is_sealed()
+
+    # Under strict 0.0 tolerance, a retry pass whose attempts all fail with one unexpected error still stops early.
+    with pytest.raises(RepeatedAttemptError):
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.0
+        )
+    assert not ReadView(output).is_sealed()
+
+    # With a positive tolerance, the 2-item retry tail does not abort on RepeatedAttemptError,
+    # still rejects when 2/8 (25%) exceeds a 10% cap, and seals once within a 25% cap.
+    with pytest.raises(EvaluationInfrastructureError) as too_tight:
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.10
+        )
+    assert (too_tight.value.attempts, too_tight.value.failures) == (2, 2)
+    assert not ReadView(output).is_sealed()
+
+    await run_evaluation((corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.25)
+    assert ReadView(output).is_sealed()
+    assert sorted(row["outcome"] for row in terminal_attempts(ReadView(output)).values()) == (
+        ["graded"] * 6 + ["infra_error"] * 2
+    )
+
+
+@pytest.mark.asyncio
+async def test_final_pass_rejects_chat_archive_exceeding_infra_limit_and_seals_within_limit(tmp_path, run_config):
+    corpus = publish_policy_corpus(tmp_path, [{"prompt": "p0"}, {"prompt": "p1"}, {"prompt": "p2"}, {"prompt": "p3"}])
+
+    async def flaky_model(request):
+        if request.messages[-1]["content"] == "p3":
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://solver.test/v1/chat/completions"))
+        return ModelTurn({"role": "assistant", "content": r"\boxed{2}"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    config = run_config.model_copy(
+        update={"concurrency": 1, "source_limit": None, "verifier_machine": machine_runtime()}
+    )
+    factory = ShellSimMachineFactory()
+    output = str(tmp_path / "results")
+
+    # 1 of 4 (25%) exceeds 10% cap -> still fails on final pass without sealing.
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation(
+            (corpus,), output, config, flaky_model, factory=factory, final_pass=True, max_infra_failure_fraction=0.10
+        )
+    assert not ReadView(output).is_sealed()
+
+    # Same archive with 25% cap seals cleanly on final pass.
+    await run_evaluation(
+        (corpus,), output, config, flaky_model, factory=factory, final_pass=True, max_infra_failure_fraction=0.25
+    )
+    assert ReadView(output).is_sealed()
+    assert sorted(row["outcome"] for row in terminal_attempts(ReadView(output)).values()) == [
+        "graded",
+        "graded",
+        "graded",
+        "infra_error",
+    ]
+
+
+def test_execute_with_retries_retries_before_sealing_admissible_partial_archive(tmp_path, run_config, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    tokenizer_dir = tmp_path / "tokenizer"
+    PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({"<bos>": 0, "<eos>": 1, "a": 2}, unk_token="<eos>")),
+        bos_token="<bos>",
+        eos_token="<eos>",
+        chat_template="{% for message in messages %}{{ message['content'] }}{% endfor %}",
+    ).save_pretrained(tokenizer_dir)
+    corpus = publish_colors_corpus(
+        tmp_path,
+        "retry-seal",
+        questions=("p0", "p1", "p2", "p3"),
+        trials=TrialPolicy(count=1, seed=None),
+    )
+
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            prompt = body["messages"][-1]["content"]
+            requests.append(prompt)
+            choices = (
+                []
+                if prompt == "p3"
+                else [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}]
+            )
+            payload = json.dumps(
+                {
+                    "id": f"resp-{len(requests)}",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "fixture",
+                    "choices": choices,
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(task_worker.time, "sleep", sleeps.append)
+    config = run_config.model_copy(
+        update={
+            "concurrency": 1,
+            "source_limit": None,
+            "deployment": ShellboxConfig(order=(Backend.SHELLSIM,)),
+            "model": run_config.model.model_copy(update={"tokenizer": str(tokenizer_dir), "tokenizer_revision": None}),
+        }
+    )
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        endpoint = f"http://127.0.0.1:{server.server_port}/v1"
+
+        sealed_output = str(tmp_path / "sealed")
+        task_worker.execute_with_retries(
+            (corpus,),
+            sealed_output,
+            config,
+            endpoint,
+            "test-key",
+            None,
+            max_attempts=3,
+            max_infra_failure_fraction=0.25,
+        )
+        assert ReadView(sealed_output).is_sealed()
+        assert sleeps == [task_worker.RETRY_WAIT, task_worker.RETRY_WAIT]
+        assert Counter(requests) == {"p0": 1, "p1": 1, "p2": 1, "p3": 3}
+        assert sorted(row["outcome"] for row in terminal_attempts(ReadView(sealed_output)).values()) == [
+            "graded",
+            "graded",
+            "graded",
+            "infra_error",
+        ]
+
+        requests.clear()
+        sleeps.clear()
+        unsealed_output = str(tmp_path / "unsealed")
+        with pytest.raises(EvaluationInfrastructureError):
+            task_worker.execute_with_retries(
+                (corpus,),
+                unsealed_output,
+                config,
+                endpoint,
+                "test-key",
+                None,
+                max_attempts=2,
+                max_infra_failure_fraction=0.10,
+            )
+        assert not ReadView(unsealed_output).is_sealed()
+        assert sleeps == [task_worker.RETRY_WAIT]
+        assert Counter(requests) == {"p0": 1, "p1": 1, "p2": 1, "p3": 2}
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
 
 
 @pytest.mark.asyncio

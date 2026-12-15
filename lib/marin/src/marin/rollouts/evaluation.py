@@ -22,6 +22,7 @@ from evalrecords.records import (
     scoring_settings,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
+from evalrecords.rollout_results import partial_scores_acceptable
 from finestore.eval import (
     ARCHIVE_ROLLOUTS_TABLE,
     ARCHIVE_SAMPLES_TABLE,
@@ -225,19 +226,19 @@ class _Scored:
 
 @dataclasses.dataclass
 class _PassTally:
-    """The attempts of one pass, and the unexpected errors of its first ``REPEATED_ERROR_ATTEMPTS``."""
+    """The attempts of one pass, and tracked unexpected errors for the repeated-error stop guard."""
 
     attempts: int = 0
     failures: int = 0
     transient_failures: int = 0
     first_errors: list[tuple[RolloutOperation, Exception] | None] = dataclasses.field(default_factory=list)
 
-    def add(self, scored: _Scored) -> None:
+    def add(self, scored: _Scored, *, track_repeated: bool = True) -> None:
         self.attempts += 1
         if scored.outcome is Outcome.INFRA_ERROR:
             self.failures += 1
             self.transient_failures += scored.transient
-        if len(self.first_errors) < REPEATED_ERROR_ATTEMPTS:
+        if track_repeated and len(self.first_errors) < REPEATED_ERROR_ATTEMPTS:
             self.first_errors.append(scored.unexpected)
 
     def check_repeated(self) -> None:
@@ -1208,18 +1209,23 @@ async def run_evaluation(
     completion_model: Model | None = None,
     likelihood: LikelihoodScorer | None = None,
     reuse_from: str | None = None,
+    final_pass: bool = False,
+    max_infra_failure_fraction: float = 0.0,
 ) -> None:
     """Stream selected source rows through RolloutEngine; resume without resampling completed trials.
 
     Every physical attempt has an append-only start and finish. Its sample, terminal state and raw
     evidence commit together. Infrastructure failures remain retryable on a later invocation with the
-    same run identity and seed. Summaries belong to the consumer of these raw results.
+    same run identity and seed, unless ``final_pass`` is true and remaining failures stay within
+    ``max_infra_failure_fraction``. Summaries belong to the consumer of these raw results.
 
     ``harnesses`` builds agent harnesses, keyed by the kind of ``AgentEpisode.harness``; their task machines use
     ``config.task_machine`` and the deployment's Shellbox context.
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
     """
+    if not 0.0 <= max_infra_failure_fraction <= 1.0:
+        raise ValueError(f"max_infra_failure_fraction must be in [0, 1], got {max_infra_failure_fraction}")
     if (config.judge is None) != (judge_connection is None):
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")
     if config.judge is not None:
@@ -1418,6 +1424,8 @@ async def run_evaluation(
                     completion_tokens=None,
                 )
                 await writer.append_rows(ATTEMPTS_TABLE, [attempt.model_dump(mode="json")])
+                # When partial sealing is enabled, do not let a small retry tail trip the repeated-error stop.
+                track_repeated = retry == 0 or max_infra_failure_fraction == 0.0
                 if isinstance(case.item.operation, ChoiceLikelihood | ContinuationLikelihood):
                     assert likelihood is not None
                     tally.add(
@@ -1432,7 +1440,8 @@ async def run_evaluation(
                             tokenizer,
                             config.chat_template_kwargs,
                             config.model.chat_template,
-                        )
+                        ),
+                        track_repeated=track_repeated,
                     )
                     continue
                 transport = completion_model if isinstance(case.item.operation, TextGeneration) else model
@@ -1452,16 +1461,25 @@ async def run_evaluation(
                     retry_turn=retry_turn,
                     stored=stored,
                 )
-                tally.add(scored)
-                if len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
+                tally.add(scored, track_repeated=track_repeated)
+                if track_repeated and len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
                     tally.check_repeated()
 
         async with asyncio.TaskGroup() as group:
             group.create_task(produce())
             for _ in range(config.concurrency):
                 group.create_task(consume())
-        # A pass smaller than REPEATED_ERROR_ATTEMPTS stops on an error that all of its attempts repeat.
+        # A small pass stops on an error that all of its tracked attempts repeat.
         tally.check_repeated()
         if tally.failures:
-            raise EvaluationInfrastructureError(tally.attempts, tally.failures, tally.transient_failures)
+            if final_pass and partial_scores_acceptable(store.read_view(), max_infra_failure_fraction):
+                logger.warning(
+                    "Sealing partial archive with %d of %d pass attempts in infra_error "
+                    "(within max_infra_failure_fraction=%.4f)",
+                    tally.failures,
+                    tally.attempts,
+                    max_infra_failure_fraction,
+                )
+            else:
+                raise EvaluationInfrastructureError(tally.attempts, tally.failures, tally.transient_failures)
         await writer.seal()

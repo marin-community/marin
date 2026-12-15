@@ -383,7 +383,7 @@ def _check_inputs(config: Benchmark, step: int, batch: PackedBatch) -> BatchSumm
     if config.workload is Workload.HARRIER and token_sha256 != _HARRIER_BATCH_SHA256[step - 1]:
         raise ValueError(f"Harrier step {step} differs from the frozen full-context inputs")
     nonpadding = int(np.count_nonzero(batch.segment_ids >= 0))
-    targets = int(batch.loss_mask.sum(dtype=np.float64))
+    targets = int(np.count_nonzero(batch.loss_mask > 0))
     width = int(batch.position_ids.max()) + 1
     if (
         config.workload is Workload.REPLAY

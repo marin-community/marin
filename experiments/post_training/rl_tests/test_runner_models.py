@@ -755,12 +755,17 @@ def test_levanter_plans_use_big_mochi_without_goedel(
     assert generator["inference_engine_expert_parallel_size"] == 16
     assert generator["engine_init_kwargs"]["max_model_len"] == 262_144
     task_spec = recipe["environment"]["task_sessions"]["task_spec"]
-    assert task_spec["by_dataset"]["smartie-calibforge-rebuilt"]["max_turns"] == generator["max_turns"] == 128
+    calibforge = task_spec["by_dataset"]["smartie-calibforge-rebuilt"]
+    assert calibforge["max_turns"] == generator["max_turns"] == 128
+    assert calibforge["total_turn_timeout"] == 2700
+    assert calibforge["attempt_timeout"] == 3600
     buffer = trainer["rollout_buffer"]
     assert buffer["batch_policy"] == "full_batch" and buffer["max_staleness_steps"] == 3
     groups = buffer["groups_per_family"]
     assert set(groups) == counts.keys()
     assert "goedel" not in groups
+    assert groups["calibforge"] == 6 * (batch_size // 32)
+    assert groups["polaris"] == 8 * (batch_size // 32)
     assert sum(groups.values()) == trainer["train_batch_size"] == batch_size
     assert generator["n_samples_per_prompt"] == 8
     (step,) = experiment.runs

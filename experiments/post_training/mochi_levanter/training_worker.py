@@ -127,7 +127,7 @@ def _update_report(
         "policy_entropy": float(metrics["policy_entropy"]),
         "replayed_tokens": int(metrics["replayed_tokens"]),
         "dropped": int(np.asarray(metrics["dropped"]).sum(dtype=np.int64)),
-        "loss_tokens": float(metrics["loss_tokens"]),
+        "loss_tokens": int(metrics["loss_tokens"]),
         "nonpadding": counts.tokens,
         "trained_tokens": counts.trained_tokens,
         "longest_document": counts.longest_document,
@@ -141,8 +141,9 @@ def _update_report(
     if recovery_time is not None:
         report.update(continuation_verified=1, recovery_seconds=recovery_seconds)
     if report["loss_tokens"] != counts.trained_tokens:
-        raise RuntimeError(f"Native PPO loss denominator differs from the count of trainable actions: {report}")
-    if report["dropped"] or not np.isfinite(list(report.values())).all() or report["grad_norm"] <= 0:
+        raise RuntimeError(f"Native PPO action count differs from the host count: {report}")
+    # Constant rewards can give every RLOO action zero advantage.
+    if report["dropped"] or not np.isfinite(list(report.values())).all() or report["grad_norm"] < 0:
         raise RuntimeError(f"Invalid PPO update at step {report['step']}: {report}")
     return report
 

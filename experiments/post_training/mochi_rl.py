@@ -328,10 +328,8 @@ _BIG_MOCHI_BATCH_MIX = BatchMix(
 )
 
 
-def _big_mochi_preset() -> Preset:
-    base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
-    turn_limit = base.recipe.config.context_budget.max_turns
-    environment = sections.Environment(
+def _big_mochi_environment(turn_limit: int) -> sections.Environment:
+    return sections.Environment(
         task_sessions={
             "task_spec": {
                 "by_dataset": {
@@ -344,41 +342,6 @@ def _big_mochi_preset() -> Preset:
             }
         }
     )
-    # Expert-block synchronization needs GPU memory outside the vLLM allocation.
-    config = base.recipe.config.merge(
-        RecipePatch(
-            environment=environment,
-            trainer=sections.Trainer(
-                policy=sections.Policy(megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024))
-            ),
-            generator=sections.Generator(
-                gpu_memory_utilization=0.80,
-                error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
-            ),
-        )
-    )
-    recipes = {
-        racks: replace(
-            base.recipe,
-            config=config,
-            layout=replace(
-                _big_mochi_layout(racks, batch_size),
-                job_timeout_seconds=_BIG_MOCHI_JOB_HOURS * 3600,
-                coordinator_timeout_hours=_BIG_MOCHI_COORDINATOR_HOURS,
-            ),
-        )
-        for racks, batch_size in _BIG_MOCHI_BATCH_BY_RACKS.items()
-    }
-    return replace(
-        base,
-        tasks_input="optional",
-        batch_mix=_BIG_MOCHI_BATCH_MIX,
-        recipe=recipes[_BIG_MOCHI_DEFAULT_RACKS],
-        rack_recipes=recipes,
-    )
-
-
-_BIG_MOCHI = _big_mochi_preset()
 
 
 def long_context_preset(layout: Layout, entrypoint: RLEntrypoint) -> Preset:
@@ -426,13 +389,7 @@ def _levanter_preset(name: str, layout: Layout) -> Preset:
     assert config.context_budget is not None
     config = config.merge(
         RecipePatch(
-            environment=sections.Environment(
-                task_sessions={
-                    "task_spec": {
-                        "by_dataset": {"smartie-calibforge-rebuilt": {"max_turns": config.context_budget.max_turns}}
-                    }
-                }
-            ),
+            environment=_big_mochi_environment(config.context_budget.max_turns),
             generator=sections.Generator(
                 gpu_memory_utilization=0.80,
                 error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
@@ -443,11 +400,50 @@ def _levanter_preset(name: str, layout: Layout) -> Preset:
         mixed,
         tasks=task_set_ref("big-mochi"),
         tasks_input="optional",
-        batch_mix=BatchMix({**_BIG_MOCHI_BATCH_MIX.shares, "calibforge": Fraction(7, 32), "polaris": Fraction(7, 32)}),
+        batch_mix=_BIG_MOCHI_BATCH_MIX,
         recipe=replace(mixed.recipe, config=config),
         checkpoint_evaluation=(),
     )
 
+
+def _big_mochi_preset() -> Preset:
+    base = agentic_preset(_BIG_MOCHI_CORE, name=_BIG_MOCHI_CORE.name, limits=_AGENTIC_LIMITS)
+    turn_limit = base.recipe.config.context_budget.max_turns
+    # Expert-block synchronization needs GPU memory outside the vLLM allocation.
+    config = base.recipe.config.merge(
+        RecipePatch(
+            environment=_big_mochi_environment(turn_limit),
+            trainer=sections.Trainer(
+                policy=sections.Policy(megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024))
+            ),
+            generator=sections.Generator(
+                gpu_memory_utilization=0.80,
+                error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
+            ),
+        )
+    )
+    recipes = {
+        racks: replace(
+            base.recipe,
+            config=config,
+            layout=replace(
+                _big_mochi_layout(racks, batch_size),
+                job_timeout_seconds=_BIG_MOCHI_JOB_HOURS * 3600,
+                coordinator_timeout_hours=_BIG_MOCHI_COORDINATOR_HOURS,
+            ),
+        )
+        for racks, batch_size in _BIG_MOCHI_BATCH_BY_RACKS.items()
+    }
+    return replace(
+        base,
+        tasks_input="optional",
+        batch_mix=_BIG_MOCHI_BATCH_MIX,
+        recipe=recipes[_BIG_MOCHI_DEFAULT_RACKS],
+        rack_recipes=recipes,
+    )
+
+
+_BIG_MOCHI = _big_mochi_preset()
 
 MOCHI = ModelPresets(
     model="mochi",

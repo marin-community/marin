@@ -61,6 +61,7 @@ Nontrivial differences from upstream FA4/CuTe:
 """
 
 import importlib
+import importlib.util
 import math
 from dataclasses import dataclass, replace
 from functools import cache
@@ -1513,11 +1514,20 @@ def _validate_sm100_backward_config(config: Flash4CuteSm100BackwardConfig) -> No
 
 
 _MAX_INTERLEAVED_HISTORY = 32_768
+_SM100_BACKWARD_MODULE = "flash_attn.cute.flash_bwd_sm100"
 
 
 @cache
-def _patch_sm100_lpt_scheduler(native_module: Any, cute: Any) -> None:
-    """Interleave heads on short K/V halos and keep FA4 b28's loop index dynamic."""
+def _deterministic_sm100_backward(cute: Any) -> Any:
+    """Build a private FA4 b28 launcher with a scheduler for static JAX shapes."""
+    # FA4 selects the scheduler by module global in its JIT entry point. Execute
+    # that module in a separate namespace so concurrent native calls retain
+    # their scheduler, including during CuTe tracing and recompilation.
+    spec = importlib.util.find_spec(_SM100_BACKWARD_MODULE)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Missing {_SM100_BACKWARD_MODULE}")
+    native_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(native_module)
 
     # With static JAX shapes, params.total_blocks is a Python int. Assigning it
     # to _tile_idx removes the block index from the loop's MLIR values. The
@@ -1551,9 +1561,8 @@ def _patch_sm100_lpt_scheduler(native_module: Any, cute: Any) -> None:
             self._tile_idx = cute.arch.grid_dim()[0]
             return self.get_current_work(loc=loc, ip=ip)
 
-    # Limit the replacement to the SM100 backward module. Other kernels import
-    # this scheduler from flash_attn.cute.tile_scheduler independently.
     native_module.SingleTileLPTBwdScheduler = _Sm100LptScheduler
+    return native_module.FlashAttentionBackwardSm100
 
 
 @cute_launcher_factory
@@ -1564,12 +1573,13 @@ def segmented_flash_attention_backward_sm100_launcher(
     _validate_sm100_backward_config(config)
     deps = _import_cute_dependencies(modules)
     cutlass, cute, cuda = deps.cutlass, deps.cute, deps.cuda
-    native_module = importlib.import_module("flash_attn.cute.flash_bwd_sm100")
     sparsity_module = importlib.import_module("flash_attn.cute.block_sparsity")
     utils_module = importlib.import_module("flash_attn.cute.utils")
-    FlashAttentionBackwardSm100 = native_module.FlashAttentionBackwardSm100
-    if config.deterministic:
-        _patch_sm100_lpt_scheduler(native_module, cute)
+    FlashAttentionBackwardSm100 = (
+        _deterministic_sm100_backward(cute)
+        if config.deterministic
+        else importlib.import_module(_SM100_BACKWARD_MODULE).FlashAttentionBackwardSm100
+    )
     BlockSparseTensors = sparsity_module.BlockSparseTensors
     _patch_jax_array_list_tvm_ffi_converter()
     AuxData = utils_module.AuxData

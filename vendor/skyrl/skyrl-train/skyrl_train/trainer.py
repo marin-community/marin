@@ -1468,8 +1468,8 @@ class RayPPOTrainer:
                 "policy_nodes": placement.policy_num_nodes,
                 "policy_gpus_per_node": placement.policy_num_gpus_per_node,
                 **self._policy_parallelism(),
-                # The dashboard's name for the most groups generating at once.
-                "generation_workers": buffer.max_concurrent_rollouts,
+                # The dashboard reports generation capacity in whole prompt groups.
+                "generation_workers": buffer.generation_capacity_groups,
                 "mini_batch_size": buffer.batch_size,
                 "max_staleness_steps": buffer.max_staleness_steps,
             },

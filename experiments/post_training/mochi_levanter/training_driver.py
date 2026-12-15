@@ -239,7 +239,7 @@ class MochiTrainer(RayPPOTrainer):
     def _cleanup_old_checkpoints(self, step: int) -> None:
         # The native checkpoint is shared S3 storage, so no per-host deletion RPCs are needed.
         trainer = self.cfg.trainer
-        if trainer.max_ckpts_to_keep < 0:
+        if trainer.max_ckpts_to_keep <= 0:
             return
         root = trainer.ckpt_path
         protected = protected_hf_export_steps(root)

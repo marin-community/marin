@@ -1058,6 +1058,7 @@ def command(
         is_flag=True,
         help="Score mini-lite during RL and score the terminal export with the full mini.",
     )
+    @click.option("--micro210", is_flag=True, help="Score the selected export with Micro210 after RL. Needs an export.")
     @click.option("--racks", type=int, help="Set the rack count on a preset with scalable inference.")
     @click.option(
         "--priority", type=click.Choice(("batch", "interactive", "production")), help="Request an Iris priority band."
@@ -1150,6 +1151,7 @@ def command(
         priority: str | None,
         mini: Literal["full", "lite"] | None,
         mini_during_run: bool,
+        micro210: bool,
         racks: int | None,
         sft_name: str | None = None,
     ) -> tuple[ArtifactStep, ...]:
@@ -1161,6 +1163,7 @@ def command(
             raise click.BadParameter("use a 1-48 character control batch identifier", param_hint="--control")
         if control and (
             mini_during_run
+            or micro210
             or any(value is not None for value in (checkpoints, checkpoint_every, export, priority, racks, mini))
         ):
             raise click.BadParameter("controls use only the preset's default run options")

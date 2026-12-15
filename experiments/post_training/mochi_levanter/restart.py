@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass
 
 from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX, LATEST_CHECKPOINT_FILE, policy_export_path
 from marinskyrl.resource_locator import join_resource_path
+from omegaconf import DictConfig, OmegaConf
 from skyrl_train.callbacks.base import CallbackErrorBehavior, TrainerCallback, TrainerControl, TrainerState
 from skyrl_train.io import io
 from skyrl_train.rollouts.buffer import ReadyRollout
@@ -57,13 +58,20 @@ class RolloutLedger:
     sha256: str
 
 
-def _ledger(loader: PromptLoaderState, ready: list[ReadyRollout]) -> RolloutLedger:
+def _ledger(cfg: DictConfig, loader: PromptLoaderState, ready: list[ReadyRollout]) -> RolloutLedger:
     # Never copy rollout payloads into the receipt. The clock and Ray object
     # references change on restore, but admission order and policy leases must match.
     identities = {
+        # SeededPasses regenerates its permutation from the current driver settings.
+        "seed": cfg.trainer.seed,
+        "shuffle": cfg.data.shuffle,
+        "sampling": OmegaConf.to_container(cfg.data.sampling, resolve=True),
         "order": loader.order,
         "retries": [row["uid"] for row in loader.retries],
-        "ready": [(r.lease_id, r.verdict.uid, r.policy_step, r.batch_id) for r in ready],
+        "ready": [
+            (r.lease_id, r.verdict.uid, r.policy_step, r.batch_id, r.verdict.selection, r.verdict.rejections)
+            for r in ready
+        ],
     }
     digest = hashlib.sha256(json.dumps(identities, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return RolloutLedger(len(ready), len(loader.retries), digest)
@@ -87,7 +95,7 @@ class RestartTrainer(MochiTrainer):
     _restored_digest: str | None = None
 
     def _snapshot_checkpoint(self, rollout_state: TrainingContextState) -> CheckpointSnapshot:
-        self._saved_ledger = _ledger(rollout_state.loader, rollout_state.ready)
+        self._saved_ledger = _ledger(self.cfg, rollout_state.loader, rollout_state.ready)
         return super()._snapshot_checkpoint(rollout_state)
 
     async def _check_resume(self) -> None:
@@ -116,7 +124,7 @@ class RestartTrainer(MochiTrainer):
         # Context restoration has finished but the dispatcher has not started.
         # Read buffer metadata directly to avoid fetching every trajectory again.
         snapshot = await self.context._buffer.snapshot.remote()
-        ledger = _ledger(self.context.loader.state_dict(), snapshot.ready)
+        ledger = _ledger(self.cfg, self.context.loader.state_dict(), snapshot.ready)
         restored_digest = await asyncio.to_thread(_committed_digest, root, 1, prior.attempt_id)
         if (
             snapshot.leases

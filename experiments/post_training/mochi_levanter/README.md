@@ -40,7 +40,7 @@ uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long
 
 Both presets use the [Big Mochi lock](../task_sets/big-mochi.lock.json).
 The locked selection excludes Goedel and held-out Polaris tasks.
-Each update takes seven groups each from CalibForge and Polaris, five each from calendar,
+Each update takes six groups from CalibForge, eight from Polaris, five each from calendar,
 IFEval and Reasoning Gym, and three from STEM MCQA. The presets run 120 updates with
 EvalLite before training and every ten updates. A run samples from the pool and covers
 3,840 prompt groups at that schedule.
@@ -273,7 +273,9 @@ Wait for the first attempt to terminate with `RestartInjected`. Require
 root. For any other failure, diagnose it before proceeding. Run
 `mochi_job run 1 launch --mode restart` once more with the **same version, prefix,
 source and runtime** and a new coordinator ID. The fresh driver checks the saved
-state digest and rollout ledger, republishes step 1 and commits step 2.
+state digest and rollout ledger before republishing step 1 and committing step 2.
+Keep the sampling settings, seed and shuffle policy unchanged. The probe rejects
+a changed retry queue or a different admission decision for a saved group.
 Require success, `restart-2.json` referencing the first attempt and the marker at 2.
 In-flight prompts may regenerate. Preserve the receipts before temporary storage expires.
 
