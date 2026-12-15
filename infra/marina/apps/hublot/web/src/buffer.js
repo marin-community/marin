@@ -1,4 +1,3 @@
-// Advance policy age once, at the instant the trainer takes a whole batch.
 const sampleGapMs = 45000;
 
 export function atTime(frames, time) {
@@ -11,6 +10,7 @@ export function atTime(frames, time) {
   return frames[Math.max(lo - 1, 0)];
 }
 
+// Advance policy age once, at the instant the trainer takes a whole batch.
 function after(take) {
   const families = take.families && Object.fromEntries(Object.entries(take.families).map(
     ([name, [quota, leased, cells]]) => [name, [quota, leased, cells.filter(([batch]) => batch > take.step)]],
@@ -40,13 +40,14 @@ function validCounts(frame) {
 
 function timeline(readings, archive) {
   const frames = [], steps = [];
-  let previous, gaps = 0, restarts = 0;
+  let previous, repairFrom, gaps = 0, restarts = 0;
   for (const reading of readings) {
     const { epoch, ordinal, step, time_ms, stage } = reading;
     const last = frames.at(-1);
     if (previous && (epoch !== previous.epoch || ordinal !== previous.ordinal + 1 ||
         step !== last.step || (!archive && time_ms - last.time_ms > sampleGapMs))) {
       frames.push({ time_ms: Math.min(time_ms, last.time_ms + 1), stage: 'gap' });
+      if (epoch === previous.epoch && ordinal > previous.ordinal + 1) repairFrom ??= last.time_ms;
       gaps++;
       if (epoch !== previous.epoch) restarts++;
     }
@@ -64,19 +65,41 @@ function timeline(readings, archive) {
     }
     previous = frame;
   }
-  return { frames, steps, gaps, restarts, archive };
+  return { frames, steps, gaps, restarts, archive, repairFrom };
 }
 
-export function snapshots(previous, rows) {
+function parse(value) {
+  try {
+    return JSON.parse(value);
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+export function snapshots(previous, rows, start = 0) {
   const unique = new Map(previous);
   for (const row of rows) {
-    const reading = JSON.parse(row);
+    const reading = parse(row);
+    if (!reading) continue;
     const { epoch, ordinal, time_ms, step, stage, limit } = reading;
     if (!epoch || ![ordinal, time_ms, step, limit].every(Number.isSafeInteger) ||
-        !['wait', 'sample', 'take'].includes(stage)) throw new Error('Invalid buffer snapshot.');
-    unique.set(epoch + ':' + ordinal, { ...reading, families: reading.families ? JSON.parse(reading.families) : null });
+        !['wait', 'sample', 'take'].includes(stage)) continue;
+    const key = epoch + ':' + ordinal;
+    if (unique.has(key)) continue;
+    unique.set(key, { ...reading, families: parse(reading.families) });
   }
-  return unique;
+  if (rows.length && !unique.size) throw new Error('No valid buffer readings.');
+  const added = unique.size !== previous?.size;
+  // Keep one reading for the count at the left edge of the sliding window.
+  let boundary;
+  for (const [key, reading] of unique) {
+    if (reading.time_ms >= start) continue;
+    if (!boundary || reading.time_ms > boundary.time_ms) boundary = reading;
+    unique.delete(key);
+  }
+  if (boundary) unique.set(boundary.epoch + ':' + boundary.ordinal, boundary);
+  return added || unique.size !== previous.size ? unique : previous;
 }
 
 export function recordedTimeline(unique) {

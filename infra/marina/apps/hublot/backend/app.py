@@ -35,7 +35,7 @@ from rigging.credentials import iap_provider_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
-from . import archive, buffer, queries, rollouts
+from . import archive, queries, rollouts
 from .project import driver_facts, run_facts, telemetry_rows
 from .queries import Execution, Window
 from .query_contract import (
@@ -61,6 +61,15 @@ from .query_contract import (
     RolloutSort,
     RolloutTaskSort,
 )
+from .rollout_buffer import (
+    BUFFER_HISTORY_LIMIT,
+    BUFFER_OVERLAP_MS,
+    BUFFER_PAGE_SIZE,
+    BUFFER_SETTINGS_LIMIT,
+    BUFFER_STARTUP_MS,
+    ArchiveReplay,
+    buffer_settings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +84,7 @@ INDEX_WAIT = 20
 MAX_ROLLOUT_ID_LENGTH = 1024
 MAX_ROLLOUT_PAGE_SIZE = 100
 MAX_SAFE_INTEGER = 2**53 - 1
+# Finelog reserves negative sequence numbers for migrated telemetry.
 MIN_SEQ = -(2**63)
 MAX_SEQ = 2**63 - 1
 SUMMARY_SCAN_MS = 4 * 60 * MINUTE_MS
@@ -631,7 +641,7 @@ def hublot_api(
     # Keep a plain, typed record that all loaded app revisions can share.
     pace = process_cache.get_or_create("hublot.sample_pace", (finelog_key,), lambda: ReadPace(next_start=0.0))
     histories = process_cache.get_or_create(
-        "hublot.buffers.v1", (finelog_key, run_archive), rollouts.RolloutIndexes[buffer.ArchiveReplay]
+        "hublot.buffers.v1", (finelog_key, run_archive), rollouts.RolloutIndexes[ArchiveReplay]
     )
     indexes = process_cache.get_or_create(
         "hublot.rollout_indexes.v5", (finelog_key, run_archive), rollouts.RolloutIndexes[rollouts.RolloutSummary]
@@ -834,16 +844,17 @@ def hublot_api(
         execution, visible = _metrics_scope(run, start, end, None)
         after = _phase_cursor(cursor, visible) if cursor is not None else None
         with finelog_reader() as read:
-            page = read(queries.buffer_sql(execution, visible, buffer.PAGE_SIZE + 1, after), buffer.PAGE_SIZE + 1)
+            page = read(queries.buffer_sql(execution, visible, BUFFER_PAGE_SIZE + 1, after), BUFFER_PAGE_SIZE + 1)
         next_page = None
-        if len(page) > buffer.PAGE_SIZE:
+        if len(page) > BUFFER_PAGE_SIZE:
             page.pop()
             next_page = f"{page[-1]['timestamp_ms']}:{page[-1]['seq']}"
         return _window_response(
             {
-                "rows": [row["body_json"] for row in page if row["name"] == queries.BUFFER_EVENT],
+                "rows": [row["body_json"] for row in page if not row["ended"]],
+                "through": page[-1]["timestamp_ms"] if page else None,
                 "next": next_page,
-                "ended": any(row["name"] == queries.TERMINAL_EVENT for row in page),
+                "ended": any(row["ended"] for row in page),
             }
         )
 
@@ -861,23 +872,23 @@ def hublot_api(
         if not re.fullmatch(r"[a-zA-Z0-9_]+", attempt):
             return JSONResponse({"state": "absent"}, headers=NO_STORE)
 
-        def build(previous: buffer.ArchiveReplay | None) -> buffer.ArchiveReplay | None:
+        def build(previous: ArchiveReplay | None) -> ArchiveReplay | None:
             if previous is None:
-                startup = Window(window.start - ATTEMPT_MARGIN_MS, min(window.end, window.start + buffer.STARTUP_MS))
+                startup = Window(window.start - ATTEMPT_MARGIN_MS, min(window.end, window.start + BUFFER_STARTUP_MS))
                 with finelog_reader() as read:
                     lines = read(
-                        queries.buffer_settings_sql(execution, startup, buffer.SETTINGS_LIMIT), buffer.SETTINGS_LIMIT
+                        queries.buffer_settings_sql(execution, startup, BUFFER_SETTINGS_LIMIT), BUFFER_SETTINGS_LIMIT
                     )
-                config = buffer.settings([row["line"] for row in lines])
+                config = buffer_settings([row["line"] for row in lines])
                 if config is None:
                     return None
             else:
                 config = previous.config
-            since = max(window.start, previous.through - buffer.OVERLAP_MS) if previous else window.start
+            since = max(window.start, previous.through - BUFFER_OVERLAP_MS) if previous else window.start
             with finelog_reader() as read:
                 history = read(
-                    queries.buffer_history_sql(execution, Window(since, window.end), buffer.HISTORY_LIMIT),
-                    buffer.HISTORY_LIMIT,
+                    queries.buffer_history_sql(execution, Window(since, window.end), BUFFER_HISTORY_LIMIT),
+                    BUFFER_HISTORY_LIMIT,
                 )
             with _archive_errors():
                 view = (
@@ -894,7 +905,7 @@ def hublot_api(
                 ):
                     previous.through = max(previous.through, window.end)
                     return previous
-                return buffer.ArchiveReplay(view, attempt, config, history, window.end, previous)
+                return ArchiveReplay(view, attempt, config, history, window.end, previous)
 
         index = prepared(histories, lookup, build)
         if isinstance(index, JSONResponse):

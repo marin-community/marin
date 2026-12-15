@@ -19,11 +19,11 @@ from rigging.filesystem.cluster_config import data_buckets
 from . import archive, queries, rollouts
 from .query_contract import PHASE_WINDOW_EVENT
 
-PAGE_SIZE = 2048
-STARTUP_MS = 2 * 60 * 60 * 1000
-OVERLAP_MS = 120_000
-SETTINGS_LIMIT = 256
-HISTORY_LIMIT = 100_000
+BUFFER_PAGE_SIZE = 2048
+BUFFER_STARTUP_MS = 2 * 60 * 60 * 1000
+BUFFER_OVERLAP_MS = 120_000
+BUFFER_SETTINGS_LIMIT = 256
+BUFFER_HISTORY_LIMIT = 100_000
 _MAX_PANEL_ROWS = 2_000_000
 _MAX_ATTEMPT_BYTES = 128 * 1024 * 1024
 _COLUMNS = (
@@ -46,9 +46,9 @@ class Settings:
     limit: int
 
 
-def settings(lines: list[str]) -> Settings | None:
+def buffer_settings(lines: list[str]) -> Settings | None:
     """Accept a single rolling recipe only when its quotas account for the entire batch."""
-    if len(lines) >= SETTINGS_LIMIT or lines.count(queries.ROLLING_POLICY) != 1:
+    if len(lines) >= BUFFER_SETTINGS_LIMIT or lines.count(queries.ROLLING_POLICY) != 1:
         return None
     if lines.count(queries.FAMILY_HEADER) != 1:
         return None
@@ -220,7 +220,7 @@ class ArchiveReplay(rollouts.ArchiveTables):
         self.labels = []
         self.uri = None
         table = ROLLOUT_ATTEMPTS_TABLE
-        if sum(s.size_bytes for s in view.list_shards(table)) > _MAX_ATTEMPT_BYTES or len(self.records) >= HISTORY_LIMIT:
+        if sum(s.size_bytes for s in view.list_shards(table)) > _MAX_ATTEMPT_BYTES or len(self.records) >= BUFFER_HISTORY_LIMIT:
             self.result = Unavailable("This run exceeds the archive replay limit.")
             return
         attempts = rollouts.summary_rows(view, table, _COLUMNS, lambda rows: rows, previous)

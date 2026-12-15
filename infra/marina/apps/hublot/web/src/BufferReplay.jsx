@@ -20,22 +20,23 @@ function useBufferHistory(resolved, date, read, paused) {
   const busy = usePoll(polling ? run.id + reload : null, 15000, async (signal) => {
     try {
       const prior = cache.current;
-      const end = ended ? (prior.through ?? range.to) : Math.max(range.to, Date.now());
+      const end = ended ? (prior.end ?? range.to) : Math.max(range.to, Date.now());
       const start = Math.max(range.from, end - replayWindow);
       const params = new URLSearchParams({ run: run.id, from: Math.max(start, (prior.through ?? start) - overlap), to: end });
       const rows = [];
-      let page, terminal = ended;
+      let page, terminal = ended, through = prior.through;
       do {
         page = await read('buffer', params, { signal });
         if (signal.aborted) return;
         rows.push(...page.rows);
+        through = page.through ?? through;
         terminal ||= page.ended;
         if (page.next) params.set('cursor', page.next);
       } while (page.next);
-      const unique = snapshots(prior.unique, rows);
+      const unique = snapshots(prior.unique, rows, start);
       if (unique.size) {
-        if (unique.size !== prior.unique?.size) setHistory(recordedTimeline(unique));
-        cache.current = { unique, through: end };
+        if (unique !== prior.unique) setHistory(recordedTimeline(unique));
+        cache.current = { unique, through, end };
       } else {
         const query = new URLSearchParams({ run: run.id, from: start, to: end });
         if (date) query.set('date', date);
@@ -47,7 +48,7 @@ function useBufferHistory(resolved, date, read, paused) {
             unavailable: data.unavailable ?? 'No snapshots or matching rolling archive are available for this run.',
           });
         }
-        cache.current = { through: end, revision: data.revision };
+        cache.current = { through: end, end, revision: data.revision };
       }
       setError(null);
       setChecked(Date.now());
@@ -58,6 +59,8 @@ function useBufferHistory(resolved, date, read, paused) {
   }, true);
 
   function refresh() {
+    // Revisit missed ordinals on demand. Routine polls only overlap the tail.
+    if (history?.repairFrom != null) cache.current.through = history.repairFrom;
     setChecked(null);
     setReload((n) => n + 1);
   }
@@ -125,7 +128,7 @@ export default function BufferReplay({ resolved, date, read }) {
               </select>
             </div>
           </div>
-          <p>{archive ? 'Estimated from archived finishes and trainer waits' : 'Recorded at waits, selections and 15-second intervals'}
+          <p>{archive ? 'Estimated from archived finishes and trainer waits' : `Recorded at waits, selections and 15-second intervals · Up to ${MAX_OVERVIEW_DAYS} days`}
             {' · '}{clock(time, true)} UTC</p>
           <Timeline history={history} time={time} jump={jump} focused={focused} total={summary?.total} />
           {focused && <div className="buffer-line">
@@ -149,7 +152,9 @@ export default function BufferReplay({ resolved, date, read }) {
           </div>}
         </section>
         {summary ? <Breakdown frame={frame} summary={summary} /> :
-          <p className="buffer-empty">Counts unavailable here. The next complete snapshot resumes the replay.</p>}
+          <p className="buffer-empty">{frame?.omitted === 'size'
+            ? 'This buffer exceeded the snapshot size limit.'
+            : 'Counts unavailable here. The next complete snapshot resumes the replay.'}</p>}
         <footer>
           {!!(gaps || restarts) && <p>Gaps or incomplete readings · {gaps} &nbsp; Restarts · {restarts}</p>}
           {archive && <p>Arrival uses the last response finish. Selection uses the end of the trainer wait.

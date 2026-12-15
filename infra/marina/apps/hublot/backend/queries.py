@@ -64,12 +64,12 @@ GPU_METRICS = {
 GRADING_METRICS = {"eval/all/timing/grading/mean", "eval/all/outcome/graded", "generate/outcome/graded"}
 _CONTROLLER = "json_get(attributes_json, 'role') = 'controller'"
 _LIFECYCLE_EVENT = "lifecycle"
-TERMINAL_EVENT = "terminal"
+_TERMINAL_EVENT = "terminal"
 BUFFER_EVENT = "rollout_buffer_snapshot"
 ROLLING_POLICY = "    batch_policy: rolling"
 FAMILY_HEADER = "    groups_per_family:"
 _START = f"name = '{_LIFECYCLE_EVENT}' AND {_CONTROLLER} AND json_get(body_json, 'state') = 'started'"
-_END = f"name = '{TERMINAL_EVENT}' AND {_CONTROLLER}"
+_END = f"name = '{_TERMINAL_EVENT}' AND {_CONTROLLER}"
 _SOURCE_FIELDS = ("region", "node_name", "process_index", "resource_attributes_json")
 _ENGINE = ", ".join(_SOURCE_FIELDS)
 _ROLLOUT_CALL = "rollout_call"
@@ -113,6 +113,13 @@ class Execution:
             if job is not None:
                 return cls(cluster, uid, job)
         return None
+
+
+def _cursor_sql(after: tuple[int, int] | None) -> str:
+    if after is None:
+        return ""
+    timestamp, seq = after
+    return f"AND (timestamp_ms > {timestamp} OR (timestamp_ms = {timestamp} AND seq > {seq}))"
 
 
 def _literal(value: str) -> str:
@@ -161,7 +168,7 @@ ORDER BY last_ms DESC LIMIT {CHOICE_LIMIT + 1}"""
 
 
 def lifecycle_sql(run: str, search: Window) -> str:
-    names = _names((_LIFECYCLE_EVENT, TERMINAL_EVENT))
+    names = _names((_LIFECYCLE_EVENT, _TERMINAL_EVENT))
     return _execution_bounds_sql(run, search, f"name IN ({names}) AND (({_START}) OR ({_END}))")
 
 
@@ -177,17 +184,10 @@ def activity_sql(run: str, search: Window) -> str:
         "work_completed",
     )
     names = _names(markers)
-    candidates = _names((_LIFECYCLE_EVENT, TERMINAL_EVENT, *markers))
+    candidates = _names((_LIFECYCLE_EVENT, _TERMINAL_EVENT, *markers))
     return _execution_bounds_sql(
         run, search, f"name IN ({candidates}) AND (name IN ({names}) OR ({_START}) OR ({_END}))"
     )
-
-
-def _cursor_sql(after: tuple[int, int] | None) -> str:
-    if after is None:
-        return ""
-    timestamp, seq = after
-    return f"AND (timestamp_ms > {timestamp} OR (timestamp_ms = {timestamp} AND seq > {seq}))"
 
 
 def telemetry_sql(
@@ -510,7 +510,7 @@ ORDER BY epoch_ms, seq LIMIT {ARCHIVE_MATCH_LIMIT}"""
 def buffer_sql(execution: Execution, window: Window, limit: int, after: tuple[int, int] | None) -> str:
     """Page by publication time. A wait snapshot can arrive after a periodic sample."""
     return f"""
-SELECT timestamp_ms, seq, name, body_json
+SELECT timestamp_ms, seq, name = '{_TERMINAL_EVENT}' AS ended, body_json
 FROM "{NAMESPACE}"
 WHERE timestamp_ms >= {window.start} AND timestamp_ms < {window.end}
   AND {_SERVICE_FILTER} AND ({execution.predicate}) AND (name = '{BUFFER_EVENT}' OR ({_END})) {_cursor_sql(after)}

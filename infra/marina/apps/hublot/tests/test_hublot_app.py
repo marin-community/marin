@@ -49,7 +49,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.task_errors import ErrorCategory, RetryDisposition
 from rigging.timing import Duration, ExponentialBackoff
 
-from infra.marina.apps.hublot.backend import app, buffer, queries, rollouts
+from infra.marina.apps.hublot.backend import app, queries, rollout_buffer, rollouts
 
 HOUR_MS = 3_600_000
 NOW = int(time()) * 1_000
@@ -1262,7 +1262,7 @@ def test_phase_view_opens_if_step_history_exceeds_the_record_limit(
 def test_buffer_pages_cover_same_millisecond_and_late_readings(
     api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(buffer, "PAGE_SIZE", 1)
+    monkeypatch.setattr(rollout_buffer, "BUFFER_PAGE_SIZE", 1)
     run = api.get("/run", params={"run": "iris:fixture"}).json()["run"]["id"]
     params = {"run": run, "from": START, "to": RUN_END + 1}
     first = Telemetry(END, "rollout_buffer_snapshot", "{}", '{"ordinal":1}')
@@ -1281,6 +1281,7 @@ def test_buffer_pages_cover_same_millisecond_and_late_readings(
     telemetry.flush(timeout=10)
     late = api.get("/buffer", params={"run": run, "from": END + 1, "to": RUN_END}).json()
     assert [json.loads(row)["ordinal"] for row in late["rows"]] == [2]
+    assert late["through"] == END + 2
     assert not late["ended"]
 
 

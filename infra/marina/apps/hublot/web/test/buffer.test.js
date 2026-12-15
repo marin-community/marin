@@ -30,11 +30,13 @@ test('late samples repair a gap without joining two buffer lifetimes', () => {
   const last = reading(3, 300, 'sample', 7, families);
   const first = snapshots(null, [reading(1, 100, 'wait', 7, families), last]);
   assert.equal(counts(atTime(recordedTimeline(first).frames, 150)), null);
+  assert.equal(recordedTimeline(first).repairFrom, 100);
   const next = snapshots(first, [last, reading(2, 200, 'sample', 7, families),
     reading(1, 400, 'wait', 7, families, 'restored'), reading(2, 450, 'take', 7, null, 'restored')]);
   const model = recordedTimeline(next);
   assert.equal(next.size, 5);
   assert.equal(model.restarts, 1);
+  assert.equal(model.repairFrom, undefined);
   assert.equal(counts(atTime(model.frames, 150)).total, 0);
   assert.equal(counts(atTime(model.frames, 350)), null);
   assert.equal(model.steps.length, 2);
@@ -59,4 +61,27 @@ test('a partial batch never presents a successful selection', () => {
     quotas: { a: 2 }, stale: [], limit: 8 });
   assert.equal(counts(result.steps[0].take), null);
   assert.equal(counts(result.steps[0].after), null);
+});
+
+test('live history keeps one boundary reading when the window advances', () => {
+  const sample = (n) => reading(n, 100 * n, 'sample', 4, { a: [1, n, []] });
+  const initial = snapshots(null, [sample(1), sample(2), sample(3)]);
+  const shifted = snapshots(initial, [sample(3), sample(4)], 250);
+  const { frames } = recordedTimeline(shifted);
+  assert.deepEqual(frames.map((f) => f.time_ms), [200, 300, 400]);
+  assert.equal(counts(atTime(frames, 250)).leased, 2);
+  assert.equal(counts(atTime(frames, 400)).leased, 4);
+});
+
+test('a corrupt record or family list leaves valid history available', () => {
+  const valid = { a: [1, 1, []] };
+  const malformed = JSON.parse(reading(3, 300, 'sample', 1, valid));
+  const { frames } = recordedTimeline(snapshots(null, [
+    reading(1, 100, 'sample', 1, valid), '{', JSON.stringify({ ...malformed, families: '[' }),
+    reading(4, 400, 'sample', 1, valid),
+  ]));
+  assert.equal(counts(atTime(frames, 100)).leased, 1);
+  assert.equal(counts(atTime(frames, 250)), null);
+  assert.equal(counts(atTime(frames, 300)), null);
+  assert.equal(counts(atTime(frames, 400)).leased, 1);
 });

@@ -352,7 +352,7 @@ function useRunRefresh(resolved, navigation, enabled, detailRequest, onRefresh) 
   const key = resolved && view + resolved.run.id;
   const follow = enabled && resolved && resolved.run.end_ms == null && !(view === 'rollouts' && detail);
   useEffect(() => setStatus(null), [key]);
-  const busy = usePoll(follow ? key : null, view === 'rollouts' ? 60000 : 15000, async (signal) => {
+  const busy = usePoll(follow && view !== 'buffer' ? key : null, view === 'rollouts' ? 60000 : 15000, async (signal) => {
     try {
       await detailRequest.current?.done;
       if (signal.aborted) return;
@@ -600,7 +600,7 @@ function App() {
     };
   }, [id, date, runView, runRequest]);
 
-  const refresh = useRunRefresh(resolved, navigation, load.state === 'ready' && (runView === 'rollouts' || (runView === 'overview' && !paused)), detailRequest, (result, next) => {
+  const refresh = useRunRefresh(resolved, navigation, load.state === 'ready' && (runView === 'rollouts' || !paused), detailRequest, (result, next) => {
     if (next) {
       setOverview(next);
       // Finish the current set of metric pages while the timeline keeps advancing.
