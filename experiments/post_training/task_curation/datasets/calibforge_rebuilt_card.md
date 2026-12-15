@@ -47,11 +47,11 @@ rebuild changes the environment and the staging mechanism, not the task.
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt and admitted | 1,326 |
+| Rebuilt and admitted | 1,322 |
 | Deferred | 732 |
 | Excluded by the decontamination list | 115 |
 | Excluded because its own setup fails | 1 |
-| Excluded because its verifier fails or grades correct work at zero | 30 |
+| Excluded because its verifier fails or grades correct work at zero | 34 |
 | Excluded because its untouched workspace already grades 1.0 | 1 |
 
 **Twelve** distinct snapshot identities: one shared offline bake per digest-pinned
@@ -123,14 +123,20 @@ silently reach the network at grade time.
 | `contrastive_solver/software-engineering_20260605_015435_006` | `verifier_failure: the instruction says to install gcc/make first, but the tb2 base ships neither (reproduced offline) and the recipe stages no toolchain, so the stated solve needs network; only a hand-written stand-in binary graded 1` |
 | `contrastive_solver/software-engineering_20260510_005520_016` | `verifier_failure: the recipe deletes /usr/lib/x86_64-linux-gnu/libz.a after installing zlib1g-dev, so the static zlib the BUILD_STATIC link needs must be rebuilt from sources the recipe does not stage; only a hand-written zlib graded 1` |
 | `contrastive_solver/software-engineering_20260617_104707_018` | `verifier_failure: building the C extension needs gcc and setuptools, and the tb2 base ships neither (reproduced offline), so the stated python3 setup.py build_ext solve needs network` |
+| `contrastive_solver/security_20260613_152233_005` | `verifier_failure: the prompt defines /app/findings.txt as the decrypted contents of all messages you were able to recover, but the test requires the secure admin_portal key's could-not-decrypt note in that same file in the key: message format; where the secure-key note goes is unstated, and the correct-work rollout wrote it to analysis_summary.txt` |
+| `contrastive_solver/software-engineering_20260604_004411_001` | `verifier_failure: the instruction requires building the URL parser with Ragel, and the tb2 base ships no ragel, gcc or make (reproduced offline), so the stated solve needs network; the passing rollout hand-wrote an x86-64 ELF writer` |
+| `multi_solver/software-engineering_20260413_174325_020` | `verifier_failure: the instruction requires bcrypt password hashing, and the python:3.13-slim base ships no flask, bcrypt or jwt (reproduced offline) with the network denied, so the stated solve needs network; the passing rollout reimplemented bcrypt via ctypes` |
+| `contrastive_solver/software-engineering_20260610_112157_020` | `verifier_failure: the grader's dependency venv on the published release ships no pip or setuptools, so the test's [sys.executable, -m, pip, install, .] cannot pass; the venv fix rides the next rebuild, and the task returns when a rebuild re-qualifies it` |
 
 Rows 12 through 20 come from a GLM-5.3 rollout audit of the previous release, rows 22
-through 25 from a 30-row audit of this release, and rows 26 through 32 from the round-13
-and round-15 audits that followed (each confirmed against the archived verifier, the
+through 25 from a 30-row audit of this release, and rows 26 through 36 from the round-13,
+round-15 and round-17 audits that followed (each confirmed against the archived verifier,
+the
 task's own instruction, or an offline repro of the pinned base image; the git-ownership,
 venv-preference and ELF-linker findings are kept for insufficient evidence of
-impossibility, and the two HAProxy-from-source tasks stay in because neither could be
-tied specifically to the audited row — see the release README for
+impossibility, the two HAProxy-from-source tasks stay in because neither could be
+tied specifically to the audited row, and the venv-pip row returns at the next rebuild —
+see the release README for
 why the evidence was insufficient): correct work graded 0 because of a
 requirement the task text never states, one reference vector that contradicts the
 task's own protocol, one test whose truth-value rule contradicts the prompt's

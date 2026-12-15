@@ -242,6 +242,30 @@ VERIFIER_FAILURES = {
         "ships neither (reproduced offline), so the stated python3 setup.py build_ext solve needs "
         "network (rollout audit round 15)"
     ),
+    "contrastive_solver/security_20260613_152233_005": (
+        "verifier_failure: the prompt defines /app/findings.txt as the decrypted contents of all "
+        "messages you were able to recover, but test_admin_portal_not_decrypted requires the "
+        "secure admin_portal key's could-not-decrypt note in that same file in the key: message "
+        "format; where the secure-key note goes is unstated, and the correct-work rollout wrote "
+        "it to analysis_summary.txt (rollout audit round 17)"
+    ),
+    "contrastive_solver/software-engineering_20260604_004411_001": (
+        "verifier_failure: the instruction requires building the URL parser with Ragel, and the "
+        "tb2 base ships no ragel, gcc or make (reproduced offline), so the stated solve needs "
+        "network; the passing rollout hand-wrote an x86-64 ELF writer (rollout audit round 17)"
+    ),
+    "multi_solver/software-engineering_20260413_174325_020": (
+        "verifier_failure: the instruction requires bcrypt password hashing, and the "
+        "python:3.13-slim base ships no flask, bcrypt or jwt (reproduced offline) with the "
+        "network denied, so the stated solve needs network; the passing rollout reimplemented "
+        "bcrypt via ctypes (rollout audit round 17)"
+    ),
+    "contrastive_solver/software-engineering_20260610_112157_020": (
+        "verifier_failure: the grader's dependency venv on the published release ships no pip or "
+        "setuptools, so the test's [sys.executable, -m, pip, install, .] cannot pass; the venv "
+        "fix (seeded pip, pinned setuptools and wheel, a no-build-isolation pip.conf) rides the "
+        "next rebuild, and the task returns when a rebuild re-qualifies it (rollout audit round 17)"
+    ),
 }
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""
