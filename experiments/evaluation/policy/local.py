@@ -1,19 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run Marin evaluation policies locally against any OpenAI-compatible inference endpoint.
-
-This standalone entrypoint reuses the policy declarations, corpus preparation recipes, worker
-runtime, and score aggregation without requiring Iris, CoreWeave S3, or Marin-managed serving.
-Results are written to local FineStore directories and do not enter EvalDash or policy release
-manifests.
-"""
+"""Run and score Marin evaluation policies locally against an OpenAI-compatible inference endpoint."""
 
 from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -23,28 +16,27 @@ from urllib.parse import urlsplit
 
 import click
 from evalrecords.records import CuratedSettings, EvaluationSelection, JudgeIdentity, ResolvedEvaluationSelection
-from evalrecords.rollout_results import BenchmarkScores, benchmark_scores
+from evalrecords.rollout_attempts import RUN_OBJECT
+from evalrecords.rollout_results import benchmark_scores
 from finestore.reader import ReadView
+from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from huggingface_hub import HfApi
 from marin.evaluation.dataset_evaluator import (
     CURATED_IMAGE_BACKENDS,
+    DEFAULT_LOCAL_API_KEY,
     PI_THINKING_FORMAT,
     TERMINUS_INTERLEAVED_THINKING,
     evaluation_run_config,
+    probe_endpoint_models,
 )
 from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.evaluation.harbor.runner import canonical_served_name
-from marin.evaluation.model_config import AgentConfig, ModelConfig, ServeConfig, load_model_config, prompt_format
-from marin.evaluation.task_worker import (
-    DEFAULT_MAX_ATTEMPTS,
-    PromptTokenizeMode,
-    execute_with_retries,
-    execution_config,
-)
+from marin.evaluation.model_config import AgentConfig, ModelConfig, ServeConfig, prompt_format
+from marin.evaluation.task_worker import DEFAULT_MAX_ATTEMPTS, execute_with_retries, execution_config
 from marin.execution.step_runner import StepRunner
-from marin.rollouts.evaluation import EvaluationRunConfig
-from openai import OpenAI
+from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, PromptTokenizeMode
+from openai import APIConnectionError, APIStatusError, APITimeoutError
 from rigging.filesystem.cluster_config import DataConfig, use_data_config
 from rigging.secrets import SecretResolutionError, get_secret, resolve_secret_spec
 from rolloutengine.agents.pi.agent import PiThinkingFormat
@@ -53,28 +45,37 @@ from taskcompendium.identity import canonical_sha256
 from verifyit.modes.grade_judge import JudgeConnection
 from zephyr.context import ZephyrContext
 
+from experiments.evaluation.cli import resolve_model_config
 from experiments.evaluation.curated import (
     agent_ref_for,
     corpus_key,
     corpus_steps,
+    pinned_model,
     resolve_selection,
     runs_agent,
     selected_sources,
     settings_for,
 )
-from experiments.evaluation.models import models
 from experiments.evaluation.policy.plan import select_evaluations
 from experiments.evaluation.policy.schema import ComplianceThresholds, Policy, validate_policy
+from experiments.evaluation.policy.verify import (
+    INFRA_ERROR_KEY,
+    LENGTH_STOP_FRACTION_KEY,
+    TIMEOUT_STOP_FRACTION_KEY,
+    task_warnings,
+)
 from experiments.evaluation.policy.versions import POLICIES
 from experiments.post_training.task_curation.campaign import CampaignRuntime
+from experiments.post_training.task_curation.local import artifact_prefix
 from experiments.post_training.task_curation.pipeline import UrlSource
 
 logger = logging.getLogger(__name__)
 
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _MIRROR_SCHEME = "mirror://"
-_DEFAULT_LOCAL_API_KEY = "local-endpoint"
+_DEFAULT_LOCAL_JUDGE_API_KEY = "local-judge"
 _ENDPOINT_PROBE_TIMEOUT = 30.0
+_DEFAULT_CORPUS_WORKERS = 4
 _SUMMARY_FILENAME = "summary.json"
 _SCORE_COLUMNS = ("evaluation", "benchmark", "metric", "score", "scored", "len%", "tmo%", "infra", "warnings")
 
@@ -107,8 +108,8 @@ class LocalEvaluationPlan:
     settings: CuratedSettings
     run_config: EvaluationRunConfig
     judge_endpoint: str | None
-    judge_api_key: tuple[str, ...]
-    judge_api_key_env: str | None
+    judge_auth: tuple[str, ...] | None
+    """Ordered secret references for the judge credential, or ``None`` for an unauthenticated custom judge."""
     output_dir: Path
     max_infra_failure_fraction: float
     mirror_sources: tuple[str, ...]
@@ -116,10 +117,6 @@ class LocalEvaluationPlan:
     @property
     def name(self) -> str:
         return self.selection.name
-
-    @property
-    def is_agent(self) -> bool:
-        return runs_agent(self.protocol)
 
 
 @dataclass(frozen=True)
@@ -137,6 +134,14 @@ class LocalRunPlan:
 
 
 @dataclass(frozen=True)
+class LocalPreflight:
+    """Validated runtime connections and resolved task-secret values for a local run."""
+
+    judges: Mapping[str, JudgeConnection | None]
+    task_secrets: Mapping[str, Mapping[str, str]]
+
+
+@dataclass(frozen=True)
 class LocalScoreRow:
     """Scored metrics, coverage, and compliance warnings for one local evaluation output."""
 
@@ -147,6 +152,7 @@ class LocalScoreRow:
     n_scored: int
     n_attempted: int
     n_benchmark: int | None
+    n_undecided: int
     infra_errors: int
     length_stop_fraction: float | None
     timeout_stop_fraction: float | None
@@ -154,20 +160,65 @@ class LocalScoreRow:
     metrics: Mapping[str, float]
 
 
-def prepare_local_model(model: ModelConfig) -> ModelConfig:
-    """Pin the model's tokenizer revision for local execution without touching Marin storage or serving config."""
-    tokenizer = model.tokenizer or model.location
-    tokenizer_revision = model.effective_tokenizer_revision
+@dataclass(frozen=True)
+class LocalRunResult:
+    """Scored outputs and per-evaluation failure messages from one local run invocation."""
+
+    rows: tuple[LocalScoreRow, ...]
+    failures: Mapping[str, str]
+
+
+def redacted_endpoint(url: str) -> str:
+    """Return ``scheme://host[:port]`` so credential-bearing paths or queries are never echoed or persisted."""
+    parts = urlsplit(url.strip())
+    if not parts.scheme or not parts.hostname:
+        return "<invalid-url>"
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    port = f":{parts.port}" if parts.port is not None else ""
+    return f"{parts.scheme}://{host}{port}"
+
+
+def _url_origin(url: str | None) -> tuple[str, str, int | None] | None:
+    if not url:
+        return None
+    parts = urlsplit(url.strip())
+    if not parts.scheme or not parts.hostname:
+        return None
+    return (parts.scheme.lower(), parts.hostname.lower(), parts.port)
+
+
+def _pin_tokenizer_revision(tokenizer: str, revision: str | None, *, model_identity: str | None = None) -> str:
     if Path(tokenizer).is_dir():
-        tokenizer_revision = tokenizer_revision or canonical_sha256({"tokenizer": str(Path(tokenizer).resolve())})
-    elif "://" in tokenizer:
-        tokenizer_revision = tokenizer_revision or canonical_sha256(
-            {"tokenizer": tokenizer, "model_identity": model.identity}
+        return revision or canonical_sha256({"tokenizer": str(Path(tokenizer).resolve())})
+    if "://" in tokenizer:
+        return revision or canonical_sha256({"tokenizer": tokenizer, "model_identity": model_identity})
+    if revision is not None and _HEX_SHA_RE.fullmatch(revision) is not None:
+        return revision
+    return HfApi().model_info(tokenizer, revision=revision).sha
+
+
+def prepare_local_model(model: ModelConfig) -> ModelConfig:
+    """Pin the model's tokenizer and Hub revisions when they are not already immutable."""
+    tokenizer = model.tokenizer or model.location
+    tokenizer_pinned = (
+        Path(tokenizer).is_dir()
+        or "://" in tokenizer
+        or (
+            model.effective_tokenizer_revision is not None
+            and _HEX_SHA_RE.fullmatch(model.effective_tokenizer_revision) is not None
         )
-    elif tokenizer_revision is None or _HEX_SHA_RE.fullmatch(tokenizer_revision) is None:
-        tokenizer_revision = HfApi().model_info(tokenizer, revision=tokenizer_revision).sha
-    revision = model.revision or model.identity or tokenizer_revision
-    return replace(model, revision=revision, tokenizer=tokenizer, tokenizer_revision=tokenizer_revision)
+    )
+    location_pinned = (
+        "://" in model.location
+        or Path(model.location).is_dir()
+        or (model.revision is not None and _HEX_SHA_RE.fullmatch(model.revision) is not None)
+    )
+    if not tokenizer_pinned or not location_pinned:
+        return pinned_model(model)
+    tokenizer_revision = _pin_tokenizer_revision(
+        tokenizer, model.effective_tokenizer_revision, model_identity=model.identity
+    )
+    return replace(model, tokenizer=tokenizer, tokenizer_revision=tokenizer_revision)
 
 
 def build_ad_hoc_model(
@@ -181,18 +232,20 @@ def build_ad_hoc_model(
     request_timeout: float | None = None,
     concurrency: int | None = None,
 ) -> ModelConfig:
-    """Construct a minimal :class:`ModelConfig` for an arbitrary model not in Marin's catalog."""
+    """Build a :class:`ModelConfig` with pinned tokenizer identity for an arbitrary external model."""
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", api_model).strip("-") or "local-model"
     agent_kwargs: dict[str, str] = {}
     if thinking_format is not None:
         agent_kwargs[PI_THINKING_FORMAT] = PiThinkingFormat(thinking_format).value
     if interleaved_thinking:
         agent_kwargs[TERMINUS_INTERLEAVED_THINKING] = "true"
+    pinned_tokenizer_revision = _pin_tokenizer_revision(tokenizer, tokenizer_revision)
     return ModelConfig(
         name=safe_name,
         location=api_model,
+        revision=None,
         tokenizer=tokenizer,
-        tokenizer_revision=tokenizer_revision,
+        tokenizer_revision=pinned_tokenizer_revision,
         apply_chat_template=True,
         serve=ServeConfig(max_model_len=context_window),
         agent=AgentConfig(agent_kwargs=agent_kwargs),
@@ -201,19 +254,6 @@ def build_ad_hoc_model(
             request_timeout if request_timeout is not None else EVALUATION_REQUEST_TIMEOUT_SECONDS
         ),
     )
-
-
-def _probe_endpoint_models(base_url: str, api_key: str) -> tuple[tuple[str, int | None], ...]:
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
-    with OpenAI(base_url=base_url, api_key=api_key, timeout=_ENDPOINT_PROBE_TIMEOUT) as client:
-        listed = client.models.list().data
-    results: list[tuple[str, int | None]] = []
-    for item in listed:
-        raw_len = (item.model_extra or {}).get("max_model_len")
-        max_len = raw_len if isinstance(raw_len, int) and not isinstance(raw_len, bool) and raw_len >= 2 else None
-        results.append((item.id, max_len))
-    return tuple(results)
 
 
 def resolve_endpoint(
@@ -229,17 +269,18 @@ def resolve_endpoint(
     normalized_url = base_url.strip().rstrip("/")
     if not normalized_url:
         raise ValueError("endpoint URL must not be empty")
+    safe_url = redacted_endpoint(normalized_url)
     probed: tuple[tuple[str, int | None], ...] = ()
     if probe:
         try:
-            probed = _probe_endpoint_models(normalized_url, api_key)
-        except Exception as error:
+            probed = probe_endpoint_models(normalized_url, api_key, timeout=_ENDPOINT_PROBE_TIMEOUT)
+        except (APIConnectionError, APIStatusError, APITimeoutError) as error:
             if api_model is None or (context_window is None and model.serve.max_model_len is None):
                 raise ValueError(
-                    f"Could not query {normalized_url}/models ({error}); pass --api-model and --context-window "
+                    f"Could not query {safe_url}/models ({error}); pass --api-model and --context-window "
                     "explicitly or verify the endpoint is reachable"
                 ) from error
-            logger.warning("Could not query %s/models (%s); continuing with explicit settings", normalized_url, error)
+            logger.warning("Could not query %s/models (%s); continuing with explicit settings", safe_url, error)
 
     by_id = dict(probed)
     resolved_model = api_model
@@ -257,11 +298,17 @@ def resolve_endpoint(
         else:
             served_ids = [model_id for model_id, _ in probed]
             raise ValueError(
-                f"Could not match {model.name!r} to a served model on {normalized_url} (available: {served_ids}); "
+                f"Could not match {model.name!r} to a served model on {safe_url} (available: {served_ids}); "
                 "pass --api-model explicitly"
             )
 
     probed_window = by_id.get(resolved_model)
+    if context_window is not None and probed_window is not None and context_window != probed_window:
+        raise ValueError(
+            f"Explicit --context-window {context_window} differs from server-reported max_model_len "
+            f"{probed_window} for {resolved_model!r} on {safe_url}"
+        )
+
     resolved_window = context_window
     if resolved_window is None:
         if probed_window is not None:
@@ -270,13 +317,14 @@ def resolve_endpoint(
             resolved_window = model.serve.max_model_len
             if probe:
                 logger.info(
-                    "Endpoint did not report max_model_len for %s; using model config max_model_len=%d",
+                    "Endpoint %s did not report max_model_len for %s; using model config max_model_len=%d",
+                    safe_url,
                     resolved_model,
                     resolved_window,
                 )
         else:
             raise ValueError(
-                f"Endpoint {normalized_url} did not report max_model_len for {resolved_model!r}; "
+                f"Endpoint {safe_url} did not report max_model_len for {resolved_model!r}; "
                 "pass --context-window explicitly"
             )
     if resolved_window < 2:
@@ -301,13 +349,20 @@ def _mirror_urls(protocol: ResolvedEvaluationSelection) -> tuple[str, ...]:
     return tuple(dict.fromkeys(urls))
 
 
-def _override_judge_selection(selection: EvaluationSelection, judge_override: JudgeOverride) -> EvaluationSelection:
+def _override_judge_selection(
+    selection: EvaluationSelection, judge_override: JudgeOverride
+) -> tuple[EvaluationSelection, tuple[str, ...] | None]:
+    """Apply judge overrides and return ``(updated_selection, judge_auth)``.
+
+    Credentials from the policy selection are inherited only when the judge endpoint origin is unchanged;
+    switching to a different origin requires ``judge_override.api_key_env`` or uses an unauthenticated client.
+    """
     if selection.run.judge is None:
-        return selection
+        return selection, None
     judge = selection.run.judge
     endpoint = judge_override.endpoint or selection.run.judge_endpoint
-    custom_host = (
-        judge_override.endpoint is not None and (urlsplit(judge_override.endpoint).hostname or "") != "openrouter.ai"
+    origin_changed = judge_override.endpoint is not None and _url_origin(judge_override.endpoint) != _url_origin(
+        selection.run.judge_endpoint
     )
     if judge_override.model is not None:
         judge = JudgeIdentity(
@@ -315,17 +370,27 @@ def _override_judge_selection(selection: EvaluationSelection, judge_override: Ju
             models={judge_override.model: f"custom:{judge_override.model}"},
             default_model=judge_override.model,
         )
-    elif custom_host:
+    elif origin_changed:
         cleaned_extra = {key: value for key, value in judge.extra_body.items() if key != "provider"}
         judge = judge.model_copy(update={"deployment": "custom", "extra_body": cleaned_extra})
+
     if judge_override.api_key_env:
-        api_key: tuple[str, ...] = (f"secret:{judge_override.api_key_env}",)
-    elif custom_host:
-        api_key = ("secret:LOCAL_JUDGE_UNUSED",)
+        judge_auth: tuple[str, ...] | None = (f"secret:{judge_override.api_key_env}",)
+    elif origin_changed:
+        judge_auth = None
     else:
-        api_key = selection.run.judge_api_key
-    run = selection.run.model_copy(update={"judge": judge, "judge_endpoint": endpoint, "judge_api_key": api_key})
-    return selection.model_copy(update={"run": run})
+        judge_auth = selection.run.judge_api_key
+
+    # settings_for validates judge_api_key only as secret references; keep a non-empty placeholder in
+    # selection.run.judge_api_key only when the policy already had one, while judge_auth owns actual auth.
+    run = selection.run.model_copy(
+        update={
+            "judge": judge,
+            "judge_endpoint": endpoint,
+            "judge_api_key": judge_auth if judge_auth is not None else selection.run.judge_api_key,
+        }
+    )
+    return selection.model_copy(update={"run": run}), judge_auth
 
 
 def plan_local_run(
@@ -358,9 +423,11 @@ def plan_local_run(
         if raw_selection.name in exclude_set:
             excluded[raw_selection.name] = "excluded via --exclude"
             continue
-        selection = (
-            _override_judge_selection(raw_selection, judge_override) if judge_override is not None else raw_selection
-        )
+        if judge_override is not None:
+            selection, judge_auth = _override_judge_selection(raw_selection, judge_override)
+        else:
+            selection = raw_selection
+            judge_auth = selection.run.judge_api_key if selection.run.judge is not None else None
         protocol = resolve_selection(selection, model_format)
         settings = settings_for(
             selection,
@@ -381,6 +448,7 @@ def plan_local_run(
                 settings,
                 api_model=endpoint.api_model,
                 context_window=endpoint.context_window,
+                tokenize_mode=tokenize_mode,
             ).model_copy(update={"task_secrets": tuple(selection.run.task_secrets)})
         )
         plans.append(
@@ -390,12 +458,7 @@ def plan_local_run(
                 settings=settings,
                 run_config=run_config,
                 judge_endpoint=selection.run.judge_endpoint if settings.judge is not None else None,
-                judge_api_key=selection.run.judge_api_key if settings.judge is not None else (),
-                judge_api_key_env=(
-                    judge_override.api_key_env
-                    if judge_override is not None and judge_override.api_key_env and settings.judge is not None
-                    else None
-                ),
+                judge_auth=judge_auth if settings.judge is not None else None,
                 output_dir=output_dir / selection.name,
                 max_infra_failure_fraction=policy.thresholds.max_infra_failure_fraction(agent=runs_agent(protocol)),
                 mirror_sources=_mirror_urls(protocol),
@@ -413,81 +476,70 @@ def plan_local_run(
     )
 
 
-def preflight_local_run(plan: LocalRunPlan) -> dict[str, JudgeConnection | None]:
-    """Validate credentials and local mirror prerequisites before materializing corpora."""
-    missing_mirrors: list[str] = []
-    missing_secrets: list[str] = []
+def _resolve_judge_connection(item: LocalEvaluationPlan) -> tuple[JudgeConnection | None, str | None]:
+    if item.settings.judge is None:
+        return None, None
+    if not item.judge_endpoint:
+        return None, f"{item.name}: judge requires a judge endpoint"
+    if item.judge_auth is None:
+        return JudgeConnection(item.judge_endpoint, _DEFAULT_LOCAL_JUDGE_API_KEY), None
+    try:
+        resolved = resolve_secret_spec(item.judge_auth)
+    except (KeyError, ValueError, SecretResolutionError) as error:
+        return None, f"{item.name}: judge credential unavailable ({error})"
+    return JudgeConnection(item.judge_endpoint, resolved.value), None
+
+
+def preflight_local_run(plan: LocalRunPlan) -> LocalPreflight:
+    """Validate mirrors, backend credentials, and secrets, returning resolved judge and task-secret values."""
+    problems: list[str] = []
     judges: dict[str, JudgeConnection | None] = {}
+    task_secrets: dict[str, dict[str, str]] = {}
 
     for item in plan.evaluations:
         for url in item.mirror_sources:
-            relpath = url.removeprefix(_MIRROR_SCHEME)
-            expected = plan.cache_dir / relpath
+            expected = plan.cache_dir / url.removeprefix(_MIRROR_SCHEME)
             if not expected.is_file():
-                missing_mirrors.append(
+                problems.append(
                     f"{item.name}: requires internal mirror source {url!r} (stage at {expected} or pass "
                     f"--exclude {item.name})"
                 )
-        if item.settings.judge is not None:
-            if not item.judge_endpoint:
-                missing_secrets.append(f"{item.name}: judge requires a judge endpoint")
-                judges[item.name] = None
-            elif item.judge_api_key_env:
-                value = get_secret(item.judge_api_key_env)
-                if not value:
-                    missing_secrets.append(f"{item.name}: judge requires environment variable {item.judge_api_key_env}")
-                    judges[item.name] = None
-                else:
-                    judges[item.name] = JudgeConnection(item.judge_endpoint, value)
-            elif item.judge_api_key == ("secret:LOCAL_JUDGE_UNUSED",):
-                judges[item.name] = JudgeConnection(item.judge_endpoint, "local-judge")
-            else:
-                try:
-                    resolved = resolve_secret_spec(item.judge_api_key)
-                except (KeyError, ValueError, SecretResolutionError) as error:
-                    missing_secrets.append(f"{item.name}: judge credential unavailable ({error})")
-                    judges[item.name] = None
-                else:
-                    judges[item.name] = JudgeConnection(item.judge_endpoint, resolved.value)
-        else:
-            judges[item.name] = None
+
+        judge, judge_error = _resolve_judge_connection(item)
+        judges[item.name] = judge
+        if judge_error is not None:
+            problems.append(judge_error)
 
         for secret_name in item.run_config.deployment.credentials():
             if not get_secret(secret_name):
-                missing_secrets.append(f"{item.name}: task machine backend requires environment variable {secret_name}")
+                problems.append(f"{item.name}: task machine backend requires environment variable {secret_name}")
+
+        resolved_task_secrets: dict[str, str] = {}
         for secret_name, spec in item.selection.run.task_secrets.items():
             try:
-                resolve_secret_spec(spec)
+                resolved_task_secrets[secret_name] = resolve_secret_spec(spec).value
             except (KeyError, ValueError, SecretResolutionError) as error:
-                missing_secrets.append(f"{item.name}: task secret {secret_name} unavailable ({error})")
+                problems.append(f"{item.name}: task secret {secret_name} unavailable ({error})")
+        task_secrets[item.name] = resolved_task_secrets
 
-    problems = [*missing_mirrors, *missing_secrets]
     if problems:
         raise ValueError("Pre-flight checks failed:\n  - " + "\n  - ".join(problems))
-    return judges
+    return LocalPreflight(judges=judges, task_secrets=task_secrets)
 
 
 @contextmanager
 def _local_storage_prefix(cache_dir: Path) -> Iterator[Path]:
     resolved = cache_dir.resolve()
     resolved.mkdir(parents=True, exist_ok=True)
-    previous = os.environ.get("MARIN_PREFIX")
-    os.environ["MARIN_PREFIX"] = str(resolved)
-    try:
-        with use_data_config(DataConfig(region_buckets={}, root=str(resolved))):
-            yield resolved
-    finally:
-        if previous is None:
-            os.environ.pop("MARIN_PREFIX", None)
-        else:
-            os.environ["MARIN_PREFIX"] = previous
+    with artifact_prefix(str(resolved)), use_data_config(DataConfig(region_buckets={}, root=str(resolved))):
+        yield resolved
 
 
 def materialize_corpora(
     evaluations: tuple[LocalEvaluationPlan, ...],
     cache_dir: Path,
     *,
-    corpus_workers: int = 4,
+    corpus_workers: int = _DEFAULT_CORPUS_WORKERS,
 ) -> dict[str, tuple[str, ...]]:
     """Materialize all selected evaluation corpora locally under ``cache_dir``."""
     with _local_storage_prefix(cache_dir) as root:
@@ -505,6 +557,7 @@ def materialize_corpora(
             client = LocalClient()
             try:
                 with ExitStack() as stack:
+                    stack.enter_context(set_current_client(client))
                     context = stack.enter_context(
                         ZephyrContext(
                             client=client,
@@ -521,42 +574,30 @@ def materialize_corpora(
         return dataset_paths
 
 
-def _score_warnings(scores: BenchmarkScores, thresholds: ComplianceThresholds) -> tuple[str, ...]:
-    warnings: list[str] = []
-    metrics = scores.metrics
-    coverage = scores.coverage
-    length_fraction = metrics.get("length_stop_fraction")
-    if length_fraction is not None and length_fraction > thresholds.max_length_stop_fraction:
-        count = int(metrics.get("length_stop_count", 0))
-        warnings.append(f"length_stop={length_fraction:.1%} ({count})")
-    timeout_fraction = metrics.get("timeout_stop_fraction")
-    if timeout_fraction is not None and timeout_fraction > thresholds.max_timeout_stop_fraction:
-        count = int(metrics.get("timeout_stop_count", 0))
-        warnings.append(f"timeout_stop={timeout_fraction:.1%} ({count})")
-    infra_errors = coverage.errors.get("infra_error", 0)
-    if infra_errors:
-        warnings.append(f"infra_error={infra_errors}/{coverage.n_attempted}")
-    if (
-        coverage.n_attempted is not None
-        and coverage.n_attempted > 0
-        and coverage.n_scored < thresholds.min_scored_fraction * coverage.n_attempted
-    ):
-        warnings.append(f"scored={coverage.n_scored}/{coverage.n_attempted}")
-    return tuple(warnings)
-
-
 def score_evaluation_dir(
     evaluation_name: str,
     output_dir: Path,
     thresholds: ComplianceThresholds,
 ) -> tuple[LocalScoreRow, ...]:
-    """Compute policy metrics and warning flags from one local FineStore evaluation directory."""
+    """Compute policy metrics, coverage, and warning flags from one local FineStore directory."""
     reader = ReadView(str(output_dir))
+    raw_run = reader.read_blob(RUN_OBJECT)
+    if raw_run is None:
+        raise ValueError(f"{output_dir}: archive has no FineStore run descriptor")
+    run_descriptor = json.loads(raw_run)
+    full_run = run_descriptor.get("config", {}).get("source_limit") is None
     scored = benchmark_scores(reader)
     rows: list[LocalScoreRow] = []
     for benchmark_name, result in sorted(scored.items()):
         primary = result.protocol.primary_metric
         coverage = result.coverage
+        warnings = list(task_warnings(benchmark_name, result.metrics, coverage, thresholds))
+        if coverage.n_attempted == 0:
+            warnings.append(f"{benchmark_name}: selection admitted no trials")
+        if unfinished := coverage.errors.get("unfinished", 0):
+            warnings.append(f"{benchmark_name}: {unfinished} selected trials never finished")
+        if full_run and coverage.n_undecided > 0:
+            warnings.append(f"{benchmark_name}: selection left {coverage.n_undecided} items undecided")
         rows.append(
             LocalScoreRow(
                 evaluation=evaluation_name,
@@ -566,43 +607,46 @@ def score_evaluation_dir(
                 n_scored=coverage.n_scored,
                 n_attempted=coverage.n_attempted or 0,
                 n_benchmark=coverage.n_benchmark,
-                infra_errors=coverage.errors.get("infra_error", 0),
-                length_stop_fraction=result.metrics.get("length_stop_fraction"),
-                timeout_stop_fraction=result.metrics.get("timeout_stop_fraction"),
-                warnings=_score_warnings(result, thresholds),
+                n_undecided=coverage.n_undecided,
+                infra_errors=coverage.errors.get(INFRA_ERROR_KEY, 0),
+                length_stop_fraction=result.metrics.get(LENGTH_STOP_FRACTION_KEY),
+                timeout_stop_fraction=result.metrics.get(TIMEOUT_STOP_FRACTION_KEY),
+                warnings=tuple(warnings),
                 metrics=dict(result.metrics),
             )
         )
     return tuple(rows)
 
 
-def score_output_root(output_dir: Path, policy: Policy) -> tuple[LocalScoreRow, ...]:
-    """Discover and score every finished evaluation subdirectory under ``output_dir``."""
+def score_output_root(output_dir: Path, policy: Policy) -> LocalRunResult:
+    """Discover and score every policy evaluation subdirectory under ``output_dir``."""
     policy_names = [evaluation.name for evaluation in policy.evaluations]
     rows: list[LocalScoreRow] = []
+    failures: dict[str, str] = {}
     for name in policy_names:
         subdir = output_dir / name
         if not subdir.is_dir():
             continue
         try:
             rows.extend(score_evaluation_dir(name, subdir, policy.thresholds))
-        except (AssertionError, FileNotFoundError, ValueError) as error:
-            logger.warning("Skipping unscorable output directory %s: %s", subdir, error)
-    return tuple(rows)
+        except (FileNotFoundError, ValueError, OSError, json.JSONDecodeError) as error:
+            failures[name] = str(error)
+    return LocalRunResult(rows=tuple(rows), failures=failures)
 
 
-def write_summary(plan: LocalRunPlan, rows: tuple[LocalScoreRow, ...]) -> Path:
-    """Write machine-readable local evaluation summary JSON under ``plan.output_dir``."""
+def write_summary(plan: LocalRunPlan, result: LocalRunResult) -> Path:
+    """Write machine-readable local evaluation summary JSON for the current invocation."""
     plan.output_dir.mkdir(parents=True, exist_ok=True)
     summary_path = plan.output_dir / _SUMMARY_FILENAME
     payload = {
         "policy": plan.policy.version,
         "model": plan.model.name,
         "api_model": plan.endpoint.api_model,
-        "endpoint": plan.endpoint.base_url,
+        "endpoint": redacted_endpoint(plan.endpoint.base_url),
         "context_window": plan.endpoint.context_window,
         "tokenize_mode": plan.tokenize_mode.value,
         "excluded": dict(plan.excluded),
+        "failures": dict(result.failures),
         "results": [
             {
                 "evaluation": row.evaluation,
@@ -612,11 +656,12 @@ def write_summary(plan: LocalRunPlan, rows: tuple[LocalScoreRow, ...]) -> Path:
                 "n_scored": row.n_scored,
                 "n_attempted": row.n_attempted,
                 "n_benchmark": row.n_benchmark,
+                "n_undecided": row.n_undecided,
                 "infra_errors": row.infra_errors,
                 "warnings": list(row.warnings),
                 "metrics": dict(row.metrics),
             }
-            for row in rows
+            for row in result.rows
         ],
     }
     summary_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -627,74 +672,87 @@ def execute_local_run(
     plan: LocalRunPlan,
     *,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
-    corpus_workers: int = 4,
-    datasets_by_eval: Mapping[str, tuple[str, ...]] | None = None,
-) -> tuple[LocalScoreRow, ...]:
-    """Run all planned evaluations locally against ``plan.endpoint`` and return scored results."""
-    judges = preflight_local_run(plan)
+    corpus_workers: int = _DEFAULT_CORPUS_WORKERS,
+) -> LocalRunResult:
+    """Materialize corpora and run all planned evaluations locally, retaining completed results on infra failure."""
+    preflight = preflight_local_run(plan)
     if not plan.evaluations:
-        write_summary(plan, ())
-        return ()
+        empty = LocalRunResult(rows=(), failures={})
+        write_summary(plan, empty)
+        return empty
 
-    resolved_datasets = (
-        dict(datasets_by_eval)
-        if datasets_by_eval is not None
-        else materialize_corpora(plan.evaluations, plan.cache_dir, corpus_workers=corpus_workers)
-    )
+    resolved_datasets = materialize_corpora(plan.evaluations, plan.cache_dir, corpus_workers=corpus_workers)
     rows: list[LocalScoreRow] = []
+    failures: dict[str, str] = {}
     with _local_storage_prefix(plan.cache_dir):
         for item in plan.evaluations:
             item.output_dir.mkdir(parents=True, exist_ok=True)
-            execute_with_retries(
-                resolved_datasets[item.name],
-                str(item.output_dir),
-                item.run_config,
-                plan.endpoint.base_url,
-                plan.endpoint.api_key,
-                judges[item.name],
-                max_attempts=max_attempts,
-                max_infra_failure_fraction=item.max_infra_failure_fraction,
-                tokenize_mode=plan.tokenize_mode,
+            try:
+                execute_with_retries(
+                    resolved_datasets[item.name],
+                    str(item.output_dir),
+                    item.run_config,
+                    plan.endpoint.base_url,
+                    plan.endpoint.api_key,
+                    preflight.judges[item.name],
+                    max_attempts=max_attempts,
+                    max_infra_failure_fraction=item.max_infra_failure_fraction,
+                    task_secret_values=preflight.task_secrets[item.name],
+                )
+            except EvaluationInfrastructureError as error:
+                logger.error("Evaluation %s ended with residual infrastructure failures: %s", item.name, error)
+                failures[item.name] = str(error)
+                if ReadView(str(item.output_dir)).read_blob(RUN_OBJECT) is not None:
+                    rows.extend(score_evaluation_dir(item.name, item.output_dir, plan.policy.thresholds))
+            else:
+                rows.extend(score_evaluation_dir(item.name, item.output_dir, plan.policy.thresholds))
+            write_summary(plan, LocalRunResult(rows=tuple(rows), failures=dict(failures)))
+    return LocalRunResult(rows=tuple(rows), failures=failures)
+
+
+def format_scores_table(result: LocalRunResult) -> str:
+    """Render scored local evaluation results and any failures as an aligned table."""
+    lines: list[str] = []
+    if result.rows:
+
+        def _pct(value: float | None) -> str:
+            return "-" if value is None else f"{value * 100:.1f}%"
+
+        formatted = [
+            (
+                row.evaluation,
+                row.benchmark,
+                row.primary_metric,
+                "-" if row.score is None else f"{row.score:.4f}",
+                f"{row.n_scored}/{row.n_attempted}",
+                _pct(row.length_stop_fraction),
+                _pct(row.timeout_stop_fraction),
+                str(row.infra_errors),
+                "; ".join(row.warnings) if row.warnings else "-",
             )
-            eval_rows = score_evaluation_dir(item.name, item.output_dir, plan.policy.thresholds)
-            rows.extend(eval_rows)
-            write_summary(plan, score_output_root(plan.output_dir, plan.policy))
-    return tuple(rows)
-
-
-def format_scores_table(rows: tuple[LocalScoreRow, ...]) -> str:
-    """Render scored local evaluation results as an aligned table."""
-    if not rows:
-        return "No scored evaluations found."
-
-    def _pct(value: float | None) -> str:
-        return "-" if value is None else f"{value * 100:.1f}%"
-
-    formatted = [
-        (
-            row.evaluation,
-            row.benchmark,
-            row.primary_metric,
-            "-" if row.score is None else f"{row.score:.4f}",
-            f"{row.n_scored}/{row.n_attempted}",
-            _pct(row.length_stop_fraction),
-            _pct(row.timeout_stop_fraction),
-            str(row.infra_errors),
-            "; ".join(row.warnings) if row.warnings else "-",
+            for row in result.rows
+        ]
+        cells = [_SCORE_COLUMNS, *formatted]
+        widths = [max(len(line[index]) for line in cells) for index in range(len(_SCORE_COLUMNS))]
+        lines.extend(
+            "  ".join(value.ljust(width) for value, width in zip(line, widths, strict=True)).rstrip() for line in cells
         )
-        for row in rows
-    ]
-    cells = [_SCORE_COLUMNS, *formatted]
-    widths = [max(len(line[index]) for line in cells) for index in range(len(_SCORE_COLUMNS))]
-    return "\n".join(
-        "  ".join(value.ljust(width) for value, width in zip(line, widths, strict=True)).rstrip() for line in cells
-    )
+    elif not result.failures:
+        lines.append("No scored evaluations found.")
+
+    if result.failures:
+        if lines:
+            lines.append("")
+        lines.append("Failed evaluations:")
+        for name, message in sorted(result.failures.items()):
+            lines.append(f"  {name}: {message}")
+    return "\n".join(lines)
 
 
 def _print_plan(plan: LocalRunPlan) -> None:
     click.echo(
         f"policy {plan.policy.version}  model={plan.model.name}  api_model={plan.endpoint.api_model}  "
-        f"endpoint={plan.endpoint.base_url}"
+        f"endpoint={redacted_endpoint(plan.endpoint.base_url)}"
     )
     click.echo(
         f"  context_window={plan.endpoint.context_window}  tokenizer={plan.model.tokenizer}@"
@@ -705,7 +763,11 @@ def _print_plan(plan: LocalRunPlan) -> None:
         click.echo(f"  excluded {name}: {reason}")
     for item in plan.evaluations:
         sandbox = item.settings.task_machine.backend if item.settings.task_machine is not None else "local"
-        judge = f"{item.settings.judge.default_model}@{item.judge_endpoint}" if item.settings.judge is not None else "-"
+        judge = (
+            f"{item.settings.judge.default_model}@{redacted_endpoint(item.judge_endpoint)}"
+            if item.settings.judge is not None and item.judge_endpoint is not None
+            else "-"
+        )
         mirror_note = f"  WARNING: mirror source {item.mirror_sources[0]}" if item.mirror_sources else ""
         click.echo(
             f"  {item.name:<24} limit={item.settings.source_limit}  max_tokens={item.run_config.max_tokens}  "
@@ -717,6 +779,63 @@ def _parse_csv(value: str | None) -> tuple[str, ...]:
     if not value:
         return ()
     return tuple(name.strip() for name in value.split(",") if name.strip())
+
+
+def _resolve_solver_api_key(api_key_env: str | None, *, dry_run: bool) -> str:
+    if api_key_env is None:
+        return DEFAULT_LOCAL_API_KEY
+    secret_value = get_secret(api_key_env)
+    if not secret_value and not dry_run:
+        raise click.ClickException(f"Environment variable {api_key_env} is not set")
+    return secret_value or DEFAULT_LOCAL_API_KEY
+
+
+def _resolve_target_model(
+    *,
+    model_key: str | None,
+    model_config: Path | None,
+    tokenizer: str | None,
+    tokenizer_revision: str | None,
+    api_model: str | None,
+    context_window: int | None,
+    thinking_format: str | None,
+    interleaved_thinking: bool,
+    request_timeout: float | None,
+    concurrency: int | None,
+) -> ModelConfig:
+    if (model_key is not None) + (model_config is not None) + (tokenizer is not None) != 1:
+        raise click.UsageError("Specify exactly one of --model, --model-config, or --tokenizer")
+    if tokenizer is None:
+        ad_hoc_only = [
+            flag
+            for flag, present in (
+                ("--tokenizer-revision", tokenizer_revision is not None),
+                ("--thinking-format", thinking_format is not None),
+                ("--interleaved-thinking", interleaved_thinking),
+            )
+            if present
+        ]
+        if ad_hoc_only:
+            raise click.UsageError(f"{', '.join(ad_hoc_only)} can only be used with --tokenizer")
+        model = prepare_local_model(resolve_model_config(model_key, model_config))
+        if request_timeout is not None:
+            model = replace(model, evaluation_request_timeout=request_timeout)
+        if concurrency is not None:
+            model = replace(model, evaluation_num_concurrent=concurrency)
+        return model
+
+    if api_model is None:
+        raise click.UsageError("--tokenizer requires --api-model")
+    return build_ad_hoc_model(
+        tokenizer=tokenizer,
+        api_model=api_model,
+        tokenizer_revision=tokenizer_revision,
+        context_window=context_window,
+        thinking_format=thinking_format,
+        interleaved_thinking=interleaved_thinking,
+        request_timeout=request_timeout,
+        concurrency=concurrency,
+    )
 
 
 @click.group()
@@ -740,13 +859,13 @@ def cli() -> None:
     default=None,
     help="Hugging Face tokenizer repo or local directory, for evaluating an arbitrary model without a catalog YAML.",
 )
-@click.option("--tokenizer-revision", default=None, help="Optional tokenizer revision (used with --tokenizer).")
+@click.option("--tokenizer-revision", default=None, help="Optional tokenizer revision (only with --tokenizer).")
 @click.option("--endpoint", default=None, help="OpenAI-compatible base URL, e.g. http://localhost:8000/v1.")
 @click.option(
     "--endpoint-file",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     default=None,
-    help="Read the endpoint base URL from a file.",
+    help="Read the endpoint base URL (including any scoped credential) from a file.",
 )
 @click.option("--api-model", default=None, help="Served model ID to send in API requests.")
 @click.option(
@@ -800,12 +919,12 @@ def cli() -> None:
     "--thinking-format",
     type=click.Choice([fmt.value for fmt in PiThinkingFormat]),
     default=None,
-    help="Pi agent thinking format (for --tokenizer).",
+    help="Pi agent thinking format (only with --tokenizer).",
 )
 @click.option(
     "--interleaved-thinking/--no-interleaved-thinking",
     default=False,
-    help="Resend reasoning in Terminus history (for --tokenizer).",
+    help="Resend reasoning in Terminus history (only with --tokenizer).",
 )
 @click.option("--request-timeout", type=float, default=None, help="Override per-request timeout in seconds.")
 @click.option("--concurrency", type=click.IntRange(min=1), default=None, help="Cap concurrent requests per evaluation.")
@@ -819,7 +938,7 @@ def cli() -> None:
 @click.option(
     "--corpus-workers",
     type=click.IntRange(min=1),
-    default=4,
+    default=_DEFAULT_CORPUS_WORKERS,
     show_default=True,
     help="Local Zephyr worker count for corpus preparation.",
 )
@@ -835,7 +954,7 @@ def cli() -> None:
     default=None,
     help="Local MARIN_PREFIX cache for downloaded sources, grader locks, and corpora (default: <output-dir>/.cache).",
 )
-@click.option("--dry-run", is_flag=True, help="Print the resolved plan without materializing corpora or running.")
+@click.option("--dry-run", is_flag=True, help="Print the resolved plan without probing the endpoint or running.")
 def run_command(
     version: str,
     model_key: str | None,
@@ -868,49 +987,25 @@ def run_command(
 ) -> None:
     """Materialize policy corpora locally, evaluate against an external endpoint, and print scores."""
     logging.basicConfig(level=logging.INFO)
-    if (model_key is not None) + (model_config is not None) + (tokenizer is not None) != 1:
-        raise click.UsageError("Specify exactly one of --model, --model-config, or --tokenizer")
     if (endpoint is None) == (endpoint_file is None):
         raise click.UsageError("Specify exactly one of --endpoint or --endpoint-file")
     base_url = endpoint_file.read_text(encoding="utf-8").strip() if endpoint_file is not None else (endpoint or "")
-
-    api_key = _DEFAULT_LOCAL_API_KEY
-    if api_key_env is not None:
-        secret_val = get_secret(api_key_env)
-        if not secret_val and not dry_run:
-            raise click.ClickException(f"Environment variable {api_key_env} is not set")
-        api_key = secret_val or _DEFAULT_LOCAL_API_KEY
-
+    api_key = _resolve_solver_api_key(api_key_env, dry_run=dry_run)
     policy = POLICIES[version]
+
     try:
-        if model_key is not None:
-            catalog = models()
-            if model_key not in catalog:
-                raise click.BadParameter(f"Unknown model {model_key!r}", param_hint="--model")
-            raw_model = catalog[model_key]
-        elif model_config is not None:
-            raw_model = load_model_config(model_config)
-        else:
-            assert tokenizer is not None
-            if api_model is None:
-                raise click.UsageError("--tokenizer requires --api-model")
-            raw_model = build_ad_hoc_model(
-                tokenizer=tokenizer,
-                api_model=api_model,
-                tokenizer_revision=tokenizer_revision,
-                context_window=context_window,
-                thinking_format=thinking_format,
-                interleaved_thinking=interleaved_thinking,
-                request_timeout=request_timeout,
-                concurrency=concurrency,
-            )
-
-        if request_timeout is not None and raw_model.evaluation_request_timeout != request_timeout:
-            raw_model = replace(raw_model, evaluation_request_timeout=request_timeout)
-        if concurrency is not None and raw_model.evaluation_num_concurrent != concurrency:
-            raw_model = replace(raw_model, evaluation_num_concurrent=concurrency)
-
-        prepared_model = prepare_local_model(raw_model)
+        prepared_model = _resolve_target_model(
+            model_key=model_key,
+            model_config=model_config,
+            tokenizer=tokenizer,
+            tokenizer_revision=tokenizer_revision,
+            api_model=api_model,
+            context_window=context_window,
+            thinking_format=thinking_format,
+            interleaved_thinking=interleaved_thinking,
+            request_timeout=request_timeout,
+            concurrency=concurrency,
+        )
         resolved_endpoint = resolve_endpoint(
             base_url=base_url,
             api_key=api_key,
@@ -931,35 +1026,35 @@ def run_command(
             )
         resolved_output = output_dir.resolve()
         resolved_cache = (cache_dir if cache_dir is not None else resolved_output / ".cache").resolve()
-        selected_names = _parse_csv(evaluations_csv) or None
-        excluded_names = _parse_csv(exclude_csv)
         plan = plan_local_run(
             policy,
             prepared_model,
             resolved_endpoint,
             output_dir=resolved_output,
             cache_dir=resolved_cache,
-            evaluations=selected_names,
-            exclude=excluded_names,
+            evaluations=_parse_csv(evaluations_csv) or None,
+            exclude=_parse_csv(exclude_csv),
             limit=limit,
             seed=seed,
             task_machine_backend=Backend(task_machine_backend),
             judge_override=judge_override,
             tokenize_mode=PromptTokenizeMode(tokenize_mode),
         )
+        if not dry_run:
+            preflight_local_run(plan)
     except ValueError as error:
         raise click.ClickException(str(error)) from error
 
     _print_plan(plan)
     if dry_run:
         return
-    try:
-        rows = execute_local_run(plan, max_attempts=max_attempts, corpus_workers=corpus_workers)
-    except ValueError as error:
-        raise click.ClickException(str(error)) from error
+
+    result = execute_local_run(plan, max_attempts=max_attempts, corpus_workers=corpus_workers)
     click.echo()
-    click.echo(format_scores_table(rows))
+    click.echo(format_scores_table(result))
     click.echo(f"\nWrote summary to {resolved_output / _SUMMARY_FILENAME}")
+    if result.failures:
+        raise click.ClickException(f"{len(result.failures)} evaluation(s) finished with failures")
 
 
 @cli.command("score")
@@ -973,8 +1068,10 @@ def run_command(
 def score_command(version: str, output_dir: Path) -> None:
     """Print metrics, coverage, and compliance warnings for local evaluation outputs."""
     policy = POLICIES[version]
-    rows = score_output_root(output_dir.resolve(), policy)
-    click.echo(format_scores_table(rows))
+    result = score_output_root(output_dir.resolve(), policy)
+    click.echo(format_scores_table(result))
+    if result.failures:
+        raise click.ClickException(f"{len(result.failures)} evaluation output(s) could not be scored")
 
 
 if __name__ == "__main__":

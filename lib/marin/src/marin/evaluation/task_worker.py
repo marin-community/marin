@@ -8,7 +8,6 @@ import logging
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
@@ -40,6 +39,7 @@ from marin.rollouts.evaluation import (
     EvaluationInfrastructureError,
     EvaluationRunConfig,
     HarnessFactory,
+    PromptTokenizeMode,
     run_evaluation,
 )
 
@@ -71,13 +71,6 @@ EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
 )
 
 logger = logging.getLogger(__name__)
-
-
-class PromptTokenizeMode(StrEnum):
-    """How Pi and mini-swe-agent count prompt tokens."""
-
-    SERVER = "server"
-    LOCAL = "local"
 
 
 @dataclass(frozen=True)
@@ -244,7 +237,7 @@ async def execute(
     responses_from: str | None = None,
     final_pass: bool = False,
     max_infra_failure_fraction: float = 0.0,
-    tokenize_mode: PromptTokenizeMode = PromptTokenizeMode.SERVER,
+    task_secret_values: Mapping[str, str] | None = None,
 ) -> None:
     """Evaluate the supplied corpora and persist raw results, retaining completed attempts on resume.
 
@@ -260,7 +253,7 @@ async def execute(
     logger.info("Likelihood contexts start with BOS token %s", bos)
     prompt_tokenizer: PromptTokenizer | None = (
         LocalPromptTokenizer(tokenizer, config.model.context_window, config.model.chat_template)
-        if tokenize_mode is PromptTokenizeMode.LOCAL
+        if config.tokenize_mode is PromptTokenizeMode.LOCAL
         else None
     )
     deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
@@ -280,6 +273,7 @@ async def execute(
             reuse_from=responses_from,
             final_pass=final_pass,
             max_infra_failure_fraction=max_infra_failure_fraction,
+            task_secret_values=task_secret_values,
         )
 
 
@@ -299,7 +293,7 @@ def execute_with_retries(
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
     max_infra_failure_fraction: float = 0.0,
-    tokenize_mode: PromptTokenizeMode = PromptTokenizeMode.SERVER,
+    task_secret_values: Mapping[str, str] | None = None,
 ) -> None:
     """Resume infrastructure failures with the same run identity, in up to ``max_attempts`` passes."""
     if max_attempts < 1:
@@ -317,7 +311,7 @@ def execute_with_retries(
                     responses_from=responses_from,
                     final_pass=passes_left == 0,
                     max_infra_failure_fraction=max_infra_failure_fraction,
-                    tokenize_mode=tokenize_mode,
+                    task_secret_values=task_secret_values,
                 )
             )
             return
