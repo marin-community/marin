@@ -1,23 +1,35 @@
 {
-  "content_sha256": "0e9758f1091add080b5fd8d354576c5da482c0df1d022ea32c61417e3e52508d",
-  "definition_sha256": "3f866ecdec2e5080b25d9536c2294195f676f71d7c670c0fef4a3c53eab613db",
+  "content_sha256": "d1836acb9a5e25b7222da4ccd0415cb43e0c19f1c5d35f104aecbb41258439c0",
+  "definition_sha256": "5f4cec2133cb81cac387bfe51596ec5a836cf5d04106bdd40875b644bba87c4b",
   "held_out": {
     "eval-lite": "2026.11.25.1"
   },
   "kind": "selection",
   "rows": {
     "skipped": 0,
-    "train": 65199
+    "train": 68904
   },
   "sources": {
     "AllenAI:rlvr_ifeval": {
       "root": "s3://marin-us-east-02a/marin/data/rl/rlvr_ifeval-c000635bf2321263/2026.10.12.1",
       "source_key": "94da0c6f3440e97ac57b8ea8df6f572830d12c8135ad822239ec5b356a97e56d"
     },
+    "Marin:forge-main-20261117": {
+      "root": "s3://marin-us-east-02a/marin/data/rl/forge-main-20261117-da2ad9c22c91003c/2026.10.12.1",
+      "source_key": "8287716bdbb3e84522e9c74e6139dce3a40ed502b857399ead786308670137a5"
+    },
+    "Marin:forge-main-remainder-20261207": {
+      "root": "s3://marin-us-east-02a/marin/data/rl/forge-main-remainder-20261207-d2a93183056c4272/2026.10.12.1",
+      "source_key": "4a2c74068812f720bd29487747414c46d2d91c09d56878c883ba02ef1b337388"
+    },
+    "Marin:taskforge-kimi-rich-20261207": {
+      "root": "s3://marin-us-east-02a/marin/data/rl/taskforge-kimi-rich-20261207-a7207e64f24fe5af/2026.10.12.1",
+      "source_key": "6bee97dbf8c421ea57dae021bd7e4bf211531f87ebee4a04801e8dce3a6f86fa"
+    },
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": {
       "root": "s3://marin-us-east-02a/marin/data/rl/tasktrove-if_calendar-3f4ff05324635a13/2026.10.12.1",
       "source_key": "2a3d5e2c5a84815f8dee178c0127579c9c060b9e9428e98b327a462d7583c406"
     }
   },
-  "version": "2026.12.15.12700307"
+  "version": "2026.12.15.16081556"
 }

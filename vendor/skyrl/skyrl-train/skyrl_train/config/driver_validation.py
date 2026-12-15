@@ -32,6 +32,7 @@ from skyrl_train.config.rollout_validation import EntrypointOperation, validate_
 from skyrl_train.config.trajectory_selection import best_of_n_sample_count, optimization_samples_per_prompt
 from skyrl_train.config.utils import (
     DATASET_ROLLOUT_OVERRIDES,
+    FAMILY_ROLLOUT_OVERRIDES,
     generation_context_limit,
     model_expert_count,
     normalize_logging_backends,
@@ -326,6 +327,13 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
                 raise ValueError(f"{path}.{field} must be a supported positive rollout limit")
             if field == "max_tokens" and value >= context_limit:
                 raise ValueError(f"{path}.{field} must be below {context_limit}")
+    family_overrides = OmegaConf.select(cfg, FAMILY_ROLLOUT_OVERRIDES, default={})
+    for family, settings in family_overrides.items():
+        path = f"{FAMILY_ROLLOUT_OVERRIDES}[{family!r}]"
+        if not isinstance(family, str) or not family or not isinstance(settings, Mapping):
+            raise ValueError(f"{path} must name a selection family and map its settings")
+        if unknown := set(settings) - {"session", "task_machine"}:
+            raise ValueError(f"{path} sets unknown sections: {', '.join(sorted(unknown))}")
 
     if cfg.generator.max_turns == 1:
         assert cfg.generator.max_input_length == cfg.trainer.max_prompt_length, (
