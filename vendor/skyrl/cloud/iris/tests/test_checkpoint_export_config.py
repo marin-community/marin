@@ -444,6 +444,10 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
             export_hf_checkpoint.export_terminal_policy(training)
             assert read_hf_export_request(checkpoint).status is HFExportStatus.COMPLETE
             assert policy.exists()
+            write_hf_export_request(stock_request)
+            (Path(checkpoint) / "trainer_state.pt").unlink()
+            export_hf_checkpoint.export_terminal_policy(training)
+            assert read_hf_export_request(checkpoint).status is HFExportStatus.COMPLETE
         return
 
     def child_export(command, *, stdout):

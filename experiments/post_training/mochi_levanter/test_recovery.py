@@ -100,7 +100,7 @@ def checkpoint(tmp_path):
             )
             state = replace(state, params=params)
             path = str(tmp_path / "step-1")
-            save_learner(path, state, provenance=provenance)
+            save_learner(path, state, step=1, provenance=provenance)
             # Use a different policy signal for the batch admitted after the save.
             next_batch = placed._replace(advantages=-placed.advantages)
             yield ContinuationCheck(path, learner, provenance), state, next_batch, update
@@ -111,15 +111,9 @@ def test_mochi_export_budget_fits_full_expert_bank_and_iris_reservation(monkeypa
     monkeypatch.setattr(checkpoint_export, "load_checkpoint_metadata", lambda _: metadata)
     convert = Mock(side_effect=InterruptedError)
     monkeypatch.setattr(checkpoint_export, "export_portable_hf", convert)
+    options = dict(step=1, source_revision="a" * 40, tokenizer_uri="tokenizer", tokenizer_revision="b" * 40)
     with pytest.raises(InterruptedError):
-        checkpoint_export.export_checkpoint(
-            "checkpoint",
-            "export",
-            step=1,
-            source_revision="a" * 40,
-            tokenizer_uri="tokenizer",
-            tokenizer_revision="b" * 40,
-        )
+        checkpoint_export.export_checkpoint("checkpoint", "export", **options)
     config = convert.call_args.args[0]
     assert full_expert_bank_read_bytes(MOCHI_MODEL) <= config.read_host_budget_bytes < LEVANTER_EXPORT_MEMORY_BYTES
 
@@ -127,6 +121,9 @@ def test_mochi_export_budget_fits_full_expert_bank_and_iris_reservation(monkeypa
 def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):
     check, state, _, _ = checkpoint
     destination = tmp_path / "hf"
+    with pytest.raises(RuntimeError, match="Learner steps do not match requested checkpoint step 2"):
+        save_learner(str(tmp_path / "step-2"), state, step=2, provenance=check.provenance)
+    assert not (tmp_path / "step-2").exists()
 
     def tokenizer_metadata(directory, **_):
         (directory / "tokenizer.json").write_text("{}")

@@ -242,15 +242,8 @@ def _resolve_export(
             resources=ResourceSpec(cpu=16, memory=LEVANTER_EXPORT_MEMORY_BYTES, disk="64GiB"),
             environment=EnvironmentSpec(env_vars={"JAX_PLATFORMS": "cpu"}, extras=["cpu", "dedup"], sync_packages=["marin-core"]),
         )
-    command = [
-        sys.executable,
-        "-m",
-        "cloud.iris.launch",
-        "iris",
-        "launch",
-        "--config",
-        str(write_checkpoint_export_config(training, request, spec)),
-    ]
+    config_path = write_checkpoint_export_config(training, request, spec)
+    command = [sys.executable, "-m", "cloud.iris.launch", "iris", "launch", "--config", str(config_path)]
 
     for name in forward_env:
         command.extend(("--forward-env", name))
@@ -539,9 +532,14 @@ def _pinned_tokenizer(training: DictConfig) -> tuple[str, str]:
     return str(model.tokenizer_uri), str(model.tokenizer_revision)
 
 
-def _print_export_command(spec: ExportJobSpec, command: list[str]) -> None:
+def _convert_checkpoint(
+    training: DictConfig, spec: ExportJobSpec, *, forward_env: tuple[str, ...] = (), dry_run: bool = False
+) -> None:
+    command, convert = _resolve_export(training, spec, forward_env=forward_env)
     print("[export-hf] converting checkpoint step", spec.request.step)
     print("[export-hf]", " ".join(command))
+    if not dry_run:
+        convert()
 
 
 def export_terminal_policy(
@@ -584,11 +582,11 @@ def export_terminal_policy(
                 raise ValueError(f"completed request has no verified policy export at {export_path}")
         return
     spec = _export_job_spec(training_config, request)
-    command, convert = _resolve_export(training_config, spec, forward_env=forward_env)
+    convert = partial(_convert_checkpoint, training_config, spec, forward_env=forward_env, dry_run=dry_run)
     if dry_run:
-        _print_export_command(spec, command)
-        return
-    submit_requested_export(spec, convert)
+        convert()
+    else:
+        submit_requested_export(spec, convert)
 
 
 def export_checkpoint_step(training_config_path: Path, step: int, output: str) -> str:
@@ -664,20 +662,18 @@ def main() -> None:
         print(f"[export-hf] global_step_{request.step} is already complete")
         return
 
-    command, convert = _resolve_export(training, spec)
-
-    _print_export_command(spec, command)
+    convert = partial(_convert_checkpoint, training, spec, dry_run=args.dry_run)
     if args.dry_run:
-        return
-    if request is None:
+        convert()
+    elif request is not None:
+        submit_requested_export(spec, convert)
+    else:
         convert()
         if not spec.no_wait:
             export_path = policy_export_path(spec.request.export_path, spec.request.step)
             verify_hf_model_export(export_path)
         if spec.request.hf_hub_repo_id is not None:
             _run_hub_upload(spec)
-    else:
-        submit_requested_export(spec, convert)
 
 
 if __name__ == "__main__":

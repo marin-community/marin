@@ -277,9 +277,7 @@ class TrainingWorker:
 
     def _save(self, path: str, step: int, *, verify_continuation: bool) -> dict:
         assert self.sender is not None and self.state is not None
-        if np.any(process_allgather(np.asarray(int(self.state.step))) != step):
-            raise RuntimeError(f"Learner steps do not match requested checkpoint step {step}")
-        save_learner(path, self.state, provenance=self.provenance)
+        save_learner(path, self.state, step=step, provenance=self.provenance)
         if verify_continuation and step < self.config.total_steps:
             self.continuation = ContinuationCheck(path, self.config, self.provenance)
         return {"rank": self.sender.rank, "step": step}

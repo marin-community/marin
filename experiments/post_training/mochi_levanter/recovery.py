@@ -100,9 +100,10 @@ def _contract(model: GrugModelConfig, mesh: Mesh, provenance: Mapping[str, str])
     }
 
 
-def save_learner(path: str, state: GrugTrainState, *, provenance: Mapping[str, str]) -> None:
+def save_learner(path: str, state: GrugTrainState, *, step: int, provenance: Mapping[str, str]) -> None:
     """Commit one learner version. Include input and training configuration identities in provenance."""
-    step = int(state.step)
+    if np.any(process_allgather(np.asarray(int(state.step))) != step):
+        raise RuntimeError(f"Learner steps do not match requested checkpoint step {step}")
     if StoragePath(path).exists():
         raise FileExistsError(f"Refusing to overwrite learner checkpoint {path}")
     contract = _contract(state.params.config, state.params.output_proj.sharding.mesh, provenance)

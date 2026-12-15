@@ -48,7 +48,6 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from tests.cpu.task_specs import lowered_task, task_input, text_task
     from tests.cpu.test_prompt_quarantine import Prompts
 
-    from experiments.post_training.mochi_levanter import training_worker
     from experiments.post_training.mochi_levanter.monitoring import policy_metrics
     from experiments.post_training.mochi_levanter.optimizer import learner_optimizer
     from experiments.post_training.mochi_levanter.replay_capture import _credit
@@ -629,17 +628,6 @@ def checkpoint_driver(tmp_path):
         return trainer
 
     return fresh
-
-
-def test_checkpoint_refuses_stale_learner(monkeypatch, tmp_path):
-    worker = training_worker.TrainingWorker()
-    worker.state = SimpleNamespace(step=199)
-    worker.sender = SimpleNamespace(rank=0)
-    worker.provenance = {}
-    monkeypatch.setattr(training_worker, "save_learner", lambda path, *_args, **_kwargs: Path(path).mkdir(parents=True))
-    with pytest.raises(RuntimeError, match="Learner steps do not match requested checkpoint step 200"):
-        worker._save(str(tmp_path / "step-200"), 200, verify_continuation=False)
-    assert not (tmp_path / "step-200").exists()
 
 
 def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path, checkpoint_driver):
