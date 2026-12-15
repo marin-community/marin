@@ -34,7 +34,14 @@ Map requests for a short loop, quick loop or long loop to the corresponding pres
    `--version dev` satisfies the launcher. The preset version fingerprints the composed configuration.
    Use the same plan and inputs to read status for a saved run.
 4. Before submission, tell the person the preset, estimated budget and replicate count. Submit
-   either train-long preset or multiple 40-H100 replicates only when the person asked. Provide a `WANDB_API_KEY` file in the submitter's Rigging secrets directory.
+   either train-long preset or multiple 40-H100 replicates only when the person asked. On CoreWeave
+   Iris, prefer OpenBao `--secret-ref` (for example launching inside an Iris job with
+   `--secret-behavior isolate --secret-ref secret/tasks/users/me/wandb` or
+   `secret/tasks/teams/research/wandb`, plus `--secret-ref secret/tasks/users/me/hf` for gated
+   Hugging Face assets; child jobs inherit `secret_refs` server-side — see
+   `lib/iris/docs/secrets.md#openbao-secret-references`). When invoking `snowball_rl` directly from
+   a workstation outside Iris or on non-Kubernetes backends, fall back to `WANDB_API_KEY` (and
+   `HF_TOKEN` if needed) in the submitter's `RIGGING_SECRETS_DIR`.
    `WANDB_ENTITY` chooses the team, defaulting to `marin-community`.
    For `train-long-checkpoint-eval`, check the recipe's [Daytona requirements](../../../docs/recipes/rl-experiments.md#agentic-checkpoint-evaluation).
 5. Pass `--issue ISSUE_NUMBER` if the experimenter supplied an issue number. It also tags the run's

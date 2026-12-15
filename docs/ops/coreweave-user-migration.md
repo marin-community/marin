@@ -24,7 +24,7 @@ For unattended service callers, skip `iris login` and supply `CF_ACCESS_CLIENT_I
 
 Remove static `CW_KEY_ID` and `CW_KEY_SECRET` from shell startup files, the job secrets directory, `.marin.yaml`, and job flags.
 
-On every non-sandbox job submitted to `marin`, `iris-hub` strips caller-supplied `CW_KEY_ID` and `CW_KEY_SECRET` and mints temporary 12-hour CoreWeave S3 credentials through OpenBao OIDC and CoreWeave Workload Identity Federation (WIF). Task pods receive:
+On every non-sandbox job submitted to `marin`, `iris-hub` strips caller-supplied `CW_KEY_ID` and `CW_KEY_SECRET` and mints temporary 12-hour CoreWeave S3 credentials through OpenBao OIDC and CoreWeave Workload Identity Federation (WIF). A spoke with a storage broker mints new credentials when it accepts the job and for each child job. Task pods receive:
 
 - `/run/rigging/secrets/CW_KEY_ID` and `/run/rigging/secrets/CW_KEY_SECRET`
 - `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`, both naming a `credential_process` profile, for boto3, TensorStore, and the AWS C++ SDK under pyarrow

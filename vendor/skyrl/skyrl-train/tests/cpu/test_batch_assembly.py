@@ -19,7 +19,7 @@ from skyrl_train.batch_metrics import reward_metrics
 from marinskyrl.distillation import TeacherEvidenceKind
 from skyrl_train.distillation_adapters import build_teacher_scoring_work
 from skyrl_train.dynamic_sampling import GroupSelectionPolicy
-from skyrl_train.rollouts.context import RolloutRequestSpec, TrainingContext, TrainingContextState
+from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
 from skyrl_train.rollouts.loader import PromptLoaderState
 from skyrl_train.rollouts.payloads import ObjectStorePayloads
 
@@ -597,13 +597,13 @@ def test_fresh_rollout_reports_candidate_validation_failure(scores, reason):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width", [0, 2])
-async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabled(tmp_path, width):
+async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabled(tmp_path, width, monkeypatch):
     config = RolloutBufferConfig(5, 5, 1, BatchPolicy.FULL_BATCH, None, None)
     payloads = ObjectStorePayloads(str(tmp_path))
-    original, restored = RolloutBuffer(config), RolloutBuffer(config)
+    original = RolloutBuffer(config)
 
     writer = payloads.writer(SimpleNamespace(commit=SimpleNamespace(remote=original.commit)), rollout_policy(None))
-    await original.publish(1)
+    await original.publish(7)
     uids = ["missing", "narrow", "duplicate", "mismatched", "matching"]
     for uid in uids:
         batch = {
@@ -621,35 +621,45 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
             batch.update(student_topk_indices=[np.array([[2, 3]])], behavior_topk_logprobs=[np.array([[-1.0, -0.7]])])
         if uid == "matching":
             batch.update(student_topk_indices=[np.array([[2, 3]])], behavior_topk_logprobs=[np.array([[-0.7, -1.0]])])
-        await writer.write_rollout(await original.acquire_lease(), RolloutGroup(batch, uid, 1, {"uid": uid}))
+        await writer.write_rollout(await original.acquire_lease(), RolloutGroup(batch, uid, 7, {"uid": uid}))
 
-    saved = TrainingContextState(
-        PromptLoaderState({}, [{"uid": "in-flight"}]), original.snapshot().ready, str(tmp_path)
-    )
-    cfg = get_default_config()
-    cfg.generator.sampling_params.logprobs = width
-    spec = RolloutRequestSpec.from_config(cfg)
-    states = []
-    context = TrainingContext(
-        SimpleNamespace(
-            load_state_dict=states.append, record_disposition=lambda *args: None, observe=lambda judged: {}
-        ),
-        config,
-        SimpleNamespace(
+    class Prompts(list):
+        def uid(self, index):
+            return self[index]
+
+    # Keep the real loader and buffer. Only replace the Ray actor boundary.
+    def local_buffer(config):
+        nonlocal restored
+        restored = RolloutBuffer(config)
+        return SimpleNamespace(
             restore=SimpleNamespace(remote=restored.restore),
             publish=SimpleNamespace(remote=restored.publish),
             admit=SimpleNamespace(remote=restored.admit),
             payload_refs=SimpleNamespace(remote=AsyncMock(side_effect=restored.payload_refs)),
-        ),
-        rollout_policy(spec.candidate_width),
-        spec,
-        None,
-        payloads,
-        rollout_spans=False,
+        )
+
+    restored: RolloutBuffer
+    monkeypatch.setattr("skyrl_train.rollouts.context.start_rollout_buffer", local_buffer)
+    cfg = get_default_config()
+    cfg.generator.n_samples_per_prompt = 1
+    cfg.generator.sampling_params.logprobs = width
+    cfg.trainer.train_batch_size = len(uids)
+    cfg.trainer.rollout_buffer.max_staleness_steps = 3
+    cfg.trainer.rollout_buffer.dispatch_batches = 1
+    cfg.trainer.rollout_buffer.object_store_root = str(tmp_path)
+    cfg.trainer.rollout_spans = False
+    prompts = Prompts([*uids, "in-flight"])
+    saved = TrainingContextState(
+        PromptLoaderState({"epoch": 0, "position": 0}, [{"uid": "in-flight"}]), original.snapshot().ready, str(tmp_path)
     )
-    await context.load_state_dict(saved)
+    # Batch 7 fits the staleness limit but lies outside step 6's one-batch window.
+    with pytest.raises(ValueError, match="dispatch window"):
+        await TrainingContext.from_config(cfg, prompts, workers=None).load_state_dict(saved, next_step=6)
+
+    context = TrainingContext.from_config(cfg, prompts, workers=None)
+    await context.load_state_dict(saved, next_step=7)
     retained = [group.verdict.uid for group in restored.snapshot().ready]
-    retried = [prompt["uid"] for prompt in states[0].retries]
+    retried = [prompt["uid"] for prompt in context.loader.state_dict().retries]
     assert retained == (["matching"] if width else uids)
     assert retried == ([*uids[:-1], "in-flight"] if width else ["in-flight"])
     for item in restored.snapshot().ready:
@@ -660,7 +670,7 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
     if not width:
         # Exercise the driver read too. The checkpoint still holds the original payloads.
         context._failure = asyncio.get_running_loop().create_future()
-        await context.publish(1)
+        await context.publish(7)
         groups, _ = await context.next_batch(stall_timeout=5, on_admitted=AsyncMock())
         batch = concatenate_trajectory_batches([group.trajectory_batch for group in groups])
         assert len(batch["response_ids"]) == len(uids)

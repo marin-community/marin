@@ -266,8 +266,6 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
         else config["harness_by_dataset"].get(task.source.dataset, config["default_harness"])
     )
     session = {**config["session"], "task_session": harness}
-    if task.source.dataset in config["max_turns_by_dataset"]:
-        session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
     lowered = rollout_spec(
         task,
         session,
