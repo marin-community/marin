@@ -73,7 +73,7 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      short-lived certificates replacing CRL revocation and the public internal root CA synced
      from `secret/shared/internal-ca`.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
-   - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
+   - `iris.oa.dev` self-hosted Access application (24h session): human SSO (`openathena.ai` +
      explicit allowlist) and Service Token policy (`iris-grafana`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
      behind a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel).
