@@ -713,7 +713,7 @@ def test_tasks_share_the_launch_key_and_renew_once_for_each_submission(
     state, mock_controller, log_client, tmp_path, monkeypatch
 ) -> None:
     clock = ManualClock()
-    monkeypatch.setattr(Timestamp, "now", classmethod(lambda cls: clock.now()))
+    monkeypatch.setattr(Timestamp, "now", clock.now)
     ttl = Duration.from_hours(12)
     minter = _RecordingMinter(ttl, TimeoutError("OpenBao timed out"), ttl, ttl)
     service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
@@ -776,7 +776,7 @@ def test_tasks_waiting_on_a_slow_failed_mint_get_its_error_without_minting_again
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = ManualClock()
-    monkeypatch.setattr(Timestamp, "now", classmethod(lambda cls: clock.now()))
+    monkeypatch.setattr(Timestamp, "now", clock.now)
     cache = TaskKeyCache()
     submission = reads.JobSubmission(JobName.from_wire("/alice/broker-outage"), clock.now(), "alice")
     minting = threading.Event()

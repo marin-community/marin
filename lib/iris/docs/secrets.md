@@ -224,10 +224,9 @@ cache eviction, the broker must get a new key. If OpenBao or CoreWeave
 cannot issue a key, the helper retries for up to 10 minutes. Then the new
 S3 client fails, even if the launch key on disk is still valid.
 
-For Polars scans, Rigging shares one botocore credential provider per
-process and AWS profile. Each new scan gets the current key from botocore.
-A running scan keeps its initial key. Clients that read `CW_KEY_ID` and
-`CW_KEY_SECRET` directly always get the launch key.
+Polars scans in the same process reuse the current key until the SDK
+renews it. A running scan keeps its initial key. Clients that read
+`CW_KEY_ID` and `CW_KEY_SECRET` directly always get the launch key.
 
 VM tasks, tasks without a broker or task token, and tasks with `INTERNET` or
 `NONE` egress use the static profile. The output uploader also uses the static

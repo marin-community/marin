@@ -62,9 +62,12 @@ def _cacheable_key(credentials: TemporaryS3Credentials) -> _CachedKey | None:
     try:
         expires_at = Timestamp.from_seconds(datetime.fromisoformat(credentials.expiration).timestamp())
     except ValueError:
-        # A key without a usable expiration cannot serve a renewable profile.
+        logger.warning("CoreWeave returned a key without a valid expiration")
         return None
-    return _CachedKey(credentials, expires_at) if expires_at > Timestamp.now() else None
+    if expires_at <= Timestamp.now():
+        logger.warning("CoreWeave returned an expired key")
+        return None
+    return _CachedKey(credentials, expires_at)
 
 
 @dataclass
@@ -84,7 +87,6 @@ class _JobKey:
                 self.key = key
                 self.retry_at = None
                 return
-            logger.warning("CoreWeave returned a key without a valid expiration")
         # Start the hold after the broker call. A slow call can take longer than the hold.
         self.retry_at = Timestamp.now().add(MINT_FAILURE_HOLD)
 
