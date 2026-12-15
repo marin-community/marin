@@ -1211,8 +1211,9 @@ async def run_evaluation(
 
     Every physical attempt has an append-only start and finish. Its sample, terminal state and raw
     evidence commit together. Infrastructure failures remain retryable on a later invocation with the
-    same run identity and seed, unless ``final_pass`` is true and remaining failures stay within
-    ``max_infra_failure_fraction``. Summaries belong to the consumer of these raw results.
+    same run identity and seed. A final pass can seal with infrastructure failures only when all
+    remaining failures are classified as transient and stay within ``max_infra_failure_fraction``.
+    Summaries belong to the consumer of these raw results.
 
     ``harnesses`` builds agent harnesses, keyed by the kind of ``AgentEpisode.harness``; their task machines use
     ``config.task_machine`` and the deployment's Shellbox context.
@@ -1467,7 +1468,11 @@ async def run_evaluation(
         # A small pass stops on an error that all of its tracked attempts repeat.
         tally.check_repeated()
         if tally.failures:
-            if final_pass and partial_scores_acceptable(store.read_view(), max_infra_failure_fraction):
+            if (
+                final_pass
+                and tally.failures == tally.transient_failures
+                and partial_scores_acceptable(store.read_view(), max_infra_failure_fraction)
+            ):
                 logger.warning(
                     "Sealing partial archive with %d of %d pass attempts in infra_error "
                     "(within max_infra_failure_fraction=%.4f)",

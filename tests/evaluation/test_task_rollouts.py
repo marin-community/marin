@@ -1855,13 +1855,13 @@ async def test_an_error_in_every_attempt_stops_the_run_after_the_first_repeated_
 
 
 @pytest.mark.asyncio
-async def test_final_pass_seals_partial_archive_within_infra_limit_and_retry_tail_does_not_abort(tmp_path, run_config):
+async def test_final_pass_seals_partial_agent_archive_only_within_transient_infra_limit(tmp_path, run_config):
     corpus = publish_episodes(tmp_path, tuple(f"episode/{index}" for index in range(8)), PiAgent())
     failing = {"episode/6", "episode/7"}
 
     async def run_pi(context, complete):
         if context.task.context.events[0].content in failing:
-            raise TypeError("persistent task-specific bug")
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://solver.test/v1/chat/completions"))
         await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
 
     model, arguments = pi_run(run_pi)
@@ -1876,15 +1876,10 @@ async def test_final_pass_seals_partial_archive_within_infra_limit_and_retry_tai
     assert (pass1.value.attempts, pass1.value.failures) == (8, 2)
     assert not ReadView(output).is_sealed()
 
-    # Under strict 0.0 tolerance, a retry pass whose attempts all fail with one unexpected error still stops early.
-    with pytest.raises(RepeatedAttemptError):
-        await run_evaluation(
-            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.0
-        )
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments, final_pass=True)
     assert not ReadView(output).is_sealed()
 
-    # With a positive tolerance, the 2-item retry tail does not abort on RepeatedAttemptError,
-    # still rejects when 2/8 (25%) exceeds a 10% cap, and seals once within a 25% cap.
     with pytest.raises(EvaluationInfrastructureError) as too_tight:
         await run_evaluation(
             (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.10
@@ -1897,6 +1892,32 @@ async def test_final_pass_seals_partial_archive_within_infra_limit_and_retry_tai
     assert sorted(row["outcome"] for row in terminal_attempts(ReadView(output)).values()) == (
         ["graded"] * 6 + ["infra_error"] * 2
     )
+
+
+@pytest.mark.asyncio
+async def test_final_pass_keeps_unknown_agent_failure_unsealed_within_limit(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/a", "episode/b", "episode/c"), PiAgent())
+
+    async def run_pi(context, complete):
+        instruction = context.task.context.events[0].content
+        if instruction == "episode/b":
+            raise TypeError("unclassified task failure")
+        if instruction == "episode/c":
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://solver.test/v1/chat/completions"))
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    model, arguments = pi_run(run_pi)
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+    with pytest.raises(EvaluationInfrastructureError) as stopped:
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.75
+        )
+    assert (stopped.value.failures, stopped.value.transient_failures) == (2, 1)
+    assert not ReadView(output).is_sealed()
+    assert finished_outcomes(output) == ["graded", "infra_error", "infra_error", "infra_error", "infra_error"]
 
 
 @pytest.mark.asyncio
@@ -1936,6 +1957,7 @@ async def test_final_pass_rejects_chat_archive_exceeding_infra_limit_and_seals_w
 
 def test_execute_with_retries_retries_before_sealing_admissible_partial_archive(tmp_path, run_config, monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(task_worker, "MODEL_REQUEST_RETRIES", 0)
     tokenizer_dir = tmp_path / "tokenizer"
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({"<bos>": 0, "<eos>": 1, "a": 2}, unk_token="<eos>")),
@@ -1957,18 +1979,19 @@ def test_execute_with_retries_retries_before_sealing_admissible_partial_archive(
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             prompt = body["messages"][-1]["content"]
             requests.append(prompt)
-            choices = (
-                []
-                if prompt == "p3"
-                else [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}]
-            )
+            if prompt == "p3":
+                self.send_response(503)
+                self.end_headers()
+                return
             payload = json.dumps(
                 {
                     "id": f"resp-{len(requests)}",
                     "object": "chat.completion",
                     "created": 0,
                     "model": "fixture",
-                    "choices": choices,
+                    "choices": [
+                        {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}
+                    ],
                     "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
                 }
             ).encode()
@@ -2010,7 +2033,7 @@ def test_execute_with_retries_retries_before_sealing_admissible_partial_archive(
             max_infra_failure_fraction=0.25,
         )
         assert ReadView(sealed_output).is_sealed()
-        assert sleeps == [task_worker.RETRY_WAIT, task_worker.RETRY_WAIT]
+        assert sleeps == [task_worker.RETRY_WAIT, task_worker.OUTAGE_WAIT]
         assert Counter(requests) == {"p0": 1, "p1": 1, "p2": 1, "p3": 3}
         assert sorted(row["outcome"] for row in terminal_attempts(ReadView(sealed_output)).values()) == [
             "graded",
