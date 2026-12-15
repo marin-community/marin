@@ -35,7 +35,7 @@ from marin.execution.lazy import ArtifactStep
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
-from experiments.post_training.task_curation.datasets.nemotron_ultra.components import MATHTIR_SLIM_COHORT
+from experiments.post_training.task_curation.datasets.nemotron_ultra.components import MATHTIR_QC_COHORT
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt, import_prebuilt
 from experiments.post_training.task_curation.source import (
@@ -182,7 +182,7 @@ def sources() -> list[RlDataSource]:
     swesmith = _public_release("smartie-continuation-20261016/swesmith", "0e8137a6a1eca1e2c8c12eeb90a16c5d7f1f750c")
     staged_v1 = _public_release("smartie-swesmith-staged-v1", PUBLIC_STAGED_REVISION)
     staged_v2 = _public_release("smartie-swesmith-staged-v2", PUBLIC_STAGED_REVISION)
-    mathtir_slim = replace(MATHTIR_SLIM_COHORT, name=MATHTIR_CAMPAIGN_SOURCE)
+    mathtir_qc = replace(MATHTIR_QC_COHORT, name=MATHTIR_CAMPAIGN_SOURCE)
     return [
         RlDataSource(
             info=SourceInfo(
@@ -915,7 +915,7 @@ def sources() -> list[RlDataSource]:
             )
         ),
         _canonical_cohort(
-            config=mathtir_slim,
+            config=mathtir_qc,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset=MATHTIR_CAMPAIGN_SOURCE,
@@ -949,8 +949,8 @@ def sources() -> list[RlDataSource]:
                     "grade 0) plus a GLM-5.3 rollout sample on Daytona with every graded zero read; "
                     "the task text is unchanged apart from the appended boxed-only instruction",
                     reviewed=MATHTIR_DEDUP_ROWS,
-                    admitted=mathtir_slim.expected_rows,
-                    evidence_url=_pinned_blob(mathtir_slim.dataset, "manifest.json"),
+                    admitted=mathtir_qc.expected_rows,
+                    evidence_url=_pinned_blob(mathtir_qc.dataset, "manifest.json"),
                 ),
             ),
         ),

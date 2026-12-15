@@ -1275,7 +1275,7 @@ def pipeline_name(blend: str, path: str) -> str:
 # drops open-ended rows; every row change and its reason is in the release manifest. Its builder
 # ran outside the repo, so no in-repo producer revision can be pinned here; the manifest in the
 # pinned release is the change record.
-MATHTIR_SLIM_COHORT = PrebuiltCohort(
+MATHTIR_QC_COHORT = PrebuiltCohort(
     name=pipeline_name("rlvr1", "ultra_sft_step3200_math_tir"),
     version="2026.12.15.3",
     repo="open-athena/nemotron-ultra-rlvr1-math-tir-qc-20261215-v3",
@@ -1284,7 +1284,7 @@ MATHTIR_SLIM_COHORT = PrebuiltCohort(
 )
 
 PREBUILT_COHORTS: dict[tuple[str, str], PrebuiltCohort] = {
-    ("rlvr1", "ultra_sft_step3200_math_tir"): MATHTIR_SLIM_COHORT,
+    ("rlvr1", "ultra_sft_step3200_math_tir"): MATHTIR_QC_COHORT,
     ("rlvr1", "ultra_sft_step3200_reasoning_gym"): PrebuiltCohort(
         name=pipeline_name("rlvr1", "ultra_sft_step3200_reasoning_gym"),
         version="2026.12.09.1",
