@@ -266,6 +266,21 @@ VERIFIER_FAILURES = {
         "fix (seeded pip, pinned setuptools and wheel, a no-build-isolation pip.conf) rides the "
         "next rebuild, and the task returns when a rebuild re-qualifies it (rollout audit round 17)"
     ),
+    "multi_solver/data-processing_20260414_211532_004": (
+        "verifier_failure: the test asserts errors.json reports 26 total lines while the staged "
+        "events.jsonl fixture has 25, so the correct count fails and only a miscounting program "
+        "passes (rollout audit round 19)"
+    ),
+    "contrastive_solver/software-engineering_20260606_153537_011": (
+        "verifier_failure: the test requires the supervisor's reported state in lowercase "
+        "('running', 'starting') while the prompt's get_status spec defines no state values "
+        "(rollout audit round 19)"
+    ),
+    "contrastive_solver/system-administration_20260612_191200_001": (
+        "verifier_failure: the test curls https://example.com and asserts the fetched page "
+        "content at grade time, which the offline grading policy denies, and the prompt never "
+        "mentions example.com (rollout audit round 19)"
+    ),
 }
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""
