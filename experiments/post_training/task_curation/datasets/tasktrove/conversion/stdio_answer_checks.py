@@ -16,6 +16,7 @@ The checks read the prompt the agent sees, so they run on the final, rewritten i
 """
 
 import re
+import textwrap
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -152,22 +153,30 @@ def sample_pairs(prompt: str) -> list[tuple[str, str]]:
     ]
 
 
+def _stdin_key(text: str) -> str:
+    """Input with its lines and inner spaces kept, ignoring indentation shared by every line, trailing spaces
+    and blank lines around it. Prompt examples are often indented inside their code block."""
+    return "\n".join(line.rstrip() for line in textwrap.dedent(text).splitlines()).strip("\n")
+
+
 def sample_mismatches(prompt: str, cases: list[StdioCase], spec: StdioSpec) -> list[SampleMismatch]:
-    """Prompt examples whose output the grader rejects against every hidden case with the same input."""
+    """Prompt examples whose output the grader rejects against a hidden case with the same input."""
     hidden: dict[str, list[str]] = defaultdict(list)
     for case in cases:
-        hidden[collapse_whitespace(case.input)].append(case.output)
+        hidden[_stdin_key(case.input)].append(case.output)
     mismatches = []
     for sample_input, sample_output in sample_pairs(prompt):
-        expected = hidden.get(collapse_whitespace(sample_input))
-        if not expected:
-            continue
-        if all(grade_stdio_candidate(spec, sample_output, output).reward == 0.0 for output in expected):
+        rejecting = tuple(
+            output
+            for output in hidden.get(_stdin_key(sample_input), ())
+            if grade_stdio_candidate(spec, sample_output, output).reward == 0.0
+        )
+        if rejecting:
             mismatches.append(
                 SampleMismatch(
                     collapse_whitespace(sample_input),
                     collapse_whitespace(sample_output),
-                    tuple(map(collapse_whitespace, expected)),
+                    tuple(map(collapse_whitespace, rejecting)),
                 )
             )
     return mismatches

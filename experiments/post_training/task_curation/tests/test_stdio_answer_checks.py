@@ -166,6 +166,28 @@ def test_example_is_compared_with_the_tasks_own_float_tolerance():
     assert sample_mismatches(ZERO_PROBABILITY, hidden, TOKENS) == [SampleMismatch("2 1 2", "0.000000", ("0",))]
 
 
+def example(stdin: str, stdout: str) -> str:
+    return f"**Input:**\n```\n{stdin}\n```\n\n**Output:**\n```\n{stdout}\n```\n"
+
+
+def test_example_matches_only_the_hidden_input_with_the_same_spaces():
+    hidden = cases(("a b\n", "3\n"))
+
+    assert sample_mismatches(example("a  b", "4"), hidden, TOKENS) == []
+
+
+def test_indented_example_still_matches_its_hidden_input():
+    hidden = cases(("10\n", "-1\n"))
+
+    assert sample_mismatches(example("   10\n   ", "   3\n   "), hidden, TOKENS) == [SampleMismatch("10", "3", ("-1",))]
+
+
+def test_example_is_flagged_when_any_hidden_copy_of_its_input_disagrees():
+    hidden = cases(("3 6\n", "3\n"), ("3 6\n", "2\n"))
+
+    assert sample_mismatches(example("3 6", "3"), hidden, TOKENS) == [SampleMismatch("3 6", "3", ("2",))]
+
+
 # Sentences from taco prompts that let two correct programs print different output.
 @pytest.mark.parametrize(
     "sentence",
