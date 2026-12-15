@@ -69,6 +69,8 @@ def test_wrong_answer_scores_zero(tests_dir, workspace):
         ("game_of_life_halting", 2, "False"),
         ("propositional_logic", 1, "P \u2228 Q"),
         ("puzzle24", 0, "1*2*3*4"),
+        ("time_intervals", 1, "06:00"),
+        ("time_intervals", 2, "100 days"),
     ],
 )
 def test_reasoning_gym_constant_reply_scores_zero_and_reference_scores_one(dataset, index, constant_reply):
