@@ -397,35 +397,34 @@ def test_insecure_secret_env_propagates_unless_isolated_or_sandboxed(capturing_c
     assert IRIS_ENABLE_INSECURE_SECRET_ENV not in stub.captured_env
 
 
-def test_submit_gates_explicit_and_ambient_plaintext_secrets_behind_opt_in_env(capturing_client, monkeypatch):
+def test_submit_gates_ambient_plaintext_secrets_behind_opt_in_env(capturing_client, monkeypatch):
     client, stub = capturing_client
     monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
     entrypoint = Entrypoint.from_command("true")
     resources = ResourceSpec(cpu=1, memory="1g")
 
-    # Explicit EnvironmentSpec.secrets is rejected without IRIS_ENABLE_INSECURE_SECRET.
-    with pytest.raises(ValueError, match=IRIS_ENABLE_INSECURE_SECRET_ENV) as explicit_err:
-        client.submit(
-            entrypoint,
-            "explicit-blocked",
-            resources,
-            environment=EnvironmentSpec(secrets={"SERVICE_KEY": "explicit-secret-val"}),
-        )
-    assert "explicit-secret-val" not in str(explicit_err.value)
+    # Explicit programmatic EnvironmentSpec.secrets (such as per-run capability URLs
+    # or sandbox secrets) remains allowed without IRIS_ENABLE_INSECURE_SECRET.
+    client.submit(
+        entrypoint,
+        "explicit-ok",
+        resources,
+        environment=EnvironmentSpec(secrets={"SERVICE_KEY": "explicit-secret-val"}),
+    )
+    assert stub.captured_secrets == {"SERVICE_KEY": "explicit-secret-val"}
 
-    # Sandbox explicit secrets are also rejected without IRIS_ENABLE_INSECURE_SECRET.
-    with pytest.raises(ValueError, match=IRIS_ENABLE_INSECURE_SECRET_ENV):
-        client.submit(
-            entrypoint,
-            "sandbox-blocked",
-            resources,
-            environment=EnvironmentSpec(secrets={"SERVICE_KEY": "sandbox-secret-val"}),
-            container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
-        )
+    client.submit(
+        entrypoint,
+        "sandbox-ok",
+        resources,
+        environment=EnvironmentSpec(secrets={"SERVICE_KEY": "sandbox-secret-val"}),
+        container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
+    )
+    assert stub.captured_secrets == {"SERVICE_KEY": "sandbox-secret-val"}
 
     # Ambient forwarded_secrets() on root submit is rejected without IRIS_ENABLE_INSECURE_SECRET.
     monkeypatch.setenv("HF_TOKEN", "hf_ambient_secret_value")
-    with pytest.raises(ValueError, match=IRIS_ENABLE_INSECURE_SECRET_ENV) as ambient_err:
+    with pytest.raises(InsecureSecretError, match=IRIS_ENABLE_INSECURE_SECRET_ENV) as ambient_err:
         client.submit(entrypoint, "ambient-blocked", resources)
     assert "HF_TOKEN" in str(ambient_err.value)
     assert "hf_ambient_secret_value" not in str(ambient_err.value)
@@ -439,7 +438,7 @@ def test_submit_gates_explicit_and_ambient_plaintext_secrets_behind_opt_in_env(c
     )
     assert stub.captured_secrets == {}
 
-    # Enabling IRIS_ENABLE_INSECURE_SECRET=1 permits both explicit and ambient plaintext secrets.
+    # Enabling IRIS_ENABLE_INSECURE_SECRET=1 permits ambient plaintext forwarding.
     monkeypatch.setenv(IRIS_ENABLE_INSECURE_SECRET_ENV, "1")
     client.submit(
         entrypoint,
@@ -450,42 +449,28 @@ def test_submit_gates_explicit_and_ambient_plaintext_secrets_behind_opt_in_env(c
     assert stub.captured_secrets == {"SERVICE_KEY": "explicit-secret-val", "HF_TOKEN": "hf_ambient_secret_value"}
 
 
-def test_submit_exempts_coreweave_keys_only_for_child_jobs(capturing_client, monkeypatch):
+def test_submit_exempts_coreweave_keys_only_for_child_jobs(capturing_client, monkeypatch, tmp_path):
     client, stub = capturing_client
     monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
     entrypoint = Entrypoint.from_command("true")
     resources = ResourceSpec(cpu=1, memory="1g")
     cw_secrets = {"CW_KEY_ID": "broker-key", "CW_KEY_SECRET": "broker-secret"}
+    for name, value in cw_secrets.items():
+        (tmp_path / name).write_text(value)
 
-    # Root job (no parent) with CW_KEY_ID is rejected without IRIS_ENABLE_INSECURE_SECRET.
+    # Root job (no parent) forwarding ambient CW_KEY_ID is rejected without IRIS_ENABLE_INSECURE_SECRET.
     with pytest.raises(InsecureSecretError, match="CW_KEY_ID"):
-        client.submit(
-            entrypoint,
-            "root-cw-blocked",
-            resources,
-            environment=EnvironmentSpec(secret_behavior=SecretBehavior.ISOLATE, secrets=cw_secrets),
-        )
+        client.submit(entrypoint, "root-cw-blocked", resources)
 
     parent_ctx = IrisContext(job_id=JobName.from_string("/alice/parent-job"), client=client)
     with iris_ctx_scope(parent_ctx):
-        # Child job with only CoreWeave S3 credentials passes without IRIS_ENABLE_INSECURE_SECRET.
-        client.submit(
-            entrypoint,
-            "child-cw-ok",
-            resources,
-            environment=EnvironmentSpec(secret_behavior=SecretBehavior.ISOLATE, secrets=cw_secrets),
-        )
+        # Child job inheriting only brokered CoreWeave S3 credentials passes without IRIS_ENABLE_INSECURE_SECRET.
+        client.submit(entrypoint, "child-cw-ok", resources)
         assert stub.captured_secrets == cw_secrets
 
-        # Child job with non-CoreWeave plaintext is still rejected without IRIS_ENABLE_INSECURE_SECRET.
+        # Child job inheriting non-CoreWeave ambient secrets is still rejected without IRIS_ENABLE_INSECURE_SECRET.
+        (tmp_path / "PARALLEL_API_KEY").write_text("parallel-secret-val")
         with pytest.raises(InsecureSecretError, match="PARALLEL_API_KEY") as child_err:
-            client.submit(
-                entrypoint,
-                "child-other-blocked",
-                resources,
-                environment=EnvironmentSpec(
-                    secret_behavior=SecretBehavior.ISOLATE,
-                    secrets={**cw_secrets, "PARALLEL_API_KEY": "parallel-secret-val"},
-                ),
-            )
+            client.submit(entrypoint, "child-other-blocked", resources)
         assert "parallel-secret-val" not in str(child_err.value)

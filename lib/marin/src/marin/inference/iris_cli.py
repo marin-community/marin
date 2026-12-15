@@ -70,7 +70,7 @@ from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
 from rigging.config_discovery import find_project_root
 from rigging.connect import capability_path, proxy_path
-from rigging.secrets import resolve_secret_spec
+from rigging.secrets import SecretBehavior, resolve_secret_spec
 from rigging.timing import Duration
 
 from marin.inference.config import (
@@ -314,6 +314,8 @@ def _prepared_direct_service(
     client: IrisClient,
     secrets: dict[str, str],
     tags: JobTags,
+    *,
+    secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
 ) -> IrisServiceConfig:
     regions = placement.regions
     if not placement.target_cluster and (
@@ -332,6 +334,7 @@ def _prepared_direct_service(
         # Xet transfers can hang indefinitely on TPU-host CPU workers; plain HTTP downloads do not.
         env_vars={"HF_HUB_DISABLE_XET": "1"},
         secrets={name: value for name, value in secrets.items() if name == "HF_TOKEN"},
+        secret_behavior=secret_behavior,
         secret_refs=list(service.iris.worker_environment.secret_refs),
     )
     click.echo("Preparing Hugging Face weights on CPU before reserving accelerators...")
@@ -848,17 +851,20 @@ def main(
             )
         )
     secrets = {name: resolve_secret_spec(source).value for name, source in secret_sources}
+    secret_behavior = SecretBehavior.ISOLATE if (secret_refs and not secret_sources) else SecretBehavior.INHERIT
     if workspace_dir is None:
         outer_extras = () if brokered else plan.worker_extras
         environment = EnvironmentSpec(
             setup_scripts=[_checkout_free_setup_script(_marin_core_version(), outer_extras)],
             secrets=secrets,
+            secret_behavior=secret_behavior,
             secret_refs=secret_refs,
         )
     else:
         environment = EnvironmentSpec(
             extras=() if brokered else plan.worker_extras,
             secrets=secrets,
+            secret_behavior=secret_behavior,
             secret_refs=secret_refs,
         )
 
@@ -903,7 +909,13 @@ def main(
             try:
                 if not brokered:
                     service = _prepared_direct_service(
-                        service, submission_resources, workspace_dir, client, secrets, tags
+                        service,
+                        submission_resources,
+                        workspace_dir,
+                        client,
+                        secrets,
+                        tags,
+                        secret_behavior=secret_behavior,
                     )
                 job = client.submit(
                     entrypoint=Entrypoint.from_callable(run_iris_service, service),

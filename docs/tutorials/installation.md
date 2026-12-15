@@ -86,14 +86,23 @@ uv run iris --cluster=marin job run --secret-behavior isolate \
   -- python app.py
 ```
 
+- **How `--secret-ref` maps to key names in Python**: each `--secret-ref` names
+  an OpenBao KV entry holding one or more `KEY -> value` pairs (run
+  `uv run iris --cluster=marin secret list --keys` to inspect them). At pod
+  startup, Iris expands `users/me/...` to your email and unpacks every key from
+  every referenced entry into `/run/rigging/secrets/<KEY>` (later refs win on
+  duplicate keys). Task code always reads the flat **key name**—never the vault
+  path—so `require_secret("WANDB_API_KEY")` works unchanged whether
+  `WANDB_API_KEY` came from `secret/tasks/users/me/wandb`,
+  `secret/tasks/teams/research/wandb`, or local `$RIGGING_SECRETS_DIR`.
+  `HF_TOKEN` is also wired automatically to `HF_TOKEN_PATH`, and CoreWeave S3
+  credentials are injected automatically.
 - In Python, pass `EnvironmentSpec(secret_behavior=SecretBehavior.ISOLATE, secret_refs=("secret/tasks/users/me/hf",))`.
 - For inference serving, pass explicit refs because inference isolates worker
   environments from ambient parent secrets:
   `marin-serve --secret-ref secret/tasks/users/me/hf ...`.
 - Ordinary child jobs inherit `secret_refs` server-side automatically unless
   `SecretBehavior.ISOLATE` is set.
-- Inside a task, read credentials with `rigging.secrets.require_secret("HF_TOKEN")`
-  (or `"WANDB_API_KEY"`, etc.).
 
 | What needs access | Where to store the credential |
 | --- | --- |

@@ -1107,12 +1107,10 @@ class IrisClient:
 
         # Convert to wire format
         resources_proto = resources.to_proto()
-        insecure_enabled = insecure_secret_enabled()
         if sandboxed:
             environment_proto = (environment or EnvironmentSpec()).to_sandbox_proto()
-            if environment_proto.secrets and not insecure_enabled:
-                raise InsecureSecretError(list(environment_proto.secrets))
         else:
+            insecure_enabled = insecure_secret_enabled()
             environment = environment or EnvironmentSpec()
             environment_proto = environment.to_proto()
             if (
@@ -1121,19 +1119,17 @@ class IrisClient:
                 and insecure_enabled
             ):
                 environment_proto.env_vars[IRIS_ENABLE_INSECURE_SECRET_ENV] = os.environ[IRIS_ENABLE_INSECURE_SECRET_ENV]
-            forwarded: dict[str, str] = {}
             if environment.secret_behavior == SecretBehavior.INHERIT:
                 supplied = set(environment_proto.secrets) | set(environment_proto.env_vars)
                 forwarded = forwarded_secrets(exclude=supplied)
                 environment_proto.secrets.update(forwarded)
-            # Child tasks inside OpenBao-only pods inherit controller-brokered CoreWeave S3
-            # credentials from /run/rigging/secrets (including via explicit isolated child
-            # environments such as inference workers); this exemption is by key name and
-            # client-side/advisory.
-            brokered_child_keys = set(COREWEAVE_SECRET_NAMES) if parent_job_id is not None else set()
-            guarded_secret_names = (set(environment.secrets) | set(forwarded)) - brokered_child_keys
-            if guarded_secret_names and not insecure_enabled:
-                raise InsecureSecretError(list(guarded_secret_names))
+                # Child tasks inside OpenBao-only pods inherit controller-brokered CoreWeave S3
+                # credentials from /run/rigging/secrets; this exemption is by key name and
+                # client-side/advisory.
+                brokered_child_keys = set(COREWEAVE_SECRET_NAMES) if parent_job_id is not None else set()
+                guarded_secret_names = set(forwarded) - brokered_child_keys
+                if guarded_secret_names and not insecure_enabled:
+                    raise InsecureSecretError(list(guarded_secret_names))
         constraints_proto = [c.to_proto() for c in constraints or []]
         coscheduling_proto = coscheduling.to_proto() if coscheduling else None
 

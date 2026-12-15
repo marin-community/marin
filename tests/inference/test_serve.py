@@ -1292,7 +1292,9 @@ def test_iris_serve_forwards_explicit_secret_refs_to_service_and_isolated_worker
     )
 
     assert result.exit_code == 0, result.output
-    assert list(client.submit.call_args.kwargs["environment"].secret_refs) == ["secret/tasks/users/me/hf"]
+    submitted_env = client.submit.call_args.kwargs["environment"]
+    assert submitted_env.secret_behavior is SecretBehavior.ISOLATE
+    assert list(submitted_env.secret_refs) == ["secret/tasks/users/me/hf"]
     assert list(services[0].iris.worker_environment.secret_refs) == ["secret/tasks/users/me/hf"]
 
     secrets_dir = tmp_path / "secrets"

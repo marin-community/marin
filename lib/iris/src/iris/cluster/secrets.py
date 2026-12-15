@@ -48,7 +48,7 @@ def format_insecure_secret_error(
         f"  iris {cluster_flag} job run --secret-behavior isolate --secret-ref secret/tasks/users/me/<name> -- <cmd>\n"
         "Pass --secret-behavior isolate (or SecretBehavior.ISOLATE) to stop forwarding local RIGGING_SECRETS_DIR / "
         "HF_TOKEN / WANDB_API_KEY values.\n"
-        "To opt in temporarily (for example on local/non-Kubernetes clusters or sandboxes), "
+        "To opt in temporarily (for example on local or non-Kubernetes clusters), "
         f"set {IRIS_ENABLE_INSECURE_SECRET_ENV}=1 in the submitting environment."
     )
 
