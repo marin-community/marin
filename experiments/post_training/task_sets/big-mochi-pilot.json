@@ -55,11 +55,11 @@
     }
   ],
   "family_limits": {
-    "calibforge": 500,
+    "calibforge": 250,
     "if_calendar": 250,
     "ifeval": 250,
-    "polaris": 438,
-    "reasoning_gym": 250,
+    "polaris": 750,
+    "reasoning_gym": 188,
     "stem_mcqa_rima": 187,
     "taskforge": 125
   },

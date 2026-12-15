@@ -319,11 +319,11 @@ _CALIBFORGE_FAMILY = "calibforge"
 _ONLINE_SETUP_FAMILIES = (_CALIBFORGE_FAMILY,)
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
 _BIG_MOCHI_GROUPS = {
-    _CALIBFORGE_FAMILY: 8,
+    _CALIBFORGE_FAMILY: 4,
     "if_calendar": 4,
     "ifeval": 4,
-    "polaris": 7,
-    "reasoning_gym": 4,
+    "polaris": 12,
+    "reasoning_gym": 3,
     "stem_mcqa_rima": 3,
     "taskforge": 2,
 }

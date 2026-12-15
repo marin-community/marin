@@ -414,11 +414,11 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
     source_trainer = source_launch["skyrl"]["trainer"]
     assert source_trainer["policy"]["megatron_config"]["output_projection_chunk_size"] == 1024
     assert source_trainer["rollout_buffer"]["groups_per_family"] == {
-        "calibforge": 8,
+        "calibforge": 4,
         "if_calendar": 4,
         "ifeval": 4,
-        "polaris": 7,
-        "reasoning_gym": 4,
+        "polaris": 12,
+        "reasoning_gym": 3,
         "stem_mcqa_rima": 3,
         "taskforge": 2,
     }
