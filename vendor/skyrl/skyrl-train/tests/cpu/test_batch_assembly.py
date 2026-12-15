@@ -172,6 +172,45 @@ def test_reward_mean_uses_compensated_totals(token_rewards):
     assert metrics["reward/avg_raw_reward"] == 0.2
 
 
+def test_informative_groups_and_final_advantages_weight_only_loss_tokens():
+    cfg = get_default_config()
+    cfg.trainer.train_batch_size = cfg.trainer.policy_mini_batch_size = 4
+    cfg.generator.n_samples_per_prompt = 2
+    cfg.trainer.algorithm.advantage_estimator = "rloo"
+    cfg.trainer.logger = "console"
+    validate_cfg(cfg)
+    trainer = RayPPOTrainer(
+        cfg=cfg,
+        tracker=None,
+        tokenizer=SimpleNamespace(pad_token_id=0),
+        train_dataset=range(4),
+        inference_engine_client=None,
+        trajectory_runner=RecordedRows(),
+        context=None,
+        callbacks=[],
+    )
+    trainer.policy_model = SimpleNamespace(actor_infos=[SimpleNamespace(rank=SimpleNamespace(dp_size=3))])
+    trajectory = {
+        "prompt_token_ids": [[1]] * 4,
+        "response_ids": [[2, 3, 4, 5]] * 4,
+        "loss_masks": [[1, 0, 0, 1], [1, 1, 0, 0], [1, 1, 0, 1], [1, 1, 1, 1]],
+        "rewards": [1.0, 0.0, 1.0, 1.0],
+        "loop_advantages": [[0.0] * 4, [0.0] * 4, [-0.1, 0.0, -0.1, 0.0], [0.0] * 4],
+    }
+    uids = ["a", "a", "b", "b"]
+    batch = trainer.postprocess_trajectory_batch(trajectory, uids)
+    data = trainer.convert_to_training_input(batch, uids)
+    trainer.finalize_advantages_for_training(trainer.compute_advantages(data))
+
+    # Only group a varies. In group b, one of the two penalized tokens is masked.
+    metrics = trainer.all_metrics
+    assert metrics["reward/informative_group_fraction"] == 0.5
+    assert metrics["reward/informative_tokens"] == 4
+    assert metrics["reward/informative_token_fraction"] == pytest.approx(4 / 11)
+    assert metrics["rollout/nonzero_advantage_tokens"] == 5
+    assert metrics["rollout/nonzero_advantage_token_fraction"] == pytest.approx(5 / 11)
+
+
 def assert_batch_exact(actual, expected):
     assert actual.keys() == expected.keys()
     for key, value in expected.items():

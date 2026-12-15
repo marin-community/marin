@@ -166,6 +166,7 @@ from skyrl_train.batch_assembly import BatchPlan, assemble_slice, forward_input,
 from skyrl_train.batch_metrics import (
     install_correction,
     advantage_metrics,
+    final_advantage_metrics,
     forward_metrics,
     reward_metrics,
     rollout_metrics,
@@ -2548,9 +2549,7 @@ class RayPPOTrainer:
             data = normalize_advantages_dict(data)
         data = self.apply_loop_credit_and_drop_advantage_inputs(data)
         plan = self.distillation_plan
-        if plan is None:
-            return data
-        if plan.objective is DistillationObjectiveKind.SAMPLED_REVERSE_KL:
+        if plan is not None and plan.objective is DistillationObjectiveKind.SAMPLED_REVERSE_KL:
             teacher = data.pop("teacher_action_log_probs")
             valid = data.pop("teacher_valid_mask") & data["loss_mask"].bool()
             weights = data.pop("distillation_loss_weights")
@@ -2563,8 +2562,9 @@ class RayPPOTrainer:
                 else data["advantages"] + teacher_credit
             )
             self.all_metrics.update(metrics)
-        elif plan.reward_mode is DistillationRewardMode.REPLACE:
+        elif plan is not None and plan.reward_mode is DistillationRewardMode.REPLACE:
             data["advantages"] = torch.zeros_like(data["advantages"])
+        self.all_metrics.update(final_advantage_metrics(data))
         return data
 
     def apply_loop_credit_and_drop_advantage_inputs(self, data: TrainingInputBatch) -> TrainingInputBatch:

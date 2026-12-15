@@ -174,13 +174,19 @@ def reward_metrics(facts: Sequence[RowFacts], uids: Sequence[str], *, n_samples_
         grouped_rewards[uids[index]].append(sign_totals[index])
         if scores[index] is not None and isinstance(agents[index], str):
             by_agent[_domain_metric_source_key(agents[index])].append(scores[index])
+    informative = {uid for uid, values in grouped_rewards.items() if max(values) > min(values)}
+    # These are rollout loss masks, before trajectory selection or learner-side masking.
+    loss_tokens = [int(count) for group in facts for count in group.loss_tokens]
+    informative_tokens = sum(count for uid, count in zip(uids, loss_tokens, strict=True) if uid in informative)
     metrics = {
         f"reward/avg_pass_at_{n_samples_per_prompt}": sum(any(values) for values in grouped_passes.values())
         / len(grouped_passes),
         "reward/avg_raw_reward": fsum(average_totals[index] for index in indices) / len(indices),
-        "reward/informative_group_fraction": sum(max(values) > min(values) for values in grouped_rewards.values())
-        / len(grouped_rewards),
+        "reward/informative_group_fraction": len(informative) / len(grouped_rewards),
+        "reward/informative_tokens": informative_tokens,
     }
+    if total_tokens := sum(loss_tokens):
+        metrics["reward/informative_token_fraction"] = informative_tokens / total_tokens
     if any(group.verifier_scores is not None for group in facts):
         coverage, average = verifier_score_summary([scores[index] for index in indices])
         metrics["reward/verifier_score_coverage"] = coverage
@@ -299,6 +305,19 @@ def advantage_metrics(
             "loss/avg_raw_advantages_abs": average_absolute,
         }
     )
+    return metrics
+
+
+def final_advantage_metrics(
+    batch: TrainingInputBatch, *, reduction: MetricReduction = LocalReduction()
+) -> dict[str, float]:
+    """Count actions with nonzero credit after normalization, loop penalties, and teacher credit."""
+    trained = batch["loss_mask"] > 0
+    counts = torch.stack((trained.count_nonzero(), (trained & (batch["advantages"] != 0)).count_nonzero()))
+    total, nonzero = reduction.combine(counts, "sum").tolist()
+    metrics = {"rollout/nonzero_advantage_tokens": nonzero}
+    if total:
+        metrics["rollout/nonzero_advantage_token_fraction"] = nonzero / total
     return metrics
 
 
