@@ -34,7 +34,8 @@ from rigging.cw_oidc import (
     DEFAULT_CW_TTL_SECONDS,
     DEFAULT_K8S_SA_TOKEN_PATH,
 )
-from rigging.openbao_secrets import validate_openbao_addr, validate_secret_group
+from rigging.openbao import validate_openbao_addr
+from rigging.openbao_secrets import validate_secret_group
 from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.secrets import (
     as_secret_spec,
