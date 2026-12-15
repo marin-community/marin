@@ -23,29 +23,32 @@ dropped task, the TaskSpec JSON in a ``task_spec`` column, in source-row order.
 """
 
 import argparse
+import ast
 import base64
 import hashlib
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from huggingface_hub import hf_hub_download
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 
-BASE_MISSING_TOOLS = frozenset(
-    {"gcc", "make", "g++", "clang", "unzip", "dnsmasq", "valgrind", "cmake", "xxd"}
-)
+from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
+from experiments.post_training.task_curation.selection import TRAIN_FILENAME
+from experiments.post_training.task_sets.lock import lock_task_set
+
+BASE_MISSING_TOOLS = frozenset({"gcc", "make", "g++", "clang", "unzip", "dnsmasq", "valgrind", "cmake", "xxd"})
 """Tools the digest-pinned base images ship without (verified in the pinned images);
 a setup that apt-installs one covers it for its rows."""
 
-_TEST_INSTALL = re.compile(
-    r"\b(?:pip3?|uv pip) install\b|\bapt(?:-get)? install\b|\bunzip\b|\b(?:curl|wget)\b"
-)
+_TEST_INSTALL = re.compile(r"\b(?:pip3?|uv pip) install\b|\bapt(?:-get)? install\b|\bunzip\b|\b(?:curl|wget)\b")
 """Grader-code invocations the image build does not serve: package installs and downloads."""
 
-_LOCAL_INSTALL = re.compile(
-    r"(?:pip3?|uv pip) install\s+(?:-e\s+)?[./]|(?:pip3?|uv pip) install\s+\S*/"
-)
+_LOCAL_INSTALL = re.compile(r"(?:pip3?|uv pip) install\s+(?:-e\s+)?[./]|(?:pip3?|uv pip) install\s+\S*/")
 """An install from a local directory: the seeded grader venv serves these offline."""
 
 
@@ -72,9 +75,10 @@ def _fetches_nonlocal(window: str) -> bool:
         for host in (url.split("://", 1)[1].split("/")[0].lower(),)
     )
 
+
 _PROMPT_SYSTEM_INSTALL = re.compile(
-    r"(?:apt(?:-get)?\s+install|install[^.\n;]{0,40}\b(?:%s)\b|build[^.\n;]{0,60}\bfrom source\b)"
-    % "|".join(sorted(BASE_MISSING_TOOLS - {"make"})),
+    rf"(?:apt(?:-get)?\s+install|install[^.\n;]{{0,40}}\b(?:{"|".join(sorted(BASE_MISSING_TOOLS - {"make"}))})\b"
+    rf"|build[^.\n;]{{0,60}}\bfrom source\b)",
     re.IGNORECASE,
 )
 """Instruction text that requires installing or building one of the missing tools.
@@ -139,11 +143,7 @@ def _verifier_test_code(document: dict) -> list[tuple[str, str]]:
     runs itself (``subprocess.run([sys.executable, "-m", "pip", ...])``) are invisible
     to that parser and survive into the release.
     """
-    return [
-        (path, content)
-        for path, content in _verifier_files(document)
-        if not path.endswith(TEST_SOURCE_NAME)
-    ]
+    return [(path, content) for path, content in _verifier_files(document) if not path.endswith(TEST_SOURCE_NAME)]
 
 
 _INSTALLER_WINDOW = re.compile(r"\binstall\b")
@@ -157,8 +157,6 @@ def _grade_time_invocations(content: str) -> list[str]:
     strings (``"pip install -e /app/x"``). Comments, error-message strings and
     multi-line docstrings do not invoke anything and stay out.
     """
-    import ast
-
     hits: list[str] = []
     try:
         tree = ast.parse(content)
@@ -166,7 +164,11 @@ def _grade_time_invocations(content: str) -> list[str]:
         return hits
     for node in ast.walk(tree):
         if isinstance(node, ast.List):
-            tokens = [element.value for element in node.elts if isinstance(element, ast.Constant) and isinstance(element.value, str)]
+            tokens = [
+                element.value
+                for element in node.elts
+                if isinstance(element, ast.Constant) and isinstance(element.value, str)
+            ]
             for index, token in enumerate(tokens):
                 low = token.lower()
                 if low not in {"pip", "pip3", "apt", "apt-get", "unzip", "curl", "wget"}:
@@ -217,9 +219,7 @@ def classify(document: dict) -> list[dict]:
     for match in _PROMPT_SYSTEM_INSTALL.finditer(instruction):
         fragment = instruction[max(0, match.start() - 80) : match.end() + 80].replace("\n", " ")
         named = sorted(
-            tool
-            for tool in BASE_MISSING_TOOLS
-            if re.search(rf"\b{re.escape(tool)}\b", fragment, re.IGNORECASE)
+            tool for tool in BASE_MISSING_TOOLS if re.search(rf"\b{re.escape(tool)}\b", fragment, re.IGNORECASE)
         ) or ["gcc", "make"]
         if _setup_provides(task_id, document, tuple(named)):
             continue
@@ -258,17 +258,11 @@ def apply(drops_uri: str, drops_version: str, dropped: int, definition_directory
     for name in ("big-mochi", "big-mochi-pilot"):
         path = definition_directory / f"{name}.json"
         document = json.loads(path.read_text())
-        kept = [
-            item for item in document["exclusions"] if "big-mochi-drops-calibforge" not in item["uri"]
-        ]
-        kept.append(
-            {"format": "task_spec", "rows": dropped, "uri": drops_uri, "version": drops_version}
-        )
+        kept = [item for item in document["exclusions"] if "big-mochi-drops-calibforge" not in item["uri"]]
+        kept.append({"format": "task_spec", "rows": dropped, "uri": drops_uri, "version": drops_version})
         document["exclusions"] = kept
         if name == "big-mochi":
-            released_rows = next(
-                item["rows"] for item in document["released"] if item["family"] == "calibforge"
-            )
+            released_rows = next(item["rows"] for item in document["released"] if item["family"] == "calibforge")
             # The full recipe takes every eligible task, as the pinned release's audit did.
             document["family_limits"]["calibforge"] = released_rows - dropped
         path.write_text(json.dumps(document, indent=2) + "\n")
@@ -277,15 +271,11 @@ def apply(drops_uri: str, drops_version: str, dropped: int, definition_directory
 
 def verify(previous_version: str, root: str, new_version: str) -> None:
     """Assert the new selection keeps main's non-CalibForge rows exactly."""
-    import pyarrow.parquet as pq_read
-
-    from experiments.post_training.task_sets import TASK_SETS_DIRECTORY
-    from experiments.post_training.task_curation.selection import TRAIN_FILENAME
 
     def families(version: str) -> dict[str, str]:
         panel = f"{root}/rl-data/task-selection/big-mochi/{version}/{TRAIN_FILENAME}"
         counts: dict[str, str] = {}
-        for batch in pq_read.ParquetFile(panel).iter_batches(batch_size=256, columns=["task_id", "family"]):
+        for batch in pq.ParquetFile(panel).iter_batches(batch_size=256, columns=["task_id", "family"]):
             for row in batch.to_pylist():
                 counts[row["task_id"]] = row["family"]
         return counts
@@ -299,6 +289,48 @@ def verify(previous_version: str, root: str, new_version: str) -> None:
             f"missing={sorted(kept_before - kept_after)[:5]} extra={sorted(kept_after - kept_before)[:5]}"
         )
     print(json.dumps({"non_calibforge_rows": len(kept_after), "identical_to_main": True}))
+
+
+def relock(repo: str, revision: str, previous_version: str, job_root: str, definitions: Path) -> None:
+    """Build the drop list, repoint the definitions, relock both sets, verify, and receipt.
+
+    Runs in-region: the CoreWeave cluster's own S3 access serves the drops upload, the
+    selection panel builds and the receipt; the released rows come from Hugging Face
+    under the ambient ``HF_TOKEN``.
+    """
+    configure_coreweave_s3()
+    local = Path(hf_hub_download(repo, "tasks.parquet", repo_type="dataset", revision=revision))
+    staging = Path("/tmp/calibforge-drops") / hashlib.sha256(local.read_bytes()).hexdigest()[:8]
+    staging.mkdir(parents=True, exist_ok=True)
+    build(local, staging / "drops.parquet")
+    dropped_rows = pq.read_table(staging / "drops.parquet").num_rows
+    digest = hashlib.sha256((staging / "drops.parquet").read_bytes()).hexdigest()
+    version = f"2026.12.15.{digest[:8]}"
+    drops_uri = f"s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/{version}/drops.parquet"
+    StoragePath(drops_uri).upload_from(str(staging / "drops.parquet"))
+    print(f"drop list: {drops_uri} rows={dropped_rows} sha256={digest}")
+
+    apply(drops_uri, version, dropped_rows, definitions)
+
+    day = datetime.now(UTC).date()
+    built = {}
+    for name in ("big-mochi", "big-mochi-pilot"):
+        lock = lock_task_set(name, (), directory=definitions, artifact_root=CANONICAL_ARTIFACT_ROOT, day=day)
+        built[name] = lock.model_dump(mode="json", exclude_defaults=True)
+        StoragePath(f"{job_root}/{name}.lock.json").write_text(json.dumps(built[name], indent=2, sort_keys=True) + "\n")
+        print(f"{name}@{lock.version} rows={lock.rows}")
+
+    new_version = built["big-mochi"]["version"]
+    verify(previous_version, CANONICAL_ARTIFACT_ROOT, new_version)
+    receipt = {
+        "release": f"hf://datasets/{repo}@{revision}",
+        "drops": {"uri": drops_uri, "version": version, "rows": dropped_rows, "sha256": digest},
+        "locks": {name: {"version": built[name]["version"], "rows": built[name].get("rows")} for name in built},
+        "previous_lock_version": previous_version,
+        "non_calibforge_identical_to_main": True,
+    }
+    StoragePath(f"{job_root}/receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+    print(json.dumps(receipt, indent=2, sort_keys=True))
 
 
 def main() -> None:
@@ -316,13 +348,21 @@ def main() -> None:
     verify_parser.add_argument("--previous-version", required=True, help="main's lock version")
     verify_parser.add_argument("--new-version", required=True, help="the rebuilt lock version")
     verify_parser.add_argument("--root", default="s3://marin-us-east-02a/marin")
+    relock_parser = sub.add_parser("relock")
+    relock_parser.add_argument("--repo", default="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209")
+    relock_parser.add_argument("--revision", required=True, help="the pinned release revision")
+    relock_parser.add_argument("--previous-version", required=True, help="main's big-mochi lock version")
+    relock_parser.add_argument("--job-root", required=True, help="S3 prefix for the receipt and locks")
+    relock_parser.add_argument("--definitions", type=Path, default=Path("experiments/post_training/task_sets"))
     args = parser.parse_args()
     if args.command == "build":
         build(args.release, args.output)
     elif args.command == "apply":
         apply(args.drops_uri, args.drops_version, args.dropped, args.definitions)
-    else:
+    elif args.command == "verify":
         verify(args.previous_version, args.root, args.new_version)
+    else:
+        relock(args.repo, args.revision, args.previous_version, args.job_root, args.definitions)
 
 
 if __name__ == "__main__":
