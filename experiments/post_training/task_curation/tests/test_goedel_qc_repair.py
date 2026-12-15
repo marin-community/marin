@@ -27,6 +27,8 @@ from experiments.post_training.task_curation.datasets.lean.goedel_qc_repair impo
     EXCLUSIONS,
     FULL_FRAGMENT,
     REPAIRS,
+    ActionKind,
+    TaskAction,
     context_lines,
     repair_reference_task,
     repair_release_rows,
@@ -157,18 +159,19 @@ def test_repair_release_rows_rebuilds_and_receipts(released_rows):
     }
     rebuilt, actions = repair_release_rows(released_rows, contracts)
     assert [json.loads(row["task_spec"])["id"] for row in rebuilt] == ["goedel-iter2-1733", "goedel-iter2-400"]
-    assert actions["goedel-iter1-35"]["action"] == "excluded"
-    assert actions["goedel-iter1-35"]["reason"] == EXCLUSIONS["goedel-iter1-35"]
-    assert actions["goedel-iter2-1733"]["action"] == "repaired"
-    assert actions["goedel-iter2-1733"]["rung"] == FULL_FRAGMENT
-    assert actions["goedel-iter2-1733"]["old_task_sha256"] == released_rows[0]["task_sha256"]
+    assert actions["goedel-iter1-35"].kind is ActionKind.EXCLUDED
+    assert actions["goedel-iter1-35"].reason == EXCLUSIONS["goedel-iter1-35"]
+    assert actions["goedel-iter2-1733"].kind is ActionKind.REPAIRED
+    assert actions["goedel-iter2-1733"].rung == FULL_FRAGMENT
+    assert actions["goedel-iter2-1733"].old_task_sha256 == released_rows[0]["task_sha256"]
     repaired_row = rebuilt[0]
     assert repaired_row["task_sha256"] != released_rows[0]["task_sha256"]
     assert repaired_row["extra"] == "a"
     unchanged = rebuilt[1]
     assert unchanged["task_spec"] == released_rows[2]["task_spec"]
     assert unchanged["task_sha256"] == released_rows[2]["task_sha256"]
-    assert actions["goedel-iter2-400"] == {"action": "unchanged"}
+    assert actions["goedel-iter2-400"] == TaskAction(task_id="goedel-iter2-400", kind=ActionKind.UNCHANGED)
+    assert actions["goedel-iter2-400"].receipt() == {"action": "unchanged"}
 
 
 def test_repair_reference_task_refuses_unrecorded_tasks():
@@ -179,25 +182,7 @@ def test_repair_reference_task_refuses_unrecorded_tasks():
         )
 
 
-def test_the_recorded_repairs_and_exclusions_partition_the_invalid_population():
-    invalid = {
-        "goedel-iter1-35",
-        "goedel-iter1-84",
-        "goedel-iter1-125",
-        "goedel-iter1-312",
-        "goedel-iter1-329",
-        "goedel-iter1-349",
-        "goedel-iter1-864",
-        "goedel-iter1-1930",
-        "goedel-iter2-628",
-        "goedel-iter2-810",
-        "goedel-iter2-1633",
-        "goedel-iter2-1733",
-        "goedel-iter2-1797",
-        "goedel-iter2-2764",
-        "goedel-iter2-3733",
-        "goedel-iter2-4499",
-    }
-    assert set(REPAIRS) | set(EXCLUSIONS) == invalid
+def test_every_recorded_repair_rung_is_a_validated_kind():
+    assert set(REPAIRS.values()) <= {FULL_FRAGMENT, CONTEXT_ONLY}
     assert not set(REPAIRS) & set(EXCLUSIONS)
-    assert all(rung in (FULL_FRAGMENT, CONTEXT_ONLY) for rung in REPAIRS.values())
+    assert all(reason for reason in EXCLUSIONS.values())

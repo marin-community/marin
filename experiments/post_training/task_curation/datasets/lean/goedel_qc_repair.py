@@ -6,11 +6,12 @@
 The importer froze each task's ``Main.lean`` contract from the first pre-edit
 ``Main.lean`` read in its trajectory. Sixteen of the 964 released tasks froze a
 reference that fails Lean compilation before any candidate is graded
-([#13487]): the upstream read outputs lost or truncated the file's header, so
-the frozen prefix declares no imports, references declarations that were never
-captured, or — for nine ``iter1`` tasks — carries lexer-level corruption in the
-statement itself. This module applies the repair ladder that a compilation
-census validated in the grader's pinned image (Lean 4.34.1 + Mathlib v4.34.1):
+(https://github.com/marin-community/marin/issues/13487): the upstream read
+outputs lost or truncated the file's header, so the frozen prefix declares no
+imports, references declarations that were never captured, or — for nine
+``iter1`` tasks — carries lexer-level corruption in the statement itself. This
+module applies the repair ladder that a compilation census validated in the
+grader's pinned image (Lean 4.34.1 + Mathlib v4.34.1):
 
 - nine tasks are excluded: no faithful re-extraction, import repair or
   context-only repair compiles their unchanged statement;
@@ -30,6 +31,8 @@ import base64
 import hashlib
 import json
 import re
+from dataclasses import dataclass
+from enum import StrEnum
 
 from taskcompendium.models import TaskResource, TaskSpec
 
@@ -68,6 +71,45 @@ EXCLUSIONS: dict[str, str] = {
 
 CONTEXT_LINE = re.compile(r"^[ \t]*(?:open\b|set_option\b|variable\b|universe\b|/-)")
 IN_TERMINATED = re.compile(r"\bin\s*$")
+
+
+class ActionKind(StrEnum):
+    """What the QC pass did to one released task."""
+
+    REPAIRED = "repaired"
+    EXCLUDED = "excluded"
+    UNCHANGED = "unchanged"
+
+
+@dataclass(frozen=True)
+class TaskAction:
+    """The per-task receipt row of the QC pass."""
+
+    task_id: str
+    kind: ActionKind
+    reason: str | None = None
+    """Why the task was excluded, when it was excluded."""
+    rung: str | None = None
+    """The validating ladder rung of a repaired task (``FULL_FRAGMENT`` or ``CONTEXT_ONLY``)."""
+    old_task_sha256: str | None = None
+    new_task_sha256: str | None = None
+    dropped_lines: tuple[str, ...] = ()
+    """Prefix lines the repair removed; empty for everything else."""
+
+    def receipt(self) -> dict:
+        """The manifest's JSON row for this task."""
+        payload = {"action": self.kind.value}
+        if self.reason is not None:
+            payload["reason"] = self.reason
+        if self.rung is not None:
+            payload["rung"] = self.rung
+        if self.old_task_sha256 is not None:
+            payload["old_task_sha256"] = self.old_task_sha256
+        if self.new_task_sha256 is not None:
+            payload["new_task_sha256"] = self.new_task_sha256
+        if self.dropped_lines:
+            payload["dropped_lines"] = list(self.dropped_lines)
+        return payload
 
 
 def context_lines(prefix: str) -> list[str]:
@@ -135,20 +177,20 @@ def repair_reference_task(task_json: str, contract: dict) -> str:
     return _rebuild(task, contract).model_dump_json()
 
 
-def repair_release_rows(rows: list[dict], contracts: dict[str, dict]) -> tuple[list[dict], dict]:
+def repair_release_rows(rows: list[dict], contracts: dict[str, dict]) -> tuple[list[dict], dict[str, TaskAction]]:
     """Rebuild the released cohort: repair, exclude, and keep every other row byte-identical.
 
     ``rows`` are the source release's parquet rows and ``contracts`` maps each
     repaired task ID to its validated repaired contract. Returns the rebuilt
     rows and the per-ID action receipt.
     """
-    actions: dict[str, dict] = {}
+    actions: dict[str, TaskAction] = {}
     rebuilt = []
     for row in rows:
         spec = json.loads(row["task_spec"])
         task_id = spec["id"]
         if task_id in EXCLUSIONS:
-            actions[task_id] = {"action": "excluded", "reason": EXCLUSIONS[task_id]}
+            actions[task_id] = TaskAction(task_id=task_id, kind=ActionKind.EXCLUDED, reason=EXCLUSIONS[task_id])
             continue
         if task_id in REPAIRS:
             task_json = repair_reference_task(row["task_spec"], contracts[task_id])
@@ -159,13 +201,14 @@ def repair_release_rows(rows: list[dict], contracts: dict[str, dict]) -> tuple[l
                     "task_sha256": hashlib.sha256(task_json.encode()).hexdigest(),
                 }
             )
-            actions[task_id] = {
-                "action": "repaired",
-                "rung": REPAIRS[task_id],
-                "old_task_sha256": row["task_sha256"],
-                "new_task_sha256": hashlib.sha256(task_json.encode()).hexdigest(),
-            }
+            actions[task_id] = TaskAction(
+                task_id=task_id,
+                kind=ActionKind.REPAIRED,
+                rung=REPAIRS[task_id],
+                old_task_sha256=row["task_sha256"],
+                new_task_sha256=hashlib.sha256(task_json.encode()).hexdigest(),
+            )
             continue
         rebuilt.append(row)
-        actions[task_id] = {"action": "unchanged"}
+        actions[task_id] = TaskAction(task_id=task_id, kind=ActionKind.UNCHANGED)
     return rebuilt, actions

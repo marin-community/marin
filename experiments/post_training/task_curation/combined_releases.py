@@ -31,6 +31,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -49,6 +50,14 @@ from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 impo
     REVISION as GOEDEL_REVISION,
 )
 from experiments.post_training.task_curation.datasets.lean.goedel_prover_v3 import convert_goedel_prover_v3
+from experiments.post_training.task_curation.datasets.lean.goedel_qc_repair import (
+    GOEDEL_QC_RELEASE_REPO,
+    GOEDEL_QC_RELEASE_REVISION,
+    GOEDEL_QC_RELEASE_ROWS,
+    GOEDEL_QC_RELEASE_SHA256,
+    ActionKind,
+    repair_release_rows,
+)
 from experiments.post_training.task_curation.datasets.polaris.drop_filter import load_audited_drops
 from experiments.post_training.task_curation.images.build import built_environment
 from experiments.post_training.task_curation.pipeline import environment_requirements
@@ -257,6 +266,56 @@ trajectories repeat an earlier theorem and are dropped. Validation splits are
 not included. Rejections: `{json.dumps(dict(sorted(rejections.items())))}`.
 """
     return _publish(destination, card, "open-athena/goedel-prover-v3-train-iter12-dedup-20261207-v1")
+
+
+GOEDEL_DEDUP_RELEASE_REPO = "open-athena/goedel-prover-v3-train-iter12-dedup-20261207-v1"
+GOEDEL_DEDUP_RELEASE_REVISION = "141193515e14c82faed88f3d30583ded85869209"
+GOEDEL_QC_CONTRACTS_URI = (
+    "s3://marin-us-east-02a/marin/users/benfeuer/qc-goedel-launch27-20261215-v1/qualify-v1/repaired-contracts.json"
+)
+GOEDEL_QC_RECEIPT_URI = (
+    "s3://marin-us-east-02a/marin/users/benfeuer/qc-goedel-launch27-20261215-v1/release-v1/rebuilt-actions.json"
+)
+
+
+def goedel_qc_release(destination: Path) -> PublishedRelease:
+    """Rebuild the QC-repaired Goedel cohort and verify it against its published pin.
+
+    The repair census and its pinned-image compiles ran outside this repo; the
+    census-validated repaired contracts live at ``GOEDEL_QC_CONTRACTS_URI`` and
+    the per-ID action receipt is the published release's manifest. Rebuilding
+    must reproduce the published bytes exactly, so a contract or registry drift
+    fails here instead of silently republishing a different release.
+    """
+    source = _download_tasks(GOEDEL_DEDUP_RELEASE_REPO, GOEDEL_DEDUP_RELEASE_REVISION)
+    table = pq.read_table(source)
+    rebuilt, actions = repair_release_rows(
+        table.to_pylist(), json.loads(StoragePath(GOEDEL_QC_CONTRACTS_URI).read_text())
+    )
+    if len(rebuilt) != GOEDEL_QC_RELEASE_ROWS:
+        raise ValueError(f"The rebuilt cohort has {len(rebuilt)} rows, expected {GOEDEL_QC_RELEASE_ROWS}")
+    pq.write_table(pa.Table.from_pylist(rebuilt, schema=table.schema), destination)
+    digest = _file_sha256(destination)
+    if digest != GOEDEL_QC_RELEASE_SHA256:
+        raise ValueError(
+            f"The rebuilt cohort does not reproduce the published release: {digest} != {GOEDEL_QC_RELEASE_SHA256}"
+        )
+    receipt = {
+        "source": f"{GOEDEL_DEDUP_RELEASE_REPO}@{GOEDEL_DEDUP_RELEASE_REVISION}",
+        "actions": {
+            task_id: action.receipt()
+            for task_id, action in sorted(actions.items())
+            if action.kind is not ActionKind.UNCHANGED
+        },
+    }
+    (StoragePath(GOEDEL_QC_RECEIPT_URI)).write_text(json.dumps(receipt, indent=1) + "\n")
+    return PublishedRelease(
+        uri=f"hf://datasets/{GOEDEL_QC_RELEASE_REPO}@{GOEDEL_QC_RELEASE_REVISION}/tasks.parquet",
+        revision=GOEDEL_QC_RELEASE_REVISION,
+        repo=GOEDEL_QC_RELEASE_REPO,
+        rows=GOEDEL_QC_RELEASE_ROWS,
+        sha256=digest,
+    )
 
 
 @click.group()
