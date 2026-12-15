@@ -135,6 +135,8 @@ VSO_ALLOWED_NAMESPACES: tuple[str, ...] = (
     "loom",
     "grafana",
     CERT_MANAGER_NAMESPACE,
+    "postgres",
+    "marina",
     "iris",
 )
 
