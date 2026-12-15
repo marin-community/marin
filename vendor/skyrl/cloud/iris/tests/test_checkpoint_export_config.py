@@ -308,7 +308,6 @@ def test_recovery_exports_the_best_checkpoint_without_a_terminal_request(tmp_pat
         if mode == "complete":
             _write_verified_policy(Path(policy_export_path(previous_exports, 15)))
     document["artifacts"]["export_root"] = str(exports)
-    document["skyrl"]["trainer"]["resume_mode"] = "latest"
     OmegaConf.save(OmegaConf.create(document), path)
 
     def child_export(command, *, stdout):
@@ -457,7 +456,6 @@ def test_trainer_records_export_request_for_selected_checkpoint(tmp_path: Path, 
     trainer.all_timings = {}
     selected = root / f"global_step_{expected_step}"
     if selection == "latest":
-        config.trainer.resume_mode = "latest"
         config.trainer.export_path = str(tmp_path / "train" / "exports")
         trainer.handle_hf_export()
         previous = read_hf_export_request(str(selected))
