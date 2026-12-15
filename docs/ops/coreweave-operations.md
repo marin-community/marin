@@ -1,6 +1,6 @@
 # CoreWeave Control-Plane Operations
 
-Operator runbook for deploying and maintaining the CoreWeave control plane on `cw-us-east-02a` (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`, `grafana`) and the CoreWeave Iris/Finelog spokes (`cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a`, `cw-us-west-04a`).
+Operator runbook for deploying and maintaining the CoreWeave control plane on `cw-us-east-02a` (`openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev`, `loom.oa.dev`) and the CoreWeave Iris/Finelog spokes (`cw-us-east-02a`, `cw-rno2a`, `cw-us-east-08a`, `cw-us-west-04a`).
 
 For end-user CLI login and job submission, see [CoreWeave User Migration](coreweave-user-migration.md). For cluster-level node, Kueue, and networking details, see `lib/iris/docs/coreweave.md` and `infra/pulumi.md`.
 
@@ -13,7 +13,7 @@ Operators need:
    - `marin-rn02a_RNO2A` (`cw-rno2a` spoke)
    - `marin-us-east-08a_US-EAST-08A` (`cw-us-east-08a` spoke)
    - `marin_US-WEST-04A` (`cw-us-west-04a` CI spoke, namespace `iris-ci`)
-2. **Cloudflare Access CLI** (`brew install cloudflared`) for `iris.oa.dev` / `grafana.oa.dev`, and an `@openathena.ai` account listed in `operatorEmails` in `infra/openbao-config/Pulumi.cw-us-east-02a.yaml` for OpenBao operator administration.
+2. **Cloudflare Access CLI** (`brew install cloudflared`) for `iris.oa.dev`, and an `@openathena.ai` account listed in `operatorEmails` in `infra/openbao-config/Pulumi.cw-us-east-02a.yaml` for OpenBao operator administration.
 3. **OpenBao CLI** (`brew install openbao`) and **Pulumi CLI** (`brew install pulumi`).
 
 Authenticate to Iris and OpenBao (OpenBao UI and admin APIs are blocked on `https://openbao.oa.dev`; operators connect over a `kubectl port-forward` to `svc/openbao-active`):
@@ -135,18 +135,17 @@ uv run iris --cluster=marin job run --cpu 1 --memory 2GB -- \
   python3 -c 'import os; print("ROLLOUT_OK", os.environ.get("IRIS_TASK_ID"))'
 ```
 
-## 4. Finelog and Grafana Operations
+## 4. Finelog Hub Operations (and Turned-Down Grafana)
 
 - **Finelog hub** runs on `marin-gpu_US-EAST-02A` in namespace `finelog-hub` (`deploy/finelog-marin-hub`, config `lib/finelog/config/marin-cw.yaml`).
 - **Finelog spokes** run in namespace `iris` on each spoke (`finelog-cw-use02a`, `finelog-cw-rno2a`, `finelog-cw-use08a`) and forward to `https://finelog.oa.dev` using Ed25519 JWTs.
-- **Grafana** runs on `marin-gpu_US-EAST-02A` in namespace `grafana` (`deploy/grafana`, manifest `infra/grafana/k8s/cw-us-east-02a.yaml`), with credentials synced from OpenBao via Vault Secrets Operator (`VaultStaticSecret`).
+- **Grafana** is turned down; its CoreWeave Kubernetes manifest (`infra/grafana/k8s/cw-us-east-02a.yaml`, OpenBao VSO secrets, Cloudflare Access) is retained for future bring-up.
 
-Check Finelog hub and Grafana health:
+Check Finelog hub health:
 
 ```bash
 export KUBECONFIG="${HOME}/.kube/coreweave-iris"
 kubectl --context marin-gpu_US-EAST-02A -n finelog-hub get pods
-kubectl --context marin-gpu_US-EAST-02A -n grafana get pods,vaultstaticsecret
 ```
 
 ## 5. OpenBao HA Operations (`namespace: openbao`)
@@ -250,6 +249,6 @@ Once `pulumi -C infra/control-plane preview --stack cw-us-east-02a --diff` is cl
 
 1. **Rotate `cloudflare-oa-dns-token`:** after `infra/pulumi` applies ambient `CLOUDFLARE_API_TOKEN` (removing the token from Pulumi state), revoke the legacy `cloudflare-oa-dns-token` in Cloudflare Dashboard and mint a replacement scoped only to zone `169959d6aafcbfd77764b8efafa3a509` (DNS Edit) and account `74981a43be0de7712369306c7b19133d` (Zero Trust Access Edit). Store the replacement in OpenBao.
 2. **Tighten the `marin-iac-state` bucket policy:** apply the explicit-deny policy from `infra/pulumi/src/iac/buckets/coreweave.py` via `infra/buckets` (or CoreWeave Console if needed ahead of `infra/buckets` reconciliation) so Belay and all workload OIDC roles (`cw-task-user`, `cw-task-belay`, `cw-iris-hub`, `cw-iris-spoke`, `cw-finelog-hub`, `cw-finelog-spoke`, `cw-openbao-backup`) are explicitly denied `s3:*` on `marin-iac-state` and `marin-iac-state/*`, overriding CoreWeave's org-wide `admin-use-bucket-go-fast` policy. Once active, operators running Pulumi should mint S3 credentials with `cw-human` (`eval "$(uv run python -m rigging.cw_oidc --role cw-human --format env)"`) or direct operator credentials rather than `iris auth cw-s3-creds` (which mints `cw-task-user`).
-3. **Cut over `grafana.oa.dev` DNS and Cloudflare Access:** point the `grafana.oa.dev` CNAME at the `cw-us-east-02a` Traefik LoadBalancer (`control-plane.208261-marin-gpu.coreweave.app`) and verify Cloudflare Access gates the CoreWeave Grafana deployment (`infra/grafana/k8s/cw-us-east-02a.yaml`).
+3. **Bring up Grafana (deferred):** Grafana is currently turned down. When ready to bring it back up, apply `infra/grafana/k8s/cw-us-east-02a.yaml`, point the `grafana.oa.dev` CNAME at the `cw-us-east-02a` Traefik LoadBalancer (`control-plane.208261-marin-gpu.coreweave.app`), and verify Cloudflare Access gates it.
 4. **Migrate control-plane pods off the temporary static S3 key onto OpenBao OIDC WIF:** move `iris-hub`, `finelog-hub`, and `openbao-raft-snapshot` onto short-lived S3 credentials minted through OpenBao Identity OIDC (`cw-iris-hub`, `cw-finelog-hub`, `cw-openbao-backup`), confirm snapshots and state writes succeed, and revoke the temporary static S3 key in CoreWeave Console.
 5. **Revoke the OpenBao root token:** once every operator in `marin-openbao-config:operatorEmails` verifies `bao login -method=oidc -role=operator` grants `operator-admin` over port-forward, revoke the initial bootstrap root token (`bao token revoke -self`).

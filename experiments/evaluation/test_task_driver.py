@@ -126,6 +126,7 @@ def recovery_corpora(tmp_path):
 class RecoveryEndpoint:
     failures_remaining: int
     status: int = 503
+    error_message: str = "temporary fixture failure"
     requests: list[dict] = field(default_factory=list)
 
     def handle(self, request):
@@ -136,7 +137,7 @@ class RecoveryEndpoint:
             self.failures_remaining -= 1
             # The client retries a transient failure after the endpoint's requested delay.
             return httpx.Response(
-                self.status, json={"error": {"message": "temporary fixture failure"}}, headers={"retry-after-ms": "1"}
+                self.status, json={"error": {"message": self.error_message}}, headers={"retry-after-ms": "1"}
             )
         content = "blue" if question == "paints/1" else "red"
         return httpx.Response(
@@ -243,6 +244,27 @@ def test_permanent_endpoint_errors_propagate_without_retry(
     assert [(row["retry"], row["outcome"]) for row in terminal] == [(0, "infra_error")]
 
 
+def test_vllm_serialization_error_is_retried_even_when_the_endpoint_returns_400(
+    tmp_path, recovery_corpora, recovery_endpoint, driver_config
+):
+    recovery_endpoint.failures_remaining = 1
+    recovery_endpoint.status = 400
+    recovery_endpoint.error_message = "cannot pickle 'pydantic_core._pydantic_core.ValidatorIterator' object"
+    output = str(tmp_path / "results")
+
+    execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
+
+    reader = ReadView(output)
+    failed = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["outcome"] == "infra_error"]
+    [attempt] = failed
+    raw = json.loads(reader.read_blob(attempt["result_blob"]))
+    assert raw["grade"]["reward"] is None
+    assert raw["failure_evidence"]["provider_error"]["message"] == recovery_endpoint.error_message
+    assert [row["outcome"] for row in reader.iter_rows(ATTEMPTS_TABLE) if row["retry"] == 1 and row["outcome"]] == [
+        "graded"
+    ]
+
+
 @pytest.fixture
 def iris_submission(monkeypatch):
     requests = []
@@ -260,14 +282,24 @@ def iris_submission(monkeypatch):
         yield client, requests
 
 
-def test_submission_serializes_iris_timeout_and_separates_connection_secrets(iris_submission, driver_config):
+@pytest.mark.parametrize(
+    ("order", "expected_profile"),
+    [
+        ((Backend.LOCAL,), job_pb2.CONTAINER_PROFILE_USERNS),
+        ((Backend.IRIS,), job_pb2.CONTAINER_PROFILE_UNSPECIFIED),
+    ],
+)
+def test_submission_serializes_iris_timeout_and_separates_connection_secrets(
+    iris_submission, driver_config, order, expected_profile
+):
     client, requests = iris_submission
     connections = {SOLVER_ENDPOINT: "https://solver.invalid/scoped/secret-token", SOLVER_API_KEY: "secret-solver-key"}
+    config = driver_config.model_copy(update={"deployment": ShellboxConfig(order=order)})
     job = submit_evaluation(
         client,
         ("s3://fixture/corpus",),
         "s3://fixture/results",
-        driver_config,
+        config,
         name="evaluation",
         resources=ResourceSpec(cpu=2, memory="4g", disk="8g"),
         timeout=73,
@@ -276,7 +308,7 @@ def test_submission_serializes_iris_timeout_and_separates_connection_secrets(iri
     (request,) = requests
     assert job.job_id.to_wire() == request.name
     assert request.timeout.milliseconds == 73_000
-    assert request.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
+    assert request.container_profile == expected_profile
     assert request.tags == job_pb2.JobTags(category="evaluation")
     assert not request.resources.HasField("device")
     for name, value in connections.items():
@@ -416,6 +448,7 @@ def test_served_cli_submits_through_task_client_with_private_judge_connection(
         task_driver.JUDGE_ENDPOINT: "http://judge.invalid/private-token",
         task_driver.JUDGE_API_KEY: "private-judge-key",
     }
+    assert {rule.domain for rule in request.egress_allow} == {"solver.invalid", "judge.invalid"}
     for name, secret in expected_secrets.items():
         assert request.environment.secrets[name] == secret
         assert secret.encode() not in request.entrypoint.SerializeToString()

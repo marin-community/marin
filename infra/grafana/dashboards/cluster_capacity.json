@@ -20,8 +20,8 @@
         "name": "cluster",
         "label": "Cluster",
         "type": "custom",
-        "description": "One cluster at a time so the packing diagram remains legible. CoreWeave clusters expose live Kubernetes placement; marin and marin-dev currently render an empty placement view.",
-        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin,marin-dev",
+        "description": "One cluster at a time so the packing diagram remains legible. CoreWeave clusters expose live Kubernetes placement; marin currently renders an empty placement view.",
+        "query": "cw-rno2a,cw-us-east-02a,cw-us-east-08a,marin",
         "options": [
           {
             "selected": false,
@@ -42,11 +42,6 @@
             "selected": false,
             "text": "marin",
             "value": "marin"
-          },
-          {
-            "selected": false,
-            "text": "marin-dev",
-            "value": "marin-dev"
           }
         ],
         "current": {

@@ -126,6 +126,23 @@ recorded rollout steps and confirmed cleanup, and it keeps passthrough results t
 do not discard usable verifier output; failures after sampled work retain their original retry
 disposition but do not restart the task.
 
+## Unfinished responses
+
+With telemetry and `trainer.rollout_spans` enabled, the trainer samples its
+task workers every 15 seconds. The `rollout_response_activity` event in
+`telemetry_v1.marinskyrl` gives the count and oldest age in milliseconds
+for each active source dataset across training and evaluation.
+A response starts when the worker begins collecting it. It includes local
+queueing, retries and individual grading.
+It ends before group grading, buffer writes and archiving.
+
+A complete snapshot with no families means idle. If any worker fails to
+report within five seconds, the trainer withholds the totals. It continues
+checking the other workers while a slow read is outstanding. Late replies
+are discarded. Treat missing or old snapshots as unknown. Up to 24 dataset
+names fit in a snapshot. Longer names and overflow
+share the Other row. Workers send no task IDs or response content.
+
 ## Run records
 
 Native receipts and numeric metrics use the [FineStore run-record contract](https://github.com/marin-community/marin/blob/main/lib/finestore/README.md#package-boundary).
@@ -286,6 +303,23 @@ learning and checkpoint/resume gates at 06:00 UTC using the nested lock.
 
 ## Grug training communication
 
+On GB200, a BF16 Hero policy with CP4 and TP1 can keep sliding-window queries
+local and exchange only the preceding keys and values between neighboring ranks.
+Enable the experiment with
+
+```text
++trainer.policy.megatron_config.transformer_config_kwargs.grug_bounded_sliding_attention=true
+```
+
+This requires FlashAttention 4, a 2,048-token window, plain softmax and
+zero attention dropout. The optimization applies to one document per packed
+microbatch when each of the eight mirrored chunks spans a whole number of
+windows. Global layers and other input layouts still use Transformer Engine.
+Backward sends the next chunk's first 2,047 queries, outputs, output gradients
+and log normalizers to the key owner. This lets FA4 accumulate each key and
+value gradient in one pass before rounding to BF16. Leave the option off for
+the baseline.
+
 Batch-invariant workers inherit vLLM's one-channel NCCL limit. Megatron policies
 with TP1 and expert TP1 can set a separate training limit:
 
@@ -414,8 +448,9 @@ execution = replace(execution, role_topology=RoleTopologyMode.NVLINK_DOMAIN)
 ```
 
 The 128-group admission limit is separate from the trainer batch. The native
-buffer also bounds untrained groups by `(staleness + 1) * batch_size`: at
-staleness three, a six-group batch admits at most 24 groups. The 128-sequence
+buffer allows up to `(staleness + 1) * batch_size` untrained groups by default.
+At staleness three, a six-group batch admits at most 24 groups.
+Set `trainer.rollout_buffer.dispatch_batches` to limit the number of outstanding batches further. The 128-sequence
 limit applies to each vLLM DP worker, which uses one GPU in this layout. To keep a smoke
 run's admission cap at two groups, use
 `inference = inference.with_settings(("trainer.rollout_buffer.max_in_flight=2",))`

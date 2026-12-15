@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from rigging.openbao import OpenBaoError, jwt_login_openbao, openbao_request
 from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME, render_aws_credential_process_ini
 
 logger = logging.getLogger(__name__)
@@ -161,19 +162,17 @@ def k8s_login_openbao(
     if not token:
         raise RuntimeError("Kubernetes service account JWT is empty")
 
-    clean_mount = mount.strip("/")
-    url = f"{bao_addr.rstrip('/')}/v1/auth/{clean_mount}/login"
-    response = _request_json(
-        url,
-        method="POST",
-        payload={"role": role, "jwt": token},
-        timeout=timeout,
-    )
-    auth = response.get("auth")
-    client_token = auth.get("client_token") if isinstance(auth, dict) else None
-    if not isinstance(client_token, str) or not client_token:
-        raise RuntimeError(f"OpenBao Kubernetes login at {url} did not return auth.client_token")
-    return client_token
+    try:
+        return jwt_login_openbao(
+            bao_addr,
+            auth_path=mount,
+            jwt_token=token,
+            role=role,
+            timeout=timeout,
+            allow_http=True,
+        )
+    except OpenBaoError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def fetch_openbao_oidc_token(
@@ -195,17 +194,22 @@ def fetch_openbao_oidc_token(
         Signed OIDC JWT from ``data.token``.
     """
     quoted_role = urllib.parse.quote(oidc_role, safe="")
-    url = f"{bao_addr.rstrip('/')}/v1/identity/oidc/token/{quoted_role}"
-    response = _request_json(
-        url,
-        method="GET",
-        headers={"X-Vault-Token": bao_token},
-        timeout=timeout,
-    )
+    api_path = f"/v1/identity/oidc/token/{quoted_role}"
+    try:
+        response = openbao_request(
+            bao_addr,
+            api_path,
+            method="GET",
+            token=bao_token,
+            timeout=timeout,
+            allow_http=True,
+        )
+    except OpenBaoError as exc:
+        raise RuntimeError(str(exc)) from exc
     data = response.get("data")
     oidc_token = data.get("token") if isinstance(data, dict) else None
     if not isinstance(oidc_token, str) or not oidc_token:
-        raise RuntimeError(f"OpenBao OIDC token endpoint {url} did not return data.token")
+        raise RuntimeError(f"OpenBao OIDC token endpoint {api_path} did not return data.token")
     return oidc_token
 
 
@@ -277,6 +281,7 @@ def _resolve_openbao_token(
     bao_token: str | None,
     k8s_role: str | None,
     k8s_mount: str,
+    sa_token_path: Path,
 ) -> str:
     if bao_token is not None and bao_token.strip():
         return bao_token.strip()
@@ -286,7 +291,7 @@ def _resolve_openbao_token(
             k8s_role,
             bao_addr=bao_addr,
             mount=k8s_mount,
-            sa_token_path=DEFAULT_K8S_SA_TOKEN_PATH,
+            sa_token_path=sa_token_path,
         )
 
     env_token = os.environ.get("BAO_TOKEN", "").strip()
@@ -321,22 +326,25 @@ def mint_cw_s3_via_openbao(
     cw_endpoint: str = DEFAULT_CW_OBJECT_ENDPOINT,
     cw_org_id: str = DEFAULT_CW_ORG_ID,
     duration_seconds: int = DEFAULT_CW_TTL_SECONDS,
+    sa_token_path: Path = DEFAULT_K8S_SA_TOKEN_PATH,
 ) -> TemporaryS3Credentials:
     """Mint temporary CoreWeave S3 credentials through OpenBao OIDC.
 
-    Resolves an OpenBao client token in order: explicit ``bao_token``,
-    Kubernetes auth when ``k8s_role`` is provided, ``BAO_TOKEN``, and
-    ``~/.vault-token`` / ``~/.bao-token``.
+    Resolves an OpenBao client token in order: explicit ``bao_token``, a
+    service account login when ``k8s_role`` is provided, ``BAO_TOKEN``, and
+    ``~/.vault-token`` / ``~/.bao-token``. The login works with an OpenBao
+    ``kubernetes`` or ``jwt`` auth mount.
 
     Args:
         oidc_role: OpenBao identity OIDC role name.
         bao_addr: Base URL of the OpenBao server.
         bao_token: Explicit OpenBao client token, if already available.
-        k8s_role: OpenBao Kubernetes auth role for in-cluster login fallback.
-        k8s_mount: Kubernetes auth mount path in OpenBao.
+        k8s_role: OpenBao role for the service account login.
+        k8s_mount: OpenBao auth mount path for the service account login.
         cw_endpoint: CoreWeave API base URL.
         cw_org_id: CoreWeave organization ID.
         duration_seconds: Requested credential lifetime in seconds.
+        sa_token_path: Service account JWT that ``k8s_role`` logs in with.
 
     Returns:
         Temporary S3 credentials minted for the role.
@@ -346,6 +354,7 @@ def mint_cw_s3_via_openbao(
         bao_token=bao_token,
         k8s_role=k8s_role,
         k8s_mount=k8s_mount,
+        sa_token_path=sa_token_path,
     )
     oidc_token = fetch_openbao_oidc_token(oidc_role, bao_addr=bao_addr, bao_token=resolved_token)
     return exchange_oidc_for_cw_s3(

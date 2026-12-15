@@ -22,7 +22,7 @@ import click
 import uvicorn
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from finelog.deploy.cli import down_cmd, logs_cmd, restart_cmd, status_cmd, up_cmd
+from finelog.deploy.cli import logs_cmd, status_cmd
 from rigging.config_discovery import list_cluster_configs
 from rigging.provenance import Provenance
 from rigging.secrets import SecretResolutionError, as_secret_spec, resolve_secret_spec
@@ -802,7 +802,7 @@ def cluster_restart(ctx):
 
 @cluster.group("log-server")
 def log_server() -> None:
-    """Manage the log server referenced by this cluster's finelog.config."""
+    """Inspect the log server referenced by this cluster's finelog.config (deploy via `marin-deploy finelog rollout`)."""
 
 
 def _require_log_server_config(ctx: click.Context) -> str:
@@ -811,48 +811,9 @@ def _require_log_server_config(ctx: click.Context) -> str:
         raise click.ClickException("--config is required for cluster log-server commands")
     if not cfg.finelog.config:
         raise click.ClickException(
-            "cluster does not declare finelog.config; set it or manage the log server via `finelog deploy` directly"
+            "cluster does not declare finelog.config; set it or inspect the log server via `finelog deploy` directly"
         )
     return cfg.finelog.config
-
-
-@log_server.command("up")
-@click.option(
-    "--build/--no-build",
-    "build",
-    default=True,
-    show_default=True,
-    help="Build and push the finelog image before provisioning. Pass --no-build to use the registry's existing :latest.",
-)
-@click.pass_context
-def log_server_up(ctx: click.Context, build: bool) -> None:
-    """Provision/refresh the cluster's finelog deployment (idempotent)."""
-    name = _require_log_server_config(ctx)
-    ctx.invoke(up_cmd, name=name, build=build)
-
-
-@log_server.command("down")
-@click.option("-y", "--yes", is_flag=True, help="Skip confirmation; for k8s also deletes the PVC.")
-@click.pass_context
-def log_server_down(ctx: click.Context, yes: bool) -> None:
-    """Tear down the cluster's finelog deployment."""
-    name = _require_log_server_config(ctx)
-    ctx.invoke(down_cmd, name=name, yes=yes)
-
-
-@log_server.command("restart")
-@click.option(
-    "--build/--no-build",
-    "build",
-    default=True,
-    show_default=True,
-    help="Build and push the finelog image before restarting. Pass --no-build to reuse the registry's :latest.",
-)
-@click.pass_context
-def log_server_restart(ctx: click.Context, build: bool) -> None:
-    """Restart the cluster's finelog deployment."""
-    name = _require_log_server_config(ctx)
-    ctx.invoke(restart_cmd, name=name, build=build)
 
 
 @log_server.command("status")
