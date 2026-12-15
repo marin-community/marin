@@ -12,6 +12,7 @@ import pyarrow.parquet as pq
 import pytest
 from marinskyrl.task_sources import PreparedTaskCacheSource
 from omegaconf import OmegaConf
+from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from skyrl_train import task_inputs
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY
 from skyrl_train.config.utils import get_default_config
@@ -203,6 +204,7 @@ def test_prepared_selection_reuses_lengths_across_budgets_and_preserves_rollout_
     monkeypatch.setattr("skyrl_train.dataset.dataset.PARALLEL_DATASET_MIN_ROWS", 2)
     monkeypatch.setattr("skyrl_train.dataset.prepared_tasks.PREPARED_TASK_BATCH_SIZE", 1)
     cache, configs = prepared_selection
+    configs["task_spec"].pop("by_dataset")
     artifact_uri = "gs://test-fixtures/selection/tasks.parquet"
     input_artifacts = {cache.path: (artifact_uri, cache.identity)}
     if cache_location == "object":
@@ -222,6 +224,7 @@ def test_prepared_selection_reuses_lengths_across_budgets_and_preserves_rollout_
     monkeypatch.setattr(TokenizersBackend, "apply_chat_template", unavailable)
     config = get_default_config()
     config.trainer.max_prompt_length = 100
+    config.environment.task_sessions.task_spec.by_dataset = {"fixture": {"max_tokens": 2048, "attempt_timeout": 30}}
     OmegaConf.update(config, "runtime.prepared_task_cache", OmegaConf.structured(cache), force_add=True)
     OmegaConf.update(config, "runtime.input_artifacts", input_artifacts, force_add=True)
     warm = BasePPOExp.task_dataset(SimpleNamespace(cfg=config, tokenizer=_selection_tokenizer()), [cache.path])

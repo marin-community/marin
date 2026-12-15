@@ -20,6 +20,13 @@ class BatchPolicy(StrEnum):
     ROLLING = "rolling"
 
 
+class Refill(StrEnum):
+    """When generation capacity becomes available for another prompt."""
+
+    GROUP = "group"
+    COMPLETION = "completion"
+
+
 class EntrypointOperation(StrEnum):
     TRAIN = "train"
     GENERATE = "generate"

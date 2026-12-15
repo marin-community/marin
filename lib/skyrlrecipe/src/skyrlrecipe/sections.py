@@ -457,9 +457,12 @@ class RolloutBuffer(Section):
     """How many unusable groups in a row (every sample masked, or too few graded samples for the group baseline) a
     prompt may produce before it sits out 10 training steps. Each pool keeps enough eligible prompts to fill its
     open batches and one spare."""
+    refill: Literal["group", "completion"] = field("group")
+    """group frees capacity on commit. completion starts a prompt when a full group's worth of responses have
+    finished across any prompts. Both train only complete groups."""
     max_in_flight: PositiveInt | None = field(None)
-    """Cap on prompt groups generating at once. Iris defaults to 1.5 training batches, rounded up. Elsewhere null
-    bounds generation only by the dispatch window."""
+    """Generation capacity in prompt groups. Iris defaults to 1.5 training batches, rounded up. Elsewhere null bounds
+    generation only by the dispatch window."""
     object_store_root: str | None = field(None)
     """Directory, usually an S3 prefix, that holds each trainable group as its own object; a checkpoint then records
     URIs instead of copying groups. Nothing deletes the objects, so use an expiring prefix. null keeps payloads

@@ -45,6 +45,7 @@ COREWEAVE_KEY_SECRET_SECRET_NAME = "CW_KEY_SECRET"
 COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
 AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
+OPENBAO_MANAGED_SECRET_NAMES_FILENAME = ".openbao-secret-names"
 AWS_SHARED_CREDENTIALS_FILE_ENV = "AWS_SHARED_CREDENTIALS_FILE"
 AWS_CONFIG_FILE_ENV = "AWS_CONFIG_FILE"
 # CoreWeave rejects path-style S3 requests, and botocore reads addressing_style only from the profile.
@@ -125,12 +126,28 @@ def require_secret(name: str, *, directory: Path | None = None) -> str:
     return value
 
 
+def openbao_managed_secret_names(*, directory: Path | None = None) -> frozenset[str]:
+    """Return secret names fetched from OpenBao in ``directory`` (never forwarded as plaintext)."""
+    root = directory if directory is not None else Path(os.environ.get(SECRETS_DIR_ENV, SECRETS_DIR))
+    try:
+        raw = (root / OPENBAO_MANAGED_SECRET_NAMES_FILENAME).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return frozenset()
+    return frozenset(line.strip() for line in raw.splitlines() if line.strip())
+
+
 def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
-    """Read the current mounted bundle and available HF/W&B defaults."""
+    """Read the current mounted bundle and available HF/W&B defaults.
+
+    Secret names fetched from OpenBao (recorded in ``.openbao-secret-names``)
+    are excluded so child jobs do not copy fetched OpenBao values back into
+    Iris plaintext job state; the controller inherits ``secret_refs`` instead.
+    """
+    excluded = set(exclude) | openbao_managed_secret_names()
     return {
         name: value
         for name in dict.fromkeys((*list_secret_names(), *_FORWARDED_SECRET_NAMES))
-        if name not in exclude and (value := get_secret(name)) is not None
+        if name not in excluded and (value := get_secret(name)) is not None
     }
 
 

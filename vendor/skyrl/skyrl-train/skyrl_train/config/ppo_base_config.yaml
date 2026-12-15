@@ -242,7 +242,10 @@ trainer:
     # prompt may produce before it sits out 10 training steps. Each pool keeps enough eligible prompts to fill its
     # open batches and one spare.
     max_unusable_groups: 3
-    # Cap on prompt groups generating at once. Iris defaults to 1.5 training batches, rounded up.
+    # group frees capacity on commit. completion starts a prompt when a full group's worth of responses
+    # have finished across any prompts. Both train only complete groups.
+    refill: group
+    # Generation capacity in prompt groups. Iris defaults to 1.5 training batches, rounded up.
     # Elsewhere null bounds generation only by the dispatch window.
     max_in_flight: null
     # Directory, usually an S3 prefix, that holds each trainable group as its own object; a checkpoint then

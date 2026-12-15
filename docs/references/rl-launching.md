@@ -320,15 +320,32 @@ holds `max_staleness_steps + 1` batches. Set `trainer.rollout_buffer.dispatch_ba
 that default to limit how far ahead workers can start prompts. The training pool needs one distinct
 prompt per slot in the window and one spare after dataset preparation.
 
-For example, at 32 groups per batch, `dispatch_batches: 2` allows 64 outstanding groups. If
-`max_in_flight: 32`, at most 32 of them can generate at once. With rolling admission and
+For example, at 32 groups per batch, `dispatch_batches: 2` allows 64 outstanding groups. With group refill
+and `max_in_flight: 32`, at most 32 of them can generate at once. With rolling admission and
 `max_staleness_steps: 8`, a group can still train up to eight updates after dispatch. Faster groups
 can fill earlier batches while it runs. A one-batch window needs all slots to finish.
 With `full_batch`, groups keep their assigned batch, so the window also limits their age to
 `dispatch_batches - 1` updates.
 
-When resuming, the window must fit all saved groups. With `full_batch`, it must also reach the last
-saved batch starting from the next training step.
+When resuming, the window must fit all saved groups. With `full_batch`, each saved assignment must fit
+its original batch within the new window and meet the configured staleness limit.
+
+By default, a prompt frees generation capacity when its group commits. Set
+`trainer.rollout_buffer.refill: completion` to pool finished responses across prompts.
+With `max_in_flight: 128` and eight samples per prompt, up to 1,024 responses can run.
+Four completions from each of two prompts free enough capacity to start another prompt
+if the rollout window has room. Retries keep their slots. Only complete groups can train,
+and the same family quotas and staleness limit apply. For refill to start extra prompts,
+set `max_in_flight` below the number of group slots in the window. For example,
+32 prompts per batch and three steps of lookahead leave no extra slots at 128 groups.
+
+At each batch selection, `async/dispatch_wait_generation_seconds` reports how long
+the dispatcher waited for enough generation slots to start another prompt.
+`async/dispatch_wait_window_seconds` counts time waiting for room in the rollout
+window while those slots were available. Both timers reset at selection and exclude
+startup before the first weight publish. With completion refill, `async/partial_groups`
+counts groups with at least one finished response and at least one unfinished response.
+`async/partial_groups_peak` captures the highest count since the previous selection.
 
 Set `trainer.rollout_buffer.groups_per_family` for fixed numbers of prompt groups per task family in
 each training batch. Each Parquet training row supplies its `family`. The counts must sum to
