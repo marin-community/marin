@@ -45,7 +45,11 @@ COREWEAVE_KEY_SECRET_SECRET_NAME = "CW_KEY_SECRET"
 COREWEAVE_SECRET_NAMES = (COREWEAVE_KEY_ID_SECRET_NAME, COREWEAVE_KEY_SECRET_SECRET_NAME)
 AWS_CREDENTIALS_FILENAME = ".aws-credentials"
 AWS_CREDENTIAL_PROCESS_FILENAME = ".aws-credential-process.json"
+OPENBAO_MANAGED_SECRET_NAMES_FILENAME = ".openbao-secret-names"
 AWS_SHARED_CREDENTIALS_FILE_ENV = "AWS_SHARED_CREDENTIALS_FILE"
+AWS_CONFIG_FILE_ENV = "AWS_CONFIG_FILE"
+# CoreWeave rejects path-style S3 requests, and botocore reads addressing_style only from the profile.
+_VIRTUAL_HOSTED_S3_PROFILE_LINES = "s3 =\n    addressing_style = virtual\n"
 _FORWARDED_SECRET_NAMES = ("HF_TOKEN", "WANDB_API_KEY")
 _SECRET_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 
@@ -122,12 +126,28 @@ def require_secret(name: str, *, directory: Path | None = None) -> str:
     return value
 
 
+def openbao_managed_secret_names(*, directory: Path | None = None) -> frozenset[str]:
+    """Return secret names fetched from OpenBao in ``directory`` (never forwarded as plaintext)."""
+    root = directory if directory is not None else Path(os.environ.get(SECRETS_DIR_ENV, SECRETS_DIR))
+    try:
+        raw = (root / OPENBAO_MANAGED_SECRET_NAMES_FILENAME).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return frozenset()
+    return frozenset(line.strip() for line in raw.splitlines() if line.strip())
+
+
 def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
-    """Read the current mounted bundle and available HF/W&B defaults."""
+    """Read the current mounted bundle and available HF/W&B defaults.
+
+    Secret names fetched from OpenBao (recorded in ``.openbao-secret-names``)
+    are excluded so child jobs do not copy fetched OpenBao values back into
+    Iris plaintext job state; the controller inherits ``secret_refs`` instead.
+    """
+    excluded = set(exclude) | openbao_managed_secret_names()
     return {
         name: value
         for name in dict.fromkeys((*list_secret_names(), *_FORWARDED_SECRET_NAMES))
-        if name not in exclude and (value := get_secret(name)) is not None
+        if name not in excluded and (value := get_secret(name)) is not None
     }
 
 
@@ -140,7 +160,10 @@ def secret_file_environment(names: Collection[str], *, directory: Path = SECRETS
     """Return nonsecret file locations understood by native credential clients."""
     env = {"HF_TOKEN_PATH": str(directory / "HF_TOKEN")} if "HF_TOKEN" in names else {}
     if all(name in names for name in COREWEAVE_SECRET_NAMES):
-        env["AWS_SHARED_CREDENTIALS_FILE"] = str(directory / AWS_CREDENTIALS_FILENAME)
+        profile_file = str(directory / AWS_CREDENTIALS_FILENAME)
+        env[AWS_SHARED_CREDENTIALS_FILE_ENV] = profile_file
+        # The AWS C++ SDK under pyarrow reads credential_process only from the config file.
+        env[AWS_CONFIG_FILE_ENV] = profile_file
     return env
 
 
@@ -157,7 +180,8 @@ def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS
     profile reading ``.aws-credential-process.json`` so native AWS SDKs,
     ``s3fs``/``aiobotocore``, TensorStore, and rigging clients all exercise the
     same refreshable credential interface regardless of how the backing key
-    material is delivered or rotated.
+    material is delivered or rotated. The profile also sets virtual-hosted S3
+    addressing, which CoreWeave requires.
     """
     for name in values:
         validate_secret_name(name)
@@ -169,7 +193,10 @@ def secret_file_contents(values: Mapping[str, str], *, directory: Path = SECRETS
             "SecretAccessKey": values[COREWEAVE_KEY_SECRET_SECRET_NAME],
         }
         files[AWS_CREDENTIAL_PROCESS_FILENAME] = json.dumps(payload) + "\n"
-        files[AWS_CREDENTIALS_FILENAME] = render_aws_credential_process_ini(directory / AWS_CREDENTIAL_PROCESS_FILENAME)
+        files[AWS_CREDENTIALS_FILENAME] = (
+            render_aws_credential_process_ini(directory / AWS_CREDENTIAL_PROCESS_FILENAME)
+            + _VIRTUAL_HOSTED_S3_PROFILE_LINES
+        )
     return files
 
 

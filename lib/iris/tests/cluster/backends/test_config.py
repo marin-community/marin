@@ -2058,7 +2058,7 @@ def test_composed_backend_advertises_image_workdir_only_for_kubernetes(kubernete
         log_service_address=embedded_log_server.address,
         local_log_dir=tmp_path / "logs",
         host="127.0.0.1",
-        worker_token_provider=None,
+        token_provider=None,
     )
     try:
         backend = make_backend(

@@ -64,6 +64,7 @@ from taskcompendium.models import (
     TextMessage,
     VerifierArtifact,
 )
+from taskcompendium.runtime.environment import TASK_SHELL_PREFIX, task_shell
 from taskcompendium.runtime.output_capture import MAX_OUTPUT_FILES
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.shell import ShellToolConfig
@@ -84,16 +85,11 @@ from rolloutengine.cleanup import finish_cleanup
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy
-from rolloutengine.harness.shell import (
-    SHELL_COMPLETION_INSTRUCTION,
-    WORKSPACE_INSTRUCTION,
-    ShellHarness,
-    ToolCallResult,
-    ToolContext,
-)
+from rolloutengine.harness.shell import ShellHarness, ToolCallResult, ToolContext
 from rolloutengine.harness.step import StepHarness
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
+    ATTEMPT_SECONDS_METRIC,
     LENGTH_STOP_REASON,
     AttemptEnded,
     AttemptStarted,
@@ -1667,25 +1663,14 @@ async def test_native_action_preserves_configured_call_limits(calls, expected):
     assert model.requests[0].options["parallel_tool_calls"] is False
 
 
-async def test_workspace_state_receives_shell_presentation_without_answer_tools():
+async def test_workspace_state_grades_without_a_submission_tool():
     task = file_task(answer_type=AnswerType.WORKSPACE_STATE, answer_format=AnswerCall())
     model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}])
     record = await engine(model, {"local": FixtureImageFactory()}).run_task(
         rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
     )
     assert record.grade.reward == 1.0
-    assert model.requests[0].messages[:-1] == ({"role": "user", "content": "What is six plus six?"},)
-    assert model.requests[0].messages[-1] == {"role": "user", "content": WORKSPACE_INSTRUCTION.format(tool_name="shell")}
     assert [tool["function"]["name"] for tool in model.requests[0].options["tools"]] == ["shell"]
-
-
-async def test_file_answer_states_how_to_finish_the_episode():
-    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}])
-    record = await engine(model, {"local": RecordingShellSimFactory()}).run_task(
-        rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
-    )
-    assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
-    assert model.requests[0].messages[-1] == {"role": "user", "content": SHELL_COMPLETION_INSTRUCTION}
 
 
 @pytest.mark.parametrize(
@@ -2580,7 +2565,7 @@ async def test_environment_setup_runs_as_root_before_agent_commands():
             self.learner_ready = False
 
         async def run(self, command):
-            if command.user == "0" and command.argv == ("sh", "-c", "mkdir -p /logs/agent"):
+            if command.user == "0" and command.argv == task_shell("mkdir -p /logs/agent"):
                 self.learner_ready = True
             if command.user != "0" and not self.learner_ready:
                 return Result(126, b"", b"User is not prepared", False, False, ExitReason.EXITED)
@@ -2732,7 +2717,7 @@ async def test_a_failed_setup_command_names_itself_and_keeps_its_output_tail():
 
     class ReadOnlyMachine:
         async def run(self, command):
-            if command.argv[:2] == ("sh", "-c"):
+            if command.argv[:-1] == TASK_SHELL_PREFIX:
                 return Result(1, b"made /workspace", stderr, False, False, ExitReason.EXITED)
             return Result(0, b"", b"", False, False, ExitReason.EXITED)
 
@@ -3004,9 +2989,10 @@ async def test_separate_verifyit_grader_uses_typed_submissions_and_task_resource
         )
     if expected_status == Outcome.INFRA_ERROR:
         assert record.grade.failure == GradingFailure.INVALID_REWARD
-    assert {key for key in record.rollout.metrics if key.startswith("timing/")} == (
-        {"timing/grading", "timing/setup"} if expected_reward is not None else set()
-    )
+    expected_timings = {"timing/grading", "timing/setup"} if expected_reward is not None else set()
+    assert {key for key in record.rollout.metrics if key.startswith("timing/")} == expected_timings | {
+        ATTEMPT_SECONDS_METRIC
+    }
     if answer_type == AnswerType.FILE:
         assert record.rollout.conversations[-1].loss_mask == (1, 0, 0, 1)
         assert json.loads(model.requests[1].messages[-1]["content"])["exit_code"] == 0
@@ -3103,7 +3089,8 @@ async def test_observer_receives_interrupted_operation_after_grading_completed_t
             rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
         )
     assert interrupted.value.operation == RolloutOperation.MODEL
-    assert not any(key.startswith("timing/") for key in interrupted.value.rollout.metrics)
+    timings = {key: value for key, value in interrupted.value.rollout.metrics.items() if key.startswith("timing/")}
+    assert timings == {ATTEMPT_SECONDS_METRIC: observer.events[-1].payload.duration}
     assert observer.payloads() == [
         *shell_turn_payloads(model),
         Graded(Outcome.GRADED, 1.0, None, None, 0.0),
@@ -4318,7 +4305,7 @@ async def test_a_model_failure_in_a_new_conversation_grades_the_earlier_one():
     assert (caught.value.grade.status, caught.value.grade.reward) == (Outcome.GRADED, 1.0)
     first, failed = caught.value.rollout.conversations
     assert (len(first.steps), failed.steps) == (1, ())
-    assert caught.value.rollout.metrics == {"score": 1.0}
+    assert caught.value.rollout.metrics["score"] == 1.0
 
 
 class RecordsAfterARefusal(Harness):

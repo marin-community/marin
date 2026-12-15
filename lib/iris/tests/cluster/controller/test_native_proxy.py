@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 from urllib.parse import unquote
 
@@ -27,9 +28,11 @@ from iris.cluster.config import (
 )
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import (
+    FINELOG_AUDIENCE,
     VERIFIED_IDENTITY_HEADER,
     NativeProxyAuthConfig,
     NativeProxyAuthMode,
+    NativeProxyIdentityAuthenticator,
     create_controller_auth,
 )
 from iris.cluster.controller.budget import reconcile_user_budget_tiers
@@ -41,7 +44,8 @@ from iris.cluster.types import JobName
 from iris.managed_thread import ThreadContainer
 from iris.rpc import job_pb2
 from rigging import telemetry
-from rigging.testing import RecordingTelemetryTransport
+from rigging.server_auth import AuthRequest
+from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
 from starlette.applications import Starlette
@@ -58,7 +62,7 @@ _IAP_KEYS_PATH = "/iap-keys"
 def telemetry_transport(monkeypatch):
     telemetry.shutdown(0)
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     yield transport
     telemetry.shutdown(1)
 
@@ -292,6 +296,50 @@ def test_native_rpc_metrics_aggregate_controllers_in_one_process(make_controller
         == "cumulative_snapshot"
     )
     assert telemetry_transport.record("rpc_in_flight", labels)["attributes"]["source_temporality"] == "current_snapshot"
+
+
+class _RecordingTelemetrySession:
+    """Accept telemetry POSTs at the HTTP client boundary and keep their headers."""
+
+    def __init__(self) -> None:
+        self.headers: list[dict[str, str]] = []
+        self.received = threading.Event()
+
+    def post(self, endpoint: str, *, data: bytes, headers: dict[str, str], timeout: object) -> httpx.Response:
+        del endpoint, data, timeout
+        self.headers.append(headers)
+        self.received.set()
+        return httpx.Response(200, json={"batch_id": headers["Idempotency-Key"], "status": "accepted"})
+
+    def close(self) -> None:
+        pass
+
+
+def test_controller_telemetry_sends_its_finelog_jwt(make_controller, monkeypatch) -> None:
+    telemetry.shutdown(0)
+    session = _RecordingTelemetrySession()
+    monkeypatch.setattr(telemetry, "requests", SimpleNamespace(Session=lambda: session))
+    keypair = generate_ed25519_keypair()
+    auth = create_controller_auth(None, cluster_name="hub-test", signing_key_pem=keypair.private_pem)
+    controller = make_controller(host="127.0.0.1", port=0, auth=auth, cluster_id="hub-test")
+    try:
+        controller.start()
+        assert httpx.post(f"{controller.url}/iris.cluster.ControllerService/ListJobs", json={}).status_code == 200
+        flush_native_proxy_metrics()
+
+        assert session.received.wait(5)
+        scheme, _, token = session.headers[0]["Authorization"].partition(" ")
+        assert scheme == "Bearer"
+        claims = jwt.decode(
+            token,
+            keypair.public_pem,
+            algorithms=["EdDSA"],
+            audience=FINELOG_AUDIENCE,
+            issuer="hub-test",
+        )
+        assert claims["sub"] == "hub-test"
+    finally:
+        telemetry.shutdown(1)
 
 
 def test_native_metrics_polling_recovers_after_initial_snapshot_failure(telemetry_transport) -> None:
@@ -696,8 +744,8 @@ def test_iap_principal_resolution_enforces_personal_batch_access(make_controller
             id="user",
         ),
         pytest.param(
-            lambda jwt: jwt.create_task_token(JobName.from_wire("/alice/train")),
-            {"user_id": "alice", "role": "task", "audience": None, "job_id": "/alice/train"},
+            lambda jwt: jwt.create_task_token(JobName.from_wire("/alice/train"), attempt_uid="attempt-7"),
+            {"user_id": "alice", "role": "task", "audience": None, "job_id": "/alice/train", "attempt_uid": "attempt-7"},
             id="task",
         ),
     ],
@@ -749,6 +797,10 @@ def test_native_listener_stamps_controller_identity_and_strips_caller_credential
         assert payload["iap_assertion"] is None
         assert payload["decision_secret"] == "controller-handoff-secret"
         assert json.loads(unquote(payload["verified_identity"])) == expected_identity
+        stamped = NativeProxyIdentityAuthenticator().authenticate(
+            AuthRequest(token=None, headers={VERIFIED_IDENTITY_HEADER: payload["verified_identity"]})
+        )
+        assert stamped.identity == auth.jwt_manager.verify(token)
         proxy.stop()
     finally:
         threads.stop()

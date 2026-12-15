@@ -87,7 +87,84 @@ inherit neither parent `env_vars` nor secrets. A sandbox always receives only
 its own explicit secrets, even with `INHERIT`, and no cluster credentials. See
 [container profiles](container-profiles.md).
 
+## OpenBao secret references
+
+On Kubernetes clusters configured with OpenBao workload identity, tasks can fetch
+secrets directly from OpenBao at startup without storing plaintext secret values
+in Iris job state.
+
+Store personal credentials under `secret/tasks/users/<email>/<name>` using the
+OpenBao CLI:
+
+```bash
+export BAO_ADDR=https://openbao.oa.dev
+bao login -method=oidc -role=human-s3
+bao kv put secret/tasks/users/<your-email>/hf HF_TOKEN=hf_...
+```
+
+Reference personal or shared team secrets when submitting a job:
+
+```bash
+iris job run \
+  --secret-behavior isolate \
+  --secret-ref secret/tasks/users/me/hf \
+  --secret-ref secret/tasks/teams/research/wandb \
+  -- python app.py
+```
+
+Pass `--secret-behavior isolate` on root jobs if you do not want local
+`HF_TOKEN`/`WANDB_API_KEY` environment variables or mounted files forwarded as
+plaintext alongside your OpenBao refs.
+
+In Python, pass `EnvironmentSpec(secret_refs=("secret/tasks/users/me/hf",))`.
+The controller expands `secret/tasks/users/me/...` to the submitting user's
+namespace, checks ownership and team membership, and inherits parent references
+onto non-sandbox children unless `SecretBehavior.ISOLATE` is set. Fetched keys
+are recorded in `.openbao-secret-names` so `INHERIT` children never copy fetched
+OpenBao values back into plaintext `environment.secrets`; children re-fetch from
+OpenBao via their inherited `secret_refs`. Fetched keys are merged with any
+inline or brokered storage credentials and delivered as read-only files under
+`/run/rigging/secrets`. OpenBao secret references require the Kubernetes
+backend, a non-sandbox profile, and `CLUSTER` or `ALLOWLIST` egress.
+
+The OpenBao access boundary for a non-sandbox task is **the submitting user**
+(`secret/tasks/users/<email>/*` plus the user's admitted team groups), not the
+individual `secret_refs` listed on one job: the main container holds the same
+`IRIS_TASK_TOKEN` as `fetch-secrets` and can call `MintOpenBaoToken` or launch a
+child job naming other paths under `secret/tasks/users/me/*`. Inference serving
+jobs isolate child workers from ambient parent secrets; pass explicit
+`--secret-ref` (or `EnvironmentConfig(secret_refs=...)`) for credentials such as
+`HF_TOKEN` that inference workers need.
+
+To enable OpenBao task secrets on a Kubernetes cluster, set `auth.openbao_api_addr`
+and explicit team membership patterns in `auth.secret_group_members`:
+
+```yaml
+auth:
+  openbao_api_addr: https://openbao.oa.dev
+  secret_group_members:
+    research:
+      - "*@openathena.ai"
+```
+
+Smoke and CI clusters declared under `smokeClusters` in `infra/openbao-config`
+(such as `cw-us-west-04a`) are isolated from production secrets: their OpenBao
+JWT mount grants read access only to `secret/tasks/users/<email>/smoke/*` and
+the `smoke` team group (`secret/tasks/teams/smoke/*`), never production user
+secrets or `secret/tasks/teams/research/*`. Store smoke-test credentials under
+`secret/tasks/users/<your-email>/smoke/<name>` and reference them as
+`secret/tasks/users/me/smoke/<name>`.
+
 ## Source references
+
+OpenBao on the CoreWeave control plane (`openbao.oa.dev`) is Marin's canonical
+secret store; see
+[infra/control-plane/README.md](../../../infra/control-plane/README.md) for
+cluster setup, Vault Secrets Operator (VSO) sync, and authentication. Store and
+read infrastructure secrets with the OpenBao CLI (`bao kv put secret/<path>
+KEY=VALUE` / `bao kv get -field=KEY secret/<path>`); VSO syncs them into
+Kubernetes Secrets mounted as files (for example,
+`file:/run/rigging/secrets/IRIS_SIGNING_KEY`).
 
 In a configuration file, `secret:NAME` looks for the named file in the Rigging
 secrets directory, then the local environment. `file:/path` reads a specific
@@ -121,12 +198,16 @@ secret and optional token. Custom consumers must read rigging or receive a
 credential explicitly.
 The named AWS credentials are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
 the optional `AWS_SESSION_TOKEN`.
-On CoreWeave, `iris-hub` strips any caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET`
-and automatically mints short-lived temporary WIF credentials via OpenBao OIDC
-for non-sandbox jobs. Rigging prepares a native AWS `credential_process` profile
+On CoreWeave, a controller with `auth.storage_credentials_broker` strips any
+caller-supplied `CW_KEY_ID`/`CW_KEY_SECRET` and automatically mints short-lived
+temporary WIF credentials via OpenBao OIDC for the non-sandbox jobs it accepts,
+including child jobs. `iris-hub` mints them at submission; a spoke with a broker
+replaces them when it accepts the federated job. Rigging prepares a native AWS `credential_process` profile
 (`.aws-credentials` reading `.aws-credential-process.json`) alongside the named
-files; Iris sets `AWS_SHARED_CREDENTIALS_FILE` so boto3, `s3fs`, TensorStore,
-and other native clients all authenticate through `credential_process`. The
+files; Iris sets both `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` to it
+so boto3, `s3fs`, TensorStore, and the AWS C++ SDK under pyarrow all
+authenticate through `credential_process`. The profile also sets
+`s3.addressing_style = virtual`, because CoreWeave rejects path-style requests. The
 output uploader receives only that storage profile and payload, through a
 separate projection of the attempt Secret. Tasks never mount the operator's
 storage Secret.
@@ -168,9 +249,8 @@ CI bootstraps these objects in `iris-ci`. Before the first IaC apply on
 [Pulumi import procedure](https://github.com/marin-community/marin/blob/main/infra/pulumi/README.md#adopting-live-resources).
 The other CoreWeave stacks create them normally. No GCP IAM changes are needed.
 
-Deploy updated controller, worker and task images. For GCP workers, use
-`iris --config <cluster.yaml> controller worker-restart`; see
-[Iris operations](../OPS.md) for deployment commands. Existing running containers
+Deploy updated controller, worker and task images; see
+[Iris operations](../OPS.md) for deployment and restart commands. Existing running containers
 keep their original environment. No HF/W&B cloud resources or grants are needed
 unless an application chooses a cloud reference.
 

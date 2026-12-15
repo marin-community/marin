@@ -75,24 +75,72 @@ on the machine that submits the run.
 
 ### Task selection and native resume
 
-Pass `--tasks NAME@VERSION` for a mixed preset. Both task families must be present,
-and training rows must be disjoint from the held-out evaluation. The
+Pass `--tasks NAME` to select a locked task set. Every family in the preset’s batch mix must be present.
+Training rows must be disjoint from the held-out evaluation. The
 [selection README](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/README.md#snowball-training-selections)
 links to the mixed selection recipe and release record; the published manifest
 records its exact composition.
 
 Use `--resume NAME@VERSION` with checkpointing enabled to restore the newest retained recovery
-checkpoint and its original model identity from a run that has stopped. A running source's
-rolling cleanup can remove the checkpoint after you pin it. The source needs an immutable
+checkpoint and its original model identity from a run that has stopped. Use
+`--resume NAME@VERSION:STEP` to select a retained checkpoint at a specific step. A running
+source's rolling cleanup can remove the checkpoint after you pin it. The source needs an immutable
 version and a retained native checkpoint. `--init` starts from published weights and is mutually
 exclusive with `--resume`. Set `SOURCE_RUN` to the source run's artifact name and version from its plan,
-and `TASK_SELECTION` to a published mixed selection's `NAME@VERSION`.
+and `TASK_SELECTION` to a mixed selection with a checked-in lock.
 
 ```bash
 uv run python -m experiments.post_training.mochi_rl \
   --preset train-medium-agentic --version 2026.11.19.1 --checkpoints latest \
   --tasks "$TASK_SELECTION" --resume "$SOURCE_RUN" --plan
 ```
+
+### Run Big Mochi
+
+The six-family pilot lock `2026.12.14.1406668` has 2,000 training tasks. The full lock
+`2026.12.14.14583276` has 68,652. Both exclude the 88 Polaris tasks that match the v2 holdout audit,
+the version-3 IFEval paragraph-count and repeat-prompt tasks, and the 106 STEM MCQA tasks with a
+grader template that requires doubled braces.
+
+The Megatron learner projects logits in 1,024-token chunks. CalibForge uses `DAYTONA_RL_API_KEY` and
+limits turns to 45 minutes within a 60-minute attempt. Plan a fresh three-rack pilot for five updates
+and use an immutable `RUN_VERSION`.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --tasks big-mochi-pilot \
+  --version "$RUN_VERSION" --set trainer.max_steps=5 --plan
+```
+
+After approval, replace `--plan` with `--run`. Check that the first save at step 5 writes
+`checkpoints/global_step_5/trainer_state.pt` and updates `checkpoints/latest_ckpt_global_step.txt` under
+that run’s output. For the full run, omit `--tasks big-mochi-pilot`.
+
+After a crash or the five-day job limit, repeat the identical launch command from the same checkout with
+the same login. The run loads its latest recovery checkpoint when one exists, including the saved
+rollout position when present. Use the source artifact name and immutable version from the plan for a new
+run segment.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl --preset big-mochi --resume "$SOURCE_RUN:$STEP" \
+  --version "$RUN_VERSION" --plan
+```
+
+Keep `--tasks big-mochi-pilot` when continuing the pilot in a new segment. For a planned data refresh,
+re-lock `big-mochi`, use the updated checkout, and plan with `--resume "$SOURCE_RUN"`. The new segment
+starts the new task set at its beginning. By default, a new segment restores a saved rollout position when
+the immutable training inputs and loader settings match. Switching from three racks to ten changes the batch
+size and starts a fresh rollout cursor. The trainer runs with evaluation disabled.
+
+The cluster writes durable output under
+`s3://marin-us-east-02a/marin/users/<login>/checkpoints/mochi-rl/<run>/<version>/`. It contains the
+native `checkpoints/`, HF `exports/`, resolved launch, and terminal receipt. Attempt scratch uses
+the configured scratch bucket. If east-08a is full, set `MARIN_TEMP_PREFIX=s3://marin-us-east-02a`
+to store attempt scratch under `s3://marin-us-east-02a/tmp/ttl=7d/skyrl/`.
+
+`task_health rollout-families RUN_OUTPUT ATTEMPT_ID CONSUMED_UIDS` reports rows archived in one attempt.
+Export a JSON array of `uid` values from `rollout_group_disposition` events whose `disposition` is `consumed`.
+A restart can train on buffered groups archived by its parent attempt. Include those consumed UIDs when
+reporting the parent attempt's rows.
 
 ### Compose SFT and RL
 
@@ -156,21 +204,26 @@ The agentic preset's graph writes an `attempts.json` receipt with the snapshot's
 The extractor snapshots the run's full attempt store, including trial records from earlier retries
 at that location. The key identifies the run location and the stopped native attempt.
 
-From a clean commit, run `skip --selection NAME@VERSION --attempts ADDRESS... --version YYYY.MM.DD.N`
-to publish a skip list. A task qualifies after two attempts with a failed setup command or verifier
-reward or result error with test output, provided the task has no graded attempt. When two distinct
-qualifying tasks share an image and setup, the list includes the other tasks in that environment.
-`--release FILE` clears entries for tasks whose content has changed.
-Pin the resulting `skip.parquet` under the selection recipe's `exclusions` with format `task_digest`.
-Selection matches the exact task revision and counts these exclusions separately from held-out overlap.
+Run `skip --selection NAME --attempts ADDRESS...` from a clean commit. Two attempts
+with a task-attributed setup failure or a recognized verifier error with test output
+qualify a task with no graded attempt. Two qualifying
+tasks with the same image and setup include the other tasks in that environment.
+Identical inputs reuse the published version.
+
+A bare name uses the version in base or native attempts. Curriculum holdouts use the
+checkout lock. Pass `NAME@VERSION` for an older holdout's parent. Lists store the
+matching base rows. `--release FILE` compares repaired content for the current list.
+Earlier lists still apply to their stored digests. Refresh the repaired source pin and
+[lock the task set](../references/task-curation.md#define-and-lock-a-task-set)
+to apply the lists after sampling and record the skipped IDs in the summary.
 
 ## The loop
 
 1. [Curate tasks](../references/task-curation.md#run-a-campaign) into an admitted corpus.
-2. [Publish a selection](../references/task-curation.md#rebuild-a-snowball-training-selection)
+2. [Publish a selection](../references/task-curation.md#define-and-lock-a-task-set)
    at an immutable version with the required evaluation exclusions.
 3. [Run a preset](#which-experiment-to-run): use `data-short` then `data-medium` with
-   `--tasks NAME@VERSION`, or choose the preset for the change.
+   `--tasks NAME`, or choose the preset for the change.
 4. Read the [verdict](#compare-with-controls) for a gated run. For `learning-medium`,
    `data-medium`, `train-long` and `train-long-checkpoint-eval`, open the dashboard row in `rl_progress_url`.
 
@@ -313,9 +366,12 @@ about 119,400 KV tokens per inference GPU in the five-update trial. Use `--set g
 to run plain decoding. Also set `--set generator.gpu_memory_utilization=0.75` to
 reproduce the previous one-rack serving budget. Three-rack presets use plain decoding.
 
-Set `TASK_SELECTION` to a published `NAME@VERSION`. Custom selections must use the default development panel (`recipe.heldout`)
-and record the complete frozen EvalLite in their recipe's `exclusions`. The builder checks those recorded inputs.
-Create an immutable candidate through [task curation](../references/task-curation.md#final-task-selection).
+Set `TASK_SELECTION` to a locked task-set name. `NAME@VERSION` selects an explicit published version of that locked set.
+Custom selections must use the default development panel (`recipe.heldout`) or record the default selection's
+`full_validation.parquet` in their recipe's `exclusions`, and must record the complete frozen EvalLite in `exclusions`.
+Use a key-based format such as `task_spec` for both exclusions. The builder checks those recorded inputs.
+Create an immutable candidate through
+[task curation](../references/task-curation.md#define-and-lock-a-task-set).
 Selections with AI-judged tasks are refused before submission.
 
 `--init NAME@VERSION` on `learning-medium` or either train-long preset starts from a published initializer

@@ -65,7 +65,7 @@ each canonical `TaskSpec` into a `TaskRolloutSpec` when it loads the data, using
 `environment.task_sessions.task_spec` from the training configuration for limits,
 harness selection and verifier machines. A task whose context ends in an assistant
 message runs under the assistant-prefix harness. The `structure-closure` tasks of the
-curation [task-selection artifact](task-curation.md#final-task-selection) end this way.
+curation [task-selection artifact](task-curation.md#define-and-lock-a-task-set) end this way.
 Other tasks use `harness_by_dataset[task.source.dataset]` when configured, or
 `default_harness`, which defaults to Shellbox.
 For each required machine, Shellbox tries the rollout worker's factories in deployment order.
@@ -778,10 +778,13 @@ The engine grades by grader kind:
 A judge grades on the host even when its grader declares a placement, so it uses no verifier machine. It calls
 the service of `TaskRolloutSpec.judge_connection`, or else of `VERIFYIT_JUDGE_BASE_URL` with the key in
 `VERIFYIT_JUDGE_API_KEY`. The judge model is `JudgeSpec.model`, or else `VERIFYIT_JUDGE_MODEL`. Every judge request
-also carries the connection's `extra_body` fields, or else the JSON object in `VERIFYIT_JUDGE_EXTRA_BODY` (currently restricted to OpenRouter's `provider.only` and `provider.allow_fallbacks`). The judge
-reads the conversation's answer, or for a `file` answer the captured file's text. Each judge request has `JudgeSpec.request_timeout`, 120 s by default, and for every rubric except
-labels the OpenAI client retries a failed request up to two times. The verifier deadline stops only the engine's
-wait: the judge call continues in its worker thread until it ends
+also applies the connection's `extra_body` overrides, or else the JSON object in `VERIFYIT_JUDGE_EXTRA_BODY` (OpenRouter's `provider.only`, `provider.allow_fallbacks`, and `reasoning_effort`, which takes precedence over `JudgeSpec.reasoning_effort`). The judge
+reads the conversation's answer, or for a `file` answer the captured file's text. Each judge call has a window of
+`max(JudgeSpec.transport_budget, JudgeSpec.request_timeout)`, 180 s by default, which its retries of transient
+failures share. `verifyit.modes.grade_judge.judge_grading_time` gives the time a grade takes when every call its
+rubric allows uses its full window. When a judged attempt's verifier deadline is shorter, a curated evaluation
+raises it to a script grader's `timeout`, or for a verifyit judge to that time, plus 30 s. The verifier deadline
+stops only the engine's wait: the judge call continues in its worker thread until it ends
 ([#10246](https://github.com/marin-community/marin/issues/10246)). `check` rejects a judge task with a verifier
 machine, a judge task whose answer is not in the conversation, such as a file, a judge task with no connection when
 `VERIFYIT_JUDGE_BASE_URL` is not set, and a judge task with no model.
@@ -897,6 +900,9 @@ sends no output limit. Its `context_window`, when set, turns a `tool_calls` resp
 `length` stop. It sets `model`, `messages`, `stream`, and `n` itself. A response without `usage` is a model failure.
 A 400 response that reports an exceeded context length raises `ContextRejected`, so a harness that recovers from
 context rejections receives `ContextWindowExceeded`; other harnesses fail with the original `BadRequestError`.
+Marin evaluations also inspect HTTP 400 error bodies when deciding how to score a failed generation.
+The evaluator records the known vLLM request serialization error as an unscored infrastructure failure eligible
+for a fresh attempt. See [Attempt Termination and Scoring](../evaluations/runtime.md#attempt-termination-and-scoring).
 
 ```python
 engine = RolloutEngine({}, {"agent": ShellHarness(command_timeout=None, tools={"lookup/v1": lookup})})

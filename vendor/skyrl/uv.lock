@@ -2770,7 +2770,7 @@ requires-dist = [
     { name = "marin-finelog", editable = "../../lib/finelog" },
     { name = "marin-finelog-server", marker = "extra == 'controller'", specifier = ">=0.2.92.dev46679254584" },
     { name = "marin-finestore", editable = "../../lib/finestore" },
-    { name = "marin-iris-native", specifier = ">=0.1.17.dev44059082845" },
+    { name = "marin-iris-native", specifier = ">=0.1.20.dev49350521796" },
     { name = "marin-rigging", editable = "../../lib/rigging" },
     { name = "marin-rigging", extras = ["iap"], marker = "extra == 'iap'", editable = "../../lib/rigging" },
     { name = "marin-rigging", extras = ["secrets"], marker = "extra == 'controller'", editable = "../../lib/rigging" },
@@ -2826,13 +2826,13 @@ test = [
 
 [[package]]
 name = "marin-iris-native"
-version = "0.1.17.dev44059082845"
+version = "0.1.20.dev49350521796"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d1/68/7cc76de1ff0cd48f161fa86ff15c59e5608eb2fa16cc6aa0b8606fe49640/marin_iris_native-0.1.17.dev44059082845.tar.gz", hash = "sha256:cd4c12cd6afc9eef56b843c9693d4720045ec58dfeedec689edcabb73c5b12c9", size = 39411, upload-time = "2026-11-17T10:13:39.364Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f8/98/2964e0cbda8e79279853f134ba0d749fcd67893b1a5aea28d8236377208c/marin_iris_native-0.1.20.dev49350521796.tar.gz", hash = "sha256:e42cb988e443ae00bda905c2f2c4f10cfaee1d4fcf54cd7e44f16de1d47efd86", size = 44974, upload-time = "2026-12-14T17:45:01.695Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/49/c9/832581f450333ef3bb7e4572a94da75519f227689b052379e6540c45c894/marin_iris_native-0.1.17.dev44059082845-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:f87f509de16eb3cc52bc111a94141bb54876f497698284f3c4df0a00c84392ea", size = 3367166, upload-time = "2026-11-17T10:13:34.185Z" },
-    { url = "https://files.pythonhosted.org/packages/21/4b/b0e7723fc8bdebfa6af2760da3a54c9850c9f5d256e04470edb8ae8bcc5f/marin_iris_native-0.1.17.dev44059082845-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:e5853d02221111d769fd0ecabcf9340f840fb557d33d1995565ccfff2d784b84", size = 3507482, upload-time = "2026-11-17T10:13:35.646Z" },
-    { url = "https://files.pythonhosted.org/packages/38/df/4aabb1000761e9703eaa066b91e2ba00be29d5127736b26438e9a064dbd3/marin_iris_native-0.1.17.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:4c3ab275b27eac301b149f3291400b81dca455da9eaa448647d2324cf5a666d7", size = 3688741, upload-time = "2026-11-17T10:13:37.784Z" },
+    { url = "https://files.pythonhosted.org/packages/49/3e/3b8f29286688a677589bebd6831774c0ebb71578caf896b8288d9c784048/marin_iris_native-0.1.20.dev49350521796-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:32539973c899d7e0b97893d82ce7fb30b10babc900ae8eabce60f0afbf4d5cfd", size = 3385049, upload-time = "2026-12-14T17:44:56.924Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/6f/f13c2869822fcb3ead77991bfeb8470d46f0cf18139411d69d53b59248da/marin_iris_native-0.1.20.dev49350521796-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:d5f2a7f3d78983b55100186e4a13b5a85ac1db9b63d5747e2e014927babff60d", size = 3520394, upload-time = "2026-12-14T17:44:58.691Z" },
+    { url = "https://files.pythonhosted.org/packages/29/c0/8748905d20c8907a5a027a9e453d9605eabc1ce901c1c1b05c5412b3e13f/marin_iris_native-0.1.20.dev49350521796-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:a1b361251d4474395eb9e2788036e4e340a21f3a0e67787b0004146b0c477ba2", size = 3711077, upload-time = "2026-12-14T17:45:00.134Z" },
 ]
 
 [[package]]
@@ -3101,10 +3101,10 @@ requires-dist = [
     { name = "openapi-schema-validator", marker = "extra == 'schema'", specifier = ">=0.6" },
     { name = "pyyaml", marker = "extra == 'schema'", specifier = ">=6.0" },
     { name = "reasoning-gym", marker = "extra == 'reasoning-gym'", specifier = ">=0.1.25" },
-    { name = "xmltodict", marker = "extra == 'schema'", specifier = ">=0.14" },
     { name = "sympy", marker = "extra == 'math'", specifier = ">=1.12" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0.1" },
     { name = "tomli-w", specifier = ">=1.2" },
+    { name = "xmltodict", marker = "extra == 'schema'", specifier = ">=0.14" },
 ]
 provides-extras = ["math", "schema", "judge", "reasoning-gym", "all"]
 

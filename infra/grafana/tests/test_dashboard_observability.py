@@ -16,7 +16,7 @@ from dashboard_stitch import stitch_all
 from jobs_observability import jobs_overview_dataset
 from node_observability import node_overview_dataset
 from rl_execution_observability import rl_execution_dataset
-from rl_observability import recent_rl_runs_dataset, rl_gpu_dataset, rl_overview_dataset
+from rl_observability import RL_RECENT_RUN_LINK_WINDOW_MS, recent_rl_runs_dataset, rl_gpu_dataset, rl_overview_dataset
 from runs_observability import runs_overview_dataset
 from server import create_app
 from serving_observability import SERVING_MAX_JOBS, serving_overview_dataset
@@ -825,3 +825,9 @@ def test_serving_job_picker_offers_no_more_jobs_than_the_endpoint_accepts() -> N
         param["value"] for param in picker["query"]["infinityQuery"]["url_options"]["params"] if param["key"] == "sql"
     ]
     assert sql.endswith(f"LIMIT {SERVING_MAX_JOBS}")
+
+
+def test_rl_runs_default_range_matches_the_recent_run_link_window():
+    # Every entry path must use the window where large-run engine queries load.
+    dashboard = json.loads((Path(__file__).resolve().parent.parent / "dashboards" / "rl_runs.json").read_text())
+    assert dashboard["time"]["from"] == f"now-{RL_RECENT_RUN_LINK_WINDOW_MS // 3_600_000}h"

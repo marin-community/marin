@@ -22,6 +22,7 @@ from marin.evaluation.task_worker import (
     execute_with_retries,
     execution_config,
     run_worker,
+    worker_container_profile,
     worker_setup_script,
 )
 from marin.rollouts.evaluation import EvaluationRunConfig
@@ -47,7 +48,7 @@ def submit_evaluation(
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
 ) -> Job:
-    """Submit a disposable privileged CPU worker; Shellbox contains every grader command."""
+    """Submit a disposable CPU worker; request USERNS when the deployment uses in-pod bubblewrap."""
     roots = (*datasets, output, *((responses_from,) if responses_from else ()))
     if any(not StoragePath(root).is_remote for root in roots):
         raise ValueError(
@@ -61,7 +62,7 @@ def submit_evaluation(
         resources=resources,
         environment=EnvironmentSpec(setup_scripts=(worker_setup_script(config),), secrets=secrets),
         egress_allow=config.deployment.egress(),
-        container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
+        container_profile=worker_container_profile(config.deployment),
         timeout=Duration.from_seconds(timeout),
         max_retries_failure=0,
         tags=job_pb2.JobTags(category=JobCategory.EVALUATION),

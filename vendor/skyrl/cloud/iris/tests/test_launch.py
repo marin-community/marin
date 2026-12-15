@@ -279,12 +279,12 @@ class RetentionCase:
 
 
 @pytest.mark.parametrize("case", [
-    pytest.param(RetentionCase((1,), export_hf=True, expected_marker="1"), id="best-after-export"),
-    pytest.param(RetentionCase((1, 2), keep_every=2, expected_marker="2"), id="periodic-newer-than-best"),
-    pytest.param(RetentionCase((1, 3), keep_every=1, missing_rollout_step=2), id="missing-rollout"),
-    pytest.param(RetentionCase((2,), keep_every=2, best_format="hf", expected_marker="2"), id="hf-with-periodic"),
-    pytest.param(RetentionCase((3,), best_format=None), id="no-winner"),
-    pytest.param(RetentionCase((2, 3), retention="latest", keep_every=2, best_format=None), id="latest"),
+    pytest.param(RetentionCase((1, 4), export_hf=True, expected_marker="1"), id="best-after-export"),
+    pytest.param(RetentionCase((1, 2, 4), keep_every=2, expected_marker="2"), id="periodic-newer-than-best"),
+    pytest.param(RetentionCase((1, 3, 4), keep_every=1, missing_rollout_step=2), id="missing-rollout"),
+    pytest.param(RetentionCase((2, 4), keep_every=2, best_format="hf", expected_marker="2"), id="hf-with-periodic"),
+    pytest.param(RetentionCase((3, 4), best_format=None), id="no-winner"),
+    pytest.param(RetentionCase((2, 3, 4), retention="latest", keep_every=2, best_format=None), id="latest"),
     pytest.param(RetentionCase((1, 2, 3, 4), retention=None), id="legacy-config"),
     pytest.param(RetentionCase((1, 2, 3, 4), job_state="failed"), id="failed"),
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker=None, expected_marker=None), id="no-marker"),
@@ -421,7 +421,7 @@ def test_launch_publishes_the_selected_best_policy(completed_run_checkpoints, tm
         assert result.model is not None and result.model.global_step == 0
         assert (terminal_model["global_step"], terminal_model["policy_export_uri"]) == (0, initializer_uri)
         assert terminal_model["tokenizer_uri"] == config["inputs"]["model"]["tokenizer_uri"]
-        assert not list(checkpoint_root.glob("global_step_*"))
+        assert {path.name for path in checkpoint_root.glob("global_step_*")} == {"global_step_4"}
         assert not (checkpoint_root / CHECKPOINT_MARKER_FILENAME).exists()
     else:
         assert terminal_model is result.model is None

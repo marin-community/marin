@@ -28,10 +28,10 @@ free text. Every record of the manifests either gets an item or a ``reason``.
 The table is built once per version (``ITEMS_VERSION``) and its directory is copied to the same path under each
 region's ``MARIN_PREFIX``; the reference pipeline reads it (``prepared_items_step``). Two builds can differ (an
 eval's source can reorder its choices), so every region gets the bytes of one build. Build it with the cpu and
-lm_eval extras and HF_TOKEN::
+lm_eval extras; Iris forwards ``HF_TOKEN`` from the submitter's Rigging secrets directory or environment::
 
     uv run iris --cluster=cw-us-east-02a job run --extra=cpu --extra=lm_eval \\
-        -e HF_TOKEN "$HF_TOKEN" -- python -m experiments.datakit.decontam.items
+        -- python -m experiments.datakit.decontam.items
 """
 
 import dataclasses

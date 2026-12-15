@@ -14,6 +14,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 from fray.types import ANY_REGION, JobTags
+from fsspec.implementations.memory import MemoryFileSystem
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
@@ -23,16 +24,20 @@ from rigging.filesystem.storage_path import StoragePath
 from skyrlrecipe import RecipePatch
 from skyrlrecipe.documents import set_path
 
-from experiments.post_training import rl, rl_compose, rl_gate
+from experiments.post_training import rl, rl_compose, rl_gate, task_sets
 from experiments.post_training.mochi_rl import MOCHI
+from experiments.post_training.rl_compose import artifact_prefix
 from experiments.post_training.rl_measurements import read_run_inputs
 from experiments.post_training.rl_presets import BatchMix
 from experiments.post_training.rl_tests.fixtures import (
     SELECTION_IDENTITY,
     fake_s3,
     printed_status,
+    write_fixture_selection_manifest,
+    write_json,
     write_published_artifact,
 )
+from experiments.post_training.skyrl_test_support import selection_summary, write_training_families
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE
 from tests.rl.micro210_fixture import policy_fixture_reference
@@ -53,19 +58,6 @@ def plan(table, name, *options, version=None, sft_presets=None):
     return CliRunner().invoke(rl.command(table, argv=args, sft_presets=sft_presets), args)
 
 
-@pytest.mark.parametrize("cadence", [None, 2])
-def test_retention_schedules_checkpoint_and_evaluation_callbacks(selection, tmp_path, cadence):
-    preset = replace(MOCHI.by_name["train-long"], checkpoints="latest", checkpoint_every=cadence, export="none")
-    spec = rl_compose.run_spec(preset, name="periodic-retention", model_name=MOCHI.model)
-    path = tmp_path / "launch.yaml"
-    path.write_text(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
-    (config,) = rl_gate.compose_configs([str(path)])
-    checkpoint, evaluation = config["skyrl"]["trainer"]["callbacks"]
-    assert (checkpoint["type"], evaluation["type"]) == ("checkpoint", "evaluation")
-    assert checkpoint["save_steps"] == (cadence or preset.updates + 1)
-    assert not config["run"]["export_hf"]
-
-
 @pytest.mark.parametrize(
     ("changes", "error"),
     [
@@ -73,14 +65,12 @@ def test_retention_schedules_checkpoint_and_evaluation_callbacks(selection, tmp_
         ({"export": "none", "evaluations": ()}, "requires an evaluation"),
         ({"checkpoint_every": None}, 'checkpoints="best" requires checkpoint_every'),
         ({"checkpoints": "none", "export": "none"}, 'checkpoints="none" requires'),
-        ({"keep_every": 0}, "keep_every must be positive"),
     ],
     ids=[
         "export-mismatch",
         "best-without-evaluation",
         "best-without-cadence",
         "none-with-cadence",
-        "zero-keep-every",
     ],
 )
 def test_checkpoint_retention_refuses_incompatible_presets(changes, error):
@@ -139,6 +129,16 @@ def test_batch_mix_refuses_invalid_counts(selection, shares, error):
     preset = SNOWBALL.by_name["train-medium-agentic"]
     with pytest.raises((ValueError, click.BadParameter), match=error):
         rl_compose.run_spec(replace(preset, batch_mix=BatchMix(shares)), name="mix-test", tasks=selection)
+
+
+def test_batch_mix_refuses_published_family_with_no_training_rows(selection):
+    path = Path(selection.path()) / "summary.json"
+    summary = json.loads(path.read_text())
+    summary["training_family_counts"]["agentic"] = 0
+    path.write_text(json.dumps(summary))
+    preset = SNOWBALL.by_name["train-medium-agentic"]
+    with pytest.raises(click.BadParameter, match="training selection has"):
+        rl_compose.run_spec(preset, name="mix-test", tasks=selection)
 
 
 @pytest.mark.parametrize(
@@ -339,6 +339,114 @@ def test_resume_inherits_the_source_runs_initializer(
     )
 
 
+@pytest.mark.parametrize(("step", "has_data"), [(3, False), (5, True)], ids=["incomplete", "uncommitted"])
+def test_resume_rejects_steps_that_are_incomplete_or_past_the_commit_marker(
+    stored_checkpoint, tmp_path, monkeypatch, step, has_data
+):
+    preset = SNOWBALL.by_name["train-long"]
+    monkeypatch.setattr(rl_compose, "run_prefix", lambda _preset: str(tmp_path))
+    source = "checkpoints/previous@2026.11.19.1"
+    directory = stored_checkpoint.with_name(f"global_step_{step}")
+    directory.mkdir()
+    (directory / "trainer_state.pt").touch()
+    if has_data:
+        (directory / "data.pt").touch()
+    with pytest.raises(click.BadParameter, match=f"no committed native checkpoint for .*:{step}"):
+        rl_compose.recovery_checkpoint(f"{source}:{step}", preset=preset)
+
+
+def write_big_mochi_selections(preset, *bindings):
+    held_out = rl_compose.selection_artifact(preset.held_out_tasks)
+    for binding in bindings:
+        name = binding.partition("@")[0]
+        definition = json.loads((task_sets.TASK_SETS_DIRECTORY / f"{name}.json").read_text())
+        counts = definition["family_limits"]
+        target = StoragePath(rl_compose.selection_artifact(binding).path())
+        target.mkdirs()
+        summary = selection_summary(0)
+        summary.update(training_rows=sum(counts.values()), validation_rows=0, training_family_counts=counts)
+        summary["recipe"]["exclusions"] = [
+            {
+                "uri": str(StoragePath(held_out.path()) / "full_validation.parquet"),
+                "version": held_out.version,
+                "format": "task_spec",
+            }
+        ]
+        (target / "summary.json").write_text(json.dumps(summary))
+        write_training_families(target, counts)
+        write_fixture_selection_manifest(name, target)
+
+
+@pytest.mark.usefixtures("source_provenance")
+def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, tmp_path, monkeypatch):
+    preset = MOCHI.by_name["big-mochi"]
+    monkeypatch.setattr(rl_compose, "artifact_prefix", artifact_prefix)
+    monkeypatch.setenv("MARIN_TEMP_PREFIX", "s3://marin-us-east-02a")
+    monkeypatch.setattr(rl, "read_skyrl_attempt", lambda _path: None)
+    monkeypatch.setattr("rigging.filesystem.buckets._s3_filesystem", lambda *_: MemoryFileSystem())
+    marker = StoragePath(preset.model.step.path()) / MODEL_MANIFEST_FILENAME
+    fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
+    write_big_mochi_selections(preset, preset.tasks, task_sets.task_set_ref("big-mochi-pilot"))
+
+    prefix = "s3://marin-us-east-02a/marin"
+    steps = []
+    table = replace(MOCHI, presets=(replace(preset, then=lambda step: steps.append(step) or step),))
+    pilot_args = ("--tasks", "big-mochi-pilot", "--set", "trainer.max_steps=10")
+    for args in (pilot_args, (*pilot_args, "--racks", "3"), ()):
+        planned = plan(table, preset.name, *args)
+        assert planned.exit_code == 0, (planned.output, planned.exception)
+        assert printed_status(planned.stdout)["output"]["root"] == prefix
+    pilot, explicit_default, full = steps
+    assert pilot.name == explicit_default.name
+    assert pilot.name != full.name
+
+    run_output = f"{prefix}/{pilot.name}/{pilot.version}"
+    source_launch = yaml.safe_load(materialized_config(pilot, prefix).launch_config_yaml)
+    assert source_launch["artifacts"]["checkpoint_root"] == f"{run_output}/checkpoints"
+    assert source_launch["artifacts"]["export_root"] == f"{run_output}/exports"
+    source_trainer = source_launch["skyrl"]["trainer"]
+    assert source_trainer["policy"]["megatron_config"]["output_projection_chunk_size"] == 1024
+    assert source_trainer["rollout_buffer"]["groups_per_family"] == {
+        "calibforge": 6,
+        "if_calendar": 5,
+        "ifeval": 5,
+        "polaris": 8,
+        "reasoning_gym": 5,
+        "stem_mcqa_rima": 3,
+    }
+
+    checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
+    earlier = checkpoint.parent / "global_step_2"
+    earlier.mkdir()
+    for path in (earlier, checkpoint):
+        (path / "trainer_state.pt").touch()
+        (path / "data.pt").touch()
+
+    def stored_launch(path):
+        assert str(path) == run_output
+        return source_launch
+
+    monkeypatch.setattr(rl_compose, "read_skyrl_launch_config", stored_launch)
+    source = f"{pilot.name}@{pilot.version}"
+    planned = plan(table, preset.name, "--racks", "10", "--resume", f"{source}:2", *pilot_args)
+    assert planned.exit_code == 0, (planned.output, planned.exception)
+    lock_path = task_sets.TASK_SETS_DIRECTORY / "big-mochi-pilot.lock.json"
+    write_json(lock_path, {**json.loads(lock_path.read_text()), "version": "2026.12.12.1"})
+    write_big_mochi_selections(preset, task_sets.task_set_ref("big-mochi-pilot"))
+    planned = plan(table, preset.name, "--resume", source, *pilot_args)
+    assert planned.exit_code == 0, (planned.output, planned.exception)
+    scaled, relocked = steps[-2:]
+    scaled_launch = yaml.safe_load(materialized_config(scaled, prefix).launch_config_yaml)
+    relocked_launch = yaml.safe_load(materialized_config(relocked, prefix).launch_config_yaml)
+    assert scaled_launch["inputs"]["starting_checkpoint"]["uri"] == str(earlier)
+    assert relocked_launch["inputs"]["starting_checkpoint"]["uri"] == str(checkpoint)
+    assert scaled_launch["inputs"]["train_data"] == source_launch["inputs"]["train_data"]
+    assert relocked_launch["inputs"]["train_data"] != source_launch["inputs"]["train_data"]
+    scaled_trainer = scaled_launch["skyrl"]["trainer"]
+    assert scaled_trainer["placement"] == source_trainer["placement"]
+    assert scaled_trainer["policy"]["megatron_config"] == source_trainer["policy"]["megatron_config"]
+
+
 @pytest.mark.parametrize("source", (None, "same-root", "temporary"), ids=("fresh", "resume", "resume-temp-source"))
 def test_mochi_plan_refuses_an_incomplete_default_export(
     selection, stored_checkpoint, source, mochi_with_incomplete_default, tmp_path, monkeypatch
@@ -517,6 +625,8 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
             None,
         ),
         ("snowball", "train-long", ("--checkpoint-every", "3"), "fall on checkpoint steps", None),
+        ("mochi", "big-mochi", ("--racks", "4"), "--racks for big-mochi must be one of 3, 10", None),
+        ("snowball", "train-long", ("--racks", "3"), "train-long does not accept --racks", None),
         ("snowball", "train-long", ("--sft", "unknown", "--init", "model@1"), "--sft requires a fresh candidate", None),
         ("snowball", "train-long", ("--sft", "unknown", "--resume", "run@1"), "--sft requires a fresh candidate", None),
         ("snowball", "learning-medium", ("--checkpoints", "latest"), "owns its checkpoint policy", None),
@@ -578,7 +688,7 @@ def test_command_refusals(selection, table, name, options, error, mode, request,
     assert result.exit_code == 4 and error in result.output, (result.output, result.exception)
 
 
-def test_mochi_agentic_plan_collects_attempts_with_exports_disabled(selection, tmp_path, monkeypatch):
+def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
     model = MOCHI.by_name["train-medium-agentic"].model
     marker = StoragePath(model.step.path()) / MODEL_MANIFEST_FILENAME
     fake_s3(monkeypatch, str(marker).removeprefix("s3://"))
@@ -592,10 +702,4 @@ def test_mochi_agentic_plan_collects_attempts_with_exports_disabled(selection, t
     resolved = result.stdout.partition("\nResolved versions:\n")[2].split()
     (run,) = status["runs"]
     assert status["output"]["root"] == str(scratch)
-    assert status["run_options"]["export"] == "none"
     assert f"rl-data/task-health/attempts/by-run/{run['name']}@{run['version']}" in resolved
-    # The composed launch config turns the "none" export policy into export_hf=False.
-    experiment = rl.build_experiment(MOCHI.by_name["train-medium-agentic"], table=MOCHI, tasks=selection)
-    (step,) = experiment.runs
-    document = yaml.safe_load(materialized_config(step, str(scratch)).launch_config_yaml)
-    assert document["run"]["export_hf"] is False

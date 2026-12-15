@@ -61,7 +61,7 @@ from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, Ass
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from marinskyrl.runtime_options import RemoteJudgeSettings, shellbox_configs
-from skyrl_train.config.utils import generation_context_limit
+from skyrl_train.config.utils import DATASET_ROLLOUT_OVERRIDES, generation_context_limit
 from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
 from skyrl_gym.task_records import fold_grades, skipped_grade
 
@@ -445,6 +445,7 @@ class TaskRolloutWorker:
         judge_connection: JudgeConnection | None = None,
         task_health_export: str | None = None,
         archive: RolloutArchive | None = None,
+        dataset_overrides: Mapping[str, Mapping[str, int | float]] | None = None,
     ):
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
@@ -458,6 +459,7 @@ class TaskRolloutWorker:
         self.agents = agents
         self.task_health_export = task_health_export
         self.archive = archive
+        self.dataset_overrides = dataset_overrides or {}
         self.retry_wait = retry_wait
         self.retry = retry
         self.group_graders = group_graders
@@ -673,19 +675,35 @@ class TaskRolloutWorker:
 
     async def generate(self, request: TaskRequestBatch) -> list[TrainingRollout]:
         with self._active_request():
-            async with self._record_group(request, None) as group:
+            async with self._record_group(request, None) as (group, request):
                 return await self._generate(request, group)
 
     @asynccontextmanager
-    async def _record_group(self, request: TaskRequestBatch, group_id: str | None) -> AsyncIterator[_CompletedGroup]:
+    async def _record_group(
+        self, request: TaskRequestBatch, group_id: str | None
+    ) -> AsyncIterator[tuple[_CompletedGroup, TaskRequestBatch]]:
         metadata = request.batch_metadata or BatchMetadata(None, "train")
         sampling = get_sampling_params_for_backend(
             self.trajectory_runner_cfg.backend, self.trajectory_runner_cfg.sampling_params
         )
         sampling.update(request.sampling_params or {})
+        if self.dataset_overrides and request.rows:
+            limits_by_row = [dict(self.dataset_overrides.get(row.spec.task.source.dataset, {})) for row in request.rows]
+            caps = {limits.pop("max_tokens", sampling["max_tokens"]) for limits in limits_by_row}
+            if metadata.training_phase == "train":
+                if len(caps) > 1:
+                    raise ValueError("A training request must use one reply token limit")
+                sampling["max_tokens"] = caps.pop()
+            rows = tuple(
+                replace(row, spec=row.spec.model_copy(update={"limits": row.spec.limits.model_copy(update=limits)}))
+                if limits
+                else row
+                for row, limits in zip(request.rows, limits_by_row, strict=True)
+            )
+            request = replace(request, rows=rows, sampling_params=sampling)
         group = _CompletedGroup(metadata, sampling, group_id or metadata.rollout_group_id)
         try:
-            yield group
+            yield group, request
         except BaseException as error:
             try:
                 await self._write_group(group)
@@ -706,7 +724,7 @@ class TaskRolloutWorker:
             )
 
     async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
-        async with self._record_group(request, group_id) as group:
+        async with self._record_group(request, group_id) as (group, request):
             outputs = await self._generate(request, group)
             batch = await self.training_batch(request, outputs)
         if self.archive is not None:
@@ -846,4 +864,5 @@ class TaskRolloutWorkerSpec:
             judge_connection=judge,
             task_health_export=export_path if agents is not None else None,
             archive=RolloutArchive(export_path, str(runtime.attempt_id), runtime.get("run_id")),
+            dataset_overrides=OmegaConf.select(self.config, DATASET_ROLLOUT_OVERRIDES, default={}),
         )

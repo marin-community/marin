@@ -190,6 +190,20 @@ and reports resolved settings under `serving` after endpoint startup; `serving.e
 when startup did not produce an endpoint. Multi-node support and context capacity depend on the
 pinned vLLM version and model architecture and must be checked on the target hardware.
 
+## Serve a checkpoint without tokenizer files
+
+For an export without tokenizer files, pass a Hugging Face tokenizer to
+`marin-serve iris`. Append `@revision` to pin the tokenizer.
+
+```bash
+uv run marin-serve iris s3://my-bucket/export --gpu H100x8 \
+  --tokenizer 'org/tokenizer@<commit-sha>'
+```
+
+The tokenizer supplies the tool chat template unless `--chat-template` overrides it. Both backends
+accept it: `--backend levanter` converts the weights with the named tokenizer instead of expecting
+tokenizer files beside the checkpoint.
+
 ## Session routing for native vLLM DP
 
 `marin-serve local` and `marin-serve iris` accept `--session-router`. With prefix caching enabled,
@@ -227,9 +241,9 @@ TPU data parallelism:
   `vllm-router` as on GPU.
 - Large models (such as Snowball 67B on `v5p-8`) need `--memory 400g` and `--wait-timeout 3600`.
   With the `64g` default, the ranks can run out of memory while they load weights at the same time.
-- Pass an HF repo ID, not a `gs://` or `s3://` URI. With a URI, the ranks race to rewrite the same
-  `tokenizer.json`. If you need a URI, also pass
-  `--vllm-arg=--tokenizer=<HF repo>` and `--vllm-arg=--tokenizer-revision=<sha>`.
+- Prefer an HF repo ID for weights. For `gs://` or `s3://` weights,
+  [pass a separate tokenizer](#serve-a-checkpoint-without-tokenizer-files) to avoid ranks
+  racing to rewrite the same `tokenizer.json`.
 - `LMCache` does not work on TPU. Use `TPUOffloadConnector` for host-RAM prefix caching.
 
 Capability URLs (`https://iris.oa.dev/proxy/t/<token>/serve.<name>/...`) pass `X-Session-ID`
