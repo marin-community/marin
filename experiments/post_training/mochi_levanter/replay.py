@@ -31,7 +31,7 @@ class PackedBatch(NamedTuple):
     score_old_logprobs: np.ndarray | None = None
 
     def require_replay_routes(self) -> None:
-        """A missing layer makes the model use native routing for the entire token."""
+        """Require captured experts for every layer of each scored action."""
         if self.replay_experts is None or not self.replay_experts.any(axis=-1)[self.loss_mask > 0].all():
             raise ValueError("Missing expert routes at a trainable position")
 

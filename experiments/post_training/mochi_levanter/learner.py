@@ -189,11 +189,17 @@ def _reload_after_backward(host_tree, grad_norm: jax.Array):
     return _tree_to_memory_kind(ready, "device")
 
 
+def loss_totals(mask: jax.Array) -> tuple[jax.Array, jax.Array]:
+    """Return the normalization weight and exact count of scored actions."""
+    # Fractional weights affect normalization. FP32 cannot represent every count above 2**24.
+    return jnp.sum(mask, dtype=jnp.float32), jnp.count_nonzero(mask > 0)
+
+
 def batch_gradients(weights: Transformer, batch: PackedBatch, config: LearnerConfig, *, monitor: bool = False):
     """Return token-mean gradients and named metrics for diagnostics and the donated update."""
     if not weights.config.report_capacity_overflow:
         raise ValueError("The Mochi learner requires report_capacity_overflow to detect dropped assignments")
-    denominator = jnp.sum(batch.loss_mask, dtype=jnp.float32)
+    denominator, loss_tokens = loss_totals(batch.loss_mask)
 
     def gradients(microbatch):
         def loss(params):
@@ -247,7 +253,7 @@ def batch_gradients(weights: Transformer, batch: PackedBatch, config: LearnerCon
         loss = values.sum()
         drops = overflow.sum(axis=0)
 
-    metrics = {"grad_norm": optax.global_norm(grads), "loss": loss, "dropped": drops, "loss_tokens": denominator}
+    metrics = {"grad_norm": optax.global_norm(grads), "loss": loss, "dropped": drops, "loss_tokens": loss_tokens}
     if statistics is not None:
         actions, entropy_sums, replayed = statistics
         metrics["replayed_tokens"] = replayed.sum()
