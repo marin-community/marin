@@ -24,7 +24,7 @@ from shellbox.machine import (
 from shellbox.requirements import MachineRuntimeSpec, machine_spec
 from shellbox.users import with_user
 from taskcompendium.models import EnvironmentRequirements
-from taskcompendium.runtime.environment import resolve_host_environment, setup_commands
+from taskcompendium.runtime.environment import resolve_host_environment, solver_setup_commands
 
 from rolloutengine.cleanup import _Cleanup
 
@@ -103,7 +103,7 @@ async def _prepare_machine(
         machine = await owned.enter_async_context(_attempt_machine(machines, spec, runtime, cleanup))
         for resource in resources:
             await machine.upload_resource(resource)
-        for command in setup_commands(requirements, spec, timeout=runtime.startup_timeout):
+        for command in solver_setup_commands(requirements, spec, timeout=runtime.startup_timeout):
             result = await machine.run(command)
             if result.reason == ExitReason.TIMED_OUT:
                 raise MachineSetupTimeout(command.argv[-1], result)

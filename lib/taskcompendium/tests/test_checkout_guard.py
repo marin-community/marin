@@ -13,7 +13,7 @@ from shellbox.machine import CommandSemantics, HostImage, MachineSpec
 
 from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.checkout_guard import checkout_leak_check_command
-from taskcompendium.runtime.environment import setup_commands
+from taskcompendium.runtime.environment import solver_setup_commands
 
 
 @dataclass(frozen=True)
@@ -36,7 +36,15 @@ def _run_guard(workdir: Path) -> subprocess.CompletedProcess[str]:
 def _make_clean_checkout(upstream: UpstreamRepo, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     _git("init", "-q", cwd=dest)
-    _git("fetch", "-q", "--no-write-fetch-head", "--no-recurse-submodules", upstream.path.as_uri(), f"{upstream.base}:refs/heads/base", cwd=dest)
+    _git(
+        "fetch",
+        "-q",
+        "--no-write-fetch-head",
+        "--no-recurse-submodules",
+        upstream.path.as_uri(),
+        f"{upstream.base}:refs/heads/base",
+        cwd=dest,
+    )
     _git("checkout", "-q", "--detach", upstream.base, cwd=dest)
 
 
@@ -143,7 +151,7 @@ def test_setup_commands_enforces_guard_even_without_task_setup_scripts(
     spec = MachineSpec(source=HostImage(), workdir=str(baked))
     results = [
         subprocess.run(cmd.argv, cwd=cmd.cwd, capture_output=True, text=True, timeout=cmd.timeout)
-        for cmd in setup_commands(requirements, spec, timeout=30)
+        for cmd in solver_setup_commands(requirements, spec, timeout=30)
     ]
     assert len(results) == 1
     assert results[0].returncode != 0

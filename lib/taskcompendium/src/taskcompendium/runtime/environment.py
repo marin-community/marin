@@ -44,10 +44,21 @@ def setup_commands(
     timeout: float | None,
     env: dict[str, str] | None = None,
 ) -> Iterator[Command]:
-    """Build setup commands in the machine workspace with its setup identity, followed by a Git leak check."""
+    """Build setup commands in the machine workspace with its setup identity."""
     user = setup_user(spec)
     for script in requirements.setup_commands:
         yield Command(task_shell(script), cwd=spec.workdir or None, env=env or {}, timeout=timeout, user=user)
+
+
+def solver_setup_commands(
+    requirements: EnvironmentRequirements,
+    spec: MachineSpec,
+    *,
+    timeout: float | None,
+    env: dict[str, str] | None = None,
+) -> Iterator[Command]:
+    """Build solver machine setup commands followed by the fail-closed Git checkout leak check."""
+    yield from setup_commands(requirements, spec, timeout=timeout, env=env)
     yield checkout_leak_check_command(spec, timeout=timeout, env=env)
 
 

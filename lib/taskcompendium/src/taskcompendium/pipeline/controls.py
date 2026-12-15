@@ -63,7 +63,7 @@ from taskcompendium.pipeline.models import (
     WorkspaceFiles,
 )
 from taskcompendium.pipeline.verification import answer_event, control_result
-from taskcompendium.runtime.environment import resolve_host_environment, setup_commands
+from taskcompendium.runtime.environment import resolve_host_environment, solver_setup_commands
 from taskcompendium.runtime.grading import (
     grade_empty_in_agent_machine,
     grade_in_agent_machine,
@@ -418,7 +418,7 @@ async def _open_task_machine(
             for resource in resources:
                 await machine.upload_resource(resource)
         commands = [Command(("mkdir", "-p", workspace), timeout=ORACLE_TIMEOUT)] if workspace else []
-        commands.extend(setup_commands(environment, request, timeout=ORACLE_TIMEOUT))
+        commands.extend(solver_setup_commands(environment, request, timeout=ORACLE_TIMEOUT))
         for step in commands:
             result = await machine.run(step)
             if result.reason is ExitReason.EXITED and result.exit_code == 0:

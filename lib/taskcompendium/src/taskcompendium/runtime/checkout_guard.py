@@ -9,7 +9,9 @@ from collections.abc import Iterable, Mapping
 from shellbox.machine import Command, MachineSpec
 from shellbox.users import setup_user
 
-DEFAULT_CHECKOUT_DIR = "/testbed"
+# Image-baked SWE repositories commonly live at /testbed even when spec.workdir is unset.
+SWE_CHECKOUT_DIR = "/testbed"
+CHECKOUT_GUARD_NAME = "taskcompendium-checkout-guard"
 
 _CHECK_DIR_FUNCTION = """\
 check_repo() {
@@ -81,10 +83,10 @@ def checkout_leak_check_command(
     env: Mapping[str, str] | None = None,
 ) -> Command:
     """Build the post-setup Command that verifies `/testbed` and the machine workdir have no leaked Git state."""
-    directories = (DEFAULT_CHECKOUT_DIR, *(d for d in (spec.workdir,) if d))
+    directories = (SWE_CHECKOUT_DIR, *(d for d in (spec.workdir,) if d))
     script = checkout_leak_check_script(directories)
     return Command(
-        ("/bin/sh", "-c", script),
+        ("/bin/sh", "-c", script, CHECKOUT_GUARD_NAME),
         cwd=spec.workdir or None,
         env=dict(env) if env else {},
         timeout=timeout,
