@@ -133,7 +133,9 @@ def _outside_braces(text: str) -> str:
     return "".join(result)
 
 
-def _unwrap_bold_answer(text: str) -> str:
+def unwrap_bold_answer(text: str) -> str:
+    """The text inside one ``**`` or ``__`` pair that encloses the whole stripped text, with an optional final
+    period after it, or else the stripped text."""
     value = text.strip()
     bold = _BOLD_ANSWER.fullmatch(value)
     return bold["value"].strip() if bold else value
@@ -151,7 +153,7 @@ def _last_explicit_claim(text: str) -> re.Match[str] | None:
 
 def final_math_claim(line: str) -> str:
     """Read a labelled claim, counting reply, or bare expression from the final line."""
-    line = _unwrap_bold_answer(line)
+    line = unwrap_bold_answer(line)
     outside = _outside_braces(line)
     if claim := _last_explicit_claim(outside):
         if marker := claim["claim_bold"]:
@@ -171,7 +173,7 @@ def final_math_claim(line: str) -> str:
     elif counting := _COUNTING_ANSWER.fullmatch(outside.removesuffix(".")):
         line = line[counting.start(1) : counting.end(1)]
 
-    return _unwrap_bold_answer(line).removesuffix(".").rstrip()
+    return unwrap_bold_answer(line).removesuffix(".").rstrip()
 
 
 def collapse_whitespace(text: str) -> str:
@@ -182,8 +184,8 @@ def collapse_whitespace(text: str) -> str:
 def strip_math_delimiters(text: str) -> str:
     """Remove the LaTeX math delimiters that wrap the whole expression, however many layers deep.
 
-    ``$...$`` and ``$$...$$`` are only stripped when the text holds exactly that one pair, so an
-    expression such as ``$a$ + $b$`` is left alone.
+    A pair is only stripped when it is the one pair in the text, so expressions such as ``$a$ + $b$``
+    and ``\\(a\\) and \\(b\\)`` are left alone.
     """
     value = text.strip()
     changed = True
@@ -195,7 +197,10 @@ def strip_math_delimiters(text: str) -> str:
             if not (value.startswith(left) and value.endswith(right)):
                 continue
             content = value[len(left) : -len(right)]
-            if left.startswith("$") and _DOLLAR_CONTENT.fullmatch(content) is None:
+            if left.startswith("$"):
+                if _DOLLAR_CONTENT.fullmatch(content) is None:
+                    continue
+            elif left in content or right in content:
                 continue
             value = content.strip()
             changed = True

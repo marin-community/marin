@@ -53,7 +53,10 @@ from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
 SET_TYPES = frozenset({MathType.SET, MathType.INTERVAL})
 
 CLOSERS = {"(": ")", "[": "]", "{": "}"}
-SIZE_COMMANDS = ("\\left", "\\right", "\\big", "\\Big", "\\bigg", "\\Bigg")
+STRETCH_COMMANDS = ("\\left", "\\right")
+DELIMITER_SIZE = re.compile(r"\\(?:big|Big|bigg|Bigg)[lrm]?(?![A-Za-z])")
+"""A fixed delimiter size such as ``\\Big(`` or ``\\bigl[``. The size is presentation only, and the
+LaTeX parser rejects it, so a parse removes it first. Operators such as ``\\bigcup`` keep their name."""
 MATH_VERIFIER_DEADLINE = "math_verifier_deadline"
 MATH_DEADLINE_REFERENCE_PARSE = "reference_parse"
 MATH_DEADLINE_CANDIDATE_PARSE = "candidate_parse"
@@ -179,7 +182,8 @@ def _math_verify_parse(text: str, extraction_config: Sequence[object] | None = N
 
 def _prepare_math_latex(text: str) -> str:
     # Keep the full integer argument when the LaTeX normalizer repairs adjacent operators.
-    return UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, strip_math_delimiters(text))
+    value = DELIMITER_SIZE.sub("", strip_math_delimiters(text))
+    return UNBRACED_LOG_INTEGER.sub(BRACED_LOG_INTEGER, value)
 
 
 def _parse(text: str, strip_units: bool) -> list:
@@ -197,7 +201,12 @@ def _parse(text: str, strip_units: bool) -> list:
         extraction_config=extraction_config,
         parsing_timeout=timeout,
         raise_on_error=True,
-    ) or _math_verify_parse(text, extraction_config=extraction_config, parsing_timeout=timeout, raise_on_error=True)
+    ) or _math_verify_parse(
+        DELIMITER_SIZE.sub("", text),
+        extraction_config=extraction_config,
+        parsing_timeout=timeout,
+        raise_on_error=True,
+    )
 
 
 def _parse_whole_expression(text: str, *, strip_units: bool = True) -> tuple[list, bool]:
@@ -514,8 +523,8 @@ def _split_members(text: str) -> list[str]:
     character: ``[1, 2], [3, 4]`` keeps both bracketed members, and ``(1,2),(3,4)`` keeps both
     parenthesized pairs.
     """
-    value = strip_math_delimiters(text)
-    for command in SIZE_COMMANDS:
+    value = DELIMITER_SIZE.sub("", strip_math_delimiters(text))
+    for command in STRETCH_COMMANDS:
         value = value.replace(command, "")
     value = value.strip()
     spans, first_close = _scan_brackets(value)

@@ -31,18 +31,24 @@ def _enforcing_auth() -> ControllerAuth:
     )
 
 
-def _run_request(profile: int = job_pb2.CONTAINER_PROFILE_DEFAULT) -> job_pb2.RunTaskRequest:
-    return job_pb2.RunTaskRequest(task_id=_JOB.task(0).to_wire(), container_profile=profile)
+def _run_request(profile: int = job_pb2.CONTAINER_PROFILE_DEFAULT, attempt_uid: str = "") -> job_pb2.RunTaskRequest:
+    return job_pb2.RunTaskRequest(task_id=_JOB.task(0).to_wire(), container_profile=profile, attempt_uid=attempt_uid)
 
 
-def test_task_token_authenticates_as_the_job_owner_without_admin():
+@pytest.mark.parametrize(("attempt_uid", "bound_attempt"), [("attempt-7", "attempt-7"), ("", None)])
+def test_task_token_authenticates_as_the_job_owner_without_admin(attempt_uid, bound_attempt):
     auth = _enforcing_auth()
     assert auth.jwt_manager is not None
 
-    stamped = with_task_token(_run_request(), _JOB, auth)
+    stamped = with_task_token(_run_request(attempt_uid=attempt_uid), _JOB, auth)
 
     identity = auth.jwt_manager.verify(stamped.task_token)
-    assert (identity.user_id, identity.role, identity.job_id) == ("alice", "task", _JOB.to_wire())
+    assert (identity.user_id, identity.role, identity.job_id, identity.attempt_uid) == (
+        "alice",
+        "task",
+        _JOB.to_wire(),
+        bound_attempt,
+    )
 
 
 @pytest.mark.parametrize(

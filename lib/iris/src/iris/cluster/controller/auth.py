@@ -37,6 +37,8 @@ from enum import StrEnum
 from urllib.parse import unquote
 
 from rigging.auth import RefreshingTokenProvider, TokenProvider
+from rigging.openbao import OPENBAO_AUDIENCE, OPENBAO_TASK_JWT_TTL_SECONDS, TASK_SECRETS_ROLE
+from rigging.openbao_secrets import validate_openbao_user_segment
 from rigging.server_auth import (
     ANONYMOUS_ADMIN,
     IAP_ISSUER,
@@ -158,6 +160,9 @@ FEDERATION_TOKEN_TTL_SECONDS = 300  # 5 minutes
 FINELOG_AUDIENCE = "finelog"
 FINELOG_TOKEN_TTL_SECONDS = 3600  # 1 hour
 FINELOG_TOKEN_REFRESH_MARGIN_SECONDS = 600  # 10 minutes
+# OpenBao task-secrets plane constants (OPENBAO_AUDIENCE, TASK_SECRETS_ROLE,
+# OPENBAO_TASK_JWT_TTL_SECONDS) are imported from rigging.openbao and kept strictly
+# OUT of CONTROL_PLANE_AUDIENCES so they have zero Iris RPC authority.
 
 
 class NativeProxyAuthMode(StrEnum):
@@ -218,15 +223,20 @@ class NativeProxyIdentityAuthenticator:
         role = payload.get("role")
         audience = payload.get("audience")
         job_id = payload.get("job_id")
+        attempt_uid = payload.get("attempt_uid")
         if not isinstance(user_id, str) or not user_id or not isinstance(role, str) or not role:
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         if audience is not None and not isinstance(audience, str):
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         if job_id is not None and not isinstance(job_id, str):
             return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
+        if attempt_uid is not None and not isinstance(attempt_uid, str):
+            return AuthOutcome(AuthDecision.REJECTED, reason=INVALID_VERIFIED_IDENTITY_REASON)
         return AuthOutcome(
             AuthDecision.AUTHENTICATED,
-            identity=VerifiedIdentity(user_id=user_id, role=role, audience=audience, job_id=job_id),
+            identity=VerifiedIdentity(
+                user_id=user_id, role=role, audience=audience, job_id=job_id, attempt_uid=attempt_uid
+            ),
         )
 
 
@@ -300,19 +310,24 @@ class JwtTokenManager:
             ttl_seconds=ttl_seconds,
         )
 
-    def create_task_token(self, job_id: JobName) -> str:
+    def create_task_token(self, job_id: JobName, attempt_uid: str | None) -> str:
         """Mint the control-plane token a task of ``job_id`` presents as its owner.
 
         The ``job_id`` claim binds the token to ``job_id``, so the controller lets
         it pass the parent's elevated band or profile only to ``job_id``'s children.
+        An ``attempt_uid`` claim binds the token to one attempt, which a later job
+        of the same name cannot reuse.
         """
+        claims = {
+            "sub": job_id.user,
+            "role": TASK_ROLE,
+            "jti": f"iris_task_{secrets.token_urlsafe(8)}",
+            "job_id": job_id.to_wire(),
+        }
+        if attempt_uid is not None:
+            claims["attempt_uid"] = attempt_uid
         return self._signer.mint(
-            {
-                "sub": job_id.user,
-                "role": TASK_ROLE,
-                "jti": f"iris_task_{secrets.token_urlsafe(8)}",
-                "job_id": job_id.to_wire(),
-            },
+            claims,
             audience=CONTROL_PLANE_AUDIENCE,
             ttl_seconds=TASK_TOKEN_TTL_SECONDS,
         )
@@ -362,6 +377,32 @@ class JwtTokenManager:
             ttl_seconds=ttl_seconds,
         )
 
+    def create_openbao_task_token(
+        self,
+        user_id: str,
+        job_id: JobName,
+        *,
+        secret_groups: Sequence[str] = (),
+    ) -> str:
+        """Mint a 5-minute EdDSA JWT for OpenBao task secret login (``aud="openbao"``).
+
+        The ``aud="openbao"`` audience is kept outside :data:`CONTROL_PLANE_AUDIENCES`,
+        so this token carries zero Iris RPC authority. OpenBao binds ``sub`` to
+        ``secret/tasks/users/<email>/*`` and ``secret_groups`` to external team groups.
+        """
+        validated_user = validate_openbao_user_segment(user_id)
+        return self._signer.mint(
+            {
+                "sub": validated_user,
+                "role": TASK_SECRETS_ROLE,
+                "job_id": job_id.to_wire(),
+                "secret_groups": list(secret_groups),
+                "jti": f"iris_bao_{secrets.token_urlsafe(8)}",
+            },
+            audience=OPENBAO_AUDIENCE,
+            ttl_seconds=OPENBAO_TASK_JWT_TTL_SECONDS,
+        )
+
     def verify(self, token: str) -> VerifiedIdentity:
         """Verify a control-plane token and apply the aud↔scope policy.
 
@@ -393,6 +434,7 @@ class JwtTokenManager:
             role=claims.claims.get("role", "user"),
             audience=endpoint,
             job_id=None if is_proxy_scope else claims.claims.get("job_id"),
+            attempt_uid=None if is_proxy_scope else claims.claims.get("attempt_uid"),
         )
 
 
@@ -556,6 +598,9 @@ class ControllerAuth:
     cf_access_config: CfAccessAuthConfig | None = None
     federation_keys: dict[str, str] = dataclasses.field(default_factory=dict)
     storage_credentials_broker: StorageCredentialsBrokerConfig | None = None
+    openbao_api_addr: str = ""
+    cluster_name: str = ""
+    secret_group_members: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
 
     @property
     def worker_token(self) -> str | None:
@@ -706,6 +751,12 @@ def create_controller_auth(
     federation_verifier = FederationTokenVerifier(federation_peers) if federation_peers else None
     allowed_submitters = tuple(auth_config.allowed_submitters) if auth_config is not None else ()
     storage_credentials_broker = auth_config.storage_credentials_broker if auth_config is not None else None
+    openbao_api_addr = auth_config.openbao_api_addr if auth_config is not None else ""
+    secret_group_members = (
+        {group: tuple(members) for group, members in auth_config.secret_group_members.items()}
+        if auth_config is not None
+        else {}
+    )
     request_verifier: TokenVerifier = (
         _ControlPlaneOrFederationVerifier(jwt_mgr, federation_verifier) if federation_verifier is not None else jwt_mgr
     )
@@ -723,6 +774,9 @@ def create_controller_auth(
             allowed_submitters=allowed_submitters,
             federation_keys=federation_peers,
             storage_credentials_broker=storage_credentials_broker,
+            openbao_api_addr=openbao_api_addr,
+            cluster_name=cluster_name,
+            secret_group_members=secret_group_members,
         )
 
     provider = auth_config.provider_kind() or CIDR_PROVIDER
@@ -803,6 +857,9 @@ def create_controller_auth(
         cf_access_config=auth_config.cf_access if provider == "cf_access" else None,
         federation_keys=federation_peers,
         storage_credentials_broker=storage_credentials_broker,
+        openbao_api_addr=openbao_api_addr,
+        cluster_name=cluster_name,
+        secret_group_members=secret_group_members,
     )
 
 
