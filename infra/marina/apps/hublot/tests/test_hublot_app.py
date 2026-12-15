@@ -352,7 +352,10 @@ def test_live_poll_finds_late_trials_without_advancing_the_clock(api: TestClient
         ]
     )
     telemetry.flush(timeout=10)
-    opened = api.get("/run", params={"run": run, "overview": True}).json()
+    # A live record can follow an archive whose highest Finelog sequence is negative.
+    migrated = {"run": run, "overview": True, "after_seq": "-4000000000000000000"}
+    opened = api.get("/run", params=migrated).json()
+    assert opened["appended"] == opened["observations"] == 3
     assert opened["activity"] is None
     poll = {"run": run, "after_seq": opened["cursor"], "overview": True}
     assert api.get("/run", params=poll).json()["appended"] == 0
@@ -974,6 +977,8 @@ def test_dense_timeline_keeps_all_phases_across_cursors(
     params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": RUN_END + 1}
     assert api.get("/window", params=params).status_code == 422
     page_params = {**params, "view": "phases"}
+    # Migrated phase pages use the same signed cursor as live polls.
+    page_params["phase_cursor"] = f"{params['from']}:-4000000000000000000"
     seen_cursors: set[str] = set()
     seen_phases: set[int] = set()
     while True:

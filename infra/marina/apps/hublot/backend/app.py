@@ -76,6 +76,9 @@ INDEX_WAIT = 20
 MAX_ROLLOUT_ID_LENGTH = 1024
 MAX_ROLLOUT_PAGE_SIZE = 100
 MAX_SAFE_INTEGER = 2**53 - 1
+# Finelog reserves negative sequence numbers for migrated telemetry.
+MIN_SEQ = -(2**63)
+MAX_SEQ = 2**63 - 1
 SUMMARY_SCAN_MS = 4 * 60 * MINUTE_MS
 BACKGROUND_SUMMARY_SCAN_MS = 60 * MINUTE_MS
 INFERENCE_TAB_FIRST_PAGE_MS = 20 * MINUTE_MS
@@ -357,10 +360,13 @@ def _read_timeout() -> RunError:
 
 
 def _phase_cursor(value: str, visible: Window) -> tuple[int, int]:
-    match = re.fullmatch(r"([0-9]{13}):([0-9]{1,19})", value)
+    match = re.fullmatch(r"([0-9]{13}):(-?[0-9]{1,19})", value)
     if match:
         timestamp, seq = map(int, match.groups())
-        if visible.start - COUNTER_MARGIN_MS <= timestamp < visible.end + SPAN_LOOKAHEAD_MS:
+        if (
+            MIN_SEQ <= seq <= MAX_SEQ
+            and visible.start - COUNTER_MARGIN_MS <= timestamp < visible.end + SPAN_LOOKAHEAD_MS
+        ):
             return timestamp, seq
     raise RunError(400, "Use Hublot's next phase cursor to continue reading the timeline.")
 
@@ -711,7 +717,7 @@ def hublot_api(
 
     @api.get("/run")
     def get_run(
-        run: str = "", date: str | None = None, after_seq: int = Query(0, ge=0, le=2**64 - 1), overview: bool = False
+        run: str = "", date: str | None = None, after_seq: int = Query(0, ge=MIN_SEQ, le=MAX_SEQ), overview: bool = False
     ) -> JSONResponse:
         run = _validated_run_lookup(run)
         search = _search_window(date)

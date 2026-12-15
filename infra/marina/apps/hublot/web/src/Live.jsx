@@ -34,7 +34,7 @@ export function usePoll(key, delay, read, immediate = false) {
 
 function Activity({ sample, now }) {
   if (sample?.unavailable) return <span role="alert">Worker check failed</span>;
-  if (!sample) return <span title="No recent worker snapshots. Older runs do not report unfinished responses.">Active responses unknown</span>;
+  if (!sample) return <span title="No worker snapshot in the last five minutes. This run may not report unfinished responses.">Active responses unknown</span>;
   const { timestamp_ms: time, workers, reporting, families } = sample;
   if (now - time > 60_000 || time > now + 15_000) {
     return <span className="activity-warning" title={utc(time)}>Stale worker snapshot · {clock.format(time)}</span>;
@@ -55,7 +55,7 @@ function Activity({ sample, now }) {
           <td>{family}</td><td>{number.format(count)}</td><td>{elapsed(oldest_ms, 0)}</td>
         </tr>)}</tbody>
       </table>
-      <p>At {clock.format(time)} across {workers} workers. Includes queueing, retries and individual grading.</p>
+      <p>At {clock.format(time)} across {workers} workers. Includes training and evaluation, from queueing through retries and individual grading.</p>
     </div>
   </details>;
 }
