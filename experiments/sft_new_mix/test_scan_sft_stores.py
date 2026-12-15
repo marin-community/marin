@@ -50,11 +50,11 @@ def _write_store(cache_path, conversations: list[str]) -> SftStore:
     return SftStore(str(cache_path), "tokenizer", max_length=8, packed_sequences=1)
 
 
-def _scan(tmp_path, stores: dict[str, SftStore]) -> str:
-    """Scan ``stores`` against ``REFERENCE`` and return the directory of the collected scan."""
-    pq.write_table(pa.Table.from_pylist(REFERENCE), tmp_path / "reference.parquet")
+def _scan(tmp_path, stores: dict[str, SftStore], reference: list[dict[str, str]] = REFERENCE) -> str:
+    """Scan ``stores`` against ``reference`` and return the directory of the collected scan."""
+    pq.write_table(pa.Table.from_pylist(reference), tmp_path / "reference.parquet")
     index = str(tmp_path / "index.npz")
-    write_index(build_index(REFERENCE), index)
+    write_index(build_index(reference), index)
     chunks = all_chunks(stores)
     scan_chunks(chunks, index, "tokenizer", str(tmp_path / "chunks"), workers=0, worker_ram="1g")
     collect(chunks, str(tmp_path / "chunks"), str(tmp_path / "scan"))
@@ -103,3 +103,36 @@ def test_drop_list_keeps_earlier_rows_of_unchanged_stores_only(tmp_path):
     added = {"kept": kept, "rebuilt": rebuilt, "added": replace(kept, cache_path="added-build")}
     with pytest.raises(ValueError, match="not finished"):
         write_drop_list(scan, reference, added, earlier, str(tmp_path / "drop"))
+
+
+def test_drop_list_verifies_a_copy_that_follows_an_earlier_match_by_more_than_a_snippet(tmp_path, monkeypatch):
+    monkeypatch.setattr(scan_sft_stores, "SNIPPET_CHARS", 1_000)
+    later_item = " ".join(VOCABULARY[330:390])
+    reference = [*REFERENCE, {"id": "later", "eval": "bench", "text": later_item}]
+    filler = " ".join(VOCABULARY[:40] * 5)
+    # Half of one eval item, then text longer than a snippet, then a whole copy of another.
+    conversation = f"{' '.join(VOCABULARY[100:130])} {filler} {later_item}"
+    stores = {"long": _write_store(tmp_path / "long", [conversation])}
+    scan = _scan(tmp_path, stores, reference)
+
+    write_drop_list(scan, str(tmp_path / "reference.parquet"), stores, None, str(tmp_path / "drop"))
+
+    assert sorted(pq.read_table(tmp_path / "drop")["record"].to_pylist()) == ["item", "later"]
+
+
+def test_rescan_into_the_same_directory_reads_only_the_current_store_build_and_index(tmp_path):
+    reference = str(tmp_path / "reference.parquet")
+    copied = {"store": _write_store(tmp_path / "first-build", [EVAL_ITEM])}
+    _scan(tmp_path, copied)
+    # The rebuilt store has the same name, shard and row positions but no eval text.
+    clean = {"store": _write_store(tmp_path / "second-build", [" ".join(VOCABULARY[:60])])}
+
+    write_drop_list(_scan(tmp_path, clean), reference, clean, None, str(tmp_path / "drop"))
+
+    assert _drop_positions(tmp_path / "drop") == []
+
+    # A chunk written with another index is scanned again rather than reused.
+    wider = [*REFERENCE, {"id": "other", "eval": "bench", "text": " ".join(VOCABULARY[:60])}]
+    write_drop_list(_scan(tmp_path, clean, wider), reference, clean, None, str(tmp_path / "drop"))
+
+    assert _drop_positions(tmp_path / "drop") == [("store", 0)]

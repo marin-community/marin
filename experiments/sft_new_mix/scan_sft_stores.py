@@ -36,6 +36,7 @@ import os
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 import pyarrow as pa
@@ -64,7 +65,7 @@ SHARED_RECORDS = 3
 MIN_SHARE = 0.1
 """Smallest share of a record's n-grams for a (row, record) pair to be written."""
 STRONG_SHARE = 0.3
-"""Share from which a row is kept with a text snippet and its pair is checked as a copy."""
+"""Share from which a pair is kept with a text snippet and checked as a copy."""
 STRONG_MATCHED = 2
 """Smallest count of shared n-grams for a pair to be checked as a copy."""
 LONG_RUN_WORDS = 20
@@ -145,6 +146,15 @@ class ReferenceIndex:
     record_ids: tuple[str, ...]
     record_evals: tuple[str, ...]
 
+    @cached_property
+    def digest(self) -> str:
+        """A content hash of the index, which binds scanned chunks to the index that scanned them."""
+        content = hashlib.blake2b(digest_size=16)
+        for array in (self.hashes, self.starts, self.records, self.record_ngrams):
+            content.update(np.ascontiguousarray(array).tobytes())
+        content.update(json.dumps([self.record_ids, self.record_evals]).encode())
+        return content.hexdigest()
+
 
 def build_index(rows: list[dict[str, str]]) -> ReferenceIndex:
     per_record = [np.unique(ngram_hashes(row["text"])) for row in rows]
@@ -203,31 +213,43 @@ class RecordMatch:
     record: int
     matched: int
     share: float
+    positions: np.ndarray
+    """The row's n-gram positions that hold one of the record's n-grams, in text order."""
+
+    @property
+    def strong(self) -> bool:
+        return self.share >= STRONG_SHARE and self.matched >= STRONG_MATCHED
 
 
-def match_records(hashes: np.ndarray, index: ReferenceIndex) -> tuple[list[RecordMatch], np.ndarray]:
-    """Records holding at least ``MIN_SHARE`` of their n-grams in a row, and the row's matching positions."""
+def match_records(hashes: np.ndarray, index: ReferenceIndex) -> list[RecordMatch]:
+    """Records holding at least ``MIN_SHARE`` of their n-grams in a row."""
     if not len(hashes):
-        return [], np.zeros(0, dtype=np.int64)
+        return []
     slots = np.minimum(np.searchsorted(index.hashes, hashes), len(index.hashes) - 1)
     positions = np.flatnonzero(index.hashes[slots] == hashes)
     if not len(positions):
-        return [], positions
-    counts: collections.Counter[int] = collections.Counter()
+        return []
+    record_slots: dict[int, list[int]] = collections.defaultdict(list)
     for slot in np.unique(slots[positions]).tolist():
-        counts.update(index.records[index.starts[slot] : index.starts[slot + 1]].tolist())
-    matches = [
-        RecordMatch(record, matched, matched / int(index.record_ngrams[record]))
-        for record, matched in counts.items()
-        if matched >= MIN_SHARE * index.record_ngrams[record]
+        for record in index.records[index.starts[slot] : index.starts[slot + 1]].tolist():
+            record_slots[record].append(slot)
+    return [
+        RecordMatch(
+            record,
+            len(owned),
+            len(owned) / int(index.record_ngrams[record]),
+            positions[np.isin(slots[positions], owned)],
+        )
+        for record, owned in record_slots.items()
+        if len(owned) >= MIN_SHARE * index.record_ngrams[record]
     ]
-    return matches, positions
 
 
 def snippet(text: str, positions: np.ndarray) -> str:
-    """The text spanning the first matched n-gram onward, cut to ``SNIPPET_CHARS``."""
-    spans = [m.span() for m in WORD.finditer(text.lower())]
-    start = max(0, spans[int(positions[0])][0] - 500)
+    """The ``SNIPPET_CHARS`` of text that hold the most of ``positions``, from 500 characters before the first."""
+    starts = np.array([m.start() for m in WORD.finditer(text.lower())], dtype=np.int64)[positions]
+    held = np.searchsorted(starts, starts + SNIPPET_CHARS - 500) - np.arange(len(starts))
+    start = max(0, int(starts[int(np.argmax(held))]) - 500)
     return text[start : start + SNIPPET_CHARS]
 
 
@@ -243,13 +265,15 @@ class Chunk:
 
     @property
     def output_name(self) -> str:
-        return f"{self.store.replace('/', '__')}/{self.shard}-{self.row_start:09d}.parquet"
+        """Unique to the shard path and row range, so a rebuilt store never reuses an earlier chunk."""
+        source = hashlib.blake2b(f"{self.shard_path}:{self.row_start}:{self.row_end}".encode(), digest_size=6)
+        return f"{self.store.replace('/', '__')}/{self.shard}-{self.row_start:09d}-{source.hexdigest()}.parquet"
 
     def pairs_path(self, output_dir: str) -> str:
         return prefix_join(output_dir, "pairs/" + self.output_name)
 
     def counters_path(self, output_dir: str) -> str:
-        """The counters file; it is written last, so it marks the chunk as scanned."""
+        """The counters file with the index digest; it is written last, so it marks the chunk as scanned."""
         return self.pairs_path(output_dir) + ".json"
 
 
@@ -281,12 +305,17 @@ def _export_tensorstore_credentials() -> None:
 
 
 def scan_chunk(chunk: Chunk, index: ReferenceIndex, tokenizer, output_dir: str) -> dict[str, int]:
-    """Write the chunk's (row, record) pairs and return its counters; a written chunk is not rescanned."""
+    """Write the chunk's (row, record) pairs and return its counters.
+
+    A chunk already written with the same index is not rescanned.
+    """
     output = StoragePath(chunk.pairs_path(output_dir))
     counters_path = StoragePath(chunk.counters_path(output_dir))
     if counters_path.exists():
-        with counters_path.open("r") as stream:
-            return json.load(stream)
+        written = json.loads(counters_path.read_text())
+        if written["index"] == index.digest:
+            return written["counters"]
+        logger.info("rescanning %s: it was scanned with another index", chunk.output_name)
     store = JaggedArrayStore.open(
         prefix_join(chunk.shard_path, TOKEN_FIELD), mode="r", dtype=np.int32, cache_metadata=True
     )
@@ -301,17 +330,16 @@ def scan_chunk(chunk: Chunk, index: ReferenceIndex, tokenizer, output_dir: str) 
             counters["rows"] += 1
             counters["tokens"] += len(ids)
             counters["words"] += len(hashes) + NGRAM_LENGTH - 1 if len(hashes) else 0
-            matches, positions = match_records(hashes, index)
+            matches = match_records(hashes, index)
             if not matches:
                 continue
             counters["rows_with_pairs"] += 1
-            strong = max(match.share for match in matches) >= STRONG_SHARE
-            counters["rows_strong"] += strong
-            kept = ""
-            if strong and snippets < SNIPPETS_PER_CHUNK:
-                kept = snippet(text, positions)
-                snippets += 1
-            for n, match in enumerate(sorted(matches, key=lambda m: -m.share)):
+            counters["rows_strong"] += any(match.strong for match in matches)
+            for match in sorted(matches, key=lambda m: -m.share):
+                kept = ""
+                if match.strong and snippets < SNIPPETS_PER_CHUNK:
+                    kept = snippet(text, match.positions)
+                    snippets += 1
                 pairs.append(
                     {
                         "store": chunk.store,
@@ -323,14 +351,13 @@ def scan_chunk(chunk: Chunk, index: ReferenceIndex, tokenizer, output_dir: str) 
                         "matched": match.matched,
                         "record_ngrams": int(index.record_ngrams[match.record]),
                         "row_words": len(hashes) + NGRAM_LENGTH - 1,
-                        "snippet": kept if n == 0 else "",
+                        "snippet": kept,
                     }
                 )
     counters["pairs"] = len(pairs)
     with output.open("wb") as stream:
         pq.write_table(pa.Table.from_pylist(pairs, schema=PAIR_SCHEMA), stream)
-    with counters_path.open("w") as stream:
-        json.dump(dict(counters), stream)
+    counters_path.write_text(json.dumps({"index": index.digest, "counters": counters}))
     return dict(counters)
 
 
@@ -386,6 +413,7 @@ def collect(chunks: list[Chunk], output_dir: str, destination: str) -> None:
             return json.loads(counters_path.read_text()), pq.read_table(stream)
 
     counters: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
+    indexes = set()
     missing = []
     tables = []
     with concurrent.futures.ThreadPoolExecutor(COLLECT_THREADS) as pool:
@@ -393,9 +421,12 @@ def collect(chunks: list[Chunk], output_dir: str, destination: str) -> None:
             if result is None:
                 missing.append(chunk.output_name)
                 continue
-            counters[chunk.store].update(result[0])
+            indexes.add(result[0]["index"])
+            counters[chunk.store].update(result[0]["counters"])
             counters[chunk.store]["chunks"] += 1
             tables.append(result[1])
+    if len(indexes) > 1:
+        raise ValueError(f"The chunks were scanned with {len(indexes)} different indexes; rescan with one index")
     with StoragePath(prefix_join(destination, PAIRS_FILE)).open("wb") as stream:
         pq.write_table(pa.concat_tables(tables) if tables else PAIR_SCHEMA.empty_table(), stream)
     StoragePath(prefix_join(destination, COUNTERS_FILE)).write_text(
@@ -441,15 +472,14 @@ def is_verified_copy(share: float, shared: SharedText) -> bool:
 def verified_pairs(pairs: pa.Table, reference: dict[tuple[str, str], str]) -> pa.Table:
     """The strong pairs of a scan that are copies, with the shared-text measures of each."""
     rows = pairs.to_pylist()
-    snippets = {(row["store"], row["shard"], row["row"]): row["snippet"] for row in rows if row["snippet"]}
     verified = []
     for row in rows:
         if row["share"] < STRONG_SHARE or row["matched"] < STRONG_MATCHED:
             continue
-        position = (row["store"], row["shard"], row["row"])
-        if position not in snippets:
-            raise ValueError(f"The scan kept no snippet of strong row {position}; scan it in smaller chunks")
-        shared = shared_text(snippets[position], reference[row["eval"], row["record"]])
+        if not row["snippet"]:
+            position = (row["store"], row["shard"], row["row"], row["record"])
+            raise ValueError(f"The scan kept no snippet of strong pair {position}; scan it in smaller chunks")
+        shared = shared_text(row["snippet"], reference[row["eval"], row["record"]])
         if is_verified_copy(row["share"], shared):
             verified.append(
                 {
