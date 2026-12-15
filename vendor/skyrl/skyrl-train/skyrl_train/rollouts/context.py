@@ -76,8 +76,9 @@ def _report_buffer(reading: BufferReading) -> None:
     if reading.families is not None:
         encoded = json.dumps(reading.families, separators=(",", ":"))
         fields["families"] = encoded if len(encoded) <= MAX_STRING_LENGTH else None
+    if fields["families"] is None:
+        fields["omitted"] = "size"
     record_event("rollout_buffer_snapshot", fields, attributes={"role": TRAINER_ROLE})
-
 
 
 @dataclass(frozen=True)
@@ -269,6 +270,7 @@ class TrainingContext:
         if self._rollout_spans and telemetry.runtime_status().configured:
             self._monitor = asyncio.create_task(self._monitor_buffer())
 
+    @logger.catch(reraise=True, message="Periodic buffer sampling stopped")
     async def _monitor_buffer(self) -> None:
         # A single outstanding read bounds the load if the actor stalls.
         while True:

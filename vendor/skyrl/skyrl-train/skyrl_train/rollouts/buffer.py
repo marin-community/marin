@@ -807,7 +807,10 @@ class RolloutBuffer:
 
     def _family_counts(self, step: int) -> dict[str, FamilyCounts] | None:
         """Count outstanding leases and groups awaiting training, or omit an oversized snapshot."""
-        if self.config.max_untrained_groups > _MAX_OBSERVED_GROUPS:
+        if (
+            self.config.max_untrained_groups > _MAX_OBSERVED_GROUPS
+            or sum(map(len, self.config.groups_per_family)) > _MAX_LABEL_CHARACTERS
+        ):
             return None
         leased = collections.Counter(lease.family for lease in self._leases.values())
         counts = {family: collections.Counter[tuple[int, int]]() for family in self._policies}
@@ -817,8 +820,6 @@ class RolloutBuffer:
             for group in groups:
                 family = group.prompt[FAMILY_COLUMN] if self.config.groups_per_family else None
                 counts[family][batch, group.policy_step] += 1
-        if sum(len(name) for name in self.config.groups_per_family) > _MAX_LABEL_CHARACTERS:
-            return None
         families = {}
         for family, cells in counts.items():
             quota = self.config.groups_per_family[family] if family is not None else self.config.batch_size
