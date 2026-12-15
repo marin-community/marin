@@ -1831,6 +1831,8 @@ class PostgresAtlasDb(SqlAtlasDb):
         *,
         now_fn: Callable[[], datetime] = _utc_now,
     ) -> None:
+        if dsn.startswith("postgresql://"):
+            dsn = dsn.replace("postgresql://", "postgresql+pg8000://", 1)
         super().__init__(dsn, now_fn=now_fn)
 
 

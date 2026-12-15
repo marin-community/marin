@@ -695,14 +695,13 @@ def test_daytona_sdk_build_backend_times_build_startup_and_cleans_up_sandbox() -
         params_factory=lambda snap: type("_P", (), {"snapshot": snap})(),
         clock=lambda: 10.0,
     )
-    err_outcome = failing_backend.build_and_start(
-        env_digest="e" * 64,
-        dockerfile="FROM python:3.12-slim\n",
-        declared_startup_timeout=60.0,
-        push_ghcr=False,
-    )
-    assert err_outcome.ok is False
-    assert err_outcome.error is not None and "launch failed" in err_outcome.error
+    with pytest.raises(RuntimeError, match="launch failed"):
+        failing_backend.build_and_start(
+            env_digest="e" * 64,
+            dockerfile="FROM python:3.12-slim\n",
+            declared_startup_timeout=60.0,
+            push_ghcr=False,
+        )
 
 
 class _FakeChatTransport:

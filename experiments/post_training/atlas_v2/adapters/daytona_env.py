@@ -120,38 +120,35 @@ class DaytonaSdkBuildBackend:
             source = DockerfileSource(context_dir, dockerfile_path)
 
             t0 = self._clock()
-            build_seconds = 0.0
-            try:
-                async with self._client_factory() as client:
+            async with self._client_factory() as client:
+                try:
                     if self._ensure_snapshot is not None:
                         snapshot_name = await self._ensure_snapshot(client, source)
                     else:
                         snapshot_name = await _shellbox_ensure_snapshot(
                             client, source, cpu=self._cpu, memory=self._memory, disk=self._disk
                         )
-                    build_seconds = max(0.0, self._clock() - t0)
+                except (RuntimeError, UnsupportedMachineSpec) as exc:
+                    return DaytonaBuildOutcome(
+                        ok=False,
+                        build_seconds=max(0.0, self._clock() - t0),
+                        startup_seconds=0.0,
+                        error=str(exc),
+                    )
+                build_seconds = max(0.0, self._clock() - t0)
 
-                    t_start = self._clock()
-                    sandbox = await client.create(self._params_factory(snapshot_name))
-                    startup_seconds = max(0.0, self._clock() - t_start)
-                    try:
-                        return DaytonaBuildOutcome(
-                            ok=True,
-                            build_seconds=build_seconds,
-                            startup_seconds=startup_seconds,
-                            snapshot_name=snapshot_name,
-                            ghcr_uri=None,
-                        )
-                    finally:
-                        await client.delete(sandbox)
-            except (RuntimeError, UnsupportedMachineSpec) as exc:
-                elapsed = max(0.0, self._clock() - t0)
-                return DaytonaBuildOutcome(
-                    ok=False,
-                    build_seconds=build_seconds or elapsed,
-                    startup_seconds=0.0,
-                    error=str(exc),
-                )
+                t_start = self._clock()
+                sandbox = await client.create(self._params_factory(snapshot_name))
+                try:
+                    return DaytonaBuildOutcome(
+                        ok=True,
+                        build_seconds=build_seconds,
+                        startup_seconds=max(0.0, self._clock() - t_start),
+                        snapshot_name=snapshot_name,
+                        ghcr_uri=None,
+                    )
+                finally:
+                    await client.delete(sandbox)
 
     def build_and_start(
         self,

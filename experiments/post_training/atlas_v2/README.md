@@ -31,6 +31,8 @@ decontamination receipt and its downstream promotion.
 Use `--dry-run` with a local SQLite database, local storage root, and fixture
 files for a smoke test.
 
+PostgreSQL URLs using `postgresql://` use Marin's bundled pg8000 driver.
+
 ## Catalog releases
 
 A release freezes source rows into a load and checks the v2 API and pages on a
