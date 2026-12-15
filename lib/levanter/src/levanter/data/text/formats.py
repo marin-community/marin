@@ -70,6 +70,11 @@ class ChatLmDatasetFormat(LmDatasetFormatBase):
     Every row must carry the column when this is set; a missing value is an error, not "train every turn".
     """
 
+    def __post_init__(self):
+        # The flags zero the assistant mask, which the chat dataset discards unless user turns are masked.
+        if self.train_messages_field is not None and not self.mask_user_turns:
+            raise ValueError("train_messages_field requires mask_user_turns=True")
+
     def build_preprocessor(
         self, tokenizer: MarinTokenizer, *, enforce_eos: bool = True, enforce_bos: bool = True
     ) -> BatchProcessor[dict, dict]:

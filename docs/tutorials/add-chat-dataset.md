@@ -104,7 +104,8 @@ the rendered output before it is used. Store the aligned flags as
 `train_messages`, one boolean per output message (see
 `train_messages_from_source` in `nemotron_sft_v3.py`). A
 `ChatLmDatasetFormat(train_messages_field="train_messages")` keeps assistant
-messages flagged `False` in context and excludes them from the loss.
+messages flagged `False` in context and excludes them from the loss. It requires
+the default `mask_user_turns=True`.
 
 ## 3. Register the source
 

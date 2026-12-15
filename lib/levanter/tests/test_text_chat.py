@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from haliax import Axis
 
-from levanter.data.text.formats import ChatProcessor
+from levanter.data.text.formats import ChatLmDatasetFormat, ChatProcessor
 from levanter.data.text.trace_chat import TraceChatProcessor
 from levanter.data.text.trace_chat import (
     TRACE_LABEL_ASSISTANT_TEXT,
@@ -187,6 +187,11 @@ def test_chat_processor_rejects_misaligned_training_flags(tokenizer: MarinTokeni
 
     with pytest.raises(ValueError, match="one flag per message"):
         processor([{"messages": TWO_TURN_CHAT, "train_messages": [False, True]}])
+
+
+def test_chat_format_rejects_training_flags_without_user_turn_masking():
+    with pytest.raises(ValueError, match="requires mask_user_turns"):
+        ChatLmDatasetFormat(train_messages_field="train_messages", mask_user_turns=False)
 
 
 def test_chat_processor_respects_thinking_kwarg(tokenizer: MarinTokenizer):
