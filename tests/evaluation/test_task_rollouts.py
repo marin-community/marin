@@ -2238,6 +2238,54 @@ async def test_a_separate_grader_gets_the_task_s_resources(tmp_path, run_config)
     ]
 
 
+class LostGraderFactory(ShellSimMachineFactory):
+    """ShellSim machines whose first two grader machines fail to start on the provider's side.
+
+    With one attempt at a time, each episode creates its agent's machine and then its grader's.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    async def create(self, spec):
+        self.calls += 1
+        if self.calls in (2, 4):
+            raise MachineTerminated("Daytona sandbox entered build_failed while starting: context canceled")
+        return await super().create(spec)
+
+
+@pytest.mark.asyncio
+async def test_a_grader_machine_lost_while_starting_is_retried_on_resume(tmp_path, run_config):
+    # Two lost graders: if MachineTerminated were not retryable, the repeated error would stop the run instead.
+    corpus = publish_episodes(
+        tmp_path, ("episode/solve", "episode/solve again"), ShellAgent(), convert=convert_separately_graded_episode_row
+    )
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(
+        update={
+            "source_limit": None,
+            "concurrency": 1,
+            "task_machine": machine_runtime(),
+            "verifier_machine": machine_runtime(),
+        }
+    )
+    arguments = {
+        "factory": LostGraderFactory(),
+        "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
+    }
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert sorted(row["outcome"] for row in finished) == ["graded", "graded", "infra_error", "infra_error"]
+
+
 class FullDiskFactory(ShellSimMachineFactory):
     """ShellSim machines whose first creation finds the disk full."""
 

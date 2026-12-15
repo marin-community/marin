@@ -22,6 +22,9 @@ def shellbox_configs(settings: Mapping[str, Any]) -> tuple[ShellboxConfig, Shell
     return ShellboxConfig.model_validate(training), ShellboxConfig.model_validate(evaluation)
 
 
+POLICY_MODEL_ID = "policy"
+
+
 class BatchBuilder(StrEnum):
     DRIVER = "driver"
     WORKER = "worker"
