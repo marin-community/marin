@@ -16,6 +16,7 @@ from taskcompendium.models import (
     ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
+    JsonSubmission,
     ScriptGrader,
     StatedFormat,
     TaskSpec,
@@ -671,8 +672,9 @@ def test_calendar_runs_the_source_verifier_with_its_timeout_and_witness_golden()
     assert verifier_files(task)["verifier.py"] == b"print('scored')\n"
     assert "return your final calendar as a JSON list in the assistant response" in prompt_of(task)
     golden = calendar_sources.calendar_golden(task)
-    assert golden is not None and isinstance(golden.event, TextMessage)
-    assert json.loads(golden.event.content) == CALENDAR_EVENTS
+    assert golden is not None
+    attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, golden.event)))
+    assert task.answer_format.extract(attempt, task.answer_type) == JsonSubmission(CALENDAR_EVENTS)
 
 
 def test_calendar_without_a_witness_has_no_golden():

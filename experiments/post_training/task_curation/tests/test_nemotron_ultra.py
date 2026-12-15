@@ -377,6 +377,19 @@ def braced_letter_task(path: str, instruction: str, output_regex: str) -> TaskSp
     return converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
 
 
+def letter_choice_task(path: str, output_regex: str) -> TaskSpec:
+    """A row whose options carry the shuffled letters of the augmented source questions."""
+    row = ultra_row(
+        path,
+        "mcqa_simple_agent",
+        "Which gas do plants absorb for photosynthesis?\nF: Oxygen\nG: Nitrogen\nH: Helium\nI: Carbon dioxide",
+        options=[{"F": "Oxygen"}, {"G": "Nitrogen"}, {"H": "Helium"}, {"I": "Carbon dioxide"}],
+        expected_answer="I",
+        template_metadata={"output_regex": output_regex},
+    )
+    return converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+
+
 # The source fills these prompts from str.format templates such as "... as '{{answer_letter}}' ...", and the
 # rows' regexes keep the template's doubled braces.
 @pytest.mark.parametrize(
@@ -410,6 +423,54 @@ def test_mcqa_regex_keeps_the_double_braces_a_prompt_shows(answer, reward, tmp_p
     instruction = "Place your final answer as {{X}} at the end of your response."
     task = braced_letter_task("ultra_sft_step3200_stem_mcqa", instruction, r"\{\{([A-Za-z])\}\}")
     assert grade_script_reward(task, answer, tmp_path) == reward
+
+
+def test_mcqa_prompt_shows_the_answer_slot_instead_of_its_name():
+    path = "ultra_sft_step3200_stem_mcqa_cot_rima_new"
+    row = ultra_row(
+        path,
+        "mcqa_simple_agent",
+        "Place your final answer as '{answer_letter}' at the end of your response.\n\nWhat is 2 + 2?\nA. 3\nB. 4",
+        options=[{"A": "3"}, {"B": "4"}],
+        expected_answer="B",
+        template_metadata={"output_regex": r"\{\{([A-Za-z])\}\}"},
+    )
+    task = converted_task(RECIPES[pipeline_name("rlvr2", path)], row)
+    assert task.context.events[0].content.startswith("Place your final answer as '{X}' at the end of your response.")
+
+
+@pytest.mark.parametrize(
+    ("path", "output_regex", "label", "decorated"),
+    [
+        ("ultra_sft_step3200_stem_mcqa_cot_rima_new", r"Answer:\s*\*([A-Za-z])\*", "Answer:", "*I*"),
+        ("ultra_sft_step3200_stem_mcqa", r"Correct Option:\s*\[\s*([A-Za-z0-9])\s*\]", "Correct Option:", "[ I ]"),
+    ],
+    ids=["rima", "stem_mcqa"],
+)
+@pytest.mark.parametrize(
+    ("choice", "reward"),
+    [(None, 1.0), ("I", 1.0), ("I (carbon dioxide).", 1.0), ("G", 0.0), ("I think it is G", 0.0)],
+    ids=["decorated", "bare", "bare-before-punctuation", "wrong", "word-after-letter"],
+)
+def test_mcqa_labeled_choice_does_not_need_its_decoration(
+    path, output_regex, label, decorated, choice, reward, tmp_path
+):
+    task = letter_choice_task(path, output_regex)
+    answer = f"Plants take in carbon dioxide.\n\n{label} {decorated if choice is None else choice}"
+    assert grade_script_reward(task, answer, tmp_path) == reward
+
+
+@pytest.mark.parametrize(("answer", "reward"), [("<I>", 1.0), ("I", 0.0)])
+def test_mcqa_decoration_without_a_label_stays_required(answer, reward, tmp_path):
+    task = letter_choice_task("ultra_sft_step3200_stem_mcqa_cot_rima_new", r"<([A-Za-z])>")
+    assert grade_script_reward(task, f"Plants take in carbon dioxide.\n\n{answer}", tmp_path) == reward
+
+
+def test_mcqa_long_space_run_after_the_label_grades_zero(tmp_path):
+    # The scorer has 60 seconds; the relaxed regex must not try every split of this run between two \s*.
+    task = letter_choice_task("ultra_sft_step3200_stem_mcqa", r"Correct Option:\s*\[\s*([A-Za-z0-9])\s*\]")
+    answer = "Correct Option: " + " " * 200_000 + "I think it is G"
+    assert grade_script_reward(task, answer, tmp_path) == 0.0
 
 
 @pytest.mark.parametrize(("box", "golden"), [(False, "((1))"), (True, "\\boxed{1}")])

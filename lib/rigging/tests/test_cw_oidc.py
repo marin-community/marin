@@ -16,6 +16,7 @@ from pathlib import Path
 import botocore.session
 import pytest
 from botocore.credentials import ProcessProvider
+from rigging import openbao as rigging_openbao
 from rigging.cw_oidc import (
     AWS_CREDENTIAL_PROCESS_FILENAME,
     CW_OIDC_EXCHANGE_PATH,
@@ -44,7 +45,7 @@ class _FakeHttpResponse:
         self.status = status
         self._data = json.dumps(payload).encode("utf-8")
 
-    def read(self) -> bytes:
+    def read(self, _amt: int = -1) -> bytes:
         return self._data
 
     def __enter__(self) -> "_FakeHttpResponse":
@@ -84,6 +85,7 @@ def _install_fake_http(
         return _FakeHttpResponse(payload, status=status)
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(rigging_openbao._NO_REDIRECT_OPENER, "open", fake_urlopen)
     return recorded
 
 
@@ -289,7 +291,6 @@ def test_mint_cw_s3_via_openbao_falls_back_to_k8s_login(monkeypatch: pytest.Monk
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     sa_file = tmp_path / "sa-token"
     sa_file.write_text("k8s-jwt", encoding="utf-8")
-    monkeypatch.setattr("rigging.cw_oidc.DEFAULT_K8S_SA_TOKEN_PATH", sa_file)
 
     def router(req: RecordedRequest) -> tuple[int, object]:
         if req.url == f"{DEFAULT_OPENBAO_ADDR}/v1/auth/kubernetes/login":
@@ -308,7 +309,7 @@ def test_mint_cw_s3_via_openbao_falls_back_to_k8s_login(monkeypatch: pytest.Monk
 
     _install_fake_http(monkeypatch, router)
 
-    creds = mint_cw_s3_via_openbao("cw-worker", k8s_role="iris-worker")
+    creds = mint_cw_s3_via_openbao("cw-worker", k8s_role="iris-worker", sa_token_path=sa_file)
     assert creds.access_key_id == "CW_WORKER_KEY"
     assert creds.secret_access_key == "cw-worker-secret"
 

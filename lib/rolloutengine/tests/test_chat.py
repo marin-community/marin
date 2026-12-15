@@ -47,13 +47,16 @@ LOOKUP = FunctionDefinition(
 LOOKUP_INTERFACE = "lookup/v1"
 
 
-def completion(message: dict[str, Any], *, finish_reason: str = "stop", usage: bool = True) -> dict[str, Any]:
+def completion(
+    message: dict[str, Any], *, finish_reason: str = "stop", usage: bool = True, **choice_fields: Any
+) -> dict[str, Any]:
+    choice = {"index": 0, "finish_reason": finish_reason, "message": {"role": "assistant", **message}, **choice_fields}
     body: dict[str, Any] = {
         "id": "completion-1",
         "object": "chat.completion",
         "created": 0,
         "model": "chat-model",
-        "choices": [{"index": 0, "finish_reason": finish_reason, "message": {"role": "assistant", **message}}],
+        "choices": [choice],
     }
     if usage:
         body["usage"] = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
@@ -132,6 +135,25 @@ async def test_a_chat_turn_is_one_completion_whose_message_the_next_request_can_
     }
     assert turn.metadata == {"response_id": "completion-1", "refusal": "no"}
     assert (turn.stop_reason, turn.usage) == ("tool_calls", TokenUsage(12, 5))
+
+
+@pytest.mark.parametrize(
+    "choice_fields,expected",
+    [
+        ({"stop_reason": 128008}, {"matched_stop": 128008}),
+        ({"stop_reason": "</answer>"}, {"matched_stop": "</answer>"}),
+        ({"stop_reason": None}, {}),
+        ({}, {}),
+    ],
+    ids=["stop-token-id", "stop-string", "tokenizer-eos", "field-absent"],
+)
+async def test_a_chat_turn_records_the_stop_that_vllm_reports(choice_fields, expected):
+    server = ChatServer([completion({"content": "Done."}, **choice_fields)])
+
+    turn = await server.model()(ModelRequest(({"role": "user", "content": "Go."},), {}))
+
+    assert turn.stop_reason == "stop"
+    assert turn.metadata == {"response_id": "completion-1", **expected}
 
 
 @pytest.mark.parametrize(

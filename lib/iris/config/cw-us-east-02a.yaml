@@ -58,10 +58,6 @@ provisioning:
     rbac: { service_account: iris-controller }
     grafana_observer_rbac:
       usernames: [cwtoken-uhBSRqWXRtyV7WWciRtYr-readonly-ops-token]
-    loom_session_rbac:
-      usernames:
-        - cwtoken-uhBSRqWXRtyV7WWciRtYr-loom-token
-        - cwtoken-umHabiNiEWJbDFZqyTwbP-ops-loom-token
 
 platform:
   label_prefix: cw-use02a
@@ -100,6 +96,10 @@ auth:
     - wg0420@princeton.edu
     - percyliang@gmail.com
     - michaeljryan@stanford.edu
+  openbao_api_addr: https://openbao.oa.dev
+  secret_group_members:
+    research:
+      - "*@openathena.ai"
 
 kubernetes_provider:
   namespace: iris
