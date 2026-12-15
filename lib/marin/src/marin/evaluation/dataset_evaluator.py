@@ -109,30 +109,28 @@ def evaluation_deployment(settings: TaskMachineSettings | None) -> ShellboxConfi
     )
 
 
-def runtime_config(
-    model: ModelConfig, settings: CuratedSettings, session: RemoteInferenceSession
+def evaluation_run_config(
+    model: ModelConfig,
+    settings: CuratedSettings,
+    *,
+    api_model: str,
+    context_window: int,
 ) -> EvaluationRunConfig:
-    """Read the running server's context limit before admitting any evaluation rows."""
-    endpoint = session.model.endpoint
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
-    with OpenAI(base_url=endpoint.base_url, api_key=endpoint.api_key or "local-endpoint") as client:
-        served = next(model for model in client.models.list().data if model.id == endpoint.model)
-    context = (served.model_extra or {}).get("max_model_len")
-    if not isinstance(context, int) or context < 2:
-        raise ValueError(f"Server {endpoint.model} did not report a usable max_model_len")
+    """Build the curated worker's :class:`EvaluationRunConfig` for an explicit model ID and context window."""
+    if context_window < 2:
+        raise ValueError(f"Server {api_model} requires a context window of at least 2, got {context_window}")
     assert model.effective_tokenizer_revision is not None
     return EvaluationRunConfig(
         model=ModelIdentity(
-            name=endpoint.model,
+            name=api_model,
             revision=model.revision or model.identity or model.location,
             tokenizer=model.tokenizer or model.location,
             tokenizer_revision=model.effective_tokenizer_revision,
-            context_window=context,
-            serving={"max_model_len": str(context)},
+            context_window=context_window,
+            serving={"max_model_len": str(context_window)},
             chat_template=model.serve.chat_template,
         ),
-        max_tokens=run_max_tokens(context, settings, model),
+        max_tokens=run_max_tokens(context_window, settings, model),
         agent_timeout=settings.agent_timeout,
         generation_extra_body={key: json.loads(value) for key, value in model.generation.extra_gen_kwargs.items()},
         chat_template_kwargs=dict(model.generation.chat_template_kwargs),
@@ -173,6 +171,21 @@ def runtime_config(
             else None
         ),
     )
+
+
+def runtime_config(
+    model: ModelConfig, settings: CuratedSettings, session: RemoteInferenceSession
+) -> EvaluationRunConfig:
+    """Read the running server's context limit before admitting any evaluation rows."""
+    endpoint = session.model.endpoint
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    with OpenAI(base_url=endpoint.base_url, api_key=endpoint.api_key or "local-endpoint") as client:
+        served = next(model for model in client.models.list().data if model.id == endpoint.model)
+    context = (served.model_extra or {}).get("max_model_len")
+    if not isinstance(context, int) or context < 2:
+        raise ValueError(f"Server {endpoint.model} did not report a usable max_model_len")
+    return evaluation_run_config(model, settings, api_model=endpoint.model, context_window=context)
 
 
 @dataclass(frozen=True)

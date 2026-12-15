@@ -95,6 +95,7 @@ nav:
   - Evaluation Policies:
       - Overview: evaluations/index.md
       - Runtime & Error Semantics: evaluations/runtime.md
+      - Reproducing Externally: evaluations/reproducing.md
       - Policy Governance: evaluations/governance.md
       - Baseline Models:
           - Index: evaluations/models/index.md

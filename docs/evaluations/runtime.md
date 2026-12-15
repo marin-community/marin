@@ -9,9 +9,9 @@ code_anchors:
 - target: marin.evaluation.task_worker:OUTAGE_WAIT
   sha256: 4b356af2b2a68e39fe66234527f4ea1601e6f47b310785a9871ddd0f15c671fd
 - target: marin.evaluation.task_worker:EPISODE_HARNESS_REVISIONS
-  sha256: 9d87bf6062a2b7884d921df9109d936fed67cf548fddc430aca3725bcf6896d6
+  sha256: 812ae18fe350a17802b0ea7cb490bfb5095d33a8ed23eb061361ce352914eb1d
 - target: marin.evaluation.task_worker:episode_harnesses
-  sha256: 492ab9800c083fc24c6cc6bf418fd4a9dc65595f4b65f3cacf8ef39fa061cbbd
+  sha256: bd6717e6925d98b78a39858183890000f28923f12999a58af6cff8b56f1a7a61
 - target: marin.rollouts.evaluation:RETRYABLE_ERRORS
   sha256: 7ef69bb167b0105fda5fe60e52962143ee4d2e357d4e33a1ab90837416459d21
 - target: marin.rollouts.evaluation:REPEATED_ERROR_ATTEMPTS
@@ -19,9 +19,9 @@ code_anchors:
 - target: marin.rollouts.evaluation:JUDGE_GRADING_MARGIN
   sha256: 8a29bfa1724d04aa6474b6881b66a60570315db32a2ded291f130ad44ebe4495
 - target: marin.rollouts.evaluation:grading_limits
-  sha256: 73a0722d513e0d2f8b5b766e9a175ac532b6302434d4d69a207ecf90a6c8dcd2
+  sha256: 2b912d21e4290752b20dab94ce2860dcf8226641737bf7b418f51c268d69c99a
 - target: marin.rollouts.evaluation:run_evaluation
-  sha256: 5bd8dc93f13a28cd7b5bd6eb2c730188b7c48f975383d46673482038554c2920
+  sha256: 3c7655b17ac81d81d55627f4a8d4b73ba3d2a78ad383c34759f78596046766c2
 - target: experiments.evaluation.policy.verify:check_record
   sha256: 3107ac636cf7ff55a3f0ba7d8e95bd43d83dbcfeaa852f0c46a6b16135e29bfd
 - target: experiments.evaluation.policy.plan:evaluation_context_window
@@ -76,16 +76,16 @@ Every finished evaluation attempt records a structured `Outcome` (`graded`, `sub
 <!-- BEGIN GENERATED: runtime:retries-and-errors -->
 | Setting | Value | Source |
 | --- | --- | --- |
-| Model request transport retries | `8` | [`task_worker.py#L53`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L53) |
-| Worker resume attempts (default) | `5` | [`task_worker.py#L40`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L40) |
-| Wait between retry passes (normal / outage) | 60 s (1 min) / 900 s (15 min) | [`task_worker.py#L42`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L42), [`task_worker.py#L45`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L45) |
-| Iris worker lifetime | 129,600 s (36 h) | [`task_worker.py#L48`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L48) |
-| Known retryable infrastructure errors | `APIError`, `ModelResponseError`, `ConnectionError`, `TimeoutError`, `MachineTerminated`, `AgentKilledBySignalError`, `TmuxBatchProtocolError`, `TmuxCommandError`, `TmuxSessionEndedError`, `ModelAuthenticationError` | [`evaluation.py#L157-L168`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L157-L168) |
-| Repeated unexpected-error stop threshold | `8` | [`evaluation.py#L173`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L173) |
-| Judge grading timeout margin | 30 s | [`evaluation.py#L126`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L126) |
-| Agent episode default model-turn timeout | 600 s (10 min) | [`harbor.py#L73`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L73) |
-| Agent episode default attempt backstop | 14,400 s (4 h) | [`harbor.py#L74`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L74) |
-| Agent episode default reply cap (non-Pi / Pi) | 8,192 / 16,384 tokens | [`harbor.py#L76`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L76), [`harbor.py#L78`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L78) |
+| Model request transport retries | `8` | [`task_worker.py#L58`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L58) |
+| Worker resume attempts (default) | `5` | [`task_worker.py#L45`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L45) |
+| Wait between retry passes (normal / outage) | 60 s (1 min) / 900 s (15 min) | [`task_worker.py#L47`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L47), [`task_worker.py#L50`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L50) |
+| Iris worker lifetime | 129,600 s (36 h) | [`task_worker.py#L53`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L53) |
+| Known retryable infrastructure errors | `APIError`, `ModelResponseError`, `ConnectionError`, `TimeoutError`, `MachineTerminated`, `AgentKilledBySignalError`, `TmuxBatchProtocolError`, `TmuxCommandError`, `TmuxSessionEndedError`, `ModelAuthenticationError` | [`evaluation.py#L174-L185`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L174-L185) |
+| Repeated unexpected-error stop threshold | `8` | [`evaluation.py#L190`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L190) |
+| Judge grading timeout margin | 30 s | [`evaluation.py#L139`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L139) |
+| Agent episode default model-turn timeout | 600 s (10 min) | [`harbor.py#L78`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L78) |
+| Agent episode default attempt backstop | 14,400 s (4 h) | [`harbor.py#L79`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L79) |
+| Agent episode default reply cap (non-Pi / Pi) | 8,192 / 16,384 tokens | [`harbor.py#L81`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L81), [`harbor.py#L83`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L83) |
 <!-- END GENERATED: runtime:retries-and-errors -->
 
 - **Two-layer retries:** Individual model requests retry transient HTTP `429`, `5xx`, and connection errors inside the OpenAI client up to `MODEL_REQUEST_RETRIES` (`8`) times (bounded by `model_turn_timeout`). Any trial that still ends in `INFRA_ERROR` is resumed on a later worker pass against the same FineStore archive, up to `DEFAULT_MAX_ATTEMPTS` (`5`) passes. Between passes, the worker waits `RETRY_WAIT` (`60 s`) normally, or `OUTAGE_WAIT` (`15 min`) when more than half of the pass's attempts failed transiently (provider outage).
@@ -110,11 +110,11 @@ Before running any judged task, Marin checks that its grading timeout is at leas
 | Harness | Marin harness revision | Implementation |
 | --- | --- | --- |
 | `shell` | `2026.12.04.4` | [`shell.py#L181-L241`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/harness/shell.py#L181-L241) |
-| `terminus-2` | `2026.12.04.2` | [`agent.py#L126-L135`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/terminus/agent.py#L126-L135) |
-| `pi` | `2026.12.04.2` | [`agent.py#L417-L427`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/pi/agent.py#L417-L427) |
+| `terminus-2` | `2026.12.14.1` | [`agent.py#L126-L135`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/terminus/agent.py#L126-L135) |
+| `pi` | `2026.12.04.2` | [`agent.py#L420-L430`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/pi/agent.py#L420-L430) |
 | `mini-swe-agent` | `2026.12.04.2` | [`agent.py#L121-L131`](https://github.com/marin-community/marin/blob/main/lib/rolloutengine/src/rolloutengine/agents/mini_swe/agent.py#L121-L131) |
 
-These are Marin's internal harness revision pins (declared in [`task_worker.py#L63-L65`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L63-L65), bumped when Marin's harness prompts, parsing, or options change to isolate run identities)—not upstream agent package versions. Pi episodes install `@earendil-works/pi-coding-agent` ([`harbor.py#L80`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L80)) on Node.js `22.23.5` ([`harbor.py#L81`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L81)), with the package version pinned per benchmark protocol.
+These are Marin's internal harness revision pins (declared in [`task_worker.py#L68-L70`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L68-L70), bumped when Marin's harness prompts, parsing, or options change to isolate run identities)—not upstream agent package versions. Pi episodes install `@earendil-works/pi-coding-agent` ([`harbor.py#L89`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L89)) on Node.js `22.23.5` ([`harbor.py#L90`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/benchmarks/harbor.py#L90)), with the package version pinned per benchmark protocol.
 <!-- END GENERATED: runtime:harnesses -->
 
 | Methodological decision | `shell` | `terminus-2` | `pi` | `mini-swe-agent` |
@@ -184,11 +184,11 @@ When a benchmark protocol sets `enable_thinking=false` in `chat_template_kwargs`
 <!-- BEGIN GENERATED: runtime:entrypoints -->
 | Component | Role | Code |
 | --- | --- | --- |
-| Evaluation runner | Streams corpora through `RolloutEngine`, enforces outcome/retry semantics, and persists FineStore attempts (execution revision `2026.12.02`). | [`evaluation.py#L1090-L1356`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L1090-L1356), [`evaluation.py#L122`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L122) |
-| Worker retry loop | Runs resume passes over infrastructure failures with normal/outage backoff and builds agent harnesses. | [`task_worker.py#L213-L238`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L213-L238) |
-| Judge deadline allocation | Extends `verifier_timeout` and `attempt_timeout` to cover each judged task's transport budget plus margin. | [`evaluation.py#L129-L139`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L129-L139) |
-| Context window resolution | Resolves the effective context window across model, benchmark protocol, and agent input limits. | [`plan.py#L137-L144`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/plan.py#L137-L144) |
-| Compliance verifier | Scores a run archive and checks clean checkout, identity, served window, coverage, and warning thresholds. | [`verify.py#L43-L58`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/verify.py#L43-L58) |
-| Score aggregation | Reduces declared metrics over the latest finished attempt per logical trial. | [`rollout_results.py#L365-L408`](https://github.com/marin-community/marin/blob/main/lib/evalrecords/src/evalrecords/rollout_results.py#L365-L408) |
-| Release publisher | Pushes the annotated `eval-policy-<version>` git tag with embedded manifest SHA-256 and writes the immutable release manifest. | [`release.py#L292-L350`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/release.py#L292-L350) |
+| Evaluation runner | Streams corpora through `RolloutEngine`, enforces outcome/retry semantics, and persists FineStore attempts (execution revision `2026.12.14`). | [`evaluation.py#L1194-L1480`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L1194-L1480), [`evaluation.py#L135`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L135) |
+| Worker retry loop | Runs resume passes over infrastructure failures with normal/outage backoff and builds agent harnesses. | [`task_worker.py#L284-L322`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/evaluation/task_worker.py#L284-L322) |
+| Judge deadline allocation | Extends `verifier_timeout` and `attempt_timeout` to cover each judged task's transport budget plus margin. | [`evaluation.py#L142-L156`](https://github.com/marin-community/marin/blob/main/lib/marin/src/marin/rollouts/evaluation.py#L142-L156) |
+| Context window resolution | Resolves the effective context window across model, benchmark protocol, and agent input limits. | [`plan.py#L146-L153`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/plan.py#L146-L153) |
+| Compliance verifier | Scores a run archive and checks clean checkout, identity, served window, coverage, and warning thresholds. | [`verify.py#L46-L61`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/verify.py#L46-L61) |
+| Score aggregation | Reduces declared metrics over the latest finished attempt per logical trial. | [`rollout_results.py#L468-L511`](https://github.com/marin-community/marin/blob/main/lib/evalrecords/src/evalrecords/rollout_results.py#L468-L511) |
+| Release publisher | Pushes the annotated `eval-policy-<version>` git tag with embedded manifest SHA-256 and writes the immutable release manifest. | [`release.py#L318-L376`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/policy/release.py#L318-L376) |
 <!-- END GENERATED: runtime:entrypoints -->
