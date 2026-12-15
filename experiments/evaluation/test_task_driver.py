@@ -267,6 +267,8 @@ def test_vllm_serialization_error_is_retried_even_when_the_endpoint_returns_400(
 
 @pytest.fixture
 def iris_submission(monkeypatch):
+    # Standalone root task_driver passes per-run SOLVER_ENDPOINT/SOLVER_API_KEY via EnvironmentSpec.secrets.
+    monkeypatch.setenv("IRIS_ENABLE_INSECURE_SECRET", "1")
     requests = []
 
     def launch(request, **_kwargs):

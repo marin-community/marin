@@ -49,11 +49,16 @@ import requests
 from click.core import ParameterSource
 from fray.iris_backend import FrayIrisClient, convert_constraints, convert_resources, resolve_coscheduling
 from fray.types import ANY_REGION, GpuConfig, JobTags, ResourceConfig, create_environment
-from iris.cli.connect import connect_controller
+from iris.cli.connect import connect_controller, format_cluster_flag
 from iris.cli.job import build_tpu_alternatives, parse_gpu_spec
 from iris.cli.tracking import description_option, tracking_options
 from iris.client.client import IrisClient, Job
 from iris.cluster.controller.auth import MAX_ENDPOINT_TOKEN_TTL_SECONDS
+from iris.cluster.secrets import (
+    InsecureSecretError,
+    format_insecure_secret_error,
+    insecure_secret_enabled,
+)
 from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
     Entrypoint,
@@ -65,7 +70,7 @@ from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
 from rigging.config_discovery import find_project_root
 from rigging.connect import capability_path, proxy_path
-from rigging.secrets import resolve_secret_spec
+from rigging.secrets import SecretBehavior, resolve_secret_spec
 from rigging.timing import Duration
 
 from marin.inference.config import (
@@ -309,6 +314,8 @@ def _prepared_direct_service(
     client: IrisClient,
     secrets: dict[str, str],
     tags: JobTags,
+    *,
+    secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
 ) -> IrisServiceConfig:
     regions = placement.regions
     if not placement.target_cluster and (
@@ -327,6 +334,7 @@ def _prepared_direct_service(
         # Xet transfers can hang indefinitely on TPU-host CPU workers; plain HTTP downloads do not.
         env_vars={"HF_HUB_DISABLE_XET": "1"},
         secrets={name: value for name, value in secrets.items() if name == "HF_TOKEN"},
+        secret_behavior=secret_behavior,
         secret_refs=list(service.iris.worker_environment.secret_refs),
     )
     click.echo("Preparing Hugging Face weights on CPU before reserving accelerators...")
@@ -834,18 +842,29 @@ def main(
         controller_proxy_timeout_seconds=proxy_timeout,
     )
 
+    cluster_flag = format_cluster_flag(cluster if controller is None else None)
+    if secret_sources and not insecure_secret_enabled():
+        raise click.ClickException(
+            format_insecure_secret_error(
+                secret_names=[name for name, _ in secret_sources],
+                cluster_flag=cluster_flag,
+            )
+        )
     secrets = {name: resolve_secret_spec(source).value for name, source in secret_sources}
+    secret_behavior = SecretBehavior.ISOLATE if (secret_refs and not secret_sources) else SecretBehavior.INHERIT
     if workspace_dir is None:
         outer_extras = () if brokered else plan.worker_extras
         environment = EnvironmentSpec(
             setup_scripts=[_checkout_free_setup_script(_marin_core_version(), outer_extras)],
             secrets=secrets,
+            secret_behavior=secret_behavior,
             secret_refs=secret_refs,
         )
     else:
         environment = EnvironmentSpec(
             extras=() if brokered else plan.worker_extras,
             secrets=secrets,
+            secret_behavior=secret_behavior,
             secret_refs=secret_refs,
         )
 
@@ -887,24 +906,37 @@ def main(
         dashboard_url = endpoint_info.config.dashboard_url if endpoint_info.config else None
         click.echo(f"Using controller {controller_url}")
         with IrisClient.remote(controller_url, workspace=workspace_dir, credentials=endpoint_info.credentials) as client:
-            if not brokered:
-                service = _prepared_direct_service(service, submission_resources, workspace_dir, client, secrets, tags)
-            job = client.submit(
-                entrypoint=Entrypoint.from_callable(run_iris_service, service),
-                name=job_name,
-                resources=convert_resources(submission_resources),
-                environment=environment,
-                ports=ports,
-                replicas=replicas,
-                coscheduling=coscheduling,
-                constraints=constraints or None,
-                max_retries_failure=0,
-                max_retries_preemption=max_retries_preemption,
-                task_image=None if brokered else task_image,
-                priority_band=iris_config.priority,
-                tags=job_pb2.JobTags(category=tags.category, gh_issue=tags.gh_issue),
-                description=description,
-            )
+            try:
+                if not brokered:
+                    service = _prepared_direct_service(
+                        service,
+                        submission_resources,
+                        workspace_dir,
+                        client,
+                        secrets,
+                        tags,
+                        secret_behavior=secret_behavior,
+                    )
+                job = client.submit(
+                    entrypoint=Entrypoint.from_callable(run_iris_service, service),
+                    name=job_name,
+                    resources=convert_resources(submission_resources),
+                    environment=environment,
+                    ports=ports,
+                    replicas=replicas,
+                    coscheduling=coscheduling,
+                    constraints=constraints or None,
+                    max_retries_failure=0,
+                    max_retries_preemption=max_retries_preemption,
+                    task_image=None if brokered else task_image,
+                    priority_band=iris_config.priority,
+                    tags=job_pb2.JobTags(category=tags.category, gh_issue=tags.gh_issue),
+                    description=description,
+                )
+            except InsecureSecretError as exc:
+                raise click.ClickException(
+                    format_insecure_secret_error(secret_names=exc.secret_names, cluster_flag=cluster_flag)
+                ) from None
             proxy_url = client.resolve_endpoint(endpoint)
             click.echo("")
             click.echo(f"  job          {job}")
