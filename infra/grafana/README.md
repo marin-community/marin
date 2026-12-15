@@ -818,7 +818,7 @@ not start until `cw-read-token` and `coreweave-observe` exist.
 VSO updates each Kubernetes Secret within 5 minutes of a change in OpenBao. A
 running pod keeps its old environment, so restart Grafana after the sync:
 `kubectl --context marin-gpu_US-EAST-02A -n grafana rollout restart deploy/grafana`.
-A restart removes silences and notification state.
+Silences and notification state are in Postgres and survive the restart.
 
 `CW_READ_TOKEN` is an org-wide CoreWeave API token minted with only the `read`
 role (CKS binds it to the built-in `view` ClusterRole). Because the built-in
@@ -929,9 +929,12 @@ To deploy:
 4. Commit the new image pin in a pull request.
 
 The Deployment uses `replicas: 1` and `strategy: Recreate` so alert evaluation
-never duplicates across parallel instances. Local SQLite state lives on an
-`emptyDir` mounted at `GF_PATHS_DATA` (`/var/lib/grafana-data`) rather than NFS.
-Each restart thus removes silences and notification state.
+never duplicates across parallel instances. Grafana's database is the
+CloudNativePG Postgres cluster (`GF_DATABASE_TYPE=postgres` in the manifest). It
+holds users, alert state, and the silences and notification log, which Grafana
+saves there at intervals and on shutdown. These survive a restart. `GF_PATHS_DATA`
+(`/var/lib/grafana-data`) is an `emptyDir` for scratch files only; a restart
+empties it.
 
 ### Sign-in
 
