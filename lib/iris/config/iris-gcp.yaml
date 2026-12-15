@@ -52,11 +52,11 @@ defaults:
 storage:
   remote_state_dir: gs://marin-iris-gcp-state/state
 
-# No external auth edge. trusted_cidrs admits loopback (the operator's SSH tunnel) and direct VPC
-# peers (the worker VMs and tasks). Keep the VPC free of other VMs, since anything inside it is
-# trusted as admin.
+# No external auth edge. trusted_cidrs admits loopback only (the operator's SSH tunnel). The VPC is
+# not trusted: TPU/CPU workers present controller-issued worker JWTs (24 h, renewed by the worker)
+# and tasks present task tokens, so other VMs in the network get no access.
 auth:
-  trusted_cidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, "::1/128"]
+  trusted_cidrs: [127.0.0.1/32, "::1/128"]
   # Controller server-identity key, minted fresh (see prerequisites).
   signing_key: gcp-secret://projects/hai-gcp-models/secrets/iris-gcp-signing-key/versions/1
 
