@@ -32,8 +32,9 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from skyrl_train.dataset.routed_expert_batch import RoutedExpertRows
     from skyrl_train.group_admission import GroupAdvantageInvariant
     from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
+    from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
     from skyrl_train.inference_engines.vllm.route_capture import response_routes
-    from skyrl_train.rollouts.buffer import RolloutBufferConfig
+    from skyrl_train.rollouts.buffer import BufferSnapshot, RolloutBufferConfig
     from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
     from skyrl_train.rollouts.loader import PromptLoaderState
     from skyrl_train.rollouts.payloads import MemoryPayloads
@@ -540,7 +541,8 @@ def test_incomplete_upload_does_not_displace_a_recoverable_checkpoint(driver, tm
     assert {path.name for path in tmp_path.glob("global_step_*")} == {"global_step_10", "global_step_20"}
 
 
-def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path, monkeypatch):
+@pytest.fixture
+def checkpoint_driver(tmp_path):
     cfg = get_default_config()
     with open_dict(cfg):
         cfg.trainer.strategy = "levanter"
@@ -551,44 +553,123 @@ def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path
         cfg.trainer.resume_mode = "latest"
         cfg.trainer.offload_optimizer_during_rollouts = False
         cfg.trainer.max_ckpts_to_keep = -1
+        cfg.trainer.training_metrics = False
+        cfg.trainer.placement.colocate_all = False
+        cfg.trainer.max_steps = 200
+        cfg.trainer.overlap_eval_with_rollouts = True
+        cfg.trainer.callbacks = [
+            {"type": "checkpoint", "save_steps": 5},
+            {"type": "evaluation", "eval_steps": 10, "eval_before_train": True, "eval_on_train_end": True},
+        ]
+        cfg.generator.eval_n_samples_per_prompt = 1
+        cfg.trajectory_runner.max_concurrent_tasks = 2
 
     def save(root):
-        path = Path(root) / "step-3"
+        path = Path(root) / "step-200"
         path.mkdir(parents=True)
-        (path / "version").write_text("3")
+        (path / "version").write_text("200")
         return str(path)
 
     def restore(path):
         return int((Path(path) / "version").read_text())
 
-    def fresh():
+    def fresh(attempt="reader"):
+        config = cfg.copy()
+        config.runtime.attempt_id = attempt
+        tokenizer = SimpleNamespace(pad_token_id=0, eos_token_id=2, decode=lambda tokens: "answer")
         trainer = MochiTrainer(
-            cfg=cfg,
+            cfg=config,
             tracker=None,
-            tokenizer=SimpleNamespace(pad_token_id=0),
-            train_dataset=range(2),
-            inference_engine_client=None,
+            tokenizer=tokenizer,
+            train_dataset=range(200),
+            inference_engine_client=InferenceEngineClient([], tokenizer, config),
             trajectory_runner=None,
             context=None,
-            callbacks=[],
         )
-        monkeypatch.setattr(trainer, "policy_model", SimpleNamespace(save=save, restore=restore))
+        trainer.policy_model = SimpleNamespace(save=save, restore=restore)
         return trainer
 
-    writer = fresh()
-    writer.global_step = 3
+    return fresh
+
+
+def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path, checkpoint_driver):
+    writer = checkpoint_driver("writer")
+    writer.global_step = 200
     rollout = TrainingContextState(PromptLoaderState({"offset": 27}, [{"uid": "retry"}]), [], None)
     staged = writer._snapshot_checkpoint(rollout)
-    assert fresh().load_checkpoints() == (0, None)
+    assert checkpoint_driver().load_checkpoints() == (0, None)
     writer._finish_checkpoint_upload_blocking(staged)
-    cfg.runtime.attempt_id = "reader"
-    reader = fresh()
-    assert reader.load_checkpoints()[0] == 3
+    reader = checkpoint_driver()
+    assert reader.load_checkpoints()[0] == 200
     assert reader._restored_rollout_state == rollout
     version = next(tmp_path.rglob("version"))
     version.write_text("2")
     with pytest.raises(RuntimeError, match="Restored version mismatch"):
-        fresh().load_checkpoints()
+        checkpoint_driver().load_checkpoints()
     Path(staged.rollout_state_path).unlink()
     with pytest.raises(RuntimeError, match="recorded rollout state"):
-        fresh().load_checkpoints()
+        checkpoint_driver().load_checkpoints()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_final_policy_scores_once_without_an_extra_update(checkpoint_driver, restart):
+    trainer = checkpoint_driver("writer")
+    trainer.global_step = 200
+    loader_state = PromptLoaderState({"offset": 200}, [])
+    if restart:
+        # The marker committed before the interval evaluation could publish a score.
+        rollout = TrainingContextState(loader_state, [], None)
+        trainer._finish_checkpoint_upload_blocking(trainer._snapshot_checkpoint(rollout))
+        trainer = checkpoint_driver()
+
+    scores = []
+
+    def log(metrics, *, step, commit):
+        if "eval/all/avg_score" in metrics:
+            scores.append((step, metrics["eval/all/avg_score"], commit))
+
+    async def session(*args, **kwargs):
+        pass
+
+    async def snapshot():
+        return BufferSnapshot(ready=[], retries=[], leases=frozenset())
+
+    async def run(request):
+        response = TrainingRollout(
+            task_id="validation-task",
+            messages=({"role": "assistant", "content": "answer"},),
+            prompt_token_ids=(1,),
+            response_token_ids=(2,),
+            loss_mask=(1,),
+            logprobs=(-0.1,),
+            grade=GradeResult(Outcome.GRADED, 1.0),
+            stop_reason="stop",
+        )
+        return WholeTaskProjection(trainer.cfg.generator, trainer.tokenizer).project([response], request)
+
+    trainer.tracker = SimpleNamespace(start=lambda **kwargs: None, log=log)
+    trainer.context = TrainingContext(
+        loader=SimpleNamespace(load_state_dict=lambda state: None, state_dict=lambda: loader_state),
+        config=RolloutBufferConfig(1, 1, 2, BatchPolicy.FULL_BATCH, None, None),
+        buffer=SimpleNamespace(restore=SimpleNamespace(remote=session), snapshot=SimpleNamespace(remote=snapshot)),
+        content_policy=None,
+        workers=None,
+        payloads=MemoryPayloads(),
+        samples_per_prompt=1,
+        sampling_params={},
+        rollout_spans=False,
+    )
+    trainer.eval_trajectory_runner = SimpleNamespace(start_eval_session=session, stop_eval_session=session, run=run)
+    trainer.eval_dataset = [{"input": task_input(lowered_task(text_task("validation-task")), metric_class="script")}]
+    trainer.eval_dataloader = [trainer.eval_dataset]
+
+    async def finish():
+        if restart:
+            await trainer._train_loop()
+        else:
+            await trainer._run_step_end_callbacks(trainer._create_trainer_state(epoch=0))
+            await trainer._finalize_training(completed_step=200, epoch=0)
+
+    asyncio.run(finish())
+    assert trainer.global_step == 200
+    assert scores == [(200, 1.0, restart)]

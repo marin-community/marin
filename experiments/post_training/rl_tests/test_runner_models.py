@@ -732,6 +732,7 @@ def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenanc
     assert callbacks["checkpoint"]["save_steps"] == 5
     assert callbacks["evaluation"]["eval_before_train"]
     assert callbacks["evaluation"]["eval_steps"] == 10
+    assert callbacks["evaluation"]["eval_on_train_end"]
     assert "hf_model_save" not in callbacks
     assert trainer["placement"]["policy_num_nodes"] == learner_hosts
     assert generator["num_inference_engines"] == engines

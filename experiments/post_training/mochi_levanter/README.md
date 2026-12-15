@@ -60,6 +60,10 @@ step in `latest_ckpt_global_step.txt`, restores the rollout ledger and publishes
 that policy version before training. In-flight prompts may regenerate. A normal
 retry needs no `--resume`. HF export stays off.
 
+The checkpoint can commit before EvalLite finishes. A retry from step 200 runs
+EvalLite again on the restored policy and exits without another optimizer update.
+An uninterrupted run scores step 200 once.
+
 Set `DAYTONA_RL_API_KEY` for CalibForge and `WANDB_API_KEY` for logging in the
 [job secrets directory](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).
 To submit, replace `--plan` with `--run` and choose a fresh version.
