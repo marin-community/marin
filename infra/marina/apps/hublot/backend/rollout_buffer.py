@@ -220,7 +220,10 @@ class ArchiveReplay(rollouts.ArchiveTables):
         self.labels = []
         self.uri = None
         table = ROLLOUT_ATTEMPTS_TABLE
-        if sum(s.size_bytes for s in view.list_shards(table)) > _MAX_ATTEMPT_BYTES or len(self.records) >= BUFFER_HISTORY_LIMIT:
+        if (
+            sum(s.size_bytes for s in view.list_shards(table)) > _MAX_ATTEMPT_BYTES
+            or len(self.records) >= BUFFER_HISTORY_LIMIT
+        ):
             self.result = Unavailable("This run exceeds the archive replay limit.")
             return
         attempts = rollouts.summary_rows(view, table, _COLUMNS, lambda rows: rows, previous)
