@@ -1,6 +1,22 @@
 import { DISPATCH_DETAIL_CARD, inferenceTabGroups, METRIC_POINTS, MIN_WINDOW_MS, RAW_METRIC_WINDOW_MS, ROLLOUT_CARD } from './contracts.js';
 import { BUCKET_MS, createDetailSeries, createSummarySeries, MAX_COUNTER_GAP_MS, MAX_SCRAPE_SKEW_MS, MIN_SUMMARY_BUCKET_MS } from './measurements.js';
 
+export function sameRange(left, right) {
+  return left?.from === right?.from && left?.to === right?.to;
+}
+
+// Keep one completed curve per card. If a refresh failed, its earlier
+// invalidation point still applies when we try again.
+export function retainDetails(cache, range, start) {
+  return Object.fromEntries(Object.entries(cache).flatMap(([key, entries]) => {
+    const entry = entries.find((item) => !item.sampled && item.next == null &&
+      (sameRange(item.window, range) || item.cached));
+    if (!entry) return [];
+    const since = Math.min(entry.since ?? start, start);
+    return [[key, [{ ...entry, cached: true, since }]]];
+  }));
+}
+
 // seq follows ingestion, timestamps follow the work. A change to the older row count
 // (e.g. retention or forwarded data below the cursor) invalidates the prefix.
 export function refreshStart(previous, result) {

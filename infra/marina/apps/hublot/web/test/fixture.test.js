@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendDetailPage, detailPrefix, refreshStart, replaceTail } from '../src/refresh.js';
+import { appendDetailPage, detailPrefix, refreshStart, replaceTail, retainDetails } from '../src/refresh.js';
 import { flowGraph, cards, DISPATCH_DETAIL_CARD, GRAPH_SAMPLE_LIMIT, OVERVIEW_SAMPLE_LIMIT, SAMPLE_SLICE_MS } from '../src/contracts.js';
 import {
   createDetailSeries, createMeasurements, createSampledSeries, createSummarySeries, cumulativeRate, sampleEnds, waitShare,
@@ -419,4 +419,12 @@ test('refresh replaces rollout source pages and aligns counter overlap on the or
   assert.deepEqual(kept.buckets, [{ bucket_start: 0 }]);
   assert.equal(detailPrefix(fleet, { from: 0, to: 4 * hour }, range.to, 'inferenceDefaults'), null);
   assert.equal(detailPrefix(fleet, { ...newer, from: hour }, range.to, 'inferenceDefaults'), null);
+});
+
+test('a failed update keeps the last complete curve and retries from the first missed change', () => {
+  const oldest = { window, rows: [{ timestamp_ms: 1000 }] };
+  const pending = { window, next: 10_000 };
+  const first = retainDetails({ inference: [pending, oldest] }, window, 15_000);
+  const next = retainDetails(first, { from: 0, to: 65_000 }, 60_000);
+  assert.deepEqual(next.inference, [{ ...oldest, cached: true, since: 15_000 }]);
 });

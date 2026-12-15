@@ -437,8 +437,9 @@ export function InspectorCard({
   const hasAggregate = populated.some((signal) => !signal.group);
   const group = groups.includes(groupChoice) ? groupChoice : hasAggregate ? '' : groups[0];
   const byGroup = populated.filter((signal) => signal.group === (group || null));
-  const units = inferenceUnit ? Object.keys(inferenceMetricCards) : [...new Set(byGroup.map((signal) => signal.unit))];
-  if (inferenceUnit && model.series.runningPerGpu?.some((s) => hasValues(s, wholeWindow))) units.splice(1, 0, 'requests/GPU');
+  const units = inferenceUnit ? Object.keys(inferenceMetricCards).filter((item) =>
+    item !== 'requests/GPU' || model.series.runningPerGpu?.some((s) => hasValues(s, wholeWindow)))
+    : [...new Set(byGroup.map((signal) => signal.unit))];
   const unit = inferenceUnit ?? (units.includes(unitChoice) ? unitChoice : units[0]);
   const perGpu = unit?.endsWith('/GPU');
   const series = useMemo(() => populated.filter((signal) => signal.group === (group || null) && signal.unit === unit),
@@ -449,7 +450,8 @@ export function InspectorCard({
   const exactRollouts = !detail?.cached && !(detail?.rollout && detail.partial);
   const cancellations = exactRollouts && (definition.cancellationSummary || definition.rejectionSummary)
     ? cancellationsInRange(model.series, range) : null;
-  const summary = exactRollouts || definition.series.includes('submissionRate') && ['%', 'rollouts/batch'].includes(unit) ? cardSummary(definition, model, range, unit, cancellations) : null;
+  const batchTab = definition.series.includes('submissionRate') && ['%', 'rollouts/batch'].includes(unit);
+  const summary = exactRollouts || batchTab ? cardSummary(definition, model, range, unit, cancellations) : null;
   const waits = definition.batchWaitZoom ? model.phases.filter(({ kind, end, start }) =>
     kind === 'rollout_wait' && start < range.to && end >= range.from) : [];
   const links = (definition.links ?? (showGap && definition.related ? [definition.related] : []))

@@ -92,11 +92,10 @@ Select a match to open the exact field in the stored JSON.
 
 Marina authorizes access to the named app and proxies its read API. Hublot
 looks up the controller start and end first. It reads settings and recorded
-phases for the resolved window of 10 seconds to 7 days. Live checks compare the ingestion sequence and record count to find delayed
-records even when the latest timestamp stays fixed. Hublot replaces data
-from the earliest change, including overlapping counter samples. If counts
-disagree or a bucket grid changes, Hublot reads the affected range again.
-Rollout metrics load after the timeline. Wide windows show counts, rates, and mean durations in
+phases for the resolved window of 10 seconds to 7 days.
+Live checks pick up delayed records even when the latest timestamp
+stays fixed. Rollout metrics load after the timeline. Wide windows
+show counts, rates, and mean durations in
 time buckets. A finished attempt can add activity to earlier buckets. Hublot
 shows idle buckets between recorded attempts once the rollout pages finish.
 Zooming keeps cached rollout points visible while Hublot reads the selected

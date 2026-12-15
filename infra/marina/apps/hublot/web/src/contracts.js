@@ -228,14 +228,17 @@ const rejectionCard = (title) => card(title, ['rejected', 'rejectedByReason'],
   'Each point counts groups the Buffer rejected while filling one batch. Choose a reason to see its count.',
   { rejectionSummary: true, groupLabel: 'Rejection reason' });
 const batchFailures = ['rolloutFailure', 'submissionFailure', 'rolloutInfra', 'submissionRate'];
+const batchFailureTabs = {
+  tabs: { 'rollouts/batch': 'Batch failures', '%': 'Submission failure %' },
+  helpByUnit: { '%': 'Submission failures divided by trials in the same training batch. Missing or ambiguous totals leave gaps.' },
+};
 export const cards = {
   source: card('Task source', ['quarantined'], 'Each point counts prompts the loader is holding back from dispatch.', {
     links: [{ id: 'prompts', label: 'View prompt work' }],
   }),
   rollouts: card('Rollouts', ['activeAttempts', 'attemptTime', 'slotWait', 'promptWait', 'attemptEnds', ...batchFailures],
     'An attempt runs one group of rollouts. Active counts use start and end times recorded when attempts finish. Batch failures count individual rollouts.', {
-      tabs: { 'rollouts/batch': 'Batch failures', '%': 'Submission failure %' },
-      helpByUnit: { '%': 'Submission failures divided by trials in the same training batch. Missing or ambiguous totals leave gaps.' },
+      ...batchFailureTabs,
       links: [{ id: 'dispatch', label: 'View Dispatch' }, { id: 'workers', label: 'View Workers' }],
     }),
   dispatch: card('Dispatch', ['slotWait', 'promptWait', 'slotWaitTime', 'promptWaitTime'],
@@ -246,8 +249,7 @@ export const cards = {
   workers: card('Workers', ['activeAttempts', 'attemptTime', 'modelAwait', 'rolloutsPerGroup', 'modelAwaitCount',
     'attemptEnds', ...batchFailures], 'An attempt runs one group of rollouts. Active counts use attempts with recorded start and end times. Model wait time adds the waits for calls within each attempt. Those waits can overlap.', {
       cancellationSummary: true,
-      tabs: { 'rollouts/batch': 'Batch failures', '%': 'Submission failure %' },
-      helpByUnit: { '%': 'Submission failures divided by trials in the same training batch. Missing or ambiguous totals leave gaps.' },
+      ...batchFailureTabs,
       summaries: { rolloutsPerGroup: 'generated group', modelAwaitCount: 'attempt' },
     }),
   inference: card('Inference', ['running', 'waiting', 'runningPerGpu', 'prefillTime', 'decodeTime', 'kvCache'],
@@ -366,7 +368,7 @@ const rolloutSignalIds = new Set(rolloutSignals.map(([id]) => id));
 export const rolloutCards = new Set(Object.entries(cards).filter(([, card]) =>
   [...card.series, ...(card.context ?? [])].some((id) => rolloutSignalIds.has(id))).map(([id]) => id));
 const fleetSignals = new Set(['promptTokens', 'generation', 'running', 'waiting']);
-export const inferenceMetricCards = { requests: 'inference', s: 'inferenceTiming', '%': 'inferenceCache' };
+export const inferenceMetricCards = { requests: 'inference', 'requests/GPU': 'inference', s: 'inferenceTiming', '%': 'inferenceCache' };
 export const metricCards = new Set([
   ...deferredCards, ...Object.values(inferenceMetricCards), ROLLOUT_CARD, DISPATCH_DETAIL_CARD,
 ]);

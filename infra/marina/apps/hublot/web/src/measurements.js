@@ -614,6 +614,7 @@ export function createMeasurements(rawRows, window, configRows = [], inferenceGp
   });
   const series = {};
   for (const [id, signal] of Object.entries(signals)) {
+    if (signal === signals.trials || signal === signals.submissionFailure) continue;
     if (signal.transform !== 'event' && signal.transform !== 'config') {
       series[id] = entriesForSignal(id, signal, rows, window, phases);
     }

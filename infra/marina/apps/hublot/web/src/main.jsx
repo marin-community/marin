@@ -15,7 +15,7 @@ import { cardsWithSamples, elapsed, hasValues, shortName, utc } from './display.
 import {
   createSampledSeries, createSummarySeries, MIN_SUMMARY_BUCKET_MS, sampleEnds,
 } from './measurements.js';
-import { appendDetailPage, detailPrefix, refreshStart, replaceTail } from './refresh.js';
+import { appendDetailPage, detailPrefix, refreshStart, replaceTail, retainDetails, sameRange } from './refresh.js';
 import { createRunModel } from './run.js';
 import './style.css';
 
@@ -150,10 +150,6 @@ async function readSamplePage(query, ends) {
   return page;
 }
 
-function sameRange(left, right) {
-  return left?.from === right?.from && left?.to === right?.to;
-}
-
 function covers(view, range) {
   return view && range && view.window.from <= range.from && view.window.to >= range.to;
 }
@@ -206,7 +202,7 @@ function metricError(errors, key, range) {
 }
 
 function metricCard(id, inferenceUnit, range) {
-  if (id === 'inference') return inferenceMetricCards[inferenceUnit] ?? 'inference';
+  if (id === 'inference') return inferenceMetricCards[inferenceUnit];
   if (id === 'dispatch' && range && range.to - range.from > RAW_METRIC_WINDOW_MS) return DISPATCH_DETAIL_CARD;
   return rolloutCards.has(id) ? ROLLOUT_CARD : id;
 }
@@ -628,10 +624,7 @@ function App() {
     if (paused || !overview || pendingUpdate.current == null || (!ended && (nextRead || detailBusy))) return;
     const start = pendingUpdate.current;
     pendingUpdate.current = null;
-    setMetricCache((current) => Object.fromEntries(Object.entries(current).flatMap(([key, entries]) => {
-      const entry = entries.find((item) => !item.sampled && item.next == null && sameRange(item.window, range));
-      return entry ? [[key, [{ ...entry, cached: true, since: Math.min(entry.since ?? start, start) }]]] : [];
-    })));
+    setMetricCache((current) => retainDetails(current, range, start));
     setMetricErrors({});
     setDetailRequests([]);
     setChartWindow({ range: overview.window, since: start });
@@ -669,7 +662,7 @@ function App() {
       const remember = (entry) => setMetricCache((current) => ({
         ...current,
         [nextRead]: [entry, ...(current[nextRead] ?? []).filter((earlier) =>
-          earlier.cached && entry.next != null || !sameRange(earlier.window, range))].slice(0, metricCacheSize),
+          earlier.cached ? entry.next != null : !sameRange(earlier.window, range))].slice(0, metricCacheSize),
       }));
       request.done = (async () => {
         try {
@@ -932,7 +925,7 @@ function App() {
       {runView === 'overview' && model && range && resolved && <main className="dashboard">
         <LiveStatus ended={ended} paused={paused} checked={refresh.checked ?? checked} latest={resolved.latest_ms}
           retrying={refresh.retrying || detailLoad?.retrying || Boolean(nextRead && backgroundPace.current.retry)}
-          partial={!!missingMetrics.length || model.run.driverReadFailed || model.run.phasesOnly}
+          partial={!!missingMetrics.length || model.run.driverReadFailed || model.run.phasesOnly || resolved.activity?.unavailable}
           activity={resolved.activity}
           refreshing={refresh.busy} error={refresh.error}
           waiting={!model.phases.length && resolved.latest_ms === model.run.start_ms} onPause={() => selectRange(visibleRange)}

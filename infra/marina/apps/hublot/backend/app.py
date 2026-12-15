@@ -733,7 +733,7 @@ def hublot_api(
             )
         return archive.open_archive(root, commit_id=commit_id) if root is not None else None
 
-    def prepare_rollouts(lookup: rollouts.RunLookup) -> rollouts.RolloutSummary | JSONResponse:
+    def prepare_rollouts(lookup: rollouts.RunLookup, known_commit: str | None) -> rollouts.RolloutSummary | JSONResponse:
         def build(previous: rollouts.RolloutSummary | None) -> rollouts.RolloutSummary | None:
             with _archive_errors():
                 if previous is None:
@@ -756,6 +756,8 @@ def hublot_api(
         index = pending.result()
         if index is None:
             return JSONResponse({"state": "absent"}, headers=NO_STORE)
+        if known_commit == index.commit_id:
+            return JSONResponse({"state": "unchanged"}, headers=NO_STORE)
         return index
 
     def rollout_response(index: rollouts.RolloutSummary, page: rollouts.RolloutPage | rollouts.TaskPage) -> JSONResponse:
@@ -779,11 +781,9 @@ def hublot_api(
         offset: int = Query(0, ge=0, le=MAX_SAFE_INTEGER),
         limit: int = Query(ROLLOUT_PAGE_SIZE, ge=1, le=MAX_ROLLOUT_PAGE_SIZE),
     ) -> JSONResponse:
-        index = prepare_rollouts(lookup)
+        index = prepare_rollouts(lookup, known_commit)
         if isinstance(index, JSONResponse):
             return index
-        if known_commit == index.commit_id:
-            return JSONResponse({"state": "unchanged"}, headers=NO_STORE)
         with _archive_errors():
             page = rollouts.task_page(index.path, term=q, sort=sort, order=order, offset=offset, limit=limit)
             return rollout_response(index, page)
@@ -801,11 +801,9 @@ def hublot_api(
         offset: int = Query(0, ge=0, le=MAX_SAFE_INTEGER),
         limit: int = Query(ROLLOUT_PAGE_SIZE, ge=1, le=MAX_ROLLOUT_PAGE_SIZE),
     ) -> JSONResponse:
-        index = prepare_rollouts(lookup)
+        index = prepare_rollouts(lookup, known_commit)
         if isinstance(index, JSONResponse):
             return index
-        if known_commit == index.commit_id:
-            return JSONResponse({"state": "unchanged"}, headers=NO_STORE)
         with _archive_errors():
             matches = None
             if term := q.casefold():
