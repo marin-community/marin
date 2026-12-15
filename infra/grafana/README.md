@@ -3,8 +3,8 @@
 > **Status:** Grafana runs on CoreWeave `cw-us-east-02a` (namespace `grafana`)
 > from [`k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). It has no public URL
 > at this time. Grafana signs a user in only with a Cloudflare Access token for
-> `grafana.oa.dev` (see [Sign-in](#sign-in)), so a plain port-forward gets 401 on
-> every path except `/api/health`.
+> `grafana.oa.dev` (see [Sign-in](#sign-in)), so a plain port-forward gets no
+> session: the API answers 401, and only `/api/health` works.
 > Slack delivery is off until the token in `secret/grafana/slack-alerts` exists.
 
 The Marin infra dashboard: Grafana plus a bridge that fronts four sources for its
@@ -951,8 +951,8 @@ either is missing or malformed.
 | `CF_ACCESS_TEAM_DOMAIN` | `openathena-ai-pages.cloudflareaccess.com` | The Cloudflare Zero Trust team, the same as `team_domain` in `lib/iris/config/marin.yaml` |
 | `CF_ACCESS_AUDIENCE` | 64 hex characters | `pulumi -C infra/control-plane stack output grafanaAccessAud --stack cw-us-east-02a` |
 
-There is no other way in. A port-forward without a token reaches only
-`/api/health`. Between the deploy of this sign-in and the DNS switch for
+There is no other way in. A port-forward without a token gets no session: the
+API answers 401, and only `/api/health` works. Between the deploy of this sign-in and the DNS switch for
 `grafana.oa.dev`, nobody can sign in, so do both in one session. After the switch,
 people open `grafana.oa.dev`. A Cloudflare service token cannot sign in: its token
 has no email claim. Nothing in this repository calls Grafana's HTTP API without a
