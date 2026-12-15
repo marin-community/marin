@@ -390,9 +390,10 @@ BIG_MOCHI_DEFAULT_GROUPS = {
     "calibforge": 4,
     "if_calendar": 4,
     "ifeval": 4,
-    "polaris": 12,
+    "polaris": 8,
     "reasoning_gym": 3,
     "stem_mcqa_rima": 3,
+    "swe_rebench": 4,
     "taskforge": 2,
 }
 
@@ -436,7 +437,7 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(big_mochi_pl
     # TaskSpec rows default to one turn. The agentic families must get more.
     task_spec = source_launch["skyrl"]["environment"]["task_sessions"]["task_spec"]
     multi_turn = {family for family, settings in task_spec["by_family"].items() if settings["session"]["max_turns"] > 1}
-    assert multi_turn == {"taskforge"}
+    assert multi_turn == {"swe_rebench", "taskforge"}
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"
@@ -482,8 +483,9 @@ def test_batch_mix_flag_sets_family_groups_and_records_the_mix(big_mochi_plans):
         "if_calendar": 4,
         "ifeval": 4,
         "polaris": 8,
-        "reasoning_gym": 4,
-        "stem_mcqa_rima": 4,
+        "reasoning_gym": 2,
+        "stem_mcqa_rima": 2,
+        "swe_rebench": 4,
         "taskforge": 4,
     }
     invocations = (
@@ -505,8 +507,9 @@ def test_batch_mix_flag_sets_family_groups_and_records_the_mix(big_mochi_plans):
         "if_calendar": "1/8",
         "ifeval": "1/8",
         "polaris": "1/4",
-        "reasoning_gym": "1/8",
-        "stem_mcqa_rima": "1/8",
+        "reasoning_gym": "1/16",
+        "stem_mcqa_rima": "1/16",
+        "swe_rebench": "1/8",
         "taskforge": "1/8",
     }
     launch = yaml.safe_load(materialized_config(custom, BIG_MOCHI_PREFIX).launch_config_yaml)
@@ -523,7 +526,14 @@ def test_batch_mix_needs_whole_groups_at_the_chosen_rack_layout(big_mochi_plans)
     (preset,) = table.presets
     # Shares in 64ths: half groups at 32 per batch on three racks, whole groups at 128 on ten.
     mix = batch_mix_args(
-        calibforge=13, if_calendar=10, ifeval=10, polaris=13, reasoning_gym=6, stem_mcqa_rima=6, taskforge=6
+        calibforge=13,
+        if_calendar=10,
+        ifeval=10,
+        polaris=13,
+        reasoning_gym=4,
+        stem_mcqa_rima=4,
+        swe_rebench=4,
+        taskforge=6,
     )
     refused = plan(table, preset.name, *BIG_MOCHI_PILOT_ARGS, "--racks", "3", *mix)
     assert refused.exit_code != 0
@@ -535,8 +545,9 @@ def test_batch_mix_needs_whole_groups_at_the_chosen_rack_layout(big_mochi_plans)
         "if_calendar": 20,
         "ifeval": 20,
         "polaris": 26,
-        "reasoning_gym": 12,
-        "stem_mcqa_rima": 12,
+        "reasoning_gym": 8,
+        "stem_mcqa_rima": 8,
+        "swe_rebench": 8,
         "taskforge": 12,
     }
 
