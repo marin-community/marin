@@ -16,7 +16,6 @@ from experiments.post_training.atlas_v2.models import (
     SourceStatus,
     StageModes,
     StageName,
-    TaskSpec,
     TriageClassification,
 )
 from experiments.post_training.atlas_v2.runner import (
@@ -24,7 +23,7 @@ from experiments.post_training.atlas_v2.runner import (
     run_batch_pipeline,
     run_release_pipeline,
 )
-from experiments.post_training.atlas_v2.stages.convert import AllRowsRejectedError
+from experiments.post_training.atlas_v2.stages.convert import ConversionResult
 from experiments.post_training.atlas_v2.stages.runtime_check import ControlFailure
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
@@ -382,11 +381,11 @@ def test_convert_distinguishes_format_mismatch_from_truly_empty_dataset(
     src_rej = make_source(source_id="demo/all-rejected", repo="demo/all-rejected")
 
     class _AllRejectConverter:
-        def convert_rows(self, **kwargs: object) -> list[TaskSpec] | None:
+        def convert_rows(self, **kwargs: object) -> ConversionResult:
             _ = kwargs
-            raise AllRowsRejectedError(
+            return ConversionResult(
+                tasks=[],
                 raw_rows=2,
-                rejected_rows=2,
                 rejection_reasons={"proof_excluded": 2},
             )
 

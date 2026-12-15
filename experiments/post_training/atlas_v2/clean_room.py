@@ -50,6 +50,7 @@ from experiments.post_training.atlas_v2.stages.license_check import (
 )
 from experiments.post_training.atlas_v2.stages.spec_sync import run_spec_sync
 
+# The Atlas stage audit records the hosted reference applet and its m0005 registry migration.
 LIVE_ATLAS_APPLET_ID = "c9742a15-fb46-4d56-bc88-aa916351ebd3"
 CLEAN_ROOM_COMMIT_SHA = "c1ea400000000000000000000000000000000001"
 

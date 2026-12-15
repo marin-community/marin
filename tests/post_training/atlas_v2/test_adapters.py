@@ -3,10 +3,11 @@
 
 """Tests for Atlas v2 production adapters (origin/main RLSource, S3, LLM judges, Daytona, Marina)."""
 
+import io
 import json
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -33,9 +34,9 @@ from experiments.post_training.atlas_v2.adapters.llm_judges import (
     RuntimeFailureTriageJudge,
 )
 from experiments.post_training.atlas_v2.adapters.main_converter import (
+    MainRecipeRowConverter,
     MainTaskGraderBackend,
     TaskCompendiumControlExecutor,
-    convert_raw_rows_with_main_recipe,
 )
 from experiments.post_training.atlas_v2.adapters.marina_release import (
     DistMeasurementAssetValidator,
@@ -160,6 +161,22 @@ def test_s3_object_store_immutability_and_verified_roundtrip(tmp_path: Path) -> 
     pq_uri = f"file://{tmp_path}/tasks.parquet"
     pq_out, pq_sha = store.write_parquet_immutable(pq_uri, [{"task_id": "t1", "prompt": "2+2"}])
     assert store.read_parquet_verified(pq_out, pq_sha) == [{"task_id": "t1", "prompt": "2+2"}]
+
+    raw_path = tmp_path / "source.jsonl"
+    raw_uri = raw_path.as_uri()
+    raw = b'{"task_id":"source"}\n'
+    raw_sha = sha256_bytes(raw)
+    with pytest.raises(IntegrityError, match="SHA-256 mismatch"):
+        store.write_stream_immutable(raw_uri, io.BytesIO(raw), expected_sha256="f" * 64, expected_bytes=len(raw))
+    assert not raw_path.exists()
+    assert not list(tmp_path.glob("*.staging"))
+    assert store.write_stream_immutable(raw_uri, io.BytesIO(raw), expected_sha256=raw_sha, expected_bytes=len(raw)) == (
+        raw_sha,
+        len(raw),
+    )
+    with pytest.raises(IntegrityError, match="Immutable object conflict"):
+        store.write_stream_immutable(raw_uri, io.BytesIO(b"other"), expected_sha256=None, expected_bytes=None)
+    assert store.read_bytes_verified(raw_uri, raw_sha) == raw
 
 
 @pytest.mark.parametrize(
@@ -487,23 +504,30 @@ def test_hf_upstream_fetcher_resolves_sha_filters_subpath_and_bounds_files() -> 
     )
     fetcher = HuggingFaceUpstreamFetcher(
         api=_FakeHfApi(info),
-        downloader=lambda repo, fname, rev: payloads[fname],
-        max_files=1,
+        file_opener=lambda repo, filename, rev: io.BytesIO(payloads[filename]),
+        max_files=2,
         allowed_extensions=(".parquet",),
     )
     pin = UpstreamPin(host=UpstreamHost.HF, repo="org/ds", revision="main", subpath="data")
     resolved_sha, files = fetcher.resolve_and_list(pin)
     assert resolved_sha == sha
-    assert len(files) == 1
-    assert files[0].relpath == "part-000.parquet"
+    assert [file.relpath for file in files] == ["part-000.parquet", "part-001.parquet"]
     assert files[0].expected_sha256 == sha256_bytes(b"parquet-0")
+    with files[0].open() as reader:
+        assert reader.read() == payloads["data/part-000.parquet"]
+
+    bounded_fetcher = HuggingFaceUpstreamFetcher(api=_FakeHfApi(info), max_files=1)
+    with pytest.raises(IntegrityError, match="exceeds the 1 file limit"):
+        bounded_fetcher.resolve_and_list(pin)
 
     bad_fetcher = HuggingFaceUpstreamFetcher(api=_FakeHfApi(_FakeDatasetInfo(sha="not-a-sha", siblings=[])))
     with pytest.raises(IntegrityError):
         bad_fetcher.resolve_and_list(pin)
 
 
-def test_main_converter_and_verifyit_grader_roundtrip() -> None:
+def test_main_converter_and_verifyit_grader_roundtrip(
+    tmp_path: Path, atlas_db: LocalAtlasDb, object_store: LocalObjectStore
+) -> None:
     numina_source = next(s for s in skyrl_math.sources() if s.info.id == "AI-MO:numina_math")
     rows = [
         {
@@ -523,20 +547,37 @@ def test_main_converter_and_verifyit_grader_roundtrip() -> None:
             "source": "olympiads",
         },
     ]
-    converted = convert_raw_rows_with_main_recipe(
-        source=numina_source,
-        rows=rows,
-        revision="b" * 40,
-        importer_revision="test-rev",
+    sha = "a" * 40
+    source_id = numina_source.info.id
+    source = convert_rl_data_source(numina_source, spec_commit_sha=sha)
+    fixture = tmp_path / "numina"
+    LocalObjectStore(fixture).write_parquet_immutable("rows.parquet", rows)
+    deps = replace(
+        make_per_source_deps(
+            store=object_store,
+            fixtures_by_repo={source.upstream.repo: fixture},
+            licenses_by_repo={source.upstream.repo: ("Apache-2.0",)},
+        ),
+        row_converter=MainRecipeRowConverter({source_id: numina_source}),
     )
-    assert converted.raw_rows == 2
-    assert len(converted.tasks) == 1
-    assert converted.rejected_rows == 1
-    assert converted.tasks[0].reference_solution is not None
+    batch = run_batch_pipeline(
+        db=atlas_db, deps=deps, specs=[source], stage_commit_sha=sha, main_commit_sha=sha, stop_after=StageName.CONVERT
+    )
+    receipt = batch.outcomes[0].receipts[StageName.CONVERT].output_ref
+    assert receipt["raw_rows"] == 2
+    assert receipt["converted_rows"] == receipt["rejected_rows"] == 1
+    assert receipt["rejection_reasons"] == {"missing_final_answer": 1}
+    tasks = [
+        TaskSpec.from_row(row)
+        for row in object_store.read_parquet_verified(
+            receipt["converted_uri"], expected_sha256=receipt["converted_sha256"]
+        )
+    ]
+    assert tasks[0].reference_solution is not None
 
     executor = ConcurrentRuntimeControlExecutor(MainTaskGraderBackend())
     ctrl = executor.run_controls(
-        tasks=converted.tasks,
+        tasks=tasks,
         env_output={},
         backend="local",
         control_mode=ControlMode.NOOP_AND_ORACLE,
@@ -555,7 +596,7 @@ def test_main_converter_and_verifyit_grader_roundtrip() -> None:
         ),
     )
     tc_ctrl = tc_executor.run_controls(
-        tasks=converted.tasks,
+        tasks=tasks,
         env_output={},
         backend="local",
         control_mode=ControlMode.NOOP_AND_ORACLE,

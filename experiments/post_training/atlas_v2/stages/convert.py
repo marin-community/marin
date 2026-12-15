@@ -6,6 +6,7 @@
 import io
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import UUID
@@ -31,14 +32,17 @@ from experiments.post_training.atlas_v2.storage import ObjectStore
 CONVERT_LEASE_TTL = 600
 
 
-class AllRowsRejectedError(ValueError):
-    """Raised by a RowConverter when raw rows were present but every row was rejected."""
+@dataclass(frozen=True)
+class ConversionResult:
+    """Converted tasks and counts of recipe rejections by reason."""
 
-    def __init__(self, *, raw_rows: int, rejected_rows: int, rejection_reasons: dict[str, int]) -> None:
-        self.raw_rows = raw_rows
-        self.rejected_rows = rejected_rows
-        self.rejection_reasons = dict(rejection_reasons)
-        super().__init__(f"All {rejected_rows}/{raw_rows} raw rows were rejected by converter: {self.rejection_reasons}")
+    tasks: list[TaskSpec]
+    raw_rows: int
+    rejection_reasons: dict[str, int]
+
+    @property
+    def rejected_rows(self) -> int:
+        return sum(self.rejection_reasons.values())
 
 
 class RowConverter(Protocol):
@@ -51,7 +55,7 @@ class RowConverter(Protocol):
         raw_rows: Sequence[Mapping[str, Any]],
         revision: str,
         stage_commit_sha: str,
-    ) -> list[TaskSpec] | None: ...
+    ) -> ConversionResult | None: ...
 
 
 def _discover_matching_files(
@@ -227,26 +231,14 @@ def run_convert(
                 if row_converter is not None
                 else None
             )
-            tasks = (
+            result = (
                 delegated
                 if delegated is not None
-                else [_row_to_taskspec(rec, idx, source) for idx, rec in enumerate(all_raw_records)]
-            )
-        except AllRowsRejectedError as exc:
-            return commit_stage_exclusion(
-                db=db,
-                lock=lock,
-                source_id=source.source_id,
-                stage=StageName.CONVERT,
-                stage_commit_sha=stage_commit_sha,
-                input_pin=input_pin,
-                output_ref={
-                    "error": str(exc),
-                    "raw_rows": exc.raw_rows,
-                    "rejected_rows": exc.rejected_rows,
-                    "rejection_reasons": exc.rejection_reasons,
-                },
-                exclusion_reason="all-rows-rejected",
+                else ConversionResult(
+                    tasks=[_row_to_taskspec(rec, idx, source) for idx, rec in enumerate(all_raw_records)],
+                    raw_rows=raw_rows,
+                    rejection_reasons={},
+                )
             )
         except (ValueError, KeyError, json.JSONDecodeError) as exc:
             return commit_stage_exclusion(
@@ -259,6 +251,13 @@ def run_convert(
                 output_ref={"error": str(exc)},
                 exclusion_reason="conversion-failed",
             )
+        tasks = result.tasks
+        counts = {
+            "raw_rows": result.raw_rows,
+            "converted_rows": len(tasks),
+            "rejected_rows": result.rejected_rows,
+            "rejection_reasons": result.rejection_reasons,
+        }
         no_grader_count = sum(1 for spec in tasks if spec.grader_type == GraderType.NO_GRADER)
 
         if not tasks:
@@ -269,8 +268,8 @@ def run_convert(
                 stage=StageName.CONVERT,
                 stage_commit_sha=stage_commit_sha,
                 input_pin=input_pin,
-                output_ref={},
-                exclusion_reason="empty-source",
+                output_ref=counts,
+                exclusion_reason="all-rows-rejected" if result.rejected_rows else "empty-source",
             )
         if no_grader_count > 0:
             return commit_stage_exclusion(
@@ -280,7 +279,7 @@ def run_convert(
                 stage=StageName.CONVERT,
                 stage_commit_sha=stage_commit_sha,
                 input_pin=input_pin,
-                output_ref={"error": f"{no_grader_count} rows declared no_grader"},
+                output_ref={**counts, "error": f"{no_grader_count} rows declared no_grader"},
                 exclusion_reason="grader-missing",
             )
 
@@ -307,8 +306,7 @@ def run_convert(
                     "converted_uri": converted_uri,
                     "converted_sha256": converted_sha256,
                     "source_format": source.converter.source_format.value,
-                    "raw_rows": raw_rows,
-                    "converted_rows": len(tasks),
+                    **counts,
                 },
             )
             tx.revoke_downstream_if_output_changed(

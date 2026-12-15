@@ -3,16 +3,21 @@
 
 """Object storage protocol and local filesystem-backed immutable store for Atlas v2."""
 
+import hashlib
 import io
 import json
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
+from uuid import uuid4
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.atlas_v2.models import IntegrityError, sha256_bytes
+
+ARCHIVE_CHUNK_BYTES = 8 * 1024 * 1024
 
 
 class ObjectStore(Protocol):
@@ -28,6 +33,15 @@ class ObjectStore(Protocol):
     ) -> tuple[str, str]: ...
 
     def read_bytes_verified(self, uri: str, expected_sha256: str) -> bytes: ...
+
+    def write_stream_immutable(
+        self,
+        uri: str,
+        reader: BinaryIO,
+        *,
+        expected_sha256: str | None,
+        expected_bytes: int | None,
+    ) -> tuple[str, int]: ...
 
     def write_json_immutable(self, uri: str, payload: Any) -> tuple[str, str]: ...
 
@@ -45,17 +59,56 @@ class ObjectStore(Protocol):
 class BaseObjectStore:
     """Shared JSON/Parquet serialization and SHA-256 verification over raw byte I/O."""
 
-    def _read_raw_if_exists(self, uri: str) -> bytes | None:
+    def _path(self, uri: str) -> StoragePath:
         raise NotImplementedError
+
+    def _read_raw_if_exists(self, uri: str) -> bytes | None:
+        path = self._path(uri)
+        return path.read_bytes() if path.exists() else None
 
     def _write_raw(self, uri: str, data: bytes) -> None:
-        raise NotImplementedError
+        self._path(uri).write_bytes(data, auto_mkdir=True)
 
     def exists_with_sha256(self, uri: str, expected_sha256: str) -> bool:
-        data = self._read_raw_if_exists(uri)
-        if data is None:
+        path = self._path(uri)
+        if not path.exists():
             return False
-        return sha256_bytes(data) == expected_sha256
+        with path.open("rb") as reader:
+            return hashlib.file_digest(reader, "sha256").hexdigest() == expected_sha256
+
+    def write_stream_immutable(
+        self,
+        uri: str,
+        reader: BinaryIO,
+        *,
+        expected_sha256: str | None,
+        expected_bytes: int | None,
+    ) -> tuple[str, int]:
+        """Copy and verify a stream before exposing it at its immutable URI."""
+        path = self._path(uri)
+        staged = path.parent / f".{path.name}.{uuid4().hex}.staging"
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with staged.open("wb", auto_mkdir=True) as writer:
+                while chunk := reader.read(ARCHIVE_CHUNK_BYTES):
+                    digest.update(chunk)
+                    size += len(chunk)
+                    writer.write(chunk)
+            actual_sha256 = digest.hexdigest()
+            if expected_bytes is not None and size != expected_bytes:
+                raise IntegrityError(f"Size mismatch for {uri}: expected {expected_bytes}, got {size}")
+            if expected_sha256 is not None and actual_sha256 != expected_sha256:
+                raise IntegrityError(f"SHA-256 mismatch for {uri}: expected {expected_sha256}, got {actual_sha256}")
+            if path.exists():
+                if not self.exists_with_sha256(uri, actual_sha256):
+                    raise IntegrityError(f"Immutable object conflict at {uri}: new={actual_sha256}")
+            else:
+                staged.rename(path)
+            return actual_sha256, size
+        finally:
+            if staged.exists():
+                staged.rm()
 
     def write_bytes_immutable(
         self,
@@ -118,7 +171,7 @@ class LocalObjectStore(BaseObjectStore):
         self._root = root
         self._root.mkdir(parents=True, exist_ok=True)
 
-    def _resolve(self, uri: str) -> Path:
+    def _path(self, uri: str) -> StoragePath:
         stripped = uri
         for prefix in ("s3://", "gs://", "file://"):
             if stripped.startswith(prefix):
@@ -129,15 +182,4 @@ class LocalObjectStore(BaseObjectStore):
         root_resolved = self._root.resolve()
         if not target.is_relative_to(root_resolved):
             raise IntegrityError(f"URI escapes store root: {uri}")
-        return target
-
-    def _read_raw_if_exists(self, uri: str) -> bytes | None:
-        path = self._resolve(uri)
-        if not path.is_file():
-            return None
-        return path.read_bytes()
-
-    def _write_raw(self, uri: str, data: bytes) -> None:
-        path = self._resolve(uri)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        return StoragePath.parse(str(target))

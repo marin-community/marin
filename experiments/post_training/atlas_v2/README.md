@@ -70,3 +70,7 @@ uv run python -m experiments.post_training.atlas_v2.cli qc-drop --dsn "$atlas_db
 Use `project-load --load-id` with a frozen load ID to inspect its API projection.
 The `verify-parity` command replays recorded catalog outcomes into local SQLite
 to check schema mapping. It uses recorded verdicts as inputs to the replay.
+The default reference is the hosted Atlas applet with the legacy
+`atlas_source_registry` installed by the `m0005` migration. Pass
+`--reference-json` to replay a saved reference without Marina access.
+[Atlas stage audit and deployed schema](https://github.com/marin-community/marin/blob/024ef236ccf6775627dc42563fd03476d6917bea/docs/references/atlas-stage-audit.md#live-migration-verification).

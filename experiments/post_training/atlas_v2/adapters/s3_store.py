@@ -23,14 +23,8 @@ class S3ObjectStore(BaseObjectStore):
         configure_coreweave_s3()
         return cls()
 
-    def _read_raw_if_exists(self, uri: str) -> bytes | None:
-        path = StoragePath.parse(uri)
-        return path.read_bytes() if path.exists() else None
-
-    def _write_raw(self, uri: str, data: bytes) -> None:
-        path = StoragePath.parse(uri)
-        path.parent.mkdirs()
-        path.write_bytes(data)
+    def _path(self, uri: str) -> StoragePath:
+        return StoragePath.parse(uri)
 
 
 def open_object_store(storage_root: str) -> ObjectStore:
