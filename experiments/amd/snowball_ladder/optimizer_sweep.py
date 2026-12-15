@@ -159,6 +159,7 @@ def build_optimizer(args: argparse.Namespace) -> SweepMuonHConfig:
             "beta2": june.beta2 if args.beta2 is None else args.beta2,
             "epsilon": june.epsilon * args.epsilon_mult,
             "max_grad_norm": args.max_grad_norm,
+            "warmup": june.warmup if args.warmup is None else args.warmup,
             "rmsnorm_to_adam": bool(args.rmsnorm_to_adam),
             "expert_normalization": ExpertNormalization(args.expert_normalization),
             "group_overrides": overrides,
@@ -243,6 +244,7 @@ def main() -> None:
     parser.add_argument("--beta2", type=float, help="Overrides the heuristic beta2.")
     parser.add_argument("--epsilon-mult", type=float, default=1.0, help="Scales the heuristic Adam epsilon.")
     parser.add_argument("--max-grad-norm", type=float, help="Global gradient clipping; June uses none.")
+    parser.add_argument("--warmup", type=float, help="Warmup as a fraction of --steps (heuristic: 0.01).")
     parser.add_argument(
         "--rmsnorm-to-adam", type=int, choices=(0, 1), default=1, help="Stacked RMSNorm scales to Adam (June: 1)."
     )
