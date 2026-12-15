@@ -292,7 +292,8 @@ class RetentionCase:
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker=None, expected_marker=None), id="no-marker"),
     pytest.param(RetentionCase((1, 2, 3, 4), best_format=None, marker="invalid", expected_marker="invalid"), id="unreadable-marker"),
     pytest.param(RetentionCase(
-        (1, 2, 4), incomplete_exports=((2, HFExportStatus.IN_PROGRESS), (4, HFExportStatus.PENDING)), expected_marker="2",
+        (1, 2, 4), marker="4", expected_marker="4",
+        incomplete_exports=((2, HFExportStatus.IN_PROGRESS), (4, HFExportStatus.PENDING)),
     ), id="pending-exports"),
     pytest.param(RetentionCase((1, 2), marker="4", expected_marker="2", scoring_leases=True),
                  id="scoring-leases"),
