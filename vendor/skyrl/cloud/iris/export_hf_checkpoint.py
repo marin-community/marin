@@ -544,10 +544,11 @@ def _training_export_request(training_config: DictConfig, step: int) -> HFExport
     )
 
 
-def validate_checkpoint_export(training_config: DictConfig) -> None:
+def validate_checkpoint_export(training_config: DictConfig, *, allow_unindexed: bool = False) -> None:
     """Validate the derived policy export without reading a checkpoint or submitting a job."""
     if training_config.skyrl.trainer.strategy == "levanter":
-        _levanter_source_revision(training_config)
+        if not allow_unindexed or training_config.run.index is not None:
+            _levanter_source_revision(training_config)
         _pinned_tokenizer(training_config)
         return
     step = training_config.skyrl.trainer.max_steps
