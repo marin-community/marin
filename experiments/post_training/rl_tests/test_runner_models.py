@@ -416,6 +416,11 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(selection, t
         "taco": 4,
         "taskforge": 2,
     }
+    # TaskSpec rows default to one turn. The agentic families must get more, and taco solvers must stay offline.
+    task_spec = source_launch["skyrl"]["environment"]["task_sessions"]["task_spec"]
+    multi_turn = {family for family, settings in task_spec["by_family"].items() if settings["session"]["max_turns"] > 1}
+    assert multi_turn == {"taco", "taskforge"}
+    assert task_spec["by_family"]["taco"]["task_machine"]["network"] == "deny"
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"

@@ -343,6 +343,12 @@ def _big_mochi_preset() -> Preset:
                         "attempt_timeout": 60 * 60,
                     },
                 },
+                # taco shares its TaskTrove dataset with if_calendar, so its settings follow the selection family.
+                # taco tasks need no setup, so their solvers start and stay offline.
+                "by_family": {
+                    "taco": {"session": {"max_turns": turn_limit}, "task_machine": {"network": "deny"}},
+                    "taskforge": {"session": {"max_turns": turn_limit}},
+                },
             }
         }
     )
