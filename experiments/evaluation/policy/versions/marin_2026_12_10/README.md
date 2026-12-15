@@ -33,7 +33,7 @@ than a policy-wide window cap:
 
 - **Chat (17)**: GPQA Diamond (3 trials), ARC-AGI-2 (2 trials), SimpleQA Verified, FACTS Grounding v2, IMO-AnswerBench
   (4 trials), IMO-ProofBench (4 trials), GenomeQA, PHYSICS-Verified, PDBThink (3 trials), FrontierScience Olympiad,
-  FrontierScience Research, IFBench, LiveCodeBench sample, MRCR, LongBench v2 (`thinking`), MultiChallenge,
+  FrontierScience Research, IFBench, LiveCodeBench, MRCR, LongBench v2 (`thinking`), MultiChallenge,
   SuperGPQA-2500. Reasoning chat benchmarks without a smaller protocol cap use `max_tokens: 131072` (clamped per item to
   the served context window); GenomeQA uses `max_tokens: 65536` because its protocol requires room for both prompt and
   full output cap. GenomeQA scores are not directly comparable to earlier policies because
