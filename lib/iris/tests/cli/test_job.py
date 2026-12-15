@@ -16,7 +16,7 @@ from iris.cli.job import (
 )
 from iris.client.client import IrisClient
 from iris.cluster.client.bundle import collect_workspace_files
-from iris.cluster.config import IrisClusterConfig, ScaleGroupConfig, WorkerSettings
+from iris.cluster.config import AuthConfig, IrisClusterConfig, ScaleGroupConfig, WorkerSettings
 from iris.cluster.constraints import (
     CLUSTER_CONSTRAINT_KEY,
     Constraint,
@@ -28,6 +28,7 @@ from iris.cluster.constraints import (
 )
 from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, JobName
 from iris.rpc import job_pb2 as _job_pb2
+from iris.rpc.controller_connect import ControllerServiceClientSync
 from rigging.secrets import SecretBehavior
 from rigging.timing import Duration
 
@@ -66,6 +67,49 @@ def test_job_run_resolves_secret_reference_and_isolation(recorded_job_submission
     assert environment.secret_behavior == SecretBehavior.ISOLATE
     assert "arbitrary" not in environment.env_vars
     assert value not in result.output
+
+
+def test_job_run_secret_refs_are_explicit_opt_in(recorded_job_submissions):
+    config = IrisClusterConfig(auth=AuthConfig(openbao_api_addr="https://openbao.oa.dev"))
+
+    result = _run_cli([], config=config)
+    assert result.exit_code == 0, result.output
+    assert recorded_job_submissions[0]["environment"].secret_refs == ()
+
+    explicit = _run_cli(
+        [
+            "--secret-ref",
+            "secret/tasks/users/me/hf",
+            "--secret-ref",
+            "secret/tasks/teams/research/wandb",
+        ],
+        config=config,
+    )
+    assert explicit.exit_code == 0, explicit.output
+    env = recorded_job_submissions[1]["environment"]
+    assert env.secret_refs == ("secret/tasks/users/me/hf", "secret/tasks/teams/research/wandb")
+
+
+@pytest.mark.parametrize(
+    ("args", "remedy"),
+    [
+        (["--secret-behavior", "isolate", "-e", "SERVICE_API_KEY", "example-key"], "--secret"),
+        ([], "fine-grained"),
+    ],
+    ids=["explicit-env", "inherited-classic-pat"],
+)
+def test_job_run_rejects_credentials_before_launch_rpc(tmp_path, monkeypatch, args, remedy):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "DEPLOY").write_text("ghp_" + "a" * 36)
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("The client sent a prohibited credential to the controller")
+
+    monkeypatch.setattr(ControllerServiceClientSync, "launch_job", unexpected_launch)
+    result = _run_cli(args)
+    assert isinstance(result.exception, ValueError)
+    assert remedy in str(result.exception)
 
 
 def test_job_run_sends_tags_only_when_given(recorded_job_submissions):

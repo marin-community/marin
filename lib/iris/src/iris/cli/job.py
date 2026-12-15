@@ -5,7 +5,7 @@
 
 Usage:
     iris --config cluster.yaml job run -- python train.py --epochs 10
-    iris --config cluster.yaml job run --tpu v5litepod-16 -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+    iris --config cluster.yaml job run --tpu v5litepod-16 -- python train.py
 """
 
 import difflib
@@ -607,6 +607,7 @@ def run_iris_job(
     extra_bundle_includes: Sequence[str] = (),
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
+    secret_refs: Sequence[str] = (),
     tags: job_pb2.JobTags | None = None,
     description: str | None = None,
 ) -> int:
@@ -716,6 +717,7 @@ def run_iris_job(
         env_vars=env_vars,
         secrets=secrets,
         secret_behavior=secret_behavior,
+        secret_refs=secret_refs,
         replicas=replicas,
         max_retries=max_retries,
         timeout=timeout,
@@ -773,6 +775,7 @@ def _submit_and_wait_job(
     extra_bundle_includes: Sequence[str] = (),
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
+    secret_refs: Sequence[str] = (),
     tags: job_pb2.JobTags | None = None,
     description: str | None = None,
 ) -> int:
@@ -798,6 +801,7 @@ def _submit_and_wait_job(
             env_vars=env_vars,
             secrets=dict(secrets or {}),
             secret_behavior=secret_behavior,
+            secret_refs=tuple(secret_refs),
             extras=extras or [],
             setup_scripts=setup_scripts,
             sync_packages=sync_packages or [],
@@ -885,9 +889,9 @@ Examples:
   iris --config cluster.yaml job run -- python script.py
 
   \b
-  # TPU job with environment variables
+  # TPU job with a W&B project override
   iris --config cluster.yaml job run --tpu v5litepod-16 \\
-    -e WANDB_API_KEY $WANDB_API_KEY -- python train.py
+    -e WANDB_PROJECT my-project -- python train.py
 
   \b
   # Submit and detach
@@ -909,7 +913,7 @@ Examples:
     "secret_sources",
     multiple=True,
     type=(str, str),
-    help="Deliver a named secret as a file (NAME SOURCE), e.g. --secret SERVICE_KEY env:SERVICE_KEY. Can be repeated.",
+    help="Deliver a named secret as a file (NAME SOURCE), e.g. --secret SERVICE_KEY file:/path/to/key. Can be repeated.",
 )
 @click.option(
     "--secret-behavior",
@@ -917,6 +921,15 @@ Examples:
     default="inherit",
     show_default=True,
     help="Forward the current secrets bundle or use only explicit secrets. Sandboxes always isolate.",
+)
+@click.option(
+    "--secret-ref",
+    "secret_refs",
+    multiple=True,
+    help=(
+        "OpenBao KV v2 secret reference to fetch at task startup "
+        "(e.g. --secret-ref secret/tasks/users/me/hf or secret/tasks/teams/research/wandb). Repeatable."
+    ),
 )
 @click.option(
     "--tpu",
@@ -1040,8 +1053,10 @@ Examples:
     default=None,
     help=(
         "Container security profile (default: CONTAINER_PROFILE_DEFAULT). RESTRICTED hardens "
-        "the container; SANDBOX runs under the cluster's sandbox runtime with only the job's -e variables and no "
-        "workspace bundle; DOCKER_ACCESS and PRIVILEGED are elevated and require admin."
+        "the container; USERNS isolates the pod in an unprivileged Kubernetes user namespace for nested "
+        "bubblewrap sandboxes (CPU-only, Kubernetes-only); SANDBOX runs under the cluster's sandbox "
+        "runtime with only the job's -e variables and no workspace bundle; DOCKER_ACCESS and PRIVILEGED "
+        "are elevated and require admin."
     ),
 )
 @click.option(
@@ -1103,6 +1118,7 @@ def run(
     env_vars: tuple[tuple[str, str], ...],
     secret_sources: tuple[tuple[str, str], ...],
     secret_behavior: str,
+    secret_refs: tuple[str, ...],
     tpu: str | None,
     gpu: str | None,
     cpu: float,
@@ -1175,6 +1191,7 @@ def run(
             env_vars=env_vars_dict,
             secrets=secrets,
             secret_behavior=SecretBehavior[secret_behavior.upper()],
+            secret_refs=secret_refs,
             controller_url=controller_url,
             tpu=tpu,
             gpu=gpu,

@@ -1120,7 +1120,11 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         )
 
     @staticmethod
-    def from_hf(model_name_or_path: Union[RepoRef, str], trust_remote_code: bool = False) -> "HfLmCheckpointConverter":
+    def from_hf(
+        model_name_or_path: Union[RepoRef, str],
+        trust_remote_code: bool = False,
+        tokenizer: Optional[Any] = None,
+    ) -> "HfLmCheckpointConverter":
         ref = _coerce_to_rr(model_name_or_path)
         # Trigger LmConfig plugin discovery (imports every `levanter.models` module) before resolving
         # the HF config. Models with a custom HF config not built into transformers — e.g. snowball's
@@ -1128,7 +1132,9 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         # inside `_infer_config_class` needs those imports to have already run.
         LmConfig.get_known_choices()
         config_class = HfLmCheckpointConverter._infer_config_class(None, ref, trust_remote_code)
-        tokenizer = HfLmCheckpointConverter._infer_tokenizer(None, ref, trust_remote_code)
+        # None infers the tokenizer from the checkpoint itself; a str/RepoRef loads it from that
+        # source instead, for checkpoints that ship without tokenizer files.
+        tokenizer = HfLmCheckpointConverter._infer_tokenizer(tokenizer, ref, trust_remote_code)
 
         # TODO: this is very hacky, we should add another registry or something
         # attempt to find the Levanter config class by checking the registry

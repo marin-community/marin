@@ -211,8 +211,7 @@ class GemmaConfig(HFCompatConfig):
         assert activation_function is not None, "No activation function found in HF configuration."
         activation_function_enum = getattr(ActivationFunctionEnum, activation_function)
 
-        rope_theta = hf_config.rope_theta
-        rope_config = RotaryEmbeddingsConfig.from_hf_config(rope_theta, getattr(hf_config, "rope_scaling", None))
+        rope_config = _gemma_rope_config_from_hf(hf_config)
 
         return GemmaConfig(
             max_seq_len=hf_config.max_position_embeddings,

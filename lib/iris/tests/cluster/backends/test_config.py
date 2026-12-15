@@ -793,6 +793,18 @@ class TestConfigValidation:
     def test_valid_config_accepted(self):
         validate_config(_config_with())
 
+    @pytest.mark.parametrize(
+        "defaults",
+        [
+            DefaultsConfig(task_env={"SERVICE_API_KEY": "private-value"}),
+            DefaultsConfig(worker=WorkerConfig(task_env={"SERVICE_API_KEY": "private-value"})),
+        ],
+    )
+    def test_rejects_credentials_in_cluster_task_env(self, defaults):
+        with pytest.raises(ValueError, match="--secret") as error:
+            validate_config(IrisClusterConfig(name="test", defaults=defaults))
+        assert "private-value" not in str(error.value)
+
     def test_rejects_missing_cluster_name(self):
         with pytest.raises(ValueError, match="cluster name is required"):
             validate_config(IrisClusterConfig())
@@ -2046,7 +2058,7 @@ def test_composed_backend_advertises_image_workdir_only_for_kubernetes(kubernete
         log_service_address=embedded_log_server.address,
         local_log_dir=tmp_path / "logs",
         host="127.0.0.1",
-        worker_token_provider=None,
+        token_provider=None,
     )
     try:
         backend = make_backend(

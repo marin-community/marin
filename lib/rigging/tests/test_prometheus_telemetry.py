@@ -16,7 +16,7 @@ from rigging.telemetry.prometheus import (
     PrometheusScraper,
     prefixed_metric_snapshots,
 )
-from rigging.testing import RecordingTelemetryTransport
+from rigging.testing import RecordingTelemetryTransport, use_telemetry_transport
 
 _SCRAPE = """
 # TYPE vllm:generation_tokens_total counter
@@ -62,7 +62,7 @@ def reset_telemetry() -> Iterator[None]:
 
 def _transport(monkeypatch: pytest.MonkeyPatch) -> RecordingTelemetryTransport:
     transport = RecordingTelemetryTransport()
-    monkeypatch.setattr(telemetry, "_RequestsTransport", lambda: transport)
+    use_telemetry_transport(monkeypatch, transport)
     telemetry.configure(
         endpoint="http://finelog/v1/telemetry",
         service="vllm",

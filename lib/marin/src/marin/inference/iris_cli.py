@@ -85,6 +85,7 @@ from marin.inference.config import (
     VllmSource,
     load_vllm_metric_family_additions,
     normalize_vllm_option,
+    parse_tokenizer_spec,
 )
 from marin.inference.iris import IrisServiceConfig, run_iris_service
 from marin.inference.iris_tpu_vllm import RAY_PORTS
@@ -103,6 +104,15 @@ _ENDPOINT_READY_POLL_SECONDS = 5.0
 _BROKER_WORKER_TIMEOUT_FRACTION = 0.9
 _BROKER_LEASE_TIMEOUT_FRACTION = 0.95
 _MAX_CAPABILITY_TTL_HOURS = MAX_ENDPOINT_TOKEN_TTL_SECONDS / 3600
+
+# vLLM flags whose values belong to a top-level serving option. Passing one through
+# --vllm-arg leaves the matching ServedModelConfig field unset, so vLLM and the serving
+# worker disagree about the model name or tokenizer.
+_VLLM_ARG_OWNED_OPTIONS = {
+    "--served-model-name": "Use --served-model-name, not --vllm-arg=--served-model-name.",
+    "--tokenizer": "Use --tokenizer, not --vllm-arg=--tokenizer.",
+    "--tokenizer-revision": "Use --tokenizer, not --vllm-arg=--tokenizer-revision.",
+}
 
 # Options that only mean something to one backend, by Click parameter name. Passing one to the
 # other backend is a mistake worth failing on, but several carry non-None defaults, so only a
@@ -130,6 +140,14 @@ def reject_backend_options(backend: str, options: dict[str, str]) -> None:
     typed = [flag for name, flag in options.items() if ctx.get_parameter_source(name) == ParameterSource.COMMANDLINE]
     if typed:
         raise click.ClickException(f"{', '.join(typed)} cannot be used with --backend {backend}.")
+
+
+def parse_tokenizer_option(spec: str | None) -> tuple[str | None, str | None]:
+    """Parse a ``--tokenizer`` value, reporting an invalid spec as a CLI error."""
+    try:
+        return parse_tokenizer_spec(spec)
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
 
 
 @dataclass(frozen=True)
@@ -309,6 +327,7 @@ def _prepared_direct_service(
         # Xet transfers can hang indefinitely on TPU-host CPU workers; plain HTTP downloads do not.
         env_vars={"HF_HUB_DISABLE_XET": "1"},
         secrets={name: value for name, value in secrets.items() if name == "HF_TOKEN"},
+        secret_refs=list(service.iris.worker_environment.secret_refs),
     )
     click.echo("Preparing Hugging Face weights on CPU before reserving accelerators...")
     try:
@@ -454,6 +473,14 @@ def _wait_and_report_endpoint(
 @click.option("--endpoint-name", default=None, help="Endpoint name to register (default: /serve/<job-name>).")
 @click.option("--chat-template", default=None, help="Jinja chat template: local file path or http(s) URL.")
 @click.option(
+    "--tokenizer",
+    default=None,
+    metavar="ORG/TOKENIZER[@REVISION]",
+    help="Tokenizer to load instead of the weights directory: an HF repo id or workspace-relative directory, "
+    "optionally pinned with @revision. Use for exports that ship without tokenizer files; it also supplies "
+    "the tool chat template.",
+)
+@click.option(
     "--max-model-len",
     type=int,
     default=None,
@@ -581,6 +608,13 @@ def _wait_and_report_endpoint(
     help="Deliver a named secret to the serving job as a file (NAME SOURCE), e.g. "
     "--secret PARALLEL_API_KEY env:PARALLEL_API_KEY. Can be repeated.",
 )
+@click.option(
+    "--secret-ref",
+    "secret_refs",
+    multiple=True,
+    help="Deliver an OpenBao KV v2 secret ref to the serving job and workers "
+    "(for example --secret-ref secret/tasks/users/me/hf). Can be repeated.",
+)
 @click.option("--dry-run", is_flag=True, help="Print resources, gang placement and named ports without submitting.")
 @click.option("--wait/--no-wait", default=True, help="Wait for readiness and mint a capability URL before blocking.")
 @click.option(
@@ -603,6 +637,7 @@ def main(
     name: str | None,
     endpoint_name: str | None,
     chat_template: str | None,
+    tokenizer: str | None,
     max_model_len: int | None,
     max_num_batched_tokens: int,
     max_seqs: int,
@@ -635,6 +670,7 @@ def main(
     extras: tuple[str, ...],
     task_image: str | None,
     secret_sources: tuple[tuple[str, str], ...],
+    secret_refs: tuple[str, ...],
     dry_run: bool,
     wait: bool,
     wait_timeout: float,
@@ -669,11 +705,13 @@ def main(
     if not no_timeout and timeout_hours <= 0:
         raise click.ClickException("--timeout-hours must be positive; use --no-timeout for a persistent endpoint.")
     server_timeout_hours = None if no_timeout else timeout_hours
-    if any(normalize_vllm_option(arg.partition("=")[0]) == "--served-model-name" for arg in vllm_args):
-        # vLLM would answer to the new name while the dashboard kept sending the old one.
-        raise click.ClickException("Use --served-model-name, not --vllm-arg=--served-model-name.")
+    for arg in vllm_args:
+        guidance = _VLLM_ARG_OWNED_OPTIONS.get(normalize_vllm_option(arg.partition("=")[0]))
+        if guidance is not None:
+            raise click.ClickException(guidance)
 
     extra_metric_families = load_vllm_metric_family_additions(vllm_metrics_config)
+    tokenizer_source, tokenizer_revision = parse_tokenizer_option(tokenizer)
 
     vllm_source_enum = VllmSource.MARIN_FORK if vllm_source == "marin-fork" else VllmSource.UPSTREAM
     plan = _resolve_serving_plan(
@@ -764,10 +802,13 @@ def main(
         workspace=str(workspace_dir or Path.cwd()),
         extras=plan.worker_extras,
         setup_scripts=setup_scripts,
+        secret_refs=secret_refs,
     )
     model_config = ServedModelConfig(
         weights=model,
         api_model=served_model_name,
+        tokenizer=tokenizer_source,
+        tokenizer_revision=tokenizer_revision,
         dtype=dtype,
         max_model_len=max_model_len,
         tensor_parallel_size=tensor_parallel_size,
@@ -799,9 +840,14 @@ def main(
         environment = EnvironmentSpec(
             setup_scripts=[_checkout_free_setup_script(_marin_core_version(), outer_extras)],
             secrets=secrets,
+            secret_refs=secret_refs,
         )
     else:
-        environment = EnvironmentSpec(extras=() if brokered else plan.worker_extras, secrets=secrets)
+        environment = EnvironmentSpec(
+            extras=() if brokered else plan.worker_extras,
+            secrets=secrets,
+            secret_refs=secret_refs,
+        )
 
     # Broker workers carry their own device constraints. Leaving the lightweight broker job
     # region-free prevents Iris from implicitly pinning its child workers to a region that may not

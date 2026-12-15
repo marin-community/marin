@@ -2,6 +2,7 @@
 
 import math
 import os
+from collections.abc import Mapping
 
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
@@ -29,7 +30,12 @@ from skyrl_train.config.query_bias import resolve_grug_query_bias_update
 from skyrl_train.config.reward_shaping import parse_trajectory_reward_shaping_config
 from skyrl_train.config.rollout_validation import EntrypointOperation, validate_rollout_launch
 from skyrl_train.config.trajectory_selection import best_of_n_sample_count, optimization_samples_per_prompt
-from skyrl_train.config.utils import generation_context_limit, model_expert_count, normalize_logging_backends
+from skyrl_train.config.utils import (
+    DATASET_ROLLOUT_OVERRIDES,
+    generation_context_limit,
+    model_expert_count,
+    normalize_logging_backends,
+)
 from skyrl_train.config.validation import (
     validate_batch_invariant_config,
     validate_megatron_config,
@@ -306,6 +312,20 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
 
     parse_trajectory_reward_shaping_config(cfg.generator.get("trajectory_reward_shaping"))
     parse_trajectory_retention_config(cfg.generator.get("trajectory_retention"))
+    overrides = OmegaConf.select(cfg, DATASET_ROLLOUT_OVERRIDES, default={})
+    if not isinstance(overrides, Mapping):
+        raise ValueError(f"{DATASET_ROLLOUT_OVERRIDES} must map dataset names to rollout limits")
+    context_limit = generation_context_limit(cfg.generator)
+    fields = {"max_turns": (int,), "max_tokens": (int,), "total_turn_timeout": (int, float), "attempt_timeout": (int, float)}
+    for dataset, limits in overrides.items():
+        path = f"{DATASET_ROLLOUT_OVERRIDES}[{dataset!r}]"
+        if not isinstance(dataset, str) or not dataset or not isinstance(limits, Mapping):
+            raise ValueError(f"{path} must name a dataset and map its rollout limits")
+        for field, value in limits.items():
+            if type(value) not in fields.get(field, ()) or not 0 < value < math.inf:
+                raise ValueError(f"{path}.{field} must be a supported positive rollout limit")
+            if field == "max_tokens" and value >= context_limit:
+                raise ValueError(f"{path}.{field} must be below {context_limit}")
 
     if cfg.generator.max_turns == 1:
         assert cfg.generator.max_input_length == cfg.trainer.max_prompt_length, (
@@ -316,22 +336,9 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
             "generator.max_input_length should be set greater than or equal to trainer.max_prompt_length for multi-turn generation"
         )
 
-    if not cfg.generator.run_engines_locally:
-        assert cfg.generator.num_inference_engines == len(cfg.generator.remote_inference_engine_urls), (
-            "num_inference_engines should be equal to the number of remote_inference_engine_urls"
-        )
-
     # W&B credentials are supplied by the launch environment.
     if check_runtime_resources and "wandb" in cfg.trainer.logger:
         require_secret("WANDB_API_KEY")
-
-    if cfg.generator.override_existing_update_group == "auto":
-        if cfg.generator.backend == "vllm" and not cfg.generator.run_engines_locally:
-            # remote engines can be launched separately so we `enable` by default
-            cfg.generator.override_existing_update_group = "enable"
-        else:
-            # Local engines manage their update group lifecycle.
-            cfg.generator.override_existing_update_group = "disable"
 
     validate_generation_logprobs(cfg)
 
@@ -458,12 +465,6 @@ def _validate_dcp_cfg(cfg: DictConfig, *, local_files_only: bool):
           vllm/config/vllm.py:1939-1944),
       (f) the arch is DCP-capable (GQA via FlashAttention, or MLA via FlashMLA).
 
-    Remote engines (`run_engines_locally == False`): SkyRL does not launch the inference
-    server, so the `-dcp N` flag must be set on the EXTERNAL `vllm serve` command. We run
-    the geometry checks (a)/(b)/(f) where the config is resolvable and emit a warning
-    reminding the operator to pass `-dcp` externally; we do not inject dcp into a server
-    SkyRL doesn't spawn.
-
     See notes/RL/skyrl/vllm_dcp_rollout_stages/.
     """
     gen = cfg.generator
@@ -518,14 +519,6 @@ def _validate_dcp_cfg(cfg: DictConfig, *, local_files_only: bool):
         # (f) arch must be DCP-capable (GQA via FlashAttention, or MLA).
         _assert_dcp_capable_arch(model_cfg, dcp)
 
-    # Remote path: SkyRL doesn't launch the server, so `-dcp` must be set externally.
-    if not bool(gen.get("run_engines_locally", True)):
-        logger.warning(
-            f"DCP enabled (dcp={dcp}) with run_engines_locally=False: SkyRL does NOT launch "
-            f"remote inference servers, so the external `vllm serve` command MUST be started "
-            f"with `-dcp {dcp}` (and matching `--tensor-parallel-size {tp}`). SkyRL only carries "
-            f"dcp as client metadata for geometry/GPU-accounting consistency."
-        )
     # (e) vLLM rejects DCP together with R3 router capture (enable_return_routed_experts).
     # R3 capture is configured at the generator level (direct flag or engine_init_kwargs),
     # Training-side replay is configured through the Megatron policy config.

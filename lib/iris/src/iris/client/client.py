@@ -1072,6 +1072,7 @@ class IrisClient:
                     sync_packages=environment.sync_packages,
                     secrets=environment.secrets,
                     secret_behavior=environment.secret_behavior,
+                    secret_refs=environment.secret_refs,
                 )
             else:
                 environment = EnvironmentSpec(env_vars=child_env, setup_scripts=parent_setup_scripts)

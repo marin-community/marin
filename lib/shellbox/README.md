@@ -347,9 +347,10 @@ Daytona records process-group leader PIDs as root in a root-only directory befor
 Daytona images require `setsid`. Non-root commands require an account in the task machine and util-linux `su --session-command`.
 Model commands that run as root can stop other root-owned processes.
 
-For Daytona, set `DAYTONA_API_KEY`. The API URL and target region are constants
-(`https://app.daytona.io/api` and `us`).
-Alternatively, supply a function that creates a configured `AsyncDaytona` client to `DaytonaMachineFactory`.
+For Daytona, store the account key in a [named credential file](../../docs/tutorials/installation.md#credentials-for-iris-jobs)
+and set `options.daytona.api_key_env` to its filename. The deployment uses
+`https://app.daytona.io/api` and the `us` region. If you construct
+`DaytonaMachineFactory` directly, pass a function that creates your configured `AsyncDaytona` client.
 Each machine owns and closes its client. In the default build mode, the factory
 creates sandboxes from shared snapshots. Snapshot names derive from the registry
 reference or build-context contents and the requested resources. Use immutable
@@ -371,8 +372,16 @@ labels contain only `owner=shellbox`; callers supply the lane and job labels.
 The factory accepts `DaytonaNetworkPolicy` with `block_all`, `unrestricted`,
 `network_allow_list`, or `domain_allow_list`. The two allow-list modes require a
 `value`. When `MachineSpec.network` allows access, the factory uses the configured
-policy or allows unrestricted access by default. A deny request blocks all guest
-access. A policy that blocks access cannot satisfy a required `NETWORK` bit.
+policy or allows unrestricted access by default. A deny request, or the `block_all`
+policy, blocks all guest access by creating the sandbox with
+`network_allow_list="192.0.2.0/24"`, an unroutable range: Daytona's own
+`network_block_all` setting does not stop outbound connections. Before returning such
+a machine, the factory checks from inside the sandbox, as root and for up to a minute
+of the startup deadline while the provider applies the policy, that TCP connections
+to public IPv4 and IPv6 addresses fail. If one connects, or the image lacks `bash` with `/dev/tcp` or
+`timeout` to run the check, it deletes the sandbox and raises. A policy that blocks
+access cannot satisfy a required `NETWORK` bit.
+A spec with `offline_after_setup=True` (from `MachineRequirements.offline_after_setup`) is created online and asks for the `NETWORK_CUTOFF` capability, which only Daytona advertises. Callers that run a task's setup commands call `finish_setup(machine, spec)` once they succeed. Daytona then switches the running sandbox to the same unroutable allow-list and runs the same in-sandbox check, raising instead of letting the agent, oracle or grader run online. A grader that needs to download something during grading then fails offline and the attempt is graded 0, not left ungraded: such tasks should prefetch what their tests need during setup.
 `MachineSpec.startup_timeout` bounds image preparation and sandbox creation. Without
 this value, the factory uses its `create_timeout` setting.
 Daytona gives stdout and stderr collection a shared 60-second deadline after a
@@ -404,6 +413,13 @@ driver that supports `--storage-opt size`, and GPU allocation requires a GPU
 runtime. Daytona applies CPU, memory, storage, and GPU settings through its SDK.
 It rounds memory and storage up to whole GiB. Iris applies CPU, memory, and storage settings. QEMU applies CPU and
 memory settings. Backends reject resource overrides that they cannot apply.
+
+Inside container backends, `nproc`, `os.cpu_count()` and `/proc/meminfo` report the host, not
+the machine's `cpus` and `memory_mb` limits. `ShellboxContext` starts a machine that has a CPU
+limit with each variable in `shellbox.context.CPU_LIMIT_ENV_VARS`, such as `OMP_THREAD_LIMIT`,
+`PYTEST_XDIST_AUTO_NUM_WORKERS` and `PYTHON_CPU_COUNT`, set to the limit. `nproc`,
+`pytest -n auto` and common thread pools then follow the limit, and `os.cpu_count()` follows it
+from Python 3.13. The machine's `env` and each command's `env` override these values.
 
 `Command.user` selects the execution user for one command. Docker accepts a
 username or UID string. An omitted user retains the image's user. ShellSim and
