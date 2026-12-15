@@ -21,12 +21,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import pairwise
 
+from verifyit.modes.extract import collapse_whitespace
 from verifyit.modes.grade_stdio import grade_stdio_candidate
 from verifyit.spec import StdioSpec
 
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.result import ConvertStatus, Rejected
 
-# Rollout review of taco on PR #13234 found wrong programs passing tasks with one to four hidden cases.
+# Wrong taco programs were seen passing tasks with one to four hidden cases.
 MIN_HIDDEN_CASES = 5
 # Characters before a code block that may carry its "Input" or "Output" label.
 LABEL_WINDOW = 120
@@ -114,10 +115,6 @@ class SampleMismatch:
     hidden_outputs: tuple[str, ...]
 
 
-def _normalize(text: str) -> str:
-    return " ".join(text.split())
-
-
 def _allows_many_outputs(pattern: str, sentence: str) -> bool:
     if _CANONICAL_ANSWER.search(sentence) and not _ANY.search(sentence):
         return False
@@ -159,20 +156,24 @@ def sample_mismatches(prompt: str, cases: list[StdioCase], spec: StdioSpec) -> l
     """Prompt examples whose output the grader rejects against every hidden case with the same input."""
     hidden: dict[str, list[str]] = defaultdict(list)
     for case in cases:
-        hidden[_normalize(case.input)].append(case.output)
+        hidden[collapse_whitespace(case.input)].append(case.output)
     mismatches = []
     for sample_input, sample_output in sample_pairs(prompt):
-        expected = hidden.get(_normalize(sample_input))
+        expected = hidden.get(collapse_whitespace(sample_input))
         if not expected:
             continue
         if all(grade_stdio_candidate(spec, sample_output, output).reward == 0.0 for output in expected):
             mismatches.append(
-                SampleMismatch(_normalize(sample_input), _normalize(sample_output), tuple(map(_normalize, expected)))
+                SampleMismatch(
+                    collapse_whitespace(sample_input),
+                    collapse_whitespace(sample_output),
+                    tuple(map(collapse_whitespace, expected)),
+                )
             )
     return mismatches
 
 
-def stdio_cases(files: Mapping[str, bytes]) -> list[StdioCase]:
+def _cases(files: Mapping[str, bytes]) -> list[StdioCase]:
     """Cases from ``input_<n>.txt`` / ``output_<n>.txt`` files, whatever directory holds them."""
     numbered: dict[str, dict[str, str]] = defaultdict(dict)
     for path, data in files.items():
@@ -185,8 +186,12 @@ def stdio_cases(files: Mapping[str, bytes]) -> list[StdioCase]:
     return [StdioCase(case["input"], case["output"]) for case in numbered.values()]
 
 
-def answer_check_rejection(instruction: str, cases: list[StdioCase], spec: StdioSpec) -> Rejected | None:
-    """Reject a task whose single-output grader can fail a correct program or pass a wrong one."""
+def answer_check_rejection(instruction: str, files: Mapping[str, bytes], spec: StdioSpec) -> Rejected | None:
+    """Reject a task whose single-output grader can fail a correct program or pass a wrong one.
+
+    ``files`` holds the hidden cases as ``input_<n>.txt`` / ``output_<n>.txt`` files.
+    """
+    cases = _cases(files)
     patterns = multi_answer_patterns(instruction)
     if patterns:
         return Rejected(

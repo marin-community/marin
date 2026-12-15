@@ -12,6 +12,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio
     multi_answer_patterns,
     sample_mismatches,
 )
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_cases import case_files
 
 TOKENS = StdioSpec(command="python3 /app/solution.py", compare=Compare.TOKENS)
 FLOAT = StdioSpec(command="python3 /app/solution.py", compare=Compare.FLOAT, float_tolerance=1e-6)
@@ -213,7 +214,7 @@ def test_prompt_with_one_correct_output_is_not_multi_answer(sentence):
     ],
 )
 def test_answer_check_rejection_types_the_first_failing_check(prompt, count, status):
-    hidden = cases(*[(f"{n} {n}\n", f"{2 * n}\n") for n in range(count)])
+    hidden = case_files([f"{n} {n}\n" for n in range(count)], [f"{2 * n}\n" for n in range(count)])
 
     rejection = answer_check_rejection(prompt, hidden, TOKENS)
 

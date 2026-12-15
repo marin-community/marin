@@ -38,7 +38,6 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.resul
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_answer_checks import (
     answer_check_rejection,
-    stdio_cases,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_cases import (
     SOLUTION_COMMAND,
@@ -91,7 +90,7 @@ def convert_taco(task: TaskFiles) -> ConvertedTask | Rejected:
         return rejection
     compare, float_tolerance = comparison_from_instruction(instruction, Compare.TOKENS)
     spec = StdioSpec(command=SOLUTION_COMMAND, compare=compare, float_tolerance=float_tolerance)
-    rejection = answer_check_rejection(instruction, stdio_cases(cases), spec)
+    rejection = answer_check_rejection(instruction, cases, spec)
     if rejection is not None:
         return rejection
     return ConvertedTask(
