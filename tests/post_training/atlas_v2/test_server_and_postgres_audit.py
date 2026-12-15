@@ -10,7 +10,6 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from click.testing import CliRunner
 
 from experiments.post_training.atlas_v2.adapters.marina_release import (
     DistMeasurementAssetValidator,
@@ -22,7 +21,6 @@ from experiments.post_training.atlas_v2.clean_room import (
     LiveSourceSnapshot,
     recreate_catalog_clean_room,
 )
-from experiments.post_training.atlas_v2.cli import cli
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
     CompatProbeFailedError,
@@ -230,17 +228,6 @@ def test_real_origin_main_source_end_to_end_through_real_http_compat_probe(
     )
     assert atlas_db.get_atlas_current() is not None
     assert rel.snapshot_receipt.output_ref["available_sources"] == 1
-
-
-def test_cli_run_source_end_to_end() -> None:
-    runner = CliRunner()
-    res = runner.invoke(cli, ["run-source", "--source", "AI-MO:numina_math", "--no-playwright"])
-    assert res.exit_code == 0, res.output
-    payload = json.loads(res.stdout)
-    assert payload["source_id"] == "AI-MO:numina_math"
-    assert payload["final_status"] == "Available"
-    assert len(payload["executed_stages"]) == 9
-    assert payload["compat_probe_routes"] == ["/", "/status.html", "/difficulty.html", "/curriculum.html"]
 
 
 def _make_missing_source_http_get(

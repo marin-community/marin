@@ -309,11 +309,13 @@ def test_qc_drop_cli_prunes_and_queues_re_run(tmp_path: Path) -> None:
         "qc_review",
         "runtime_check",
     ]
-    assert "final_status" not in payload  # no --apply-improve: due stages stay queued
+    assert payload["due_stages"] == ["build_env", "runtime_check", "qc_review", "decontaminate", "commit_db"]
 
     db2 = LocalAtlasDb(db_file)
     try:
-        assert db2.get_registry_row(SRC) is not None and db2.get_registry_row(SRC).status == SourceStatus.PENDING
+        row = db2.get_registry_row(SRC)
+        assert row is not None and row.status == SourceStatus.PENDING
+        assert db2.get_valid_receipt(SRC, StageName.RUNTIME_CHECK) is None
     finally:
         db2.close()
 
@@ -453,85 +455,6 @@ def test_thoughtcrime_fixture_fails_when_empty_replies_score_one(tmp_path: Path)
     assert controls["noop_false_positives"] == 1
     assert controls["oracle_pass_rate"] == 1.0
     db.close()
-
-
-def test_qc_drop_cli_apply_improve_with_numina_fixture(tmp_path: Path) -> None:
-    source_id = "AI-MO:numina_math"
-    raw = all_sources()[source_id]
-    spec = convert_rl_data_source(raw, spec_commit_sha="a" * 40)
-    db_file = tmp_path / "numina_cli.db"
-    store_root = tmp_path / "store"
-    db = LocalAtlasDb(db_file)
-    store = LocalObjectStore(store_root)
-
-    fixture = tmp_path / "numina_fixture"
-    LocalObjectStore(fixture).write_parquet_immutable(
-        "rows.parquet",
-        [
-            {
-                "problem": f"What is {idx} times seven?",
-                "answer": str(idx * 7),
-                "solution": rf"\boxed{{{idx * 7}}}",
-                "problem_type": "Algebra",
-                "question_type": "math-word-problem",
-                "source": "amc",
-            }
-            for idx in range(1, 5)
-        ],
-    )
-    verdicts = {"0": "good", "1": "bad", "2": "some_issues", "3": "good"}
-
-    deps = PerSourceDeps(
-        store=store,
-        license_fetcher=StaticLicenseFetcher({spec.upstream.repo: ("apache-2.0",)}),
-        upstream_fetcher=LocalDirectoryUpstreamFetcher({spec.upstream.repo: fixture}),
-        env_builder=FakeEnvBuilder(),
-        runtime_runner=TaskCompendiumControlExecutor(controls_by_source={source_id: raw.config.controls}),
-        triage_judge=FakeTriageJudge(),
-        qc_judge=_VerdictQcJudge(verdicts_by_task_id=verdicts),
-        decontaminator=LocalSmokeDecontaminator(),
-        git_ancestor_fn=lambda a, b: True,
-        row_converter=MainRecipeRowConverter({source_id: raw}),
-        storage_root=str(store_root),
-    )
-    sha = "a" * 40
-    batch = run_batch_pipeline(db=db, deps=deps, specs=[spec], stage_commit_sha=sha, main_commit_sha=sha)
-    assert batch.outcomes[0].final_status == SourceStatus.AVAILABLE
-    db.close()
-
-    runner = CliRunner()
-    res = runner.invoke(
-        cli,
-        [
-            "qc-drop",
-            "--dsn",
-            str(db_file),
-            "--source",
-            source_id,
-            "--storage-root",
-            str(store_root),
-            "--fixture-dir",
-            str(fixture),
-            "--apply-improve",
-        ],
-    )
-    assert res.exit_code == 0, res.output
-    payload = json.loads(res.stdout)
-    assert payload["dropped_count"] == 2
-    assert payload["retained_tasks"] == 2
-    assert payload["parent_tasks"] == 4
-    assert payload["final_status"] == "Available"
-    assert payload["executed_stages"] == ["build_env", "runtime_check", "qc_review", "decontaminate", "commit_db"]
-    assert payload["dropped_task_keys"] == [format_task_key(source_id, "1"), format_task_key(source_id, "2")]
-
-    db2 = LocalAtlasDb(db_file)
-    try:
-        row = db2.get_registry_row(source_id)
-        assert row is not None
-        assert row.status == SourceStatus.AVAILABLE
-        assert row.final_task_count == 2
-    finally:
-        db2.close()
 
 
 def test_qc_drop_commit_sha_avoids_git(

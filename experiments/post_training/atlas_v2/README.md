@@ -40,13 +40,14 @@ tables. Deploying a v2 reader and checking its live responses is a follow-up.
 
 A source can be reprocessed while a previous catalog load keeps serving its
 frozen rows. The QC-drop command prunes defective tasks using stored panel
-verdicts or per-task math grader controls. It reopens the downstream stages
-over the retained tasks. Other enrichment commands report shared graders,
+verdicts or per-task math grader controls. The command queues the downstream stages for the production worker to
+process over the retained tasks. Other enrichment commands report shared graders,
 calculate cross-source overlap, or derive a source with a smaller environment.
 
 ## Local commands
 
-Run a smoke against SQLite and temporary object storage:
+Run a local preview with fixture data, service stubs, in-memory SQLite and
+temporary object storage:
 
 ```bash
 uv run python -m experiments.post_training.atlas_v2.cli run-source --source AI-MO:numina_math --playwright
