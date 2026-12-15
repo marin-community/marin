@@ -56,6 +56,7 @@ CAMPAIGN_ISSUE = "https://github.com/marin-community/marin/issues/10305"
 MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1"
 MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 MATHTIR_DEDUP_ROWS = 1501
+MATHTIR_CAMPAIGN_SOURCE = "nemotron-ultra-math-tir-boxed-v11-dedup"
 CAMPAIGN_RELEASE_BUILD_PATH = "Campaign Release"
 
 STAGE3_IMAGE_CAVEAT = (
@@ -181,7 +182,7 @@ def sources() -> list[RlDataSource]:
     swesmith = _public_release("smartie-continuation-20261016/swesmith", "0e8137a6a1eca1e2c8c12eeb90a16c5d7f1f750c")
     staged_v1 = _public_release("smartie-swesmith-staged-v1", PUBLIC_STAGED_REVISION)
     staged_v2 = _public_release("smartie-swesmith-staged-v2", PUBLIC_STAGED_REVISION)
-    mathtir_slim = replace(MATHTIR_SLIM_COHORT, name="nemotron-ultra-math-tir-boxed-v11-dedup")
+    mathtir_slim = replace(MATHTIR_SLIM_COHORT, name=MATHTIR_CAMPAIGN_SOURCE)
     return [
         RlDataSource(
             info=SourceInfo(
@@ -917,7 +918,7 @@ def sources() -> list[RlDataSource]:
             config=mathtir_slim,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
-                upstream_dataset="nemotron-ultra-math-tir-boxed-v11-dedup",
+                upstream_dataset=MATHTIR_CAMPAIGN_SOURCE,
                 upstream_name="Nemotron Ultra math_tir v11 de-duplicated campaign release",
                 subset=None,
                 build_path=CAMPAIGN_RELEASE_BUILD_PATH,
