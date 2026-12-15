@@ -363,6 +363,31 @@ def test_strict_context_preflight_yields_nothing_before_an_overflow(corpus, tmp_
     assert sum(decision.case is not None for decision in selected) == 1
 
 
+def test_select_cases_uses_chat_template_override(corpus, tmp_path):
+    source, output, recipe, protocol = corpus
+    (source / "rows.jsonl").write_text(json.dumps({"prompt": "short"}) + "\n")
+    publish((source, output, recipe, protocol), tmp_path)
+
+    class OverrideRequiredTokenizer(CharacterTokenizer):
+        def apply_chat_template(self, conversation, *, tokenize, add_generation_prompt, chat_template=None, **kwargs):
+            if chat_template != "[served]":
+                raise ValueError("default template rejects conversation")
+            return self.encode("[served]" + "".join(message["content"] for message in conversation))
+
+    (decision,) = select_cases(
+        EvaluationCorpus(str(output)),
+        protocol,
+        dataset_id="override",
+        context_window=100,
+        max_tokens=20,
+        limit=None,
+        tokenizer=OverrideRequiredTokenizer(),
+        chat_template="[served]",
+    )
+    assert decision.case is not None
+    assert decision.record.prompt_tokens == len("[served]short")
+
+
 def publish_cohort(corpus, tmp_path, cohort):
     source, output, recipe, protocol = corpus
     rows = [

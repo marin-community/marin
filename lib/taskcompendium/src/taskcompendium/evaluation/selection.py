@@ -136,6 +136,7 @@ def prompt_tokens(
     *,
     prefix_chars: int | None = None,
     prefix_message: int = 0,
+    chat_template: str | None = None,
 ) -> int:
     operation = case.item.operation
     if isinstance(operation, TextGeneration):
@@ -147,12 +148,14 @@ def prompt_tokens(
     if prefix_chars is not None:
         message = messages[prefix_message]
         messages[prefix_message] = {**message, "content": message["content"][:prefix_chars]}
+    override = {"chat_template": chat_template} if chat_template is not None else {}
     return len(
         tokenizer.apply_chat_template(
             messages,
             tokenize=True,
             add_generation_prompt=True,
             return_dict=False,
+            **override,
             **protocol.sampling.chat_template_kwargs,
         )
     )
@@ -166,6 +169,8 @@ def _context_decision(
     max_tokens: int,
     tokenizer: EvaluationTokenizer | None,
     rank: int,
+    *,
+    chat_template: str | None = None,
 ) -> SelectionDecision:
     record = Selection(
         dataset=dataset_id,
@@ -224,6 +229,7 @@ def _context_decision(
                 tokenizer,
                 prefix_chars=allowance * probe.characters_per_token,
                 prefix_message=probe.message_index,
+                chat_template=chat_template,
             )
             if prefix > allowance + probe.token_margin:
                 return SelectionDecision(
@@ -237,7 +243,7 @@ def _context_decision(
                     ),
                     None,
                 )
-    size = prompt_tokens(case, protocol, tokenizer)
+    size = prompt_tokens(case, protocol, tokenizer, chat_template=chat_template)
     if policy.output_fit is OutputFit.REQUIRE:
         if size > allowance:
             return SelectionDecision(
@@ -308,6 +314,7 @@ def select_cases(
     limit: int | None,
     tokenizer: EvaluationTokenizer | None,
     chat_template_kwargs: Mapping[str, bool | str] | None = None,
+    chat_template: str | None = None,
     source_rows: frozenset[str] = frozenset(),
 ) -> Iterator[SelectionDecision]:
     """Yield a full source-order ledger with task-group ordering and the declared limit stage.
@@ -344,7 +351,9 @@ def select_cases(
             rank = ranks[case.item.source_row]
             if policy.order is CohortOrder.SOURCE and policy.limit_stage is LimitStage.ELIGIBLE:
                 rank = len(eligible)
-            decision = _context_decision(case, rendering, dataset_id, context_window, max_tokens, tokenizer, rank)
+            decision = _context_decision(
+                case, rendering, dataset_id, context_window, max_tokens, tokenizer, rank, chat_template=chat_template
+            )
             if (
                 protocol.context_policy is not None
                 and protocol.context_policy.overflow == "error"
