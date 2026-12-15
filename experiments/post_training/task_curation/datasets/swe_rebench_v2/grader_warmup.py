@@ -42,6 +42,10 @@ CARGO_OFFLINE = (
     "printf '[net]\\noffline = true\\n' > \"$CARGO_HOME/config.toml\"\n"
     "fi\n"
 )
+# The warm-up writes the shared Cargo cache as the grader; the agent must still read and extend it.
+CARGO_SHARED = 'if [ -n "${CARGO_HOME:-}" ] && [ -d "$CARGO_HOME" ]; then chmod -R a+rwX "$CARGO_HOME" || true; fi\n'
+# Test tools leave files in the shared temp directories, which the agent could not replace.
+SHARED_TEMP_DIRS = "/tmp /var/tmp"
 
 
 @dataclass(frozen=True)
@@ -80,7 +84,9 @@ def warmup_script(test: GraderTest) -> str:
         f"env HOME={GRADER_HOME} bash -lc {inner}\n) >/dev/null 2>&1 || true\n"
         f"pkill -KILL -u {test.grader_uid} || true\n"
         'rm -rf "$grader_warmup"\n'
+        f"find {SHARED_TEMP_DIRS} -xdev -mindepth 1 -maxdepth 1 -user {test.grader_uid} -exec rm -rf {{}} + || true\n"
         f"{CARGO_OFFLINE}"
+        f"{CARGO_SHARED}"
         "unset GRADER_WARMUP_TEST_CMD\n"
     )
 

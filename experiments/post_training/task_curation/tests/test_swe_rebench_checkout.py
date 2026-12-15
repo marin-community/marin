@@ -334,6 +334,7 @@ def test_grader_warmup_runs_the_test_command_as_the_grader_in_a_workspace_copy(t
     report = tmp_path / "report"
     test_command = (
         f"""printf '%s|%s|%s|%s' "$HOME" "$(cat source)" "$TEST_ENV" 'quoted "$x"' > {report} && touch created"""
+        """ && mkdir -p "$CARGO_HOME/registry" && (umask 077 && touch "$CARGO_HOME/registry/crate")"""
     )
     source_input = base64.b64decode(_source_input(test_command, "export TEST_ENV='a b'\n"))
     monkeypatch.setattr(grader_warmup, "TESTBED", str(workspace))
@@ -347,3 +348,4 @@ def test_grader_warmup_runs_the_test_command_as_the_grader_in_a_workspace_copy(t
     assert report.read_text() == f'{grader_warmup.GRADER_HOME}|base|a b|quoted "$x"'
     assert sorted(p.name for p in workspace.iterdir()) == ["source"]
     assert (cargo_home / "config.toml").read_text() == "[net]\noffline = true\n"
+    assert (cargo_home / "registry" / "crate").stat().st_mode & 0o777 == 0o666
