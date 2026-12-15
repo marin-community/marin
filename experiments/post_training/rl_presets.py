@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path
@@ -438,6 +438,7 @@ class Preset:
     budget: str = "hours to days"
     best_window: int = 1
     training_holdout: TrainingHoldout | None = None
+    rack_recipes: Mapping[int, Recipe] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not set(self.measured).issubset(self.recipe.layout.workload.planned_steps(self.updates)):

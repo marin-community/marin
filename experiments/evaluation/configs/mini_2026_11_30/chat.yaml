@@ -1,27 +1,29 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
-# The marin-2026-11-30 mini's chat evaluations: the full policy's protocols and judges on fixed item subsets.
+# The marin-2026-11-30 mini's chat evaluations on fixed item subsets.
 # README.md says how the items were chosen and how to launch them.
 
-# Pinned to Together, with no fallback to OpenRouter's other hosts, so every judgment comes from one deployment.
-together_only: &together_only
-  provider:
-    only: [together]
-    allow_fallbacks: false
-# GPT-OSS-120B through OpenRouter.
-gpt_oss_judge: &gpt_oss_judge
+# Muse Spark Open through OpenRouter, pinned to Fireworks at low reasoning effort.
+muse_judge: &muse_judge
   deployment: openrouter
   models:
-    openai/gpt-oss-120b: provider-managed:openai/gpt-oss-120b
-  default_model: openai/gpt-oss-120b
-  extra_body: *together_only
-# GLM-5.3-Flash through OpenRouter, the judge of IMO-ProofBench and PHYSICS-Verified.
+    meta/muse-spark-open: provider-managed:meta/muse-spark-open
+  default_model: meta/muse-spark-open
+  extra_body:
+    provider:
+      only: [fireworks]
+      allow_fallbacks: false
+    reasoning_effort: low
+# GLM-5.3-Flash through OpenRouter, pinned to Together, the judge of IMO-ProofBench and PHYSICS-Verified.
 glm_judge: &glm_judge
   deployment: openrouter
   models:
     z-ai/glm-5.3-flash: provider-managed:z-ai/glm-5.3-flash
   default_model: z-ai/glm-5.3-flash
-  extra_body: *together_only
+  extra_body:
+    provider:
+      only: [together]
+      allow_fallbacks: false
 # The policy's reply cap, below the 131,072-token window.
 reply_cap: &reply_cap 65536
 openrouter_endpoint: &openrouter_endpoint https://openrouter.ai/api/v1
@@ -103,7 +105,7 @@ evaluations:
   simpleqa-verified:
     benchmark: simpleqa-verified
     run:
-      judge: *gpt_oss_judge
+      judge: *muse_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
       source_rows:
@@ -140,7 +142,7 @@ evaluations:
   facts-grounding-v2:
     benchmark: facts-grounding-v2
     run:
-      judge: *gpt_oss_judge
+      judge: *muse_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
       source_rows:
@@ -179,7 +181,7 @@ evaluations:
     trials: 1
     run:
       max_tokens: *reply_cap
-      judge: *gpt_oss_judge
+      judge: *muse_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
       source_rows:
@@ -433,9 +435,10 @@ evaluations:
         - "evaluation.json.gz:9"
   frontierscience-olympiad:
     benchmark: frontierscience-olympiad
+    # Overrides the benchmark's default high judge effort to low via muse_judge.extra_body.
     run:
       max_tokens: *reply_cap
-      judge: *gpt_oss_judge
+      judge: *muse_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
       source_rows:
@@ -471,9 +474,10 @@ evaluations:
         - "olympiad/test.jsonl:98"
   frontierscience-research:
     benchmark: frontierscience-research
+    # Overrides the benchmark's default high judge effort to low via muse_judge.extra_body.
     run:
       max_tokens: *reply_cap
-      judge: *gpt_oss_judge
+      judge: *muse_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
       source_rows:
@@ -780,7 +784,7 @@ evaluations:
     benchmark: multichallenge
     run:
       max_tokens: *reply_cap
-      judge: *gpt_oss_judge
+      judge: *muse_judge
       judge_endpoint: *openrouter_endpoint
       judge_api_key: *openrouter_key
       source_rows:

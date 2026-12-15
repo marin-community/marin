@@ -22,11 +22,19 @@ time/series/value columns; each target specifies its view, format and other colu
 
 import argparse
 import json
+import re
 from pathlib import Path
+
+from rl_producer_policy import RL_PRODUCER_ROW_NAMES_SQL
 
 PANEL_REF_KEY = "panelRef"
 LINK_REF_KEY = "linkRef"
 TARGET_REF_KEY = "targetRef"
+
+_SQL_TOKEN = re.compile(r"\{\{(\w+)\}\}")
+GRAFANA_TEMPLATE_MACROS = frozenset({"from", "to"})
+# Share the producer policy with recent-run discovery in the bridge.
+_SHARED_SQL = {"{{rl_producer_row_names}}": RL_PRODUCER_ROW_NAMES_SQL}
 
 _TIMESERIES_COLUMNS = [
     {"selector": "t", "text": "time", "type": "timestamp_epoch"},
@@ -81,7 +89,8 @@ _RL_POST_TRAINING_LINK = {
     "asDropdown": False,
     "icon": "dashboard",
     "includeVars": True,
-    "keepTime": True,
+    # Open the RL board at its own one-hour default.
+    "keepTime": False,
     "targetBlank": False,
     "title": "RL Post-training",
     "type": "link",
@@ -157,13 +166,31 @@ def _stitch_links(links: list[dict]) -> list[dict]:
     return resolved
 
 
+def _stitch_sql_fragments(value, fragments: dict[str, str]):
+    if isinstance(value, str):
+        for token, replacement in fragments.items():
+            value = value.replace(token, replacement)
+        unresolved = {name for name in _SQL_TOKEN.findall(value) if name not in GRAFANA_TEMPLATE_MACROS}
+        if unresolved:
+            raise ValueError(f"unresolved templating SQL token(s) {sorted(unresolved)}; declare them in _SHARED_SQL")
+        return value
+    if isinstance(value, list):
+        return [_stitch_sql_fragments(item, fragments) for item in value]
+    if isinstance(value, dict):
+        return {key: _stitch_sql_fragments(item, fragments) for key, item in value.items()}
+    return value
+
+
 def stitch_dashboard(source: dict, fragments: dict[str, dict]) -> dict:
-    """Resolve panelRef, linkRef and targetRef in a dashboard.
+    """Resolve panelRef, linkRef, targetRef and shared picker SQL in a dashboard.
 
     Raises:
         KeyError: A panel, link or target references an unknown fragment.
+        ValueError: Picker SQL contains an unknown template token.
     """
     dashboard = {**source, "panels": _stitch_panels(source["panels"], fragments)}
+    if "templating" in source:
+        dashboard["templating"] = _stitch_sql_fragments(source["templating"], _SHARED_SQL)
     if "links" in source:
         dashboard["links"] = _stitch_links(source["links"])
     return dashboard

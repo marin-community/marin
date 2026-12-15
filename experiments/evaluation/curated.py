@@ -218,6 +218,12 @@ def agent_ref_for(
         settings_max_tokens=settings.max_tokens,
         model_max_gen_tokens=model.generation.max_gen_toks,
     )
+    if harness_kind == PiAgent().kind and max_output > max_input // 2:
+        raise ValueError(
+            f"{selection.benchmark} ({selection.protocol}) runs Pi with reply cap {max_output} on a "
+            f"{max_input}-token window, leaving too little prompt space for tool history; "
+            f"use a larger context window or cap max_tokens to at most {max_input // 2}"
+        )
     return CuratedAgentRef(
         harness=harness_kind,
         revision=revision,
@@ -279,6 +285,8 @@ def settings_for(
     return CuratedSettings(
         concurrency=min(concurrency_bounds, default=DEFAULT_EVALUATION_CONCURRENCY),
         max_tokens=run.max_tokens,
+        agent_timeout=run.agent_timeout,
+        max_attempts=run.max_attempts,
         source_limit=limit if limit is not None else run.limit,
         source_rows=run.source_rows,
         seed=explicit_seed if explicit_seed is not None else default_seed,

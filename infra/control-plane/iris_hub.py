@@ -52,6 +52,7 @@ IRIS_HUB_SIGNING_KEY_SECRET = "iris-hub-signing-key"
 IRIS_HUB_PRINCIPAL_DIRECTORY_SECRET = "iris-hub-principal-directory"
 IRIS_HUB_STORAGE_CREDENTIALS_SECRET = "iris-hub-storage-credentials"
 
+DEFAULT_CLUSTER_ISSUER = "letsencrypt-http01-prod"
 DEFAULT_IRIS_HUB_IMAGE = (
     "ghcr.io/marin-community/iris-controller:logship-friendly-tokens-amd64"
     "@sha256:c422d88494f1f287e94c9f1cc1464a547242e44d709de106eeaffe3c6c0589e1"
