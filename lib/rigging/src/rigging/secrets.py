@@ -144,8 +144,9 @@ def forwarded_secrets(*, exclude: Collection[str] = ()) -> dict[str, str]:
     Secret names fetched from OpenBao (recorded in ``.openbao-secret-names``)
     are excluded so child jobs do not copy fetched OpenBao values back into
     Iris plaintext job state; the controller inherits ``secret_refs`` instead.
+    The broker supplies a new expiration and session token for each child job.
     """
-    excluded = set(exclude) | openbao_managed_secret_names()
+    excluded = set(exclude) | openbao_managed_secret_names() | {CW_KEY_EXPIRATION, CW_SESSION_TOKEN}
     return {
         name: value
         for name in dict.fromkeys((*list_secret_names(), *_FORWARDED_SECRET_NAMES))

@@ -24,13 +24,8 @@ from iris.rpc import job_pb2
 
 WORKER_SECRETS_ROOT = Path(f"/dev/shm/iris-secrets-{os.getuid()}")
 VM_WORKER_SECRETS_ROOT = Path("/dev/shm/iris-secrets-0")
-AWS_STORAGE_CREDENTIALS_FILENAME = ".aws-storage-credentials"
 AWS_TASK_HELPER = ".aws-credential-refresh.py"
-
-
-@functools.cache
-def _refresh_script() -> str:
-    return Path(s3_credential_refresh.__file__).read_text(encoding="utf-8")
+AWS_STORAGE_CREDENTIALS_FILENAME = ".aws-storage-credentials"
 
 
 def validate_task_credentials(env_vars: Mapping[str, str], secrets: Mapping[str, str]) -> None:
@@ -52,6 +47,11 @@ def task_secret_values(environment: job_pb2.EnvironmentConfig) -> dict[str, str]
         **environment.secrets,
         **{name: environment.env_vars[name] for name in COREWEAVE_SECRET_NAMES if name in environment.env_vars},
     }
+
+
+@functools.cache
+def _refresh_script() -> str:
+    return Path(s3_credential_refresh.__file__).read_text(encoding="utf-8")
 
 
 def task_secret_files(values: Mapping[str, str], *, storage_directory: Path, current_key: Path | None) -> dict[str, str]:

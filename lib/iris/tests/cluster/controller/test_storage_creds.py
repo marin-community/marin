@@ -3,16 +3,16 @@
 
 """Tests for MintStorageCredentials RPC, broker config, and `iris auth cw-s3-creds`."""
 
-import asyncio
 import json
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 import botocore.session
-import httpx
 import jwt as pyjwt
 import pytest
 import uvicorn
@@ -25,6 +25,7 @@ from iris.cli import auth as auth_cli
 from iris.cli.main import iris as iris_cli
 from iris.cluster.bundle import BundleStore
 from iris.cluster.config import OPENBAO_SA_TOKEN_PATH, AuthConfig, StorageCredentialsBrokerConfig, load_config
+from iris.cluster.controller import dashboard as dashboard_module
 from iris.cluster.controller import reads
 from iris.cluster.controller.auth import (
     ADMIN_ROLE,
@@ -63,6 +64,7 @@ from rigging.secrets import AWS_CREDENTIAL_PROCESS_FILENAME
 from rigging.server_auth import VerifiedIdentity, identity_scope
 from rigging.timing import Duration, Timestamp
 from rigging.token_authority import generate_ed25519_keypair
+from starlette.testclient import TestClient
 
 
 @dataclass
@@ -172,24 +174,11 @@ def _start_attempt(state: ControllerTestState, service: ControllerServiceImpl, j
     return job_id, query_attempt(state, task.task_id, 0).attempt_uid
 
 
-def _post_connect_json(
-    dashboard: ControllerDashboard,
-    path: str,
-    payload: dict[str, object],
-    *,
-    headers: dict[str, str] | None = None,
-    client_ip: str = "203.0.113.10",
-) -> httpx.Response:
-    async def _send() -> httpx.Response:
-        transport = httpx.ASGITransport(app=dashboard.app, client=(client_ip, 50000))
-        async with httpx.AsyncClient(transport=transport, base_url="http://controller.test") as client:
-            return await client.post(
-                path,
-                json=payload,
-                headers={"content-type": "application/json", **(headers or {})},
-            )
+_MINT_RPC = "/iris.cluster.ControllerService/MintStorageCredentials"
 
-    return asyncio.run(_send())
+
+def _storage_client(dashboard: ControllerDashboard) -> TestClient:
+    return TestClient(dashboard.app, client=("203.0.113.10", 50000))
 
 
 def test_storage_credentials_broker_config_loads_from_yaml(tmp_path: Path) -> None:
@@ -515,34 +504,65 @@ def test_mint_storage_credentials_connect_endpoint_enforces_token_roles(
     )
     assert auth.jwt_manager is not None
     dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
-    rpc_path = "/iris.cluster.ControllerService/MintStorageCredentials"
+    with _storage_client(dashboard) as client:
+        unauthed = client.post(_MINT_RPC, json={})
+        assert unauthed.status_code == 401
 
-    unauthed = _post_connect_json(dashboard, rpc_path, {})
-    assert unauthed.status_code == 401
+        endpoint_token = auth.jwt_manager.create_endpoint_token("/serve/foo", key_id="ep1")
+        ep_resp = client.post(_MINT_RPC, json={}, headers={"authorization": f"Bearer {endpoint_token}"})
+        assert ep_resp.status_code == 403
 
-    endpoint_token = auth.jwt_manager.create_endpoint_token("/serve/foo", key_id="ep1")
-    ep_resp = _post_connect_json(dashboard, rpc_path, {}, headers={"authorization": f"Bearer {endpoint_token}"})
-    assert ep_resp.status_code == 403
+        worker_token = mint_worker_token(auth.jwt_manager)
+        worker_resp = client.post(_MINT_RPC, json={}, headers={"authorization": f"Bearer {worker_token}"})
+        assert worker_resp.status_code == 403
 
-    worker_token = mint_worker_token(auth.jwt_manager)
-    worker_resp = _post_connect_json(dashboard, rpc_path, {}, headers={"authorization": f"Bearer {worker_token}"})
-    assert worker_resp.status_code == 403
+        # Task token for `belay` succeeds and mints the mapped `cw-task-belay` OIDC role.
+        task_token = auth.jwt_manager.create_task_token(*_start_attempt(state, service, "/belay/train-run"))
+        ok_resp = client.post(
+            _MINT_RPC,
+            json={"durationSeconds": 3600},
+            headers={"authorization": f"Bearer {task_token}"},
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.json() == {
+            "accessKeyId": "AKIA-cw-task-belay",
+            "secretAccessKey": "secret-cw-task-belay-1800",
+            "expiration": "2026-12-07T22:00:00Z",
+            "sessionToken": "cw-sess-tok",
+        }
 
-    # Task token for `belay` succeeds and mints the mapped `cw-task-belay` OIDC role.
-    task_token = auth.jwt_manager.create_task_token(*_start_attempt(state, service, "/belay/train-run"))
-    ok_resp = _post_connect_json(
-        dashboard,
-        rpc_path,
-        {"durationSeconds": 3600},
-        headers={"authorization": f"Bearer {task_token}"},
+
+def test_busy_storage_broker_rejects_excess_renewals_and_recovers(
+    state, mock_controller, log_client, tmp_path, monkeypatch
+):
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowMinter(_RecordingMinter):
+        def __call__(self, oidc_role: str, **kwargs) -> TemporaryS3Credentials:
+            if self.calls:  # Let job submission get its launch key.
+                started.set()
+                assert release.wait(timeout=5)
+            return super().__call__(oidc_role, **kwargs)
+
+    monkeypatch.setattr(dashboard_module, "_STORAGE_CREDS_RPC_THREADS", 1)
+    service, auth = _make_service(
+        state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=SlowMinter()
     )
-    assert ok_resp.status_code == 200
-    assert ok_resp.json() == {
-        "accessKeyId": "AKIA-cw-task-belay",
-        "secretAccessKey": "secret-cw-task-belay-1800",
-        "expiration": "2026-12-07T22:00:00Z",
-        "sessionToken": "cw-sess-tok",
-    }
+    assert auth.jwt_manager is not None
+    token = auth.jwt_manager.create_task_token(*_start_attempt(state, service, "/alice/train"))
+    dashboard = ControllerDashboard(service, auth_provider="cidr", auth_policy=request_auth_policy(auth))
+
+    with _storage_client(dashboard) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        client.headers["Authorization"] = f"Bearer {token}"
+        first = pool.submit(client.post, _MINT_RPC, json={})
+        try:
+            assert started.wait(timeout=5)
+            assert client.post(_MINT_RPC, json={}).status_code == 429
+        finally:
+            release.set()
+        assert first.result(timeout=5).status_code == 200
+        assert client.post(_MINT_RPC, json={}).status_code == 200
 
 
 def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
@@ -580,12 +600,7 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
         def mint_storage_credentials(
             self, request: controller_pb2.Controller.MintStorageCredentialsRequest
         ) -> controller_pb2.Controller.MintStorageCredentialsResponse:
-            response = _post_connect_json(
-                dashboard,
-                "/iris.cluster.ControllerService/MintStorageCredentials",
-                json_format.MessageToDict(request),
-                headers=self._headers,
-            )
+            response = client.post(_MINT_RPC, json=json_format.MessageToDict(request), headers=self._headers)
             assert response.status_code == 200, response.text
             return json_format.ParseDict(response.json(), controller_pb2.Controller.MintStorageCredentialsResponse())
 
@@ -593,7 +608,8 @@ def test_cli_auth_cw_s3_creds_prints_credential_process_json_using_task_token(
     monkeypatch.setenv("IRIS_CONTROLLER_ADDRESS", "http://iris-controller.iris.svc.cluster.local:10000")
     monkeypatch.setenv("IRIS_TASK_TOKEN", task_token)
 
-    result = CliRunner().invoke(iris_cli, ["auth", "cw-s3-creds", "--duration", "3600"])
+    with _storage_client(dashboard) as client:
+        result = CliRunner().invoke(iris_cli, ["auth", "cw-s3-creds", "--duration", "3600"])
     assert result.exit_code == 0, result.output
     assert captured_urls == ["http://iris-controller.iris.svc.cluster.local:10000"]
     assert json.loads(result.stdout) == {

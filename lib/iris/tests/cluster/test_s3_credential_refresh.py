@@ -26,7 +26,7 @@ def test_task_renews_in_the_background_and_keeps_the_last_valid_key(tmp_path, mo
     monkeypatch.setenv("IRIS_TASK_TOKEN", "task-token")
     monkeypatch.setattr(s3_credential_refresh.time, "time", lambda: clock.now().epoch_seconds())
     monkeypatch.setattr(s3_credential_refresh.time, "sleep", clock.advance)
-    outcomes = iter([503, 200, 403])
+    outcomes = iter([429, 503, 200, 403])
     requests = []
 
     def request(req, *, timeout):
@@ -50,10 +50,10 @@ def test_task_renews_in_the_background_and_keeps_the_last_valid_key(tmp_path, mo
     with pytest.raises(urllib.error.HTTPError) as error:
         s3_credential_refresh.refresh(launch, current)
     assert error.value.code == 403
-    (first, original), (retry, retained), (next_renewal, renewed) = requests
+    (first, original), (busy, throttled), (retry, retained), (next_renewal, renewed) = requests
     assert expiration.add(Duration.from_minutes(-35)) <= first <= expiration.add(Duration.from_minutes(-29))
-    assert first < retry < expiration
-    assert original == retained == key.to_credential_process_dict()
+    assert first < busy < retry < expiration
+    assert original == throttled == retained == key.to_credential_process_dict()
     assert renewed["AccessKeyId"] == "fresh"
     assert renewed["SessionToken"] == "session"
     assert retry.add(Duration.from_minutes(9)) < next_renewal < retry.add(Duration.from_minutes(11))

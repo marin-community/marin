@@ -215,8 +215,13 @@ launch key expired in the queue, the task waits for a new key.
 For a 12-hour key, the process requests a new key 30 to 35 minutes before
 expiration. It calls `MintStorageCredentials` with `IRIS_TASK_TOKEN`. The
 controller verifies the active attempt and uses the original submitter's
-storage role. Each task retries temporary failures and keeps its last key
-until a new key is available. An authorization failure stops renewal.
+storage role. The controller can process 16 renewal requests at a time.
+If all 16 workers are busy, it returns HTTP 429. Each task retries temporary
+failures and keeps its last key until a new key is available. An authorization
+failure stops renewal.
+
+Child jobs do not inherit the parent's key expiration or session token.
+The broker supplies these values with the child's key.
 
 Iris sets `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` to a read-only
 profile with virtual-hosted S3 addressing. The AWS SDK reads the current
