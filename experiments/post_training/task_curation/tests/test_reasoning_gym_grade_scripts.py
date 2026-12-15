@@ -104,9 +104,9 @@ def run_script(script, contract, answer, tmp_path, *, bad_reference=False, failu
         ("prime_factorization", PROSE, False, "runtime_error", 0.0, None),
         ("prime_factorization", "reference", False, "runtime_error", 1.0, None),
         ("prime_factorization", PROSE, True, "runtime_error", None, "ValueError"),
-        ("propositional_logic", PROSE, False, "invalid_task", None, "InvalidTask"),
+        ("propositional_logic", PROSE, False, "", None, "InvalidTask"),
     ],
-    ids=("unparseable_candidate", "valid_answer", "broken_reference", "invalid_task_with_null_answer"),
+    ids=("unparseable_candidate", "valid_answer", "broken_reference", "dropped_propositional_logic"),
 )
 def test_reasoning_gym_grade_script_scores_or_reports_task_errors(
     script, task, candidate, bad_reference, failure, expected_reward, expected_error, tmp_path

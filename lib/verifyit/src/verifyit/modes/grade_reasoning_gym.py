@@ -39,9 +39,8 @@ CANDIDATE_DETAIL_CHARS = 200
 PRIME_FACTORIZATION = "prime_factorization"
 # What the pinned scorers raise while parsing a reply: TypeError and AttributeError (boxnet, JSON that is
 # not a list of plans), OverflowError (coin_flip, calendar_arithmetic and time_intervals,
-# a number too large for a float), RecursionError (propositional_logic, 5,000 nested parentheses),
-# and ValueError (prime_factorization, prose).
-MALFORMED_REPLY_ERRORS = (AttributeError, KeyError, OverflowError, RecursionError, TypeError, ValueError)
+# a number too large for a float), and ValueError (prime_factorization, prose).
+MALFORMED_REPLY_ERRORS = (AttributeError, KeyError, OverflowError, TypeError, ValueError)
 AB_DATASET = "ab"
 ANSWER_TAG_OPEN = "<answer>"
 ANSWER_TAG_CLOSE = "</answer>"
@@ -145,8 +144,7 @@ def _score_candidate(dataset: str, entry: dict, answer: str, score_answer: Calla
         score = score_reasoning_gym_reply(dataset, answer, entry, score_answer)
     except MALFORMED_REPLY_ERRORS:
         # A broken entry raises the same types and stays an error: the scorer must accept the entry's own
-        # answer with a valid reward. An entry without an answer (boxnet, propositional_logic) cannot be
-        # checked this way.
+        # answer with a valid reward. An entry without an answer (boxnet) cannot be checked this way.
         if entry["answer"] is not None:
             scored(_checked_score(dataset, score_answer(entry["answer"], entry)))
         return 0.0

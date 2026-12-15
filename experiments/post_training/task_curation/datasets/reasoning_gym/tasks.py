@@ -89,6 +89,10 @@ EXCLUDED_GENERATORS = (
         "Picks fonts by position in pyfiglet's font directory listing, whose order differs between the generating "
         "worker and the grader's environment",
     ),
+    (
+        "propositional_logic",
+        "Most generated puzzles have redundant or contradictory premises, so a valid conclusion cannot be graded",
+    ),
 )
 PYTHON_HASH_SEED = 0
 GENERATOR_PARTS = 32
@@ -344,9 +348,12 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
     dataset = metadata.get("source_dataset") if isinstance(metadata, dict) else None
     if not isinstance(dataset, str) or not dataset:
         return unsupported("missing_scorer", "metadata.source_dataset is required")
-    if not (isinstance(data.get("answer"), str) and data["answer"].strip()) and not (
-        dataset == "propositional_logic" and data.get("answer") is None
-    ):
+    if dataset == "propositional_logic":
+        return unsupported(
+            "dropped_task",
+            "propositional_logic rows are dropped: most generated puzzles have redundant or contradictory premises",
+        )
+    if not isinstance(data.get("answer"), str) or not data["answer"].strip():
         return source_defect("invalid_entry", "Entry answer must be a string")
     reference = data.get("answer")
     if reference is not None:
@@ -375,10 +382,8 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
 
 def tasktrove_golden(task: TaskSpec) -> Reply | None:
     entry = json.loads(resource_bytes(next(item for item in task.resources.verifier if item.path == "entry.json")))
-    candidate = entry["answer"]
-    if candidate is None:
-        candidate = entry["metadata"].get("example_answer")
-    return answer_reply(task, candidate) if candidate is not None else None
+    # Conversion rejects every entry whose answer is not a nonempty string.
+    return answer_reply(task, entry["answer"])
 
 
 GENERATED_CONTROLS = Controls(golden=generated_golden)
@@ -409,7 +414,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     parts=GeneratedRows(GENERATOR_VERSION, EXCLUDED_GENERATORS, PYTHON_HASH_SEED, GENERATOR_PARTS),
                 ),
                 convert=convert_generated,
-                version="6",
+                version="7",
                 intended_use=IntendedUse.TRAIN,
                 rubric=GENERATED_RUBRIC,
                 controls=GENERATED_CONTROLS,
@@ -434,7 +439,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-reasoning-gym",
                 source=tasktrove_source(TASKTROVE_CONFIG),
                 convert=TaskTroveConverter(TASKTROVE_CONFIG, convert_tasktrove),
-                version="7",
+                version="8",
                 intended_use=IntendedUse.TRAIN,
                 rubric=TASKTROVE_RUBRIC,
                 controls=TASKTROVE_CONTROLS,

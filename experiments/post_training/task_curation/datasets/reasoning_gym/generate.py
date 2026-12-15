@@ -113,8 +113,6 @@ def positive_candidate(name: str, entry: dict[str, Any]) -> str | None:
     if name == "graph_color":
         example = metadata["possible_answer"]
         return json.dumps(example) if example is not None else None
-    if name == "propositional_logic":
-        return metadata["example_answer"] or None
     if name == "rubiks_cube":
         return metadata["example_correct_answer"] or None
     return None

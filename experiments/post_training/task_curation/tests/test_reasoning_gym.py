@@ -102,7 +102,6 @@ def test_tasktrove_rejects_rows_without_an_entry_or_grader(row, kind, reason):
         "game_of_life_halting",
         "intermediate_integration",
         "polynomial_multiplication",
-        "propositional_logic",
         "puzzle24",
         "simple_integration",
     ],
@@ -113,13 +112,13 @@ def test_tasktrove_keeps_tasks_with_repaired_scorers(task_name):
     assert isinstance(result, TaskSpec | NormalizedTask)
 
 
-def test_tasktrove_propositional_logic_golden_uses_example_when_answer_is_null():
+def test_tasktrove_drops_propositional_logic_rows():
+    # Owner decision on #11653: drop propositional_logic; most generated puzzles have redundant or
+    # contradictory premises, so a valid conclusion cannot be graded.
     entry = reasoning_gym.create_dataset("propositional_logic", size=1, seed=42)[0]
-    assert entry["answer"] is None
-    task = converted_task(RECIPES["tasktrove-reasoning-gym"], tasktrove_archive(entry=entry))
-    assert declarations.tasktrove_golden(task) == Reply(
-        TextMessage(role="assistant", content=entry["metadata"]["example_answer"])
-    )
+    result = convert_row(RECIPES["tasktrove-reasoning-gym"], tasktrove_archive(entry=entry))
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, "dropped_task")
 
 
 def test_generated_row_without_matching_provenance_is_a_converter_error():
@@ -167,7 +166,6 @@ def test_generated_row_whose_reference_is_blank_is_rejected():
         "complex_arithmetic",
         "intermediate_integration",
         "polynomial_multiplication",
-        "propositional_logic",
         "puzzle24",
         "simple_integration",
     ],
@@ -281,10 +279,6 @@ class Dataset:
             os.write(1, b'not json\\n')
         metadata = {'source_dataset': self.name, 'output': ((index,),), 'exact_fraction': Fraction(2**60 + 1, 3)}
         if self.name == 'graph_color': metadata['possible_answer'] = {0: 1}
-        if self.name == 'propositional_logic':
-            metadata['premises'] = ['(P ∧ Q)']
-            metadata['variables'] = ['P', 'Q']
-            metadata['example_answer'] = 'P'
         if self.name == 'rubiks_cube': metadata['example_correct_answer'] = 'Example'
         return {'question': f'Puzzle {index}' + (f' (instance {self.generation})' if self.generation else ''),
                 'answer': None if os.environ.get('REASONING_TEST_NO_ANSWER') or self.name != 'puzzle' else str(index),
@@ -417,7 +411,7 @@ def test_generated_row_without_a_known_answer_has_no_golden(noisy_generator_whee
 
 @pytest.mark.parametrize(
     ("family", "candidate"),
-    [("graph_color", '{"0": 1}'), ("propositional_logic", "P"), ("rubiks_cube", "Example")],
+    [("graph_color", '{"0": 1}'), ("rubiks_cube", "Example")],
 )
 def test_generated_rows_use_the_documented_example_when_the_answer_is_unset(
     noisy_generator_wheel, monkeypatch, family, candidate

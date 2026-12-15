@@ -438,6 +438,11 @@ def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> Normalized
     dataset = metadata.get("source_dataset") if isinstance(metadata, dict) else None
     if not isinstance(dataset, str) or not dataset:
         return source_defect("invalid_reasoning_gym_metadata", "A Reasoning Gym entry must name its source dataset")
+    if dataset == "propositional_logic":
+        return unsupported(
+            "dropped_task",
+            "propositional_logic rows are dropped: most generated puzzles have redundant or contradictory premises",
+        )
     normalized = _scored(row, request, REASONING_GYM_GRADE, context)
     task = normalized.task.model_copy(update={"answer_format": reasoning_gym_answer_format(dataset)})
     return replace(normalized, task=task)

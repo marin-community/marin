@@ -251,7 +251,7 @@ def test_reasoning_gym_rejects_confirmed_invalid_tsumego_ground_truth():
 
 @pytest.mark.parametrize(
     "task_name",
-    ["coin_flip", "complex_arithmetic", "game_of_life_halting", "propositional_logic", "puzzle24"],
+    ["coin_flip", "complex_arithmetic", "game_of_life_halting", "puzzle24"],
 )
 def test_reasoning_gym_keeps_tasks_with_repaired_scorers(task_name):
     path = "ultra_sft_step3200_reasoning_gym"
@@ -260,6 +260,18 @@ def test_reasoning_gym_keeps_tasks_with_repaired_scorers(task_name):
         {**COMPONENT_ROWS[path], "metadata": {"source_dataset": task_name}},
     )
     assert isinstance(result, NormalizedTask)
+
+
+def test_reasoning_gym_drops_propositional_logic_rows():
+    # Owner decision on #11653: drop propositional_logic; most generated puzzles have redundant or
+    # contradictory premises, so a valid conclusion cannot be graded.
+    path = "ultra_sft_step3200_reasoning_gym"
+    result = convert_row(
+        RECIPES[pipeline_name("rlvr2", path)],
+        {**COMPONENT_ROWS[path], "metadata": {"source_dataset": "propositional_logic"}},
+    )
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.UNSUPPORTED, "dropped_task")
 
 
 def test_competitive_code_rejects_constructive_problem_without_its_special_judge():
