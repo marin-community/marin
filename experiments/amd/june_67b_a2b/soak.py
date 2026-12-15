@@ -96,7 +96,7 @@ def build_optimizer(batch: int, horizon_steps: int) -> GrugMoeMuonHConfig:
 def june_optimizer(args: argparse.Namespace) -> GrugMoeMuonHConfig:
     """June phase A's MuonH (beta2 0.95, epsilon 5.30e-15, no clipping, RMSNorm scales to Adam) at the given peak
     LRs, warming up over ``--warmup-steps`` and decaying linearly to 5% over ``--horizon-steps``."""
-    base = build_optimizer(batch_size(args.nodes), args.horizon_steps)
+    base = build_optimizer(args.batch_size or batch_size(args.nodes), args.horizon_steps)
     return dataclasses.replace(
         base,
         learning_rate=args.muonh_lr,
@@ -110,7 +110,7 @@ def june_optimizer(args: argparse.Namespace) -> GrugMoeMuonHConfig:
 
 
 def soak_config(args: argparse.Namespace) -> GrugRunConfig:
-    batch = batch_size(args.nodes)
+    batch = args.batch_size or batch_size(args.nodes)
     checkpoint_dir = os.path.join(args.output_root, args.run_id)
     model, mp = build_model(args.capacity_factor, args.transport_capacity_factor)
     trainer = TrainerConfig(
@@ -198,6 +198,7 @@ def main() -> None:
     parser.add_argument("--validation-root", required=True)
     parser.add_argument("--output-root", required=True, help="Checkpoints go to <output-root>/<run id>.")
     parser.add_argument("--nodes", type=int, default=2, help="One replica per node.")
+    parser.add_argument("--batch-size", type=int, help="Global batch in sequences (default: 64 per GPU).")
     parser.add_argument("--microbatches", type=int, default=8, help="Microbatches per step (16 halves the activations).")
     parser.add_argument("--eval-batch-size", type=int, default=64)
     parser.add_argument("--max-eval-batches", type=int, default=4)
