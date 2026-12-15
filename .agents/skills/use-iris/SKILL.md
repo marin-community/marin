@@ -50,11 +50,12 @@ Only root jobs federate; their whole tree stays on the peer. Parent `job describ
 
 ## Job secrets
 
-When running `iris job run` on CoreWeave, store credentials in OpenBao with `iris secret` (prompt interactively with bare `KEY`, or use `--from-file KEY=/path` / `--stdin KEY`) and reference them with `--secret-behavior isolate --secret-ref` instead of forwarding local plaintext credentials:
+When running `iris job run` on CoreWeave, store credentials in OpenBao with `iris secret put <entry> <KEY>...` (inline `KEY=VALUE` is rejected to keep values out of shell history; bare uppercase `KEY` prompts with hidden input, or use `--from-file KEY=/path` / `--stdin KEY`) and reference them with `--secret-behavior isolate --secret-ref` instead of forwarding local plaintext credentials:
 
 ```bash
 uv run iris --cluster=marin secret login
-uv run iris --cluster=marin secret put hf HF_TOKEN
+uv run iris --cluster=marin secret put hf HF_TOKEN  # prompts (hidden) for the HF_TOKEN value
+# Or non-interactively: --from-file HF_TOKEN=/path/to/hf-token  or  pbpaste | ... secret put hf --stdin HF_TOKEN
 uv run iris --cluster=marin secret list --keys
 
 uv run iris --cluster=marin job run --secret-behavior isolate \

@@ -54,8 +54,9 @@ local setup, or not checked.
 
    ```bash
    uv run iris --cluster=marin secret login
-   uv run iris --cluster=marin secret put hf HF_TOKEN
-   uv run iris --cluster=marin secret put wandb WANDB_API_KEY
+   uv run iris --cluster=marin secret put hf HF_TOKEN         # prompts (hidden) for the HF_TOKEN value
+   uv run iris --cluster=marin secret put wandb WANDB_API_KEY # prompts (hidden) for the WANDB_API_KEY value
+   # Or non-interactively (inline KEY=VALUE is rejected): --from-file KEY=/path or --stdin KEY
    uv run iris --cluster=marin secret list --keys
    ```
 

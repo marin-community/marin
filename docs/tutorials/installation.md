@@ -66,13 +66,17 @@ using `iris secret` (`iris secret login` uses the `bao` CLI via `brew install op
 
 ```bash
 uv run iris --cluster=marin secret login
-uv run iris --cluster=marin secret put hf HF_TOKEN
-uv run iris --cluster=marin secret put wandb WANDB_API_KEY
+uv run iris --cluster=marin secret put hf HF_TOKEN         # prompts (hidden) for the HF_TOKEN value
+uv run iris --cluster=marin secret put wandb WANDB_API_KEY # prompts (hidden) for the WANDB_API_KEY value
+# Or supply values non-interactively (inline KEY=VALUE is rejected to keep values out of shell history):
+uv run iris --cluster=marin secret put wandb --from-file WANDB_API_KEY=/path/to/wandb-key
+pbpaste | uv run iris --cluster=marin secret put hf --stdin HF_TOKEN
 uv run iris --cluster=marin secret list --keys
 ```
 
-Bare key names prompt with hidden input so values stay out of shell history; you
-can also pass `--from-file KEY=/path` or `--stdin KEY`.
+The first positional argument (`hf`, `wandb`) is the OpenBao entry name; the
+remaining key names (`HF_TOKEN`, `WANDB_API_KEY`) are the keys stored inside
+that entry.
 
 Pass `--secret-ref` when submitting jobs (neither `bao` nor `BAO_TOKEN` is
 needed on the submitting machine). Include `--secret-behavior isolate` so local

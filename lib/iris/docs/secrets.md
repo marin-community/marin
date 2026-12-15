@@ -109,24 +109,25 @@ secrets directly from OpenBao at startup without storing plaintext secret values
 in Iris job state.
 
 Store personal credentials under `secret/tasks/users/<email>/<name>` using
-`iris secret` (or the `bao` CLI directly):
+`iris secret` (or the `bao` CLI directly). Inline `KEY=VALUE` arguments are
+intentionally rejected so secret values stay out of shell history; pass a bare
+uppercase `KEY` name to be prompted with hidden input, or use `--from-file` /
+`--stdin`:
 
 ```bash
 iris --cluster=marin secret login
-iris --cluster=marin secret put hf HF_TOKEN
+iris --cluster=marin secret put hf HF_TOKEN                            # prompts (hidden) for the HF_TOKEN value
 iris --cluster=marin secret put wandb --from-file WANDB_API_KEY=/path/to/wandb-key
+pbpaste | iris --cluster=marin secret put hf --stdin HF_TOKEN          # read value from stdin
 iris --cluster=marin secret list --keys
 ```
 
 `iris secret login` runs `bao login -no-print -method=oidc role=human-s3`
 (`brew install openbao`) against the cluster's `auth.openbao_api_addr`. Once
 logged in, `put`, `list`, and `delete` talk directly to OpenBao over HTTPS using
-`BAO_TOKEN`, `~/.vault-token`, or `~/.bao-token`. Pass bare uppercase key names
-(such as `HF_TOKEN`) to prompt interactively with hidden input, or use
-`--from-file KEY=/path` or `--stdin KEY` so secret values stay out of shell
-history. Add `--merge` to update individual keys without replacing other keys at
-the same path. Shared team secrets under `secret/tasks/teams/<group>/*` are
-managed by operators via `bao`.
+`BAO_TOKEN`, `~/.vault-token`, or `~/.bao-token`. Add `--merge` to update
+individual keys without replacing other keys at the same path. Shared team
+secrets under `secret/tasks/teams/<group>/*` are managed by operators via `bao`.
 
 Reference personal or shared team secrets when submitting a job:
 
