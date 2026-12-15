@@ -19,6 +19,7 @@ import pytest
 from finestore.rl.difficulty import DifficultyGap
 from sqlalchemy import create_engine, insert, select, text
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
+from taskcompendium.models import TaskSpec
 from taskcompendium.task_key import TaskKey
 
 from experiments.post_training.atlas_v2.db import TABLES as ATLAS_TABLES
@@ -109,7 +110,7 @@ class StrictMarinaSimulator:
             return {"columns": [], "rows": [], "row_count": cursor.rowcount}
 
 
-def _seed_atlas_population(db_path: Path, store: LocalObjectStore, tasks: list[Any]) -> str:
+def _seed_atlas_population(db_path: Path, store: LocalObjectStore, tasks: list[TaskSpec]) -> str:
     open_atlas_db(str(db_path))
     rows = [
         AtlasTask(

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, BinaryIO, Literal
 
 from finestore.rl.difficulty import DifficultyGap
+from finestore.schema import SHA256_PATTERN
 from iris.cluster.client.job_info import get_job_info
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from rigging.filesystem.buckets import filesystem_for
@@ -41,14 +42,14 @@ IMPORT_BATCH_SIZE = 1000
 class SealedFile(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     bytes: int = Field(ge=0)
-    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    sha256: str = Field(pattern=SHA256_PATTERN)
 
 
 class FrozenManifest(BaseModel):
     """The frozen v17b compact-file manifest; ledger pointers are deliberately unused."""
 
     schema_version: Literal[1]
-    snapshot_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    snapshot_id: str = Field(pattern=SHA256_PATTERN)
     sealed_at: AwareDatetime
     files: dict[str, SealedFile]
     summary: dict[str, Any]
@@ -62,7 +63,7 @@ class ScoredOutcome(BaseModel):
     attempt_id: str = Field(min_length=1)
     source_id: str
     task_id: str
-    task_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    task_sha256: str = Field(pattern=SHA256_PATTERN)
     solver: str
     solver_protocol_id: str
     registry_revision: str

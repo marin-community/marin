@@ -6,7 +6,7 @@
 import hashlib
 from typing import BinaryIO
 
-from rigging.filesystem.factory import url_to_fs
+from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 
 from experiments.post_training.atlas_v2.storage import BaseObjectStore
@@ -34,14 +34,14 @@ class S3ObjectStore(BaseObjectStore):
             return fh.read()
 
     def _stream_raw_to_file(self, uri: str, dest: BinaryIO) -> str | None:
-        fs, path = url_to_fs(uri)
-        if not fs.exists(path):
-            return None
         hasher = hashlib.sha256()
-        with fs.open(path, "rb") as fh:
-            while chunk := fh.read(_STREAM_CHUNK_BYTES):
-                hasher.update(chunk)
-                dest.write(chunk)
+        try:
+            with open_url(uri, "rb") as fh:
+                while chunk := fh.read(_STREAM_CHUNK_BYTES):
+                    hasher.update(chunk)
+                    dest.write(chunk)
+        except FileNotFoundError:
+            return None
         return hasher.hexdigest()
 
     def _write_raw(self, uri: str, data: bytes) -> None:

@@ -20,10 +20,11 @@ from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 from taskcompendium.task_key import format_task_key
 
+from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.atlas_v2.db import TABLES
 from experiments.post_training.atlas_v2.models import IntegrityError as ObjectIntegrityError
 from experiments.post_training.atlas_v2.models import LockHeldError
-from experiments.post_training.atlas_v2.storage import BaseObjectStore, LocalObjectStore
+from experiments.post_training.atlas_v2.storage import LocalObjectStore, MissingObjectError
 from experiments.post_training.difficulty_v2.cli import main
 from experiments.post_training.difficulty_v2.db import (
     LOCKS,
@@ -531,23 +532,16 @@ def test_run_trials_executes_concurrently_up_to_limit(db, store, source, solver)
     assert peak_in_flight == 2
 
 
-def test_open_verified_file_streams_and_cleans_up_temp_file():
-    class MemoryStore(BaseObjectStore):
-        def __init__(self) -> None:
-            self.blobs: dict[str, bytes] = {}
-
-        def _read_raw_if_exists(self, uri: str) -> bytes | None:
-            return self.blobs.get(uri)
-
-        def _write_raw(self, uri: str, data: bytes) -> None:
-            self.blobs[uri] = data
-
-    mem = MemoryStore()
-    uri, digest = mem.write_bytes_immutable("s3://bucket/obj.bin", b"streamed-payload")
-    with mem.open_verified_file(uri, digest) as temp_path:
+def test_open_verified_file_streams_and_cleans_up_temp_file(tmp_path):
+    store = S3ObjectStore()
+    uri, digest = store.write_bytes_immutable(f"file://{tmp_path}/obj.bin", b"streamed-payload")
+    with store.open_verified_file(uri, digest) as temp_path:
         assert temp_path.read_bytes() == b"streamed-payload"
-        seen_path = temp_path
-    assert not seen_path.exists()
-    with pytest.raises(ObjectIntegrityError, match="integrity failure"):
-        with mem.open_verified_file(uri, "0" * 64):
-            pass
+    assert not temp_path.exists()
+    with pytest.raises(ObjectIntegrityError, match="integrity failure"), store.open_verified_file(uri, "0" * 64):
+        pass
+    with (
+        pytest.raises(MissingObjectError),
+        store.open_verified_file(f"file://{tmp_path}/missing.bin", digest),
+    ):
+        pass

@@ -105,7 +105,7 @@ class BaseObjectStore:
 
     @contextmanager
     def open_verified_file(self, uri: str, expected_sha256: str) -> Iterator[Path]:
-        """Stream a verified object to a local temporary file without buffering it in RAM."""
+        """Copy an object to a temporary file and verify its SHA-256 before yielding the path."""
         with tempfile.NamedTemporaryFile(prefix="atlas-verified-", delete=False) as tmp:
             tmp_path = Path(tmp.name)
             try:

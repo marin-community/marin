@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 
 from finestore.rl.difficulty import DifficultyGap
 from sqlalchemy import (
@@ -37,6 +37,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.dialects.sqlite.dml import Insert as SqliteInsert
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.schema import CreateColumn, CreateIndex, CreateTable
+from sqlalchemy.sql.dml import Update
 from taskcompendium.task_key import format_task_key, parse_task_key
 
 from experiments.post_training.atlas_v2.db import TABLES as ATLAS_TABLES
@@ -114,6 +115,15 @@ LOCKS = Table(
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+class _UpdateResult(Protocol):
+    @property
+    def rowcount(self) -> int: ...
+
+
+class _LeaseConnection(Protocol):
+    def execute(self, statement: Update, /) -> _UpdateResult: ...
 
 
 class DifficultyDb:
@@ -307,7 +317,7 @@ class DifficultyDb:
         if trial.task_key not in panel.task_keys:
             raise ValueError("Trial is outside the panel")
 
-    def _renew_lease(self, conn: Any, lease: CellLease, ttl: int) -> None:
+    def _renew_lease(self, conn: _LeaseConnection, lease: CellLease, ttl: int) -> None:
         now = self.now()
         renewed = conn.execute(
             update(LOCKS)

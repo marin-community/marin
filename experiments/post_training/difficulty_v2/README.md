@@ -62,8 +62,9 @@ errors stay in traces. Rewards must be finite and normalized to `[0, 1]`.
 
 ## Seals and status
 
-D3 reads a consistent SQL snapshot and aggregates only the configured panel
-and solver fingerprint. It counts scored tasks, scored and solved attempts,
+D3 aggregates the configured panel and solver fingerprint from SQL receipts.
+Direct PostgreSQL uses one snapshot, and Marina reads one snapshot per solver.
+Sealing counts scored tasks, scored and solved attempts,
 mean reward, and missing slots. A solved attempt has reward exactly 1.
 All scored rewards contribute to the mean. Wilson 95% intervals reuse
 FineStore's implementation over scored attempts. Sealing reads receipts from SQL.
@@ -76,14 +77,8 @@ the binding to a different snapshot causes the older publication to fail and
 requires a retry. Repeating an unchanged seal returns the same snapshot.
 A failed upload leaves the previous binding intact.
 
-The supplied `sealed_difficulty.py` contract names these tables.
-
-- `atlas_difficulty_seals(snapshot_id, manifest_uri, manifest_sha256, created_at)`
-- `atlas_difficulty_seal_loads(load_id, snapshot_id)`
-- `atlas_difficulty_seal_cells(snapshot_id, source_id, solver, cell JSONB)`
-
-The reader is absent from `main` and #12948. The seal test reads the published
-cells through the supplied SQL table and column names. Cell JSON preserves
+The [SQL schema](schema.sql) defines the published snapshot, load binding, and
+cells. Atlas preview’s `/api/difficulty` is a placeholder. Cell JSON preserves
 `protocol_id`, `registry_revision`, coverage, rates, gaps, `measured`, and
 `state`. The persisted `measurement_status` is `measured` for complete coverage,
 `blocked` for terminal unscored coverage, and `pending` for incomplete coverage.
@@ -171,17 +166,12 @@ completed snapshot is a no-op; changed content or conflicting task identities fa
 preserve every scored record, including repeated observations of a task.
 Unscored legacy reason strings are not written into the new taxonomy.
 
-The e760ce2f seal manifest was verified against the live registry SHA-256
-`4baffc09bb4d56fd915ae7f5a3285742363c8d4d42f7d62710d23e8605fca572`.
-Its summary declares 67,388 scored outcomes. This implementation was checked
-against bounded row samples; the full production archive has not been imported.
-
 ```bash
 uv run python -m experiments.post_training.difficulty_v2.cli import-seal \
   --dsn "$ATLAS_DSN" --manifest-uri "$FROZEN_SEAL_MANIFEST" \
-  --manifest-sha256 4baffc09bb4d56fd915ae7f5a3285742363c8d4d42f7d62710d23e8605fca572
+  --manifest-sha256 "$FROZEN_SEAL_SHA256"
 uv run python -m experiments.post_training.difficulty_v2.cli --dsn "$ATLAS_DSN" seal \
-  --import-snapshot-id e760ce2f7bcb12c3b83e2bf7098bffc01979099a9bb5025dd9f42f7001645270 \
+  --import-snapshot-id "$FROZEN_SEAL_SNAPSHOT_ID" \
   --manifest-root "$REGIONAL_MANIFEST_ROOT"
 ```
 
