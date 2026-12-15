@@ -29,10 +29,6 @@ dependencies = [
     "pyarrow>=17",
     "anthropic>=0.71.0",
     "connect-python>=0.4",
-    # Unused on CoreWeave; remove alongside a uv 0.13.5+ lockfile refresh to avoid
-    # downgrading uv.lock revision 5.
-    "google-cloud-compute>=1.19",
-    "google-auth>=2",
     # echo: ONNX embedding and cross-encoder reranking, its CLI's HTTP client, and the YAML
     # frontmatter of the wiki's OKF documents.
     "fastembed>=0.8,<0.9",

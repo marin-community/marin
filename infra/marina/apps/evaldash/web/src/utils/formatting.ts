@@ -61,10 +61,13 @@ export function shortSha(sha: string | null | undefined): string {
   return sha.length > 10 ? sha.slice(0, 10) : sha
 }
 
-// Object-store console links are disabled on CoreWeave because s3:// buckets have no public
-// web console URL (legacy gs:// Cloud Console links were retired with GCP).
-export function objectStoreUrl(_path: string | null | undefined): string | null {
-  return null
+const FILER_URL = 'https://filer.marina.oa.dev/#'
+
+// Link CoreWeave s3:// paths through Filer (matching ReportDetailPage.vue); other values
+// such as HuggingFace model IDs or retired gs:// paths remain plain text.
+export function objectStoreUrl(path: string | null | undefined): string | null {
+  if (!path || !path.startsWith('s3://') || path.length <= 's3://'.length) return null
+  return FILER_URL + encodeURIComponent(path)
 }
 
 // The GitHub commit page for a marin git SHA, or null when absent.

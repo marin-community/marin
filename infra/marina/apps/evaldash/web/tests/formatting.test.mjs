@@ -72,9 +72,15 @@ test('the Value display keeps sign, integers, and ordinary magnitudes readable',
   assert.equal(formatValue(-Infinity), '-Infinity')
 })
 
-test('objectStoreUrl disables legacy Cloud Console links on CoreWeave', () => {
-  assert.equal(objectStoreUrl('s3://marin-us-east-02a/marin/evals/run-1'), null)
+test('objectStoreUrl links s3:// paths through Filer and leaves other paths unlinked', () => {
+  assert.equal(
+    objectStoreUrl('s3://marin-us-east-02a/marin/evals/run-1'),
+    'https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-02a%2Fmarin%2Fevals%2Frun-1',
+  )
+  assert.equal(objectStoreUrl('s3://'), null)
   assert.equal(objectStoreUrl('gs://marin-eval-metadata/evals/run-1'), null)
+  assert.equal(objectStoreUrl('meta-llama/Llama-3.1-8B'), null)
+  assert.equal(objectStoreUrl(''), null)
   assert.equal(objectStoreUrl(null), null)
   assert.equal(objectStoreUrl(undefined), null)
 })

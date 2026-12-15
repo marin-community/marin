@@ -434,30 +434,62 @@ On CoreWeave (`cw-us-east-02a`), `infra/marina/k8s/cw-us-east-02a.yaml` deploys 
 authenticated `marina` Deployment, the read-only `marina-public-applets` Deployment,
 the `marina-hourly` and `marina-evaldash` CronJobs, the namespace-scoped `cert-manager`
 OpenBao PKI `Issuer`/`Certificate` objects for passwordless Postgres mTLS, VSO
-`VaultStaticSecret`s, and the Traefik Ingresses, and rolls out via
-`marin-deploy marina cw-rollout`. The Postgres cluster lives in `infra/postgres/`, and
-the `marina` namespace, NetworkPolicies, OpenBao policies, and Cloudflare Access / DNS
-records live in `infra/control-plane/`. The legacy GCP Cloud Run Pulumi stack in
-`infra/marina/Pulumi.yaml` has its state backend disabled
-(`file:///dev/null/marin-iac-disabled`) and is retained only until post-DNS-cutover
-retirement. Application package releases use `marina release`.
+`VaultStaticSecret`s, and the Traefik Ingresses. Apply the manifest with a digest-pinned
+image (or, once PR #13071 lands, use `marin-deploy marina cw-rollout --image ...`).
+The Postgres cluster lives in `infra/postgres/`, and the `marina` namespace,
+NetworkPolicies, OpenBao policies, and Cloudflare Access / DNS records live in
+`infra/control-plane/`. The legacy GCP Cloud Run Pulumi stack in `infra/marina/Pulumi.yaml`
+has its state backend disabled (`file:///dev/null/marin-iac-disabled`) and is retained only
+until post-DNS-cutover retirement. Application package releases use `marina release`.
 
 The image carries Marina, installed shared libraries, `runtime.toml` and model disk
-caches. Before cutting over a fresh database, run `marina migrate --require-apps`;
+caches. Before cutting over a database, run `marina migrate --require-apps`;
 authenticated startup with `MARINA_REQUIRE_REGISTERED_APPS=true` also verifies that
 the required named UUIDs are registered. Neither step publishes packages.
 
-Perform the initial handover against a fresh CoreWeave Postgres database before
-enabling production traffic:
+### Administrator database provisioning (CNPG prerequisite)
+
+CNPG creates the `marina` application role with `createrole: false`, so `marina migrate`
+cannot install `marina.provision_applet` or the Marina-owned NOLOGIN group roles
+(`marina_reader` and `marina_public_reader`). Before running `marina migrate` on a fresh
+CNPG database — or after upgrading a restored database that predates `marina_public_reader`
+— run `applet_provisioning_statements("marina")` once as the `postgres` superuser:
+
+```bash
+uv run python3 -c \
+  'from marina.database_setup import applet_provisioning_statements; print(";\n".join(applet_provisioning_statements("marina")) + ";")' \
+  | kubectl -n postgres exec -i marin-postgres-1 -- psql -v ON_ERROR_STOP=1 -U postgres -d marina
+```
+
+CNPG adds `marina_public_ro` to `marina_public_reader` (`infra/postgres/cluster.py`);
+`marina migrate` then grants registry and public-applet schema reads to
+`marina_public_reader`.
+
+### Fresh CoreWeave database setup vs. Cloud SQL restore handover
+
+- **Fresh CNPG database**: starts empty with no pre-existing Atlas or Filer packages or
+  host bindings. Run the administrator provisioning step above, run `marina migrate`,
+  bootstrap the four named applications (`echo`, `evaldash`, `tasktrove`, `zephyr`) via the
+  loopback operator kernel below, and publish/bind any additional applets separately.
+- **Cloud SQL restore handover**: restores existing application schemas (`echo`, `evaldash`,
+  `tasktrove`, `zephyr`) plus Atlas and Filer into CNPG. Verify schema and relation
+  ownership below, re-run the administrator provisioning step so `marina.provision_applet`
+  and `marina_public_reader` are current, suspend CronJobs, run `marina migrate` (which
+  installs `marina_public_reader` grants on the registry tables and every currently public
+  applet schema), adopt/verify the named registrations, roll out the manifest, and resume
+  CronJobs. Atlas and Filer keep their existing pointers throughout; no dataset load is
+  part of a restore handover.
+
+### Handover and bootstrap procedure
 
 - Copy the `user` value from `/api/marina/me` on the deployed authenticated
   service for `PUBLISHER_ID`. This records attribution for the bootstrap releases.
   After registration, any authenticated internal Marina user can update or
   archive these apps. `MARINA_APPLET_OPERATORS` controls initial named registration
   and host bindings; it does not restrict updates to existing applications.
-- Inspect schema and relation ownership through an administrative SQL connection.
-  The following query must return no rows; resolve any other owners explicitly
-  before release:
+- On a **Cloud SQL restore**, inspect schema and relation ownership through an
+  administrative SQL connection. The following query must return no rows; resolve any
+  other owners explicitly before release:
 
 ```sql
 WITH application_schemas AS (
@@ -488,12 +520,16 @@ kubectl -n marina patch cronjob marina-evaldash -p '{"spec":{"suspend":true}}'
 kubectl -n marina get jobs
 ```
 
-Run the following commands from the repository root in a clean current-main
-checkout with mTLS credentials for the `marina` database role (e.g. via port-forward
-to `marin-postgres-rw`). Replace `PUBLISHER_ID` with the verified value collected above:
+Run the following commands from the repository root in a clean current-main checkout with
+mTLS credentials for the `marina` database role. Because `rigging/postgres_tls.py` enables
+TLS `check_hostname` whenever a CA bundle is provided and the CNPG server certificate lists
+only `marin-postgres-{rw,ro,r}` service SANs (not `127.0.0.1`), either run `marina migrate`
+inside a cluster pod/Job or port-forward `svc/marin-postgres-rw` locally and map
+`127.0.0.1 marin-postgres-rw.postgres.svc.cluster.local` in `/etc/hosts`. Replace
+`PUBLISHER_ID` with the verified value collected above:
 
 ```bash
-export MARINA_DATABASE_URL="postgresql://marina@127.0.0.1:5432/marina"
+export MARINA_DATABASE_URL="postgresql://marina@marin-postgres-rw.postgres.svc.cluster.local:5432/marina"
 export MARINA_DATABASE_SSLROOTCERT=/path/to/ca.crt
 export MARINA_DATABASE_SSLCERT=/path/to/marina-tls.crt
 export MARINA_DATABASE_SSLKEY=/path/to/marina-tls.key
@@ -510,7 +546,8 @@ kernel admits loopback callers only; the publisher ID records the operator's exp
 attribution. Ownership changes wait at most five seconds for database locks.
 
 Leave that server running. In a second terminal at the same clean checkout's root,
-release each named app through the local kernel:
+release each named app through the local kernel (skip any app already registered on a
+restored database):
 
 ```bash
 uv run marina release infra/marina/apps/echo --base-version 0 --url http://127.0.0.1:8080
@@ -520,13 +557,20 @@ uv run marina release infra/marina/apps/zephyr --base-version 0 --url http://127
 ```
 
 Verify existing records, named APIs, MCP discovery and job-module imports. In the
-first terminal, stop the local kernel with Ctrl-C, then verify registrations and
-roll out the CoreWeave manifest (via `marin-deploy marina cw-rollout`, or
-`kubectl apply` with a digest-pinned image):
+first terminal, stop the local kernel with Ctrl-C, verify registrations, and roll out the
+CoreWeave manifest with a verified digest-pinned image (never `:latest`):
 
 ```bash
 uv run marina migrate --require-apps
-uv run marin-deploy marina cw-rollout
+sed "s|ghcr.io/marin-community/marina:latest|ghcr.io/marin-community/marina@sha256:<digest>|g" \
+  infra/marina/k8s/cw-us-east-02a.yaml | kubectl apply -f -
+```
+
+Once PR #13071 (`marin-deploy marina cw-rollout`) is available, you can apply and pin the
+manifest directly with:
+
+```bash
+uv run marin-deploy marina cw-rollout --image ghcr.io/marin-community/marina@sha256:<digest> --pin-manifest
 ```
 
 Verify the deployed named routes and scheduled runners, then resume both CronJobs:
@@ -535,9 +579,6 @@ Verify the deployed named routes and scheduled runners, then resume both CronJob
 kubectl -n marina patch cronjob marina-hourly -p '{"spec":{"suspend":false}}'
 kubectl -n marina patch cronjob marina-evaldash -p '{"spec":{"suspend":false}}'
 ```
-
-Atlas and Filer keep their existing pointers throughout. No dataset load is part
-of this handover.
 
 Keep the previous service serving until the handover and runtime rollout succeed.
 Application migrations must support that overlap. Prefer an explicit app rollback

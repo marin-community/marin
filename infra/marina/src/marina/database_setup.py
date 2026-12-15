@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 APPLET_READER_ROLE = "marina_reader"
-PUBLIC_APPLET_READER_ROLE = "marina_public_ro"
+PUBLIC_APPLET_READER_GROUP = "marina_public_reader"
 PUBLIC_APPLET_READ_TABLES = ("applets", "applet_versions", "blobs", "applet_files", "applet_hosts")
 APPLET_ROLE_PREFIX = "applet_"
 MARINA_SCHEMA = "marina"
@@ -25,24 +25,18 @@ def _quoted_role(role: str) -> str:
     return '"' + role.replace('"', '""') + '"'
 
 
-def public_applet_reader_grant_sql(role: str = PUBLIC_APPLET_READER_ROLE) -> str:
-    """Grant read-only registry access to ``role`` when that role exists in Postgres.
+def public_applet_reader_grant_statements() -> tuple[str, ...]:
+    """SQL granting read-only registry access to the Marina-owned public applet reader group.
 
-    The public applet reader deployment connects to a read-only replica as
-    ``marina_public_ro`` and only reads the applet metadata, blobs, files, and host
-    bindings tables; guarding on ``pg_roles`` keeps local disposable databases working
-    without requiring pre-created cluster roles.
+    The public applet reader deployment connects to a read-only replica as a login role
+    (``marina_public_ro`` in CNPG) that inherits ``marina_public_reader``. Always granting
+    to this Marina-owned NOLOGIN group avoids ordering races with cluster login creation.
     """
-    quoted_role = _quoted_role(role)
     tables = ", ".join(f'"{MARINA_SCHEMA}"."{table}"' for table in PUBLIC_APPLET_READ_TABLES)
-    return f"""DO $$
-    BEGIN
-        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN
-            GRANT USAGE ON SCHEMA "{MARINA_SCHEMA}" TO {quoted_role};
-            GRANT SELECT ON {tables} TO {quoted_role};
-        END IF;
-    END
-    $$"""
+    return (
+        f'GRANT USAGE ON SCHEMA "{MARINA_SCHEMA}" TO {PUBLIC_APPLET_READER_GROUP}',
+        f"GRANT SELECT ON {tables} TO {PUBLIC_APPLET_READER_GROUP}",
+    )
 
 
 def applet_provisioning_statements(service_role: str = DEFAULT_SERVICE_ROLE) -> tuple[str, ...]:
@@ -60,8 +54,16 @@ def applet_provisioning_statements(service_role: str = DEFAULT_SERVICE_ROLE) -> 
             ALTER ROLE {APPLET_READER_ROLE} NOLOGIN;
         END
         $$""",
+        f"""DO $$
+        BEGIN
+            CREATE ROLE {PUBLIC_APPLET_READER_GROUP} NOLOGIN;
+        EXCEPTION WHEN duplicate_object THEN
+            ALTER ROLE {PUBLIC_APPLET_READER_GROUP} NOLOGIN;
+        END
+        $$""",
         "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
         f"GRANT USAGE ON SCHEMA public TO {APPLET_READER_ROLE}",
+        f"GRANT USAGE ON SCHEMA public TO {PUBLIC_APPLET_READER_GROUP}",
         f"""CREATE OR REPLACE FUNCTION {PROVISION_APPLET_FUNCTION}(applet_id UUID)
         RETURNS TEXT
         LANGUAGE plpgsql
@@ -94,11 +96,17 @@ def ensure_applet_provisioning(engine: Engine) -> None:
             text("SELECT current_user, rolcreaterole OR rolsuper FROM pg_roles WHERE rolname = current_user")
         ).one()
         installed = connection.execute(
-            text(f"SELECT to_regprocedure('{PROVISION_APPLET_FUNCTION}(uuid)') IS NOT NULL")
+            text(
+                f"SELECT to_regprocedure('{PROVISION_APPLET_FUNCTION}(uuid)') IS NOT NULL "
+                f"AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{PUBLIC_APPLET_READER_GROUP}')"
+            )
         ).scalar_one()
         if installed:
             return
         if not can_create_role:
-            raise RuntimeError("an administrator must install marina.provision_applet before marina migrate")
+            raise RuntimeError(
+                f"an administrator must install {PROVISION_APPLET_FUNCTION} and "
+                f"{PUBLIC_APPLET_READER_GROUP} before marina migrate"
+            )
         for statement in applet_provisioning_statements(service_role):
             connection.execute(text(statement))
