@@ -57,7 +57,7 @@ VERSION = "2026.11.17.2"
 # does not cover the rendered judge, so a change to it bumps this version.
 JUDGED_VERSION = "2026.11.23"
 # Bump these versions when package edits change how the agent runs or is graded.
-SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
+SWEBENCH_MULTILINGUAL_VERSION = "2026.12.13"
 OT_TBLITE_VERSION = "2026.12.14"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.
 TERMINAL_BENCH_ATTEMPT_TIMEOUT = 8 * 60 * 60
@@ -375,7 +375,18 @@ SWEBENCH_VERIFIED_MINI_SWE = HarborDataset(
 )
 SWEBENCH_WORKSPACE = "/testbed"
 SWEBENCH_ENVIRONMENT = "[environment]\nbuild_timeout_sec = 1800.0\ncpus = 4\nmemory = '8G'\nstorage = '10G'\n"
+# These images seed tracked files with prerequisites for their canonical verifier.
+SWEBENCH_VERIFIER_SETUP = {
+    "buildScripts/tests.ant.xml": (
+        "projectlombok__lombok-3350",
+        "projectlombok__lombok-3371",
+        "projectlombok__lombok-3479",
+        "projectlombok__lombok-3674",
+    ),
+    "Gemfile": ("jekyll__jekyll-8167",),
+}
 SWEBENCH_COLLECT = patch_collect_command(SWEBENCH_WORKSPACE)
+SWEBENCH_COLLECT_SETTING = f"command = '{SWEBENCH_COLLECT}'\n"
 SWEBENCH_APPLY = patch_apply_step(SWEBENCH_WORKSPACE)
 # The agent works offline, so it cannot fetch the upstream fix. Its tests run in Harbor's separate verifier: a fresh
 # machine from the same image, with the network they need to install their log parser, which receives the agent's
@@ -393,9 +404,18 @@ SWEBENCH_MULTILINGUAL_EDITS = (
         SWEBENCH_ENVIRONMENT,
         SWEBENCH_ENVIRONMENT.replace("[environment]", "[verifier.environment]")
         + "allow_internet = true\n\n"
-        + f"[[verifier.collect]]\ncommand = '{SWEBENCH_COLLECT}'\ntimeout_sec = {COLLECT_TIMEOUT}\n\n"
+        + f"[[verifier.collect]]\n{SWEBENCH_COLLECT_SETTING}timeout_sec = {COLLECT_TIMEOUT}\n\n"
         + SWEBENCH_ENVIRONMENT
         + "allow_internet = false\n",
+    ),
+    *(
+        ScopedPackageEdit(
+            "task.toml",
+            SWEBENCH_COLLECT_SETTING,
+            f"command = {json.dumps(patch_collect_command(SWEBENCH_WORKSPACE, verifier_paths=(path,)))}\n",
+            packages=packages,
+        )
+        for path, packages in SWEBENCH_VERIFIER_SETUP.items()
     ),
     PackageEdit(
         "tests/test.sh", 'exec > >(tee "$LOG_FILE") 2>&1\n', f'exec > >(tee "$LOG_FILE") 2>&1\n\n{SWEBENCH_APPLY}'

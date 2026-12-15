@@ -16,6 +16,7 @@ packages name the same images share a lock. Refresh a lock after changing a sour
 
 import json
 import logging
+import shlex
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -373,8 +374,10 @@ def workspace_tree_command(workspace: str) -> str:
     )
 
 
-def patch_collect_command(workspace: str) -> str:
-    """The command that writes the changes since ``WORKSPACE_TREE`` to ``MODEL_PATCH``."""
+def patch_collect_command(workspace: str, *, verifier_paths: tuple[str, ...] = ()) -> str:
+    """Write workspace changes since ``WORKSPACE_TREE`` to ``MODEL_PATCH``, omitting verifier-owned paths."""
+    pathspec = " ".join(shlex.quote(f":(exclude,literal){path}") for path in verifier_paths)
+    diff_scope = f" -- . {pathspec}" if pathspec else ""
     return (
         f'set -e; cd {workspace}; git="{workspace_git(workspace)} -c core.quotePath=false"; '
         f"tree=$(cat {WORKSPACE_TREE}); $git add -A; "
@@ -382,7 +385,7 @@ def patch_collect_command(workspace: str) -> str:
         f'if [ -f "$file" ] && [ "$(wc -c < "$file")" -gt {PATCH_LARGE_FILE_BYTES} ]; then '
         '$git rm -q --cached -- "$file"; fi; '
         "done; "
-        f'mkdir -p {ARTIFACTS}; $git diff --cached --binary "$tree" > {MODEL_PATCH}'
+        f'mkdir -p {ARTIFACTS}; $git diff --cached --binary "$tree"{diff_scope} > {MODEL_PATCH}'
     )
 
 
