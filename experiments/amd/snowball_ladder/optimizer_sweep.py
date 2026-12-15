@@ -156,6 +156,7 @@ def build_optimizer(args: argparse.Namespace) -> SweepMuonHConfig:
             **june_fields,
             "learning_rate": june.learning_rate * args.lr_mult * args.muonh_lr_mult,
             "adam_lr": june.adam_lr * args.lr_mult * args.adam_lr_mult,
+            "beta1": june.beta1 if args.beta1 is None else args.beta1,
             "beta2": june.beta2 if args.beta2 is None else args.beta2,
             "epsilon": june.epsilon * args.epsilon_mult,
             "max_grad_norm": args.max_grad_norm,
@@ -241,6 +242,7 @@ def main() -> None:
     parser.add_argument("--lr-mult", type=float, default=1.0, help="Scales the MuonH/AdamH and Adam LRs.")
     parser.add_argument("--muonh-lr-mult", type=float, default=1.0, help="Scales the MuonH/AdamH LR only.")
     parser.add_argument("--adam-lr-mult", type=float, default=1.0, help="Scales the Adam LR only.")
+    parser.add_argument("--beta1", type=float, help="Overrides beta1 of the AdamH and Adam groups (June: 0.9062).")
     parser.add_argument("--beta2", type=float, help="Overrides the heuristic beta2.")
     parser.add_argument("--epsilon-mult", type=float, default=1.0, help="Scales the heuristic Adam epsilon.")
     parser.add_argument("--max-grad-norm", type=float, help="Global gradient clipping; June uses none.")
