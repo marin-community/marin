@@ -10,10 +10,10 @@ MIN_COPIES = 6
 MIN_REPEAT_TOKENS = 1024
 
 
-def has_repeating_suffix(tokens: Sequence[int]) -> bool:
+def has_repeating_suffix(tokens: Sequence[int], *, min_repeat_tokens: int = MIN_REPEAT_TOKENS) -> bool:
     """Check for an exact suffix with enough copies and enough total tokens."""
     end = len(tokens)
-    if end < MIN_REPEAT_TOKENS:
+    if end < min_repeat_tokens:
         return False
 
     last = end - 1
@@ -29,7 +29,7 @@ def has_repeating_suffix(tokens: Sequence[int]) -> bool:
         # Cheap comparisons reject most candidates before allocating the suffix slices.
         if tokens[last - 2 * period] != anchor or tokens[match - 1] != tokens[last - 1]:
             continue
-        extent = max(MIN_REPEAT_TOKENS, MIN_COPIES * period)
+        extent = max(min_repeat_tokens, MIN_COPIES * period)
         if tokens[end - extent : end - period] == tokens[end - extent + period : end]:
             return True
     return False

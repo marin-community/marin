@@ -18,6 +18,9 @@ class RepetitionStoppingScheduler(AsyncScheduler):
         super().__init__(*args, **kwargs)
         if not self.scheduler_config.async_scheduling:
             raise ValueError("RepetitionStoppingScheduler requires vLLM async scheduling")
+        self.min_repeat_tokens = self.vllm_config.additional_config.get("min_repeat_tokens", MIN_REPEAT_TOKENS)
+        if type(self.min_repeat_tokens) is not int or self.min_repeat_tokens < 1:
+            raise ValueError("additional_config.min_repeat_tokens must be a positive integer")
 
     def _update_request_with_output(
         self, request: Request, new_token_ids: list[int], is_stale: bool = False
@@ -27,11 +30,11 @@ class RepetitionStoppingScheduler(AsyncScheduler):
         # One speculative batch can cross a check boundary.
         if (
             not stopped
-            and end >= MIN_REPEAT_TOKENS
+            and end >= self.min_repeat_tokens
             and (end - len(new_token_ids)) // CHECK_INTERVAL < end // CHECK_INTERVAL
             and request.sampling_params is not None
             and end >= request.sampling_params.min_tokens
-            and has_repeating_suffix(request.output_token_ids)
+            and has_repeating_suffix(request.output_token_ids, min_repeat_tokens=self.min_repeat_tokens)
         ):
             request.status = RequestStatus.FINISHED_REPETITION
             stopped = True

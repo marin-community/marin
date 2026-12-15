@@ -41,6 +41,13 @@ def test_sustained_repetition_preserves_short_exact_repeats_in_long_output():
     assert not has_repeating_suffix(report + section * 8)
 
 
+def test_configured_span_counts_only_the_repeated_suffix():
+    tokens = list(range(5000)) + [7] * 16_383
+    assert has_repeating_suffix(tokens)
+    assert not has_repeating_suffix(tokens, min_repeat_tokens=16_384)
+    assert has_repeating_suffix(tokens + [7], min_repeat_tokens=16_384)
+
+
 class TestNearDuplicateChain:
     def test_fires_on_three_similar_retries(self):
         identities = [

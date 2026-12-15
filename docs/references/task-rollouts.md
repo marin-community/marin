@@ -748,6 +748,20 @@ the sampled turn and stops the harness before it executes any action from
 that turn. The completion retains its tokens and log probabilities. Final
 grading receives the state and conversation through the cutoff.
 
+SkyRL leaves exact repetition detection off by default. To enable it for
+an async vLLM engine with a minimum repeated span of 16,384 sampled tokens,
+pass both settings to the RL launcher.
+
+```sh
+--set generator.engine_init_kwargs.scheduler_cls=skyrl_train.inference_engines.vllm.repetition_scheduler.RepetitionStoppingScheduler \
+--set generator.engine_init_kwargs.additional_config.min_repeat_tokens=16384
+```
+
+The scheduler defaults to 1,024 repeated tokens. The span must be a positive
+integer and applies only to the repeated suffix. The generation limit stays
+unchanged. The scheduler checks every 64 tokens and requires at least six
+copies of a pattern of up to 2,048 tokens.
+
 `RolloutInterrupted` retains the failed operation, served token evidence, and original exception cause.
 Its `rollout` field contains the retained record. Its `operation` field identifies the failed operation:
 `prepare` when the harness failed or returned before its first model turn, and `advance` after one. A limit, or a
