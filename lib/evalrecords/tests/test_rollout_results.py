@@ -39,7 +39,14 @@ BEST_OF_2 = EvaluationProtocol(
 MEAN_OF_2 = BEST_OF_2.model_copy(update={"metrics": (Metrics.ACCURACY,)})
 
 
-def write_trials(root: str, protocol: EvaluationProtocol, grades: dict[str, tuple[float, list[float]]]) -> None:
+def write_trials(
+    root: str,
+    protocol: EvaluationProtocol,
+    grades: dict[str, tuple[float, list[float]]],
+    *,
+    stop_reasons: dict[tuple[str, int], str | None] | None = None,
+    groups: dict[str, dict[str, str]] | None = None,
+) -> None:
     """Archive one graded attempt per trial; ``grades`` maps a source row to its weight and per-trial scores."""
     with DataStore.open(root) as store:
         EvaluationStore(store)
@@ -96,6 +103,7 @@ def write_trials(root: str, protocol: EvaluationProtocol, grades: dict[str, tupl
                         result_blob="evidence",
                         prompt_tokens=1,
                         completion_tokens=1,
+                        stop_reason=stop_reasons.get((row, trial)) if stop_reasons is not None else None,
                     )
                     transaction.table(ATTEMPTS_TABLE).add(attempt.model_dump(mode="json"))
                     sample = EvalSample(
@@ -110,7 +118,7 @@ def write_trials(root: str, protocol: EvaluationProtocol, grades: dict[str, tupl
                             score=score,
                             detail=json.dumps({"detail": {"metric_weights": {"accuracy": weight}}}),
                         ),
-                        doc=json.dumps({"groups": {}}),
+                        doc=json.dumps({"groups": (groups or {}).get(row, {})}),
                     )
                     transaction.table("samples").add(sample_to_archive_row(sample, trial_id=f"{DATASET}/{trial}/0"))
 
@@ -148,8 +156,51 @@ def test_max_leaves_out_an_item_missing_a_trial(tmp_path):
     write_trials(root, BEST_OF_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0, 1.0]), "c": (1.0, [0.0, 0.0])})
     assert benchmark_scores(ReadView(root))["puzzles"].metrics["accuracy"] == pytest.approx(0.5)
 
-    incomplete = str(tmp_path / "incomplete")
-    write_trials(incomplete, BEST_OF_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0])})
-    score = benchmark_scores(ReadView(incomplete))["puzzles"]
-    assert "accuracy" not in score.metrics
-    assert score.coverage.n_scored == 2
+
+def test_max_reports_no_score_until_an_item_has_every_trial(tmp_path):
+    root = str(tmp_path / "results")
+    # Both items have only their first trial, as when a run starts or stops before any second trial.
+    write_trials(root, BEST_OF_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0])})
+    scores = benchmark_scores(ReadView(root))["puzzles"]
+    assert "accuracy" not in scores.metrics
+    assert scores.coverage.n_scored == 2
+
+
+def test_stop_reason_summary_reports_timeout_and_length_stops_when_complete(tmp_path):
+    root = str(tmp_path / "results")
+    write_trials(
+        root,
+        MEAN_OF_2,
+        {"a": (1.0, [1.0, 0.0]), "b": (1.0, [0.0, 1.0])},
+        stop_reasons={
+            ("a", 0): "total_turn_timeout",
+            ("a", 1): "length",
+            ("b", 0): "total_turn_timeout",
+            ("b", 1): "stop",
+        },
+        groups={"a": {"split": "hard"}, "b": {"split": "easy"}},
+    )
+    metrics = benchmark_scores(ReadView(root))["puzzles"].metrics
+    assert metrics["timeout_stop_count"] == 2
+    assert metrics["timeout_stop_fraction"] == pytest.approx(0.5)
+    assert metrics["length_stop_count"] == 1
+    assert metrics["length_stop_fraction"] == pytest.approx(0.25)
+    assert metrics["split=hard/timeout_stop_count"] == 1
+    assert metrics["split=hard/timeout_stop_fraction"] == pytest.approx(0.5)
+    assert metrics["split=easy/timeout_stop_count"] == 1
+    assert metrics["split=easy/timeout_stop_fraction"] == pytest.approx(0.5)
+
+    # Missing stop reason on one attempt suppresses overall stop summaries while keeping complete groups.
+    partial_root = str(tmp_path / "partial")
+    write_trials(
+        partial_root,
+        MEAN_OF_2,
+        {"a": (1.0, [1.0]), "b": (1.0, [0.0])},
+        stop_reasons={("a", 0): "total_turn_timeout", ("b", 0): None},
+        groups={"a": {"split": "hard"}, "b": {"split": "easy"}},
+    )
+    partial_metrics = benchmark_scores(ReadView(partial_root))["puzzles"].metrics
+    assert "timeout_stop_count" not in partial_metrics
+    assert "timeout_stop_fraction" not in partial_metrics
+    assert partial_metrics["split=hard/timeout_stop_count"] == 1
+    assert partial_metrics["split=hard/timeout_stop_fraction"] == pytest.approx(1.0)
