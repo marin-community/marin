@@ -10,6 +10,7 @@ from jax.sharding import PartitionSpec as P
 from levanter.testing.devices import use_test_devices
 
 from experiments.post_training.mochi_levanter.objective import (
+    HeadScores,
     PolicyConfig,
     policy_loss_sum,
     selected_logprobs,
@@ -49,6 +50,102 @@ def test_tis_uses_global_token_count_and_detaches_old_policy():
     np.testing.assert_allclose(grads[0], expected, atol=1e-6)
     np.testing.assert_array_equal(grads[1], 0)
     np.testing.assert_array_equal(grads[2], 0)
+
+
+@pytest.mark.parametrize("advantage", [-1.5, 0.75])
+def test_centering_cancels_expected_gradient_with_exact_tail(advantage):
+    # Enumerate all sampled actions. With one omitted token, reconstructed tail mass
+    # is exact, even with active TIS truncation and directional PPO clipping.
+    logits = jnp.log(jnp.array([0.5, 0.18, 0.16, 0.16]))
+    old = jnp.log(jnp.array([0.35, 0.2, 0.3, 0.15]))
+    behavior = jnp.log(jnp.array([0.1, 0.45, 0.4, 0.05]))
+
+    def expected_loss(x, centered):
+        lp = jax.nn.log_softmax(x)
+
+        def sampled(i):
+            head = HeadScores(lp[None, None, :3], behavior[None, None, :3], old[None, None, :3])
+            return policy_loss_sum(
+                lp[i, None, None],
+                advantages=jnp.full((1, 1), advantage),
+                loss_mask=jnp.ones((1, 1)),
+                rollout_logprobs=behavior[i, None, None],
+                old_logprobs=old[i, None, None],
+                correction_weights=None,
+                config=PolicyConfig(temperature=1),
+                head=head if centered else None,
+            )
+
+        return jnp.dot(jnp.exp(behavior), jax.vmap(sampled)(jnp.arange(4)))
+
+    assert jnp.linalg.norm(jax.grad(expected_loss)(logits, False)) > 0.01
+    np.testing.assert_allclose(jax.grad(expected_loss)(logits, True), 0, atol=1e-6)
+
+
+def test_masked_candidate_sentinels_leave_loss_and_gradients_unchanged():
+    # The middle position belongs to a tool response. Only the surrounding
+    # actions have top-k candidates under the rollout and learner policies.
+    mask = jnp.array([[1.0, 0, 1]])
+    sampled = jnp.log(jnp.array([[0.25, 0.1, 0.4]]))
+    candidates = jnp.log(jnp.array([[[0.25, 0.3], [0.1, 0.1], [0.4, 0.2]]]))
+
+    def loss(head):
+        return policy_loss_sum(
+            sampled,
+            advantages=jnp.array([[1.0, 0, -1.0]]),
+            loss_mask=mask,
+            rollout_logprobs=sampled - 1,
+            old_logprobs=sampled,
+            correction_weights=None,
+            config=PolicyConfig(temperature=1),
+            head=HeadScores(head, head - 1, head),
+        )
+
+    clean, grad = jax.value_and_grad(loss)(candidates)
+    poisoned, poisoned_grad = jax.value_and_grad(loss)(candidates.at[:, 1].set(jnp.nan))
+    np.testing.assert_array_equal(poisoned, clean)
+    np.testing.assert_array_equal(poisoned_grad, grad)
+    np.testing.assert_array_equal(poisoned_grad[:, 1], 0)
+    assert jnp.linalg.norm(grad) > 0.01
+
+
+@pytest.mark.parametrize(
+    "advantage,current,old,expected",
+    [
+        # Only the candidate can contribute. The tail clips out for this advantage sign.
+        (-1.0, -1.0, -20.99, -np.exp(-1.0)),
+        (-1.0, -1.0, -21.0, -np.exp(-1.0)),
+        (-1.0, -1.0, -21.01, 0.0),
+        (-1.0, np.log(0.5), -30.0, 0.0),
+        (1.0, -20.99, -1.0, np.exp(-20.99)),
+        (1.0, -21.0, -1.0, np.exp(-21.0)),
+        (1.0, -21.01, -1.0, 0.0),
+        # The candidate saturates but the tail stays active at a ratio of 0.9.
+        (-1.0, np.log(0.1), -30.0, 0.1),
+        # Both actions are active with identical old and current policies, even at tiny old/behavior.
+        (1.0, -30.0, -30.0, 0.0),
+    ],
+)
+def test_centering_gradient_at_log_ratio_bound(advantage, current, old, expected):
+    # With two equally likely behavior actions, TIS never truncates. An active
+    # candidate contributes A * p to the correction and an active tail subtracts A * p.
+    behavior = jnp.log(jnp.array([[0.5]]))
+    scores = jnp.array([[current]])
+    old = jnp.array([[old]])
+
+    def loss(candidate):
+        return policy_loss_sum(
+            scores,
+            advantages=jnp.full_like(scores, advantage),
+            loss_mask=jnp.ones_like(scores),
+            rollout_logprobs=behavior,
+            old_logprobs=old,
+            correction_weights=None,
+            config=PolicyConfig(temperature=1),
+            head=HeadScores(candidate[..., None], behavior[..., None], old[..., None]),
+        )
+
+    np.testing.assert_allclose(jax.grad(loss)(scores), [[expected]], atol=1e-17, rtol=3e-6)
 
 
 def test_uneven_partitions_keep_global_normalization_and_directional_clipping():
