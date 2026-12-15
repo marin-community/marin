@@ -383,9 +383,12 @@ def test_server_expands_me_for_admin_named_jobs_and_inherits_or_isolates_child_r
             "secret/tasks/teams/research/wandb",
         ]
 
-        # Task token inside /power/root carries sub="power", role="task", job_id="/power/root".
+        # Task token inside /power/root carries sub="power", role="task", job_id="/power/root", attempt_uid.
         # Child with INHERIT inherits parent refs and expands users/me from root submitting_user.
-        task_identity = VerifiedIdentity(user_id="power", role=TASK_ROLE, job_id="/power/root")
+        root_attempt_uid = _start_attempt(db, JobName.from_wire("/power/root"), worker_name="worker-root")
+        task_identity = VerifiedIdentity(
+            user_id="power", role=TASK_ROLE, job_id="/power/root", attempt_uid=root_attempt_uid
+        )
         tok = _verified_identity.set(task_identity)
         try:
             child_inherit = make_job_request("/power/root/child-inherit")
@@ -547,6 +550,9 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
         monkeypatch.delenv("HF_TOKEN", raising=False)
         monkeypatch.delenv("WANDB_API_KEY", raising=False)
 
+        parent_job = JobName.from_wire("/alice@openathena.ai/openbao-parent")
+        parent_attempt_uid = _start_attempt(db, parent_job, worker_name="worker-parent")
+
         class _ControllerCluster:
             def submit_job(
                 self,
@@ -569,6 +575,7 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
                         user_id="alice@openathena.ai",
                         role=TASK_ROLE,
                         job_id="/alice@openathena.ai/openbao-parent",
+                        attempt_uid=parent_attempt_uid,
                     )
                 )
                 try:
@@ -581,7 +588,6 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
                 del wait
 
         client = IrisClient(_ControllerCluster())  # type: ignore[arg-type]
-        parent_job = JobName.from_wire("/alice@openathena.ai/openbao-parent")
         set_job_info(JobInfo(task_id=parent_job.task(0)))
         try:
             with iris_ctx_scope(
