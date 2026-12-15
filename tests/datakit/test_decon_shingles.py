@@ -71,6 +71,24 @@ def test_generator_instructions_shared_across_a_source_do_not_match_a_question_t
     assert [(pair.text, pair.item_id) for pair in posed_pairs(questions, [*generated, RESTATED])] == [(8, "bench:1")]
 
 
+def test_stock_phrasing_shared_by_many_texts_does_not_pose_a_question_alone():
+    stock = r"Let $x$, $y$ and $z$ be positive real numbers such that $x + y + z = 1$. Find the maximum value of "
+    # 30 of 6,031 texts share the stock sentence: too few for the template cut, enough to weigh little.
+    texts = [stock + f"$x^{{{k}}} y + {k + 2} y^{{{k + 1}}} z$." for k in range(30)]
+    texts += [
+        f"Compute {i} times {i + 7} and then subtract {3 * i} from the product of those two numbers."
+        for i in range(6000)
+    ]
+    texts.append(RESTATED)
+    questions = question_shingles(
+        [
+            Question("bench", "bench:stock", stock + r"$(x + 2y)(y + 2z)(z + 2x)$."),
+            Question("bench", "bench:1", EVAL_PROBLEM),
+        ]
+    )
+    assert [(pair.text, pair.item_id) for pair in posed_pairs(questions, texts)] == [(6030, "bench:1")]
+
+
 def test_shingle_scores_are_marked_by_the_datakit_mark_step(tmp_path):
     empty = {"suite": "test", "answer": "", "prompt": "", "passage": "", "choices_mode": "none", "reason": ""}
     _write(
