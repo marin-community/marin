@@ -598,6 +598,26 @@ names only. A layout's coordinator deadline can be changed with `dataclasses.rep
 
 ## Evaluate and publish a checkpoint
 
+Add `--mini full` or `--mini lite` to score a Snowball or Mochi RL export using the
+[mini's evaluation documents](https://github.com/marin-community/marin/blob/main/experiments/evaluation/configs/mini_2026_11_30/README.md).
+Lite keeps the original rows and settings for its selected evaluations. Both use the OpenRouter and Daytona evaluation keys.
+
+`--mini-during-run` requires periodic checkpoints and `--export latest`. It scores up to 12 pinned rows per lite
+evaluation, bounded by each agent evaluation's trial concurrency. It allows up to 32,768 tokens per reply,
+uses a single pass and caps the agent budget at 15 minutes. Each score records the fraction of graded trials
+that stopped at the token limit when the archive has stop reasons.
+The final checkpoint's full mini writes all recorded benchmarks and its pooled lite score to
+`checkpoint-scores/final/<attempt>/<step>.json`. A failed
+full mini runs again when you relaunch. During-training scores go to `checkpoint-scores/<attempt>/<step>.json`.
+These paths are relative to the RL run's output directory. Benchmark entries carry `run_id` and `record_path`.
+Each benchmark needs at least 80% of its trials graded. The remaining trials need recorded machine-start failures
+or provider outages. Eligible checkpoints under the same settings key are compared on the trials graded by all
+candidates in each benchmark, using that benchmark's trial aggregation and summary rules.
+`checkpoint-scores/best.json` records the winning export, the mean of its matched
+benchmark scores and the number of shared trials per benchmark.
+The key covers the benchmark selections, Marin revision, judge identities, and the export's sampling defaults.
+An active scoring export holds a checkpoint lease. The lease expires when its owner stops refreshing it.
+
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation
 job. Pass a `SkyRLPolicyModel` for an exported RL policy or an `ArtifactHfModel` for an SFT export,
 a serving `ModelConfig` with `location=""`, evaluation definitions, a version, and the accelerator
@@ -608,7 +628,7 @@ and generation settings.
 `resolve_evaluations` accepts registered suites such as `standard-local` or comma-separated evaluation
 names such as `mmlu-smoke,gsm8k-smoke`. The result gives the evaluation group ID, per-evaluation run IDs,
 records prefix, and result paths. Each run writes a record and an archive with per-question results.
-An RL policy record includes `rl_attempt` when both the training run ID and attempt ID are available.
+An RL policy record includes the training run ID, attempt ID, and the export's global step when available.
 
 Use Snowball's `eval-short` to score published weights with the same EvalLite protocol as the
 trainer, in a generation-only job. Use trainer evaluation to track policy scores at the run's
