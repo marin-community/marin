@@ -16,6 +16,7 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 from transformers import PreTrainedTokenizerBase
 
 from skyrl_train.rollout_observability import RolloutTimings, current_rollout_observation, measure_rollout
+from skyrl_train.rollouts.activity import ResponseActivity, Snapshot
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter
 from skyrl_train.tokenizer import tokenizer_from_config
 from skyrl_train.trajectory_runners.base import TrajectoryRunner
@@ -48,12 +49,16 @@ class WorkerShard:
     count: int
 
 
+class WorkerRunner(TrajectoryRunner, Protocol):
+    activity: ResponseActivity
+
+
 class RunnerSpec(Protocol):
     """Picklable inputs that build a trajectory runner inside a rollout worker process."""
 
     config: DictConfig
 
-    def build(self, tokenizer: PreTrainedTokenizerBase, shard: WorkerShard) -> TrajectoryRunner: ...
+    def build(self, tokenizer: PreTrainedTokenizerBase, shard: WorkerShard) -> WorkerRunner: ...
 
 
 @dataclass(frozen=True)
@@ -106,6 +111,9 @@ class RolloutWorker:
     async def shutdown(self) -> None:
         await self._runner.shutdown()
 
+    async def response_activity(self) -> Snapshot:
+        return self._runner.activity.snapshot()
+
     async def run(
         self, input_batch: TrajectoryRequestBatch, observe: bool
     ) -> tuple[TrajectoryBatch, RolloutTimings | None]:
@@ -154,6 +162,9 @@ class RolloutWorkerPool:
         self._last_progress: list[float | None] = [None] * resources.num_workers
         self._routing = asyncio.Condition()
         self._eval_session_active = False
+
+    def activity_readers(self) -> list[Callable[[], Awaitable[Snapshot]]]:
+        return [actor.response_activity.remote for actor in self._actors]
 
     async def startup(self) -> None:
         count = self._resources.num_workers
