@@ -97,15 +97,16 @@ EXCLUDED_PRE_SOLVED = "excluded_pre_solved"
 NORMALIZED_CPUS = 2
 NORMALIZED_MEMORY_MB = 4096
 NORMALIZED_STORAGE_MB = 10240
-UVX_BATCH_WARMS = 24
-"""Warm tool environments per batch image; one chained RUN stores the interpreter once."""
-SHARED_UVX_WARMS = 24
-"""Warm tool environments a shared bake may carry before they split into batch images."""
 """One machine shape for the rebuilt cohort.
 
 Snapshot identity includes the resource shape, so leaving each task's declared
 shape in place multiplies the cohort's snapshots by every distinct size. Tasks
 that need more than this shape are deferred rather than silently shrunk."""
+
+UVX_BATCH_WARMS = 24
+"""Warm tool environments per batch image; one chained RUN stores the interpreter once."""
+SHARED_UVX_WARMS = 24
+"""Warm tool environments a shared bake may carry before they split into batch images."""
 
 
 SETUP_FAILURES = {
@@ -666,6 +667,16 @@ def _grades_in_own_venv(task: VerifierBakeInput) -> bool:
     )
 
 
+def _grader_package_pins(task: VerifierBakeInput) -> dict[str, str]:
+    """The pinned packages one task's grader needs, keyed by package name."""
+    grade_pins = (
+        *task.needs.imported_packages,
+        *task.needs.inferred_packages,
+        *(p for command in task.needs.pip_commands for p in pip_packages(command)),
+    )
+    return {package.partition("==")[0]: package for package in grade_pins}
+
+
 def _task_grade_pins(task: VerifierBakeInput) -> dict[str, str]:
     """The pinned interpreter requirements one task adds to its base's shared bake.
 
@@ -674,12 +685,7 @@ def _task_grade_pins(task: VerifierBakeInput) -> dict[str, str]:
     """
     if _grades_in_own_venv(task):
         return {}
-    grade_pins = (
-        *task.needs.imported_packages,
-        *task.needs.inferred_packages,
-        *(p for command in task.needs.pip_commands for p in pip_packages(command)),
-    )
-    return {package.partition("==")[0]: package for package in grade_pins}
+    return _grader_package_pins(task)
 
 
 @dataclass
@@ -726,15 +732,7 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
             # pytest set). Recipe agent pins stay out: a py3.13-incompatible agent pin
             # would poison the shared build for every task on the base, and the agent
             # can install its own packages at rollout time.
-            named = {package.partition("==")[0]: package for package in task.needs.imported_packages}
-            named.update(
-                {
-                    package.partition("==")[0]: package
-                    for command in task.needs.pip_commands
-                    for package in pip_packages(command)
-                }
-            )
-            named.update({package.partition("==")[0]: package for package in task.needs.inferred_packages})
+            named = _grader_package_pins(task)
             # Packages the verifier venv itself carries add nothing: a grader whose
             # need is already served grades in that venv, its script unmodified.
             for package in VERIFIER_VENV_PACKAGES:
@@ -1020,6 +1018,14 @@ def _pack_tar(files: dict[str, bytes], modes: dict[str, int]) -> bytes:
     return gzip.compress(payload.getvalue(), mtime=0)
 
 
+def _single_from(instructions: list[Instruction]) -> Instruction:
+    """The recipe's one FROM instruction; zero or several defer."""
+    froms = [item for item in instructions if item.command == "from"]
+    if len(froms) != 1:
+        raise DeferredRebuild("requires_multistage_support")
+    return froms[0]
+
+
 def compile_recipe(
     instructions: list[Instruction],
     files: dict[str, bytes],
@@ -1036,10 +1042,7 @@ def compile_recipe(
     by shielding the verifier tree and retargeting the agent's python at a private
     copy.
     """
-    bases = [item for item in instructions if item.command == "from"]
-    if len(bases) != 1:
-        raise DeferredRebuild("requires_multistage_support")
-    base_ref = _resolved_base(bases[0])
+    base_ref = _resolved_base(_single_from(instructions))
     workdir, steps = _recipe_body(instructions, files)
     steps.commands.extend(isolation)
     steps.commands.extend(teardown_commands())
@@ -1093,7 +1096,7 @@ def _recipe_body(instructions: list[Instruction], files: dict[str, bytes]) -> tu
         elif item.command == "run":
             for segment in _run_commands(item, workdir, steps.copied_files):
                 if segment.is_dependency:
-                    steps.dependency_commands.append(segment.build)
+                    steps.dependency_commands.append(segment.setup)
                 steps.commands.append(segment.setup)
         elif item.command == "copy":
             _stage_copy(item, workdir, files, steps)
@@ -1121,19 +1124,16 @@ def _enter_workdir(item: Instruction, workdir: str, steps: _RecipeSteps) -> str:
 
 @dataclass(frozen=True)
 class RunSegment:
-    """One RUN segment's lowering: its setup form and bare build form."""
+    """One RUN segment's start-time setup command."""
 
     is_dependency: bool
-    """Whether the segment installs packages, so a task that bakes may move it."""
+    """Whether the segment installs packages; it feeds the setup_uses_network evidence."""
     setup: str
-    build: str
 
 
 def _run_commands(item: Instruction, workdir: str, copied_files: set[str]) -> list[RunSegment]:
-    """The commands one RUN's segments become, or a deferral when one cannot be expressed.
-
-    Each segment carries its start-time setup form and bare build form; the caller
-    decides which form runs from whether the task's base bake covers it.
+    """The start-time setup commands one RUN's segments become, or a deferral when one
+    cannot be expressed.
     """
     if item.flags:
         raise DeferredRebuild("requires_run_flags_support")
@@ -1166,14 +1166,13 @@ def _run_commands(item: Instruction, workdir: str, copied_files: set[str]) -> li
             # Emit the segment verbatim: globs and variables keep their shell
             # semantics at sandbox start (the recipe is the task's own content).
             command = f"{prefix}{' '.join(raw_segment)}"
-            lowered.append(RunSegment(is_dependency=_dependency_run(arguments), setup=command, build=command))
+            lowered.append(RunSegment(is_dependency=_dependency_run(arguments), setup=command))
             continue
         raise DeferredRebuild("requires_unsupported_run:" + arguments[0])
     return [
         RunSegment(
             is_dependency=segment.is_dependency,
             setup=f"(cd {shlex.quote(workdir)} && {segment.setup})",
-            build=segment.build,
         )
         for segment in lowered
     ]
@@ -1346,11 +1345,11 @@ def lowered_task_spec(
     staged verifier runs behind a wrapper that preserves exit status, records the CTRF
     executed-test receipt, and emits the trailing verifier stdout.
 
-    ``offline_bake`` is the task's base's shared offline bake: the image build executes
-    every grade-time download of the base's graders (the astral uv bootstrap and its
-    uvx warmups, the apt and pip installs) on the pinned base, so grading works under
-    the controls' denied network policy. A task whose recipe installs dependencies at build time has
-    them folded into the same bake instead of its start-time setup.
+    ``offline_bake`` is the task's image build: it executes every grade-time download
+    of the base's graders (the astral uv bootstrap and its uvx warmups, the apt and
+    pip installs) on the pinned base, so grading works under the controls' denied
+    network policy. The recipe's own dependency installs stay in the start-time
+    setup, which runs before the network is cut.
 
     ``verifier_venv`` is the task's dependency venv in the shared image when its tests
     need packages beyond the verifier base's own: the grader's interpreter path points
@@ -1492,10 +1491,7 @@ def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
     with open_task_tar(task_binary) as archive:
         files = {member.name: archive.extractfile(member).read() for member in archive.getmembers() if member.isfile()}
     instructions = parse_instructions(files[ENVIRONMENT_DOCKERFILE].decode(errors="replace"))
-    froms = [item for item in instructions if item.command == "from"]
-    if len(froms) != 1:
-        raise DeferredRebuild("requires_multistage_support")
-    base_ref = _resolved_base(froms[0])
+    base_ref = _resolved_base(_single_from(instructions))
     if f"tests/{TEST_WRAPPER_PATH}" not in files:
         raise DeferredRebuild("missing_verifier_script")
     test_sh = files[f"tests/{TEST_WRAPPER_PATH}"]
@@ -1554,18 +1550,15 @@ def _offline_bake_commands(bake: BaseBake | None, path: str) -> tuple[str, ...]:
     return bake.commands
 
 
-def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
-    """Rebuild each unexcluded task, staging its payload and lowered spec."""
-    records: list[dict] = []
-    lowered: list[dict] = []
-    evidence: list[TaskEvidence] = []
-    base_refs: list[str] = []
+def _first_pass_bake_inputs(
+    cohort: Path, excluded: set[str]
+) -> tuple[dict[str, VerifierBakeInput | DeferredRebuild], dict[str, BaseBake]]:
+    """Every candidate task's bake input and its base's shared offline bake.
 
-    # First pass: every candidate task's base, grade-time downloads and recipe
-    # dependency runs, so the whole cohort shares one offline bake per base. A task
-    # that defers here records its reason; the second pass never rebuilds it. A task
-    # whose interpreter pins conflict with a pin already collected for its base also
-    # defers here, so one conflict cannot abort the whole cohort.
+    A task that defers here records its reason; the second pass never rebuilds it. A
+    task whose interpreter pins conflict with a pin already collected for its base
+    defers here too, so one conflict cannot abort the whole cohort.
+    """
     first_pass: dict[str, VerifierBakeInput | DeferredRebuild] = {}
     seen_pins: dict[tuple[str, str], str] = {}
     for path, raw in iter_task_payloads(cohort):
@@ -1599,6 +1592,16 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
         seen_pins.update({(base_ref, name): pin for name, pin in task_pins.items()})
         first_pass[path] = candidate
     bakes = cohort_offline_bakes(task for task in first_pass.values() if isinstance(task, VerifierBakeInput))
+    return first_pass, bakes
+
+
+def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
+    """Rebuild each unexcluded task, staging its payload and lowered spec."""
+    records: list[dict] = []
+    lowered: list[dict] = []
+    evidence: list[TaskEvidence] = []
+    base_refs: list[str] = []
+    first_pass, bakes = _first_pass_bake_inputs(cohort, excluded)
 
     for path, raw in iter_task_payloads(cohort):
         exclusion = _exclusion_status(path, excluded)

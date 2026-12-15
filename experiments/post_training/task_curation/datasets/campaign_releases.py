@@ -226,6 +226,9 @@ def sources() -> list[RlDataSource]:
             )
         ),
         _canonical_cohort(
+            # The release publishes the canonical task_spec rows the rollout consumes
+            # (derived from the rebuild's lowered envelopes at publish time), so it
+            # imports through the canonical reader instead of the lowered-envelope one.
             config=PrebuiltCohort(
                 name="calibforge-v1-rebuilt",
                 version="2026.12.14.1",

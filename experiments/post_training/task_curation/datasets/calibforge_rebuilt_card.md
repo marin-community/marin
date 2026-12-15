@@ -117,8 +117,8 @@ silently reach the network at grade time.
 | `multi_solver/data-processing_20260416_184513_001` | `verifier_failure: the test sorts timestamps as text, so the chronologically correct order scores 0` |
 | `contrastive_solver/scientific-computing_20260424_090344_005` | `verifier_failure: the test wants more than 50 output time points and a point near t = 100, while the prompt asks only for t = 0 to 500 with under 2,500 function evaluations` |
 
-Rows 12 through 20 come from a GLM-5.3 rollout audit of the previous release, rows 21
-through 24 from a 30-row audit of this release: correct work graded 0 because of a
+Rows 12 through 20 come from a GLM-5.3 rollout audit of the previous release, rows 22
+through 25 from a 30-row audit of this release: correct work graded 0 because of a
 requirement the task text never states, one reference vector that contradicts the
 task's own protocol, and one test whose truth-value rule contradicts the prompt's
 stated error handling. A spec must fully describe the graded behavior, so these rows
