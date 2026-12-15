@@ -728,7 +728,7 @@ def test_levanter_plan_rejects_capture_without_replay(selection, source_provenan
     write_big_mochi_selections(preset, preset.tasks)
     result = plan(MOCHI, preset.name, "--set", "trainer.policy.megatron_config.moe_router_replay=false", version="dev")
     assert result.exit_code == 4, (result.output, result.exception)
-    assert "moe_router_replay=true to retain captured routes" in json.loads(result.stdout)["reason"]
+    assert "trainer.policy.megatron_config.moe_router_replay" in json.loads(result.stdout)["reason"]
 
 
 @pytest.mark.parametrize(

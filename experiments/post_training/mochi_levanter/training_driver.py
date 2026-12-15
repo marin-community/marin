@@ -7,7 +7,6 @@ import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
-from pathlib import Path
 from urllib.parse import quote
 
 import numpy as np
@@ -30,6 +29,7 @@ from experiments.post_training.mochi_levanter.replay_online import (
     OnlineBatch,
     skyrl_replay,
 )
+from experiments.post_training.mochi_levanter.sync_driver import LEARNER_PYTHON
 from experiments.post_training.mochi_levanter.training_group import LevanterPolicyGroup
 from experiments.post_training.mochi_levanter.validation import validate_learner
 
@@ -277,13 +277,13 @@ class MochiExperiment(BasePPOExp):
         return MochiTrainer
 
     def start_policy(self, trainer) -> int:
+        """Start native learner workers and return the number of policy GPUs."""
         cfg = self.cfg
         placement = cfg.trainer.placement
-        learner = Path(__file__).resolve().parents[3] / ".levanter/bin/python"
         policy = LevanterPolicyGroup(
             cfg,
             self.policy_pg,
-            learner_python=str(learner),
+            learner_python=LEARNER_PYTHON,
             total_steps=trainer.total_training_steps,
             provenance={
                 "algorithm": _identity(cfg.trainer.algorithm),

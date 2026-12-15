@@ -35,7 +35,7 @@ cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 
 Mochi RL starts from the production SFT step-400407 export and its pinned Hugging Face tokenizer.
 Use `--sft PRESET` to build a starting model or `--init NAME@VERSION` to use a published model.
-Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn and Levanter long presets run 120 and the Megatron agentic long presets run 30, each inside a 48-hour job.
+Mochi’s `train-medium` runs two updates, `speed-medium` and `learning-medium` run ten, the one-turn long presets run 120 and the Megatron agentic long presets run 30, each inside a 48-hour job.
 A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-checkpoint-eval` adds agent episodes to checkpoint evaluation.
 
 | Mochi preset | When to use it | Layout | Ran on GPU |
@@ -61,7 +61,7 @@ also covers a single-turn comparison without Daytona.
 uv run python -m experiments.post_training.mochi_rl --preset train-long-levanter --version dev --plan
 ```
 
-The two Levanter presets run 200 updates. They save native checkpoints in durable
+The two Levanter presets run 200 updates in a 120-hour job. They save native checkpoints in durable
 run output every five updates and at training end. Training keeps the two most recent
 complete checkpoints. A successful run retains the latest one. HF export stays off.
 To recover after interruption, repeat the same launch from the same checkout and
