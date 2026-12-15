@@ -18,7 +18,6 @@ Usage:
 """
 
 import argparse
-import base64
 import json
 import re
 from collections import Counter, defaultdict
@@ -29,7 +28,10 @@ from itertools import pairwise
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from shellbox.image import TaskResource
 from taskcompendium.identity import stored_task_digest
+from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.runtime.resources import resource_bytes
 
 MULTI_ANSWER_PATTERNS = {
     "print_any": re.compile(
@@ -72,6 +74,8 @@ CASE_PATH = re.compile(r"cases/(input|output)_(\d+)\.txt")
 LABEL_WINDOW = 120
 # Rollout review found wrong programs passing tasks with one to four hidden tests.
 MIN_HIDDEN_TESTS = 5
+# Characters of each input and output quoted in a sample-mismatch detail.
+DETAIL_WIDTH = 80
 TACO_FAMILY = "taco"
 EVIDENCE = "PR #13234 rollout review; scripts/taco_answer_checks.py"
 
@@ -136,62 +140,60 @@ def sample_mismatches(prompt: str, hidden: Mapping[str, set[str]]) -> list[Sampl
     ]
 
 
-def _file_text(entry: dict) -> str:
-    return base64.b64decode(entry["source"]["content_base64"]).decode(errors="replace")
+def _file_text(resource: TaskResource) -> str:
+    return resource_bytes(resource).decode(errors="replace")
 
 
-def hidden_cases(task: dict) -> dict[str, set[str]]:
+def hidden_cases(task: TaskSpec) -> dict[str, set[str]]:
     """Normalized hidden-test input mapped to its expected outputs."""
     cases: dict[str, dict[str, str]] = defaultdict(dict)
-    for entry in task["resources"]["verifier"]:
-        match = CASE_PATH.fullmatch(entry["path"])
+    for resource in task.resources.verifier:
+        match = CASE_PATH.fullmatch(resource.path)
         if match:
-            cases[match[2]][match[1]] = _normalize(_file_text(entry))
+            cases[match[2]][match[1]] = _normalize(_file_text(resource))
     outputs: dict[str, set[str]] = defaultdict(set)
     for case in cases.values():
         outputs[case["input"]].add(case["output"])
     return dict(outputs)
 
 
-def _prompt(task: dict) -> str:
+def _prompt(task: TaskSpec) -> str:
     return "\n".join(
-        event["content"]
-        for event in task["context"]["events"]
-        if event.get("type") == "message" and event.get("role") == "user"
+        event.content for event in task.context.events if isinstance(event, TextMessage) and event.role == "user"
     )
 
 
-def _original_statement(task: dict) -> str:
-    return "".join(_file_text(entry) for entry in task["resources"]["oracle"] if entry["path"] == "instruction.md")
+def _original_statement(task: TaskSpec) -> str:
+    return "".join(_file_text(resource) for resource in task.resources.oracle if resource.path == "instruction.md")
 
 
 def taco_drops(task_specs: Iterable[str]) -> list[TacoDrop]:
     """Drops for taco tasks a token-compare grader can misgrade, each with the first reason that applies."""
     drops = []
     for task_spec in task_specs:
-        task = json.loads(task_spec)
+        task = TaskSpec.model_validate_json(task_spec)
         prompt = _prompt(task)
         patterns = multi_answer_patterns(prompt + "\n" + _original_statement(task))
         if patterns:
             detail = f"prompt allows more than one correct output ({', '.join(patterns)}); grader compares tokens"
-            drops.append(TacoDrop(task["id"], task_spec, DropReason.MULTI_ANSWER, detail))
+            drops.append(TacoDrop(task.id, task_spec, DropReason.MULTI_ANSWER, detail))
             continue
         mismatches = sample_mismatches(prompt, hidden_cases(task))
         if mismatches:
             first = mismatches[0]
             detail = (
                 f"{len(mismatches)} prompt example(s) disagree with the hidden test; "
-                f"input {first.input[:80]!r}: prompt {first.prompt_output[:80]!r}, "
-                f"hidden {first.hidden_outputs[0][:80]!r}"
+                f"input {first.input[:DETAIL_WIDTH]!r}: prompt {first.prompt_output[:DETAIL_WIDTH]!r}, "
+                f"hidden {first.hidden_outputs[0][:DETAIL_WIDTH]!r}"
             )
-            drops.append(TacoDrop(task["id"], task_spec, DropReason.SAMPLE_MISMATCH, detail))
+            drops.append(TacoDrop(task.id, task_spec, DropReason.SAMPLE_MISMATCH, detail))
             continue
         tests = sum(
-            1 for entry in task["resources"]["verifier"] if (m := CASE_PATH.fullmatch(entry["path"])) and m[1] == "input"
+            1 for resource in task.resources.verifier if (m := CASE_PATH.fullmatch(resource.path)) and m[1] == "input"
         )
         if tests < MIN_HIDDEN_TESTS:
             detail = f"{tests} hidden test(s); a wrong program can pass them all"
-            drops.append(TacoDrop(task["id"], task_spec, DropReason.FEW_HIDDEN_TESTS, detail))
+            drops.append(TacoDrop(task.id, task_spec, DropReason.FEW_HIDDEN_TESTS, detail))
     return drops
 
 

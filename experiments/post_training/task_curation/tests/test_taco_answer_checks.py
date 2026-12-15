@@ -1,8 +1,20 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import base64
-import json
+from shellbox.machine import CommandSemantics
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    GraderMachine,
+    PlainText,
+    ResourceGroups,
+    ScriptGrader,
+    Source,
+    TaskSpec,
+    TextMessage,
+)
+from taskcompendium.runtime.resources import inline_resource
 
 from experiments.post_training.task_curation.scripts.taco_answer_checks import (
     DropReason,
@@ -143,23 +155,29 @@ def test_multi_answer_wording_is_detected_and_free_play_order_is_not():
 
 
 def _task_spec(task_id: str, prompt: str, hidden: list[tuple[str, str]]) -> str:
-    def inline(path: str, text: str) -> dict:
-        return {
-            "path": path,
-            "source": {"kind": "inline_file", "content_base64": base64.b64encode(text.encode()).decode()},
-        }
-
     cases = [
-        inline(f"cases/{kind}_{index}.txt", text)
+        inline_resource(f"cases/{kind}_{index}.txt", text.encode())
         for index, pair in enumerate(hidden)
         for kind, text in zip(("input", "output"), pair, strict=True)
     ]
-    task = {
-        "id": task_id,
-        "context": {"events": [{"type": "message", "role": "user", "content": prompt}]},
-        "resources": {"verifier": [*cases, inline("test.sh", "exec verifyit")], "oracle": []},
-    }
-    return json.dumps(task)
+    task = TaskSpec(
+        id=task_id,
+        source=Source(dataset="taco", revision="fixture", row=task_id, importer_revision="1"),
+        context=ConversationInput(events=(TextMessage(role="user", content=prompt),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=ScriptGrader(
+            argv=("sh", "/tests/test.sh"),
+            placement=GraderMachine(
+                environment=EnvironmentRequirements(
+                    command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="verifyit==1\n"
+                )
+            ),
+        ),
+        resources=ResourceGroups(verifier=(*cases, inline_resource("test.sh", b"exec verifyit"))),
+    )
+    return task.model_dump_json()
 
 
 def test_task_with_fewer_than_five_hidden_tests_is_dropped():
