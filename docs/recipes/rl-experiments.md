@@ -246,8 +246,6 @@ uv run python -m experiments.post_training.snowball_rl --preset speed-short --ve
 
 Plans and host-side submissions run the native driver checks on CPU before Iris submission.
 The rollout worker count times its CPUs per worker must fit the driver task's Iris CPU request.
-Static preference training with `trainer.evaluation_runner=training` skips this check because it starts
-no inference rollout pool.
 A gated submission needs five completed controls for the preset and base version. The launcher
 checks requested metric keys against a stored control before submitting. A plan composes the
 candidate and prints its version without an Iris submission.
