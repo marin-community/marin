@@ -816,7 +816,7 @@ def test_levanter_checkpoint_mini_submits_full_revision(monkeypatch, racks, dirt
     command = rl.command(MOCHI, argv=argv, entry_module="experiments.post_training.mochi_rl")
     result = CliRunner().invoke(command, argv)
     if dirty:
-        assert result.exit_code == 2 and "requires a clean working tree" in result.output
+        assert result.exit_code == 4 and "requires a clean working tree" in result.output, result.output
         assert not submissions
     else:
         assert result.exit_code == 0, (result.output, result.exception)
