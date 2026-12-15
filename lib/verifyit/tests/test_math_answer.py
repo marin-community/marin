@@ -548,6 +548,19 @@ def test_boxed_profile_preserves_source_expression_and_text_parsing(expected, ca
     assert result.reward == reward
 
 
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        # Polaris rollout reply: the model spaced the box with LaTeX control spaces.
+        r"\boxed{\ \sqrt{\dfrac{2k(n-k+1)}{n+1}}\ }",
+        r"\boxed{\sqrt{\dfrac{2k(n-k+1)}{n+1}}\ \ }",
+    ],
+)
+def test_anchored_math_accepts_a_box_that_ends_in_a_control_space(candidate):
+    spec = MathSpec(expected=r"\sqrt{\dfrac{2k(n - k + 1)}{n + 1}}", math_type=MathType.SCALAR)
+    assert grade_math.grade_math_text_candidate(spec, candidate).reward == 1.0
+
+
 def test_boxed_profile_distinguishes_missing_parse_from_parsed_mismatch():
     spec = MathSpec("2", profile=MathProfile.BOXED)
     assert grade_math.grade_math_candidate(spec, "3").detail.get("reason") != "missing_parse"

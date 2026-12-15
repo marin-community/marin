@@ -99,9 +99,22 @@ def extract_boxed(text: str) -> str | None:
             depth += 1
         elif char == "}":
             if depth == 0:
-                return text[body:index].strip()
+                return _strip_latex_space(text[body:index])
             depth -= 1
     return None
+
+
+def _strip_latex_space(content: str) -> str:
+    r"""Strip whitespace and trailing control spaces (``\ ``) from boxed content.
+
+    A plain strip of ``x\ `` leaves a lone trailing backslash that no parser accepts. An odd count of
+    trailing backslashes after the strip can only come from such a control space, because ``\\`` is
+    a complete LaTeX command.
+    """
+    stripped = content.strip()
+    while (len(stripped) - len(stripped.rstrip("\\"))) % 2 == 1:
+        stripped = stripped[:-1].rstrip()
+    return stripped
 
 
 def last_line(text: str) -> str | None:
