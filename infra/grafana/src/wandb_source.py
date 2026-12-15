@@ -21,7 +21,7 @@ import httpx
 from errors import UpstreamError
 from graphql_source import graphql_data
 
-_GRAPHQL_URL = "https://api.wandb.ai/graphql"
+WANDB_GRAPHQL_URL = "https://api.wandb.ai/graphql"
 _ENTITY = "marin-community"
 _PROJECT = "marin_moe"
 _REPORT_VIEW_ID = "VmlldzoxNzc2MDM5Ng=="
@@ -240,7 +240,7 @@ class WandbSource:
         return graphql_data(
             self._client,
             source="wandb",
-            url=_GRAPHQL_URL,
+            url=WANDB_GRAPHQL_URL,
             query=query,
             variables=variables,
         )
