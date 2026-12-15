@@ -17,6 +17,7 @@ from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from marinskyrl.environment_contract import TrainingType
+from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 from marinskyrl.runtime_options import PolicyLossType
 from marinskyrl.distillation import DistillationObjectiveKind, compile_distillation_plan_from_config
 from skyrl_train.config.rollout_validation import (
@@ -24,6 +25,7 @@ from skyrl_train.config.rollout_validation import (
     GROUPS_PER_FAMILY_KEY,
     SPARE_PROMPTS_PER_POOL,
     BatchPolicy,
+    Refill,
     minimum_family_pool_sizes,
     validate_family_pools,
     validate_groups_per_family,
@@ -58,32 +60,10 @@ from skyrl_train.rollout_observability import dispatch_wait, observe_rollout_cal
 from skyrl_train.rollouts.workers import RolloutWorkers
 from skyrl_train.telemetry import record_generated_work, record_rollout_buffer
 from skyrl_train.trajectory_runners.trajectory_processing import prepare_trajectory_request
-from skyrl_train.trajectory_runners.types import TrajectoryRequestBatch
 from skyrl_train.config.objective_spec import rollout_logprobs_required
 from skyrl_train.utils.algorithm_registry import PolicyLossRegistry
 
 _T = TypeVar("_T")
-
-
-@dataclass(frozen=True)
-class RolloutRequestSpec:
-    """How the coordinator turns one prompt into a trajectory request."""
-
-    samples_per_prompt: int
-    sampling_params: dict
-
-    @classmethod
-    def from_config(cls, config: DictConfig) -> RolloutRequestSpec:
-        return cls(
-            samples_per_prompt=config.generator.n_samples_per_prompt,
-            sampling_params=get_sampling_params_for_backend(config.generator.backend, config.generator.sampling_params),
-        )
-
-    def request(self, prompt: dict, policy_step: int) -> TrajectoryRequestBatch:
-        request, _ = prepare_trajectory_request(
-            [prompt], self.samples_per_prompt, self.sampling_params, "train", policy_step
-        )
-        return request
 
 
 @dataclass(frozen=True)
@@ -157,16 +137,16 @@ class TrainingContext:
         config: RolloutBufferConfig,
         buffer: ActorHandle,
         content_policy: RolloutContentPolicy,
-        request_spec: RolloutRequestSpec,
         workers: RolloutWorkers,
         payloads: PayloadStore,
         *,
+        sampling_params: dict,
         rollout_spans: bool,
         grader_report: _GraderReportTarget | None = None,
     ):
         self.loader = loader
         self.config = config
-        self._request_spec = request_spec
+        self._sampling_params = sampling_params
         self._workers = workers
         self._rollout_spans = rollout_spans
         self._grader_report = grader_report
@@ -199,7 +179,12 @@ class TrainingContext:
         batch_size = config.trainer.train_batch_size
         max_sample_batches = int(dynamic_sampling.max_sample_batches)
         groups_per_family = validate_groups_per_family(config)
+        refill = Refill(config.trainer.rollout_buffer.refill)
+        if refill is Refill.COMPLETION and config.environment.env_class == PREFERENCE_PAIR_ENV_CLASS:
+            raise ValueError("Completion refill requires generated task responses")
         buffer_config = RolloutBufferConfig(
+            refill=refill,
+            samples_per_prompt=config.generator.n_samples_per_prompt,
             batch_size=batch_size,
             max_in_flight=config.trainer.rollout_buffer.max_in_flight,
             max_staleness_steps=config.trainer.rollout_buffer.max_staleness_steps,
@@ -252,9 +237,9 @@ class TrainingContext:
                 report_graders=report_graders,
                 record_diagnostics=bool(config.trainer.rollout_spans),
             ),
-            RolloutRequestSpec.from_config(config),
             workers,
             ObjectStorePayloads(object_store_root) if object_store_root is not None else MemoryPayloads(),
+            sampling_params=get_sampling_params_for_backend(config.generator.backend, config.generator.sampling_params),
             rollout_spans=config.trainer.rollout_spans,
             grader_report=(
                 _GraderReportTarget(str(config.trainer.grader_report_dir), str(config.runtime.attempt_id))
@@ -453,7 +438,10 @@ class TrainingContext:
                 # A lease or prompt wait may span an evaluation boundary. Keep the
                 # single acquired lease, but do not submit its generation yet.
                 await self._submission_allowed.wait()
-                task = RolloutTask(lease, prompt, self._request_spec.request(prompt, lease.policy_step))
+                request, _ = prepare_trajectory_request(
+                    [prompt], self.config.samples_per_prompt, self._sampling_params, "train", lease.policy_step
+                )
+                task = RolloutTask(lease, prompt, request)
                 self._in_flight[lease.lease_id] = task
                 running = asyncio.create_task(self._run(task))
                 self._running.add(running)

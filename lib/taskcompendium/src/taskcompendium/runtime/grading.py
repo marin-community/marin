@@ -29,7 +29,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES, forward_http_posts
-from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result
+from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result, finish_setup
 from shellbox.requirements import apply_machine_requirements, resource_capabilities
 from shellbox.users import setup_user, with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, EXTRA_BODY_ENV, MODEL_ENV, JudgeConnection
@@ -906,6 +906,8 @@ async def _grade_on(
         )
     for command in setup_commands(environment, request, timeout=preparation_timeout, env=env):
         await _run_checked(machine, command, "Grading environment setup failed")
+    # A task whose network is only for setup grades offline, before any captured agent file arrives.
+    await finish_setup(machine, request)
     # Setup provisions the declared environment; candidate files must replace its initial fixtures afterward.
     await _install_grading_archive(machine, submission_archive, preparation_timeout, user)
     await _prepare_reward_files(machine, grading, preparation_timeout)

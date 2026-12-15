@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from itertools import repeat
 from typing import Protocol
 
-from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy
+from skyrl_train.config.rollout_validation import FAMILY_COLUMN, GROUPS_PER_FAMILY_KEY, BatchPolicy, Refill
 from skyrl_train.dynamic_sampling import DynamicSamplingType, GroupSelectionPolicy, GroupSelectionResult
 from skyrl_train.group_admission import (
     AdmissionRejection,
@@ -56,8 +56,9 @@ from skyrl_train.trajectory_runners.types import BatchFields, RewardShapingCompo
 class RolloutBufferConfig:
     """Batch shape, generation concurrency, and selection rules of one training run.
 
-    ``max_in_flight`` caps concurrent rollouts and ``max_candidate_groups`` bounds the dynamic-sampling candidates
-    one batch may inspect; None leaves either unbounded.
+    ``max_in_flight`` caps generation in prompt groups. Completion refill converts the cap to response slots
+    by multiplying it by ``samples_per_prompt``. The rollout window bounds outstanding groups in both modes.
+    ``max_candidate_groups`` limits how many dynamic-sampling candidates one batch may inspect.
     """
 
     batch_size: int
@@ -67,8 +68,12 @@ class RolloutBufferConfig:
     dynamic_sampling: DynamicSamplingType | None
     max_candidate_groups: int | None
     groups_per_family: dict[str, int] = field(default_factory=dict)
+    refill: Refill = Refill.GROUP
+    samples_per_prompt: int = 1
 
     def __post_init__(self) -> None:
+        if self.samples_per_prompt < 1:
+            raise ValueError("samples_per_prompt must be positive")
         if self.batch_size < 1:
             raise ValueError(f"rollout batch size must be positive, got {self.batch_size}")
         if self.max_in_flight is not None and self.max_in_flight < 1:
@@ -82,8 +87,8 @@ class RolloutBufferConfig:
         return (self.max_staleness_steps + 1) * self.batch_size
 
     @property
-    def max_concurrent_rollouts(self) -> int:
-        """The most groups that can generate at once."""
+    def generation_capacity_groups(self) -> int:
+        """Generation capacity in units of whole prompt groups."""
         if self.max_in_flight is None:
             return self.max_untrained_groups
         return min(self.max_in_flight, self.max_untrained_groups)
@@ -100,6 +105,7 @@ class RolloutLease:
     policy_step: int
     batch_id: int
     family: str | None = None
+    refill: Refill = Refill.GROUP
 
 
 @dataclass(frozen=True)
@@ -344,6 +350,8 @@ class RolloutContentPolicy:
 
 
 class RolloutWriter(Protocol):
+    async def finish_response(self, lease_id: str, index: int) -> None: ...
+
     async def write_rollout(self, lease: RolloutLease, group: RolloutGroup) -> None: ...
 
 
@@ -569,6 +577,34 @@ class RollingBatchPolicy:
         return batch_id
 
 
+@dataclass
+class _DispatchWait:
+    """Wall time the dispatcher spends waiting on one lease limit between batch selections."""
+
+    elapsed: float = 0.0
+    started: float = 0.0
+    waiters: int = 0
+
+    async def wait(self, changed: asyncio.Condition) -> None:
+        if not self.waiters:
+            self.started = time.monotonic()
+        self.waiters += 1
+        try:
+            await changed.wait()
+        finally:
+            self.waiters -= 1
+            if not self.waiters:
+                self.elapsed += time.monotonic() - self.started
+
+    def take_seconds(self, now: float) -> float:
+        seconds, self.elapsed = self.elapsed, 0.0
+        if self.waiters:
+            # A lease request can span a selection and the next weight publish.
+            seconds += now - self.started
+            self.started = now
+        return seconds
+
+
 class RolloutBuffer:
     """Lease accounting, committed groups, and batch selection for one training run.
 
@@ -593,6 +629,11 @@ class RolloutBuffer:
         self._family_order = collections.deque(self._policies)
         self._admitted_counts = {family: collections.Counter[int]() for family in self._policies}
         self._leases: dict[str, RolloutLease] = {}
+        self._pending_responses: dict[str, set[int]] = {}
+        self._partial_groups = 0
+        self._partial_groups_peak = 0
+        self._generation_wait = _DispatchWait()
+        self._window_wait = _DispatchWait()
         # Committed groups not yet assigned to a batch; only groups restored before the first publish wait here.
         self._ready: list[ReadyRollout] = []
         self._admitted: collections.defaultdict[int, list[ReadyRollout]] = collections.defaultdict(list)
@@ -605,11 +646,14 @@ class RolloutBuffer:
         self._stats: collections.defaultdict[int, _SelectionStats] = collections.defaultdict(_SelectionStats)
         self._changed = asyncio.Condition()
 
+    def _has_generation_capacity(self) -> bool:
+        if self.config.refill is Refill.COMPLETION:
+            size = self.config.samples_per_prompt
+            active = sum(map(len, self._pending_responses.values()))
+            return active + size <= self.config.generation_capacity_groups * size
+        return len(self._leases) < self.config.generation_capacity_groups
+
     def _lease_slot(self) -> tuple[int, str | None] | None:
-        if self._policy_step == 0:
-            return None
-        if self.config.max_in_flight is not None and len(self._leases) >= self.config.max_in_flight:
-            return None
         # Publish and commit drain ready groups under the same lock before leasing can resume.
         occupancy = {family: counts.copy() for family, counts in self._admitted_counts.items()}
         for lease in self._leases.values():
@@ -628,12 +672,46 @@ class RolloutBuffer:
     async def acquire_lease(self) -> RolloutLease:
         """Wait for generation capacity and lease it at the current policy step."""
         async with self._changed:
-            while (slot := self._lease_slot()) is None:
-                await self._changed.wait()
+            await self._changed.wait_for(lambda: self._policy_step > 0)
+            while True:
+                if not self._has_generation_capacity():
+                    await self._generation_wait.wait(self._changed)
+                elif (slot := self._lease_slot()) is None:
+                    await self._window_wait.wait(self._changed)
+                else:
+                    break
             batch_id, family = slot
-            lease = RolloutLease(uuid.uuid4().hex, self._policy_step, batch_id, family)
+            lease = RolloutLease(uuid.uuid4().hex, self._policy_step, batch_id, family, self.config.refill)
+            if lease.refill is Refill.COMPLETION:
+                self._pending_responses[lease.lease_id] = set(range(self.config.samples_per_prompt))
             self._leases[lease.lease_id] = lease
             return lease
+
+    async def finish_response(self, lease_id: str, index: int) -> None:
+        """Return one generation slot while retaining the group's batch and family reservation."""
+        async with self._changed:
+            pending = self._pending_responses[lease_id]
+            if index not in pending:
+                raise ValueError(f"Unexpected response {index} for lease {lease_id}")
+            if len(pending) == self.config.samples_per_prompt:
+                self._partial_groups += 1
+            pending.remove(index)
+            if not pending:
+                self._partial_groups -= 1
+            self._partial_groups_peak = max(self._partial_groups_peak, self._partial_groups)
+            self._changed.notify_all()
+
+    def _dispatch_metrics(self) -> dict[str, float]:
+        now = time.monotonic()
+        metrics = {
+            "async/dispatch_wait_generation_seconds": self._generation_wait.take_seconds(now),
+            "async/dispatch_wait_window_seconds": self._window_wait.take_seconds(now),
+        }
+        if self.config.refill is Refill.COMPLETION:
+            metrics["async/partial_groups"] = self._partial_groups
+            metrics["async/partial_groups_peak"] = self._partial_groups_peak
+            self._partial_groups_peak = self._partial_groups
+        return metrics
 
     async def commit(self, lease_id: str, prompt: dict, verdict: RolloutVerdict, payload: PayloadReference) -> None:
         """Record a written group and release its lease."""
@@ -641,6 +719,10 @@ class RolloutBuffer:
             lease = self._leases[lease_id]
             if lease.family is not None and prompt.get(FAMILY_COLUMN) != lease.family:
                 raise ValueError("Committed prompt family does not match its rollout lease")
+            if lease.refill is Refill.COMPLETION:
+                if self._pending_responses[lease_id]:
+                    raise ValueError("Cannot commit a group with unfinished responses")
+                del self._pending_responses[lease_id]
             del self._leases[lease_id]
             self._generated.append((lease.policy_step, verdict.work))
             if verdict.grader_stats is not None:
@@ -723,6 +805,7 @@ class RolloutBuffer:
                     self._dispose(rollout, CONSUMED_DISPOSITION, batch_id=self._policy_step)
                 stats = self._stats.pop(self._policy_step)
                 metrics = stats.metrics(self.config.dynamic_sampling)
+                metrics.update(self._dispatch_metrics())
                 if self.config.groups_per_family:
                     counts = collections.Counter(
                         group.prompt[FAMILY_COLUMN] for group in self._admitted[self._policy_step]

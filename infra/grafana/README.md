@@ -1,13 +1,17 @@
 # grafana
 
-> **Status:** Grafana is currently turned down. Its CoreWeave Kubernetes manifest
-> lives in [`infra/grafana/k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml) for
-> future bring-up.
+> **Status:** Grafana runs on CoreWeave `cw-us-east-02a` (namespace `grafana`)
+> from [`k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). It has no public URL
+> at this time. To open it, run
+> `kubectl --context marin-gpu_US-EAST-02A -n grafana port-forward svc/grafana 8080:8080`.
+> Slack delivery is off until the token in `secret/grafana/slack-alerts` exists.
 
-The Marin infra dashboard: Grafana plus a bridge that fronts five sources for its
+The Marin infra dashboard: Grafana plus a bridge that fronts four sources for its
 Infinity datasource — Finelog SQL (`finelog-marin-hub`), the Iris hub
-(`https://iris.oa.dev`), the GitHub API, public W&B report data, and the CoreWeave
-Kubernetes API servers.
+(`https://iris.oa.dev`), public W&B report data, and the CoreWeave Kubernetes API
+servers. A Prometheus datasource (`coreweave-observe`) reads CoreWeave storage
+usage and quotas from `https://observe.coreweave.com`. The bridge also has GitHub
+routes, but no dashboard uses them at this time.
 
 Dashboards and datasources are provisioned from the files in this directory.
 Provisioned dashboards under `dashboards/` are code: change the JSON and rebuild
@@ -47,8 +51,7 @@ GET /finelog/marin/alerts/training_optimizer     watched hero runs + optimizer-f
 GET /finelog/marin/alerts/training_health        watched hero runs + degraded-signal value(0|1)
 GET /finelog/marin/alerts/zephyr_stalls          active pipelines + stalled-progress value(0|1)
 GET /finelog/marin/alerts/b200_utilization       GB200 clusters + state + idle value(0|1)
-GET /iris/{cluster}/job_counts | jobs | workers | health
-                                                    live controller RPCs
+GET /iris/{cluster}/jobs | health | peers          live controller RPCs
 GET /iris/{cluster}/query?sql=                    ad-hoc SELECT (admin/null-auth)
 GET /github/ferries | builds | nightlies          GitHub REST / GraphQL
 GET /wandb/report/{train-loss,paloma-macro-loss,mfu}
@@ -169,7 +172,7 @@ and Home dashboards use the same shared-dataset contract. Each endpoint validate
 identity and time input, loads the source group needed by the requested view,
 and projects related panel views locally. Concurrent requests share the group
 cache and identical source queries share their Arrow inputs across groups.
-Runs separates metrics from power attribution; Jobs separates its five namespaces;
+Runs separates metrics from power attribution; Jobs separates its three namespaces;
 RL separates phase, Ray, engine, and execution-detail dependencies. Its GPU
 utilization chart has a narrow source; the other GPU views share detailed input.
 Training already separates metrics, attempts, task state, and retry events.
@@ -237,11 +240,10 @@ Deploy the updated Iris node agents along with Grafana. The existing NVMe
 [root-filesystem runbook](../../lib/iris/OPS.md#coreweave-root-filesystem-full).
 
 Iris: the bridge owns each query behind a fixed endpoint and returns flat rows, so the
-dashboard never sends raw admin SQL. `jobs` (root jobs by state — in-flight plus 24h
-terminal) and `query` use the controller's `ExecuteRawQuery`; `workers` aggregates
-`ListWorkers` (worker liveness is in-memory, not SQL); `health` is the controller
-`/health`. These rely on the marin controller's null-auth mode — `ExecuteRawQuery` is
-admin-only — so an authed controller would break `jobs` and the ad-hoc `query`.
+dashboard never sends raw admin SQL. `jobs` lists the recent jobs of one federation peer
+with `ListJobs`. `peers` reads federation reachability from the controller heartbeat, and
+`health` is the controller `/health`. The ad-hoc `query` uses `ExecuteRawQuery`, which
+needs the `admin` role. Grafana has the `dashboard` role, so the hub rejects `query`.
 
 GitHub: `ferries`, `builds`, and `nightlies` fan out over the Actions REST and GraphQL
 APIs with a server-side token (the rate-limit shield), cached, panel fields precomputed.
@@ -341,7 +343,7 @@ Dashboard dataset loading and projection allow at most two computations at a
 time, including vLLM views. Waiting requests do not load Arrow inputs. The shared
 Arrow source cache has a 128 MiB referenced-buffer budget; this is separate from
 active query and projection memory. Expected cached errors retain only their
-message and HTTP classification. Grafana's Cloud Run container has 4 GiB.
+message and HTTP classification. The Grafana container has 4 GiB.
 
 ## Layout
 
@@ -351,7 +353,7 @@ src/finelog_source.py  finelog query over its internal IP (LogClient)
 src/segment_backlog.py finelog hub table segment counts and the backlog alert projection
 src/hero_runs.py       hero-run enrollment from Iris state and Levanter telemetry
 src/hero_health.py     run-health signal scan and the telemetry/optimizer/health projections
-src/iris_source.py     live controller RPCs: jobs, workers, health, federation peers, ad-hoc query
+src/iris_source.py     live controller RPCs: jobs, health, federation peers, ad-hoc query
 src/github_source.py   ferry runs and CI build rollup, precomputed
 src/wandb_source.py    public W&B report runset, and whole-run history for one metric
 src/k8s_source.py      CW k8s API reads + the per-cluster fan-out and alert rows
@@ -390,7 +392,7 @@ of repeating the Kubernetes object name.
 | Workload | Training run | `training.json` | Is one training run on track? | run |
 | Workload | Inference overview | `inference_overview.json` | Is inference progressing, and are responses slow or queues growing? | identity kind, serve |
 | Workload | Inference diagnostics | `inference.json` | Which engines, request stages, or workload changes explain the slowdown? | identity kind, serve |
-| Services | Infra | `infra.json` | Are nightly runs, main CI, workers, and hero training healthy? | none |
+| Services | Infra | `infra.json` | Is hero training healthy? | none |
 
 The RL Post-training pickers and panels describe themselves on the board. MarinSkyRL documents
 telemetry export at `docs/grafana-rl-runs.md`.
@@ -514,10 +516,8 @@ wait ages, plus a `root_job_id=''` per-cluster rollup — grouped by the forward
 origin `cluster`. Fleet tasks in flight and the stuck-jobs count are `panelRef`
 fragments shared with `home.json`. The active panels pin a fixed two-minute window
 (`timeFrom: 2m`) so a finished job — which stops emitting with no final zero row —
-ages out rather than lingering as active. GCE controllers (marin, marin-dev) emit
-no `iris.task_state` (their DB is directly `ExecuteRawQuery`-able), so their
-job-state counts come from the live `/iris/{cluster}/job_counts` endpoint in its own row,
-and their per-task resource history sits in a collapsed row below. The `$job`
+ages out rather than lingering as active. Per-task resource history from
+`iris.task` is in a collapsed row below. The `$job`
 selector scopes the active-jobs table and the waiting-task series; with every job
 selected the latter is the fleet backlog broken out by job, and narrowed to one
 job it is that job's queue over time.
@@ -610,8 +610,8 @@ dead production Iris controller, an unhealthy finelog hub or mirror, a finelog h
 table with a segment backlog, CoreWeave
 storage above 80 percent of quota, or stalled training, a loss spike, silent
 telemetry, or an unstable optimizer on an enrolled hero run.
-Warning rules remain in Grafana's home alert list without sending email, Slack,
-or Loom notifications: a degraded component, a GPU pod that stays node-bound and
+Warning rules remain in Grafana's home alert list without sending a
+notification: a degraded component, a GPU pod that stays node-bound and
 nonterminal without finalizers for five minutes after the bridge's two-minute
 overdue threshold, and a GB200 rack with fewer than 16 trays Ready for five
 minutes (the NVL72 rack spec is 18; a floor rather than an outright outage —
@@ -660,14 +660,12 @@ execution ID separates concurrent pipelines under one root job. The stuck-pod
 rule groups by node and links the cordon-first
 recovery skill; terminal, unbound, and finalizer-held pods stay dashboard-only.
 The CoreWeave storage-telemetry freshness and growth warnings and `TrainingRunHealthDegraded`
-carry the explicit `notification=slack` exception, so they announce in Slack
-and open a session on the default `operator` channel.
+carry the explicit `notification=slack` exception, so they post to Slack.
 `CoreWeaveStorageQuotaPredicted` projects 24 hours ahead using the faster
 positive 24-hour or 72-hour usage trend against the live zone quota. These
-windows tolerate the observed 4–10-hour collection gaps; the projection
-includes the latest sample's age. The critical quota page reads measured
-usage from the same deduplicated query, and the telemetry warning fires
-after twelve hours without a collection.
+rules read the `coreweave-observe` Prometheus datasource. The critical quota
+page reads measured usage, and the telemetry warning fires after twelve hours
+without a usage sample.
 `CoreWeaveStorageHeadroomLow` uses `notification=storage-daily` to warn in
 `#marin-alerts` when growth projects quota exhaustion within 72 hours. It uses
 the same growth trend as `CoreWeaveStorageQuotaPredicted` and delivers in the
@@ -677,12 +675,8 @@ permits a reminder the next afternoon across spring daylight saving time. The
 sizes and growth from its latest scan. The storage operator investigates growing
 prefixes and asks verified owners to review them in the alert thread. The
 [storage runbook](../../scripts/ops/storage/README.md#coreweave-storage-telemetry)
-describes sampling requirements and forecast limits.
-If Loom delivery fails, the bridge keeps returning an error so Grafana retries,
-but reports the failure only once in the alert thread until delivery recovers.
-The policy's five-minute group interval bounds each notification attempt; it
-does not impose a lifetime retry limit on a firing alert. The daily active
-window suppresses storage notifications outside 15:00–16:00 Pacific.
+describes the queries and forecast limits. The daily active window suppresses
+storage notifications outside 15:00–16:00 Pacific.
 
 `B200ClusterUnderutilized` uses the same route when a cluster's Ready GB200
 GPUs stay idle for 30 minutes; the thresholds are the constants in
@@ -694,17 +688,18 @@ capacity for 30 minutes. The threshold counts idle, Batch, and Scavenger GPUs,
 with Batch excluded on `cw-rno2a` and `cw-us-east-02a`.
 Other workload-tier signals (gated pods, Kueue backlog, workload crashloops) are
 dashboard panels rather than alert rules because they have expected benign
-causes. `severity=critical` routes to `ops-critical` (email
-ops@openathena.ai, and the bridge, which announces the alert in Slack and opens a
-Loom triage session on that thread). `severity=warning`
+causes. `severity=critical` routes to `ops-critical` (Slack `#marin-alerts`).
+`severity=warning`
 matches the always-active `dashboard-only` mute timing: Grafana continues
 evaluating and displaying the alert, but creates no notification. Every rule
 sets explicit error and no-data behavior, and the alert endpoints return
-explicit zeros when healthy. Every rule alerts on invalid query results and
-other execution errors. Finelog alert endpoints convert only retryable service
-failures into valid non-firing results because `FinelogFleetUnhealthy` reports
-that shared failure. The CoreWeave storage rules stay normal when a successful
-query returns no data.
+explicit zeros when healthy. Each rule except the 3 CoreWeave quota rules
+alerts on invalid query results and other execution errors. Finelog alert
+endpoints convert only retryable service failures into valid non-firing results
+because `FinelogFleetUnhealthy` reports that shared failure. The CoreWeave
+storage rules stay normal when a successful query returns no data. A Prometheus
+API error fires only `CoreWeaveStorageTelemetryMissing`. The 3 quota rules keep
+their last state, so one API failure gives one warning.
 
 `FinelogSegmentBacklog` fires when a hub table's L0 segment count stays at or above
 `L0_SEGMENT_BACKLOG_THRESHOLD` in `src/segment_backlog.py` for 15 minutes. The bridge
@@ -723,30 +718,29 @@ segments".
 Federation peer reachability comes from `ListPeers` on the Marin controller.
 In the CoreWeave manifest (`k8s/cw-us-east-02a.yaml`), Grafana runs on the
 control-plane NodePool, connects to `finelog-marin-hub` in-cluster and
-`https://iris.oa.dev`, and receives its credentials from OpenBao via VSO
-(`secret/grafana/iris-cf-access`, `secret/grafana/finelog`). The Cloud Run,
-`marin-metadata` Postgres, Secret Manager SMTP (`marin-grafana-smtp-credentials`),
-and Google metadata-server notes below describe the retired GCP deployment kept
-here only as historical reference until alerting is re-enabled on CoreWeave.
+`https://iris.oa.dev`, and receives its credentials from OpenBao via VSO. See
+[Secrets and rotation](#secrets-and-rotation). A `CiliumNetworkPolicy` in the
+same manifest lets the pod send traffic only to DNS, the Finelog hub, and an
+allowlist of HTTPS names.
 
-Email is optional. In the retired Cloud Run deployment, SMTP used plain Gmail
-submission (`smtp.gmail.com:587`, STARTTLS), sending as grafana@openathena.ai;
-when re-enabling alerting on CoreWeave, store SMTP credentials in OpenBao and
-sync them via VSO. After changing contact points or their credentials, send a
-test notification to all receivers (Alerting → Contact points → Test) rather
-than trusting config presence.
+Both contact points post to `#marin-alerts` with the native Grafana Slack
+integration and a bot token (`chat:write`) from `secret/grafana/slack-alerts`.
+`ops-critical` gets critical and hero-run alerts. `ops-slack` gets the selected
+warnings and the alerts that have no routing label. Grafana does not start with
+an empty Slack token. If the token is not set, `entrypoint.sh` gives Grafana a
+placeholder token, Slack rejects each post, and Grafana logs the error. After you
+change a contact point or its token, send a test notification to each contact
+point (Alerting → Contact points → Test).
 
-Slack is deliberately *not* a Grafana receiver at all. A Slack incoming webhook
-answers with a bare `ok` and never reveals the message timestamp, so an alert
-Grafana posts cannot be joined by anything else — and the timestamp is exactly
-what Loom needs to route the thread to the triage session. The bridge posts
-instead, which also means one message per alert rather than two side by side.
+There is no email receiver at this time. To add one, store SMTP credentials in
+OpenBao, sync them with VSO, and allow `smtp.gmail.com:587` in the egress
+policy.
 
-Both receivers post through the bridge and open a Loom triage run on the alert's
-Slack thread. They share one channel, credential, and rendering. `ops-critical`
-also sends email; `ops-slack` handles explicitly notified warnings and the root
-fallback for unlabeled alerts. A fallback notification does not reach Slack while
-the bridge is down; email remains an independent path for critical alerts.
+### Loom triage path (not active)
+
+The bridge route `/alerts/loom` is not a receiver at this time. On CoreWeave,
+Grafana has no identity that Loom workload federation accepts (ops#111). The
+text below tells how the path operated on Cloud Run.
 
 The Loom receiver posts to the bridge on `127.0.0.1`; it is not exposed through
 Grafana or IAP. For each firing group the bridge first posts the alert to
@@ -812,9 +806,18 @@ enter Pulumi or Git.
 |---|---|---|
 | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | `secret/grafana/iris-cf-access` | Iris hub (`https://iris.oa.dev`) |
 | `FINELOG_SIGNING_KEY`, `FINELOG_SIGNING_ISSUER` | `secret/grafana/finelog` | Finelog hub (`finelog-marin-hub`) |
-| `CW_READ_TOKEN` | `secret/grafana/cw-read-token` (when enabled) | CoreWeave k8s APIs |
-| `GITHUB_APP_PRIVATE_KEY` | `secret/grafana/github-app` (when enabled) | ferry/build/nightly panels |
-| `SLACK_ALERTS_BOT_TOKEN` | `secret/grafana/slack-alerts` (when enabled) | alert announcements |
+| `CW_READ_TOKEN` | `secret/grafana/cw-read-token` | CoreWeave k8s APIs |
+| `COREWEAVE_OBSERVE_TOKEN` | `secret/grafana/coreweave-observe` | `coreweave-observe` Prometheus datasource (Observability Viewer role) |
+| `SLACK_ALERTS_BOT_TOKEN` | `secret/grafana/slack-alerts` (optional) | Slack contact points |
+
+Each OpenBao key has the same name as its env var. Store a value from stdin, for
+example `bao kv put secret/grafana/cw-read-token CW_READ_TOKEN=-`. The pod does
+not start until `cw-read-token` and `coreweave-observe` exist.
+
+VSO updates each Kubernetes Secret within 5 minutes of a change in OpenBao. A
+running pod keeps its old environment, so restart Grafana after the sync:
+`kubectl --context marin-gpu_US-EAST-02A -n grafana rollout restart deploy/grafana`.
+A restart removes silences and notification state.
 
 `CW_READ_TOKEN` is an org-wide CoreWeave API token minted with only the `read`
 role (CKS binds it to the built-in `view` ClusterRole). Because the built-in
@@ -837,9 +840,7 @@ docker run --rm -p 3000:8080 -e PORT=8080 marin-grafana
 # → http://localhost:3000 (without an IAP identity header, anonymous Viewer; panels need VPC access to finelog)
 ```
 
-No alerting credentials are needed to start: both contact points are loopback
-webhooks, so Grafana boots without them and the bridge answers 503 on the alert
-routes until `LOOM_ALERT_URL` and the Slack settings are present.
+No alerting credentials are needed to start.
 
 Panels only render against the real VPC: querying needs credentials that list the
 finelog VMs and a network path to them. Locally you get Grafana, the provisioned
@@ -853,40 +854,72 @@ curl -s http://localhost:3000/api/dashboards/uid/marin-accel
 
 ## Deploy
 
-Grafana (`https://grafana.oa.dev`) is currently turned down. When brought back
-up on CoreWeave `cw-us-east-02a` (namespace `grafana`, pinned to the tainted
-control-plane NodePool `marin.oa.dev/control-plane=true:NoSchedule`), it deploys
-from [`infra/grafana/k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml). Its
-namespace, NetworkPolicies, and Cloudflare Zero Trust Access application are
+Grafana runs on CoreWeave `cw-us-east-02a` (namespace `grafana`, pinned to the
+tainted control-plane NodePool `marin.oa.dev/control-plane=true:NoSchedule`). It
+deploys from [`infra/grafana/k8s/cw-us-east-02a.yaml`](k8s/cw-us-east-02a.yaml).
+Its namespace, NetworkPolicies, and Cloudflare Zero Trust Access application are
 owned by [`infra/control-plane`](../control-plane/README.md).
 
-To build and apply when bringing Grafana back up:
+The `grafana-image` job in `.github/workflows/ops-docker-images.yaml` builds the
+image from a clean checkout of `main`. It runs the image secret scan, then pushes
+`ghcr.io/marin-community/grafana:<short-sha>`. It starts on each push to `main`
+that changes a file that the image copies (the `paths` list of the workflow).
+It prints `Pinned image: <image>@<digest>` in its log and its job summary. Most
+commits on `main` thus have no Grafana image.
 
-```bash
-# Build and push digest-pinned linux/amd64 image to GHCR
-docker buildx build --platform linux/amd64 --push \
-  -t ghcr.io/marin-community/grafana:<tag> -f infra/grafana/Dockerfile .
+To deploy:
 
-# Update the digest-pinned image in infra/grafana/k8s/cw-us-east-02a.yaml, then apply:
-export KUBECONFIG="${HOME}/.kube/coreweave-iris"
-kubectl --context marin-gpu_US-EAST-02A apply -f infra/grafana/k8s/cw-us-east-02a.yaml
-kubectl --context marin-gpu_US-EAST-02A -n grafana rollout status deploy/grafana --timeout=180s
-```
+1. Make sure that OpenBao has the 2 required secrets. Without them, the new pod
+   cannot start, and `strategy: Recreate` stops the old pod first.
+
+   ```bash
+   bao kv metadata get secret/grafana/cw-read-token >/dev/null
+   bao kv metadata get secret/grafana/coreweave-observe >/dev/null
+   ```
+
+2. Pin the image from the last successful `grafana-image` run on `main`, and
+   apply the manifest:
+
+   ```bash
+   export KUBECONFIG="${HOME}/.kube/coreweave-iris"
+   RUN_ID=$(gh run list --workflow ops-docker-images.yaml --branch main --event push \
+     --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+   IMAGE=$(gh run view "$RUN_ID" --log \
+     | grep -oE 'ghcr\.io/marin-community/grafana:[0-9a-f]+@sha256:[0-9a-f]{64}' | head -1)
+   test -n "$IMAGE"
+   sed -i '' "s#image: ghcr.io/marin-community/grafana:.*#image: $IMAGE#" infra/grafana/k8s/cw-us-east-02a.yaml
+   kubectl --context marin-gpu_US-EAST-02A apply -f infra/grafana/k8s/cw-us-east-02a.yaml
+   kubectl --context marin-gpu_US-EAST-02A -n grafana rollout status deploy/grafana --timeout=300s
+   ```
+
+3. Wait 10 minutes (2 evaluations of the 5-minute rule groups). Then list each
+   rule whose last evaluation failed:
+
+   ```bash
+   kubectl --context marin-gpu_US-EAST-02A -n grafana port-forward deploy/grafana 3000:8080 &
+   sleep 3
+   curl -sS http://localhost:3000/api/prometheus/grafana/api/v1/rules \
+     | jq -r '.data.groups[].rules[] | select(.health == "error") | "\(.name)\t\(.lastError)"'
+   kill %1
+   ```
+
+   The check passes when the output is empty. The 4 CoreWeave storage rules send
+   their PromQL to `observe.coreweave.com` with the live token. An error row for
+   a storage rule thus shows that the API rejected its query, for example a
+   subquery. The quota rules keep their last state on an error, so only this
+   check finds such a rejection. Do this check before the Slack token goes into
+   OpenBao. A `nodata` health is normal for the rules whose `noDataState` is `OK`.
+
+4. Commit the new image pin in a pull request.
 
 The Deployment uses `replicas: 1` and `strategy: Recreate` so alert evaluation
 never duplicates across parallel instances. Local SQLite state lives on an
 `emptyDir` mounted at `GF_PATHS_DATA` (`/var/lib/grafana-data`) rather than NFS.
+Each restart thus removes silences and notification state.
 
-Cloudflare Access is the outer gate and supplies
-`Cf-Access-Authenticated-User-Email` as the Grafana auth-proxy identity header.
-The container grants authenticated accounts the `Editor` role so operators can
-create and expire alert silences.
-
-The ferry, build, and nightly panels read the GitHub API through the "Marin Ops
-Agent" GitHub App (`src/github_app.py`), which mints short-lived read-only
-installation tokens scoped to the `marin-community` repositories the panels
-read. Store the app's private key in OpenBao alongside the other Grafana
-secrets.
+The container grants each request with a `Cf-Access-Authenticated-User-Email`
+header the `Editor` role, and anonymous users get `Viewer`. Thus keep Grafana
+private (port-forward only) until it verifies the Cloudflare Access JWT.
 
 *(The inactive GCP Cloud Run Pulumi project in `infra/grafana/Pulumi.yaml` keeps
 its state backend disabled.)*
@@ -904,7 +937,7 @@ shared-dataset endpoint instead. Put the bounded source query and fixed local vi
 in a domain module, use `DashboardDataset` for its caps and cache key, and have each
 panel pass the same query-affecting parameters plus its `view`. Do not accept SQL or
 metric names from the request. Keep separate sources when namespaces or cardinality
-profiles differ; Jobs deliberately uses five sources, while Node uses one. Add a
+profiles differ; Jobs deliberately uses three sources, while Node uses one. Add a
 page-level test that requests every view and asserts the cold Finelog call count.
 
 Set the same explicit `maxDataPoints` on panels sharing a dataset (360 for
@@ -936,10 +969,7 @@ repeatedly aggregating the same required historical rows is a rollup candidate.
 
 Dashboards address the `finelog-marin` hub directly rather than through a
 datasource variable. The hub is the fleet view: the CoreWeave clusters forward
-into it and their rows carry an origin `cluster` column, while `finelog-marin-dev`
-forwards nowhere and sees only itself. A hub selector on a fleet dashboard empties
-every panel and silently changes what `cluster=''` means, so `finelog-marin-dev`
-stays available in Explore instead.
+into it and their rows carry an origin `cluster` column.
 
 `$cluster` selects clusters, not datasources: a multi-select custom variable
 listing the clusters in `src/config.py`, filtered in SQL with

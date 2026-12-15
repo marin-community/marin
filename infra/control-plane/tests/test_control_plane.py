@@ -70,7 +70,6 @@ from substrate import (  # pyrefly: ignore[missing-import]
     FINELOG_HUB_PORT,
     GRAFANA_NAMESPACE,
     GRAFANA_PORT,
-    HTTPS_PORT,
     IRIS_HUB_NAMESPACE,
     IRIS_HUB_PORT,
     K8S_NAMESPACE_NAME_LABEL,
@@ -189,7 +188,7 @@ def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
 
     iris_hub_sources = _allowed_ingress_sources_by_port(policies[IRIS_HUB_NAMESPACE])
     assert iris_hub_sources == {
-        IRIS_HUB_PORT: {"traefik", "loom", "iris-hub", "grafana"},
+        IRIS_HUB_PORT: {"traefik", "loom", "iris-hub"},
         ACME_HTTP01_SOLVER_PORT: {"traefik"},
     }
     assert "iris" not in iris_hub_sources[IRIS_HUB_PORT]
@@ -213,29 +212,9 @@ def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
     }
     assert "iris" not in grafana_sources[GRAFANA_PORT]
 
-    grafana_egress = next(p for p in grafana_policies if p["metadata"]["name"] == "grafana-allow-egress")
-    egress_rules = grafana_egress["spec"]["egress"]
-    ns_egress_ports: dict[str, set[tuple[str, int]]] = {}
-    for rule in egress_rules:
-        for peer in rule.get("to", []):
-            if "namespaceSelector" in peer:
-                target_ns = peer["namespaceSelector"]["matchLabels"][K8S_NAMESPACE_NAME_LABEL]
-                for port in rule.get("ports", []):
-                    ns_egress_ports.setdefault(target_ns, set()).add((port["protocol"], port["port"]))
-
-    assert ns_egress_ports["kube-system"] == {("UDP", DNS_PORT), ("TCP", DNS_PORT)}
-    assert ns_egress_ports[OPENBAO_NAMESPACE] == {("TCP", OPENBAO_API_PORT)}
-    assert ns_egress_ports[IRIS_HUB_NAMESPACE] == {("TCP", IRIS_HUB_PORT)}
-    assert ns_egress_ports[FINELOG_HUB_NAMESPACE] == {("TCP", FINELOG_HUB_PORT)}
-    assert "iris" not in ns_egress_ports
-
-    https_rules = [rule for rule in egress_rules if any("ipBlock" in peer for peer in rule.get("to", []))]
-    assert len(https_rules) == 1
-    assert https_rules[0]["ports"] == [{"protocol": "TCP", "port": HTTPS_PORT}]
-    https_block = https_rules[0]["to"][0]["ipBlock"]
-    assert https_block["cidr"] == "0.0.0.0/0"
-    for rfc1918 in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
-        assert rfc1918 in https_block["except"]
+    # Cilium joins allow rules, so a Grafana egress rule here would cancel the DNS-name
+    # and FQDN filters of the CiliumNetworkPolicy in infra/grafana/k8s/cw-us-east-02a.yaml.
+    assert not any(policy["spec"].get("egress") for policy in grafana_policies)
 
 
 def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egress() -> None:
@@ -419,6 +398,19 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
         ("PUT", "/v1/auth/token/renew-self"),
         ("POST", "/v1/auth/token/revoke-self"),
         ("GET", "/v1/identity/oidc/token/cw-human"),
+        ("POST", "/v1/auth/iris-jwt-cw-us-east-02a/login"),
+        ("POST", "/v1/auth/iris-jwt-cw-rno2a/login"),
+        ("PUT", "/v1/auth/iris-jwt-cw-us-east-08a/login"),
+        ("GET", "/v1/secret/data/tasks/users/alice@openathena.ai/hf"),
+        ("POST", "/v1/secret/data/tasks/users/alice@openathena.ai/hf"),
+        ("PUT", "/v1/secret/data/tasks/users/alice@openathena.ai/hf"),
+        ("DELETE", "/v1/secret/data/tasks/users/alice@openathena.ai/hf"),
+        ("GET", "/v1/secret/metadata/tasks/users/alice@openathena.ai/hf"),
+        ("POST", "/v1/secret/metadata/tasks/users/alice@openathena.ai/hf"),
+        ("DELETE", "/v1/secret/metadata/tasks/users/alice@openathena.ai/hf"),
+        ("GET", "/v1/secret/data/tasks/teams/research/wandb"),
+        ("GET", "/v1/sys/internal/ui/mounts/secret/tasks/users/alice@openathena.ai/hf"),
+        ("GET", "/v1/sys/internal/ui/mounts/secret/tasks/teams/research/wandb"),
     ):
         assert _eval_ingress_route(
             api_route, host="openbao.oa.dev", method=method, path=path, from_cw_spoke=False
@@ -460,7 +452,19 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
         ("GET", "/v1/auth/oidc/role/operator"),
         ("POST", "/v1/auth/k8s-cw-rno2a/config"),
         ("GET", "/v1/auth/k8s-cw-rno2a/login"),
+        ("POST", "/v1/auth/iris-jwt-cw-rno2a/config"),
+        ("GET", "/v1/auth/iris-jwt-cw-rno2a/login"),
         ("POST", "/v1/auth/token/create"),
+        ("POST", "/v1/auth/token/create/iris-task"),
+        ("GET", "/v1/cubbyhole/foo"),
+        ("POST", "/v1/cubbyhole/foo"),
+        ("POST", "/v1/transit/encrypt/iris-spoke-cw-rno2a-job-tokens"),
+        ("POST", "/v1/transit/decrypt/iris-spoke-cw-rno2a-job-tokens"),
+        ("POST", "/v1/secret/data/tasks/teams/research/wandb"),
+        ("PUT", "/v1/secret/data/tasks/teams/research/wandb"),
+        ("DELETE", "/v1/secret/data/tasks/teams/research/wandb"),
+        ("LIST", "/v1/secret/metadata/tasks/users/alice@openathena.ai/"),
+        ("LIST", "/v1/secret/metadata/tasks/teams/research/"),
         ("GET", "/v1/identity/oidc/key/coreweave"),
         ("GET", "/v1/identity/oidc/token/cw-iris-hub"),
         ("GET", "/v1/identity/oidc/token/cw-finelog-hub"),
