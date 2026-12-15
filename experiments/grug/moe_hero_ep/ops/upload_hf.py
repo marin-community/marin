@@ -518,7 +518,7 @@ def _complete_upload(
         [
             CommitOperationAdd(path_in_repo=str(path.relative_to(metadata)), path_or_fileobj=str(path))
             for path in sorted(metadata.rglob("*"))
-            if path.is_file() and ".cache" not in path.relative_to(metadata).parts
+            if path.is_file()
         ],
         f"Complete verified {config.branch} BF16 checkpoint",
     )
