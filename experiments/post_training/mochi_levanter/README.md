@@ -273,7 +273,9 @@ Wait for the first attempt to terminate with `RestartInjected`. Require
 root. For any other failure, diagnose it before proceeding. Run
 `mochi_job run 1 launch --mode restart` once more with the **same version, prefix,
 source and runtime** and a new coordinator ID. The fresh driver checks the saved
-state digest and rollout ledger, republishes step 1 and commits step 2.
+state digest and rollout ledger before republishing step 1 and committing step 2.
+Keep the sampling settings, seed and shuffle policy unchanged. The probe rejects
+a changed retry queue or a different admission decision for a saved group.
 Require success, `restart-2.json` referencing the first attempt and the marker at 2.
 In-flight prompts may regenerate. Preserve the receipts before temporary storage expires.
 

@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import importlib.util
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -20,8 +21,8 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from omegaconf import open_dict
     from skyrl_train.callbacks.builtin import CheckpointCallback, LoggingCallback
     from skyrl_train.config.utils import get_default_config
-    from skyrl_train.dynamic_sampling import GroupSelectionPolicy
-    from skyrl_train.group_admission import GroupAdmissionPolicy, GroupAdvantageInvariant
+    from skyrl_train.dynamic_sampling import GroupSelectionPolicy, GroupSelectionResult
+    from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionPolicy, GroupAdvantageInvariant
     from skyrl_train.io import io
     from skyrl_train.rollouts.buffer import (
         BatchPolicy,
@@ -30,8 +31,8 @@ if importlib.util.find_spec("skyrl_train") is not None:
         RolloutContentPolicy,
         write_trajectory_batch,
     )
-    from skyrl_train.rollouts.context import TrainingContext
-    from skyrl_train.rollouts.loader import PromptLoader, SeededPasses
+    from skyrl_train.rollouts.context import TrainingContext, prompt_order_from_config
+    from skyrl_train.rollouts.loader import PromptLoader
     from skyrl_train.rollouts.payloads import ObjectStorePayloads
     from skyrl_train.telemetry import ConsumedWork
     from skyrl_train.trainer import BatchSummary
@@ -127,11 +128,13 @@ class _CpuTrainer(RestartTrainer):
         return BatchSummary(work, {}, group.sample_count)
 
 
-async def _attempt(root: Path, attempt: str, *, completed: int = 1):
+async def _attempt(root: Path, attempt: str, *, completed: int = 1, seed: int = 0, shuffle: bool = False):
     cfg = get_default_config()
     invariant = GroupAdvantageInvariant.minimum_baseline_eligible(physical_group_size=2, minimum_group_size=2)
     with open_dict(cfg):
         cfg.runtime = {"run_id": "rl/mochi-levanter/restart-local", "attempt_id": attempt}
+        cfg.trainer.seed = seed
+        cfg.data.shuffle = shuffle
         cfg.trainer.strategy = "levanter"
         cfg.trainer.placement.colocate_all = False
         cfg.trainer.training_metrics = False
@@ -151,7 +154,7 @@ async def _attempt(root: Path, attempt: str, *, completed: int = 1):
     dataset = _Dataset({"uid": f"task-{i}", "input": task_input(lowered_task(text_task(f"task-{i}")))} for i in range(8))
     loader = PromptLoader(
         dataset,
-        SeededPasses(len(dataset), seed=0, shuffle=False),
+        prompt_order_from_config(cfg, dataset),
         batch_size=1,
         minimum_pool_size=3,
         max_stale_retries=1,
@@ -255,12 +258,28 @@ def test_restart_trains_committed_rollout_once_and_keeps_its_policy_stamp(tmp_pa
     assert final["rollouts"]["ready_groups"] == 0
 
 
-def test_restart_rejects_changed_retry_queue_before_republishing(tmp_path):
+@pytest.mark.parametrize("seed,shuffle", [(1, True), (0, False)])
+def test_restart_rejects_changed_prompt_order_before_republishing(tmp_path, seed, shuffle):
     with pytest.raises(RestartInjected):
-        asyncio.run(_attempt(tmp_path, "first"))
+        asyncio.run(_attempt(tmp_path, "first", shuffle=True))
+    with pytest.raises(RuntimeError, match="rollout buffer"):
+        asyncio.run(_attempt(tmp_path, "second", seed=seed, shuffle=shuffle))
+    assert not (tmp_path / "global_step_2").exists()
+
+
+@pytest.mark.parametrize("change", ["retry", "selection", "rejection"])
+def test_restart_rejects_changed_rollout_state_before_republishing(tmp_path, change):
+    with pytest.raises(RestartInjected):
+        asyncio.run(_attempt(tmp_path, "first", completed=2))
     path = tmp_path / "global_step_1" / "data.pt"
     saved = torch.load(path, weights_only=False)
-    saved.loader.retries.clear()
+    (group,) = saved.ready
+    if change == "retry":
+        saved.loader.retries.clear()
+    elif change == "selection":
+        group.verdict = replace(group.verdict, selection=GroupSelectionResult.INSUFFICIENT_REWARD_SPREAD)
+    else:
+        group.verdict = replace(group.verdict, rejections=(AdmissionRejection.FULLY_MASKED,))
     torch.save(saved, path)
     with pytest.raises(RuntimeError, match="rollout buffer"):
         asyncio.run(_attempt(tmp_path, "second"))
