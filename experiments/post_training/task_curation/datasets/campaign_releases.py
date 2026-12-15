@@ -438,6 +438,59 @@ def sources() -> list[RlDataSource]:
         ),
         _rebuilt_cohort(
             config=PrebuiltCohort(
+                name="curriculum-easy-qc-20261215",
+                version="2026.12.15.1",
+                repo="open-athena/task-trove-curriculum-easy-qc-20261215-v1",
+                revision="02b5efb80f2cb814a42a3d1cdb148d1d7ac0657f",
+                expected_rows=502,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-curriculum-easy-qc-20261215",
+                upstream_name="TaskTrove curriculum-easy QC release for launch27 (TaskCompendium)",
+                subset=None,
+                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family="python-tests",
+                tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                daytona_snapshot_count=0,
+                oracle_validation=OracleValidation.SKIPPED,
+                notes=(
+                    "QC derivative of the curriculum-easy daytona verifier release consumed by selection "
+                    "mochi-combined-105-115-native@2026.12.13.1 (source "
+                    "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1 @ "
+                    "7a71017f7c78bfc7938a42e28709467fa0b08908, lowered to atlas-repair/curriculum-easy-daytona-"
+                    "20261212-v4). 22 of the 25 task IDs that failed grading in launch27 run abc4bd0253f4 are "
+                    "repaired (test import contracts fixed to the declared deliverable, candidate_modules "
+                    "corrected, Django settings and spaCy pre-E966 bootstraps, candidate-fail-closed loader "
+                    "guards, verifier environment moved to grader lock images/env-fc2c155fd0c2eb6c which adds "
+                    "rasterio 1.5.2, gensim 4.4.0, spacy 3.8.16 and pscript 0.8.1); 3 are excluded with "
+                    "fail-closed evidence recorded in the release manifest. Every unrepaired row is "
+                    "byte-identical to the pinned source. On Iris in-region each repaired task scores 0.0 on "
+                    "an empty submission and 1.0 on an authored reference solution in the new grader "
+                    "environment. The repository is private pending release."
+                ),
+            ),
+            lock_grader=_LockGraderEvidence(
+                agent_identities=1,
+                sampled=22,
+                spread=SINGLE_ENVIRONMENT_SPREAD,
+                campaign="RL Data Atlas QC lane (launch27)",
+                recipe_revision="datasets/tasktrove/python_tests.py @ 62b2414817",
+                level=OversightLevel.NONE,
+                verification=(
+                    "Authoritative-test validation on Iris in-region (jobs qc-curriculum-validation-repaired-"
+                    "20261215-v1 and qc-curriculum-validation-riocogeo-20261215-v1): all 22 repaired tasks "
+                    "return a negative verdict (reward 0.0) on an empty submission and reward 1.0 on an "
+                    "authored reference solution in the extended grader lock; the pinned-environment runs "
+                    "(qc-curriculum-repro-empty-20261215-v4, qc-curriculum-reference-pinned-20261215-v3) "
+                    "reproduce the launch27 invalid-task verdicts that motivated each repair or exclusion"
+                ),
+            ),
+        ),
+        _rebuilt_cohort(
+            config=PrebuiltCohort(
                 name="curriculum-medium-v1-rebuilt",
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-curriculum-medium-v1-taskcompendium-20261112",

@@ -420,13 +420,10 @@ SOURCES = {
 PREBUILT_COHORTS: dict[str, PrebuiltCohort] = {
     "curriculum_easy": PrebuiltCohort(
         name="tasktrove-curriculum_easy",
-        version="2026.12.04.1",
-        repo=(
-            "open-athena/task-trove-dcagent-exp-rpt-curriculum-4940c584-"
-            "retained-1614816729be6ecc3dc49e6e269d875ebbd5f628"
-        ),
-        revision="e8ca80f279b277e089a66ff274e2b927b8852bb8",
-        expected_rows=457,
+        version="2026.12.15.1",
+        repo="open-athena/task-trove-curriculum-easy-qc-20261215-v1",
+        revision="02b5efb80f2cb814a42a3d1cdb148d1d7ac0657f",
+        expected_rows=502,
     ),
 }
 
