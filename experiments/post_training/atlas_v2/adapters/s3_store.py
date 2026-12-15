@@ -3,10 +3,12 @@
 
 """ObjectStore adapter backed by Marin's rigging/fsspec storage layer (S3, GCS, memory, file)."""
 
-from rigging.filesystem.factory import url_to_fs
-from rigging.filesystem.s3_compat import configure_coreweave_s3
+from pathlib import Path
 
-from experiments.post_training.atlas_v2.storage import BaseObjectStore
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
+
+from experiments.post_training.atlas_v2.storage import BaseObjectStore, LocalObjectStore, ObjectStore
 
 
 class S3ObjectStore(BaseObjectStore):
@@ -22,16 +24,19 @@ class S3ObjectStore(BaseObjectStore):
         return cls()
 
     def _read_raw_if_exists(self, uri: str) -> bytes | None:
-        fs, path = url_to_fs(uri)
-        if not fs.exists(path):
-            return None
-        with fs.open(path, "rb") as fh:
-            return fh.read()
+        path = StoragePath.parse(uri)
+        return path.read_bytes() if path.exists() else None
 
     def _write_raw(self, uri: str, data: bytes) -> None:
-        fs, path = url_to_fs(uri)
-        parent = path.rsplit("/", 1)[0] if "/" in path else ""
-        if parent:
-            fs.makedirs(parent, exist_ok=True)
-        with fs.open(path, "wb") as fh:
-            fh.write(data)
+        path = StoragePath.parse(uri)
+        path.parent.mkdirs()
+        path.write_bytes(data)
+
+
+def open_object_store(storage_root: str) -> ObjectStore:
+    """Choose the shared storage adapter for Atlas commands and workers."""
+    if storage_root.startswith("s3://"):
+        return S3ObjectStore.for_coreweave()
+    if storage_root.startswith(("gs://", "r2://")):
+        return S3ObjectStore()
+    return LocalObjectStore(Path(storage_root))

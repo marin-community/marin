@@ -185,18 +185,20 @@ class BenchmarkCorpusPin:
 
     @property
     def sha256(self) -> str:
-        if self.manifest_sha256 is not None:
-            return self.manifest_sha256
+        artifacts = self.manifest_sha256 or {
+            "artifact_paths": self.artifact_paths,
+            "manifest_refs": self.manifest_refs,
+        }
         return sha256_json(
             {
                 "name": self.name,
+                "text_field": self.text_field,
                 "ngram_size": self.ngram_size,
                 "overlap_threshold": self.overlap_threshold,
                 "stride": self.stride,
                 "min_matched_features": self.min_matched_features,
-                "benchmarks": {k: list(v) for k, v in sorted(self.benchmarks.items())},
-                "artifact_paths": dict(sorted(self.artifact_paths.items())),
-                "manifest_refs": list(self.manifest_refs),
+                "benchmarks": self.benchmarks,
+                "artifacts": artifacts,
             }
         )
 
@@ -380,16 +382,7 @@ def load_canonical_eval_corpus(
             )
 
     corpus_name = f"datakit-required-evals:{effective_binding.version}+{effective_binding.atlas.version}"
-    manifest_sha256 = sha256_json(
-        {
-            "name": corpus_name,
-            "ngram_size": CANONICAL_NGRAM_LENGTH,
-            "overlap_threshold": CANONICAL_OVERLAP_THRESHOLD,
-            "stride": CANONICAL_STRIDE,
-            "min_matched_features": CANONICAL_MIN_MATCHED_FEATURES,
-            "entries": sorted(digest_entries, key=lambda item: item["name"]),
-        }
-    )
+    manifest_sha256 = sha256_json(sorted(digest_entries, key=lambda item: item["name"]))
     corpus = BenchmarkCorpusPin(
         name=corpus_name,
         ngram_size=CANONICAL_NGRAM_LENGTH,

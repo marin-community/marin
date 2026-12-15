@@ -13,7 +13,11 @@ from uuid import uuid4
 
 import pytest
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
+from taskcompendium.convert.answers import answer_task
+from taskcompendium.models import Source
+from taskcompendium.pipeline.models import RawRow
 from taskcompendium.task_key import TaskKey, parse_task_key
+from verifyit.spec import EmptyOutputPolicy, ExactSpec
 
 from experiments.post_training.atlas_v2.adapters.daytona_env import (
     ConcurrentRuntimeControlExecutor,
@@ -45,6 +49,7 @@ from experiments.post_training.atlas_v2.adapters.source_specs import (
 )
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.models import (
+    TASKCOMPENDIUM_SPEC_KEY,
     ControlMode,
     GraderType,
     IntegrityError,
@@ -513,6 +518,31 @@ def test_main_converter_and_verifyit_grader_roundtrip() -> None:
     assert tc_ctrl.oracle_tested == 1
     assert tc_ctrl.oracle_pass_rate == 1.0
     assert tc_ctrl.failures == []
+
+
+@pytest.mark.parametrize("control_mode", [ControlMode.NOOP_ONLY, ControlMode.NOOP_AND_ORACLE])
+def test_runtime_controls_detect_empty_reply_reward_even_with_oracle(control_mode: ControlMode) -> None:
+    prompt = "What is six times seven?"
+    raw = RawRow("t1", Source(dataset="fixture", revision="r1", row="0", importer_revision="v1"), {})
+    task = answer_task(raw, prompt=prompt, spec=ExactSpec(("",), empty_output=EmptyOutputPolicy.GRADE))
+    projected = TaskSpec(
+        task_id=task.id,
+        prompt=prompt,
+        grader_type=GraderType.RULE_BASED,
+        reference_solution="",
+        grader_config={TASKCOMPENDIUM_SPEC_KEY: task.model_dump(mode="json")},
+    )
+
+    result = TaskCompendiumControlExecutor().run_controls(
+        tasks=[projected], env_output={}, backend="local", control_mode=control_mode, max_concurrency=1
+    )
+
+    assert result.controls_tested == 1
+    assert result.noop_false_positives == 1
+    assert result.oracle_tested == int(control_mode == ControlMode.NOOP_AND_ORACLE)
+    (failure,) = result.failures
+    assert failure.task_id == task.id
+    assert failure.control_kind == "noop"
 
 
 class _FakeDaytonaClient:

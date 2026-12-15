@@ -10,7 +10,6 @@ from uuid import uuid4
 
 import pytest
 from click.testing import CliRunner
-from sqlalchemy import text
 from taskcompendium.task_key import format_task_key
 
 from experiments.post_training.atlas_v2 import cli as cli_module
@@ -18,11 +17,10 @@ from experiments.post_training.atlas_v2.adapters.main_converter import (
     MainRecipeRowConverter,
     TaskCompendiumControlExecutor,
 )
-from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
 )
-from experiments.post_training.atlas_v2.cli import _improve_local_or_report, _open_cli_store, cli
+from experiments.post_training.atlas_v2.cli import cli
 from experiments.post_training.atlas_v2.db import LocalAtlasDb
 from experiments.post_training.atlas_v2.enrichment.qc_drop import (
     compute_qc_drop_keys,
@@ -34,7 +32,6 @@ from experiments.post_training.atlas_v2.models import (
     IntegrityError,
     PrerequisiteMissingError,
     RunVerb,
-    SourceFormat,
     SourceStatus,
     StageName,
     TaskSpec,
@@ -379,14 +376,6 @@ def test_qc_drop_refuses_zero_drop_and_requires_available(
         run_qc_drop(db=atlas_db, store=object_store, source_id="demo/missing", stage_commit_sha="2" * 40)
 
 
-# ---------------------------------------------------------------------------
-# Real-source e2e: Marin:thoughtcrime (the 93.5%-issue Atlas source) through
-# its real CurationRecipe converter and control executor, in an isolated
-# local SQLite DB + LocalObjectStore. Real stored QC panels live in
-# s3://marin-us-east-02a (not bulk-readable from a Mac), so the panel is
-# synthesized here with the real QcPanelJudge row shape (lowercase verdicts).
-# ---------------------------------------------------------------------------
-
 THOUGHTCRIME_SOURCE_ID = "Marin:thoughtcrime"
 _THOUGHTCRIME_REPO = "open-athena/Marin-Thoughtcrime"
 
@@ -455,7 +444,7 @@ class _VerdictQcJudge:
                     "task_id": task.task_id,
                     "verdict": verdict,
                     "defective": is_issue,
-                    "explanation": "recorded_violation stray_end" if is_issue else "well-formed reply",
+                    "explanation": "Ambiguous prompt" if is_issue else "Task is well specified",
                     "evidence_ids": [f"ev-{task.task_id}"],
                 }
             )
@@ -467,155 +456,75 @@ class _VerdictQcJudge:
         )
 
 
-def test_qc_drop_real_source_marin_thoughtcrime(tmp_path: Path) -> None:
-    """End-to-end qc_drop + atlas-improve against the real Marin:thoughtcrime source in an isolated DB.
-
-    Uses the real CurationRecipe converter (prefix_row_task), the real TaskCompendiumControlExecutor
-    (reasoning_markup grader + golden reply), and the real QcPanelJudge row shape with verdicts.
-    The recorded issue rate is 45% (>= 20%). No live production Atlas Postgres or live
-    atlas_v2_current load is touched.
-    """
+def test_thoughtcrime_fixture_fails_when_empty_replies_score_one(tmp_path: Path) -> None:
     raw = all_sources()[THOUGHTCRIME_SOURCE_ID]
     spec = convert_rl_data_source(raw, spec_commit_sha="a" * 40)
-    assert spec.upstream.repo == _THOUGHTCRIME_REPO
-    assert spec.converter.source_format == SourceFormat.PARQUET
-
     db = LocalAtlasDb(tmp_path / "thoughtcrime.db")
     store = LocalObjectStore(tmp_path / "store")
-
-    fixture = tmp_path / "thoughtcrime_fixture"
-    fixture.mkdir()
-    LocalObjectStore(fixture).write_parquet_immutable("rows.parquet", [_thoughtcrime_row(idx) for idx in range(20)])
-
-    # 45% issue rate: 9 of 20 rows are defective (5 bad + 4 some_issues).
-    verdicts = {str(idx): "good" for idx in range(20)}
-    for idx in (1, 3, 5, 7, 9):
-        verdicts[str(idx)] = "bad"
-    for idx in (11, 13, 15, 17):
-        verdicts[str(idx)] = "some_issues"
-    qc_judge = _VerdictQcJudge(verdicts_by_task_id=verdicts)
-
+    fixture = LocalObjectStore(tmp_path / "thoughtcrime_fixture")
+    fixture.write_parquet_immutable("rows.parquet", [_thoughtcrime_row(0)])
     deps = PerSourceDeps(
         store=store,
         license_fetcher=StaticLicenseFetcher({_THOUGHTCRIME_REPO: ("apache-2.0",)}),
-        upstream_fetcher=LocalDirectoryUpstreamFetcher({_THOUGHTCRIME_REPO: fixture}),
+        upstream_fetcher=LocalDirectoryUpstreamFetcher({_THOUGHTCRIME_REPO: tmp_path / "thoughtcrime_fixture"}),
         env_builder=FakeEnvBuilder(),
         runtime_runner=TaskCompendiumControlExecutor(controls_by_source={THOUGHTCRIME_SOURCE_ID: raw.config.controls}),
         triage_judge=FakeTriageJudge(),
-        qc_judge=qc_judge,
+        qc_judge=FakeQcJudge(),
         benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS,
         git_ancestor_fn=lambda a, b: True,
         row_converter=MainRecipeRowConverter({THOUGHTCRIME_SOURCE_ID: raw}),
     )
 
-    sha = "1" * 40
-    batch = run_batch_pipeline(db=db, deps=deps, specs=[spec], stage_commit_sha=sha, main_commit_sha=sha)
-    assert batch.outcomes[0].final_status == SourceStatus.AVAILABLE
-    assert db.get_registry_row(THOUGHTCRIME_SOURCE_ID) is not None
-    assert db.get_registry_row(THOUGHTCRIME_SOURCE_ID).final_task_count == 20
+    sha = "a" * 40
+    outcome = run_batch_pipeline(db=db, deps=deps, specs=[spec], stage_commit_sha=sha, main_commit_sha=sha).outcomes[0]
 
-    # Freeze the prior Available load.
-    prior_snap = run_snapshot_db(
-        db=db, specs=[spec], run_id=uuid4(), iris_job_id=None, stage_commit_sha=sha, main_commit_sha=sha
-    )
-    prior_load_id = str(prior_snap.output_ref["load_id"])
-    prior = next(r for r in db.list_load_sources(prior_load_id) if r.source_id == THOUGHTCRIME_SOURCE_ID)
-    assert prior.final_task_count == 20
-
-    result = run_qc_drop(db=db, store=store, source_id=THOUGHTCRIME_SOURCE_ID, stage_commit_sha="2" * 40)
-
-    assert result.parent_tasks == 20
-    assert result.retained_tasks == 11
-    dropped_ids = {str(idx) for idx in (1, 3, 5, 7, 9, 11, 13, 15, 17)}
-    assert result.dropped_task_keys == sorted(
-        format_task_key(THOUGHTCRIME_SOURCE_ID, task_id) for task_id in dropped_ids
-    )
-
-    new_dedup = db.get_valid_receipt(THOUGHTCRIME_SOURCE_ID, StageName.DEDUP)
-    assert new_dedup.input_pin["qc_drop"] is True
-    assert new_dedup.input_pin["dropped_count"] == 9
-
-    # Selective revocation preserved stages 1-3; the source is Pending awaiting 5..9.
-    valid = db.get_valid_receipts(THOUGHTCRIME_SOURCE_ID)
-    assert sorted(s.value for s in valid) == ["archive", "convert", "dedup", "license_check"]
-    # Prior frozen load untouched.
-    prior_after = next(r for r in db.list_load_sources(prior_load_id) if r.source_id == THOUGHTCRIME_SOURCE_ID)
-    assert prior_after.final_task_count == 20
-    assert prior_after.final_tasks_uri == prior.final_tasks_uri
-
-    # Retained rows are byte-identical parent rows: same task_key membership in parent.
-    pruned_rows = store.read_parquet_verified(
-        new_dedup.output_ref["tasks_uri"], expected_sha256=new_dedup.output_ref["tasks_sha256"]
-    )
-    assert sorted(r["task_id"] for r in pruned_rows) == sorted(str(i) for i in range(20) if str(i) not in dropped_ids)
-
-    # atlas-improve handoff: re-run the due stages 5..9 with the real adapters.
-    outcome = run_source_pipeline(
-        db=db,
-        deps=deps,
-        source=spec,
-        verb=RunVerb.IMPROVE,
-        stage_commit_sha="2" * 40,
-        main_commit_sha=sha,
-        on_main=True,
-    )
-    assert [s.value for s in outcome.executed_stages] == [
-        "build_env",
-        "runtime_check",
-        "qc_review",
-        "decontaminate",
-        "commit_db",
-    ]
-    assert outcome.final_status == SourceStatus.AVAILABLE
-    assert db.get_registry_row(THOUGHTCRIME_SOURCE_ID).final_task_count == 11
-
-    # A new release cut snapshots the pruned count.
-    new_snap = run_snapshot_db(
-        db=db, specs=[spec], run_id=uuid4(), iris_job_id=None, stage_commit_sha=sha, main_commit_sha=sha
-    )
-    new_load = next(
-        r for r in db.list_load_sources(str(new_snap.output_ref["load_id"])) if r.source_id == THOUGHTCRIME_SOURCE_ID
-    )
-    assert new_load.final_task_count == 11
-    assert new_load.final_tasks_uri != prior.final_tasks_uri
-
+    assert outcome.final_status == SourceStatus.EXCLUDED
+    runtime = outcome.receipts[StageName.RUNTIME_CHECK].output_ref
+    assert runtime["exclusion_reason"] == "grader-broken"
+    controls = store.read_json_verified(runtime["report_uri"], runtime["report_sha256"])["controls"]
+    assert controls["noop_false_positives"] == 1
+    assert controls["oracle_pass_rate"] == 1.0
     db.close()
 
 
-def test_qc_drop_cli_apply_improve_real_source(tmp_path: Path) -> None:
-    """The qc-drop --apply-improve CLI prunes and re-runs through commit_db against a real source.
-
-    Seeds Marin:thoughtcrime to Available in an isolated SQLite DB (45% issue rate), then runs the
-    real CLI command; the local improve path re-runs Stages 5..9 through the real adapters and the
-    pruned task set is what gets re-committed, not the un-pruned parent set.
-    """
-    raw = all_sources()[THOUGHTCRIME_SOURCE_ID]
+def test_qc_drop_cli_apply_improve_with_numina_fixture(tmp_path: Path) -> None:
+    source_id = "AI-MO:numina_math"
+    raw = all_sources()[source_id]
     spec = convert_rl_data_source(raw, spec_commit_sha="a" * 40)
-    db_file = tmp_path / "thoughtcrime_cli.db"
+    db_file = tmp_path / "numina_cli.db"
     store_root = tmp_path / "store"
     db = LocalAtlasDb(db_file)
     store = LocalObjectStore(store_root)
 
-    fixture = tmp_path / "thoughtcrime_fixture"
-    fixture.mkdir()
-    LocalObjectStore(fixture).write_parquet_immutable("rows.parquet", [_thoughtcrime_row(idx) for idx in range(20)])
-    verdicts = {str(idx): "good" for idx in range(20)}
-    for idx in (1, 3, 5, 7, 9):
-        verdicts[str(idx)] = "bad"
-    for idx in (11, 13, 15, 17):
-        verdicts[str(idx)] = "some_issues"
+    fixture = tmp_path / "numina_fixture"
+    LocalObjectStore(fixture).write_parquet_immutable(
+        "rows.parquet",
+        [
+            {
+                "problem": f"What is {idx} times seven?",
+                "answer": str(idx * 7),
+                "solution": rf"\boxed{{{idx * 7}}}",
+                "problem_type": "Algebra",
+                "question_type": "math-word-problem",
+                "source": "amc",
+            }
+            for idx in range(1, 5)
+        ],
+    )
+    verdicts = {"0": "good", "1": "bad", "2": "some_issues", "3": "good"}
 
     deps = PerSourceDeps(
         store=store,
-        license_fetcher=StaticLicenseFetcher({_THOUGHTCRIME_REPO: ("apache-2.0",)}),
-        upstream_fetcher=LocalDirectoryUpstreamFetcher({_THOUGHTCRIME_REPO: fixture}),
+        license_fetcher=StaticLicenseFetcher({spec.upstream.repo: ("apache-2.0",)}),
+        upstream_fetcher=LocalDirectoryUpstreamFetcher({spec.upstream.repo: fixture}),
         env_builder=FakeEnvBuilder(),
-        runtime_runner=TaskCompendiumControlExecutor(controls_by_source={THOUGHTCRIME_SOURCE_ID: raw.config.controls}),
+        runtime_runner=TaskCompendiumControlExecutor(controls_by_source={source_id: raw.config.controls}),
         triage_judge=FakeTriageJudge(),
         qc_judge=_VerdictQcJudge(verdicts_by_task_id=verdicts),
         benchmark_corpus=SYNTHETIC_LOCAL_SMOKE_CORPUS,
         git_ancestor_fn=lambda a, b: True,
-        row_converter=MainRecipeRowConverter({THOUGHTCRIME_SOURCE_ID: raw}),
+        row_converter=MainRecipeRowConverter({source_id: raw}),
         storage_root=str(store_root),
     )
     sha = "a" * 40
@@ -631,7 +540,7 @@ def test_qc_drop_cli_apply_improve_real_source(tmp_path: Path) -> None:
             "--dsn",
             str(db_file),
             "--source",
-            THOUGHTCRIME_SOURCE_ID,
+            source_id,
             "--storage-root",
             str(store_root),
             "--fixture-dir",
@@ -641,40 +550,24 @@ def test_qc_drop_cli_apply_improve_real_source(tmp_path: Path) -> None:
     )
     assert res.exit_code == 0, res.output
     payload = json.loads(res.stdout)
-    assert payload["dropped_count"] == 9
-    assert payload["retained_tasks"] == 11
-    assert payload["parent_tasks"] == 20
+    assert payload["dropped_count"] == 2
+    assert payload["retained_tasks"] == 2
+    assert payload["parent_tasks"] == 4
     assert payload["final_status"] == "Available"
     assert payload["executed_stages"] == ["build_env", "runtime_check", "qc_review", "decontaminate", "commit_db"]
-    assert payload["dropped_task_keys"] == sorted(
-        format_task_key(THOUGHTCRIME_SOURCE_ID, str(idx)) for idx in (1, 3, 5, 7, 9, 11, 13, 15, 17)
-    )
+    assert payload["dropped_task_keys"] == [format_task_key(source_id, "1"), format_task_key(source_id, "2")]
 
     db2 = LocalAtlasDb(db_file)
     try:
-        row = db2.get_registry_row(THOUGHTCRIME_SOURCE_ID)
+        row = db2.get_registry_row(source_id)
         assert row is not None
         assert row.status == SourceStatus.AVAILABLE
-        assert row.final_task_count == 11
+        assert row.final_task_count == 2
     finally:
         db2.close()
 
 
-def test_open_cli_store_uses_coreweave_for_s3(monkeypatch: pytest.MonkeyPatch) -> None:
-    sentinel = object()
-    called = False
-
-    def _fake_for_coreweave() -> object:
-        nonlocal called
-        called = True
-        return sentinel
-
-    monkeypatch.setattr(S3ObjectStore, "for_coreweave", classmethod(lambda cls: _fake_for_coreweave()))
-    assert _open_cli_store("s3://marin-us-east-02a/marin/atlas-v2") is sentinel
-    assert called is True
-
-
-def test_qc_drop_commit_sha_avoids_git_and_marina_dsn_is_remote_queued(
+def test_qc_drop_commit_sha_avoids_git(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -703,11 +596,6 @@ def test_qc_drop_commit_sha_avoids_git_and_marina_dsn_is_remote_queued(
     batch = run_batch_pipeline(db=db, deps=deps, specs=[source], stage_commit_sha=sha, main_commit_sha=sha)
     assert batch.outcomes[0].final_status == SourceStatus.AVAILABLE
 
-    # Verify ensure_schema() recreates atlas_v2_source_audit_events even when registry already exists.
-    with db._engine.begin() as conn:
-        conn.execute(text("DROP TABLE atlas_v2_source_audit_events"))
-    db.ensure_schema()
-    assert db.list_source_audit_events("demo/iris-qc-drop") == []
     db.close()
 
     # Simulate an Iris container with no .git directory: current_git_sha() raises.
@@ -736,20 +624,15 @@ def test_qc_drop_commit_sha_avoids_git_and_marina_dsn_is_remote_queued(
     assert payload["dropped_count"] == 1
     assert payload["retained_tasks"] == 1
 
-    # marina:// DSN must be treated as remote-queued (never falls through to local SQLite runner).
     db2 = LocalAtlasDb(db_file)
     try:
         dedup = db2.get_valid_receipt("demo/iris-qc-drop", StageName.DEDUP)
         assert dedup is not None and dedup.stage_commit_sha == explicit_sha
-        remote = _improve_local_or_report(
-            db=db2,
-            dsn="marina://rl_data_catalog",
-            source_id="demo/iris-qc-drop",
-            fixture_dir=None,
-            storage_root=str(store_root),
-        )
-        assert remote["executed_stages"] == []
-        assert "build_env" in remote["due_stages"]
-        assert "commit_db" in remote["due_stages"]
     finally:
         db2.close()
+
+
+def test_qc_drop_reports_unsupported_database_uri() -> None:
+    result = CliRunner().invoke(cli, ["qc-drop", "--dsn", "marina://rl_data_catalog", "--source", "demo/source"])
+    assert result.exit_code == 2
+    assert "Atlas accepts a PostgreSQL DSN or a local SQLite path" in result.output

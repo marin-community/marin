@@ -23,7 +23,7 @@ from experiments.post_training.atlas_v2.adapters.marina_release import (
     HeadlessPlaywrightSmokeRunner,
     HttpApiProber,
 )
-from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
+from experiments.post_training.atlas_v2.adapters.s3_store import open_object_store
 from experiments.post_training.atlas_v2.adapters.source_specs import (
     convert_rl_data_source,
     current_git_sha,
@@ -38,7 +38,6 @@ from experiments.post_training.atlas_v2.clean_room import (
     verify_clean_room_parity,
 )
 from experiments.post_training.atlas_v2.db import (
-    MARINA_DSN_PREFIX,
     POSTGRES_DSN_PREFIXES,
     AtlasDb,
     LocalAtlasDb,
@@ -95,7 +94,12 @@ from experiments.post_training.atlas_v2.storage import LocalObjectStore, ObjectS
 from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.sources import all_sources
 
-_open_db = open_atlas_db
+
+def _open_db(dsn: str) -> AtlasDb:
+    try:
+        return open_atlas_db(dsn)
+    except ValueError as error:
+        raise click.BadParameter(str(error), param_hint="--dsn") from error
 
 
 def _open_local_clean_room_db(dsn: str) -> LocalAtlasDb:
@@ -135,14 +139,6 @@ def revoke_cmd(dsn: str, source_id: str, stage: str, reason: str) -> None:
             sort_keys=True,
         )
     )
-
-
-def _open_cli_store(storage_root: str) -> ObjectStore:
-    if storage_root.startswith("s3://"):
-        return S3ObjectStore.for_coreweave()
-    if storage_root.startswith("gs://"):
-        return S3ObjectStore()
-    return LocalObjectStore(Path(storage_root))
 
 
 def _build_local_source_deps(
@@ -211,12 +207,12 @@ def _improve_local_or_report(
     storage_root: str,
 ) -> dict[str, Any]:
     """Execute the due improve stages locally (SQLite only) or report them for the next worker pass."""
-    if dsn.startswith((*POSTGRES_DSN_PREFIXES, MARINA_DSN_PREFIX)):
+    if dsn.startswith(POSTGRES_DSN_PREFIXES):
         valid = db.get_valid_receipts(source_id)
         due = [s.value for s in PER_SOURCE_STAGES if s not in valid]
         return {"due_stages": due, "executed_stages": [], "note": "next iris-worker pass re-runs the due stages"}
     with tempfile.TemporaryDirectory() as tmp_dir:
-        store = _open_cli_store(storage_root)
+        store = open_object_store(storage_root)
         deps, spec = _build_local_source_deps(
             source_id=source_id,
             fixture_dir=fixture_dir,
@@ -344,7 +340,7 @@ def qc_drop_cmd(
 ) -> None:
     """Prune known-defective task rows via the selected drop-QC approach and hand off to atlas-improve."""
     db = _open_db(dsn)
-    store = _open_cli_store(storage_root)
+    store = open_object_store(storage_root)
     resolved_sha = commit_sha or current_git_sha()
     result = run_qc_drop(
         db=db,
@@ -426,7 +422,7 @@ def deprecate_cmd(dsn: str, source_id: str, replacement_source_id: str | None, r
 def enrich_overlap_cmd(dsn: str, storage_root: str, exact_threshold: float, jaccard_threshold: float) -> None:
     """Compute cross-source overlap across Available sources and persist duplicate_groups."""
     db = _open_db(dsn)
-    store = _open_cli_store(storage_root)
+    store = open_object_store(storage_root)
     overlaps, members = compute_cross_source_overlap(
         db=db,
         store=store,

@@ -1892,7 +1892,6 @@ class PostgresAtlasDb(SqlAtlasDb):
 
 
 POSTGRES_DSN_PREFIXES: tuple[str, ...] = ("postgresql://", "postgresql+pg8000://", "postgresql+psycopg://")
-MARINA_DSN_PREFIX: str = "marina://"
 
 
 def open_atlas_db(dsn: str) -> AtlasDb:
@@ -1901,8 +1900,11 @@ def open_atlas_db(dsn: str) -> AtlasDb:
         db = PostgresAtlasDb(dsn)
         db.ensure_schema()
         return db
-    path = dsn.removeprefix("sqlite:///") if dsn.startswith("sqlite:///") else dsn
-    return LocalAtlasDb(path)
+    if dsn.startswith("sqlite:///"):
+        return LocalAtlasDb(dsn.removeprefix("sqlite:///"))
+    if "://" in dsn:
+        raise ValueError("Atlas accepts a PostgreSQL DSN or a local SQLite path")
+    return LocalAtlasDb(dsn)
 
 
 def commit_stage_exclusion(

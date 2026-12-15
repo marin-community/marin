@@ -16,8 +16,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from shellbox.image import DockerfileSource, RegistryImage
-from shellbox.machine import Backend
-from taskcompendium.runtime.environment import UnsupportedMachineSpec
+from shellbox.machine import Backend, UnsupportedMachineSpec
 
 from experiments.post_training.atlas_v2.models import ControlMode, TaskSpec
 from experiments.post_training.atlas_v2.stages.build_env import (
@@ -144,8 +143,7 @@ class DaytonaSdkBuildBackend:
                         )
                     finally:
                         await client.delete(sandbox)
-            except (RuntimeError, ValueError, UnsupportedMachineSpec) as exc:
-                # RuntimeError = Daytona BUILD_FAILED/ERROR; ValueError/UnsupportedMachineSpec = shellbox rejection.
+            except (RuntimeError, UnsupportedMachineSpec) as exc:
                 elapsed = max(0.0, self._clock() - t0)
                 return DaytonaBuildOutcome(
                     ok=False,
@@ -285,7 +283,7 @@ class DaytonaSdkStartProber:
                     )
                 finally:
                     await client.delete(sandbox)
-        except (RuntimeError, ValueError, TimeoutError, UnsupportedMachineSpec) as exc:
+        except (RuntimeError, TimeoutError, UnsupportedMachineSpec) as exc:
             elapsed = max(0.0, self._clock() - t0)
             msg = str(exc)
             return BackendStartProbeResult(

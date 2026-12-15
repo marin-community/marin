@@ -5,7 +5,8 @@
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
 from shellbox.context import ShellboxContext
@@ -17,10 +18,11 @@ from taskcompendium.models import (
     Source,
     TextMessage,
     VerifyitGrader,
+    grades_in_process,
+    grades_with_judge,
 )
 from taskcompendium.models import TaskSpec as TaskCompendiumSpec
 from taskcompendium.pipeline.controls import (
-    _empty_submission,
     reference_reply,
     run_controls,
 )
@@ -232,6 +234,7 @@ class TaskCompendiumControlExecutor:
         max_concurrency: int,
     ) -> ControlRunResult:
         _ = (env_output, backend, max_concurrency)
+        controls_tested = 0
         noop_fp = 0
         oracle_attempted = 0
         oracle_passed = 0
@@ -252,31 +255,57 @@ class TaskCompendiumControlExecutor:
                 continue
 
             tc_spec = TaskCompendiumSpec.model_validate(raw_spec)
+            grader = tc_spec.grader
+            judge_task = grades_with_judge(grader)
+            needs_machines = not (
+                isinstance(grader, NoGrader)
+                or grades_in_process(grader)
+                or (judge_task and isinstance(grader, VerifyitGrader))
+            )
+            unavailable = None
+            if judge_task and self._judge_connection is None:
+                unavailable = "Judge controls require a judge connection"
+            elif needs_machines and self._machines is None:
+                unavailable = "Sandbox controls require grading machines"
+            if unavailable is not None:
+                failures.append(ControlFailure(task.task_id, "infra", None, 1, unavailable))
+                continue
+
             source_id = str(task.metadata.get("source_id") or "")
             controls = self._controls_by_source.get(source_id) or Controls(
                 golden=reference_reply if task.reference_solution is not None else None,
-                negative=_empty_submission,
             )
-
-            report = run_controls(
+            run_control = partial(
+                run_controls,
                 tc_spec,
-                controls=controls,
                 machines=self._machines,
                 judge_connection=self._judge_connection,
             )
-            for check in report.checks:
-                if check.status == CheckStatus.INFRA_ERROR:
+            checks = list(run_control(controls=replace(controls, golden=None)).checks)
+            if control_mode == ControlMode.NOOP_AND_ORACLE and controls.golden is not None:
+                if (golden := controls.golden(tc_spec)) is not None:
+                    checks.extend(
+                        run_control(
+                            controls=Controls(
+                                golden=lambda _, submission=golden: submission, memory_mb=controls.memory_mb
+                            )
+                        ).checks
+                    )
+
+            for check in checks:
+                if check.status in (CheckStatus.INFRA_ERROR, CheckStatus.UNSUPPORTED, CheckStatus.SKIPPED):
                     failures.append(
                         ControlFailure(
                             task_id=task.task_id,
                             control_kind="infra",
                             reward=None,
                             exit_code=1,
-                            stderr=check.detail or f"{check.check} infra_error",
+                            stderr=check.detail or f"{check.check} {check.status.value}",
                         )
                     )
                     continue
-                if check.check == "negative":
+                if check.check in ("negative", "empty"):
+                    controls_tested += 1
                     if check.status in REJECTING_CHECK_STATUSES:
                         noop_fp += 1
                         failures.append(
@@ -288,9 +317,7 @@ class TaskCompendiumControlExecutor:
                                 stderr=check.detail or "negative control failed",
                             )
                         )
-                elif check.check == "golden" and control_mode == ControlMode.NOOP_AND_ORACLE:
-                    if check.status == CheckStatus.SKIPPED:
-                        continue
+                elif check.check == "golden":
                     oracle_attempted += 1
                     if check.status == CheckStatus.PASS:
                         oracle_passed += 1
@@ -307,7 +334,7 @@ class TaskCompendiumControlExecutor:
 
         oracle_pass_rate = (oracle_passed / oracle_attempted) if oracle_attempted > 0 else None
         return ControlRunResult(
-            controls_tested=len(tasks),
+            controls_tested=controls_tested,
             noop_false_positives=noop_fp,
             oracle_tested=oracle_attempted,
             oracle_pass_rate=oracle_pass_rate,
