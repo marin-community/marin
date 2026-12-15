@@ -192,8 +192,12 @@ dialog::backdrop { background: var(--backdrop); }
 .eval-points.eval-hollow { fill: var(--surface) !important; }
 .step-run-picker summary { width: fit-content; cursor: pointer; }
 .step-run-choices { display: grid; gap: var(--s1); max-height: 17rem; overflow: auto; padding: var(--s2); }
+.step-run-choice { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s2); }
+.step-run-choice a { white-space: nowrap; }
 .step-run-choices label { display: flex; align-items: baseline; gap: var(--s2); }
-.step-run-toggle { white-space: normal; text-align: left; }
+.step-run-toggle { height: auto; min-height: var(--control); padding-block: var(--s1); white-space: normal; text-align: left; }
+.step-run-toggle[aria-pressed="true"] { background: var(--surface-2); border-color: var(--border); color: var(--text); }
+.step-run-toggle:hover { border-color: var(--series-color); }
 .step-run-toggle .chip { margin-left: var(--s2); }
 .eval-series .eval-final { --series-color: var(--series-branch); }
 .eval-series .actions .eval-final { color: var(--series-branch); }

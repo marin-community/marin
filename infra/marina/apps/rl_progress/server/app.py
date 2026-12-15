@@ -40,7 +40,6 @@ _RETAINED_FIELDS = (
     "is_control",
     "evaluation_data_identity",
     "native_run_id",
-    "hublot_url",
     "base_commit",
     "base_preset_version",
     "launch_config",

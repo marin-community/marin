@@ -440,6 +440,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
         row["launch_config"] = {"skyrl": {"trainer": {"max_steps": steps, "seed": 1, "fixture_flag": "true"}}}
     branch = attempt("branch-at-first-preset", 5, 0.55) | {
         "branch": "experiment",
+        "iris_job_id": "/runner/branch-at-first-preset/train",
         "is_control": False,
         "commit": "d" * 40,
         "base_preset_version": controls[0]["preset_version"],
@@ -721,7 +722,7 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     candidate_row = page.locator(f'tr[data-run-id="{branch["run_id"]}"]')
     expect(candidate_row).to_contain_text("1.9 GiB")
     expect(page.locator("#attempts tr").first).to_have_attribute("data-run-id", branch["run_id"])
-    hublot_parameters = {"run": branch.get("native_run_id") or branch["iris_job_id"], "date": branch["started_at"][:10]}
+    hublot_parameters = {"run": branch["iris_job_id"], "date": branch["started_at"][:10]}
     expect(candidate_row.get_by_role("link", name="Rollouts")).to_have_attribute(
         "href", "https://marina.oa.dev/hublot/?" + urlencode(hublot_parameters | {"view": "rollouts"})
     )
@@ -816,16 +817,16 @@ def test_step_axis_selects_and_names_independent_runs(journey: Journey) -> None:
             "started_at": f"2026-11-0{index}T00:00:00Z",
             "completed_at": f"2026-11-0{index}T01:00:00Z",
             "evals": [
-                EvalPoint(suite="eval_lite", metric="family_mean", step=step, value=index / 10 + step / 100).model_dump(
-                    mode="json"
-                )
+                EvalPoint(
+                    suite="eval_lite_100", metric="family_mean", step=step, value=index / 10 + step / 100
+                ).model_dump(mode="json")
                 for step in (1, 2)
             ],
         }
         assert page.request.post(api, data=row).ok
     page.goto(f"{journey.origin}/a/{APPLET_ID}/#axis=step&p=snowball%2Fspeed-long", wait_until="domcontentloaded")
     view = page.locator("#progress-charts")
-    expect(view.get_by_role("heading", name="Evaluation score by training step · 3 of 4 runs")).to_be_visible()
+    expect(view.get_by_role("heading", name="EvalLite 100 · family mean by training step · 3 of 4 runs")).to_be_visible()
     assert view.locator("[data-step-run]").evaluate_all(
         "groups => groups.map(group => group.getAttribute('aria-label'))"
     ) == [
@@ -852,16 +853,16 @@ def test_step_axis_selects_and_names_independent_runs(journey: Journey) -> None:
         "training-2",
         "training-1",
     ]
-    first_line = chart_lines.first
+    first_line = chart_lines.nth(1)
     first_line.scroll_into_view_if_needed()
     x, y = first_line.evaluate(
         "line => { const p = line.getPointAtLength(0).matrixTransform(line.getScreenCTM()); return [p.x, p.y] }"
     )
     page.mouse.move(x + 1, y)
-    expect(page.get_by_role("tooltip")).to_contain_text("training-4 · Step 1")
+    expect(page.get_by_role("tooltip")).to_contain_text("training-2 · Step 1")
     journey.shoot("step-axis-named-runs")
     page.mouse.click(x + 1, y)
-    expect(page.locator("#logical-run").get_by_role("heading", name="training-4", exact=True)).to_be_visible()
+    expect(page.locator("#logical-run").get_by_role("heading", name="training-2", exact=True)).to_be_visible()
 
 
 def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: Journey) -> None:

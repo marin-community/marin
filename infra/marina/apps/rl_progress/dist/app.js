@@ -101,7 +101,8 @@ function changeRoute(values, params = hashParams()) {
   }
   return params;
 }
-const viewRoute = (view, preset = hashParams().get('p')) => '#' + changeRoute({ view, p: preset, run: null, attempt: null });
+const viewRoute = (view, preset = hashParams().get('p')) => '#' + changeRoute({ view, p: preset, run: null, attempt: null,
+  ...(preset !== hashParams().get('p') && { step_run: null }) });
 const route = (run, state = hashParams()) => `#${attemptParams(run)}&` + changeRoute({
   view: activeView === 'run' ? 'runs' : state.get('view') ?? activeView, run: null, attempt: null,
 }, new URLSearchParams(state));
@@ -177,6 +178,7 @@ function attemptLinks(run, { detail = false, config } = {}) {
     if (Number.isFinite(started)) query.set('date', new Date(started).toISOString().slice(0, 10));
     link('Hublot', `${HUBLOT}?${query}`);
     if (run.diagnostics?.rollout_archive) {
+      if (irisJob) query.set('run', irisJob);
       query.set('view', 'rollouts');
       link('Rollouts', `${HUBLOT}?${query}`);
     }
@@ -533,8 +535,10 @@ function renderPlots(history) {
   $('control-branch-label').hidden = axis === 'step' || branch.options.length < 2;
   const selected = controls.get(branch.value) ?? [];
   const stepRunKeys = params.getAll('step_run');
+  const selectedStepRuns = new Set(stepRunKeys.map((key) => chains?.find((chain) => attemptKey(chain[0]) === key)
+    ?? chains?.find((chain) => chain.some((attempt) => attemptKey(attempt) === key))));
   const stepRuns = chains?.map((chain, index) => ({ chain, index, key: attemptKey(chain[0]),
-    selected: stepRunKeys.length ? stepRunKeys.includes(attemptKey(chain[0])) : index < 3 }));
+    selected: stepRunKeys.length ? selectedStepRuns.has(chain) : index < 3 }));
   function toggleStepRun(key) {
     const next = stepRuns.filter((run) => run.selected !== (run.key === key)).map((run) => run.key);
     params.delete('step_run');

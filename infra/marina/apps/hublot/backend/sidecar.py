@@ -13,9 +13,11 @@ warning and leaves the page unavailable; the sidecar never signals the run.
 import argparse
 import logging
 import os
+import socket
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 from urllib.parse import urlencode
@@ -67,8 +69,13 @@ class WebBuild:
         self._command = command
         self.state = BuildState.BUILDING
 
-    def start(self) -> None:
-        threading.Thread(target=self._run, name="hublot-web-build", daemon=True).start()
+    def start(self, on_ready: Callable[[], None] | None = None) -> None:
+        def build() -> None:
+            self._run()
+            if self.state is BuildState.READY and on_ready is not None:
+                on_ready()
+
+        threading.Thread(target=build, name="hublot-web-build", daemon=True).start()
 
     def _run(self) -> None:
         try:
@@ -140,9 +147,6 @@ def main() -> None:
         parser.error("--run-id and --attempt-id must be supplied together")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
-    build = WebBuild(APP_DIR)
-    build.start()
-
     ctx = iris_ctx()
     job_info = get_job_info()
     assert job_info is not None and job_info.attempt_uid, "the Hublot sidecar runs inside an Iris task attempt"
@@ -154,30 +158,48 @@ def main() -> None:
     # The run's entry point shares this task, so the run's execution is this task attempt.
     job = job_info.job_id.to_wire()
     execution = Execution(job_info.worker_region or "local", f"iris:{job_info.attempt_uid}", job)
-    run_archive = RunArchive(execution, StoragePath(arguments.archive), int(time.time() * 1000), arguments.run_id)
+    run_archive = RunArchive(
+        execution, StoragePath(arguments.archive), int(time.time() * 1000), arguments.run_id, arguments.attempt_id
+    )
     api = hublot_api(connect, finelog_key=LOG_SERVER_ENDPOINT_NAME, run_archive=run_archive)
     port = allocate_tcp_port(job_info.ports.get(arguments.endpoint, 0))
     address = f"http://{job_info.advertise_host}:{port}"
-    endpoint_id = ctx.registry.register(arguments.endpoint, address, {"job_id": job})
     url = sidecar_url(job_info.job_id, arguments.endpoint)
-    logger.info("Hublot for %s registered at %s", execution.uid, url)
-    try:
+    ready_lock = threading.Lock()
+    serving = True
+    published = False
+
+    def record_endpoint(value: str | None) -> None:
+        nonlocal published
         if arguments.attempt_id is not None:
             try:
                 write_attempt(
                     str(run_archive.root.parent),
-                    AttemptRecord(run_id=arguments.run_id, attempt_id=arguments.attempt_id, hublot_url=url),
+                    AttemptRecord(run_id=arguments.run_id, attempt_id=arguments.attempt_id, hublot_url=value),
                 )
+                published = value is not None
             except Exception:
-                logger.warning("Could not record Hublot URL for %s", arguments.attempt_id, exc_info=True)
-        uvicorn.run(
-            sidecar_app(api, build, run=job),
-            host=os.environ.get("IRIS_BIND_HOST", "0.0.0.0"),
-            port=port,
-            log_level="warning",
-        )
-    finally:
-        ctx.registry.unregister(endpoint_id)
+                logger.warning("Could not update Hublot URL for %s", arguments.attempt_id, exc_info=True)
+
+    def publish_ready() -> None:
+        with ready_lock:
+            if serving:
+                record_endpoint(url)
+
+    build = WebBuild(APP_DIR)
+    with socket.create_server((os.environ.get("IRIS_BIND_HOST", "0.0.0.0"), port)) as listener:
+        endpoint_id = ctx.registry.register(arguments.endpoint, address, {"job_id": job})
+        logger.info("Hublot for %s registered at %s", execution.uid, url)
+        try:
+            build.start(publish_ready)
+            config = uvicorn.Config(sidecar_app(api, build, run=job), log_level="warning")
+            uvicorn.Server(config).run(sockets=[listener])
+        finally:
+            with ready_lock:
+                serving = False
+                if published:
+                    record_endpoint(None)
+            ctx.registry.unregister(endpoint_id)
 
 
 if __name__ == "__main__":

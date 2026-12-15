@@ -405,7 +405,10 @@ def build_record(
         if terminal
         else _TerminalMeasurements(compute=_attempt_compute(attempt, metrics))
     )
-    measured.diagnostics.rollout_archive = _has_saved_rollouts(launch.export_root, attempt)
+    try:
+        measured.diagnostics.rollout_archive = _has_saved_rollouts(launch.export_root, attempt)
+    except OSError:
+        evidence.append("Saved rollout archive could not be read.")
     evals = list(measured.evaluations)
     if not terminal and attempt.metrics_started_at and (launch.validation_data or launch.evaluation_data):
         try:

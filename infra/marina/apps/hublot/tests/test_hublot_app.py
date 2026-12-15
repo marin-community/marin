@@ -481,17 +481,21 @@ def test_rollouts_without_catalog_or_startup_record_are_unavailable(api: TestCli
 def test_run_archive_serves_only_its_own_execution_without_finelog(archive_storage: SimulatedS3) -> None:
     other = "iris:other-execution"
     execution = queries.Execution("fixture", "iris:fixture", JOB)
-    owned = app.RunArchive(execution, StoragePath(ARCHIVE), RUN_END)
+    owned = app.RunArchive(execution, StoragePath(ARCHIVE), RUN_END, attempt_id="train")
     sidecar = app.hublot_api(lambda _: LogClient.connect("http://127.0.0.1:1"), finelog_key="sidecar", run_archive=owned)
 
     with TestClient(sidecar) as client:
         assert client.get("/run", params={"run": JOB}).json()["run"]["id"] == execution.link_id
-        assert rollout_page(client)["total"] == 28
+        assert rollout_page(client)["total"] == 27
+        assert client.get("/rollout", params={"run": JOB, "attempt": "eval", "rollout": "shared"}).status_code == 404
         assert client.get("/rollouts", params={"run": other}).status_code == 404
         assert client.get("/rollouts", params={"run": f"fixture@{other}@{JOB}"}).status_code == 404
         assert client.get("/rollouts", params={"run": "other-run"}).status_code == 404
         detail = client.get("/rollout", params={"run": other, "attempt": "train", "rollout": "rollout-1"})
         assert detail.status_code == 404
+        foreign = {"run": f"fixture@{other}@{JOB}", "from": str(RUN_END - 10000), "to": str(RUN_END)}
+        for route in ("/window", "/samples"):
+            assert client.get(route, params=foreign).status_code == 404
 
 
 def test_rollout_detail_uses_the_snapshot_shown_in_the_table(

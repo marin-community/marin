@@ -326,6 +326,9 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
     cache, published = {}, {}
     score_root = checkpoint_scores_path(str(root))
     native_run_id = read_stored_skyrl_attempts(str(root))[1]["live"].run_id
+    endpoint = "https://iris.oa.dev/proxy/runner.watcher.hublot/"
+    native_link = AttemptRecord(run_id=native_run_id, attempt_id="live", hublot_url=endpoint)
+    write_attempt(str(root / "exports"), native_link)
     (root / "checkpoint-scores" / "live").mkdir(parents=True)
     write_json(root / "checkpoint-scores/live/0.json", dict(attempt_id="live", step=0, status="incomplete", scores={}))
     lite = tuple(MINI_LITE_EVALUATIONS)
@@ -433,7 +436,9 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
 
     receipt(1, outage=True)
     publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
-    first = marina.by_attempt("live").evals
+    live_record = marina.by_attempt("live")
+    assert live_record.hublot_url == endpoint
+    first = live_record.evals
     assert any(point.step == 0 and point.value is None for point in first)
     partial = next(point for point in first if point.step == 1 and point.benchmark is None)
     assert (partial.value, partial.n_scored, partial.n_expected, partial.complete) == (None, 15, 16, False)
@@ -458,11 +463,14 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
             raise OSError("temporary evaluation record read failure")
         return read_record(path)
 
+    write_attempt(str(root / "exports"), native_link.model_copy(update={"hublot_url": None}))
     with monkeypatch.context() as reader:
         reader.setattr("experiments.post_training.rl_eval_points.read_record", read_one)
         publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
     assert len(marina.history) == 2
-    live = marina.by_attempt("live").evals
+    live_record = marina.by_attempt("live")
+    assert live_record.hublot_url is None
+    live = live_record.evals
     second = next(point for point in live if point.step == 2 and point.benchmark is None)
     native = json.loads((root / "checkpoint-scores/live/2.json").read_text())
     assert (second.value, second.complete) == (native["pooled_score"], True)

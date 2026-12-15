@@ -226,7 +226,10 @@ function stepRunControls(options) {
     checkbox.checked = run.selected;
     checkbox.onchange = () => options.toggleStepRun(run.key);
     label.append(checkbox, element('span', text), statusLabel(head));
-    choices.append(label);
+    const link = element('a', 'Open run', { href: options.runLink(head), 'aria-label': `Open ${head.label}` });
+    const choice = element('div', null, { class: 'step-run-choice' });
+    choice.append(label, link);
+    choices.append(choice);
     if (!run.selected) continue;
     const button = element('button', text, { class: 'eval-key step-run-toggle', 'aria-pressed': 'true',
       style: `--series-color: ${stepColor(run.index)}` });
@@ -277,8 +280,9 @@ export function drawSeries(container, chains, options = {}) {
     const summary = primary.flatMap(({ points }) => points.filter(pooled));
     const displayed = segments.flatMap(({ points }) => points.filter((point) => !point.abandoned && Number.isFinite(point.x)));
     const updates = primary.flatMap(({ training }) => training);
-    const heading = options.stepRuns && element('h3', `${displayed.length && displayed.every((point) => miniName(point)?.startsWith('Mini-lite'))
-      ? 'Mini-lite score' : 'Evaluation score'} by training step · ${chains.length} of ${options.stepRuns.length} runs`);
+    const labels = new Set(options.stepRuns ? displayed.map(chartLabel) : []);
+    const metric = labels.size === 1 ? labels.values().next().value : 'Evaluation score';
+    const heading = options.stepRuns && element('h3', `${metric} by training step · ${chains.length} of ${options.stepRuns.length} runs`);
     if (options.expanded) tiles.replaceChildren(...runTiles(primary, summary));
     if (!displayed.length && !updates.length) {
       figures.replaceChildren(...(heading ? [heading] : []), element('p', 'No evaluation scores recorded for this axis.', { class: 'note' }));
