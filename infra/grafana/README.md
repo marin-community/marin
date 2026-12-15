@@ -879,7 +879,9 @@ To deploy:
 
 0. Make sure that the manifest has the audience of the Grafana Access application
    in `CF_ACCESS_AUDIENCE` (see [Sign-in](#sign-in)). With the placeholder, the pod
-   does not start.
+   does not start. While `grafana.oa.dev` has no DNS record, nobody can sign in
+   after this deploy, so deploy and turn on the DNS switch for `grafana.oa.dev`
+   in one session.
 
 1. Make sure that OpenBao has the 2 required secrets. Without them, the new pod
    cannot start, and `strategy: Recreate` stops the old pod first.
@@ -952,10 +954,8 @@ either is missing or malformed.
 | `CF_ACCESS_AUDIENCE` | 64 hex characters | `pulumi -C infra/control-plane stack output grafanaAccessAud --stack cw-us-east-02a` |
 
 There is no other way in. A port-forward without a token gets no session: the
-API answers 401, and only `/api/health` works. Between the deploy of this sign-in and the DNS switch for
-`grafana.oa.dev`, nobody can sign in, so do both in one session. After the switch,
-people open `grafana.oa.dev`. A Cloudflare service token cannot sign in: its token
-has no email claim. Nothing in this repository calls Grafana's HTTP API without a
+API answers 401, and only `/api/health` works. People open `grafana.oa.dev`. A
+Cloudflare service token cannot sign in: its token has no email claim. Nothing in this repository calls Grafana's HTTP API without a
 person's token.
 
 The pod fetches the signing keys from the team domain, so that name is on the
