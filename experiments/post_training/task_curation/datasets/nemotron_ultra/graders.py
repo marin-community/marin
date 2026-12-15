@@ -562,7 +562,7 @@ def _optional_choice_decoration(request: BlendRequest) -> BlendRequest:
     template = request.contract.get("template_metadata")
     if not isinstance(template, dict):
         return request
-    pattern = template.get("output_regex")
+    pattern = template.get(MCQA_OUTPUT_REGEX)
     match = DECORATED_CHOICE.fullmatch(pattern) if isinstance(pattern, str) else None
     if match is None:
         return request
@@ -572,14 +572,13 @@ def _optional_choice_decoration(request: BlendRequest) -> BlendRequest:
         f"{match['label']}(?:{match['opening']}{match['opening_space']})?{match['letter']}{STANDALONE_LETTER}"
         f"{match['closing_space']}{match['closing']}?"
     )
-    change = NormalizationChange(
-        field="template_metadata.output_regex",
+    return _record_mcqa_regex_change(
+        request,
+        template,
+        pattern,
+        relaxed,
         reason="Accept the labeled choice letter without its decoration when no word follows it on its line",
-        original=pattern,
-        replacement=relaxed,
     )
-    contract = {**request.contract, "template_metadata": {**template, "output_regex": relaxed}}
-    return replace(request, contract=contract, changes=(*request.changes, change))
 
 
 def _shown_answer_slot(request: BlendRequest) -> BlendRequest:
