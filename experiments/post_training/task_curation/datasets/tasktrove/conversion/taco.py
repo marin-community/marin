@@ -14,6 +14,10 @@ definition — ``class Solution: def foo(self, ...)`` or a top-level ``def foo(.
 that reads stdin or prints a result. The old grader ran those against stdin fixtures anyway, so
 their stdout was always empty; they cannot be graded by ``stdio`` and are rejected rather than
 converted.
+
+The token compare accepts one stored output per case, so the converter also rejects prompts that
+allow several outputs, prompt examples the grader would fail, and tasks with too few hidden cases
+(``stdio_answer_checks``).
 """
 
 import re
@@ -31,6 +35,10 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.resul
     ConvertedTask,
     ConvertStatus,
     Rejected,
+)
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_answer_checks import (
+    answer_check_rejection,
+    stdio_cases,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio_cases import (
     SOLUTION_COMMAND,
@@ -82,9 +90,13 @@ def convert_taco(task: TaskFiles) -> ConvertedTask | Rejected:
     if rejection is not None:
         return rejection
     compare, float_tolerance = comparison_from_instruction(instruction, Compare.TOKENS)
+    spec = StdioSpec(command=SOLUTION_COMMAND, compare=compare, float_tolerance=float_tolerance)
+    rejection = answer_check_rejection(instruction, stdio_cases(cases), spec)
+    if rejection is not None:
+        return rejection
     return ConvertedTask(
         instruction=instruction,
-        spec=StdioSpec(command=SOLUTION_COMMAND, compare=compare, float_tolerance=float_tolerance),
+        spec=spec,
         dockerfile=task.text(DOCKERFILE),
         tags=("code", "competitive-programming", "stdio", "taco"),
         language="python",

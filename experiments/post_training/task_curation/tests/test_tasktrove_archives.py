@@ -93,10 +93,18 @@ def test_archive_solution_files_are_the_oracle_when_the_converter_supplies_none(
     assert converted.solution_files == {SOLVE_SH: ARCHIVE_ORACLE, "solution/solution.py": SUM_SOLUTION}
 
 
+def taco_cases(count: int) -> dict[str, bytes]:
+    """``count`` hidden sum cases in taco's ``tests/inputs`` / ``tests/outputs`` layout."""
+    files = {}
+    for n in range(count):
+        files[f"tests/inputs/input_{n}.txt"] = f"{n} {10 * n}\n".encode()
+        files[f"tests/outputs/output_{n}.txt"] = f"{11 * n}\n".encode()
+    return files
+
+
 def test_converter_oracle_replaces_the_archive_oracle():
     files = {
-        "tests/inputs/input_0.txt": b"10 20\n",
-        "tests/outputs/output_0.txt": b"30\n",
+        **taco_cases(5),
         SOLVE_SH: b"#!/bin/bash\nexit 1\n",
         "solution/solution.py": SUM_SOLUTION,
     }
@@ -210,3 +218,37 @@ def test_a_conversion_lowers_the_archive_environment():
     # The fixture installs nothing; a recipe's RUN steps become setup commands, covered
     # by the lowering tests in test_environment_fidelity.
     assert requirements.setup_commands == ()
+
+
+@pytest.mark.parametrize(
+    "prompt, count, kind, reason",
+    [
+        (SUM_PROMPT, 4, ImportFailureKind.SOURCE_DEFECT, "too_few_cases"),
+        (
+            SUM_PROMPT + b" If there are several answers, print any of them.",
+            5,
+            ImportFailureKind.UNSUPPORTED,
+            "multi_answer",
+        ),
+        (
+            SUM_PROMPT + b"\n\n**Input:**\n```\n1 10\n```\n\n**Output:**\n```\n12\n```\n",
+            5,
+            ImportFailureKind.SOURCE_DEFECT,
+            "sample_mismatch",
+        ),
+    ],
+)
+def test_taco_rejects_prompts_its_token_compare_cannot_grade(prompt, count, kind, reason):
+    files = {INSTRUCTION: prompt, **taco_cases(count), "solution/solution.py": SUM_SOLUTION}
+
+    rejection = archive_conversion(archive_data(files), convert_taco)
+
+    assert isinstance(rejection, ImportRejection)
+    assert (rejection.kind, rejection.reason) == (kind, reason)
+
+
+def test_taco_with_five_hidden_cases_and_a_matching_example_converts():
+    prompt = SUM_PROMPT + b"\n\n**Input:**\n```\n1 10\n```\n\n**Output:**\n```\n11\n```\n"
+    files = {INSTRUCTION: prompt, **taco_cases(5), "solution/solution.py": SUM_SOLUTION}
+
+    assert isinstance(archive_conversion(archive_data(files), convert_taco), ConvertedTask)

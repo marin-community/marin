@@ -62,6 +62,11 @@ DOCKERFILE = b"FROM python:3.12-slim\nWORKDIR /app\n"
 SUM_PROMPT = "Read two integers from stdin and print their sum. Write your program to `/app/solution.py`."
 SUM_SOLUTION = b"a, b = map(int, input().split())\nprint(a + b)\n"
 SUM_CASES = {"inputs": ["3 4\n", "-5 3\n"], "outputs": ["7\n", "-2\n"]}
+# taco rejects tasks with fewer than five hidden cases.
+TACO_SUM_CASES = {
+    "inputs": ["3 4\n", "-5 3\n", "0 0\n", "10 20\n", "7 -7\n"],
+    "outputs": ["7\n", "-2\n", "0\n", "30\n", "0\n"],
+}
 NAME_SCHEMA = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
 SEED_SCRIPT = b"mkdir -p /workspace && printf 'x' > /workspace/notes.txt\n"
 STRUCTURED_PROMPT = (
@@ -125,7 +130,8 @@ ROWS: dict[str, dict] = {
     "tasktrove-codeforces": {"path": "codenet", "task_binary": CODENET},
     "tasktrove-competitive_coding": archive(SUM_PROMPT, {"tests/verifier_data.json": json.dumps(SUM_CASES).encode()}),
     "tasktrove-taco": archive(
-        SUM_PROMPT, {**stdio_dirs(SUM_CASES["inputs"], SUM_CASES["outputs"]), "solution/solution.py": SUM_SOLUTION}
+        SUM_PROMPT,
+        {**stdio_dirs(TACO_SUM_CASES["inputs"], TACO_SUM_CASES["outputs"]), "solution/solution.py": SUM_SOLUTION},
     ),
     "tasktrove-nl2bash": nl2bash_row({"expected_output": "notes.txt\n"}),
     "tasktrove-e2egit": python_row(),
@@ -400,8 +406,8 @@ def test_structured_outputs_invalid_format_scores_zero_before_grounding(tmp_path
 
 
 @pytest.mark.parametrize("name", ["code_contests", "taco"])
-def test_source_stdio_keeps_shared_recipe_and_grades_single_hidden_case(name, tmp_path):
-    cases = {"inputs": ["3 4\n"], "outputs": ["7\n"]}
+def test_source_stdio_keeps_shared_recipe_and_grades_hidden_cases(name, tmp_path):
+    cases = {"inputs": ["3 4\n"], "outputs": ["7\n"]} if name == "code_contests" else TACO_SUM_CASES
     data = (
         {"tests/test_data.json": json.dumps(cases).encode()}
         if name == "code_contests"

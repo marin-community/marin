@@ -280,7 +280,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             "laion__exp_rpt_taco-v2",
             convert_taco_task,
             TACO_RUBRIC,
-            version="2",
+            # Version 3 is the unchecked atlas-env-audit cohort; 4 adds the answer checks.
+            version="4",
             grader=None,
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -292,8 +293,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 family="stdin-stdout",
                 tags=("agentic", "multi-turn", "language:python"),
                 notes=(
-                    "Hidden cases plus oracle. Filter to tasks with at least 5 cases and add tolerance-"
-                    "aware compare where the prompt promises one."
+                    "Hidden cases plus oracle. The converter keeps tasks with at least 5 cases, uses a float "
+                    "compare where the prompt promises a tolerance, and rejects prompts that accept several "
+                    "outputs or whose examples the grader would fail."
                 ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),
