@@ -33,6 +33,8 @@ from experiments.evaluation.benchmarks.agentic import (
     OT_TBLITE,
     OT_TBLITE_3TRIAL,
     OT_TBLITE_SYMPY_REVISION,
+    PHPSPREADSHEET_4313_PACKAGE,
+    PHPSPREADSHEET_4313_TEST_BASE,
     SWEBENCH_APPLY,
     SWEBENCH_COLLECT,
     SWEBENCH_ENVIRONMENT,
@@ -82,6 +84,16 @@ def write_package(directory: Path, config: str) -> None:
     (directory / "instruction.md").write_text(f"Solve {directory.name}.\n")
     (directory / "tests" / "test.sh").write_text("echo 1 > /logs/verifier/reward.txt\n")
     (directory / "tests" / "test.sh").chmod(0o775)
+
+
+def run_git(workspace, *args):
+    return subprocess.run(["git", "-C", str(workspace), *args], check=True, capture_output=True)
+
+
+def commit_verifier_fixture(workspace):
+    run_git(workspace, "init", "-q")
+    run_git(workspace, "add", "-A")
+    run_git(workspace, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
 
 
 def test_package_archives_depend_only_on_names_contents_and_the_executable_bit(tmp_path):
@@ -218,6 +230,79 @@ def test_a_harbor_repository_publishes_one_agent_item_per_package(tmp_path, loca
     assert isinstance(case.task.grader, ScriptGrader) and case.task.grader.placement == AgentMachine()
 
 
+@pytest.mark.parametrize("canonical_patch_applies", [True, False])
+def test_phpspreadsheet_verifier_restores_only_the_canonical_test_paths(tmp_path, canonical_patch_applies):
+    package = tmp_path / PHPSPREADSHEET_4313_PACKAGE
+    write_package(package, SWEBENCH_ENVIRONMENT)
+    (package / "environment").mkdir()
+    (package / "environment" / "Dockerfile").write_text(f"FROM {IMAGE}\nRUN mkdir -p /logs\n")
+    verifier = tmp_path / "verifier"
+    verifier.mkdir()
+    reader = Path("tests/PhpSpreadsheetTests/Reader/Ods/FormulaTranslatorTest.php")
+    writer = Path("tests/PhpSpreadsheetTests/Writer/Ods/AutoFilterTest.php")
+    for path in (reader, writer):
+        (verifier / path).parent.mkdir(parents=True)
+    (verifier / writer).write_text("original writer test\n")
+    (verifier / "production.php").write_text("before\n")
+
+    commit_verifier_fixture(verifier)
+    base = run_git(verifier, "rev-parse", "HEAD").stdout.decode().strip()
+    agent = tmp_path / "agent"
+    shutil.copytree(verifier, agent)
+    (agent / reader).write_text("solution's reader test\n")
+    (agent / writer).write_text("solution's writer test\n")
+    (agent / "production.php").write_text("fixed\n")
+    run_git(agent, "add", "-A")
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    (artifacts / "model.patch").write_bytes(run_git(agent, "diff", "--cached", "--binary").stdout)
+
+    test_script = package / "tests" / "test.sh"
+    expected_writer = "original writer test" if canonical_patch_applies else "wrong base"
+    test_script.write_text(
+        f"""set -uo pipefail
+LOG_FILE=$(mktemp)
+exec > >(tee "$LOG_FILE") 2>&1
+git checkout {PHPSPREADSHEET_4313_TEST_BASE} {writer}
+git apply --verbose --reject - <<'EOF_114329324912'
+diff --git a/{reader} b/{reader}
+new file mode 100644
+--- /dev/null
++++ b/{reader}
+@@ -0,0 +1 @@
++canonical reader
+diff --git a/{writer} b/{writer}
+--- a/{writer}
++++ b/{writer}
+@@ -1 +1 @@
+-{expected_writer}
++canonical writer
+EOF_114329324912
+touch verifier-ran
+"""
+    )
+    edit_package(package, SWEBENCH_MULTILINGUAL.edits)
+    localized = (
+        test_script.read_text()
+        .replace(PHPSPREADSHEET_4313_TEST_BASE, base)
+        .replace(SWEBENCH_WORKSPACE, str(verifier))
+        .replace(ARTIFACTS, str(artifacts))
+    )
+    result = subprocess.run(["bash", "-c", localized], cwd=verifier, capture_output=True)
+
+    assert (verifier / "production.php").read_text() == "fixed\n"
+    if canonical_patch_applies:
+        assert result.returncode == 0, result.stderr
+        assert (verifier / "verifier-ran").exists()
+        assert (verifier / reader).read_text() == "canonical reader\n"
+        assert (verifier / writer).read_text() == "canonical writer\n"
+    else:
+        assert result.returncode == 1
+        assert not (verifier / "verifier-ran").exists()
+        assert not (verifier / reader).exists()
+        assert (verifier / writer).read_text() == "original writer test\n"
+
+
 def test_swebench_multilingual_agents_work_offline_and_their_patch_grades_on_a_networked_machine(
     tmp_path, local_graph, monkeypatch
 ):
@@ -269,20 +354,15 @@ def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new
     image = tmp_path / "image"
     image.mkdir()
 
-    def git(directory, *args):
-        subprocess.run(["git", "-C", str(directory), *args], check=True, capture_output=True)
-
-    git(image, "init", "-q")
     (image / "tracked.txt").write_text("a\n")
     (image / "deleted.txt").write_text("gone\n")
-    git(image, "add", "-A")
-    git(image, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+    commit_verifier_fixture(image)
     (image / "built.txt").write_text("left untracked by the image\n")
     # The image build records the workspace, untracked files included, as a git tree.
-    git(image, "add", "-A")
-    tree = subprocess.run(["git", "-C", str(image), "write-tree"], check=True, capture_output=True, text=True)
-    git(image, "reset", "-q")
-    (tmp_path / "tree").write_text(tree.stdout)
+    run_git(image, "add", "-A")
+    tree = run_git(image, "write-tree")
+    run_git(image, "reset", "-q")
+    (tmp_path / "tree").write_bytes(tree.stdout)
     agent, verifier = tmp_path / "agent", tmp_path / "verifier"
     shutil.copytree(image, agent)
     shutil.copytree(image, verifier)
@@ -290,7 +370,7 @@ def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new
     (agent / "deleted.txt").unlink()
     (agent / "built.txt").write_text("changed\n")
     (agent / "new file.bin").write_bytes(bytes(range(256)) * 16)
-    git(agent, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "the agent commits")
+    run_git(agent, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "the agent commits")
     (agent / "core").write_bytes(b"\0" * (PATCH_LARGE_FILE_BYTES + 1))
 
     def run_in(workspace, script):
