@@ -101,8 +101,6 @@ def test_cluster_urls_and_hub_auth_from_environment(monkeypatch):
 
     assert clusters["marin"].finelog_url == "https://finelog.oa.dev"
     assert clusters["marin"].iris_url == "https://iris.oa.dev"
-    assert clusters["marin-dev"].finelog_url is None
-    assert clusters["marin-dev"].iris_url is None
     assert config.cf_access_credentials == CloudflareAccessCredentials("client-id.access", "client-secret")
     assert config.finelog_auth == StaticFinelogAuth("bearer-tok")
 

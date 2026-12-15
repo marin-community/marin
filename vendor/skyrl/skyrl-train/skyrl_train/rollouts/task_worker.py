@@ -62,10 +62,11 @@ from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, Ass
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from marinskyrl.runtime_options import RemoteJudgeSettings, shellbox_configs
-from skyrl_train.config.utils import generation_context_limit
+from skyrl_train.config.utils import DATASET_ROLLOUT_OVERRIDES, generation_context_limit
 from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
 from skyrl_gym.task_records import fold_grades, skipped_grade
 
+from skyrl_train.config.rollout_validation import Refill
 from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
@@ -423,6 +424,23 @@ def _unkeyed_trajectory_ids(task_ids: Sequence[str]) -> tuple[TrajectoryID, ...]
     return tuple(result)
 
 
+async def _collect_responses(
+    specs: Sequence[TaskRolloutSpec],
+    run: Callable[[int, TaskRolloutSpec], Awaitable[TrainingRollout]],
+    finish_response: Callable[[int], Awaitable[None]] | None,
+) -> list[TrainingRollout]:
+    """Release slots in completion order and return results in request order."""
+    async def response(index: int, spec: TaskRolloutSpec) -> TrainingRollout:
+        result = await run(index, spec)
+        if finish_response is not None:
+            await finish_response(index)
+        return result
+
+    async with asyncio.TaskGroup() as tasks:
+        pending = [tasks.create_task(response(index, spec)) for index, spec in enumerate(specs)]
+    return [task.result() for task in pending]
+
+
 class TaskRolloutWorker:
     """Run canonical task rollouts and submit complete groups to the buffer.
 
@@ -451,6 +469,7 @@ class TaskRolloutWorker:
         task_health_export: str | None = None,
         archive: RolloutArchive | None = None,
         graders: GraderPool | None = None,
+        dataset_overrides: Mapping[str, Mapping[str, int | float]] | None = None,
     ):
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
@@ -465,6 +484,7 @@ class TaskRolloutWorker:
         self.task_health_export = task_health_export
         self.archive = archive
         self.graders = graders
+        self.dataset_overrides = dataset_overrides or {}
         self.retry_wait = retry_wait
         self.retry = retry
         self.group_graders = group_graders
@@ -522,7 +542,12 @@ class TaskRolloutWorker:
             harnesses[lowered.harness] = shell_harness(lowered.harness)
         return harnesses
 
-    async def _generate(self, request: TaskRequestBatch, group: _CompletedGroup) -> list[TrainingRollout]:
+    async def _generate(
+        self,
+        request: TaskRequestBatch,
+        group: _CompletedGroup,
+        finish_response: Callable[[int], Awaitable[None]] | None = None,
+    ) -> list[TrainingRollout]:
         lowered_tasks = [
             row.spec.model_copy(update={"judge_connection": self.judge_connection}) for row in request.rows
         ]
@@ -650,8 +675,7 @@ class TaskRolloutWorker:
                 attempt_id = f"{session_id}:retry-{retries}"
 
         with rollout_phase("collect"):
-            async with asyncio.TaskGroup() as tasks_in_flight:
-                pending = [tasks_in_flight.create_task(run(index, item)) for index, item in enumerate(lowered_tasks)]
+            responses = await _collect_responses(lowered_tasks, run, finish_response)
             if evidence:
                 assert self.task_health_export is not None
                 await asyncio.to_thread(write_attempt_receipts, self.task_health_export, evidence)
@@ -660,7 +684,7 @@ class TaskRolloutWorker:
                 group_graders,
                 # Attach the timeout identity before grading so group graders see
                 # the same loss eligibility the training decision will make.
-                [with_timeout_failure(task.result(), self.error_handling) for task in pending],
+                [with_timeout_failure(response, self.error_handling) for response in responses],
                 [item.instance_id for item in trajectory_ids],
                 self.group_graders,
                 phase,
@@ -682,19 +706,35 @@ class TaskRolloutWorker:
 
     async def generate(self, request: TaskRequestBatch) -> list[TrainingRollout]:
         with self._active_request():
-            async with self._record_group(request, None) as group:
+            async with self._record_group(request, None) as (group, request):
                 return await self._generate(request, group)
 
     @asynccontextmanager
-    async def _record_group(self, request: TaskRequestBatch, group_id: str | None) -> AsyncIterator[_CompletedGroup]:
+    async def _record_group(
+        self, request: TaskRequestBatch, group_id: str | None
+    ) -> AsyncIterator[tuple[_CompletedGroup, TaskRequestBatch]]:
         metadata = request.batch_metadata or BatchMetadata(None, "train")
         sampling = get_sampling_params_for_backend(
             self.trajectory_runner_cfg.backend, self.trajectory_runner_cfg.sampling_params
         )
         sampling.update(request.sampling_params or {})
+        if self.dataset_overrides and request.rows:
+            limits_by_row = [dict(self.dataset_overrides.get(row.spec.task.source.dataset, {})) for row in request.rows]
+            caps = {limits.pop("max_tokens", sampling["max_tokens"]) for limits in limits_by_row}
+            if metadata.training_phase == "train":
+                if len(caps) > 1:
+                    raise ValueError("A training request must use one reply token limit")
+                sampling["max_tokens"] = caps.pop()
+            rows = tuple(
+                replace(row, spec=row.spec.model_copy(update={"limits": row.spec.limits.model_copy(update=limits)}))
+                if limits
+                else row
+                for row, limits in zip(request.rows, limits_by_row, strict=True)
+            )
+            request = replace(request, rows=rows, sampling_params=sampling)
         group = _CompletedGroup(metadata, sampling, group_id or metadata.rollout_group_id)
         try:
-            yield group
+            yield group, request
         except BaseException as error:
             try:
                 await self._write_group(group)
@@ -714,9 +754,15 @@ class TaskRolloutWorker:
                 group.sampling,
             )
 
-    async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
-        async with self._record_group(request, group_id) as group:
-            outputs = await self._generate(request, group)
+    async def _run_request(
+        self,
+        request: TaskRequestBatch,
+        *,
+        group_id: str | None = None,
+        finish_response: Callable[[int], Awaitable[None]] | None = None,
+    ) -> TrajectoryBatch:
+        async with self._record_group(request, group_id) as (group, request):
+            outputs = await self._generate(request, group, finish_response)
             batch = await self.training_batch(request, outputs)
         if self.archive is not None:
             batch["rollout_ids"] = group.rollout_ids(batch)
@@ -775,7 +821,15 @@ class TaskRolloutWorker:
 
     async def run_task(self, task: RolloutTask, writer: RolloutWriter) -> int:
         with self._active_request():
-            batch = await self._run_request(task.request, group_id=task.lease.lease_id)
+
+            async def finish_response(index: int) -> None:
+                await writer.finish_response(task.lease.lease_id, index)
+
+            batch = await self._run_request(
+                task.request,
+                group_id=task.lease.lease_id,
+                finish_response=finish_response if task.lease.refill is Refill.COMPLETION else None,
+            )
             return await write_trajectory_batch(task, writer, batch)
 
 
@@ -859,4 +913,5 @@ class TaskRolloutWorkerSpec:
             task_health_export=export_path if agents is not None else None,
             archive=RolloutArchive(export_path, str(runtime.attempt_id), runtime.get("run_id")),
             graders=GraderPool(int(self.config.trajectory_runner.rollout_workers.grader_processes)),
+            dataset_overrides=OmegaConf.select(self.config, DATASET_ROLLOUT_OVERRIDES, default={}),
         )

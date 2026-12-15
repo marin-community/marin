@@ -50,6 +50,7 @@ from marin.evaluation.runner import (
     HostedJudge,
     InferenceBackendFinished,
     LaunchProvenance,
+    SubmittedEvaluation,
     run_with_inference_recovery,
 )
 from marin.evaluation.serving_config import inference_config_for_model
@@ -88,6 +89,7 @@ from experiments.evaluation.launch import (
 )
 from experiments.evaluation.models import models
 from experiments.evaluation.pipeline import (
+    EVALUATION_SUBMISSION_FILE,
     EvalStepConfig,
     run_eval_pipeline_step,
 )
@@ -880,7 +882,10 @@ def test_speculative_pipeline_launch_selects_gpu(tmp_path, monkeypatch):
         return SimpleNamespace(
             group_id=batch.group_id,
             records_prefix=batch.records_prefix,
-            evaluations=tuple(SimpleNamespace(run_id=evaluation.identity.run_id) for evaluation in batch.evaluations),
+            evaluations=tuple(
+                SubmittedEvaluation(evaluation.identity.run_id, evaluation.identity.eval_ref.name)
+                for evaluation in batch.evaluations
+            ),
             job=SimpleNamespace(wait=lambda *, timeout: None),
         )
 
@@ -909,6 +914,7 @@ def test_speculative_pipeline_launch_selects_gpu(tmp_path, monkeypatch):
 def test_pipeline_retry_preserves_completed_evaluations(tmp_path, monkeypatch, version, retry_limit, reuse_completed):
     completed: list[str] = []
     attempts: list[str] = []
+    cancelled: list[str] = []
 
     def successful(session, output_dir, env_vars, *, backend_state, judge=None):
         completed.append(output_dir)
@@ -926,12 +932,23 @@ def test_pipeline_retry_preserves_completed_evaluations(tmp_path, monkeypatch, v
             replace(evaluation, executor=executor)
             for evaluation, executor in zip(batch.evaluations, executions, strict=True)
         )
-        _run_test_batch(replace(batch, evaluations=evaluations))
+
+        def wait(*, timeout):
+            try:
+                _run_test_batch(replace(batch, evaluations=evaluations))
+            except RuntimeError as error:
+                if reuse_completed:
+                    raise TimeoutError("evaluation deadline") from error
+                raise
+
         return SimpleNamespace(
             group_id=batch.group_id,
             records_prefix=batch.records_prefix,
-            evaluations=tuple(SimpleNamespace(run_id=evaluation.identity.run_id) for evaluation in evaluations),
-            job=SimpleNamespace(wait=lambda *, timeout: None),
+            evaluations=tuple(
+                SubmittedEvaluation(evaluation.identity.run_id, evaluation.identity.eval_ref.name)
+                for evaluation in evaluations
+            ),
+            job=SimpleNamespace(wait=wait, cancel=lambda: cancelled.append(batch.group_id)),
         )
 
     monkeypatch.setattr("experiments.evaluation.launch.DEFAULT_RECORDS_PREFIX", str(tmp_path / "records"))
@@ -952,10 +969,21 @@ def test_pipeline_retry_preserves_completed_evaluations(tmp_path, monkeypatch, v
         version=version,
     )
 
-    with pytest.raises(RuntimeError, match="1 step"):
-        run_eval_pipeline_step(config)
+    failure = (
+        pytest.raises(TimeoutError, match="evaluation deadline")
+        if reuse_completed
+        else pytest.raises(RuntimeError, match="1 step")
+    )
+    with failure:
+        run_eval_pipeline_step(config, timeout=1)
+    receipt = Path(config.artifact_path) / EVALUATION_SUBMISSION_FILE
+    submitted = json.loads(receipt.read_text()) if reuse_completed else None
     result = run_eval_pipeline_step(replace(config, limit=retry_limit))
 
+    if submitted is not None:
+        assert submitted["run_ids"] == list(result.run_ids)
+        assert submitted["eval_names"] == result.eval_names
+        assert cancelled == [submitted["group_id"]]
     assert len(completed) == (1 if reuse_completed else 2)
     assert (attempts[0] == attempts[1]) == reuse_completed
     assert len(result.run_ids) == 2

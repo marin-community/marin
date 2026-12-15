@@ -53,6 +53,17 @@ def test_litmus_applies_the_rows_tolerance(staged):
     assert grade(LitmusSpec(), tests, workspace).reward == 0.0
 
 
+def test_litmus_wrong_answer_records_extracted_and_expected_values(staged):
+    tests, workspace = staged
+    staged_contract(
+        tests, {"answer_type": "float", "expected_answer": 5.0, "match": {"rule": "abs_window", "abs_tol": 0.2}}
+    )
+    staged_answer(workspace, "((5.3))")
+    verdict = grade(LitmusSpec(), tests, workspace)
+    assert verdict.reward == 0.0
+    assert verdict.detail == {"extracted": 5.3, "expected": 5.0, "rule": {"rule": "abs_window", "abs_tol": 0.2}}
+
+
 def test_litmus_reports_a_missing_answer_type_as_an_invalid_task(staged):
     tests, workspace = staged
     staged_contract(tests, {"expected_answer": 5.0})
