@@ -1514,6 +1514,7 @@ def _validate_sm100_backward_config(config: Flash4CuteSm100BackwardConfig) -> No
 
 
 _MAX_INTERLEAVED_HISTORY = 32_768
+_SM100_BACKWARD_MODULE = "flash_attn.cute.flash_bwd_sm100"
 
 
 @cache
@@ -1522,9 +1523,9 @@ def _deterministic_sm100_backward(cute: Any) -> Any:
     # FA4 selects the scheduler by module global in its JIT entry point. Execute
     # that module in a separate namespace so concurrent native calls retain
     # their scheduler, including during CuTe tracing and recompilation.
-    spec = importlib.util.find_spec("flash_attn.cute.flash_bwd_sm100")
+    spec = importlib.util.find_spec(_SM100_BACKWARD_MODULE)
     if spec is None or spec.loader is None:
-        raise ImportError("Missing flash_attn.cute.flash_bwd_sm100")
+        raise ImportError(f"Missing {_SM100_BACKWARD_MODULE}")
     native_module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(native_module)
 
@@ -1577,7 +1578,7 @@ def segmented_flash_attention_backward_sm100_launcher(
     FlashAttentionBackwardSm100 = (
         _deterministic_sm100_backward(cute)
         if config.deterministic
-        else importlib.import_module("flash_attn.cute.flash_bwd_sm100").FlashAttentionBackwardSm100
+        else importlib.import_module(_SM100_BACKWARD_MODULE).FlashAttentionBackwardSm100
     )
     BlockSparseTensors = sparsity_module.BlockSparseTensors
     _patch_jax_array_list_tvm_ffi_converter()
