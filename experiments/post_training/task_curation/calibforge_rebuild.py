@@ -609,6 +609,11 @@ VERIFIER_VENV_PACKAGES = ("pytest==8.4.1", "pytest-json-ctrf==0.3.5")
 """The package set the tb2 verifier venv itself provides; a grader needing nothing
 beyond it grades in that venv instead of a redundant dependency venv."""
 
+_VENV_SEED_PACKAGES = ("setuptools==84.2.1", "wheel==0.48.0")
+"""Build tooling every dependency venv carries beyond ``uv venv --seed``'s pip: a grader's
+own ``pip install .`` builds in isolation by default, so the venv's pip.conf disables
+isolation and these pins serve the build offline."""
+
 
 def _tb2_package_pins(packages: Iterable[str]) -> tuple[str, ...]:
     """The tb2 venv's package pins: the grader's pytest set plus torch on the CPU wheel."""
@@ -657,7 +662,14 @@ class VerifierVenv:
 
     @property
     def install(self) -> str:
-        return f"uv venv {self.prefix} && {_tb2_install(self.packages, python=self.python)}"
+        """The build-time venv creation: pip seeded, a pip.conf that keeps the grader's own
+        ``pip install .`` offline (no PEP 517 build isolation, so the seeded setuptools serves
+        the build), then build tooling and the grader's package pins."""
+        return (
+            f"uv venv {self.prefix} --seed"
+            f" && printf '[install]\\nno-build-isolation = true\\n' > {self.prefix}/pip.conf"
+            f" && {_tb2_install((*_VENV_SEED_PACKAGES, *self.packages), python=self.python)}"
+        )
 
 
 DEDICATED_IMAGE_PACKAGES = frozenset({"torch"})

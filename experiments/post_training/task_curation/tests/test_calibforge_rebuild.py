@@ -913,7 +913,9 @@ def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
     (venv,) = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].dedicated.values()
     assert venv.packages == ("pytest-json-ctrf==0.3.5", "pytest==8.4.1", "torch==2.5.1+cpu")
     assert venv.install == (
-        f"uv venv {venv.prefix} && uv pip install --python {venv.python}"
+        f"uv venv {venv.prefix} --seed"
+        f" && printf '[install]\\nno-build-isolation = true\\n' > {venv.prefix}/pip.conf"
+        f" && uv pip install --python {venv.python}"
         " --extra-index-url https://download.pytorch.org/whl/cpu"
-        " pytest-json-ctrf==0.3.5 pytest==8.4.1 torch==2.5.1+cpu"
+        " setuptools==84.2.1 wheel==0.48.0 pytest-json-ctrf==0.3.5 pytest==8.4.1 torch==2.5.1+cpu"
     )
