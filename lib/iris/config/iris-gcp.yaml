@@ -1,48 +1,27 @@
-# TEMPORARY Iris leaf for GCP TPUs (cluster name: iris-gcp), project hai-gcp-models.
+# TEMPORARY standalone Iris cluster for GCP TPUs (cluster name: iris-gcp), project hai-gcp-models.
 #
-# A fresh Iris instance, separate from the CoreWeave `marin` hub and the CoreWeave spokes. It runs
-# the same TPU pools the pre-cutover `marin` cluster had (git show 9cae05b129^:lib/iris/config/marin.yaml)
-# and is meant to be attached under the hub as a pure leaf: the hub hands it whole jobs
-# (`--target-cluster iris-gcp`, or unpinned TPU jobs no CoreWeave peer can host). Delete this file
-# and tear the cluster down when the state is no longer needed. Nothing else references it.
+# A fresh Iris instance with no link to any other Iris cluster: users submit to it directly
+# (`uv run iris --cluster=iris-gcp job run --tpu v6e-4 ...`). It runs the same TPU pools the
+# pre-cutover `marin` cluster had (git show 9cae05b129^:lib/iris/config/marin.yaml) and nothing else
+# references it. Delete this file and tear the cluster down when it is no longer needed.
 #
-# Not applied by merging this file. Before `iris --cluster=iris-gcp cluster start`, an admin must
-# finish the steps in docs/ops/coreweave-cutover.md ("Future `iris-gcp` TPU leaf re-enablement
-# checklist"), and see the open items listed at the end of this header.
+# Access: there is no IAP or Cloudflare edge and no public dashboard. The CLI reaches the controller
+# VM over `gcloud compute ssh` (OS Login), so who may use the cluster is decided by GCP IAM on the
+# project (roles/compute.osLogin, plus roles/iap.tunnelResourceAccessor if the VM has no external
+# IP). Loopback callers arriving through that tunnel are trusted as admin.
 #
-# Prerequisites (outside this file)
-#   1. Fresh service accounts, least privilege, no Secret Manager or KMS grants for the worker:
-#        iris-gcp-controller@hai-gcp-models.iam.gserviceaccount.com   (VM controller)
-#        iris-gcp-worker@hai-gcp-models.iam.gserviceaccount.com       (TPU/CPU workers)
-#      Do not reuse the pre-incident `iris-controller` / `iris-worker` accounts.
-#   2. A fresh Ed25519 signing key in Secret Manager, readable only by the controller account:
-#        uv run iris --cluster=iris-gcp cluster init-keys --gcp-secret iris-gcp-signing-key
-#   3. A reserved static external IP for the controller, a firewall rule admitting federation traffic
-#      only from the hub's egress IP, and a DNS name for the controller (see `peers` below).
+# Prerequisites (outside this file), all done by a project admin:
+#   - fresh service accounts iris-gcp-controller@ and iris-gcp-worker@ (least privilege; the worker
+#     gets no Secret Manager or KMS access). Do not reuse the pre-incident iris-controller / iris-worker.
+#   - a fresh Ed25519 signing key: iris cluster init-keys --gcp-secret projects/hai-gcp-models/secrets/iris-gcp-signing-key
+#   - firewall and Cloud NAT so workers without external IPs can pull images.
 #
-# Hub side (a SEPARATE change to the live hub, `lib/iris/config/marin.yaml`; not made here and it
-# needs a hub controller rollout, so do it only with explicit approval):
-#   budget_peers: [..., iris-gcp]
-#   peers:
-#     iris-gcp:
-#       controller_address: https://iris-gcp.oa.dev
-#
-# Open items to settle before starting it
-#   - How the CoreWeave hub reaches a GCE controller over HTTPS (TLS endpoint + IP allowlist).
-#   - `finelog:` is omitted, so the controller logs to an in-process store that is lost on restart.
-#     Add a finelog config (fresh Ed25519 JWT key, forwarding to https://finelog.oa.dev) per the checklist.
-#   - Task secrets: the hub delivers secrets through OpenBao for Kubernetes tasks; nothing here wires
-#     secret delivery to GCE workers.
-#   - Confirm GCE workers authenticate to this controller with their own credentials: trusted_cidrs is
-#     loopback-only, as the checklist requires. Verify at start-up and with the Gate 2 probe.
+# `finelog:` is omitted: the controller keeps logs in memory and loses them on restart.
 
 name: iris-gcp
-dashboard_url: https://iris-gcp.oa.dev
-federation_public_parent: https://iris.oa.dev
-budget_parent: marin
 
 platform:
-  label_prefix: gcp-leaf
+  label_prefix: gcp-tpu
   gcp:
     project_id: hai-gcp-models
     # Same-continent Artifact Registry pull-through caches, which already exist in the project.
@@ -72,25 +51,13 @@ defaults:
 storage:
   remote_state_dir: gs://marin-us-central2/iris/iris-gcp/state
 
-# Pure leaf: no Cloudflare Access or IAP edge and no off-cluster user surface. The hub authenticates
-# with its own Ed25519 key; trusted_cidrs admits loopback only (an SSH tunnel for operators).
+# No external auth edge. trusted_cidrs admits loopback (the operator's SSH tunnel) and direct VPC
+# peers (the worker VMs and tasks). Keep the VPC free of other VMs, since anything inside it is
+# trusted as admin.
 auth:
-  trusted_cidrs: [127.0.0.1/32, "::1/128"]
-  # Controller server-identity key, minted fresh (prerequisite 2).
+  trusted_cidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, "::1/128"]
+  # Controller server-identity key, minted fresh (see prerequisites).
   signing_key: gcp-secret://projects/hai-gcp-models/secrets/iris-gcp-signing-key/versions/1
-  # The hub's public key, as the CoreWeave spokes trust it.
-  federation_peers:
-    marin: |
-      -----BEGIN PUBLIC KEY-----
-      MCowBQYDK2VwAyEAtxK2VafNsjpvY76peE9VQa5Wfg3IzmtJrsq0EMzKHUc=
-      -----END PUBLIC KEY-----
-  # Who the hub may hand jobs to this leaf on behalf of; same list as the CoreWeave spokes.
-  allowed_submitters:
-    - "*@openathena.ai"
-    - morrisy@stanford.edu
-    - wg0420@princeton.edu
-    - percyliang@gmail.com
-    - michaeljryan@stanford.edu
 
 worker_provider: {}
 
