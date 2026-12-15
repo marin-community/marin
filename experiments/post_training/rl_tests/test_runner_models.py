@@ -387,12 +387,13 @@ def write_big_mochi_selections(preset, *bindings):
 BIG_MOCHI_PREFIX = "s3://marin-us-east-02a/marin"
 BIG_MOCHI_PILOT_ARGS = ("--tasks", "big-mochi-pilot", "--set", "trainer.max_steps=10")
 BIG_MOCHI_DEFAULT_GROUPS = {
-    "calibforge": 6,
-    "if_calendar": 5,
-    "ifeval": 5,
-    "polaris": 8,
-    "reasoning_gym": 5,
+    "calibforge": 4,
+    "if_calendar": 4,
+    "ifeval": 4,
+    "polaris": 12,
+    "reasoning_gym": 3,
     "stem_mcqa_rima": 3,
+    "taskforge": 2,
 }
 
 
@@ -432,6 +433,10 @@ def test_big_mochi_plans_pilot_full_and_resumes_with_more_inference(big_mochi_pl
     source_trainer = source_launch["skyrl"]["trainer"]
     assert source_trainer["policy"]["megatron_config"]["output_projection_chunk_size"] == 1024
     assert source_trainer["rollout_buffer"]["groups_per_family"] == BIG_MOCHI_DEFAULT_GROUPS
+    # TaskSpec rows default to one turn. The agentic families must get more.
+    task_spec = source_launch["skyrl"]["environment"]["task_sessions"]["task_spec"]
+    multi_turn = {family for family, settings in task_spec["by_family"].items() if settings["session"]["max_turns"] > 1}
+    assert multi_turn == {"taskforge"}
 
     checkpoint = write_native_checkpoint(tmp_path / "source-run", source_launch)
     earlier = checkpoint.parent / "global_step_2"
@@ -473,12 +478,13 @@ def test_batch_mix_flag_sets_family_groups_and_records_the_mix(big_mochi_plans):
     table, steps = big_mochi_plans
     (preset,) = table.presets
     even = {
-        "calibforge": 8,
+        "calibforge": 4,
         "if_calendar": 4,
         "ifeval": 4,
         "polaris": 8,
         "reasoning_gym": 4,
         "stem_mcqa_rima": 4,
+        "taskforge": 4,
     }
     invocations = (
         batch_mix_args(**even),
@@ -495,12 +501,13 @@ def test_batch_mix_flag_sets_family_groups_and_records_the_mix(big_mochi_plans):
 
     assert statuses[0]["groups_per_family"] == even
     assert statuses[0]["run_options"]["batch_mix"] == {
-        "calibforge": "1/4",
+        "calibforge": "1/8",
         "if_calendar": "1/8",
         "ifeval": "1/8",
         "polaris": "1/4",
         "reasoning_gym": "1/8",
         "stem_mcqa_rima": "1/8",
+        "taskforge": "1/8",
     }
     launch = yaml.safe_load(materialized_config(custom, BIG_MOCHI_PREFIX).launch_config_yaml)
     assert launch["skyrl"]["trainer"]["rollout_buffer"]["groups_per_family"] == even
@@ -515,7 +522,9 @@ def test_batch_mix_needs_whole_groups_at_the_chosen_rack_layout(big_mochi_plans)
     table, _ = big_mochi_plans
     (preset,) = table.presets
     # Shares in 64ths: half groups at 32 per batch on three racks, whole groups at 128 on ten.
-    mix = batch_mix_args(calibforge=13, if_calendar=10, ifeval=10, polaris=15, reasoning_gym=10, stem_mcqa_rima=6)
+    mix = batch_mix_args(
+        calibforge=13, if_calendar=10, ifeval=10, polaris=13, reasoning_gym=6, stem_mcqa_rima=6, taskforge=6
+    )
     refused = plan(table, preset.name, *BIG_MOCHI_PILOT_ARGS, "--racks", "3", *mix)
     assert refused.exit_code != 0
     assert "whole number of groups per family at batch size 32" in refused.output
@@ -525,9 +534,10 @@ def test_batch_mix_needs_whole_groups_at_the_chosen_rack_layout(big_mochi_plans)
         "calibforge": 26,
         "if_calendar": 20,
         "ifeval": 20,
-        "polaris": 30,
-        "reasoning_gym": 20,
+        "polaris": 26,
+        "reasoning_gym": 12,
         "stem_mcqa_rima": 12,
+        "taskforge": 12,
     }
 
 
