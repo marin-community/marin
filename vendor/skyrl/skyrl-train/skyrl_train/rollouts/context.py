@@ -17,6 +17,7 @@ from ray.actor import ActorHandle
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
 from marinskyrl.environment_contract import TrainingType
+from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 from marinskyrl.runtime_options import PolicyLossType
 from marinskyrl.distillation import DistillationObjectiveKind, compile_distillation_plan_from_config
 from skyrl_train.config.rollout_validation import (
@@ -24,6 +25,7 @@ from skyrl_train.config.rollout_validation import (
     GROUPS_PER_FAMILY_KEY,
     SPARE_PROMPTS_PER_POOL,
     BatchPolicy,
+    Refill,
     minimum_family_pool_sizes,
     validate_family_pools,
     validate_groups_per_family,
@@ -138,14 +140,12 @@ class TrainingContext:
         workers: RolloutWorkers,
         payloads: PayloadStore,
         *,
-        samples_per_prompt: int,
         sampling_params: dict,
         rollout_spans: bool,
         grader_report: _GraderReportTarget | None = None,
     ):
         self.loader = loader
         self.config = config
-        self._samples_per_prompt = samples_per_prompt
         self._sampling_params = sampling_params
         self._workers = workers
         self._rollout_spans = rollout_spans
@@ -179,7 +179,12 @@ class TrainingContext:
         batch_size = config.trainer.train_batch_size
         max_sample_batches = int(dynamic_sampling.max_sample_batches)
         groups_per_family = validate_groups_per_family(config)
+        refill = Refill(config.trainer.rollout_buffer.refill)
+        if refill is Refill.COMPLETION and config.environment.env_class == PREFERENCE_PAIR_ENV_CLASS:
+            raise ValueError("Completion refill requires generated task responses")
         buffer_config = RolloutBufferConfig(
+            refill=refill,
+            samples_per_prompt=config.generator.n_samples_per_prompt,
             batch_size=batch_size,
             max_in_flight=config.trainer.rollout_buffer.max_in_flight,
             max_staleness_steps=config.trainer.rollout_buffer.max_staleness_steps,
@@ -234,7 +239,6 @@ class TrainingContext:
             ),
             workers,
             ObjectStorePayloads(object_store_root) if object_store_root is not None else MemoryPayloads(),
-            samples_per_prompt=config.generator.n_samples_per_prompt,
             sampling_params=get_sampling_params_for_backend(config.generator.backend, config.generator.sampling_params),
             rollout_spans=config.trainer.rollout_spans,
             grader_report=(
@@ -435,7 +439,7 @@ class TrainingContext:
                 # single acquired lease, but do not submit its generation yet.
                 await self._submission_allowed.wait()
                 request, _ = prepare_trajectory_request(
-                    [prompt], self._samples_per_prompt, self._sampling_params, "train", lease.policy_step
+                    [prompt], self.config.samples_per_prompt, self._sampling_params, "train", lease.policy_step
                 )
                 task = RolloutTask(lease, prompt, request)
                 self._in_flight[lease.lease_id] = task
