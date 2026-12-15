@@ -391,9 +391,12 @@ limit the worker token has. Under null auth no token is minted.
 
 On the Kubernetes backend, the token also names its attempt in an
 `attempt_uid` claim. `MintStorageCredentials` accepts a task token only while
-that attempt is active, so a finished run's token cannot mint storage keys
-after a new job reuses its name. Worker-fleet tokens name no attempt and
-cannot mint storage keys.
+that attempt is active and belongs to the token's job, so a finished run's
+token cannot mint storage keys after a new job reuses its name. `LaunchJob`
+likewise restricts a task token to descendants of its live `job_id` and
+requires its `attempt_uid` to be active whenever present, or unconditionally on
+Kubernetes and broker-configured clusters. Worker-fleet tokens name no attempt
+and cannot mint storage keys.
 
 ## Cluster network trust
 

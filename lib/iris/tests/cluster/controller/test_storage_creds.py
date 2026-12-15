@@ -331,6 +331,83 @@ def test_mint_storage_credentials_serves_task_tokens_only_while_their_attempt_is
         assert exc.value.code == Code.PERMISSION_DENIED
 
 
+def test_launch_job_with_task_token_guards_active_attempt_and_broker_mints(
+    state,
+    mock_controller,
+    log_client,
+    tmp_path: Path,
+) -> None:
+    """A task token may launch only descendants while its attempt is active, with zero broker mints on denial."""
+    minter = _RecordingMinter()
+    service, _ = _make_service(
+        state, mock_controller, log_client, tmp_path, broker=_broker_config(ttl_seconds=43200), minter=minter
+    )
+    job_id, first_attempt = _start_attempt(state, service, "/alice/train-run")
+    minter.calls.clear()
+
+    first_run = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=first_attempt)
+    with identity_scope(first_run):
+        child_resp = service.launch_job(make_job_request("/alice/train-run/child"), None)
+    assert child_resp.job_id == "/alice/train-run/child"
+    assert len(minter.calls) == 1
+    with state._db.read_snapshot() as q:
+        child_row = reads.get_job_detail(q, JobName.from_wire("/alice/train-run/child"))
+    assert child_row is not None
+    stored_child = reconstruct_launch_job_request(child_row, workdir_files={})
+    assert stored_child.environment.secrets["CW_KEY_ID"] == "AKIA-cw-task-user"
+    assert stored_child.environment.secrets["CW_KEY_SECRET"] == "secret-cw-task-user-43200"
+
+    minter.calls.clear()
+    for disallowed_target in ("/alice/other-root", "/alice/train-run", "/alice/sibling/child"):
+        with identity_scope(first_run), pytest.raises(ConnectError) as exc:
+            service.launch_job(make_job_request(disallowed_target), None)
+        assert exc.value.code == Code.PERMISSION_DENIED
+    assert minter.calls == []
+
+    # Finish the first run and reuse the exact same job name; the old token must remain denied.
+    transition_task(state, job_id.task(0), job_pb2.TASK_STATE_SUCCEEDED)
+    transition_task(state, JobName.from_wire("/alice/train-run/child").task(0), job_pb2.TASK_STATE_SUCCEEDED)
+    _start_attempt(state, service, "/alice/train-run")
+    minter.calls.clear()
+
+    for target in ("/alice/evil-root", "/alice/train-run/evil-child"):
+        with identity_scope(first_run), pytest.raises(ConnectError) as exc:
+            service.launch_job(make_job_request(target), None)
+        assert exc.value.code == Code.PERMISSION_DENIED
+    assert minter.calls == []
+
+    # On a broker-configured controller, an attempt-unbound task token cannot launch even a child job.
+    unbound = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_id.to_wire())
+    with identity_scope(unbound), pytest.raises(ConnectError) as exc:
+        service.launch_job(make_job_request("/alice/train-run/unbound-child"), None)
+    assert exc.value.code == Code.PERMISSION_DENIED
+    assert minter.calls == []
+
+
+def test_task_token_with_attempt_from_different_job_is_denied(
+    state,
+    mock_controller,
+    log_client,
+    tmp_path: Path,
+) -> None:
+    """An active attempt_uid belonging to another job is rejected on both LaunchJob and MintStorageCredentials."""
+    minter = _RecordingMinter()
+    service, _ = _make_service(state, mock_controller, log_client, tmp_path, broker=_broker_config(), minter=minter)
+    job_a, _ = _start_attempt(state, service, "/alice/job-a")
+    _, attempt_b = _start_attempt(state, service, "/alice/job-b")
+    minter.calls.clear()
+
+    mismatched = VerifiedIdentity(user_id="alice", role=TASK_ROLE, job_id=job_a.to_wire(), attempt_uid=attempt_b)
+    with identity_scope(mismatched), pytest.raises(ConnectError) as mint_exc:
+        service.mint_storage_credentials(controller_pb2.Controller.MintStorageCredentialsRequest(), None)
+    assert mint_exc.value.code == Code.PERMISSION_DENIED
+
+    with identity_scope(mismatched), pytest.raises(ConnectError) as launch_exc:
+        service.launch_job(make_job_request("/alice/job-a/child"), None)
+    assert launch_exc.value.code == Code.PERMISSION_DENIED
+    assert minter.calls == []
+
+
 @pytest.mark.parametrize(
     ("audience", "expected_token_path"),
     [("", DEFAULT_K8S_SA_TOKEN_PATH), ("vault", OPENBAO_SA_TOKEN_PATH)],
