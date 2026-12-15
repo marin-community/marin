@@ -122,6 +122,50 @@ def test_puzzle24_requires_exact_entry_numbers_and_exact_value(candidate, expect
     assert grade_reasoning_gym.score_reasoning_gym_answer("puzzle24", entry, candidate) == expected
 
 
+@pytest.mark.parametrize(
+    ("reply", "reward"),
+    [
+        ("Zoey is a fool, and Riley is a sage.", 1.0),
+        ("Zoey is a fool, and Riley is a fool.", 0.65),
+        ("Zoey is a sage, and Zoey is a fool.", 0.0),
+        ("Zoey is a sage, Zoey is a fool, and Riley is a fool.", 0.0),
+        ("Zoey is a fool, and Unknown is a sage.", 0.0),
+    ],
+)
+def test_knights_knaves_credits_only_replies_that_give_each_person_one_role(reply, reward):
+    entry = reasoning_gym.create_dataset("knights_knaves", size=1, seed=42)[0]
+    assert entry["answer"] == "Zoey is a fool, and Riley is a sage."
+    assert grade_reasoning_gym.score_reasoning_gym_answer("knights_knaves", entry, reply) == pytest.approx(reward)
+
+
+@pytest.mark.parametrize(
+    ("reply", "reward"),
+    [
+        ("C-1 D-1 F+2 A+4", 1.0),
+        ("C-1 D-1 F+9 A+9", 0.01),
+        ("A+4 C-1 D-1 F+2 A+4", 0.01),
+        ("C-1 D-1 F+2 A+4 A+1", 0.01),
+        ("Z+1 C-1 D-1 F+2 A+4", 0.01),
+        ("A+0 C-1 D-1 F+2 A+4", 0.01),
+        ("A+1000000000000 C-1 D-1 F+2 A+4", 0.01),
+    ],
+    ids=["legal", "overshoot", "blocked", "move_after_exit", "missing_car", "zero_steps", "longer_than_board"],
+)
+def test_rush_hour_solution_with_an_illegal_move_scores_as_unsolved(reply, reward):
+    # The cases of open-thought/reasoning-gym#579's test on the same board, and a move longer than the board.
+    entry = reasoning_gym.create_dataset("rush_hour", size=15, seed=42)[14]
+    assert entry["metadata"]["board_config"] == "oEBBBooEooFoAAooFoooCCCoooDDDooooooo"
+    assert grade_reasoning_gym.score_reasoning_gym_answer("rush_hour", entry, reply) == reward
+
+
+def test_rush_hour_move_of_a_wall_scores_as_unsolved():
+    # B is the wall after car A, which the pinned scorer leaves in place before A+4 solves.
+    metadata = {"source_dataset": "rush_hour", "board_config": "xoooooooooooAAoooooooooooooooooooooo"}
+    entry = {"answer": None, "metadata": metadata}
+    assert grade_reasoning_gym.score_reasoning_gym_answer("rush_hour", entry, "A+4") == 1.0
+    assert grade_reasoning_gym.score_reasoning_gym_answer("rush_hour", entry, "B+1 A+4") == 0.01
+
+
 def test_prose_around_the_answer_is_not_accepted_by_this_dataset(tests_dir, workspace):
     answer(workspace, "The person who savors playing the accordion is Richard.")
     assert grade(tests_dir, workspace).reward == 0.0
