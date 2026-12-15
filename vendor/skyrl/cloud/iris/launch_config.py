@@ -33,6 +33,7 @@ from skyrl_train.config.rollout_validation import (
     FAMILY_COLUMN,
     GROUPS_PER_FAMILY_KEY,
     EntrypointOperation,
+    dispatch_window,
     validate_family_pools,
     validate_groups_per_family,
 )
@@ -93,7 +94,7 @@ class RunConfig:
     mode: str = RunMode.TRAIN.value
     submission: str = SubmissionMode.WAIT.value
     export_hf: bool = False
-    model: str | None = None
+    model: str | None = None  # Preset family used in run reporting.
 
 
 @dataclass
@@ -326,7 +327,8 @@ def load_launch_config(path: Path) -> DictConfig:
         buffer = config.skyrl.trainer.rollout_buffer
         if groups_per_family := buffer.get("groups_per_family"):
             inputs = OmegaConf.to_container(config.inputs, resolve=True)
-            _validate_launch_family_pools(inputs, dict(groups_per_family), buffer.max_staleness_steps)
+            window = dispatch_window(buffer.max_staleness_steps, buffer.get("dispatch_batches"))
+            _validate_launch_family_pools(inputs, dict(groups_per_family), window)
     profiles = resolve_evaluation_profiles(config.skyrl)
     record_evaluation_profiles(config.skyrl, profiles)
     if config.run.mode == RunMode.TRAIN:
@@ -403,7 +405,7 @@ def _validate_inputs(inputs: dict[str, Any]) -> None:
 
 
 def _validate_launch_family_pools(
-    inputs: dict[str, Any], groups_per_family: dict[str, int], max_staleness_steps: int
+    inputs: dict[str, Any], groups_per_family: dict[str, int], batches: int
 ) -> None:
     sources = [data_source(entry) for entry in inputs["train_data"]]
     if inputs["data_kind"] != "parquet" or any(not isinstance(source, DirectoryDataSource) for source in sources):
@@ -418,7 +420,7 @@ def _validate_launch_family_pools(
                 raise ValueError(f"{GROUPS_PER_FAMILY_KEY} requires a {FAMILY_COLUMN} column in {uri}")
             for batch in rows.iter_batches(columns=[FAMILY_COLUMN]):
                 counts.update(batch.column(0).to_pylist())
-    validate_family_pools(groups_per_family, counts, max_staleness_steps)
+    validate_family_pools(groups_per_family, counts, batches)
 
 
 def derive_launch_topology(config: dict[str, Any]) -> LaunchTopology:
@@ -493,6 +495,8 @@ def validate_launch_config(config: DictConfig) -> LaunchTopology:
     if run["mode"] == RunMode.TRAIN:
         validate_objective(config.skyrl)
         validate_hf_export_config(config.skyrl)
+        buffer = config.skyrl.trainer.rollout_buffer
+        dispatch_window(buffer.max_staleness_steps, buffer.get("dispatch_batches"))
         validate_groups_per_family(config.skyrl)
         task_sessions = skyrl.get("environment", {}).get("task_sessions", {})
         AgentHarnessSettings.model_validate(task_sessions.get("agent_harnesses", {}))

@@ -22,6 +22,7 @@ from iris.cluster.config import (
     IapAuthConfig,
     IrisClusterConfig,
     StorageCredentialsBrokerConfig,
+    load_config,
     resolve_principal_references,
 )
 from iris.cluster.controller import ops, reads
@@ -381,9 +382,12 @@ def test_server_expands_me_for_admin_named_jobs_and_inherits_or_isolates_child_r
             "secret/tasks/teams/research/wandb",
         ]
 
-        # Task token inside /power/root carries sub="power", role="task", job_id="/power/root".
+        # Task token inside /power/root carries sub="power", role="task", job_id="/power/root", attempt_uid.
         # Child with INHERIT inherits parent refs and expands users/me from root submitting_user.
-        task_identity = VerifiedIdentity(user_id="power", role=TASK_ROLE, job_id="/power/root")
+        root_attempt_uid = _start_attempt(db, JobName.from_wire("/power/root"), worker_name="worker-root")
+        task_identity = VerifiedIdentity(
+            user_id="power", role=TASK_ROLE, job_id="/power/root", attempt_uid=root_attempt_uid
+        )
         tok = _verified_identity.set(task_identity)
         try:
             child_inherit = make_job_request("/power/root/child-inherit")
@@ -488,6 +492,7 @@ def test_default_inherit_submissions_and_broker_creds_work_without_bao_token(
             access_key_id="cw-temp-key",
             secret_access_key="cw-temp-secret",
             expiration="2099-01-01T00:00:00Z",
+            session_token="cw-temp-session",
         ),
         plan=SubmitPlan(SubmitDisposition.QUEUE, pinned_peer_id="cw-rno2a"),
     )
@@ -502,9 +507,11 @@ def test_default_inherit_submissions_and_broker_creds_work_without_bao_token(
             _verified_identity.reset(tok)
 
         assert len(queued_requests) == 1
-        key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
-        assert queued_requests[0].environment.secrets[key_id_name] == "cw-temp-key"
-        assert queued_requests[0].environment.secrets[key_secret_name] == "cw-temp-secret"
+        credentials = queued_requests[0].environment.secrets
+        assert set(credentials) == COREWEAVE_SECRET_NAMES
+        assert credentials["CW_KEY_ID"] == "cw-temp-key"
+        assert credentials["CW_KEY_SECRET"] == "cw-temp-secret"
+        assert credentials["CW_SESSION_TOKEN"] == "cw-temp-session"
         assert list(queued_requests[0].environment.secret_refs) == ["secret/tasks/users/alice@openathena.ai/hf"]
     finally:
         db.close()
@@ -536,16 +543,25 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
 
         # Simulate the task pod's /run/rigging/secrets after fetch-secrets ran.
         secrets_dir = tmp_path / "task-secrets"
+        storage_key = {
+            "CW_KEY_ID": "broker-cw-key",
+            "CW_KEY_SECRET": "broker-cw-secret",
+            "CW_KEY_EXPIRATION": "2099-01-01T00:00:00Z",
+            "CW_SESSION_TOKEN": "broker-session",
+        }
         materialize_secrets_to_dir(
             {"HF_TOKEN": "hf_from_openbao_never_persist", "WANDB_API_KEY": "wandb_from_openbao_never_persist"},
             output_dir=secrets_dir,
-            base_secrets={"CW_KEY_ID": "broker-cw-key", "CW_KEY_SECRET": "broker-cw-secret"},
+            base_secrets=storage_key,
             file_mode=0o440,
         )
         monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
         monkeypatch.delenv("HF_TOKEN", raising=False)
         monkeypatch.delenv("WANDB_API_KEY", raising=False)
         monkeypatch.delenv(IRIS_ENABLE_INSECURE_SECRET_ENV, raising=False)
+
+        parent_job = JobName.from_wire("/alice@openathena.ai/openbao-parent")
+        parent_attempt_uid = _start_attempt(db, parent_job, worker_name="worker-parent")
 
         class _ControllerCluster:
             def submit_job(
@@ -569,6 +585,7 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
                         user_id="alice@openathena.ai",
                         role=TASK_ROLE,
                         job_id="/alice@openathena.ai/openbao-parent",
+                        attempt_uid=parent_attempt_uid,
                     )
                 )
                 try:
@@ -581,7 +598,6 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
                 del wait
 
         client = IrisClient(_ControllerCluster())  # type: ignore[arg-type]
-        parent_job = JobName.from_wire("/alice@openathena.ai/openbao-parent")
         set_job_info(JobInfo(task_id=parent_job.task(0)))
         try:
             with iris_ctx_scope(
@@ -605,7 +621,7 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
         child_env = proto_from_json(child_row.environment_json, job_pb2.EnvironmentConfig)
         assert "HF_TOKEN" not in child_env.secrets
         assert "WANDB_API_KEY" not in child_env.secrets
-        assert child_env.secrets["CW_KEY_ID"] == "broker-cw-key"
+        assert dict(child_env.secrets) == storage_key
         assert list(child_env.secret_refs) == [
             "secret/tasks/users/alice@openathena.ai/hf",
             "secret/tasks/teams/research/wandb",
@@ -993,3 +1009,64 @@ def test_resolve_principal_references_resolves_secret_group_members() -> None:
         signing_key_pem=generate_ed25519_keypair().private_pem,
     )
     assert controller_auth.secret_group_members == {"research": ("alice@openathena.ai", "*@openathena.ai")}
+
+
+def test_cw_us_west_04a_smoke_config_admits_smoke_group_and_rejects_research(
+    tmp_path: Path,
+    log_client: LogClient,
+) -> None:
+    """Checked-in cw-us-west-04a config admits smoke-scoped refs and rejects production research refs."""
+    iris_root = Path(__file__).parents[3]
+    cfg = load_config(iris_root / "config" / "cw-us-west-04a.yaml")
+    assert cfg.auth is not None
+    assert cfg.auth.storage_credentials_broker is None
+
+    svc, _, db, public_pem = _make_service(
+        tmp_path,
+        log_client,
+        auth_config=cfg.auth,
+        cluster_name=cfg.name,
+    )
+    try:
+        tok = _verified_identity.set(VerifiedIdentity(user_id="alice@openathena.ai", role="user"))
+        try:
+            blocked_req = make_job_request("/alice@openathena.ai/blocked-research")
+            blocked_req.environment.secret_refs.append("secret/tasks/teams/research/wandb")
+            with pytest.raises(ConnectError) as exc_info:
+                svc.launch_job(blocked_req, None)  # type: ignore[arg-type]
+            assert exc_info.value.code == Code.PERMISSION_DENIED
+
+            smoke_req = make_job_request("/alice@openathena.ai/smoke-probe")
+            smoke_req.environment.secret_refs.extend(
+                ["secret/tasks/users/me/smoke/probe", "secret/tasks/teams/smoke/probe"]
+            )
+            svc.launch_job(smoke_req, None)  # type: ignore[arg-type]
+        finally:
+            _verified_identity.reset(tok)
+
+        job_id = JobName.from_wire("/alice@openathena.ai/smoke-probe")
+        attempt_uid = _start_attempt(db, job_id, worker_name="worker-smoke")
+        tok = _verified_identity.set(
+            VerifiedIdentity(
+                user_id="alice@openathena.ai",
+                role=TASK_ROLE,
+                job_id=job_id.to_wire(),
+                attempt_uid=attempt_uid,
+            )
+        )
+        try:
+            resp = svc.mint_open_bao_token(controller_pb2.Controller.MintOpenBaoTokenRequest(), None)  # type: ignore[arg-type]
+        finally:
+            _verified_identity.reset(tok)
+
+        assert list(resp.secret_refs) == [
+            "secret/tasks/users/alice@openathena.ai/smoke/probe",
+            "secret/tasks/teams/smoke/probe",
+        ]
+        claims = JwksVerifier(
+            issuers={"cw-us-west-04a": [public_pem]},
+            expected_audiences=frozenset({OPENBAO_AUDIENCE}),
+        ).verify(resp.openbao_jwt)
+        assert claims.claims["secret_groups"] == ["smoke"]
+    finally:
+        db.close()

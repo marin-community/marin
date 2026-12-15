@@ -33,6 +33,12 @@ CASES = [
         "**First** and **second** are highlighted.",
         "**Only one** is highlighted.",
     ),
+    (
+        # RLVR-IFeval prompts say "the letter h should appear N times".
+        {"func_name": "verify_letter_frequency", "letter": "h", "N": 2},
+        "Hong Kong is hilly.",
+        "Hong Kong has hills.",
+    ),
 ]
 
 REPEAT_REQUEST = "Explain what a hash table is."

@@ -220,6 +220,12 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     planned = configs["train-long"]
     recorded = deepcopy(planned)
     recorded["skyrl"]["data"].update(task_cache_dir="~/.cache/marinskyrl/tasks", terminal_bench_data=[])
+    policy_path = recorded["inputs"]["model"]["local_path"]
+    generator = recorded["skyrl"]["generator"]
+    generator["model_name"] = policy_path
+    generator["remote_inference_engine_urls"] = ["127.0.0.1:8001"]
+    generator["override_existing_update_group"] = "auto"
+    generator["engine_init_kwargs"]["served_model_name"] = policy_path.rsplit("/", 1)[-1]
     del recorded["skyrl"]["environment"]["task_sessions"]["agent_harnesses"]
     del recorded["skyrl"]["trajectory_runner"]["max_concurrent_training_machine_tasks"]
     assert gate.config_version(recorded) == gate.config_version(planned)
@@ -437,7 +443,7 @@ def test_checkpoint_cohort_coverage_controls_best_checkpoint(selection, tmp_path
     spec = recipe.run_spec(
         preset,
         name="checkpoint-evaluation-coverage",
-        model_name=table.model,
+        model_family=table.model,
         settings=() if retry_budget is None else (f"environment.task_sessions.retry.max_retries={retry_budget}",),
     )
     step = recipe.run_step(preset, spec)
@@ -662,9 +668,12 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
         selected = replace(current, held_out_tasks=f"{task_set_name}@2026.11.05")
         with pytest.raises(click.BadParameter, match="full held-out selection"):
             snowball.build_experiment(selected, tasks=selection, table=snowball_model.SNOWBALL)
-        summary["recipe"]["exclusions"] = [
-            {"uri": str(new_task_set / FULL_VALIDATION_FILENAME), "version": "2026.11.05"}
-        ]
+        panel = {"uri": str(new_task_set / FULL_VALIDATION_FILENAME), "version": "2026.11.05", "format": "task_spec"}
+        summary["recipe"]["exclusions"] = [{**panel, "format": "task_digest"}]
+        summary_path.write_text(json.dumps(summary))
+        with pytest.raises(click.BadParameter, match="with a key-based format such as task_spec"):
+            snowball.build_experiment(selected, tasks=selection, table=snowball_model.SNOWBALL)
+        summary["recipe"]["exclusions"] = [panel]
         summary_path.write_text(json.dumps(summary))
         assert snowball.build_experiment(selected, tasks=selection, table=snowball_model.SNOWBALL).runs
         summary["recipe"]["exclusions"] = original_exclusions

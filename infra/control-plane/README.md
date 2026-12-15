@@ -11,20 +11,32 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      labeled `marin.oa.dev/control-plane=true` and `cks.coreweave.cloud/system-critical=true`,
      tainted `marin.oa.dev/control-plane=true:NoSchedule`, and intentionally omitting
      `iris.kueue=true` so Kueue/Iris GPU and CPU task pods never land on control-plane nodes.
-   - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`, `grafana`) labeled
+   - Isolated namespaces (`openbao`, `iris-hub`, `finelog-hub`, `loom`, `grafana`, `postgres`, `marina`) labeled
      `marin.oa.dev/plane=control-plane`.
    - Default-deny + minimal allow `NetworkPolicy` manifests in each control-plane namespace:
-     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`, `traefik`, and
-       `openbao`; TCP 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is blocked.
-     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `grafana`.
-     - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, and `grafana`.
-     - `grafana`: TCP 8080 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
-       `openbao:8200`, `iris-hub:10000`, `finelog-hub:10001`, and public HTTPS (443 excluding
-       RFC1918 and link-local ranges).
+     - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`,
+       `postgres`, `marina`, `traefik`, and `openbao`; TCP 8201 Raft peer-to-peer within `openbao`
+       only. The `iris` task namespace is blocked.
+     - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `marina` pods labeled
+       `app: marina`. Grafana reaches the hub through Cloudflare and `traefik`.
+     - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, `grafana`, and
+       `marina` pods labeled `app: marina` or `app: marina-hourly`.
+     - `grafana`: TCP 8080 ingress only from `traefik`; default-deny egress. The
+       `CiliumNetworkPolicy` `grafana-egress-allowlist` in `infra/grafana/k8s/cw-us-east-02a.yaml`
+       is the only egress allow policy.
      - `loom`: TCP 7878 ingress only from `traefik`; egress allows CoreDNS (53 to `kube-system`),
        public internet (`0.0.0.0/0` excluding RFC1918 `10.0.0.0/8`, `172.16.0.0/12`,
        `192.168.0.0/16`, and link-local `169.254.0.0/16`), `openbao:8200`, and `iris-hub:10000`,
-       blocking Loom sessions from reaching the K8s API server or `iris` task pods.
+       blocking Loom sessions from reaching the K8s API server, `postgres`, or `iris` task pods.
+     - `postgres`: internal-only (no public Ingress); ingress allows intra-namespace traffic,
+       TCP 5432 from `marina`, `grafana`, and `postgres`, and TCP 9443 to CNPG admission
+       webhooks; egress allows self, CoreDNS, K8s API (6443), `openbao:8200`, and public HTTPS
+       (443 excluding RFC1918 and link-local) for Barman S3 backups.
+     - `marina`: TCP 8080 ingress from `traefik`, `loom`, and `iris-hub` plus ACME HTTP-01 solver;
+       baseline egress allows CoreDNS, `postgres:5432`, `openbao:8200`, and public HTTPS (443
+       excluding RFC1918 and link-local); `iris-hub:10000` and `finelog-hub:10001` egress is
+       restricted to `app: marina` (with `finelog-hub:10001` also permitted for
+       `app: marina-hourly`), never `app: marina-public-applets`.
 2. **OpenBao HA + VSO + S3 Raft Backups (`openbao.py`)**
    - `openbao` Helm release (`0.30.8`, 3-node HA integrated Raft) pinned to control-plane nodes
      with hostname anti-affinity, JSON logging, UI enabled (cluster-internal only, accessed over
@@ -61,7 +73,7 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      short-lived certificates replacing CRL revocation and the public internal root CA synced
      from `secret/shared/internal-ca`.
 5. **Cloudflare Zero Trust Access & Gated DNS (`cloudflare_access.py`)**
-   - `iris.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
+   - `iris.oa.dev` self-hosted Access application (24h session): human SSO (`openathena.ai` +
      explicit allowlist) and Service Token policy (`iris-grafana`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
      behind a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel).
