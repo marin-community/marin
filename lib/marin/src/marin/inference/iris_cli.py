@@ -327,6 +327,7 @@ def _prepared_direct_service(
         # Xet transfers can hang indefinitely on TPU-host CPU workers; plain HTTP downloads do not.
         env_vars={"HF_HUB_DISABLE_XET": "1"},
         secrets={name: value for name, value in secrets.items() if name == "HF_TOKEN"},
+        secret_refs=list(service.iris.worker_environment.secret_refs),
     )
     click.echo("Preparing Hugging Face weights on CPU before reserving accelerators...")
     try:
@@ -607,6 +608,13 @@ def _wait_and_report_endpoint(
     help="Deliver a named secret to the serving job as a file (NAME SOURCE), e.g. "
     "--secret PARALLEL_API_KEY env:PARALLEL_API_KEY. Can be repeated.",
 )
+@click.option(
+    "--secret-ref",
+    "secret_refs",
+    multiple=True,
+    help="Deliver an OpenBao KV v2 secret ref to the serving job and workers "
+    "(for example --secret-ref secret/tasks/users/me/hf). Can be repeated.",
+)
 @click.option("--dry-run", is_flag=True, help="Print resources, gang placement and named ports without submitting.")
 @click.option("--wait/--no-wait", default=True, help="Wait for readiness and mint a capability URL before blocking.")
 @click.option(
@@ -662,6 +670,7 @@ def main(
     extras: tuple[str, ...],
     task_image: str | None,
     secret_sources: tuple[tuple[str, str], ...],
+    secret_refs: tuple[str, ...],
     dry_run: bool,
     wait: bool,
     wait_timeout: float,
@@ -793,6 +802,7 @@ def main(
         workspace=str(workspace_dir or Path.cwd()),
         extras=plan.worker_extras,
         setup_scripts=setup_scripts,
+        secret_refs=secret_refs,
     )
     model_config = ServedModelConfig(
         weights=model,
@@ -830,9 +840,14 @@ def main(
         environment = EnvironmentSpec(
             setup_scripts=[_checkout_free_setup_script(_marin_core_version(), outer_extras)],
             secrets=secrets,
+            secret_refs=secret_refs,
         )
     else:
-        environment = EnvironmentSpec(extras=() if brokered else plan.worker_extras, secrets=secrets)
+        environment = EnvironmentSpec(
+            extras=() if brokered else plan.worker_extras,
+            secrets=secrets,
+            secret_refs=secret_refs,
+        )
 
     # Broker workers carry their own device constraints. Leaving the lightweight broker job
     # region-free prevents Iris from implicitly pinning its child workers to a region that may not

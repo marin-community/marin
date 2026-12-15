@@ -4,13 +4,13 @@
 """The live Iris controller data the dashboard reads, as flat JSON rows.
 
 The bridge owns each query and its shape behind a fixed endpoint — the dashboard
-never sends raw SQL. ExecuteRawQuery is admin-only and works only because the marin
-controller runs null-auth (callers resolve to admin); ListWorkers is the only way to
-count live workers since worker liveness is in-memory, not in the controller's SQL.
+never sends raw SQL. On CoreWeave, MARIN_IRIS_URL names the Iris hub
+(https://iris.oa.dev), and each call carries a Cloudflare Access service token.
+The hub gives Grafana the dashboard role. ExecuteRawQuery needs the admin role,
+so the hub rejects the ad-hoc query.
 
-The controller is reached by internal IP over Direct VPC egress, resolved from a GCE
-label and refreshed after a connection failure so a rebuilt controller is picked up
-without a restart. Calls carry no token (null-auth admits the VPC as admin).
+A target without iris_url resolves a GCE controller IP and resolves it again after
+a connection failure. No CoreWeave target uses that path.
 """
 
 import json
@@ -28,45 +28,11 @@ logger = logging.getLogger(__name__)
 _RPC_BASE = "iris.cluster.ControllerService"
 _LIST_PEERS_RPC = "ListPeers"
 _LIST_JOBS_LIMIT = 1000
-_LIST_WORKERS_PAGE = 1000
-_MAX_WORKER_PAGES = 50
 _CAPACITY_MAX_AGE_MS = 120_000
 _CAPACITY_VERSIONS_WITH_BANDS = (2, 3)
 _BATCH_BAND = "PRIORITY_BAND_BATCH"
 _SCAVENGER_BAND = "PRIORITY_BAND_SCAVENGER"
 _IDLE_AND_SCAVENGER_ONLY_PEERS = frozenset({"cw-rno2a", "cw-us-east-02a"})
-
-# Job states, tracking lib/iris/src/iris/rpc/job.proto. Unknown ints render as state_N.
-JOB_STATE_NAMES: dict[int, str] = {
-    0: "unspecified",
-    1: "pending",
-    2: "building",
-    3: "running",
-    4: "succeeded",
-    5: "failed",
-    6: "killed",
-    7: "worker_failed",
-    8: "unschedulable",
-}
-_IN_FLIGHT_STATES = (1, 2, 3)
-
-# Root jobs only. In-flight states are current; terminal states are counted over the
-# trailing 24h by finish time. strftime keeps the window controller-side.
-_JOBS_SQL = """
-SELECT state, COUNT(*) AS n
-FROM jobs
-WHERE parent_job_id IS NULL
-  AND (
-    state IN (1, 2, 3)
-    OR (state IN (4, 5, 6, 7, 8)
-        AND finished_at_ms > (strftime('%s', 'now') * 1000 - 86400000))
-  )
-GROUP BY state
-"""
-
-
-def _state_name(state: int) -> str:
-    return JOB_STATE_NAMES.get(state, f"state_{state}")
 
 
 @dataclass(frozen=True)
@@ -138,46 +104,10 @@ class IrisSource:
             return response.json()
         raise AssertionError("unreachable")
 
-    def job_counts(self) -> list[dict]:
-        """Root-job counts by state: in-flight now plus terminal states over the last 24h."""
-        result = self._post_rpc("ExecuteRawQuery", {"sql": _JOBS_SQL})
-        rows = []
-        for raw in result.get("rows", []):
-            state, count = json.loads(raw)
-            bucket = "inflight" if state in _IN_FLIGHT_STATES else "last24h"
-            rows.append({"bucket": bucket, "state": _state_name(state), "count": count})
-        return rows
-
     def jobs(self, cluster: str) -> list[dict]:
         """Recent jobs visible through this controller for one federation cluster."""
         page = self._post_rpc("ListJobs", {"query": {"cluster": cluster, "limit": _LIST_JOBS_LIMIT}})
         return [{"job": job["jobId"]} for job in page.get("jobs", [])]
-
-    def workers(self) -> list[dict]:
-        """Healthy worker counts and resource totals per region (empty region -> 'unknown')."""
-        regions: dict[str, dict[str, float]] = {}
-        offset = 0
-        for _ in range(_MAX_WORKER_PAGES):
-            page = self._post_rpc("ListWorkers", {"query": {"offset": offset, "limit": _LIST_WORKERS_PAGE}})
-            workers = page.get("workers", [])
-            for worker in workers:
-                if worker.get("healthy") is not True:
-                    continue
-                metadata = worker.get("metadata") or {}
-                attributes = metadata.get("attributes") or {}
-                region = (attributes.get("region") or {}).get("stringValue") or "unknown"
-                device = metadata.get("device") or {}
-                bucket = regions.setdefault(
-                    region, {"healthy": 0, "cpu_millicores": 0, "memory_bytes": 0, "tpu_chips": 0}
-                )
-                bucket["healthy"] += 1
-                bucket["cpu_millicores"] += int(metadata.get("cpuCount") or 0) * 1000
-                bucket["memory_bytes"] += int(metadata.get("memoryBytes") or 0)
-                bucket["tpu_chips"] += int((device.get("tpu") or {}).get("count") or 0)
-            if not page.get("hasMore") or not workers:
-                break
-            offset += len(workers)
-        return [{"region": region, **totals} for region, totals in sorted(regions.items())]
 
     def health(self) -> list[dict]:
         """One row: whether the controller /health answers, and the round-trip latency.

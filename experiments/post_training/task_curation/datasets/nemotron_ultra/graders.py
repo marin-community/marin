@@ -42,6 +42,7 @@ from taskcompendium.grader import GraderPackage, grader_config, verifyit_package
 from taskcompendium.models import (
     SUBSET_LABEL,
     AnswerType,
+    ConversationInput,
     EnvironmentRequirements,
     FinalAction,
     GraderMachine,
@@ -154,6 +155,15 @@ MATH_AGENTS = ("math_with_judge_simple_agent", "ns_tools_simple_agent")
 MATH_VERIFIER = "math_with_judge"
 JUDGE_REQUEST_TIMEOUT = 120.0
 LEAN_SCORER_TIMEOUT = 120.0
+DECORATED_CHOICE = re.compile(
+    r"(?P<label>.+\\s\*)(?P<opening>\\[*[(|]|\\?\{|<)(?P<opening_space>(?:\\s\*)?)"
+    r"(?P<letter>\(\[A-Za-z(?:0-9)?\]\))(?P<closing_space>(?:\\s\*)?)(?P<closing>\\[*\])|]|\\?\}|>)"
+)
+"""Matches the 13 labeled answer regexes of the two Ultra MCQA sources, such as ``Answer:\\s*\\*([A-Za-z])\\*``."""
+STANDALONE_LETTER = r"(?![ \t]*[\w'\u2019])"
+"""No word or apostrophe follows the chosen letter on its line, so ``Answer: I think it is B`` does not read as I."""
+ANSWER_SLOT_NAME = "{answer_letter}"
+"""The answer slot's name, which two rima templates leave in the prompt where the stem_mcqa templates show ``{X}``."""
 
 DAPO = "BytedTsinghua-SIA/DAPO-Math-17k"
 DAPO_PREFIX = (
@@ -408,11 +418,17 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     request = _repair_mcqa_prompt(request)
     if isinstance(request, ImportRejection):
         return request
-    return _scored(row, _allow_bare_mcqa_letter(_unescape_template_braces(request)), MCQA_GRADE, context)
+    request = _optional_choice_decoration(_unescape_template_braces(request))
+    request = _allow_bare_mcqa_letter(request)
+    return _scored(row, _shown_answer_slot(request), MCQA_GRADE, context)
 
 
 def _repair_mcqa_prompt(request: BlendRequest) -> BlendRequest | ImportRejection:
-    """Render the known answer instruction and remove the upstream annotation after the question."""
+    """Render the known answer instruction and remove the upstream annotation after the question.
+
+    A row whose messages still contain an answer-letter or reasoning-effort placeholder after the known
+    template is rendered is rejected as an ``unresolved_mcqa_prompt_template`` source defect.
+    """
     events = list(request.context.events)
     changes = list(request.changes)
     for index, event in enumerate(events):
@@ -482,6 +498,11 @@ MCQA_REGEX_PADDING = r"\s*"
 
 
 def _allow_bare_mcqa_letter(request: BlendRequest) -> BlendRequest:
+    """Accept bare option letters for decorated regexes not already relaxed by ``_optional_choice_decoration``.
+
+    Covers unlabeled wrappers (for example ``{X}``, ``<X>``, ``{{X}}``), label-enclosing forms (for example
+    ``<Answer: X>``), and doubled-delimiter labeled forms (for example ``Answer: **X**``).
+    """
     template = request.contract.get("template_metadata")
     if not isinstance(template, dict):
         return request
@@ -510,7 +531,8 @@ def _allow_bare_mcqa_letter(request: BlendRequest) -> BlendRequest:
         final_line = rf"(?m:^[ \t]*(?:(?:Final[ \t]+)?Answer(?:[ \t]+Choice)?[ \t]*:[ \t]*)?{bare}\Z)"
         repaired = f"{pattern}|{final_line}"
         if label:
-            repaired += rf"|(?m:\b{label}[ \t]*{bare}$)"
+            sep = "" if label.endswith(MCQA_REGEX_PADDING) else "[ \t]*"
+            repaired += rf"|(?m:\b{label}{sep}{bare}$)"
         return _record_mcqa_regex_change(
             request,
             template,
@@ -529,6 +551,59 @@ def _record_mcqa_regex_change(
     )
     contract = {**request.contract, "template_metadata": {**template, MCQA_OUTPUT_REGEX: replacement}}
     return replace(request, contract=contract, changes=(*request.changes, change))
+
+
+def _optional_choice_decoration(request: BlendRequest) -> BlendRequest:
+    """Make the decoration around a labeled choice letter optional in the answer regex.
+
+    A regex such as ``Answer:\\s*\\*([A-Za-z])\\*`` scores ``Answer: B`` as 0 although the label locates the
+    choice. Without the decoration, the letter must end its line or be followed by punctuation.
+    """
+    template = request.contract.get("template_metadata")
+    if not isinstance(template, dict):
+        return request
+    pattern = template.get("output_regex")
+    match = DECORATED_CHOICE.fullmatch(pattern) if isinstance(pattern, str) else None
+    if match is None:
+        return request
+    # The opening and the whitespace inside it are optional together. An optional opening alone between the label's
+    # \s* and the letter's \s* would let the scorer try every split of a long whitespace run before the letter.
+    relaxed = (
+        f"{match['label']}(?:{match['opening']}{match['opening_space']})?{match['letter']}{STANDALONE_LETTER}"
+        f"{match['closing_space']}{match['closing']}?"
+    )
+    change = NormalizationChange(
+        field="template_metadata.output_regex",
+        reason="Accept the labeled choice letter without its decoration when no word follows it on its line",
+        original=pattern,
+        replacement=relaxed,
+    )
+    contract = {**request.contract, "template_metadata": {**template, "output_regex": relaxed}}
+    return replace(request, contract=contract, changes=(*request.changes, change))
+
+
+def _shown_answer_slot(request: BlendRequest) -> BlendRequest:
+    """Show the answer slot as ``{X}`` where the prompt shows its name ``{answer_letter}``.
+
+    Two rima templates write the slot as ``'{{answer_letter}}'``, which ``str.format`` fills as the literal name; the
+    same templates in stem_mcqa write ``{{X}}``. The name reads as text to copy or as a placeholder whose braces go
+    away, while the row's regex wants the choice letter between braces, as in ``{B}``.
+    """
+    events = list(request.context.events)
+    changes = []
+    for index, event in enumerate(events):
+        if isinstance(event, TextMessage) and ANSWER_SLOT_NAME in event.content:
+            events[index] = TextMessage(role=event.role, content=event.content.replace(ANSWER_SLOT_NAME, "{X}"))
+            change = NormalizationChange(
+                field=f"input[{index}]",
+                reason="Show the answer slot as {X}, as the same template does in stem_mcqa, instead of its name",
+                original=event.content,
+                replacement=events[index].content,
+            )
+            changes.append(change)
+    if not changes:
+        return request
+    return replace(request, context=ConversationInput(events=tuple(events)), changes=(*request.changes, *changes))
 
 
 def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:

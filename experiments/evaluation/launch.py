@@ -174,6 +174,8 @@ class LaunchSpec:
     rl_attempt: RLAttemptRef | None = None
     task_machine_backend: Backend | None = None
     """Replaces the task-machine backend of every curated selection that runs on task machines."""
+    max_infra_failure_fractions: Mapping[str, float] = field(default_factory=dict)
+    """Per-evaluation cap on attempted trials allowed to remain in infra_error after final retry."""
 
 
 # EvalDash scans these record roots (`DEFAULT_SCAN_PREFIXES` adds read-only legacy roots).
@@ -408,6 +410,12 @@ def build_evaluation_batch(
         raise ValueError("instances must be at least 1")
     model = spec.model
     requested_definitions = _evaluation_definitions(spec)
+    requested_names = {name for name, _ in requested_definitions}
+    for eval_name, fraction in spec.max_infra_failure_fractions.items():
+        if eval_name not in requested_names:
+            raise ValueError(f"max_infra_failure_fractions names unknown evaluation {eval_name!r}")
+        if not 0.0 <= fraction <= 1.0:
+            raise ValueError(f"max_infra_failure_fractions[{eval_name!r}] must be in [0, 1], got {fraction}")
     has_curated_definitions = any(isinstance(definition, EvaluationSelection) for _, definition in requested_definitions)
     if spec.task_evidence is not None and not has_curated_definitions:
         raise ValueError("--task-evidence applies only to curated evaluations")
@@ -513,6 +521,7 @@ def build_evaluation_batch(
         if spec.policy_finalization is not None:
             reference = policy_reference(reference, spec.policy_finalization)
         executor = definition.executor
+        max_infra = spec.max_infra_failure_fractions.get(eval_key, 0.0)
         if reference.curated is not None:
             selection = next(item for name, item in requested_definitions if name == eval_key)
             assert isinstance(selection, EvaluationSelection)
@@ -525,6 +534,7 @@ def build_evaluation_batch(
                 spec.policy_finalization,
                 policy_judge.accelerator if policy_judge is not None else None,
                 spec.priority_band,
+                max_infra_failure_fraction=max_infra,
             )
         assert executor is not None
         definition = replace(definition, record_ref=reference)
@@ -538,6 +548,7 @@ def build_evaluation_batch(
                     if definition.cache_runtime_descriptor is not None
                     else {}
                 ),
+                **({"max_infra_failure_fraction": max_infra} if max_infra > 0.0 else {}),
                 "judge": (
                     _judge_identity(ModelConfigRef.model_validate(asdict(judge.model))) if judge is not None else None
                 ),
@@ -681,6 +692,7 @@ def _execute_curated(
     *,
     backend_state: Callable[[], InferenceBackendState],
     judge: RemoteInferenceSession | None = None,
+    max_infra_failure_fraction: float = 0.0,
 ) -> EvaluationOutcome:
     """Construct the evaluator after its regional corpus dependencies have finished."""
     assert reference.curated is not None and reference.curated.selection is not None
@@ -692,6 +704,7 @@ def _execute_curated(
         judge_endpoint,
         agent=reference.curated.agent,
         task_secrets=task_secrets,
+        max_infra_failure_fraction=max_infra_failure_fraction,
     )
     executor = source if policy is None else policy_executor(source, reference, policy, judge_accelerator, priority)
     return executor(session, output_dir, env_vars, backend_state=backend_state, judge=judge)
