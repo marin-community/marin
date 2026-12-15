@@ -303,6 +303,7 @@ export interface RunMetricRow {
 export interface EvalRecord {
   run_id: string
   rl_attempt?: { run_id: string; attempt_id: string; step?: number } | null
+  rl_attempt_url: string | null
   group_id: string
   version: string | null
   description: string | null

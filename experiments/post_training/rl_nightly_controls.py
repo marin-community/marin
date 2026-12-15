@@ -15,7 +15,7 @@ from pathlib import Path
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
-from finestore.rl.rl_progress import ControlHealth, completed_controls
+from finestore.rl.rl_progress import TRACKED_PRESETS, ControlHealth, completed_controls
 from iris.cli.connect import open_iris_client
 from iris.client.client import IrisClient
 from iris.cluster.backends.k8s.tasks import POD_DELETED_TERMINAL_REASON
@@ -131,12 +131,13 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                     submission = rl_publication.ControlSubmission.model_validate_json(path.read_text())
                 except FileNotFoundError:
                     continue
+                description = TRACKED_PRESETS[target]
                 health[target] = ControlHealth(
                     model=model,
                     preset=preset.name,
                     pending=1,
-                    description=preset.purpose or None,
-                    summary=preset.summary or None,
+                    description=description.purpose,
+                    summary=description.summary,
                 )
                 job = JobName.from_wire(submission.job)
                 try:
@@ -190,14 +191,15 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
         records = rl_index.list_attempts()
         for model, preset in selected:
             key = (model, preset.name)
+            description = TRACKED_PRESETS[key]
             entry = health.setdefault(
                 key,
                 ControlHealth(
                     model=model,
                     preset=preset.name,
                     pending=0,
-                    description=preset.purpose or None,
-                    summary=preset.summary or None,
+                    description=description.purpose,
+                    summary=description.summary,
                 ),
             )
             entry.nightly_at = now

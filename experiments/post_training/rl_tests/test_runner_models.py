@@ -8,11 +8,13 @@ from copy import deepcopy
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from unittest.mock import Mock
 
 import click
 import pytest
 import yaml
 from click.testing import CliRunner
+from finestore.rl.rl_progress import TRACKED_PRESETS
 from fray.types import ANY_REGION, JobTags
 from fsspec.implementations.memory import MemoryFileSystem
 from iris.client.client import IrisContext, iris_ctx_scope
@@ -29,7 +31,7 @@ from skyrlrecipe import RecipePatch
 from skyrlrecipe.documents import set_path
 
 from experiments.evaluation.pipeline import EvaluationResult
-from experiments.post_training import rl, rl_compose, rl_gate, rl_mini, task_sets
+from experiments.post_training import rl, rl_compose, rl_gate, rl_hublot, rl_mini, task_sets
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_compose import artifact_prefix
 from experiments.post_training.rl_measurements import read_run_inputs
@@ -60,13 +62,40 @@ def table(request):
 def test_gated_presets_require_checkpoint_free_runs_and_descriptions():
     with pytest.raises(ValueError, match="gated presets require"):
         replace(SNOWBALL.by_name["learning-medium"], checkpoints="latest")
-    assert not [
-        preset.name
-        for table in (SNOWBALL, MOCHI)
-        for preset in table.by_name.values()
-        if preset.gated
-        and (not preset.purpose.strip() or not 0 < len(preset.summary.strip()) <= 60 or "\n" in preset.summary)
-    ]
+    gated = {
+        (table.model, preset.name) for table in (SNOWBALL, MOCHI) for preset in table.by_name.values() if preset.gated
+    }
+    assert TRACKED_PRESETS.keys() == gated | {(MOCHI.model, MOCHI.by_name["big-mochi"].name)}
+    for description in TRACKED_PRESETS.values():
+        assert (
+            description.purpose.strip()
+            and 0 < len(description.summary.strip()) <= 60
+            and "\n" not in description.summary
+        )
+
+
+def test_coordinator_scopes_hublot_to_its_native_attempt(monkeypatch, caplog):
+    monkeypatch.setattr(rl_hublot, "get_job_info", object)
+    start = Mock(return_value=Mock(poll=Mock(return_value=3)))
+    monkeypatch.setattr(rl_hublot.subprocess, "Popen", start)
+    with rl_hublot.running_hublot("s3://fixture/rl/exports", "native-run", "a456", multiple=True):
+        start.assert_called_once_with(
+            [
+                sys.executable,
+                "-m",
+                "infra.marina.apps.hublot.backend.sidecar",
+                "--archive",
+                "s3://fixture/rl/exports/run-records",
+                "--run-id",
+                "native-run",
+                "--attempt-id",
+                "a456",
+                "--endpoint",
+                "hublot-a456",
+            ],
+            start_new_session=True,
+        )
+    assert any(record.levelname == "WARNING" for record in caplog.records)
 
 
 def plan(table, name, *options, **kwargs):

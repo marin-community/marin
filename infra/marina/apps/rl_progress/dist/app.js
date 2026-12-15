@@ -1,4 +1,4 @@
-import { attemptKey, chartTooltips, controlHistory, element, external, failureReason, fmt, formatBytes,
+import { EVALDASH_RUNS, attemptKey, chartTooltips, controlHistory, element, external, failureReason, fmt, formatBytes,
   deviation, h100Hours, idleShare, meter, metricDescriptor, phaseClass, PHASES, resultMetric, series, setGb200H100Equivalent,
   reservedH100Hours, showProgress, statusLabel, table, themePreference, trainingSteps } from './progress.js';
 import { configurationTable, presetName, readView, showComparison, showHealth, showPreset, showWeekly } from './tracker_views.js';
@@ -6,6 +6,7 @@ import { configurationTable, presetName, readView, showComparison, showHealth, s
 const $ = (id) => document.getElementById(id);
 const CONTROL_MODELS = 'control-models';
 const REPOSITORY = 'https://github.com/marin-community/marin';
+const HUBLOT = 'https://marina.oa.dev/hublot/';
 const PAGE_SIZE = 25;
 const FIRST_PAINT_ROWS = 10;
 const URL_CONTROLS = {
@@ -41,6 +42,7 @@ let activeView = 'overview';
 let plotted;
 let chartWidth;
 let histories;
+let registeredPresets = new Set();
 let tableRendered;
 let tableSelection;
 let trendRequest;
@@ -144,7 +146,7 @@ function disclosure(title, read, display) {
 
 function runPreset(run) {
   const key = presetKey(run.model, run.series);
-  if (!histories?.has(key)) return element('span', series(run));
+  if (!registeredPresets.has(key)) return element('span', series(run));
   const link = presetName(run.model, run.series, viewRoute('preset', key), health?.get(key)?.description);
   link.dataset.presetKey = key;
   return link;
@@ -173,12 +175,13 @@ function attemptLinks(run, { detail = false, config } = {}) {
     const query = new URLSearchParams({ run: hublotRun });
     const started = Date.parse(run.started_at ?? '');
     if (Number.isFinite(started)) query.set('date', new Date(started).toISOString().slice(0, 10));
-    link('Hublot', `/hublot/?${query}`);
+    link('Hublot', `${HUBLOT}?${query}`);
     if (run.diagnostics?.rollout_archive) {
       query.set('view', 'rollouts');
-      link('Rollouts', `/hublot/?${query}`);
+      link('Rollouts', `${HUBLOT}?${query}`);
     }
   }
+  if (run.status === 'running' && run.hublot_url) link('Live Hublot', run.hublot_url);
   if (Number.isInteger(run.issue)) link(detail ? `Experiment #${run.issue}` : `Issue #${run.issue}`, `${REPOSITORY}/issues/${run.issue}`);
   if (irisJob) link('Iris', `https://iris.oa.dev/#/job/${encodeURIComponent(irisJob)}`);
   if (config) {
@@ -192,7 +195,7 @@ function attemptLinks(run, { detail = false, config } = {}) {
     links.append(toggle);
   }
   if (detail && run.has_grader_report) links.append(element('a', 'Grader stats', { href: './graders.html?' + attemptParams(run) }));
-  if (detail && run.native_run_id) links.append(element('a', 'EvalDash', { href: '/evaldash/runs?' + new URLSearchParams({
+  if (detail && run.native_run_id) links.append(element('a', 'EvalDash', { href: `${EVALDASH_RUNS}?` + new URLSearchParams({
     view: 'runs', rl_run: run.native_run_id, rl_attempt: run.attempt_id,
   }) }));
   if (detail) links.append(element('a', 'Link to this run', { href: route(run) }));
@@ -415,8 +418,6 @@ function followHash() {
     const input = $(id), before = input.value;
     const value = params.get(key) ?? defaultValue;
     if (input.type === 'checkbox') { input.checked = value === '1'; continue; }
-    if (key === 'p' && value && histories.has(value) && ![...input.options].some((option) => option.value === value))
-      input.add(new Option(presetParts(value).join(' · '), value));
     if (input.value !== value) input.value = value;
     if (input instanceof HTMLSelectElement && input.selectedIndex === -1) input.selectedIndex = 0;
     if (input.value !== before && input.closest('#run-filters')) visibleLimit = PAGE_SIZE;
@@ -531,11 +532,22 @@ function renderPlots(history) {
   $('show-branches').closest('label').hidden = axis === 'step';
   $('control-branch-label').hidden = axis === 'step' || branch.options.length < 2;
   const selected = controls.get(branch.value) ?? [];
+  const stepRunKeys = params.getAll('step_run');
+  const stepRuns = chains?.map((chain, index) => ({ chain, index, key: attemptKey(chain[0]),
+    selected: stepRunKeys.length ? stepRunKeys.includes(attemptKey(chain[0])) : index < 3 }));
+  function toggleStepRun(key) {
+    const next = stepRuns.filter((run) => run.selected !== (run.key === key)).map((run) => run.key);
+    params.delete('step_run');
+    for (const value of next.length ? next : ['']) params.append('step_run', value);
+    replaceHash(params);
+    followHash();
+  }
   const options = { family, trend: detailed ? trend : null, openVersion, controlBranch: branch.value, showAll, showBranches,
     route: (run) => route(run, params),
     summary: !detailed || !trend, pick: (run) => { if (comparisons) void pickAttempt(run); else location.hash = route(run); } };
   plotted.width = chartWidth ?? root.clientWidth;
-  const key = [branch.value, family, showBranches, options.trend, plotted.width, showAll, axis === 'step' ? chains : null];
+  const key = [branch.value, family, showBranches, options.trend, plotted.width, showAll,
+    ...(axis === 'step' ? [chains, ...stepRunKeys] : [])];
   function draw(id, coordinate, container) {
     const cacheKey = [...key, coordinate], cached = charts.get(id);
     if (sameValues(cached?.key, cacheKey)) return cached;
@@ -549,10 +561,14 @@ function renderPlots(history) {
     const step = coordinate === 'step' && chains?.length;
     const plot = { key: cacheKey, container, ...(step ? { hasPlot: true, families: [], omitted: 0 }
       : showProgress(container, width, history, selected, coordinate === 'step' ? 'order' : coordinate, options)) };
-    if (step) void import('./eval_series.js').then(({ drawSeries }) => {
-      if (container.isConnected) drawSeries(container, chains.slice(0, 2), { runLink: runPageLink,
-        presetTitle: name.replace(/(^|-)(\w)/g, (part, separator, letter) => `${separator ? ' ' : ''}${letter.toUpperCase()}`) });
-    }).catch(showError);
+    if (step) {
+      const open = cached?.container.querySelector('.step-run-picker')?.open;
+      void import('./eval_series.js').then(({ drawSeries }) => {
+        if (container.isConnected) drawSeries(container, stepRuns.filter((run) => run.selected).map(({ chain }) => chain), {
+          runLink: runPageLink, stepRuns, toggleStepRun, open,
+        });
+      }).catch(showError);
+    }
     charts.set(id, plot);
     return plot;
   }
@@ -941,7 +957,9 @@ async function refresh({ landing = false } = {}) {
       if (!histories.has(key)) histories.set(key, []);
       histories.get(key).push(run);
     }
-    $('progress-preset').replaceChildren(...presetChoices(data.choices).map(([value, label]) => new Option(label, value)));
+    const choices = presetChoices(data.choices);
+    registeredPresets = new Set(choices.map(([value]) => value));
+    $('progress-preset').replaceChildren(...choices.map(([value, label]) => new Option(label, value)));
     $('model-filter').replaceChildren(element('option', 'Main control models', { value: CONTROL_MODELS }),
       element('option', 'All models', { value: '' }), ...[...controlModels].sort().map((model) => element('option', model, { value: model })));
     const users = [...new Set(runs.map((run) => run.user).filter(Boolean))].sort();
@@ -990,7 +1008,7 @@ for (const [key, [id, defaultValue = '']] of Object.entries(URL_CONTROLS)) {
   input.addEventListener(input.type === 'search' || input.type === 'number' ? 'input' : 'change', () => {
     const value = input.type === 'checkbox' ? Number(input.checked).toString() : input.value;
     if (input.closest('#run-filters')) visibleLimit = PAGE_SIZE;
-    updateRoute({ [key]: value === defaultValue ? null : value, ...(key === 'p' && { family: null }) });
+    updateRoute({ [key]: value === defaultValue ? null : value, ...(key === 'p' && { family: null, step_run: null }) });
   });
 }
 $('clear-filters').onclick = () => updateRoute(Object.fromEntries(Object.entries(URL_CONTROLS)

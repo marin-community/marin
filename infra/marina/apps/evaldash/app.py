@@ -60,6 +60,7 @@ from evalrecords.records import (
 from evalrecords.repeat_aggregates import normalize_repeat_record
 from evalrecords.rollout_results import score_curated_record
 from fastapi import APIRouter, FastAPI
+from finestore.rl.rl_progress import attempt_url
 from google.auth.transport.requests import AuthorizedSession
 from marina.apps import RegisteredApi, Services, registered_api
 from marina.mcp import OperationRisk, operation_extension
@@ -264,6 +265,7 @@ class RunDetailResponse(EvalRunRecord):
     comparison_model: str
     policy_violations: list[str]
     metric_rows: list[RunMetricRowResponse]
+    rl_attempt_url: str | None
 
 
 class LogEntryResponse(BaseModel):
@@ -1223,12 +1225,14 @@ def _run_router(store: RecordStore, gateway: ClusterGatewayLike, config: Evaldas
             return JSONResponse({"error": "unknown run_id"}, status_code=404)
         parsed = EvalRunRecord.model_validate(record)
         admission = store.admission()
+        rl_attempt = parsed.rl_attempt
         return RunDetailResponse.model_validate(
             {
                 **record,
                 "headline": _run_headline(parsed, admission),
                 "policy_violations": list(admission.violations(parsed)),
                 "metric_rows": run_metric_rows(parsed),
+                "rl_attempt_url": attempt_url(rl_attempt.run_id, rl_attempt.attempt_id) if rl_attempt else None,
             }
         )
 

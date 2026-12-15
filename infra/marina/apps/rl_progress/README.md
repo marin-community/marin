@@ -8,14 +8,16 @@ to see other experiments. Filter by kind, status, user, preset or name, issue nu
 or whether the attempt started in the past 7 or 30 days. The URL hash keeps the
 table filters when you share the page.
 
-**Overview** opens with preset progress, followed by current main controls, preset descriptions,
-nightly results and overdue attempts. It selects Big Mochi when that preset has records.
+**Overview** offers registered presets with recorded runs, followed by main controls and their
+nightly results. It selects Big Mochi when that preset has records.
 The weekly compute panel loads when it enters the viewport. Reservations are
 split across UTC weeks, and failures count in the week the attempt ended.
 
 **Presets** aligns result, speed, compute and measured inference idle on one timeline.
-Use **Step** on Overview for checkpoint series, or **Run order** and **Date** for attempt history. Version marks open
-the settings difference. Score tooltips show step-0 gain, evaluation truncation and
+Use **Step** on Overview to compare curves for the three newest runs. The legend names each run
+and its segments. Use the **Runs** picker to change the selection and select a chart point to open
+the run. **Run order** and **Date** show attempt history. Version marks open the settings
+difference. Score tooltips show step-0 gain, evaluation truncation and
 comparison with the latest five eligible controls when all five carry comparable
 measurements. The scatter uses recorded reserved or training H100-equivalent hours.
 The tracker counts 2.5 H100-hours for each GB200-hour based on peak dense BF16 throughput.
@@ -31,9 +33,9 @@ score links to its EvalDash record when available. Open marks identify incomplet
 and a change in evaluation comparability starts a new line. Use **Compare** to read two attempts
 and their configuration differences.
 
-Nightly control health publishes each gated preset's `purpose`. The preset definition owns
-the description. The tracker shows the full description beside the control row and on focus
-or hover of the preset link.
+**Hublot** opens the attempt in Marina. **Rollouts** opens its saved rollouts when an archive
+has recorded rows. **Live Hublot** is available while the run is active and its Iris sidecar has
+registered. Nightly control health publishes the descriptions from the progress preset registry.
 
 Malformed records are skipped individually and named in a visible note.
 
@@ -87,8 +89,7 @@ uv run marina release infra/marina/apps/rl_progress --local --json
 Check cold-loaded run and attempt hash links, refresh after repeat publication,
 and the drawer at wide and narrow widths. Check the close control, Escape and narrow backdrop dismissal. Stop the local stack with Ctrl-C.
 
-The `rl-progress` CI job runs the packaged API and `marina journey rl_progress`
-browser tests.
+Run `marina journey rl_progress` locally to exercise the packaged app in Chromium.
 
 Release the shared runtime and history app together. The applet identity
 is declared in `applet.toml`. EvalDash uses its deployed URL for attempt

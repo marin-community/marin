@@ -121,11 +121,27 @@ class TelemetryRead:
 
 @dataclass(frozen=True)
 class RunArchive:
-    """A rollout archive and the execution that wrote it."""
+    """The archive owned by a sidecar's Iris task."""
 
-    execution_uid: str
-    job: str
+    execution: Execution
     root: StoragePath
+    available_at_ms: int
+    run_id: str | None = None
+
+    def match(self, run: str) -> "RunMatch":
+        execution = self.execution
+        if run not in (execution.uid, execution.job, execution.link_id, self.run_id):
+            raise RunError(404, f"This Hublot serves rollouts only for {execution.uid} of {execution.job}.")
+        return RunMatch(
+            execution.cluster,
+            execution.uid,
+            execution.job,
+            self.run_id,
+            self.available_at_ms,
+            int(time.time() * 1000),
+            None,
+            None,
+        )
 
 
 @dataclass(frozen=True)
@@ -420,8 +436,7 @@ def _read_driver(
     return driver_facts(rows)
 
 
-def _run_metadata(read: ReadRows, run: str, search: Window, date_hint: str | None) -> dict[str, Any]:
-    resolved = _resolve_execution(read, run, search, date_hint)
+def _run_metadata(resolved: RunMatch) -> dict[str, Any]:
     execution = resolved.execution
     start, end = resolved.start_ms, resolved.end_ms
     first = start if start is not None else resolved.first_ms
@@ -680,23 +695,22 @@ def hublot_api(
     @api.get("/run")
     def get_run(run: str = "", date: str | None = None) -> JSONResponse:
         run = _validated_run_lookup(run)
+        if run_archive is not None:
+            return JSONResponse(_run_metadata(run_archive.match(run)), headers=NO_STORE)
         search = _search_window(date)
         with finelog_reader() as read:
-            return JSONResponse(_run_metadata(read, run, search, date), headers=NO_STORE)
+            match = _resolve_execution(read, run, search, date)
+        return JSONResponse(_run_metadata(match), headers=NO_STORE)
 
     def resolve_archive_view(lookup: rollouts.RunLookup) -> ReadView | None:
         run, date, commit_id = lookup
+        if run_archive is not None:
+            run_archive.match(run)
+            return archive.open_archive(run_archive.root, commit_id=commit_id)
         with finelog_reader() as read:
             match = _resolve_execution(read, run, _search_window(date), date)
-        if run_archive is None:
-            with finelog_reader() as read:
-                root = _rollout_archive_path(read, match, int(time.time() * 1000))
-        elif (match.execution_uid, match.job_id) == (run_archive.execution_uid, run_archive.job):
-            root = run_archive.root
-        else:
-            raise RunError(
-                404, f"This Hublot serves rollouts only for {run_archive.execution_uid} of {run_archive.job}."
-            )
+        with finelog_reader() as read:
+            root = _rollout_archive_path(read, match, int(time.time() * 1000))
         return archive.open_archive(root, commit_id=commit_id) if root is not None else None
 
     def prepare_rollouts(lookup: rollouts.RunLookup) -> rollouts.RolloutSummary | JSONResponse:

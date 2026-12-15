@@ -182,7 +182,7 @@ dialog::backdrop { background: var(--backdrop); }
 .progress-chart circle { fill: var(--series-color); }
 .eval-series .segments, .eval-series .actions, .eval-series .tiles { margin-bottom: var(--s3); }
 .eval-legend { margin-top: var(--s2); }
-.eval-key::before { content: ''; display: inline-block; width: 1rem; border-top: 2px solid var(--accent); margin-right: var(--s1); vertical-align: middle; }
+.eval-key::before { content: ''; display: inline-block; width: 1rem; border-top: 2px solid var(--series-color, var(--accent)); margin-right: var(--s1); vertical-align: middle; }
 .eval-key.eval-final::before { border-color: var(--series-branch); }
 .training-panel .training-line { stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 .training-line.reward { --series-color: var(--phase-training); }
@@ -190,7 +190,11 @@ dialog::backdrop { background: var(--backdrop); }
 .resume-mark { pointer-events: stroke; }
 .eval-points { pointer-events: none; fill: var(--series-color) !important; stroke-width: 1.2; }
 .eval-points.eval-hollow { fill: var(--surface) !important; }
-.eval-faded { opacity: .35; }
+.step-run-picker summary { width: fit-content; cursor: pointer; }
+.step-run-choices { display: grid; gap: var(--s1); max-height: 17rem; overflow: auto; padding: var(--s2); }
+.step-run-choices label { display: flex; align-items: baseline; gap: var(--s2); }
+.step-run-toggle { white-space: normal; text-align: left; }
+.step-run-toggle .chip { margin-left: var(--s2); }
 .eval-series .eval-final { --series-color: var(--series-branch); }
 .eval-series .actions .eval-final { color: var(--series-branch); }
 .attempt-strip { fill: var(--fill, var(--muted)); }

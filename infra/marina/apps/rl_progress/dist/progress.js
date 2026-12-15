@@ -1,6 +1,7 @@
 const SVG = 'http://www.w3.org/2000/svg';
 const IDLE_SHARE = 'inference_idle_share';
 export const PHASES = ['rollout', 'training', 'weight sync', 'waiting'];
+export const EVALDASH_RUNS = 'https://marina.oa.dev/evaldash/runs';
 export const phaseClass = (phase) => 'phase-' + phase.replaceAll(' ', '-');
 const time = (run) => Date.parse(run.completed_at ?? run.started_at ?? run.run_date);
 const tooltipPoints = new WeakMap();

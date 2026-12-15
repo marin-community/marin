@@ -95,6 +95,7 @@ from experiments.post_training.rl_command import (
     grafana_url,
     issue_number,
 )
+from experiments.post_training.rl_hublot import running_hublot
 from experiments.post_training.rl_measurements import (
     RUN_INPUTS_FILENAME,
     InvalidComparison,
@@ -158,7 +159,12 @@ def _provenance(*, control: bool) -> Provenance:
 
 
 def _run_rl(
-    config: SkyRLRunConfig, *, inputs: RunInputs, issue: int | None, forward_env: tuple[str, ...] = ()
+    config: SkyRLRunConfig,
+    *,
+    inputs: RunInputs,
+    issue: int | None,
+    forward_env: tuple[str, ...] = (),
+    multiple: bool = False,
 ) -> SkyRLRun:
     path = StoragePath(config.output.resolved_config_uri).parent / RUN_INPUTS_FILENAME
     if not path.exists():
@@ -174,7 +180,8 @@ def _run_rl(
         launch["run"]["index"] = index.model_dump(mode="json")
         # JSON quotes version digests that OmegaConf's YAML loader reads as numbers.
         config = replace(config, launch_config_yaml=json.dumps(launch, indent=2))
-    return run_skyrl(config, forward_env=forward_env)
+    with running_hublot(config.output.export_root, config.run_id, config.attempt_id, multiple=multiple):
+        return run_skyrl(config, forward_env=forward_env)
 
 
 def control_name_prefix(preset: presets.Preset, table: presets.ModelPresets) -> str:
@@ -367,7 +374,8 @@ def build_experiment(
             resume_step=resume.step if resume is not None else None,
         )
         run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
-        runs.append(replace(run, run=partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env)))
+        runner = partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env, multiple=replicates > 1)
+        runs.append(replace(run, run=runner))
     nominal_config = (
         rl_gate.validated_preset_config(preset, replace(spec, name=runs[0].name), runs[0], inputs)
         if validate_plan

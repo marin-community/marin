@@ -1,13 +1,19 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from finestore.rl.run_records import read_attempt, run_records_root
+from iris.cluster.types import JobName
 from rigging.timing import Duration, ExponentialBackoff
 
+from infra.marina.apps.hublot.backend import sidecar
 from infra.marina.apps.hublot.backend.sidecar import BuildState, WebBuild, sidecar_app
 
 RUN = "/user/rl-run"
@@ -65,3 +71,47 @@ def test_page_waits_for_a_running_build(tmp_path: Path) -> None:
 
     assert response.status_code == 503
     assert "building" in response.text
+
+
+def test_sidecar_records_proxy_address_after_registration(tmp_path, monkeypatch):
+    export = str(tmp_path / "exports")
+    write_manifest(tmp_path, "mkdir -p dist && echo page > dist/index.html")
+    job = JobName.from_wire("/runner/rl-coordinator/child")
+    endpoint = "hublot-second"
+    expected = "https://iris.oa.dev/proxy/runner.rl-coordinator.hublot-second/"
+    info = SimpleNamespace(
+        job_id=job, attempt_uid="task-attempt", ports={}, advertise_host="localhost", worker_region=None
+    )
+
+    def register(name, address, metadata):
+        assert (name, address, metadata) == (endpoint, "http://localhost:8000", {"job_id": job.to_wire()})
+        assert read_attempt(export, "second") is None
+        return "endpoint-id"
+
+    def serve(*_args, **_kwargs):
+        assert read_attempt(export, "second").hublot_url == expected
+
+    registry = SimpleNamespace(register=register, unregister=Mock())
+    monkeypatch.setattr(sidecar, "APP_DIR", tmp_path)
+    monkeypatch.setattr(sidecar, "iris_ctx", lambda: SimpleNamespace(registry=registry))
+    monkeypatch.setattr(sidecar, "get_job_info", lambda: info)
+    monkeypatch.setattr(sidecar, "hublot_api", lambda *_args, **_kwargs: FastAPI())
+    monkeypatch.setattr(sidecar, "allocate_tcp_port", lambda _: 8000)
+    monkeypatch.setattr(sidecar.uvicorn, "run", serve)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "sidecar",
+            "--archive",
+            run_records_root(export),
+            "--run-id",
+            "native-run",
+            "--attempt-id",
+            "second",
+            "--endpoint",
+            endpoint,
+        ],
+    )
+    sidecar.main()
+    registry.unregister.assert_called_once_with("endpoint-id")

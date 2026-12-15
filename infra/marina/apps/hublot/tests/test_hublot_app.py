@@ -7,7 +7,6 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from threading import Event
 from time import time
@@ -479,28 +478,14 @@ def test_rollouts_without_catalog_or_startup_record_are_unavailable(api: TestCli
     assert rollout_page(api)["state"] == "absent"
 
 
-def test_run_archive_serves_only_its_own_execution(
-    telemetry: Table, finelog_url: str, archive_storage: SimulatedS3, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_archive_serves_only_its_own_execution_without_finelog(archive_storage: SimulatedS3) -> None:
     other = "iris:other-execution"
-    telemetry.write(
-        [
-            Telemetry(
-                START,
-                "lifecycle",
-                '{"role":"controller"}',
-                '{"state":"started"}',
-                execution_uid=other,
-                run_id="other-run",
-            ),
-        ]
-    )
-    assert telemetry.flush(timeout=5) is not None
-    monkeypatch.setattr(queries, "PAGE_ROWS", 2)
-    owned = app.RunArchive("iris:fixture", JOB, StoragePath(ARCHIVE))
-    sidecar = app.hublot_api(partial(app._connect, finelog_url), finelog_key=finelog_url, run_archive=owned)
+    execution = queries.Execution("fixture", "iris:fixture", JOB)
+    owned = app.RunArchive(execution, StoragePath(ARCHIVE), RUN_END)
+    sidecar = app.hublot_api(lambda _: LogClient.connect("http://127.0.0.1:1"), finelog_key="sidecar", run_archive=owned)
 
     with TestClient(sidecar) as client:
+        assert client.get("/run", params={"run": JOB}).json()["run"]["id"] == execution.link_id
         assert rollout_page(client)["total"] == 28
         assert client.get("/rollouts", params={"run": other}).status_code == 404
         assert client.get("/rollouts", params={"run": f"fixture@{other}@{JOB}"}).status_code == 404

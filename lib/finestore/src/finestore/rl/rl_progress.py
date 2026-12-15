@@ -8,7 +8,8 @@ from collections.abc import Iterable
 from datetime import datetime, timedelta
 from enum import StrEnum
 from itertools import pairwise
-from typing import Annotated, Any, Literal, TypedDict
+from typing import Annotated, Any, Literal, NamedTuple, TypedDict
+from urllib.parse import urlencode
 
 from pydantic import (
     BaseModel,
@@ -25,6 +26,64 @@ GRADER_REPORTS_DIR = "grader_reports"
 GRADER_REPORT_FILENAME = "grader_report.json"
 CONTROL_COUNT = 5
 GB200_H100_EQUIVALENT = 2.5
+RL_PROGRESS_URL = "https://applets.marina.oa.dev/a/6c971887-1e22-45b1-9dcb-dd775829df57/"
+
+
+class PresetDescription(NamedTuple):
+    summary: str
+    purpose: str
+
+
+TRACKED_PRESETS: dict[tuple[str, str], PresetDescription] = {
+    ("mochi", "big-mochi"): PresetDescription(
+        "Long-running Mochi RL with checkpoint evaluation",
+        "Trains Big Mochi with restartable checkpoints and tracks evaluation scores across training.",
+    ),
+    ("mochi", "learning-medium"): PresetDescription(
+        "Mochi learning: EvalLite gain after 10 updates",
+        "Trains Mochi for 10 updates on snowball-100k on one rack of 60 GB200s. "
+        "Scores the EvalLite active set before and after training to compare the final family mean and score gain.",
+    ),
+    ("mochi", "speed-medium"): PresetDescription(
+        "Mochi training speed: seconds per update, one GB200 rack",
+        "Runs 10 Mochi updates on one rack of 60 GB200s with 32 prompts and eight answers per prompt. Measures median "
+        "seconds over updates 2 through 10 to detect changes in training-loop speed. Nightly controls alternate with "
+        "learning-medium.",
+    ),
+    ("snowball", "data-short"): PresetDescription(
+        "Task screening: share of prompts with mixed pass/fail",
+        "Samples 256 candidate prompts and generates four answers each with Snowball on 8 H100s. Measures how often a "
+        "prompt gets both passing and failing answers to screen task selections for training.",
+    ),
+    ("snowball", "learning-medium"): PresetDescription(
+        "Learning: EvalLite gain after 25 updates",
+        "Trains Snowball for 25 updates on snowball-100k with 40 H100s and scores the EvalLite pool before and after "
+        "training. Measures the family mean and gain per GPU-hour to compare objectives, optimizers, sampling, batch "
+        "shapes or initial weights.",
+    ),
+    ("snowball", "speed-long"): PresetDescription(
+        "Sustained speed: median seconds, updates 3 to 20",
+        "Runs 20 asynchronous Snowball updates on 32 H100s with the speed-medium layout. Measures median seconds over "
+        "updates 3 through 20 with a policy agreement guard. Use the longer window to measure grading, admission or "
+        "throughput changes.",
+    ),
+    ("snowball", "speed-medium"): PresetDescription(
+        "Training speed: seconds per update, 10 async updates",
+        "Runs 10 asynchronous Snowball updates on 32 H100s with 128 prompts and four answers per prompt. "
+        "Measures median seconds over updates 2 through 10 to check trainer and rollout speed. "
+        "A guard measures policy agreement between the trainer and inference engines.",
+    ),
+    ("snowball", "speed-short"): PresetDescription(
+        "Inference speed: tokens/s per GPU on 8 H100s",
+        "Generates four 4,096-token answers for each of 512 prompts with Snowball (Grug 67B-A2B) on 8 H100s. Measures "
+        "tokens per second per GPU to screen inference changes. A separate EvalLite pass guards quality.",
+    ),
+}
+
+
+def attempt_url(run_id: str, attempt_id: str, *, applet_url: str = RL_PROGRESS_URL) -> str:
+    """Link to the selected attempt on the RL progress applet."""
+    return applet_url + "#" + urlencode({"run": run_id, "attempt": attempt_id})
 
 
 def config_values(value, prefix: str = "") -> dict[str, object]:
@@ -329,6 +388,7 @@ class AttemptSummary(BaseModel):
     cluster: Identity | None = None
     issue: StrictInt | None = None
     iris_job_id: str | None = None
+    hublot_url: Annotated[str, Field(pattern=r"^https://iris\.oa\.dev/proxy/[^/?#]+/$")] | None = None
     wandb_url: str | None = None
     grafana_url: str | None = None
     evals: list[EvalPoint] = Field(default_factory=list, exclude_if=lambda value: not value)

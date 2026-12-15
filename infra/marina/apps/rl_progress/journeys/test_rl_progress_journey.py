@@ -120,7 +120,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     row = journey.page.locator("tr[data-run-id]").filter(
         has=journey.page.get_by_role("link", name="Details for Learning fixture")
     )
-    hublot_href = "/hublot/?" + urlencode({"run": record["native_run_id"], "date": "2026-11-02"})
+    hublot_href = "https://marina.oa.dev/hublot/?" + urlencode({"run": record["native_run_id"], "date": "2026-11-02"})
     for context in (row, dialog):
         hublot = context.get_by_role("link", name="Hublot", exact=True)
         expect(hublot).to_have_attribute("href", hublot_href)
@@ -130,7 +130,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     )
     expect(legacy).to_be_visible()
     expect(legacy.get_by_role("link", name="Hublot", exact=True)).to_have_count(0)
-    expect(row.get_by_role("link", name="snowball · ad-hoc-training", exact=True)).to_be_visible()
+    expect(row.locator("span").get_by_text("ad-hoc-training", exact=True)).to_be_visible()
     expect(row.get_by_text("60\N{MULTIPLICATION SIGN}GB200", exact=True)).to_be_visible()
     for column, hours in (("Training H100-h", "245"), ("Reserved H100-h", "445")):
         header = journey.page.get_by_role("columnheader", name=column)
@@ -157,9 +157,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(journey.page.get_by_role("link", name="Details for Qwen fixture", exact=True)).to_have_count(0)
     journey.page.get_by_role("button", name="Presets", exact=True).click()
     preset_filter = journey.page.get_by_role("combobox", name="Preset", exact=True)
-    expect(preset_filter.locator("option")).to_have_text(
-        ["snowball · ad-hoc-training", "snowball · legacy-native-training"]
-    )
+    expect(preset_filter.locator("option")).to_have_count(0)
     journey.page.get_by_role("button", name="Runs", exact=True).click()
     model_filter.select_option(label="All models")
     expect(journey.page.get_by_role("link", name="Details for Qwen fixture", exact=True)).to_be_visible()
@@ -182,7 +180,7 @@ def test_stored_attempts_keep_links_breakdowns_and_refresh(journey: Journey) -> 
     expect(row).to_contain_text("Failed")
     expect(row).to_contain_text("eval lite 100@25/task coverage")
     expect(dialog.get_by_role("link", name="Hublot", exact=True)).to_have_attribute(
-        "href", "/hublot/?" + urlencode({"run": record["iris_job_id"], "date": "2026-11-03"})
+        "href", "https://marina.oa.dev/hublot/?" + urlencode({"run": record["iris_job_id"], "date": "2026-11-03"})
     )
     expect(row.get_by_text("No gate report", exact=True)).to_be_visible()
     expect(dialog.get_by_role("link", name="Experiment #")).to_have_count(0)
@@ -285,6 +283,7 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
                 "result_step": steps[-1],
                 "optimizer_steps": steps[-1],
                 "status": "running" if segment == 2 else "succeeded",
+                "hublot_url": f"https://iris.oa.dev/proxy/runner.mochi-{segment}.hublot/",
                 "elapsed_seconds": None if segment == 2 else 3600,
                 "started_at": "2026-11-03T00:00:00Z",
                 "completed_at": None if segment == 2 else "2026-11-03T01:00:00Z",
@@ -333,15 +332,19 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
         head_record = response.json()
     page.goto(f"{journey.origin}/a/{APPLET_ID}/", wait_until="domcontentloaded")
     expect(page.get_by_role("combobox", name="Preset", exact=True)).to_have_value("mochi/big-mochi")
-    expect(page.get_by_role("heading", name="Big Mochi · mini-lite score over steps")).to_be_visible()
+    expect(page.get_by_role("heading", name=re.compile(r"by training step · 1 of 1 runs"))).to_be_visible()
+    expect(page.get_by_role("button", name=re.compile(r"Mochi segment 2.*3 segments.*Running"))).to_be_visible()
     full_url = re.compile(r"/api/evals\?.*ancestors=true&pooled=false$")
     pending: list[Route] = []
     page.route(full_url, lambda route: pending.append(route))
     with page.expect_request(full_url):
-        page.get_by_role("link", name="Open run page").click()
+        page.locator("#progress-charts svg").press("Enter")
     logical = page.locator("#logical-run")
     chart = logical.get_by_role("group", name="Evaluation scores across steps")
     expect(chart).to_be_visible()
+    expect(logical.get_by_role("link", name="Live Hublot", exact=True)).to_have_attribute(
+        "href", "https://iris.oa.dev/proxy/runner.mochi-2.hublot/"
+    )
     expect(logical.get_by_text("Loading benchmarks…")).to_be_visible()
     for name, value in (("Mean raw reward", "0.37"), ("Seconds per update", "60")):
         hit = chart.get_by_role("group", name=name).locator(".plot-target")
@@ -370,9 +373,11 @@ def test_checkpoint_series_joins_attempts_and_keeps_incomplete_steps(journey: Jo
     assert chart.locator("[data-eval-marks=complete]").get_attribute("d").count("M") == 4
     expect(chart.locator(".resume-mark")).to_have_count(2)
     expect(logical.get_by_role("link", name="Evaluations for selected step")).to_have_attribute(
-        "href", "/evaldash/runs?view=runs&rl_run=logical%2Fmochi-2&rl_attempt=mochi-2&rl_step=15"
+        "href", "https://marina.oa.dev/evaldash/runs?view=runs&rl_run=logical%2Fmochi-2&rl_attempt=mochi-2&rl_step=15"
     )
-    expect(logical.get_by_role("link", name="50.0%", exact=True)).to_have_attribute("href", "/evaldash/runs/gpqa-2")
+    expect(logical.get_by_role("link", name="50.0%", exact=True)).to_have_attribute(
+        "href", "https://marina.oa.dev/evaldash/runs/gpqa-2"
+    )
     expect(logical.locator(".evaluation-table").get_by_text("+10.0 pp")).to_be_visible()
     expect(logical.locator(".tile").filter(has_text="Latest mini-lite")).to_contain_text("58.0%")
     chart.press("ArrowLeft")
@@ -716,7 +721,10 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     candidate_row = page.locator(f'tr[data-run-id="{branch["run_id"]}"]')
     expect(candidate_row).to_contain_text("1.9 GiB")
     expect(page.locator("#attempts tr").first).to_have_attribute("data-run-id", branch["run_id"])
-    expect(candidate_row.get_by_role("link", name="Rollouts")).to_have_attribute("href", re.compile(r"view=rollouts$"))
+    hublot_parameters = {"run": branch.get("native_run_id") or branch["iris_job_id"], "date": branch["started_at"][:10]}
+    expect(candidate_row.get_by_role("link", name="Rollouts")).to_have_attribute(
+        "href", "https://marina.oa.dev/hublot/?" + urlencode(hublot_parameters | {"view": "rollouts"})
+    )
     expect(page.locator(f'tr[data-run-id="{failed["run_id"]}"]')).to_contain_text("out of memory")
     assert page.request.post(api, data=branch | {"compute": branch["compute"] | {"training_gpu_hours": 31}}).ok
     candidate_row.get_by_role("button", name=f"Compare {branch['label']}").click()
@@ -794,6 +802,68 @@ def test_progress_shows_main_segments_and_optional_branch_attempts(journey: Jour
     assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "light"
 
 
+def test_step_axis_selects_and_names_independent_runs(journey: Journey) -> None:
+    page = journey.page
+    api = f"{journey.origin}/a/{APPLET_ID}/api/runs"
+    for index in range(1, 5):
+        name = f"training-{index}"
+        row = progress_record() | {
+            "run_id": name,
+            "attempt_id": name,
+            "label": name,
+            "model": "snowball",
+            "series": "speed-long",
+            "started_at": f"2026-11-0{index}T00:00:00Z",
+            "completed_at": f"2026-11-0{index}T01:00:00Z",
+            "evals": [
+                EvalPoint(suite="eval_lite", metric="family_mean", step=step, value=index / 10 + step / 100).model_dump(
+                    mode="json"
+                )
+                for step in (1, 2)
+            ],
+        }
+        assert page.request.post(api, data=row).ok
+    page.goto(f"{journey.origin}/a/{APPLET_ID}/#axis=step&p=snowball%2Fspeed-long", wait_until="domcontentloaded")
+    view = page.locator("#progress-charts")
+    expect(view.get_by_role("heading", name="Evaluation score by training step · 3 of 4 runs")).to_be_visible()
+    assert view.locator("[data-step-run]").evaluate_all(
+        "groups => groups.map(group => group.getAttribute('aria-label'))"
+    ) == [
+        "training-4",
+        "training-3",
+        "training-2",
+    ]
+    chart_lines = view.locator("[data-step-run] [data-eval-line]")
+    expect(chart_lines).to_have_count(3)
+    assert chart_lines.evaluate_all("lines => new Set(lines.map(line => getComputedStyle(line).stroke)).size") == 3
+    expect(
+        view.get_by_role("button", name=re.compile("training-4.*2026-11-04.*Steps 1\u20132.*Succeeded"))
+    ).to_be_visible()
+    view.get_by_text("Runs · 3 of 4", exact=True).click()
+    view.get_by_role("checkbox", name=re.compile("training-1")).check()
+    expect(view.get_by_role("heading", name=re.compile("4 of 4 runs"))).to_be_visible()
+    view.get_by_role("button", name=re.compile("training-3")).click()
+    page.reload(wait_until="domcontentloaded")
+    expect(view.get_by_role("heading", name=re.compile("3 of 4 runs"))).to_be_visible()
+    assert view.locator("[data-step-run]").evaluate_all(
+        "groups => groups.map(group => group.getAttribute('aria-label'))"
+    ) == [
+        "training-4",
+        "training-2",
+        "training-1",
+    ]
+    first_line = chart_lines.first
+    first_line.scroll_into_view_if_needed()
+    x, y = first_line.evaluate(
+        "line => { const p = line.getPointAtLength(0).matrixTransform(line.getScreenCTM()); return [p.x, p.y] }"
+    )
+    page.mouse.move(x + 1, y)
+    expect(page.get_by_role("tooltip")).to_contain_text("training-4 · Step 1")
+    journey.shoot("step-axis-named-runs")
+    page.mouse.click(x + 1, y)
+    expect(page.locator("#logical-run").get_by_role("heading", name="training-4", exact=True)).to_be_visible()
+
+
 def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: Journey) -> None:
     page = journey.page
     api = f"{journey.origin}/a/{APPLET_ID}/api"
@@ -817,7 +887,7 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
             "dirty": False,
             "is_control": True,
             "model": "snowball",
-            "series": "axis-fixture",
+            "series": "speed-medium",
             "commit": "a" * 40,
             "base_commit": "a" * 40,
             "artifact_uri": "s3://example/" + label,
@@ -852,7 +922,7 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
         api + "/control-health",
         data={
             "model": "snowball",
-            "preset": "axis-fixture",
+            "preset": "speed-medium",
             "version": "bbbbbbb2",
             "pending": 0,
             "description": "Compares the family mean before and after a fixed number of updates.",
@@ -878,7 +948,7 @@ def test_preset_panels_share_an_axis_and_runs_sort_by_equivalent_hours(journey: 
     assert not page.locator("#error").is_visible(), page.locator("#error").text_content()
     expect(page.locator("#progress-charts svg")).to_be_visible()
     assert not compute_requests
-    page.get_by_role("link", name="snowball · axis-fixture", exact=True).first.click()
+    page.get_by_role("link", name="snowball · speed-medium", exact=True).first.click()
     heading = page.locator("#preset-heading")
     expect(heading).to_contain_text("Compares the family mean before and after a fixed number of updates.")
     chart = page.locator("#progress-charts .progress-group:not([hidden]) svg")

@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from finestore.rl.rl_progress import (
     CONTROL_COUNT,
     GB200_H100_EQUIVALENT,
+    TRACKED_PRESETS,
     AttemptCompute,
     AttemptSummary,
     ControlHealth,
@@ -39,6 +40,7 @@ _RETAINED_FIELDS = (
     "is_control",
     "evaluation_data_identity",
     "native_run_id",
+    "hublot_url",
     "base_commit",
     "base_preset_version",
     "launch_config",
@@ -73,6 +75,7 @@ _TRACKER_FIELDS = (
     "pr_number",
     "issue",
     "iris_job_id",
+    "hublot_url",
     "wandb_url",
     "grafana_url",
     "gate",
@@ -81,7 +84,7 @@ _TRACKER_FIELDS = (
     "result_step",
     "resumed_from",
 )
-_PROJECTION_VERSION = 6
+_PROJECTION_VERSION = 7
 _LANDING_PRESET = ("mochi", "big-mochi")
 _COMPACT_RECORD = """CASE WHEN jsonb_typeof(record) = 'object'
     THEN record - ARRAY['grader_report', 'launch_config', 'comparison_config', 'evals', 'training_steps']
@@ -396,31 +399,7 @@ def _listing(entries: Iterable[tuple[dict, AttemptSummary | None]], *, tracker: 
 
 def _preset_choices(runs: list[dict]) -> list[tuple[str, str]]:
     """Return a stable preset order for selecting the landing chart."""
-    models = {row.get("model") for row in runs if row.get("is_control") and row.get("branch") == "main"}
-    choices = {
-        (row["model"], row["series"])
-        for row in runs
-        if row.get("model")
-        and row.get("series")
-        and (
-            (row["model"], row["series"]) == _LANDING_PRESET
-            or any("/" in key for key in row.get("points", {}))
-            or (
-                row["model"] in models
-                and (
-                    row.get("is_control")
-                    or (
-                        row.get("branch") not in (None, "", "main")
-                        and (
-                            row.get("gate")
-                            or row.get("gate_result")
-                            or "required_gate_report" in (row.get("failed_facts") or ())
-                        )
-                    )
-                )
-            )
-        )
-    }
+    choices = TRACKED_PRESETS.keys() & {(row.get("model"), row.get("series")) for row in runs}
     return sorted(choices, key=lambda pair: (pair != _LANDING_PRESET, " · ".join(pair).casefold(), pair))
 
 

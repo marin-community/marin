@@ -132,6 +132,7 @@ class AttemptRecord(BaseModel):
     attempt_id: str
     started_at: str | None = None
     iris_job_id: str | None = None
+    hublot_url: Identity | None = None
     vllm_version: str | None = None
     metrics_started_at: str | None = None
     evaluation_storage_version: Literal[1] | None = None

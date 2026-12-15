@@ -365,6 +365,7 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
                         "native_run_id",
                         "label",
                         "started_at",
+                        "run_date",
                         "completed_at",
                         "compute",
                         "status",
@@ -377,8 +378,8 @@ def preset_view(rows: list[dict], read_configs: Callable[[set[_AttemptKey]], dic
             }
             for member, bound in chain(attempts, row["attempt_id"])
         ]
-        for row in sorted(attempts.values(), key=lambda item: item.get("started_at") or "", reverse=True)
-        if row["attempt_id"] not in parents and (row.get("evals") or row.get("resumed_from"))
+        for row in sorted(attempts.values(), key=lambda item: item.get("started_at") or _day(item) or "", reverse=True)
+        if row["attempt_id"] not in parents
     ]
     return {
         "trend": trend,

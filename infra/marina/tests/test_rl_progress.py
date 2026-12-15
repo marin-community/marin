@@ -21,6 +21,29 @@ def _projection(record: dict, *, main_control: bool = False) -> dict:
     return projected
 
 
+def test_overview_lists_only_recorded_registered_presets(rl_progress_client):
+    client, _ = rl_progress_client
+    api = f"/a/{APPLET_ID}/api"
+    record = progress_record() | {"artifact_uri": "s3://example/registered-preset", "is_control": True, "branch": "main"}
+    for model, series in (
+        ("snowball", "learning-medium"),
+        ("qwen3-0.6b", "scratch/check"),
+        ("snowball", "weaver/seeded"),
+    ):
+        attempt = record | {
+            "run_id": f"{model}/{series}",
+            "model": model,
+            "series": series,
+            "branch": "main" if series == "learning-medium" else "feature",
+            "evals": [{"suite": "eval_lite", "metric": "family_mean", "step": 1, "value": 0.5}],
+        }
+        response = client.post(f"{api}/runs", json=attempt)
+        assert response.status_code == 200, response.text
+    listing = client.get(f"{api}/runs?tracker=true").json()
+    assert len(listing["runs"]) == 3
+    assert client.get(f"{api}/landing").json()["choices"] == listing["choices"] == [["snowball", "learning-medium"]]
+
+
 def test_grader_report_survives_republication_and_is_served_by_attempt(rl_progress_client):
     client, request = rl_progress_client
     api = f"/a/{APPLET_ID}/api"

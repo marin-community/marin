@@ -61,7 +61,6 @@ from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.redaction import redact_string, redact_value
-from rolloutengine.agents.pi.agent import PI_HARNESS
 
 from experiments.post_training import rl_gate as gate
 from experiments.post_training import rl_inference_activity
@@ -217,7 +216,7 @@ def _attempt_diagnostics(
     return diagnostics
 
 
-def _has_agentic_rollouts(root: str, attempt: AttemptRecord) -> bool:
+def _has_saved_rollouts(root: str, attempt: AttemptRecord) -> bool:
     if attempt.rollout_metadata is None:
         return False
     view = ReadView(run_records_root(root))
@@ -225,7 +224,7 @@ def _has_agentic_rollouts(root: str, attempt: AttemptRecord) -> bool:
         view.iter_rows(
             ROLLOUT_ATTEMPTS_TABLE,
             columns=("attempt_id",),
-            where=[("attempt_id", "==", attempt.attempt_id), ("harness", "==", PI_HARNESS)],
+            where=[("attempt_id", "==", attempt.attempt_id)],
         )
     ) as rows:
         return next(rows, None) is not None
@@ -406,6 +405,7 @@ def build_record(
         if terminal
         else _TerminalMeasurements(compute=_attempt_compute(attempt, metrics))
     )
+    measured.diagnostics.rollout_archive = _has_saved_rollouts(launch.export_root, attempt)
     evals = list(measured.evaluations)
     if not terminal and attempt.metrics_started_at and (launch.validation_data or launch.evaluation_data):
         try:
@@ -467,6 +467,7 @@ def build_record(
         planned_updates=preset.recipe.layout.workload.update_count(preset.updates),
         measured_updates=list(preset.measured),
         iris_job_id=result.iris_job_id or launch.coordinator_iris_job_id,
+        hublot_url=attempt.hublot_url,
         wandb_url=tracking.get("wandb_url"),
         grafana_url=attempt_grafana_url(attempt, launch),
         timing_scope="checkpoint_lineage_native_jobs",
@@ -708,9 +709,7 @@ def publish_runs(
                     gate_failure=missing_gate,
                 )
                 if selected_id == current_id and receipt.native.result.state.is_terminal:
-                    export_root = recorded_launch(receipt).export_root
                     record.diagnostics.storage_bytes = _storage_bytes(path, selected_id)
-                    record.diagnostics.rollout_archive = _has_agentic_rollouts(export_root, receipt)
                     if iris_client is not None:
                         record.diagnostics.inference_activity = rl_inference_activity.read_activity(iris_client, receipt)
                 if issue is not None:
