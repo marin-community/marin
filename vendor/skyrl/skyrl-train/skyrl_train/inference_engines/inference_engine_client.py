@@ -21,6 +21,7 @@ from skyrl_train.inference_engines.inference_engine_client_http_endpoint import 
 from skyrl_train.inference_engines.chat_template import template_error_from_exception
 from transformers import PreTrainedTokenizerBase
 import asyncio
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from typing import List, Any, Optional, Dict, Union, Hashable
 from skyrl_train.inference_engines.utils import (
@@ -88,25 +89,22 @@ class InferenceEngineClient(InferenceEngineInterface):
     ):
         """
         Args:
-            engines: List[InferenceEngineInterface] - The inference engines, remote or local.
+            engines: List[InferenceEngineInterface] - The run's inference engines.
             tokenizer: PreTrainedTokenizerBase - The tokenizer to use.
             full_config: DictConfig - See ppo_base_config.yaml
         """
         self.engines = engines
         self.tokenizer = tokenizer
-        # Use served_model_name if configured (for Harbor/LiteLLM compatibility),
-        # otherwise fall back to the full model path.
-        # See https://github.com/NovaSky-AI/SkyRL/pull/238#discussion_r2326561295
-        served_model_name = None
-        if hasattr(full_config.generator, "engine_init_kwargs"):
-            served_model_name = getattr(full_config.generator.engine_init_kwargs, "served_model_name", None)
-        self.model_name = served_model_name if served_model_name else full_config.trainer.policy.model.path
         self.max_model_len = next((getattr(engine, "max_model_len", None) for engine in engines), None)
         self.backend = full_config.generator.backend
         self.enable_http_endpoint = full_config.generator.enable_http_endpoint
         self.http_endpoint_host = full_config.generator.http_endpoint_host
         self.http_endpoint_port = full_config.generator.http_endpoint_port
+        # The event blocks new requests as soon as a pause starts. Only the
+        # engine replies establish that scheduler collectives have stopped.
         self.generation_paused_event = threading.Event()
+        self._generation_transition = asyncio.Lock()
+        self._pause_ready = False
         # One wake-up event per event loop that has passed the pause barrier since the last
         # release: the trainer's loop and, with the HTTP endpoint, the server thread's loop.
         self._resume_events: dict[asyncio.AbstractEventLoop, asyncio.Event] = {}
@@ -1064,7 +1062,6 @@ class InferenceEngineClient(InferenceEngineInterface):
         world_size,
         group_name,
         backend,
-        override_existing: bool = False,
     ):
         tasks = []
         for engine, engine_rank_offset in self._live_engine_communicator_offsets(rank_offset):
@@ -1076,7 +1073,6 @@ class InferenceEngineClient(InferenceEngineInterface):
                     world_size=world_size,
                     group_name=group_name,
                     backend=backend,
-                    override_existing=override_existing,
                 )
             )
         await asyncio.gather(*tasks)
@@ -1150,10 +1146,36 @@ class InferenceEngineClient(InferenceEngineInterface):
         completion requests wait for the resume; batched ``generate()`` and batched completions
         are rejected while paused.
         """
-        if self.generation_paused_event.is_set():
-            raise RuntimeError("Generation is already paused, cannot pause again.")
+        async with self._generation_transition:
+            if self.generation_paused_event.is_set():
+                raise RuntimeError("Generation is already paused, cannot pause again.")
+            await self._pause_schedulers()
+
+    async def _pause_schedulers(self) -> None:
         self.generation_paused_event.set()
         await self._run_on_all_engines_before_deadline("pause_generation")
+        self._pause_ready = True
+
+    @asynccontextmanager
+    async def hold_generation_paused(self):
+        """Wait for scheduler acknowledgments and defer any resume until the caller exits.
+
+        The trainer can resume on the next policy step only if the caller succeeds.
+        A failed or cancelled shutdown may leave remote RPCs destroying process groups.
+        """
+        async with self._generation_transition:
+            if not self.generation_paused_event.is_set():
+                await self._pause_schedulers()
+            self._require_ready_pause()
+            # A failed gather can leave sibling RPCs running. Restore permission
+            # to resume only when the entire operation returns successfully.
+            self._pause_ready = False
+            yield
+            self._pause_ready = True
+
+    def _require_ready_pause(self) -> None:
+        if not self._pause_ready:
+            raise RuntimeError("Cannot continue after a failed generation transition or shutdown")
 
     async def resume_generation(self, policy_step: int) -> None:
         """
@@ -1162,10 +1184,13 @@ class InferenceEngineClient(InferenceEngineInterface):
         Resume all in-flight requests with the previously-generated tokens, and unblock incoming requests
         that were blocked by `pause_generation()`. ``policy_step`` stamps the tokens the engines sample next.
         """
-        if not self.generation_paused_event.is_set():
-            raise RuntimeError("Generation is not paused, cannot resume.")
-        await self._run_on_all_engines_before_deadline("resume_generation", policy_step)
-        self._release_generation_waiters()
+        async with self._generation_transition:
+            if not self.generation_paused_event.is_set():
+                raise RuntimeError("Generation is not paused, cannot resume.")
+            self._require_ready_pause()
+            self._pause_ready = False
+            await self._run_on_all_engines_before_deadline("resume_generation", policy_step)
+            self._release_generation_waiters()
 
     # ----------------------------
     # HTTP endpoint related methods
@@ -1208,6 +1233,7 @@ class InferenceEngineClient(InferenceEngineInterface):
         state = self.__dict__.copy()
         state["_server_thread"] = None
         state["generation_paused_event"] = None
+        state["_generation_transition"] = None
         state["_resume_events"] = None
         # threading.Lock is not picklable; the pickled copy is only used for weight-sync
         # RPC args and never routes, so dropping the routing lock is safe.

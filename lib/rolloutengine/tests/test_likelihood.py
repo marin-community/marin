@@ -72,6 +72,8 @@ BOS = 1
         # A nonempty context starts with the model's BOS, and the continuation keeps the trailing space.
         ("Q: x? ", BOS, (BOS, *map(ord, "Q: x?"))),
         ("Q: x? ", None, tuple(map(ord, "Q: x?"))),
+        # A context whose text already starts with BOS, such as a rendered chat template, keeps one.
+        ("\x01Q: x? ", BOS, (BOS, *map(ord, "Q: x?"))),
         # An empty context is only the prefix token, whatever the BOS policy.
         ("", BOS, (0,)),
     ],
