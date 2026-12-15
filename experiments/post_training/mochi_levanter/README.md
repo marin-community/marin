@@ -146,7 +146,9 @@ mochi_job plan 3 qualification --updates 20 --rollouts pipelined --score-top-k 8
 
 For a matched control, run the same qualification command with `backend=megatron`.
 Use separate run versions and keep the number of updates, rack count, rollout mode
-and sampling settings fixed. Omit DSpark and score centering for this comparison.
+and sampling settings fixed. Both attempts must record the same installed vLLM
+version and use the same `VLLM_*` settings. Omit DSpark and score centering for
+this comparison.
 
 ```bash
 backend=megatron mochi_job plan 1 qualification --updates 10 --rollouts synchronous

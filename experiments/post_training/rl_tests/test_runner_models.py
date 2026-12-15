@@ -723,6 +723,14 @@ def test_mochi_agentic_plan_collects_attempts(selection, tmp_path, monkeypatch):
     assert f"rl-data/task-health/attempts/by-run/{run['name']}@{run['version']}" in resolved
 
 
+def test_levanter_plan_rejects_capture_without_replay(selection, source_provenance):
+    preset = MOCHI.by_name["train-long-levanter"]
+    write_big_mochi_selections(preset, preset.tasks)
+    result = plan(MOCHI, preset.name, "--set", "trainer.policy.megatron_config.moe_router_replay=false", version="dev")
+    assert result.exit_code == 4, (result.output, result.exception)
+    assert "moe_router_replay=true to retain captured routes" in json.loads(result.stdout)["reason"]
+
+
 @pytest.mark.parametrize(
     "name,learner_hosts,engines", [("train-long-levanter", 12, 1), ("train-long-levanter-3rack", 16, 8)]
 )

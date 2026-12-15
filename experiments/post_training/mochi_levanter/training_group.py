@@ -39,6 +39,7 @@ class LevanterPolicyGroup(NativePolicy):
         policy_pg: PlacementGroup,
         *,
         learner_python: str,
+        total_steps: int,
         provenance: dict[str, str],
     ):
         super().__init__([])
@@ -61,7 +62,7 @@ class LevanterPolicyGroup(NativePolicy):
         self.optimizer = learner_optimizer(cfg.trainer.policy.optimizer_config)
         self.options = {
             "temperature": float(cfg.generator.sampling_params.temperature),
-            "total_steps": int(cfg.trainer.max_steps),
+            "total_steps": total_steps,
             "optimizer": self.optimizer,
             "provenance": provenance,
             "policy_train_spans": bool(cfg.trainer.policy_train_spans),

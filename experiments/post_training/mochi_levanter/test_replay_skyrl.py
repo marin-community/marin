@@ -50,13 +50,14 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from experiments.post_training.mochi_levanter.optimizer import learner_optimizer
     from experiments.post_training.mochi_levanter.replay_capture import _credit
     from experiments.post_training.mochi_levanter.sync_benchmark_process import native_environment
-    from experiments.post_training.mochi_levanter.training_driver import MochiTrainer
-    from experiments.post_training.mochi_levanter.training_group import ordered_actions
+    from experiments.post_training.mochi_levanter.training_driver import MochiExperiment, MochiTrainer
+    from experiments.post_training.mochi_levanter.training_group import LevanterPolicyGroup, ordered_actions
 else:
     pytest.skip("Requires the SkyRL CPU environment", allow_module_level=True)
 
 
-def test_native_optimizer_preserves_nondefault_recipe_and_rejects_schedule_drift():
+@pytest.fixture
+def optimizer_config():
     config = get_default_config().trainer.policy.optimizer_config
     with open_dict(config):
         config.optimizer = "MuonH"
@@ -72,6 +73,11 @@ def test_native_optimizer_preserves_nondefault_recipe_and_rejects_schedule_drift
             expert_normalization="all_experts",
             offload_momentum=True,
         )
+    return config
+
+
+def test_native_optimizer_preserves_nondefault_recipe_and_rejects_schedule_drift(optimizer_config):
+    config = optimizer_config
     settings = learner_optimizer(config)
     assert (settings.beta1, settings.beta2, settings.adam_lr) == (0.8, 0.97, 3e-6)
     assert (settings.momentum, settings.nesterov, settings.backend_steps) == (0.92, False, 3)
@@ -232,6 +238,22 @@ def driver(tmp_path):
     )
     trainer.global_step = 3
     return trainer
+
+
+@pytest.mark.parametrize("max_steps,expected", [(None, 4), (0, 4), (3, 3), (10, 4)])
+def test_native_policy_uses_resolved_training_schedule(driver, optimizer_config, monkeypatch, max_steps, expected):
+    cfg = driver.cfg
+    with open_dict(cfg):
+        cfg.trainer.epochs = 2
+        cfg.trainer.max_steps = max_steps
+        cfg.trainer.policy.optimizer_config = optimizer_config
+        cfg.trainer.placement.policy_num_nodes = 1
+        cfg.generator.engine_init_kwargs.max_model_len = 262144
+    driver._configure_training_schedule()
+    experiment = SimpleNamespace(cfg=cfg, policy_pg=SimpleNamespace(bundle_specs=[{"GPU": 4, "CPU": 4}]))
+    monkeypatch.setattr(LevanterPolicyGroup, "initialize", lambda self: 0)
+    MochiExperiment.start_policy(experiment, driver)
+    assert driver.policy_model.options["total_steps"] == expected
 
 
 @pytest.mark.parametrize("training_metrics", [False, True])

@@ -157,10 +157,12 @@ class HeroSender:
     def compare_loaded(self, update_info: dict, *, model: Transformer, version: int) -> tuple[dict]:
         """Compare a loaded export or a completed transfer against the current native policy."""
         self._send(update_info["version"], model, version)
+        # Count each local source once, regardless of how many receivers it feeds.
+        source_bytes = sum(entry.nbytes for entry in self.experts) + sum(item.nbytes for item in self.dense)
         return (
             {
                 "replay": asdict(ReplayReport(self.rank, version, 0, 0, 0)),
-                "replicas": asdict(ReplicaReport(self.rank, version, 0, 0)),
+                "replicas": asdict(ReplicaReport(self.rank, version, 0, 0, source_bytes=source_bytes)),
             },
         )
 

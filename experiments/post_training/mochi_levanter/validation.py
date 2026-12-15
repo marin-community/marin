@@ -4,6 +4,7 @@
 """Check each Mochi driver configuration before reserving its Iris GPU gang."""
 
 from omegaconf import DictConfig
+from skyrl_train.config.driver_validation import moe_router_replay_requested
 from skyrl_train.config.objective_spec import CorrectionAction, TokenRule, off_policy_correction
 
 from experiments.post_training.mochi_assets import MOCHI_STEP_400407_EXPORT
@@ -68,6 +69,10 @@ def validate_capture(cfg: DictConfig) -> None:
 def validate_learner(cfg: DictConfig) -> None:
     """Reject objectives whose semantics cannot be reproduced by the single-forward learner."""
     trainer = cfg.trainer
+    if not moe_router_replay_requested(cfg):
+        raise ValueError(
+            "Mochi requires trainer.policy.megatron_config.moe_router_replay=true to retain captured routes"
+        )
     if trainer.placement.policy_num_nodes == 16:
         engines = cfg.generator.num_inference_engines
         if engines not in (8, 12):

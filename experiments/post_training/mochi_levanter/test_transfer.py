@@ -180,15 +180,20 @@ def test_hero_sender_installs_two_versions_and_detects_corruption():
         with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as pool:
             result = pool.submit(_receive, plan, store.rendezvous, states)
             sender.trainer_init({"schedule": to_wire(plan), "rendezvous": asdict(store.rendezvous), "backend": "gloo"})
-            sender.compare_loaded({"version": 0}, model=initial, version=0)
+            (loaded,) = sender.compare_loaded({"version": 0}, model=initial, version=0)
+            checks = [loaded]
             for version, model in enumerate(models):
                 with pytest.raises(ValueError):
                     sender.send_weights({"version": version + 1}, model=model, version=version)
                 (sent,) = sender.send_weights({"version": version}, model=model, version=version)
                 assert sent["wire_bytes"] == dict(plan.receiver_bytes)[1]
-                sender.verify({"version": version}, model=model, version=version)
+                (verified,) = sender.verify({"version": version}, model=model, version=version)
+                checks.append(verified)
             sender.verify({"version": version}, model=model, version=version)
             reports, corrupted = result.result(timeout=30)
+        for check in checks:
+            assert check["replicas"]["source_bytes"] == dict(plan.receiver_bytes)[1]
+            assert check["replicas"]["compared_bytes"] == 0
         for version, report in zip((0, 0, 1), reports, strict=True):
             assert report.version == version
             assert report.compared_bytes == report.parameter_bytes == dict(plan.receiver_bytes)[1]

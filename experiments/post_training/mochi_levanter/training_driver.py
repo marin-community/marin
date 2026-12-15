@@ -284,6 +284,7 @@ class MochiExperiment(BasePPOExp):
             cfg,
             self.policy_pg,
             learner_python=str(learner),
+            total_steps=trainer.total_training_steps,
             provenance={
                 "algorithm": _identity(cfg.trainer.algorithm),
                 "sampling": _identity(cfg.generator.sampling_params),
