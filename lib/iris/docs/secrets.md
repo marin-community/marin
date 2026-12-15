@@ -217,12 +217,17 @@ helper calls `MintStorageCredentials` with `IRIS_TASK_TOKEN`. The controller
 checks the task attempt on each request. It shares the launch key across all
 tasks of that submission. When the key has 30 minutes or less left, the next
 request starts renewal. If renewal fails, the controller can return the
-previous key until it expires. The helper retries temporary failures for
-up to 10 minutes. First use requires access to the controller.
+cached key until it expires.
 
-Rigging gets the current key for each new Polars scan. An existing scan
-keeps the key it received. Clients that read `CW_KEY_ID` and `CW_KEY_SECRET`
-directly always get the launch key.
+First use requires access to the controller. After a controller restart or
+cache eviction, the broker must get a new key. If OpenBao or CoreWeave
+cannot issue a key, the helper retries for up to 10 minutes. Then the new
+S3 client fails, even if the launch key on disk is still valid.
+
+For Polars scans, Rigging shares one botocore credential provider per
+process and AWS profile. Each new scan gets the current key from botocore.
+A running scan keeps its initial key. Clients that read `CW_KEY_ID` and
+`CW_KEY_SECRET` directly always get the launch key.
 
 VM tasks, tasks without a broker or task token, and tasks with `INTERNET` or
 `NONE` egress use the static profile. The output uploader also uses the static

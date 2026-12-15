@@ -30,6 +30,9 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlparse
 
@@ -38,7 +41,7 @@ import botocore.session
 import fsspec
 import s3fs
 from aiobotocore.httpsession import AIOHTTPSession
-from botocore.credentials import ProcessProvider, SharedCredentialProvider
+from botocore.credentials import ProcessProvider, RefreshableCredentials, SharedCredentialProvider
 
 from rigging.filesystem.cluster_config import StoreType, data_buckets, store_config
 from rigging.filesystem.listing_cache import DEFAULT_LISTINGS_EXPIRY_TIME, configured_listing_cache_options
@@ -238,10 +241,38 @@ def _static_s3_credentials(store: StoreType) -> tuple[str, str] | None:
     return None
 
 
-def _profile_source() -> tuple[str, str] | ProcessProvider | None:
+@dataclass
+class _ProcessProfile:
+    provider: ProcessProvider
+    credentials: RefreshableCredentials | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def key_pair(self) -> tuple[str, str]:
+        # Serialize the first helper call. Botocore locks subsequent refreshes.
+        with self.lock:
+            credentials = self.credentials
+            if credentials is None:
+                credentials = self.provider.load()
+                if isinstance(credentials, RefreshableCredentials):
+                    self.credentials = credentials
+        frozen = credentials.get_frozen_credentials()
+        return frozen.access_key, frozen.secret_key
+
+
+@lru_cache(maxsize=16)
+def _process_profile(
+    profile: str, command: str, _pid: int, _config_file: str | None, _shared_file: str | None
+) -> _ProcessProfile:
+    """Keep each process and AWS profile independent, including after a fork."""
+    config = {"profiles": {profile: {"credential_process": command}}}
+    return _ProcessProfile(ProcessProvider(profile_name=profile, load_config=lambda: config))
+
+
+def _profile_source() -> tuple[str, str] | _ProcessProfile | None:
     """Inspect the selected AWS profile without executing the credential process."""
     shared_file = os.environ.get(AWS_SHARED_CREDENTIALS_FILE_ENV)
-    if not shared_file and not os.environ.get(AWS_CONFIG_FILE_ENV):
+    config_file = os.environ.get(AWS_CONFIG_FILE_ENV)
+    if not shared_file and not config_file:
         return None
     profile = _active_aws_profile()
     if shared_file:
@@ -251,18 +282,18 @@ def _profile_source() -> tuple[str, str] | ProcessProvider | None:
             if frozen.access_key and frozen.secret_key:
                 return frozen.access_key, frozen.secret_key
     config = botocore.session.Session().full_config
-    if config.get("profiles", {}).get(profile, {}).get("credential_process"):
-        return ProcessProvider(profile_name=profile, load_config=lambda: config)
+    if command := config.get("profiles", {}).get(profile, {}).get("credential_process"):
+        return _process_profile(profile, command, os.getpid(), config_file, shared_file)
     return None
 
 
-def _coreweave_source() -> tuple[str, str] | ProcessProvider | None:
+def _coreweave_source() -> tuple[str, str] | _ProcessProfile | None:
     """Prefer a renewable profile over the mounted launch key. Keep explicit overrides."""
     override = _explicit_override_s3_credentials(StoreType.COREWEAVE)
     if override:
         return override
     profile = _profile_source()
-    if isinstance(profile, ProcessProvider):
+    if isinstance(profile, _ProcessProfile):
         return profile
     return _static_s3_credentials(StoreType.COREWEAVE) or profile
 
@@ -271,7 +302,7 @@ def s3_auth_kwargs(store: StoreType) -> dict[str, str] | None:
     """Return explicit s3fs credentials, an empty dict for SDK-managed auth, or None if unconfigured."""
     if store == StoreType.COREWEAVE:
         pair = _coreweave_source()
-        if isinstance(pair, ProcessProvider):
+        if isinstance(pair, _ProcessProfile):
             return {}
     else:
         pair = _explicit_override_s3_credentials(store) or s3_credentials(store)
@@ -284,9 +315,8 @@ def s3_auth_kwargs(store: StoreType) -> dict[str, str] | None:
 def s3_credentials(store: StoreType) -> tuple[str, str] | None:
     """Resolve a current key pair for clients that require explicit credentials."""
     source = _coreweave_source() if store == StoreType.COREWEAVE else _static_s3_credentials(store) or _profile_source()
-    if isinstance(source, ProcessProvider):
-        credentials = source.load().get_frozen_credentials()
-        return credentials.access_key, credentials.secret_key
+    if isinstance(source, _ProcessProfile):
+        return source.key_pair()
     return source
 
 

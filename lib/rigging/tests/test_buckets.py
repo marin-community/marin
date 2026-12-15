@@ -260,7 +260,13 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
         s3fs.S3FileSystem.clear_instance_cache()
 
         fs, path = filesystem_for("s3://marin-cw/data/shard.bin")
-        helper.write_text(f"from pathlib import Path\nprint(Path({str(creds_json)!r}).read_text())\n")
+        runs = tmp_path / "helper-runs"
+        helper.write_text(
+            "from pathlib import Path\n"
+            f"with Path({str(runs)!r}).open('a') as log:\n"
+            "    log.write('run\\n')\n"
+            f"print(Path({str(creds_json)!r}).read_text())\n"
+        )
         boto_client = botocore.session.get_session().create_client(
             "s3",
             endpoint_url=f"http://127.0.0.1:{port}",
@@ -292,7 +298,14 @@ def test_refreshable_credential_process_rotates_live_s3fs_botocore_and_polars(co
         assert "Credential=AKIA_ROTATE_V2/" in auth_headers[-1]
         boto_client.head_object(Bucket="marin-cw", Key="data/shard.bin")
         assert "Credential=AKIA_ROTATE_V2/" in auth_headers[-1]
-        assert polars_s3_storage_options("s3://marin-cw/data/shard.parquet")["aws_access_key_id"] == "AKIA_ROTATE_V2"
+        # The first scan must refresh V1. Later scans must reuse V2.
+        runs.write_text("")
+        for shard in range(50):
+            assert polars_s3_storage_options(f"s3://marin-cw/data/{shard}.parquet") == {
+                "aws_access_key_id": "AKIA_ROTATE_V2",
+                "aws_secret_access_key": "SECRET_ROTATE_V2",
+            }
+        assert len(runs.read_text().splitlines()) == 1
     finally:
         server.shutdown()
         s3fs.S3FileSystem.clear_instance_cache()
