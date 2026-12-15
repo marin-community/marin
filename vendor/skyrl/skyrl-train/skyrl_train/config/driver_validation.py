@@ -48,7 +48,6 @@ from skyrl_train.group_admission import (
     NoGroupAdvantage,
     resolve_group_advantage_invariant,
 )
-from skyrl_train.trajectory_runners.trajectory_retention_config import parse_trajectory_retention_config
 
 
 def moe_router_replay_requested(cfg: DictConfig, role: str = "policy") -> bool:
@@ -179,7 +178,7 @@ def require_worker_batch_config(cfg: DictConfig, *, check_runtime_resources: boo
         algorithm.policy_loss_type == PolicyLossType.SFT and algorithm.advantage_estimator == AdvantageEstimator.UNIFORM
     )
     restrictions = [
-        ("DPO and reference-model objectives", reference_model_required(algorithm)),
+        ("reference-model objectives", reference_model_required(algorithm)),
         ("the configured loss and estimator", not supported_loss),
         ("colocated placement", cfg.trainer.placement.colocate_all),
         ("distillation", algorithm.get("distillation") is not None),
@@ -311,7 +310,6 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
         raise ValueError(f"generator.backend must be 'vllm', got {cfg.generator.backend!r}")
 
     parse_trajectory_reward_shaping_config(cfg.generator.get("trajectory_reward_shaping"))
-    parse_trajectory_retention_config(cfg.generator.get("trajectory_retention"))
     overrides = OmegaConf.select(cfg, DATASET_ROLLOUT_OVERRIDES, default={})
     if not isinstance(overrides, Mapping):
         raise ValueError(f"{DATASET_ROLLOUT_OVERRIDES} must map dataset names to rollout limits")
