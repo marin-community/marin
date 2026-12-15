@@ -164,8 +164,12 @@ The cohort ships no oracle solutions, so execution is qualified without one:
 - **Grader isolation** — on the tb2 verifier base the machine PATH drops
   `/opt/verifier/bin` and each task's setup makes the verifier tree read-only behind a
   private copy of the verifier environment (the task's dependency venv when it has
-  one) that the agent's python3 resolves to, so the agent cannot change the
-  interpreter the grader runs. An in-region probe confirmed the tb2 base ships no
+  one) that the agent's python3 resolves to, so the agent's PATH-driven installs and
+  `ensurepip` mutate the copy, not the interpreter the grader runs. This closes the
+  accidental vector the rollouts observed; an agent running as root can still reach
+  the grader's interpreter, and a private grader interpreter (also on the Debian and
+  python bases, where the grader runs on the shared system python) is queued for the
+  next rebuild. An in-region probe confirmed the tb2 base ships no
   system Python and resolves `python3` into the verifier's interpreter tree, which is
   why the isolation copies it.
 
@@ -188,10 +192,9 @@ downloads, plus `environment_requirements.setup_commands` that stage the fixture
 Graders run in place in the agent's machine (`placement=AgentMachine()`,
 `answer_type=WORKSPACE_STATE`, `importer_revision="6"`) so system-state deliverables
 outside the working directory remain visible to the verifier. Each task's archived
-`test.sh` is staged as `/tests/test.source.sh` — byte-identical for every task except
-the five tb2 dependency tasks, whose grader interpreter path points at their dependency
-venv in the shared image — behind a `/tests/test.sh` wrapper that puts the verifier's
-interpreter back on the grader PATH, preserves exit status, writes
-`/logs/verifier/reward.json` with the numeric reward and its CTRF executed-test total
-whenever the first line of `/logs/verifier/reward.txt` is a single number, and emits
-the trailing 12 KiB of verifier stdout.
+`test.sh` is staged as `/tests/test.source.sh` — byte-identical unless the grader's
+interpreter path must point at its dependency venv — behind a `/tests/test.sh` wrapper
+that puts the verifier's interpreter back on the grader PATH, preserves exit status,
+writes `/logs/verifier/reward.json` with the numeric reward and its CTRF executed-test
+total whenever the first line of `/logs/verifier/reward.txt` is a single number, and
+emits the trailing 12 KiB of verifier stdout.

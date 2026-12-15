@@ -131,8 +131,16 @@ def _lowered_rows(local: Path) -> list[tuple[TaskSpec, str]]:
 
 
 def _canonical_rows(local: Path) -> list[tuple[TaskSpec, str]]:
-    """The canonical task specs, re-validated under the admission predicates by ``canonical_cohort``."""
-    return [(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]), row["path"]) for row in _table_rows(local)]
+    """The canonical task specs, re-validated under the admission predicates by ``canonical_cohort``.
+
+    The task id is the row's provenance: canonical releases without a ``path`` column
+    (the rebuilt CalibForge cohorts) publish specs whose id is the source path.
+    """
+    rows: list[tuple[TaskSpec, str]] = []
+    for row in _table_rows(local):
+        task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
+        rows.append((task, task.id))
+    return rows
 
 
 def _table_rows(local: Path) -> list[dict]:

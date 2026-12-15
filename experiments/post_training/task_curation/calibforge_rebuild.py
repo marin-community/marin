@@ -15,11 +15,13 @@ Stage 6 controls deny machine network at grade time, and grading must work
 offline. Anything the fixed bases cannot serve is deferred with an explicit
 reason, never silently altered.
 
-On the tb2 verifier base the rebuild also isolates the grader from the agent:
-the machine PATH drops /opt/verifier/bin and the setup script makes the
-verifier tree read-only behind a private copy of the managed interpreter that
-the agent's python3 resolves to, so an agent cannot change the interpreter
-the grader runs.
+On the tb2 verifier base the rebuild also shields the grader from the agent's
+accidental installs: the machine PATH drops /opt/verifier/bin and the setup
+script makes the verifier tree read-only behind a private copy of the managed
+interpreter that the agent's python3 resolves to. This closes the PATH-driven
+vector the rollouts observed; an agent running as root can still change the
+grader's interpreter, which the v5.1 private-grader-interpreter rebuild
+addresses.
 """
 
 import argparse
@@ -217,7 +219,7 @@ TB2_BASE = "aweaiteam/calibforge:tb2-verifier-base-v1@"
 VERIFIER_TREE = "/opt/verifier"
 MANAGED_PYTHON_ROOT = "/opt/uv/python"
 AGENT_PYTHON_ROOT = "/opt/agent-python"
-AGENT_PATH = "/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+AGENT_PATH = "/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 """The shell PATH for tb2 tasks with /opt/verifier/bin removed, so the agent's python3,
 pip and uv resolve outside the verifier tree."""
 TEST_WRAPPER_PATH = "test.sh"
@@ -319,13 +321,11 @@ class GradeTimeNeeds:
     """The argument lists of the verifier's ``uvx`` invocations, command word excluded."""
     imported_packages: frozenset[str] = frozenset()
     """Packages the graders' test files import that the bake knows how to pin."""
+    inferred_packages: frozenset[str] = frozenset()
+    """Packages the graders' flags imply (the CTRF plugin behind ``--ctrf``) that no
+    parsed install carries."""
     targets_verifier_python: bool = False
     """The grader resolves the tb2 verifier interpreter (its script mentions /opt/verifier)."""
-
-    @property
-    def needs_bake(self) -> bool:
-        """Whether the grader itself downloads anything the bake must provide."""
-        return bool(self.apt_packages or self.installs_uv or self.pip_commands or self.uvx_specs)
 
 
 _IMPORT_PACKAGES = MappingProxyType(
@@ -364,7 +364,7 @@ def _imported_packages(test_files: Mapping[str, bytes]) -> frozenset[str]:
 
 
 _APT_INSTALL = re.compile(r"apt-get\s+install\s+(.*)$")
-_UVX_INVOCATION = r'(?:"?\$\{?CF_UVX_BIN\}?"?|(?:$HOME/.local/bin/)?uvx)'
+_UVX_INVOCATION = r'(?:"?\$\{?CF_UVX_BIN\}?"?|(?:\$HOME/\.local/bin/)?uvx)'
 _UVX_STATEMENT = re.compile(rf"^{_UVX_INVOCATION}\s+(.*)$", re.S)
 _PIP_INSTALL = re.compile(r"(?:python3? -m pip|uv pip|pip3?) install\b")
 _UNKNOWN_NETWORK = re.compile(r"\b(wget|git clone|npm install|cargo install|go install|gem install)\b")
@@ -398,6 +398,9 @@ def _unguarded_lines(text: str) -> Iterator[str]:
                     skipping = False
             continue
         if depth == 0 and stripped.startswith("if ") and _TOOL_GUARD.search(stripped):
+            if len(re.findall(r"\bfi\b", stripped)) >= len(re.findall(r"\bif\b|\belif\b", stripped)):
+                # A self-contained one-line guard: skip it and keep parsing after it.
+                continue
             skipping = True
             depth = 1
             continue
@@ -454,8 +457,12 @@ def grade_time_needs(test_sh: str) -> GradeTimeNeeds:
             continue
         if _UNKNOWN_NETWORK.search(statement):
             raise DeferredRebuild("requires_offline_bake_support:" + statement[:60])
-        if re.search(r"\bapt-get\b", statement):
+        if re.search(r"\bapt(?:-get)?\b", statement):
             apt |= _apt_install_packages(statement)
+            if _APT_INSTALL_FORM.search(statement) and not _APT_INSTALL.search(statement):
+                # apt-get -y install / apt install: an install the segment parser does
+                # not recognize would silently bake nothing.
+                raise DeferredRebuild("requires_offline_bake_support:" + statement[:60])
         elif "astral.sh/uv" in statement and "| sh" in statement:
             installs_uv = True
         elif re.match(rf"^{_UVX_INVOCATION}\b", statement):
@@ -468,12 +475,15 @@ def grade_time_needs(test_sh: str) -> GradeTimeNeeds:
         "pytest-json-ctrf" in command or "pytest_json_ctrf" in command or "-w pytest-json-ctrf" in command
         for command in (*pip, *uvx)
     )
+    inferred: frozenset[str] = frozenset()
     if "--ctrf" in test_sh and not uvx and not declares_ctrf:
         # A grader passing --ctrf runs pytest with the CTRF plugin in the interpreter
         # its script reaches; without a uvx/uv-provided environment that is the
         # base's interpreter, so the bake must carry the plugin.
-        pip.append("pytest-json-ctrf")
-    return GradeTimeNeeds(frozenset(apt), installs_uv, tuple(pip), tuple(uvx), frozenset(), "/opt/verifier" in test_sh)
+        inferred = frozenset({_BAKE_PINS["pytest-json-ctrf"]})
+    return GradeTimeNeeds(
+        frozenset(apt), installs_uv, tuple(pip), tuple(uvx), frozenset(), inferred, "/opt/verifier" in test_sh
+    )
 
 
 _PIP_VALUE_FLAGS = MappingProxyType(
@@ -519,14 +529,36 @@ def pip_packages(command: str) -> tuple[str, ...]:
 _APT_TRANSIENT_FLAGS = frozenset({"-qq", "-y"})
 """apt flags that carry no package and drop out of the bake's merged install."""
 
+_APT_INSTALL_FORM = re.compile(r"\bapt(?:-get)?\s+(?:-\S+\s+)*install\b")
+"""The apt install forms the parser recognizes; anything else defers."""
+
+_APT_PACKAGE = re.compile(r"[a-z0-9][a-z0-9+.-]*(=[^ ]+)?$")
+"""The Debian package-name grammar, with an optional ``=version`` pin."""
+
+_APT_REDIRECT = re.compile(r"(?:^|\s)\d*&?[<>]\S*|(?:^|\s)&[<>]\S*")
+"""Shell redirections inside an apt install segment."""
+
 
 def _apt_install_packages(statement: str) -> set[str]:
-    """The packages one apt-get install segment names."""
+    """The packages one apt-get install segment names.
+
+    Redirects and the transient flags drop out. Any other token outside the Debian
+    package-name grammar (an apt option such as ``-o``, a stray shell fragment) defers:
+    baking it verbatim would break the shared image build for the whole base.
+    """
     match = _APT_INSTALL.search(statement)
     if match is None:
         return set()
-    segment = re.split(r"\s*(?:\|\||&&|;|#|>|$)", match.group(1), maxsplit=1)[0]
-    return {token for token in segment.split() if token not in _APT_TRANSIENT_FLAGS and not token.startswith("--")}
+    segment = re.split(r"\s*(?:\|\||&&|;|#)", match.group(1), maxsplit=1)[0]
+    segment = _APT_REDIRECT.sub(" ", segment)
+    packages: set[str] = set()
+    for token in segment.split():
+        if token in _APT_TRANSIENT_FLAGS:
+            continue
+        if _APT_PACKAGE.fullmatch(token) is None:
+            raise DeferredRebuild("requires_offline_bake_support:apt:" + shlex.quote(token))
+        packages.add(token)
+    return packages
 
 
 _TB2_TORCH_CPU = "https://download.pytorch.org/whl/cpu"
@@ -534,9 +566,14 @@ _TB2_TORCH_CPU = "https://download.pytorch.org/whl/cpu"
 cannot fit the provider's 5 GB snapshot cap."""
 
 
+VERIFIER_VENV_PACKAGES = ("pytest==8.4.1", "pytest-json-ctrf==0.3.5")
+"""The package set the tb2 verifier venv itself provides; a grader needing nothing
+beyond it grades in that venv instead of a redundant dependency venv."""
+
+
 def _tb2_package_pins(packages: Iterable[str]) -> tuple[str, ...]:
     """The tb2 venv's package pins: the grader's pytest set plus torch on the CPU wheel."""
-    resolved = {"pytest==8.4.1", "pytest-json-ctrf==0.3.5"}
+    resolved = set(VERIFIER_VENV_PACKAGES)
     for package in packages:
         match = re.fullmatch(r"torch==([0-9][0-9.]*)", package)
         resolved.add(f"torch=={match.group(1)}+cpu" if match else package)
@@ -615,21 +652,37 @@ class VerifierBakeInput:
     task_id: str
     base_ref: str
     needs: GradeTimeNeeds
-    dependency_commands: tuple[str, ...] = ()
-    drops_dependency_runs: bool = False
     setup_uses_network: bool = False
-    """The recipe kept its start-time installs because the bake cannot pin them."""
+    """The recipe kept its start-time dependency installs; they need network at setup."""
     uvx_warm_batch: tuple[str, ...] = ()
     """The task's uvx warm commands; the bake batches them into small images."""
+
+
+def _task_grade_pins(task: VerifierBakeInput) -> dict[str, str]:
+    """The pinned interpreter requirements one task adds to its base's shared bake.
+
+    Empty when the task grades in its own dependency venv: its pins never touch the
+    shared interpreter.
+    """
+    if (
+        task.base_ref.startswith(TB2_BASE)
+        and task.needs.targets_verifier_python
+        and (task.needs.pip_commands or task.needs.imported_packages or task.needs.inferred_packages)
+    ):
+        return {}
+    grade_pins = (
+        *task.needs.imported_packages,
+        *task.needs.inferred_packages,
+        *(p for command in task.needs.pip_commands for p in pip_packages(command)),
+    )
+    return {package.partition("==")[0]: package for package in grade_pins}
 
 
 @dataclass
 class _BaseNeeds:
     """What one base's shared bake must provide, collected across its tasks.
 
-    ``agent_packages`` are the recipe's agent-env pins; ``interpreter_packages`` are
-    the grade-time needs. The verifier's pin wins where the two disagree, because
-    offline grading is what the shared bake must serve.
+    ``interpreter_packages`` are the grade-time pin needs of the base's graders.
     """
 
     apt: set[str] = field(default_factory=set)
@@ -638,7 +691,6 @@ class _BaseNeeds:
     uvx_apt: dict[str, set[str]] = field(default_factory=dict)
     """Task id → the task's grade-time apt needs, carried onto its batch image."""
     interpreter_packages: dict[str, str] = field(default_factory=dict)
-    agent_packages: dict[str, str] = field(default_factory=dict)
     system_packages: dict[str, str] = field(default_factory=dict)
     """Grade-time pins for tb2 graders that resolve the base's distro python."""
     venvs: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
@@ -648,7 +700,12 @@ class _BaseNeeds:
 
 
 def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNeeds]:
-    """Union every task's grade-time downloads and recipe dependency packages per base."""
+    """Union every task's grade-time downloads and interpreter pins per base.
+
+    The rebuild's first pass already deferred tasks whose pins conflict on their
+    base's shared interpreter (see ``_rebuild_cohort``); the raise here stays as the
+    fail-closed backstop for direct callers.
+    """
     needs: dict[str, _BaseNeeds] = {}
     for task in tasks:
         base = needs.setdefault(task.base_ref, _BaseNeeds())
@@ -661,14 +718,14 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
         if (
             task.base_ref.startswith(TB2_BASE)
             and task.needs.targets_verifier_python
-            and (task.needs.pip_commands or task.needs.imported_packages)
+            and (task.needs.pip_commands or task.needs.imported_packages or task.needs.inferred_packages)
         ):
             # One venv per package set, with one pin per package name. The venv is the
             # graded interpreter, so it carries only grade-time pins (the grader's
-            # declared installs and test imports, plus the pytest set). Recipe agent
-            # pins stay out: a py3.13-incompatible agent pin would poison the shared
-            # build for every task on the base, and the agent can install its own
-            # packages at rollout time.
+            # declared installs, test imports and flag-inferred packages, plus the
+            # pytest set). Recipe agent pins stay out: a py3.13-incompatible agent pin
+            # would poison the shared build for every task on the base, and the agent
+            # can install its own packages at rollout time.
             named = {package.partition("==")[0]: package for package in task.needs.imported_packages}
             named.update(
                 {
@@ -677,22 +734,26 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
                     for package in pip_packages(command)
                 }
             )
+            named.update({package.partition("==")[0]: package for package in task.needs.inferred_packages})
+            # Packages the verifier venv itself carries add nothing: a grader whose
+            # need is already served grades in that venv, its script unmodified.
+            for package in VERIFIER_VENV_PACKAGES:
+                if named.get(package.partition("==")[0]) == package:
+                    del named[package.partition("==")[0]]
+            if not named:
+                continue
             packages = _tb2_package_pins(named.values())
-            if packages:
-                venv = VerifierVenv(name=_venv_name(packages), packages=packages)
-                if any(package.partition("==")[0] in DEDICATED_IMAGE_PACKAGES for package in packages):
-                    base.dedicated[task.task_id] = venv
-                else:
-                    base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
+            if any(package.partition("==")[0] in DEDICATED_IMAGE_PACKAGES for package in packages):
+                base.dedicated[task.task_id] = VerifierVenv(name=_venv_name(packages), packages=packages)
+            else:
+                base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
             continue
-        grade_pins = (
-            *task.needs.imported_packages,
-            *(p for command in task.needs.pip_commands for p in pip_packages(command)),
+        pins = (
+            base.system_packages
+            if (task.base_ref.startswith(TB2_BASE) and not task.needs.targets_verifier_python)
+            else base.interpreter_packages
         )
-        system_target = task.base_ref.startswith(TB2_BASE) and not task.needs.targets_verifier_python
-        pins = base.system_packages if system_target else base.interpreter_packages
-        for package in grade_pins:
-            name = package.partition("==")[0]
+        for name, package in _task_grade_pins(task).items():
             known = pins.get(name)
             if known is not None and known != package:
                 raise DeferredRebuild("requires_conflict_free_verifier_packages:" + name)
@@ -709,11 +770,7 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
         # The tb2 base ships no distro python; graders that resolve /usr/bin/python3
         # need it (with pip) installed by the bake.
         apt |= {"python3", "python3-pip"}
-    if (
-        (base.interpreter_packages or base.agent_packages)
-        and not re.search(r"python:", base_ref)
-        and not base_ref.startswith(TB2_BASE)
-    ):
+    if base.interpreter_packages and not re.search(r"python:", base_ref) and not base_ref.startswith(TB2_BASE):
         apt.add("python3-pip")
     if apt or base.needs_uv:
         merged = sorted(apt | {"curl", "ca-certificates"})
@@ -739,11 +796,7 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
         if base_ref.startswith(TB2_BASE):
             commands.append(_tb2_install(packages, python=TB2_VERIFIER_PYTHON))
         else:
-            merged = dict(base.agent_packages)
-            merged.update(base.interpreter_packages)
-            commands.append(_system_pip_install(base_ref, tuple(sorted(merged.values()))))
-    elif base.agent_packages and not base_ref.startswith(TB2_BASE):
-        commands.append(_system_pip_install(base_ref, tuple(sorted(base.agent_packages.values()))))
+            commands.append(_system_pip_install(base_ref, packages))
     task_venvs: dict[str, VerifierVenv] = {}
     for packages, task_ids in sorted(base.venvs.items()):
         venv = VerifierVenv(name=_venv_name(packages), packages=packages)
@@ -987,9 +1040,9 @@ def compile_recipe(
     Dependency installs run verbatim, copies come from the fixture payload,
     and ENV assignments persist in the setup script. Task execution supersedes
     container startup directives and metadata. Unsupported build steps defer
-    with the reason admission records. A task whose base bake covers its
-    dependency installs moves the recipe's own dependency installs out of its
-    start-time setup; everything else keeps them there. A verifier-isolated
+    with the reason admission records. ``bake_dependencies`` (the pending
+    setup-network-policy mechanism) moves the recipe's own dependency installs
+    out of the start-time setup; production keeps them there. A verifier-isolated
     task ends its setup by shielding the verifier tree and retargeting the
     agent's python at a private copy.
     """
@@ -1190,9 +1243,10 @@ def rebuild_task(
 ) -> RebuiltTask:
     """Lower one native task tar onto the fixed base set.
 
-    A task whose base bake covers its dependency installs drops them from its
-    setup; every other task keeps them there. A verifier-isolated task (tb2
-    base) ends its setup by shielding the verifier tree and retargeting the
+    A recipe lowered with ``bake_dependencies`` drops its dependency installs from
+    its setup (the bake-policy mechanism, unused in production until the setup-network
+    policy is decided); every other task keeps them there. A verifier-isolated task
+    (tb2 base) ends its setup by shielding the verifier tree and retargeting the
     agent's python at a private copy of ``venv``.
     """
     with open_task_tar(task_binary) as archive:
@@ -1419,7 +1473,7 @@ class TaskEvidence:
     setup_sha256: str | None = None
     archive_sha256: str | None = None
     setup_uses_network: bool = False
-    """The recipe kept start-time installs the bake could not pin; setup needs network."""
+    """The recipe kept start-time dependency installs; setup runs before the network is cut."""
 
     def to_dict(self) -> dict:
         """The manifest row: only the fields this task's status carries."""
@@ -1455,7 +1509,10 @@ def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
     with open_task_tar(task_binary) as archive:
         files = {member.name: archive.extractfile(member).read() for member in archive.getmembers() if member.isfile()}
     instructions = parse_instructions(files[ENVIRONMENT_DOCKERFILE].decode(errors="replace"))
-    base_ref = _resolved_base(next(item for item in instructions if item.command == "from"))
+    froms = [item for item in instructions if item.command == "from"]
+    if len(froms) != 1:
+        raise DeferredRebuild("requires_multistage_support")
+    base_ref = _resolved_base(froms[0])
     if f"tests/{TEST_WRAPPER_PATH}" not in files:
         raise DeferredRebuild("missing_verifier_script")
     test_sh = files[f"tests/{TEST_WRAPPER_PATH}"]
@@ -1469,10 +1526,17 @@ def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
         imported = frozenset()
     else:
         declared = {p for command in needs.pip_commands for p in pip_packages(command)}
+        declared |= needs.inferred_packages
         declared_names = {package.partition("==")[0] for package in declared}
         imported = frozenset(package for package in imported if package.partition("==")[0] not in declared_names)
     return base_ref, GradeTimeNeeds(
-        needs.apt_packages, needs.installs_uv, needs.pip_commands, needs.uvx_specs, imported, "/opt/verifier" in decoded
+        needs.apt_packages,
+        needs.installs_uv,
+        needs.pip_commands,
+        needs.uvx_specs,
+        imported,
+        needs.inferred_packages,
+        "/opt/verifier" in decoded,
     )
 
 
@@ -1498,8 +1562,11 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
 
     # First pass: every candidate task's base, grade-time downloads and recipe
     # dependency runs, so the whole cohort shares one offline bake per base. A task
-    # that defers here records its reason; the second pass never rebuilds it.
+    # that defers here records its reason; the second pass never rebuilds it. A task
+    # whose interpreter pins conflict with a pin already collected for its base also
+    # defers here, so one conflict cannot abort the whole cohort.
     first_pass: dict[str, VerifierBakeInput | DeferredRebuild] = {}
+    seen_pins: dict[tuple[str, str], str] = {}
     for path, raw in iter_task_payloads(cohort):
         if _exclusion_status(path, excluded) is not None:
             continue
@@ -1512,21 +1579,24 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             # stay in the start-time setup (v4 behavior). Folding every recipe's apt
             # union and agent pins into shared images blew the provider's 5 GB snapshot
             # cap and broke builds on interpreter-incompatible agent pins.
-            dependency_commands = recipe.dependency_commands
+            uvx_binary = "uvx" if base_ref.startswith(TB2_BASE) else '"$HOME/.local/bin/uvx"'
+            candidate = VerifierBakeInput(
+                task_id=path,
+                base_ref=base_ref,
+                needs=needs,
+                setup_uses_network=bool(recipe.dependency_commands),
+                uvx_warm_batch=tuple(sorted(f"{uvx_binary} {spec} pytest --version" for spec in needs.uvx_specs)),
+            )
         except DeferredRebuild as error:
             first_pass[path] = error
             continue
-        uvx_binary = "uvx" if base_ref.startswith(TB2_BASE) else '"$HOME/.local/bin/uvx"'
-        warm_batch = tuple(sorted(f"{uvx_binary} {spec} pytest --version" for spec in needs.uvx_specs))
-        first_pass[path] = VerifierBakeInput(
-            task_id=path,
-            base_ref=base_ref,
-            needs=needs,
-            dependency_commands=dependency_commands,
-            drops_dependency_runs=False,
-            setup_uses_network=bool(dependency_commands),
-            uvx_warm_batch=warm_batch,
-        )
+        task_pins = _task_grade_pins(candidate)
+        conflict = next((name for name, pin in task_pins.items() if seen_pins.get((base_ref, name), pin) != pin), None)
+        if conflict is not None:
+            first_pass[path] = DeferredRebuild("requires_conflict_free_verifier_packages:" + conflict)
+            continue
+        seen_pins.update({(base_ref, name): pin for name, pin in task_pins.items()})
+        first_pass[path] = candidate
     bakes = cohort_offline_bakes(task for task in first_pass.values() if isinstance(task, VerifierBakeInput))
 
     for path, raw in iter_task_payloads(cohort):

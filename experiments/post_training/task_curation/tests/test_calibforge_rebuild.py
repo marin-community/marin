@@ -42,6 +42,7 @@ from experiments.post_training.task_curation.calibforge_rebuild import (
     VERIFIER_LOG_DIR,
     VERIFIER_STDOUT_TAIL_BYTES,
     DeferredRebuild,
+    GradeTimeNeeds,
     VerifierBakeInput,
     _evidence_manifest,
     _rebuild_cohort,
@@ -401,13 +402,12 @@ def test_tb2_dependency_tasks_serve_from_a_venv_in_the_shared_image():
         task_b: grade_time_needs(_TB2_NUMPY_TEST_SH),
         task_c: grade_time_needs(_TB2_DUCKDB_TEST_SH),
     }
-    recipe = ("DEBIAN_FRONTEND=noninteractive apt-get update", "pip3 install numpy")
     tb2 = "aweaiteam/calibforge:tb2-verifier-base-v1@x"
     bakes = cohort_offline_bakes(
         [
-            VerifierBakeInput(task_a, tb2, needs[task_a], recipe, drops_dependency_runs=True),
-            VerifierBakeInput(task_b, tb2, needs[task_b], drops_dependency_runs=True),
-            VerifierBakeInput(task_c, tb2, needs[task_c], drops_dependency_runs=True),
+            VerifierBakeInput(task_a, tb2, needs[task_a]),
+            VerifierBakeInput(task_b, tb2, needs[task_b]),
+            VerifierBakeInput(task_c, tb2, needs[task_c]),
         ]
     )
     bake = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"]
@@ -441,9 +441,9 @@ def test_tb2_tasks_strip_the_verifier_from_the_agent_path_and_isolate_the_interp
 def test_the_dependency_venv_points_the_grader_and_the_agent_copy_at_it():
     """The grader's interpreter path is the venv; the isolation setup copies that venv."""
     task_id = "contrastive_solver/optimization_20260617_051646_001"
-    bake = cohort_offline_bakes(
-        [VerifierBakeInput(task_id, TB2_BASE + "x", grade_time_needs(_TB2_NUMPY_TEST_SH), drops_dependency_runs=True)]
-    )[TB2_BASE + "x"]
+    bake = cohort_offline_bakes([VerifierBakeInput(task_id, TB2_BASE + "x", grade_time_needs(_TB2_NUMPY_TEST_SH))])[
+        TB2_BASE + "x"
+    ]
     venv = bake.task_venvs[task_id]
     members = {
         "environment/Dockerfile": (
@@ -576,6 +576,8 @@ def test_grade_time_needs_parses_the_uvx_bootstrap():
     assert needs.installs_uv is True
     assert needs.uvx_specs == ("-p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5",)
     assert needs.pip_commands == ()
+    # The uvx environment declares its own CTRF plugin; nothing is inferred.
+    assert needs.inferred_packages == frozenset()
 
 
 def test_grade_time_needs_reads_guarded_and_retried_bootstraps():
@@ -633,6 +635,45 @@ def test_grade_time_needs_defers_unknown_downloads():
         grade_time_needs("#!/bin/bash\nwget https://example.com/tool.tar.gz && tar xzf tool.tar.gz\n")
     with pytest.raises(DeferredRebuild, match="requires_offline_bake_support"):
         grade_time_needs("#!/bin/bash\nuvx -p 3.13 -w mytool==1.0 mytool --check\n")
+
+
+def test_grade_time_needs_parses_apt_redirects_and_defers_apt_forms_it_does_not_know():
+    redirected = "#!/bin/bash\napt-get install -y curl 2>/dev/null\n"
+    assert grade_time_needs(redirected).apt_packages == frozenset({"curl"})
+    amp = "#!/bin/bash\napt-get install -y jq &>/dev/null\n"
+    assert grade_time_needs(amp).apt_packages == frozenset({"jq"})
+    # Shell fragments and apt options are not package names: a token the grammar
+    # does not accept defers instead of corrupting the base's shared build.
+    piped = "#!/bin/bash\napt-get install -y curl 2>/dev/null | tail -1\n"
+    with pytest.raises(DeferredRebuild, match="requires_offline_bake_support:apt"):
+        grade_time_needs(piped)
+    optioned = "#!/bin/bash\napt-get install -o Dpkg::Options::=--force-confnew -y curl\n"
+    with pytest.raises(DeferredRebuild, match="requires_offline_bake_support:apt"):
+        grade_time_needs(optioned)
+    with pytest.raises(DeferredRebuild, match="requires_offline_bake_support"):
+        grade_time_needs("#!/bin/bash\napt-get -y install curl\n")
+    with pytest.raises(DeferredRebuild, match="requires_offline_bake_support"):
+        grade_time_needs("#!/bin/bash\napt install -y jq\n")
+    # An apt statement without an install stays parseable.
+    update = "#!/bin/bash\napt-get update && pip3 install --break-system-packages pytest==8.4.1\n"
+    assert grade_time_needs(update).apt_packages == frozenset()
+
+
+def test_grade_time_needs_reads_home_prefixed_uvx_and_one_line_guards():
+    home = "#!/bin/bash\n$HOME/.local/bin/uvx -p 3.13 -w pytest==8.4.1 pytest /tests/test_outputs.py -q\n"
+    assert grade_time_needs(home).uvx_specs == ("-p 3.13 -w pytest==8.4.1",)
+    one_line = (
+        "#!/bin/bash\n"
+        "if ! command -v uv >/dev/null; then curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh; fi\n"
+        "apt-get update\n"
+        "apt-get install -y curl\n"
+        "curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh\n"
+        "uvx -p 3.13 -w pytest==8.4.1 pytest /tests/test_outputs.py -q\n"
+    )
+    needs = grade_time_needs(one_line)
+    assert needs.apt_packages == frozenset({"curl"})
+    assert needs.installs_uv is True
+    assert needs.uvx_specs == ("-p 3.13 -w pytest==8.4.1",)
 
 
 def test_cohort_bakes_share_one_uvx_build_per_base():
@@ -730,41 +771,125 @@ def test_conflicting_pins_on_one_base_defer():
         )
 
 
-def test_recipe_agent_pins_yield_to_the_verifier_pins():
-    """The recipe's agent pin for a package the grader also needs does not conflict."""
+def _cohort_file(tmp_path: Path, members: dict[str, bytes], name: str) -> Path:
+    schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
+    rows = [{"path": name, "source": name, "task_binary": native_task_bytes(members)}]
+    cohort = tmp_path / "cohort.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), cohort)
+    return cohort
+
+
+_COHORT_MEMBERS = {
+    "environment/Dockerfile": b"FROM ubuntu:24.04\nWORKDIR /app\n",
+    "instruction.md": b"Solve the task.\n",
+    "tests/test_outputs.py": b"def test_placeholder():\n    assert True\n",
+    "task.toml": b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n',
+}
+
+
+def test_a_pin_conflict_defers_one_task_and_keeps_the_other(tmp_path):
+    """A pin conflict defers only the conflicting task; its base's other tasks still rebuild."""
+    conflict = dict(_COHORT_MEMBERS)
+    conflict["tests/test.sh"] = (
+        b"#!/bin/bash\npip3 install --break-system-packages pytest==8.3.4\n"
+        b"python3 -m pytest /tests/test_outputs.py -rA\n"
+    )
+    healthy = dict(_COHORT_MEMBERS)
+    healthy["tests/test.sh"] = (
+        b"#!/bin/bash\npip3 install --break-system-packages pytest==8.4.1\n"
+        b"python3 -m pytest /tests/test_outputs.py -rA\n"
+    )
+    schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
+    rows = [
+        {"path": "conflict", "source": "conflict", "task_binary": native_task_bytes(conflict)},
+        {"path": "healthy", "source": "healthy", "task_binary": native_task_bytes(healthy)},
+    ]
+    cohort = tmp_path / "cohort.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), cohort)
+    outcome = _rebuild_cohort(cohort, set())
+    deferred = [row for row in outcome.evidence if row.status == DEFERRED]
+    rebuilt = [row for row in outcome.evidence if row.status == REBUILT]
+    assert len(deferred) == 1 and len(rebuilt) == 1
+    assert deferred[0].reason is not None
+    assert "requires_conflict_free_verifier_packages:pytest" in deferred[0].reason
+
+
+def test_a_recipe_without_a_base_defers_instead_of_aborting_the_cohort(tmp_path):
+    members = {**_COHORT_MEMBERS, "tests/test.sh": b"", "environment/Dockerfile": b"WORKDIR /app\n"}
+    outcome = _rebuild_cohort(_cohort_file(tmp_path, members, "no_from"), set())
+    (row,) = outcome.evidence
+    assert row.status == DEFERRED and row.reason == "requires_multistage_support"
+
+
+def test_a_ctrf_grader_bakes_the_plugin_into_the_interpreter():
+    """A --ctrf grader with no declared install still gets the pinned CTRF plugin."""
+    slim = "python:3.12-slim-bookworm@x"
+    test_sh = "#!/bin/bash\npython3 -m pytest --ctrf /logs/verifier/ctrf.json /tests/test_outputs.py -rA\n"
+    needs = grade_time_needs(test_sh)
+    assert needs.inferred_packages == frozenset({"pytest-json-ctrf==0.3.5"})
+    bakes = cohort_offline_bakes([VerifierBakeInput("ctrf", slim, needs)])
+    pip_command = next(command for command in bakes[slim].commands if "pip install" in command)
+    assert "pytest-json-ctrf==0.3.5" in pip_command
+    # A grader whose tests import pytest gets both pins in the interpreter install.
+    imported = GradeTimeNeeds(
+        needs.apt_packages,
+        needs.installs_uv,
+        needs.pip_commands,
+        needs.uvx_specs,
+        frozenset({"pytest==8.4.1"}),
+        needs.inferred_packages,
+        needs.targets_verifier_python,
+    )
+    both = cohort_offline_bakes([VerifierBakeInput("ctrf", slim, imported)])[slim].commands
+    merged = next(command for command in both if "pip install" in command)
+    assert "pytest==8.4.1" in merged and "pytest-json-ctrf==0.3.5" in merged
+
+
+def test_a_tb2_grader_needing_only_the_verifier_set_skips_the_dependency_venv():
+    """A tb2 grader whose only need the verifier venv carries grades there, script unmodified."""
+    needs = grade_time_needs("#!/bin/bash\n/opt/verifier/bin/python -m pytest /tests/test_outputs.py -rA\n")
+    needs = GradeTimeNeeds(
+        needs.apt_packages,
+        needs.installs_uv,
+        needs.pip_commands,
+        needs.uvx_specs,
+        frozenset({"pytest==8.4.1"}),
+        needs.inferred_packages,
+        needs.targets_verifier_python,
+    )
+    bakes = cohort_offline_bakes([VerifierBakeInput("tb2", TB2_BASE + "x", needs)])
+    bake = bakes[TB2_BASE + "x"]
+    assert not bake.task_venvs and not bake.dedicated and not bake.commands
+    # A need beyond the verifier set still gets its venv.
+    numpy = GradeTimeNeeds(
+        needs.apt_packages,
+        needs.installs_uv,
+        needs.pip_commands,
+        needs.uvx_specs,
+        frozenset({"pytest==8.4.1", "numpy==2.2.6"}),
+        needs.inferred_packages,
+        needs.targets_verifier_python,
+    )
+    venv = cohort_offline_bakes([VerifierBakeInput("tb2", TB2_BASE + "x", numpy)])[TB2_BASE + "x"].task_venvs["tb2"]
+    assert "numpy==2.2.6" in venv.install
+
+
+def test_baked_recipe_dependency_runs_move_out_of_setup():
+    """bake_dependencies (the pending bake-policy mechanism) moves a recipe's dependency installs into the bake."""
     recipe = (
         "FROM ubuntu:24.04\nWORKDIR /app\n" "RUN pip3 install --no-cache-dir --break-system-packages pyyaml==6.0.1\n"
     )
-    rebuilt = rebuild_task(native_task(recipe), bake_dependencies=True)
-    grade = (
-        "#!/bin/bash\npip3 install --break-system-packages pytest==8.4.1 pytest-json-ctrf==0.3.5 pyyaml\n"
-        "python3 -m pytest --ctrf /logs/verifier/ctrf.json /tests/test_outputs.py -rA\n"
-    )
-    bakes = cohort_offline_bakes(
-        [
-            VerifierBakeInput(
-                "dep",
-                rebuilt.base_ref,
-                grade_time_needs(grade),
-                rebuilt.dependency_commands,
-                drops_dependency_runs=True,
-            )
-        ]
-    )
-    pip_command = next(command for command in bakes[rebuilt.base_ref].commands if "pip3 install" in command)
-    assert "pyyaml==6.0.2" in pip_command and "pyyaml==6.0.1" not in pip_command
+    kept = rebuild_task(native_task(recipe))
+    baked = rebuild_task(native_task(recipe), bake_dependencies=True)
+    kept_initialize = unpack(kept.task_binary)["setup_files/calibforge-initialize.sh"].decode()
+    baked_initialize = unpack(baked.task_binary)["setup_files/calibforge-initialize.sh"].decode()
+    assert "pip3 install --no-cache-dir --break-system-packages pyyaml==6.0.1" in kept_initialize
+    assert "pip3 install" not in baked_initialize
 
 
 def test_tb2_pip_bakes_target_the_verifier_interpreter():
     bakes = cohort_offline_bakes(
-        [
-            VerifierBakeInput(
-                "tb2",
-                "aweaiteam/calibforge:tb2-verifier-base-v1@x",
-                grade_time_needs(_TB2_NUMPY_TEST_SH),
-                drops_dependency_runs=True,
-            )
-        ]
+        [VerifierBakeInput("tb2", "aweaiteam/calibforge:tb2-verifier-base-v1@x", grade_time_needs(_TB2_NUMPY_TEST_SH))]
     )
     commands = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].commands
     venv_command = next(command for command in commands if command.startswith("uv venv"))
@@ -796,14 +921,7 @@ def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
         "/tests/test_outputs.py -rA\n"
     )
     bakes = cohort_offline_bakes(
-        [
-            VerifierBakeInput(
-                "torch",
-                "aweaiteam/calibforge:tb2-verifier-base-v1@x",
-                grade_time_needs(torch_test),
-                drops_dependency_runs=True,
-            )
-        ]
+        [VerifierBakeInput("torch", "aweaiteam/calibforge:tb2-verifier-base-v1@x", grade_time_needs(torch_test))]
     )
     (venv,) = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].dedicated.values()
     assert venv.packages == ("pytest-json-ctrf==0.3.5", "pytest==8.4.1", "torch==2.5.1+cpu")
