@@ -30,10 +30,6 @@ from experiments.grug.moe_hero_ep.model import (
     Transformer,
     grugmoe_inference_weight_specs,
 )
-from experiments.grug.moe_hero_ep.ops.cpu_export_budget import (
-    DEFAULT_EXPORT_HOST_BUDGET_BYTES,
-    DEFAULT_READ_HOST_BUDGET_BYTES,
-)
 from experiments.grug.moe_hero_ep.ops.export_metadata import (
     EXPORT_VERSION,
     MANIFEST_FILENAME,
@@ -50,6 +46,7 @@ from experiments.grug.moe_hero_ep.weights import (
     checkpoint_weight_path,
     validate_checkpoint_metadata,
 )
+from vendor.skyrl.marinskyrl.hf_export_budget import DEFAULT_EXPORT_HOST_BUDGET_BYTES, DEFAULT_READ_HOST_BUDGET_BYTES
 
 logger = logging.getLogger(__name__)
 BF16_BYTES = 2

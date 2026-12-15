@@ -67,6 +67,7 @@ from marinskyrl.checkpoint_paths import (
     score_export_lease_path,
     selected_export_checkpoint,
 )
+from marinskyrl.hf_export_budget import MOCHI_LEARNER_EXPORT_MEMORY_BYTES
 from marinskyrl.resource_locator import ModelLocatorError, join_resource_path, validate_export_source_revision
 from marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 from marinskyrl.model_manifest import ModelManifest
@@ -427,8 +428,6 @@ def _run_export(spec: ExportJobSpec, command: list[str]) -> None:
 
 
 def _run_levanter_export(spec: ExportJobSpec) -> None:
-    from experiments.grug.moe_hero_ep.ops.cpu_export_budget import MOCHI_LEARNER_EXPORT_MEMORY_BYTES
-
     request = spec.request
     saved = read_trainer_state(request.checkpoint_path, request.step)
     policy = join_resource_path(request.checkpoint_path, POLICY_CHECKPOINT_SUBDIRECTORY)
