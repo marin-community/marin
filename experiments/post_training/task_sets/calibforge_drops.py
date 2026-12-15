@@ -360,12 +360,13 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
             if shortfall is None:
                 raise
             family, eligible = shortfall.group(1), int(shortfall.group(2))
-            print(f"shortfall: {family} eligible {eligible}; setting the quota and rebuilding once")
-            for name in ("big-mochi", "big-mochi-pilot"):
-                path = definitions / f"{name}.json"
-                document = json.loads(path.read_text())
-                document["family_limits"][family] = eligible
-                path.write_text(json.dumps(document, indent=2) + "\n")
+            print(f"shortfall: {family} eligible {eligible}; setting the full recipe's quota and rebuilding once")
+            # Only the full recipe takes every eligible task; the pilot keeps its
+            # designed family quotas.
+            path = definitions / "big-mochi.json"
+            document = json.loads(path.read_text())
+            document["family_limits"][family] = eligible
+            path.write_text(json.dumps(document, indent=2) + "\n")
 
     new_version = built["big-mochi"]["version"]
     verify(previous_version, CANONICAL_ARTIFACT_ROOT.rstrip("/"), new_version)
