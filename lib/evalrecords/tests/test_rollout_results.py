@@ -141,7 +141,13 @@ def test_mean_averages_every_trial(tmp_path):
     root = str(tmp_path / "results")
     write_trials(root, MEAN_OF_2, TASK_WEIGHTED_GRADES)
     # pass@1 = (0.5 * 1/2 + 0.5 * 0 + 1/2) / 2.
-    assert benchmark_scores(ReadView(root))["puzzles"].metrics["accuracy"] == pytest.approx(0.375)
+    score = benchmark_scores(ReadView(root), include_trials=True)["puzzles"]
+    assert score.metrics["accuracy"] == pytest.approx(0.375)
+    assert score.primary_trials == {
+        (DATASET, row, trial): (value, weight)
+        for row, (weight, values) in TASK_WEIGHTED_GRADES.items()
+        for trial, value in enumerate(values)
+    }
 
 
 def test_max_leaves_out_an_item_missing_a_trial(tmp_path):

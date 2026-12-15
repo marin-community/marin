@@ -658,21 +658,16 @@ def grader_runtime(
     return runtime.model_copy(update=update)
 
 
-def episode_limits(
-    run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs, *, agent_timeout: float | None = None
-) -> RolloutLimits:
-    """Task limits over the protocol's, extending finite model-turn deadlines with the run's."""
-    task = operation.limits_for(inputs)
-    update = task.model_dump()
-    if (
-        task.model_turn_timeout is not None
-        and run.model_turn_timeout is not None
-        and run.model_turn_timeout > task.model_turn_timeout
-    ):
-        update["model_turn_timeout"] = run.model_turn_timeout
-    if agent_timeout is not None:
-        update["total_turn_timeout"] = min(task.total_turn_timeout or agent_timeout, agent_timeout)
-    return run.model_copy(update=update)
+def episode_limits(config: EvaluationRunConfig, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
+    """Apply the run's model-turn allowance and agent clock cap to the task's limits."""
+    limits = operation.limits_for(inputs)
+    overrides = limits.model_dump()
+    run_timeout = config.limits.model_turn_timeout
+    if limits.model_turn_timeout is not None and run_timeout is not None:
+        overrides["model_turn_timeout"] = max(limits.model_turn_timeout, run_timeout)
+    if config.agent_timeout is not None:
+        overrides["total_turn_timeout"] = min(limits.total_turn_timeout or config.agent_timeout, config.agent_timeout)
+    return config.limits.model_copy(update=overrides)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -995,7 +990,7 @@ async def _score_rollout(
         harness = operation.harness.kind
         runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
         task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
-        limits = episode_limits(config.limits, operation, case.item.episode, agent_timeout=config.agent_timeout)
+        limits = episode_limits(config, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}

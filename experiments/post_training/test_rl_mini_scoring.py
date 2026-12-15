@@ -17,7 +17,7 @@ from iris.cluster.types import JobName
 from iris.rpc import job_pb2
 from marin.execution.lazy import ArtifactStep, materialized_config
 from marin.execution.step_status import StatusFile
-from rigging.filesystem.step_status import STATUS_SUCCESS
+from rigging.filesystem.step_status import STATUS_FAILED, STATUS_SUCCESS
 from taskcompendium.evaluation.spec import Metrics, SummaryKind
 
 from experiments.evaluation.pipeline import EVALUATION_SUBMISSION_FILE, EvaluationResult
@@ -78,7 +78,7 @@ def _publish_result(step, run_ids, *, submitted_only=False, eval_names=None):
         path=path, group_id="fixture", records_prefix="", run_ids=run_ids, results_paths=(), eval_names=eval_names or {}
     )
     if submitted_only:
-        Path(path).mkdir(parents=True)
+        Path(path).mkdir(parents=True, exist_ok=True)
         (Path(path) / EVALUATION_SUBMISSION_FILE).write_text(result.model_dump_json())
         return
     write_artifact_record(
@@ -176,14 +176,18 @@ def test_final_mini_lite_score_ranks_covered_results(
         eval_names={"pending-run": "pending-benchmark"},
     )
 
-    def score(step, *, rank=True):
+    def score(step, *, rank=True, final_error=None):
         policy = Path(policy_export_path(export_root, step))
         policy.mkdir(parents=True, exist_ok=True)
         (policy / "generation_config.json").write_text('{"temperature": 0.6, "top_p": 0.95}')
         root = score_root if rank else score_root / "final"
         path = root / "a123" / f"{step}.json"
         rl_mini_scoring.record_mini_receipt(
-            root, dict(attempt_id="a123", step=step, export_path=str(policy)), (evaluation,), monotonic()
+            root,
+            dict(attempt_id="a123", step=step, export_path=str(policy)),
+            (evaluation,),
+            monotonic(),
+            final_error=final_error,
         )
         receipt = json.loads(path.read_text())
         if rank and receipt["pooled_score"] is not None:
@@ -214,7 +218,12 @@ def test_final_mini_lite_score_ranks_covered_results(
         assert checkpoint["settings_key"] != final["settings_key"]
         ranked = json.loads(best.read_text())
         assert ranked["score_path"] == str(score_root / "a123" / "26.json")
-        score(27, rank=False)
+        StatusFile(evaluation.path(), "fixture").write_status(STATUS_FAILED)
+        _publish_result(evaluation, tuple(records), submitted_only=True)
+        final = score(27, rank=False, final_error="RuntimeError")
+        assert final["pooled_score"] == 0.5 and final["status"] == "incomplete"
+        assert final["error"] == "RuntimeError"
+        assert final["scores"]["ungraded-full-only"]["record_path"] == "ungraded-full-only"
         assert json.loads(best.read_text()) == ranked
         assert not (score_root / "final" / "best.json").exists()
 

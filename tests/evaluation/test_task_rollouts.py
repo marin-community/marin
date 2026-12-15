@@ -2943,7 +2943,7 @@ async def test_reuse_reads_a_source_saved_before_attempts_recorded_stop_reasons(
     }
 
 
-def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimited():
+def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimited(run_config):
     base_run = RolloutLimits(
         max_turns=1,
         max_total_tokens=None,
@@ -2966,8 +2966,9 @@ def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimite
         ),
     )
     inputs = EpisodeInputs(agent_timeout=3600, verifier_timeout=600)
+    config = run_config.model_copy(update={"limits": base_run})
 
-    resolved = evaluation.episode_limits(base_run, operation, inputs)
+    resolved = evaluation.episode_limits(config, operation, inputs)
     assert resolved.model_turn_timeout == 7200
     assert resolved.total_turn_timeout == 3600
     assert resolved.verifier_timeout == 600
@@ -2977,7 +2978,7 @@ def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimite
         harness=ShellAgent(),
         limits=operation.limits.model_copy(update={"model_turn_timeout": None}),
     )
-    assert evaluation.episode_limits(base_run, unlimited_task, inputs).model_turn_timeout is None
+    assert evaluation.episode_limits(config, unlimited_task, inputs).model_turn_timeout is None
 
 
 class UserTurnTokenizer(CharacterTokenizer):
