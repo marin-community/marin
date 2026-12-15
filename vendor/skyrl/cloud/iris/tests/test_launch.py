@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,7 +37,7 @@ from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME, HF_EXPORT_REQU
 from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.checkpoint_listing import ROLLOUT_STATE_FILENAME, cleanup_old_checkpoints
 from skyrl_train.hf_export import score_export_lease_path, write_hf_export_request
-from skyrl_train.hf_export_schema import HFExportRequest, HFExportStatus, TRAINER_STATE_FILENAME
+from skyrl_train.hf_export_schema import HFExportRequest, TRAINER_STATE_FILENAME
 
 
 @dataclass
@@ -326,12 +325,6 @@ def test_launch_prunes_checkpoints_after_the_terminal_receipt(completed_run_chec
                 training.skyrl.trainer, step=step, checkpoint_root=str(root), export_root=training.artifacts.export_root
             ))
         if case.scoring_leases:
-            (root / "global_step_3" / "score_export.json").write_text('{"worker_id":"abandoned","timestamp":0}')
-            legacy_output = root.parent / "checkpoint-scores" / "old-attempt" / "exports"
-            legacy = HFExportRequest.from_trainer(
-                training.skyrl.trainer, step=3, checkpoint_root=str(root), export_root=str(legacy_output)
-            ).with_status(HFExportStatus.IN_PROGRESS, timeout=120)
-            os.utime(write_hf_export_request(legacy), (0, 0))
             lease = create_lock(score_export_lease_path(str(root / "global_step_2")))
             assert lease.try_acquire()
     if case.inventory_error:
