@@ -676,18 +676,17 @@ class RayPPOTrainer:
             if self.eval_trajectory_runner is not self.trajectory_runner:
                 await self.eval_trajectory_runner.startup()
             if self._rollout_spans_enabled and telemetry.runtime_status().configured:
-                training = self.trajectory_runner
-                evaluation = self.eval_trajectory_runner
-                training_readers = training.activity_readers() if isinstance(training, RolloutWorkerPool) else []
-                evaluation_readers = (
-                    evaluation.activity_readers()
-                    if evaluation is not training and isinstance(evaluation, RolloutWorkerPool)
-                    else []
-                )
-                if training_readers or evaluation_readers:
-                    response_monitor = asyncio.create_task(
-                        monitor_responses(training_readers, evaluation_readers=evaluation_readers)
-                    )
+                runners = [self.trajectory_runner]
+                if self.eval_trajectory_runner is not self.trajectory_runner:
+                    runners.append(self.eval_trajectory_runner)
+                readers = [
+                    read
+                    for runner in runners
+                    if isinstance(runner, RolloutWorkerPool)
+                    for read in runner.activity_readers()
+                ]
+                if readers:
+                    response_monitor = asyncio.create_task(monitor_responses(readers))
             await self._train_loop()
         except Exception as error:
             log_exception_as_text(f"Train loop failed at global_step {self.global_step}", error)

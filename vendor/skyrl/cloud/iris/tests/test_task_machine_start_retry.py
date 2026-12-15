@@ -594,35 +594,21 @@ def test_many_task_sources_fit_in_one_event_and_keep_total_count():
         assert sum(count for count, _ in json.loads(encoded).values()) == 101
 
 
-@pytest.mark.asyncio
-async def test_monitor_reports_machine_capacity_only_for_training_workers(monkeypatch):
-    events = asyncio.Queue()
-    monkeypatch.setattr(activity, "record_event", lambda name, fields, **kwargs: events.put_nowait(fields))
-
-    async def training(waiting):
-        return activity.Snapshot({"train": activity.Activity(8 + waiting, 100)}, waiting, 8, 0, 0)
-
-    async def evaluation():
-        return activity.Snapshot({"eval": activity.Activity(2, 200)}, 0, 0, 8, 1)
-
-    assert "machine_free" not in activity_fields([], evaluation_reports=[await evaluation()])
-    assert activity_fields([await training(3)], evaluation_reports=[None]) == {"workers": 2, "reporting": 1}
-    readers = [lambda: training(3), lambda: training(1), lambda: training(0)]
-    monitor = asyncio.create_task(activity.monitor_responses(readers, evaluation_readers=[evaluation]))
-    try:
-        report = await asyncio.wait_for(events.get(), timeout=5)
-        assert report["workers"] == report["reporting"] == 4
-        assert json.loads(report["families"]) == {"train": [28, 100], "eval": [2, 200]}
-        assert report["task_waiting"] == 1
-        assert report["machine_in_use"] == 24
-        assert report["machine_free"] == 0
-        assert report["machine_waiting"] == 4
-        assert report["machine_queued_workers"] == 2
-        assert report["machine_max_waiting"] == 3
-    finally:
-        monitor.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await monitor
+def test_pool_distinguishes_waiting_responses_from_workers_with_queues():
+    reports = [
+        activity.Snapshot(
+            families={"train": activity.Activity(8 + waiting, 100)},
+            machine_waiting=waiting,
+            machine_in_use=8,
+            machine_free=0,
+            task_waiting=0,
+        )
+        for waiting in (3, 1, 0)
+    ]
+    report = activity_fields(reports)
+    assert report["machine_waiting"] == 4
+    assert report["machine_queued_workers"] == 2
+    assert report["machine_max_waiting"] == 3
 
 
 @pytest.mark.asyncio

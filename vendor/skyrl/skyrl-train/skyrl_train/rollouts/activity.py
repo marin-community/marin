@@ -113,25 +113,20 @@ class ResponseActivity:
         return Snapshot(families, self.machines.waiting, self.machines.in_use, self.machines.free, self.tasks.waiting)
 
 
-def activity_fields(
-    training_reports: Sequence[Snapshot | None], *, evaluation_reports: Sequence[Snapshot | None] = ()
-) -> dict[str, int | str]:
+def activity_fields(reports: Sequence[Snapshot | None]) -> dict[str, int | str]:
     """Only a complete pool can report idle or a fleet-wide oldest response."""
-    training = [report for report in training_reports if report is not None]
-    complete = training + [report for report in evaluation_reports if report is not None]
-    workers = len(training_reports) + len(evaluation_reports)
-    fields: dict[str, int | str] = {"workers": workers, "reporting": len(complete)}
-    if len(complete) != workers:
+    complete = [report for report in reports if report is not None]
+    fields: dict[str, int | str] = {"workers": len(reports), "reporting": len(complete)}
+    if len(complete) != len(reports):
         return fields
     fields["task_waiting"] = sum(r.task_waiting for r in complete)
-    # A separate evaluation pool cannot accept training work.
-    free = [r.machine_free for r in training if r.machine_free is not None]
-    if free and len(free) == len(training):
+    free = [r.machine_free for r in complete if r.machine_free is not None]
+    if free and len(free) == len(complete):
         fields["machine_free"] = sum(free)
-        fields["machine_in_use"] = sum(r.machine_in_use for r in training)
-        fields["machine_waiting"] = sum(r.machine_waiting for r in training)
-        fields["machine_queued_workers"] = sum(r.machine_waiting > 0 for r in training)
-        fields["machine_max_waiting"] = max(r.machine_waiting for r in training)
+        fields["machine_in_use"] = sum(r.machine_in_use for r in complete)
+        fields["machine_waiting"] = sum(r.machine_waiting for r in complete)
+        fields["machine_queued_workers"] = sum(r.machine_waiting > 0 for r in complete)
+        fields["machine_max_waiting"] = max(r.machine_waiting for r in complete)
     totals: dict[str, Activity] = {}
     for report in complete:
         for family, reading in report.families.items():
@@ -145,17 +140,10 @@ def activity_fields(
     return fields
 
 
-type ActivityReader = Callable[[], Awaitable[Snapshot]]
-
-
-async def monitor_responses(
-    training_readers: Sequence[ActivityReader], *, evaluation_readers: Sequence[ActivityReader] = ()
-) -> None:
+async def monitor_responses(readers: Sequence[Callable[[], Awaitable[Snapshot]]]) -> None:
     """Keep at most one request per worker outstanding. Never publish a late reply as current."""
-    readers = [*training_readers, *evaluation_readers]
-    split = len(training_readers)
 
-    async def read(reader: ActivityReader, deadline: float) -> Snapshot | None:
+    async def read(reader: Callable[[], Awaitable[Snapshot]], deadline: float) -> Snapshot | None:
         try:
             result = await reader()
         except Exception:
@@ -181,8 +169,7 @@ async def monitor_responses(
                     if task in done and not task.cancelled():
                         reports[index] = task.result()
             try:
-                fields = activity_fields(reports[:split], evaluation_reports=reports[split:])
-                record_event("rollout_response_activity", fields, attributes={"role": TRAINER_ROLE})
+                record_event("rollout_response_activity", activity_fields(reports), attributes={"role": TRAINER_ROLE})
             except Exception:
                 logger.exception("Could not publish rollout response activity")
             await asyncio.sleep(INTERVAL)

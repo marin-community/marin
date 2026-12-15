@@ -143,10 +143,8 @@ are discarded. Treat missing or old snapshots as unknown. Up to 24 dataset
 names fit in a snapshot. Longer names and overflow
 share the Other row. Workers send no task IDs or response content.
 
-When every training worker has a machine limit, the same event reports
-`machine_in_use`, `machine_free` and `machine_waiting` across those workers.
-A separate evaluation pool contributes to family counts and task waits,
-but its permits are unavailable to training and excluded from machine totals.
+When every worker has a training machine limit, the same event reports
+`machine_in_use`, `machine_free` and `machine_waiting` across the pool.
 `machine_queued_workers` counts workers with a queue and `machine_max_waiting`
 gives the largest local queue. Sustained waiting alongside free permits
 suggests uneven placement. Workers answer at different times within a sample.
