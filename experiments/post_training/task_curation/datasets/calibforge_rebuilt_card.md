@@ -47,11 +47,11 @@ rebuild changes the environment and the staging mechanism, not the task.
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt and admitted | 1,319 |
+| Rebuilt and admitted | 1,303 |
 | Deferred | 732 |
 | Excluded by the decontamination list | 115 |
 | Excluded because its own setup fails | 1 |
-| Excluded because its verifier fails or grades correct work at zero | 37 |
+| Excluded because its verifier fails or grades correct work at zero | 53 |
 | Excluded because its untouched workspace already grades 1.0 | 1 |
 
 **Twelve** distinct snapshot identities: one shared offline bake per digest-pinned
@@ -130,16 +130,32 @@ silently reach the network at grade time.
 | `multi_solver/data-processing_20260414_211532_004` | `verifier_failure: the test asserts errors.json reports 26 total lines while the staged events.jsonl fixture has 25, so the correct count fails and only a miscounting program passes` |
 | `contrastive_solver/software-engineering_20260606_153537_011` | `verifier_failure: the test requires the supervisor's reported state in lowercase ('running', 'starting') while the prompt's get_status spec defines no state values` |
 | `contrastive_solver/system-administration_20260612_191200_001` | `verifier_failure: the test curls https://example.com and asserts the fetched page content at grade time, which the offline grading policy denies, and the prompt never mentions example.com` |
+| `multi_solver/data-science_20260604_002443_003` | `verifier_failure: the task's setup installs python3-numpy for the agent, but the rebuilt tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro apt packages; excluded until the grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row` |
+| `contrastive_solver/scientific-computing_20260604_002443_004` | `verifier_failure: the task's setup installs python3-rdkit for the agent, but the rebuilt tb2 machine's agent python3 is the bare managed CPython 3.13, which cannot see distro apt packages; excluded until the grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row` |
+| `multi_solver/software-engineering_20260416_172928_007` | `verifier_failure: the grader's hidden tests run venv pip install -e /app/dataproc-lib and pip install build at grade time, which need the network the offline policy denies, and unzip, which the image does not ship; the correct fix graded 0 across all 13 hidden tests` |
+| `contrastive_solver/software-engineering_20260617_210354_014` | `verifier_failure: the test asserts 'On branch main' while the prompt never names the branch and git init in the image yields master` |
+| `contrastive_solver/software-engineering_20260610_111702_022` | `verifier_failure: the manifest path and schema are hidden from the prompt, so the correct backup layout fails (3 entries vs 7 expected, KeyError on large.bin)` |
+| `contrastive_solver/software-engineering_20260611_205750_011` | `verifier_failure: the test rejects the correct exit 2 for a missing Buildfile by asserting 'No such file' not in stderr` |
+| `contrastive_solver/data-science_20260604_002443_008` | `verifier_failure: the prompt says to train a classification model with no model type, and the test compares the metrics to a hidden reference (pr_auc mismatch)` |
+| `contrastive_solver/file-operations_20260508_045800_004` | `verifier_failure: the duplicate check rounds coordinates and flags a correct interpolated point as a duplicate consecutive point` |
+| `contrastive_solver/scientific-computing_20260613_152233_007` | `verifier_failure: 96 q-vectors are equally closest to q = 2.0 with S from 0.2355 to 1.2303 and the test demands S approximately 0.80 without any tie-break rule` |
+| `contrastive_solver/software-engineering_20260606_172606_018` | `verifier_failure: the prompt's log format shows [TIMESTAMP] [SEVERITY] MESSAGE while the test requires bracketless entries` |
+| `contrastive_solver/software-engineering_20260607_104421_012` | `verifier_failure: the test requires that # or ; starts a comment only after whitespace, a rule the prompt does not state` |
+| `contrastive_solver/security_20260617_104707_007` | `verifier_failure: the test requires path and traversal on the same attack-vector line while the correct report wrote Directory Traversal` |
+| `contrastive_solver/software-engineering_20260604_003814_005` | `verifier_failure: the grader reads the interpreter's output with text=True and crashes on the expected 0xff output byte (UnicodeDecodeError) before any assertion` |
+| `multi_solver/system-administration_20260417_112147_007` | `verifier_failure: the test comment says the backend could be on 8000 or 8080 and the app config says 8080, but the test demands port 8000` |
+| `contrastive_solver/software-engineering_20260604_194036_005` | `verifier_failure: the duplicate-key rule is hidden behind 'see tests', which the agent cannot see, so the correct deletion leaves 5 records where 6 are expected` |
+| `contrastive_solver/system-administration_20260601_053159_003` | `verifier_failure: the prompt says one line per alert while the test requires the whole webhook body to carry an alerts key` |
 
 Rows 12 through 20 come from a GLM-5.3 rollout audit of the previous release, rows 22
-through 25 from a 30-row audit of this release, and rows 26 through 39 from the round-13,
-round-15, round-17 and round-19 audits that followed (each confirmed against the archived verifier,
+through 25 from a 30-row audit of this release, and rows 26 through 55 from the round-13
+through round-22 audits that followed (each confirmed against the archived verifier,
 the
 task's own instruction, or an offline repro of the pinned base image; the git-ownership,
 venv-preference and ELF-linker findings are kept for insufficient evidence of
 impossibility, the two HAProxy-from-source tasks stay in because neither could be
-tied specifically to the audited row, and the venv-pip row returns at the next rebuild —
-see the release README for
+tied specifically to the audited row, the venv-pip row and the two interpreter-mismatch
+rows return at the next rebuilds — see the release README for
 why the evidence was insufficient): correct work graded 0 because of a
 requirement the task text never states, one reference vector that contradicts the
 task's own protocol, one test whose truth-value rule contradicts the prompt's

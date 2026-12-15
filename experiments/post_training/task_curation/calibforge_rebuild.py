@@ -295,6 +295,64 @@ VERIFIER_FAILURES = {
         "grader-interpreter rebuild retargets the agent interpreter and re-qualifies the row "
         "(rollout audit round 19)"
     ),
+    "multi_solver/software-engineering_20260416_172928_007": (
+        "verifier_failure: the grader's hidden tests run venv pip install -e /app/dataproc-lib and "
+        "pip install build at grade time, which need the network the offline policy denies (Errno "
+        "101 fetching /simple/setuptools/), and unzip, which the image does not ship; the correct "
+        "fix graded 0 across all 13 hidden tests (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/software-engineering_20260617_210354_014": (
+        "verifier_failure: the test asserts 'On branch main' while the prompt never names the "
+        "branch and git init in the image yields master (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/software-engineering_20260610_111702_022": (
+        "verifier_failure: the manifest path and schema are hidden from the prompt, so the correct "
+        "backup layout fails (3 entries vs 7 expected, KeyError on large.bin) (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/software-engineering_20260611_205750_011": (
+        "verifier_failure: the test rejects the correct exit 2 for a missing Buildfile by asserting "
+        "'No such file' not in stderr (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/data-science_20260604_002443_008": (
+        "verifier_failure: the prompt says to train a classification model with no model type, and "
+        "the test compares the metrics to a hidden reference (pr_auc mismatch) (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/file-operations_20260508_045800_004": (
+        "verifier_failure: the duplicate check rounds coordinates and flags a correct interpolated "
+        "point as a duplicate consecutive point (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/scientific-computing_20260613_152233_007": (
+        "verifier_failure: 96 q-vectors are equally closest to q = 2.0 with S from 0.2355 to 1.2303 "
+        "and the test demands S approximately 0.80 without any tie-break rule (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/software-engineering_20260606_172606_018": (
+        "verifier_failure: the prompt's log format shows [TIMESTAMP] [SEVERITY] MESSAGE while the "
+        "test requires bracketless entries (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/software-engineering_20260607_104421_012": (
+        "verifier_failure: the test requires that # or ; starts a comment only after whitespace, a "
+        "rule the prompt does not state (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/security_20260617_104707_007": (
+        "verifier_failure: the test requires path and traversal on the same attack-vector line "
+        "while the correct report wrote Directory Traversal (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/software-engineering_20260604_003814_005": (
+        "verifier_failure: the grader reads the interpreter's output with text=True and crashes on "
+        "the expected 0xff output byte (UnicodeDecodeError) before any assertion (rollout audits rounds 21-22)"
+    ),
+    "multi_solver/system-administration_20260417_112147_007": (
+        "verifier_failure: the test comment says the backend could be on 8000 or 8080 and the app "
+        "config says 8080, but the test demands port 8000 (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/software-engineering_20260604_194036_005": (
+        "verifier_failure: the duplicate-key rule is hidden behind 'see tests', which the agent "
+        "cannot see, so the correct deletion leaves 5 records where 6 are expected (rollout audits rounds 21-22)"
+    ),
+    "contrastive_solver/system-administration_20260601_053159_003": (
+        "verifier_failure: the prompt says one line per alert while the test requires the whole "
+        "webhook body to carry an alerts key (rollout audits rounds 21-22)"
+    ),
 }
 """Tasks excluded because their verifier fails to produce a CTRF execution receipt
 within budget, or grades correct work at zero."""

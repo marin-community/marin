@@ -231,10 +231,10 @@ def sources() -> list[RlDataSource]:
             # imports through the canonical reader instead of the lowered-envelope one.
             config=PrebuiltCohort(
                 name="calibforge-v1-rebuilt",
-                version="2026.12.15.4",
+                version="2026.12.15.5",
                 repo="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209",
-                revision="a5e771f4f12357b67cfafda4759e3977af516fba",
-                expected_rows=1319,
+                revision="e80d5c43738d4e83ed3053b42afd8fca8e135453",
+                expected_rows=1303,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -249,7 +249,7 @@ def sources() -> list[RlDataSource]:
                 daytona_snapshot_count=12,
                 daytona_count_basis=(
                     "production snapshot_request_for_spec/snapshot_name over the 2026.12.14.1 lowered task specs, "
-                    "carried over to 2026.12.15.4 (exclusions only, all twelve identities retained): 1,319 "
+                    "carried over to 2026.12.15.5 (exclusions only, all twelve identities retained): 1,303 "
                     "specs, twelve distinct identities (seven shared per-base bakes, four ubuntu uvx warm-batch "
                     "images, one dedicated tb2 torch venv image), zero measurement failures (release README)"
                 ),
@@ -269,24 +269,24 @@ def sources() -> list[RlDataSource]:
                         "baked into per-base shared bakes and ubuntu warm-batch images. On the tb2 verifier base "
                         "the agent PATH drops /opt/verifier/bin and each task's setup shields the verifier tree "
                         "behind a read-only private interpreter copy, closing the rollout check's grader-placement "
-                        "finding. Twenty-seven rollout-defect tasks (nine from the previous release's audit, four "
-                        "from this release's audit, seven from the round-13 and round-15 audits that followed, "
-                        "four from the round-17 audit, three from the round-19 audit, each confirmed against the "
-                        "archived verifier or an offline repro of the pinned base image) are excluded and "
-                        "recorded in the release README; three further audit findings stayed in because the "
-                        "archive documents a passing route or the tests never need the named tool, the two "
-                        "HAProxy-from-source tasks stay in because neither could be tied specifically to the "
-                        "audited row, and the venv-pip row returns when the next rebuild re-qualifies its "
-                        "seeded dependency venvs."
+                        "finding. Forty-three rollout-defect tasks (nine from the previous release's audit, four "
+                        "from this release's audit, and thirty from the round-13 through round-22 audits that "
+                        "followed, each confirmed against the archived verifier or an offline repro of the "
+                        "pinned base image) are excluded and recorded in the release README; three further "
+                        "audit findings stayed in because the archive documents a passing route or the tests "
+                        "never need the named tool, the two HAProxy-from-source tasks stay in because neither "
+                        "could be tied specifically to the audited row, and three rows return when the next "
+                        "rebuilds re-qualify them (the venv-pip row with the seeded venvs, and the two "
+                        "interpreter-mismatch rows with the retargeted agent interpreter)."
                     ),
                     reviewed=1337,
-                    admitted=1319,
+                    admitted=1303,
                     level=OversightLevel.NONE,
                 ),
                 notes=(
-                    "1,319 CalibForge rebuilt tasks (2026.12.15.4 canonical TaskCompendium release, "
+                    "1,303 CalibForge rebuilt tasks (2026.12.15.5 canonical TaskCompendium release, "
                     "importer_revision 6) updating smartie-calibforge-rebuilt-v1 in place. The rebuild excludes "
-                    "37 verifier-failure tasks (twenty-seven from the rollout audits), 1 pre-solved task, "
+                    "53 verifier-failure tasks (forty-three from the rollout audits), 1 pre-solved task, "
                     "1 setup-failure task and the 115-task decontamination list, and defers 732 tasks whose "
                     "recipes the lowering cannot express. Grading runs offline: every grade-time download is "
                     "baked (apt, uv bootstrap, system pip pins, warmed uvx tool environments split into ubuntu "
