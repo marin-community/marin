@@ -12,7 +12,7 @@ import argparse
 import os
 import subprocess
 
-from rigging.secrets import get_secret, require_secret
+from rigging.secrets import get_secret
 
 # Iris tracking category of the drivers: they produce synthetic task data.
 TRACKING_CATEGORY = "data-processing"
@@ -54,7 +54,11 @@ def main() -> None:
         for ref in args.secret_refs:
             credentials.extend(["--secret-ref", ref])
     else:
-        require_secret("GLM_API_KEY")
+        if not get_secret("GLM_API_KEY"):
+            raise ValueError(
+                "Missing GLM_API_KEY. Pass --secret-ref secret/tasks/users/me/<entry> (preferred), "
+                "or set GLM_API_KEY locally with IRIS_ENABLE_INSECURE_SECRET=1."
+            )
         credentials = ["--secret", "GLM_API_KEY", "secret:GLM_API_KEY"]
         if get_secret("PARALLEL_API_KEY"):
             credentials.extend(["--secret", "PARALLEL_API_KEY", "secret:PARALLEL_API_KEY"])

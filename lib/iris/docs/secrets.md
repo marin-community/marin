@@ -27,17 +27,20 @@ IRIS_ENABLE_INSECURE_SECRET=1 iris job run \
   --secret SERVICE_KEY file:/path/to/service-key -- python app.py
 ```
 
-Legacy CLI `--secret` and ambient `RIGGING_SECRETS_DIR` / `HF_TOKEN` /
-`WANDB_API_KEY` forwarding are gated behind `IRIS_ENABLE_INSECURE_SECRET=1` in
-the submitting environment because they persist secret material in Iris job
-state. When set on the submitting client, `IRIS_ENABLE_INSECURE_SECRET`
-propagates into non-sandbox, non-isolated job environments so child jobs inherit
-it; note that isolated children (`SecretBehavior.ISOLATE`) of an already
-opted-in parent job still inherit the parent's `job_info.env` (including
-`IRIS_ENABLE_INSECURE_SECRET`). Explicit programmatic `EnvironmentSpec.secrets`
-remains allowed (for example for per-run capability URLs or sandboxes). On
-Kubernetes clusters with OpenBao configured, use `--secret-behavior isolate`
-with OpenBao secret references below instead.
+Legacy plaintext `--secret`, root `EnvironmentSpec.secrets`, and ambient
+`RIGGING_SECRETS_DIR` / `HF_TOKEN` / `WANDB_API_KEY` forwarding are blocked by
+default on direct workstation (root) submissions unless
+`IRIS_ENABLE_INSECURE_SECRET=1` is set in the submitting environment, because
+they persist secret material in Iris job state. Child jobs spawned indirectly
+from inside an Iris task log a deprecation warning on non-CoreWeave plaintext
+secrets (brokered `CW_KEY_ID`/`CW_KEY_SECRET` stay silently allowed) so
+in-flight pipelines do not fail after accelerator startup. When
+`IRIS_ENABLE_INSECURE_SECRET=1` is set on the submitting client, it propagates
+into non-sandbox, non-isolated job environments so child jobs inherit the opt-in.
+On Kubernetes clusters with OpenBao configured, use `--secret-behavior isolate`
+with OpenBao secret references below instead (supported on `iris job run`,
+`marin-serve iris`, `experiments/evaluation/cli.py launch`, RL launchers, and
+`experiments/taskforge/run_taskforge.py`).
 
 In Python, pass explicit credentials through `EnvironmentSpec.secrets`.
 

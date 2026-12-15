@@ -245,6 +245,8 @@ def test_permanent_endpoint_errors_propagate_without_retry(
 
 @pytest.fixture
 def iris_submission(monkeypatch):
+    # Standalone root task_driver passes per-run SOLVER_ENDPOINT/SOLVER_API_KEY via EnvironmentSpec.secrets.
+    monkeypatch.setenv("IRIS_ENABLE_INSECURE_SECRET", "1")
     requests = []
 
     def launch(request, **_kwargs):

@@ -418,7 +418,8 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
 
     monkeypatch.setattr(rl, "_follow_detached", follow_detached)
 
-    def submit(entry_module, handles, _max_concurrent, env, *, argv, tags, description):
+    def submit(entry_module, handles, _max_concurrent, env, *, argv, tags, description, secret_refs=()):
+        del secret_refs
         assert entry_module == module
         assert tags == JobTags() and description is None
         assert env["MARIN_PREFIX"] == prefix

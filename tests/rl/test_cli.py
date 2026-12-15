@@ -25,6 +25,7 @@ from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from marin.rl.cli import _coordinator_request, rl_build_options
 from marin.rl.skyrl import IrisSkyRLExecution
+from rigging.secrets import SecretBehavior
 from rigging.timing import Duration
 
 
@@ -382,3 +383,27 @@ def test_launcher_startup_keeps_training_dependencies_unloaded(module: str, args
     assert result.returncode == 0, result.stderr
     if args:
         assert "Show this message and exit." in result.stdout
+
+
+def test_coordinator_request_with_secret_refs_isolates_and_skips_plaintext_secrets(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    (tmp_path / "DAYTONA_API_KEY").write_text("mounted-daytona")
+    cluster_config, request = _coordinator_request(
+        [_step(_execution())],
+        "experiments.test_rl",
+        ("--version", "2026.09.21", "--run", "--secret-ref", "secret/tasks/users/me/rl"),
+        Path("/workspace/marin"),
+        {"DAYTONA_API_KEY": "env-daytona", "TOGETHER_API_KEY": "env-together", "GIT_COMMIT": "abc123"},
+        JobTags(),
+        None,
+        secret_refs=("secret/tasks/users/me/rl",),
+    )
+
+    assert cluster_config == "lib/iris/config/marin.yaml"
+    assert request.environment is not None
+    assert request.environment.secret_behavior is SecretBehavior.ISOLATE
+    assert list(request.environment.secret_refs) == ["secret/tasks/users/me/rl"]
+    assert request.environment.secrets == {}
+    assert request.environment.env_vars["GIT_COMMIT"] == "abc123"
+    assert "DAYTONA_API_KEY" not in request.environment.env_vars
+    assert "TOGETHER_API_KEY" not in request.environment.env_vars

@@ -133,8 +133,9 @@ On Kubernetes/CoreWeave clusters, store personal credentials with
 `iris --cluster=<cluster> secret put` and pass `--secret-behavior isolate --secret-ref ...`
 to fetch credentials from OpenBao at task startup without forwarding local
 plaintext secrets or needing `bao` on the submitting machine; non-sandbox child
-jobs inherit `secret_refs` server-side unless isolated. Legacy CLI `--secret` and ambient `RIGGING_SECRETS_DIR` / `HF_TOKEN` /
-`WANDB_API_KEY` forwarding require `IRIS_ENABLE_INSECURE_SECRET=1`. See
+jobs inherit `secret_refs` server-side unless isolated. Legacy plaintext `--secret`, root `EnvironmentSpec.secrets`, and ambient
+`RIGGING_SECRETS_DIR` / `HF_TOKEN` / `WANDB_API_KEY` forwarding require
+`IRIS_ENABLE_INSECURE_SECRET=1` on root submissions (child tasks warn). See
 [OpenBao secret references](docs/secrets.md#openbao-secret-references).
 
 | Resource | Inspection | Actions |

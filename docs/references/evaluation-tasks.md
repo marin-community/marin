@@ -232,7 +232,11 @@ undeclared name. For a curated launch, set `run.task_secrets` to the ordered
 secret references for each name, as you would for `judge_api_key`.
 For `task_driver`, put each credential in a [named file](../tutorials/installation.md#credentials-for-iris-jobs)
 on the submitting machine. Local runs read these files directly. For remote runs,
-Iris delivers them to the worker. The run descriptor records only the names.
+set `IRIS_ENABLE_INSECURE_SECRET=1` when submitting from a workstation so Iris
+delivers the per-run endpoint and credentials to the worker. For curated
+`experiments.evaluation.cli launch` runs on CoreWeave, prefer storing static
+credentials in OpenBao (`iris secret put`) and passing `--secret-ref`. The run
+descriptor records only the names.
 
 Omit `--local` to submit a disposable Iris CPU worker (non-privileged;
 deployments that include the local bubblewrap backend run in a Kubernetes user
