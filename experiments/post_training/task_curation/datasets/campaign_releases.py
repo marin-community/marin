@@ -180,6 +180,18 @@ def _cohort(
     )
 
 
+RIMA_TASK_PARQUET_PIN = re.compile(r"hf://datasets/([^/@]+/[^/@]+)@([0-9a-f]{40})/tasks\.parquet")
+"""A released RiMA tasks.parquet must pin a 40-hex Hugging Face revision."""
+
+
+def _released_rima_source() -> ReleasedSource:
+    """The Big Mochi manifest's released RiMA cohort, whose tasks.parquet pin carries the converted rows."""
+    manifest = json.loads((TASK_SETS_DIRECTORY / "big-mochi.json").read_text())
+    releases = [ReleasedSource.model_validate(release) for release in manifest["released"]]
+    (rima_release,) = (release for release in releases if release.family == "stem_mcqa_rima")
+    return rima_release
+
+
 def sources() -> list[RlDataSource]:
     calibforge = _public_release("smartie-continuation-20261016/calibforge", "6a6429ccba098e11ea9f6297a70cb43a34670c0f")
     shared_v2 = _public_release("calibforge-shared-20261017-v2", "3b6c5b5533f1b702163f365b7ce869b834cb2994")
@@ -191,13 +203,8 @@ def sources() -> list[RlDataSource]:
         MATHTIR_DEDUP_REVISION,
         huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
     )
-    big_mochi = json.loads((TASK_SETS_DIRECTORY / "big-mochi.json").read_text())
-    (rima_release,) = (
-        ReleasedSource.model_validate(release)
-        for release in big_mochi["released"]
-        if release["family"] == "stem_mcqa_rima"
-    )
-    rima_pin = re.fullmatch(r"hf://datasets/([^/@]+/[^/@]+)@([0-9a-f]{40})/tasks\.parquet", rima_release.uri)
+    rima_release = _released_rima_source()
+    rima_pin = RIMA_TASK_PARQUET_PIN.fullmatch(rima_release.uri)
     if rima_pin is None:
         raise ValueError(f"Big Mochi RiMA must pin a Hugging Face tasks.parquet revision: {rima_release.uri}")
     return [

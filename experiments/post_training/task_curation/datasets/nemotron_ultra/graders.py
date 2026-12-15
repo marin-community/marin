@@ -422,7 +422,11 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
 
 
 def _repair_mcqa_prompt(request: BlendRequest) -> BlendRequest | ImportRejection:
-    """Render the known answer instruction and remove the upstream annotation after the question."""
+    """Render the known answer instruction and remove the upstream annotation after the question.
+
+    A row whose messages still contain an answer-letter or reasoning-effort placeholder after the known
+    template is rendered is rejected as an ``unresolved_mcqa_prompt_template`` source defect.
+    """
     events = list(request.context.events)
     changes = list(request.changes)
     for index, event in enumerate(events):
