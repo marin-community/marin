@@ -5473,7 +5473,7 @@ requires-dist = [
     { name = "marin-finelog", editable = "lib/finelog" },
     { name = "marin-finelog-server", marker = "extra == 'controller'", specifier = ">=0.2.92.dev46679254584" },
     { name = "marin-finestore", editable = "lib/finestore" },
-    { name = "marin-iris-native", specifier = ">=0.1.17.dev44059082845" },
+    { name = "marin-iris-native", specifier = ">=0.1.21.dev49466022940" },
     { name = "marin-rigging", editable = "lib/rigging" },
     { name = "marin-rigging", extras = ["iap"], marker = "extra == 'iap'", editable = "lib/rigging" },
     { name = "marin-rigging", extras = ["secrets"], marker = "extra == 'controller'", editable = "lib/rigging" },
@@ -5529,14 +5529,14 @@ test = [
 
 [[package]]
 name = "marin-iris-native"
-version = "0.1.17.dev44059082845"
+version = "0.1.21.dev49466022940"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d1/68/7cc76de1ff0cd48f161fa86ff15c59e5608eb2fa16cc6aa0b8606fe49640/marin_iris_native-0.1.17.dev44059082845.tar.gz", hash = "sha256:cd4c12cd6afc9eef56b843c9693d4720045ec58dfeedec689edcabb73c5b12c9", size = 39411, upload-time = "2026-11-17T10:13:39.364Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/14/bc/1a5a5b8a05949c7eb2f7e3d2dc7270497511538e224cfcf65b878e8f523b/marin_iris_native-0.1.21.dev49466022940.tar.gz", hash = "sha256:d2d0283136069bd7dda5335428379e5653f7d0989130ab119e2ff72725516ac3", size = 47679, upload-time = "2026-12-15T04:52:51.647Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c5/9f/d58b3ffb6f40d91207664e0dbcf08eed6afd7d6efea28458277daa659250/marin_iris_native-0.1.17.dev44059082845-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:a1d5836c0156129469839ab35e96448ee1aac37525ac66c8f32f59dd1c70c10f", size = 3552250, upload-time = "2026-11-17T10:13:32.563Z" },
-    { url = "https://files.pythonhosted.org/packages/49/c9/832581f450333ef3bb7e4572a94da75519f227689b052379e6540c45c894/marin_iris_native-0.1.17.dev44059082845-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:f87f509de16eb3cc52bc111a94141bb54876f497698284f3c4df0a00c84392ea", size = 3367166, upload-time = "2026-11-17T10:13:34.185Z" },
-    { url = "https://files.pythonhosted.org/packages/21/4b/b0e7723fc8bdebfa6af2760da3a54c9850c9f5d256e04470edb8ae8bcc5f/marin_iris_native-0.1.17.dev44059082845-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:e5853d02221111d769fd0ecabcf9340f840fb557d33d1995565ccfff2d784b84", size = 3507482, upload-time = "2026-11-17T10:13:35.646Z" },
-    { url = "https://files.pythonhosted.org/packages/38/df/4aabb1000761e9703eaa066b91e2ba00be29d5127736b26438e9a064dbd3/marin_iris_native-0.1.17.dev44059082845-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:4c3ab275b27eac301b149f3291400b81dca455da9eaa448647d2324cf5a666d7", size = 3688741, upload-time = "2026-11-17T10:13:37.784Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/6b/2432c38ff1238298ab981007b908d33a56d5450e6c91f9ec3920dfc8f787/marin_iris_native-0.1.21.dev49466022940-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:328bc92ca676bfce08c30772b92152e209728639cec39c6349ce48800a3852e7", size = 3577123, upload-time = "2026-12-15T04:52:45.244Z" },
+    { url = "https://files.pythonhosted.org/packages/34/3c/d2467193663ee9f5541c32d7c3657d263f66ed5aa35774b76b25bb801475/marin_iris_native-0.1.21.dev49466022940-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:a3169021faeaf96bf0ebb37cd71fdd954a5ad788f1fe88561c2f790890c7c81b", size = 3385803, upload-time = "2026-12-15T04:52:46.916Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/f8/537d4bd641d09de318a15cb2bee98c1838f36da9aa82183eaec6be623ba1/marin_iris_native-0.1.21.dev49466022940-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:94e5fc2701981519bb3a9b3a1f784f51712cbc7722ad6d44b5bbe793242d168c", size = 3521227, upload-time = "2026-12-15T04:52:48.361Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/7f/0740d73ab8a3df98a025dca1866a5ecafcad017fb75fc3a7e44b0fa7a579/marin_iris_native-0.1.21.dev49466022940-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:c31e477446ecd735d1793e009aede9dec192352eba25c8eb4773100a710a7add", size = 3713423, upload-time = "2026-12-15T04:52:49.95Z" },
 ]
 
 [[package]]
