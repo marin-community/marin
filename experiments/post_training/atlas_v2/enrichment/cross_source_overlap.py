@@ -9,6 +9,7 @@ from taskcompendium.source_fingerprints import DuplicateLabel, PairVerdict
 
 from experiments.post_training.atlas_v2.db import AtlasDb
 from experiments.post_training.atlas_v2.models import (
+    OVERLAP_GROUP_PREFIX,
     DuplicateGroupMember,
     SourceStatus,
     StageName,
@@ -138,7 +139,7 @@ def compute_cross_source_overlap(
 
         component.sort(key=lambda s: (-task_counts.get(s, 0), s))
         parent = component[0]
-        group_id = f"overlap:{slug(parent)}"
+        group_id = OVERLAP_GROUP_PREFIX + slug(parent)
         members.append(
             DuplicateGroupMember(
                 group_id=group_id,
@@ -159,8 +160,7 @@ def compute_cross_source_overlap(
                 )
             )
 
-    if members:
-        with db.transaction() as tx:
-            tx.upsert_duplicate_group_members(members, replace_relation="cross_source_overlap")
+    with db.transaction() as tx:
+        tx.replace_overlap_group_members(members)
 
     return overlaps, members

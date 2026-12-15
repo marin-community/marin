@@ -10,7 +10,7 @@ from typing import Any
 from finestore.rl.curation import DAYTONA_SAFE_SNAPSHOT_LIMIT
 
 from experiments.post_training.atlas_v2.db import AtlasDb
-from experiments.post_training.atlas_v2.models import GraderType, InfraActionItem, SourceStatus
+from experiments.post_training.atlas_v2.models import GraderType, SourceStatus
 from experiments.post_training.atlas_v2.runner import group_action_items
 
 
@@ -133,19 +133,7 @@ def project_api_status(db: AtlasDb, load_id: str) -> dict[str, Any]:
         if rec.status == SourceStatus.EXCLUDED:
             excl_counts[rec.exclusion_reason or "<none>"] += 1
 
-    frozen_items = [
-        InfraActionItem(
-            signature=str(item["signature"]),
-            diagnosis=str(item["diagnosis"]),
-            affected_task_count=int(item["affected_task_count"]),
-            source_id=str(item["source_id"]),
-            stage=str(item["stage"]),
-            evidence_uri=str(item["evidence_uri"]),
-            evidence_sha256=str(item["evidence_sha256"]),
-        )
-        for item in meta.open_action_items
-    ]
-    grouped_actions = group_action_items(frozen_items)
+    grouped_actions = group_action_items(meta.open_action_items)
     return {
         "load_id": load_id,
         "status_counts": {

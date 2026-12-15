@@ -54,6 +54,7 @@ def run_snapshot_db(
 
             counts = tx.create_immutable_load_snapshot(
                 load_id=load_id,
+                snapshot_inputs=snapshot_inputs,
                 main_commit_sha=main_commit_sha,
                 run_id=run_id,
             )
