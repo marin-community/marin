@@ -25,6 +25,7 @@ from jwt.algorithms import RSAAlgorithm
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCKERFILE = ROOT / "Dockerfile"
+ACCESS_LOGIN = ROOT / "access_login.sh"
 
 TEAM_DOMAIN = "marin-test.cloudflareaccess.com"
 AUDIENCE = "a" * 64
@@ -52,6 +53,19 @@ def _auth_environment() -> dict[str, str]:
             if name.startswith(("GF_AUTH_", "GF_USERS_", "GF_SECURITY_")):
                 environment[name] = value
     return environment
+
+
+def _expected_claims() -> str:
+    """The GF_AUTH_JWT_EXPECT_CLAIMS that access_login.sh builds for the test team and audience."""
+    result = subprocess.run(
+        ["bash", "-c", 'source "$1"; printf "%s" "$GF_AUTH_JWT_EXPECT_CLAIMS"', "access_login", str(ACCESS_LOGIN)],
+        env={"CF_ACCESS_TEAM_DOMAIN": TEAM_DOMAIN, "CF_ACCESS_AUDIENCE": AUDIENCE, "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    return result.stdout
 
 
 def _token(key: rsa.RSAPrivateKey, *, audience: str = AUDIENCE) -> str:
@@ -83,10 +97,10 @@ def grafana_url(signing_key: rsa.RSAPrivateKey, tmp_path_factory: pytest.TempPat
 
     environment = {
         **_auth_environment(),
-        # access_login.sh builds the key set URL and these claims from the deployment's
-        # team domain and audience; a key set file replaces the URL here.
+        # The claims come from access_login.sh. A key set file replaces the key set URL
+        # that it builds, so the test needs no network.
         "GF_AUTH_JWT_JWK_SET_FILE": "/access-keys/certs.json",
-        "GF_AUTH_JWT_EXPECT_CLAIMS": json.dumps({"aud": AUDIENCE, "iss": f"https://{TEAM_DOMAIN}"}),
+        "GF_AUTH_JWT_EXPECT_CLAIMS": _expected_claims(),
     }
     command = ["docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::3000"]
     command += ["--volume", f"{keys_dir}:/access-keys:ro"]
