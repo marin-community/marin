@@ -265,6 +265,48 @@ def test_swebench_multilingual_agents_work_offline_and_their_patch_grades_on_a_n
     assert verifier_script == test_script.replace("2>&1\n", f"2>&1\n\n{SWEBENCH_APPLY}", 1)
 
 
+@pytest.mark.parametrize("failed_stage", [None, "configure", "build"])
+def test_fmt_verifier_grades_only_a_successful_build(tmp_path, failed_stage):
+    package = tmp_path / "fmtlib__fmt-1683"
+    write_package(package, SWEBENCH_ENVIRONMENT)
+    (package / "environment").mkdir()
+    (package / "environment" / "Dockerfile").write_text(f"FROM {IMAGE}\nRUN mkdir -p /logs\n")
+    verifier = tmp_path / "verifier"
+    verifier.mkdir()
+    runner = tmp_path / "printf-test"
+    runner.write_text(f"touch {tmp_path / 'stale-run'}\n")
+    test_script = package / "tests" / "test.sh"
+    test_script.write_text(
+        f"""set -uo pipefail
+LOG_FILE=$(mktemp)
+exec > >(tee "$LOG_FILE") 2>&1
+cmake() {{
+    if [ "$1" = --build ]; then
+        [ "{failed_stage or ''}" != build ] || return 1
+        printf '%s\\n' 'touch {tmp_path / "fresh-run"}' > {runner}
+    else
+        [ "{failed_stage or ''}" != configure ]
+    fi
+}}
+ctest() {{ bash {runner}; }}
+cmake -B build -S .
+cmake --build build --parallel $(nproc) --target printf-test
+ctest --test-dir build -V -R printf-test
+echo 1 > /logs/verifier/reward.txt
+"""
+    )
+    edit_package(package, SWEBENCH_MULTILINGUAL.edits)
+
+    localized = (
+        test_script.read_text().replace("/logs/verifier", str(verifier)).replace(ARTIFACTS, str(tmp_path / "artifacts"))
+    )
+    result = subprocess.run(["bash", "-c", localized], capture_output=True)
+    assert result.returncode == int(failed_stage is not None)
+    assert (verifier / "reward.txt").read_text().strip() == ("1" if failed_stage is None else "0")
+    assert (tmp_path / "fresh-run").exists() == (failed_stage is None)
+    assert not (tmp_path / "stale-run").exists()
+
+
 def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new_files(tmp_path):
     image = tmp_path / "image"
     image.mkdir()

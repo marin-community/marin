@@ -57,7 +57,7 @@ VERSION = "2026.11.17.2"
 # does not cover the rendered judge, so a change to it bumps this version.
 JUDGED_VERSION = "2026.11.23"
 # Bump these versions when package edits change how the agent runs or is graded.
-SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
+SWEBENCH_MULTILINGUAL_VERSION = "2026.12.13"
 OT_TBLITE_VERSION = "2026.12.14"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.
 TERMINAL_BENCH_ATTEMPT_TIMEOUT = 8 * 60 * 60
@@ -377,6 +377,17 @@ SWEBENCH_WORKSPACE = "/testbed"
 SWEBENCH_ENVIRONMENT = "[environment]\nbuild_timeout_sec = 1800.0\ncpus = 4\nmemory = '8G'\nstorage = '10G'\n"
 SWEBENCH_COLLECT = patch_collect_command(SWEBENCH_WORKSPACE)
 SWEBENCH_APPLY = patch_apply_step(SWEBENCH_WORKSPACE)
+FMT_TEST_TARGETS = {
+    "format-test": (2310, 2317, 3248, 3750, 3901),
+    "printf-test": (1683,),
+    "ranges-test": (2457, 3158, 3863),
+    "std-test": (3729,),
+    "xchar-test": (3272,),
+}
+FMT_CONFIGURE = "cmake -B build -S ."
+FMT_BUILD = "cmake --build build --parallel $(nproc) --target"
+# The image ships its own test executables. CTest can run one even when CMake fails to rebuild the submission.
+FMT_BUILD_FAILURE = "{ mkdir -p /logs/verifier && printf '0\\n' > /logs/verifier/reward.txt; exit 1; }"
 # The agent works offline, so it cannot fetch the upstream fix. Its tests run in Harbor's separate verifier: a fresh
 # machine from the same image, with the network they need to install their log parser, which receives the agent's
 # changes as a patch in /logs/artifacts. The patch is taken against the image's whole workspace, so files the image
@@ -399,6 +410,15 @@ SWEBENCH_MULTILINGUAL_EDITS = (
     ),
     PackageEdit(
         "tests/test.sh", 'exec > >(tee "$LOG_FILE") 2>&1\n', f'exec > >(tee "$LOG_FILE") 2>&1\n\n{SWEBENCH_APPLY}'
+    ),
+    *(
+        ScopedPackageEdit(
+            "tests/test.sh",
+            f"{FMT_CONFIGURE}\n{FMT_BUILD} {target}\n",
+            f"{FMT_CONFIGURE} || {FMT_BUILD_FAILURE}\n{FMT_BUILD} {target} || {FMT_BUILD_FAILURE}\n",
+            packages=tuple(f"fmtlib__fmt-{number}" for number in numbers),
+        )
+        for target, numbers in FMT_TEST_TARGETS.items()
     ),
 )
 SWEBENCH_MULTILINGUAL = HarborDataset(
