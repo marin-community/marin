@@ -437,6 +437,12 @@ def test_math_reference_unit_chains_ordinals_and_powers_grade_numeric_value(refe
         (r"\textbf{(A)} \text{ and } \textbf{(C)}", r"\boxed{A}", 0.0),
         (r"B) \( \frac{24}{\sqrt{5}} \).", r"\boxed{B) \( \frac{24}{\sqrt{5}} \).}", 1.0),
         (r"B) \( \frac{24}{\sqrt{5}} \).", r"\boxed{\frac{24}{\sqrt{5}}}", 1.0),
+        ("320", r"The answer is $\boxed{\text{(B)}\ 320}$.", 1.0),
+        ("320", r"\boxed{\textbf{(B)}\ 320}", 1.0),
+        ("-3", r"\boxed{\textbf{(A)}\ -3}", 1.0),
+        ("320", r"\boxed{\text{(B)}\ 321}", 0.0),
+        ("320", r"\boxed{\text{(B)}}", 0.0),
+        ("320", r"\boxed{(B)\ 320}", 0.0),
     ],
 )
 def test_math_labelled_choice_answers(reference, text, reward):
