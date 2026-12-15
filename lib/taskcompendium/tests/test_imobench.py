@@ -54,6 +54,7 @@ def test_proof_grader_without_a_points_line_is_not_scored(judge_server, connecti
 @pytest.mark.parametrize(
     ("reply", "expected_points"),
     [
+        ("I will use the <points> tag.\n\n  <points>6 out of 7</points></answer>", 6),
         ("Complete proof.\n<points>7 out of 7</points>\n</answer>", 7),
         ("Minor gap.\n<points>6 out of 7</points></reply>\n", 6),
         ("Partial progress.\n<answer><points>1 out of 7</points></answer>", 1),
