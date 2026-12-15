@@ -60,7 +60,7 @@ from taskforge.resources.judge import JudgeEngine
 from taskforge.resources.provider import WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
-from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
+from taskforge.resources.web import ParallelWeb, UnavailableWeb, WebClient, WebFetch, WebSearch, fetch, search
 from taskforge.stages.rules import default_review
 
 
@@ -318,7 +318,6 @@ async def runtime(
             Backend.SHELLSIM: {"output": policy.setting("sandbox.output_budget_mb", int) * 1024 * 1024},
         },
     )
-    headers = {"x-api-key": parallel_api_key}
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
         roles = (
@@ -341,11 +340,19 @@ async def runtime(
                 provider.backoff_maximum,
                 provider.backoff_factor,
             )
-        http = await owned.enter_async_context(
-            httpx.AsyncClient(base_url="https://api.parallel.ai/v1/", headers=headers, timeout=60)
-        )
+        web: WebClient
+        if parallel_api_key:
+            http = await owned.enter_async_context(
+                httpx.AsyncClient(
+                    base_url="https://api.parallel.ai/v1/", headers={"x-api-key": parallel_api_key}, timeout=60
+                )
+            )
+            web = ParallelWeb(http)
+        else:
+            logging.warning("PARALLEL_API_KEY is unset; author web tools will return unavailable")
+            web = UnavailableWeb()
         machines = await owned.enter_async_context(deployment.context())
-        resources = build_resources(policy, clients, machines, ParallelWeb(http))
+        resources = build_resources(policy, clients, machines, web)
         if resources.verifiers is not None:
             owned.push_async_callback(resources.verifiers.shutdown)
         yield build_config(policy, arm, machines), resources
