@@ -506,23 +506,42 @@ def test_run_identity_tracks_code_inputs_and_replicates(selection, monkeypatch, 
             name(data, tasks=selection)
     default, _ = recipe.task_selections(data, selection)
     default_panel = {"uri": str(Path(default.path()) / FULL_VALIDATION_FILENAME), "version": default.version}
-    for task_format in ("task_digest", "task_spec"):
-        summary["recipe"] = original | {
-            "heldout": wrong_panel,
-            "exclusions": [*original["exclusions"], {**default_panel, "format": task_format}],
-        }
-        _json(summary_path, summary)
-        if task_format == "task_digest":
-            with pytest.raises(click.BadParameter, match="different development panel"):
-                name(data, tasks=selection)
-        else:
-            assert name(data, tasks=selection)
-    summary["recipe"] = original | {
-        "exclusions": [{"uri": str(new_task_set / FULL_VALIDATION_FILENAME), "version": "2026.11.05"}]
-    }
-    _json(summary_path, summary)
-    for preset in (data, snowball_model.SNOWBALL.by_name["data-medium"]):
-        assert name(replace(preset, held_out_tasks=f"{task_set_name}@2026.11.05"), tasks=selection)
+    summary["recipe"] = deepcopy(original)
+    original_exclusions, heldout = original["exclusions"], original["heldout"]
+    summary["recipe"]["heldout"] = wrong_panel
+    summary["recipe"]["exclusions"] = [*original_exclusions, {**default_panel, "format": "task_digest"}]
+    summary_path.write_text(json.dumps(summary))
+    with pytest.raises(click.BadParameter, match="different development panel"):
+        snowball.build_experiment(data, tasks=selection, table=snowball_model.SNOWBALL)
+    summary["recipe"]["exclusions"] = [*original_exclusions, {**default_panel, "format": "task_spec"}]
+    summary_path.write_text(json.dumps(summary))
+    assert snowball.build_experiment(data, tasks=selection, table=snowball_model.SNOWBALL).runs
+    summary["recipe"]["exclusions"] = original_exclusions
+    summary["recipe"]["heldout"] = heldout
+    summary_path.write_text(json.dumps(summary))
+    for current in (data, snowball_model.SNOWBALL.by_name["data-medium"]):
+        selected = replace(current, held_out_tasks=f"{task_set_name}@2026.11.05")
+        with pytest.raises(click.BadParameter, match="full held-out selection"):
+            snowball.build_experiment(selected, tasks=selection, table=snowball_model.SNOWBALL)
+        panel = {"uri": str(new_task_set / FULL_VALIDATION_FILENAME), "version": "2026.11.05", "format": "task_spec"}
+        summary["recipe"]["exclusions"] = [{**panel, "format": "task_digest"}]
+        summary_path.write_text(json.dumps(summary))
+        with pytest.raises(click.BadParameter, match="with a key-based format such as task_spec"):
+            snowball.build_experiment(selected, tasks=selection, table=snowball_model.SNOWBALL)
+        summary["recipe"]["exclusions"] = [panel]
+        summary_path.write_text(json.dumps(summary))
+        assert snowball.build_experiment(selected, tasks=selection, table=snowball_model.SNOWBALL).runs
+        summary["recipe"]["exclusions"] = original_exclusions
+        summary_path.write_text(json.dumps(summary))
+    summary["recipe"]["exclusions"] = []
+    summary_path.write_text(json.dumps(summary))
+    for tasks in (recipe.selection_artifact(snowball_model.SNOWBALL.by_name["learning-medium"].tasks), selection):
+        with pytest.raises(click.BadParameter, match="full held-out selection"):
+            snowball.build_experiment(data, tasks=tasks, table=snowball_model.SNOWBALL)
+    with pytest.raises(ValueError, match="held-out evaluations require a held-out task selection"):
+        replace(learning, held_out_tasks=None)
+    training_only = replace(snowball_model.SNOWBALL.by_name["speed-medium"], tasks_input="required")
+    assert snowball.build_experiment(training_only, tasks=selection, table=snowball_model.SNOWBALL).runs
 
 
 @pytest.mark.parametrize("interrupted", [False, True], ids=["completed", "interrupted"])

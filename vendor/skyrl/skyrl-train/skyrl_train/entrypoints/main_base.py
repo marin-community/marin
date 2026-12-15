@@ -417,9 +417,11 @@ class BasePPOExp:
 
         runtime = self.cfg.get("runtime", {})
         prepared_cache = runtime.get("prepared_task_cache")
+        task_sessions = OmegaConf.to_container(self.cfg.environment.task_sessions, resolve=True)
+        task_sessions.get("task_spec", {}).pop("by_dataset", None)
         return SourceTaskDataset(
             datasets=data_files,
-            environment_configs=OmegaConf.to_container(self.cfg.environment.task_sessions, resolve=True),
+            environment_configs=task_sessions,
             tokenizer=self.tokenizer,
             max_prompt_length=self.cfg.trainer.max_prompt_length,
             num_workers=8,

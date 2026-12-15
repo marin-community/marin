@@ -121,6 +121,7 @@ class EvalPoint(BaseModel):
     n_scored: Count | None = None
     n_expected: Count | None = None
     truncated: Fraction | None = None
+    eligible: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     comparability: Identity | None = None
     record: Identity | None = None
 
@@ -132,6 +133,8 @@ class EvalPoint(BaseModel):
     def complete(self) -> bool:
         if self.value is None:
             return False
+        if self.eligible is not None:
+            return self.eligible
         if self.n_scored is None or not self.n_expected:
             return True
         return self.n_scored >= self.n_expected * (1 if self.benchmark is None else MIN_COVERAGE)

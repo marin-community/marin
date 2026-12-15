@@ -67,7 +67,7 @@ from experiments.post_training import rl_gate as gate
 from experiments.post_training import rl_inference_activity
 from experiments.post_training import rl_presets as presets
 from experiments.post_training.rl_command import ISSUE_REPOSITORY, attempt_grafana_url, issue_number, visible_setting
-from experiments.post_training.rl_eval_points import attempt_eval_records, record_points
+from experiments.post_training.rl_eval_points import checkpoint_points
 from experiments.post_training.rl_index import publish_result
 from experiments.post_training.rl_measurements import (
     InvalidComparison,
@@ -414,7 +414,7 @@ def build_record(
         except (InvalidComparison, FileNotFoundError):
             pass
     try:
-        evals.extend(record_points(attempt_eval_records(run_output, attempt_id, eval_cache), attempt_id, attempt.run_id))
+        evals.extend(checkpoint_points(run_output, attempt_id, attempt.run_id, eval_cache))
     except OSError:
         if not terminal:
             raise

@@ -7,7 +7,7 @@ const signedPoints = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, 
 const change = (value) => Number.isFinite(value) ? `${signedPoints.format(100 * value)} pp` : '—';
 const pooled = (point) => !point.benchmark;
 const lowCoverage = (point, minimum = .8) => point?.n_expected > 0 && point.n_scored != null && point.n_scored < point.n_expected * minimum;
-const complete = (point) => Number.isFinite(point.value) && !lowCoverage(point, pooled(point) ? 1 : .8);
+const complete = (point) => Number.isFinite(point.value) && (point.eligible ?? !lowCoverage(point, pooled(point) ? 1 : .8));
 const seriesKey = (point) => [point.suite, point.panel, point.benchmark, point.metric].join('/');
 const final = (point) => point.panel === 'final';
 const version = (point) => /^\d{4}[.-]\d{2}[.-]\d{2}/.test(point.suite) ? point.suite : null;
@@ -15,14 +15,12 @@ const suiteDetail = (point) => version(point) ? `Suite version ${version(point)}
   : point.suite === 'eval_lite_100' ? point.attempt.evaluation_data_identity : null;
 function miniName(point) {
   const pool = pooled(point) ? point : point.attempt?.evals.find((row) => pooled(row) && row.suite === point.suite && row.panel === point.panel);
-  const count = final(point) ? 23 : 16;
-  const name = final(point) ? 'Full mini' : 'Mini-lite';
-  return pool?.suite_name === name ? `${name} (${count})` : null;
+  return { 'Full mini': 'Full mini (23)', 'Mini-lite': 'Mini-lite (16)' }[pool?.suite_name] ?? null;
 }
 const suiteName = (point) => miniName(point)
   ?? (point.suite === 'eval_lite_100' ? 'EvalLite 100' : version(point) ? 'Checkpoint evaluation' : point.suite);
 const chartLabel = (point) => [suiteName(point), point.benchmark ?? (point.metric === 'benchmark_mean' ? null : point.metric.replaceAll('_', ' ')),
-  final(point) && !miniName(point) ? 'Final' : null].filter(Boolean).join(' · ');
+  final(point) && miniName(point) !== 'Full mini (23)' ? 'Final' : null].filter(Boolean).join(' · ');
 const groupBy = (rows, key) => {
   const groups = new Map();
   for (const row of rows) {
@@ -147,8 +145,9 @@ function benchmarks(container, points, selected, columns, redraw) {
 
 function runTiles(segments, summary) {
   const rounds = [...groupBy(summary, seriesKey).values()].map(lastPerStep).filter((points) => points.length);
-  const full = rounds.find(([point]) => miniName(point) && final(point));
-  const interim = rounds.find(([point]) => miniName(point) && !final(point));
+  const full = rounds.find(([point]) => point.suite_name === 'Full mini');
+  const interim = rounds.find(([point]) => point.suite_name === 'Mini-lite' && !final(point))
+    ?? rounds.find(([point]) => point.suite_name === 'Mini-lite');
   const hasMini = Boolean(full || interim);
   const main = hasMini ? interim : rounds.find(([point]) => point.metric === 'family_mean')
     ?? rounds.find(([point]) => !final(point)) ?? rounds[0];

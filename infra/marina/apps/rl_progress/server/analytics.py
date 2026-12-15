@@ -85,7 +85,7 @@ def _scores(row: dict, final: bool) -> dict[str, tuple[float, str | None, int]]:
     results = {}
     step = row.get("result_step") if final else 0
     for point in row.get("evals", ()):
-        if (value := point.get("value")) is None:
+        if (value := point.get("value")) is None or point.get("eligible") is False:
             continue
         selected_step, benchmark = point["step"], point.get("benchmark")
         if not benchmark and point["metric"] not in ("mean", "family_mean", "benchmark_mean"):

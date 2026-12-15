@@ -210,7 +210,7 @@ def _retain_terminal_checkpoints(config: DictConfig) -> None:
         return
     latest = terminal_checkpoint_step(root)
     best = best_checkpoint_step(root) if selection == "best" else None
-    selected = latest if best is None else best
+    selected = latest if best is None or best > latest else best
     kept = periodic_checkpoint_steps(root, trainer.get("checkpoint_keep_every"), latest, strict=True)
     if selected > 0:
         kept.add(selected)
@@ -222,7 +222,7 @@ def _retain_terminal_checkpoints(config: DictConfig) -> None:
     elif (newest := max(kept)) != latest:
         # Publish a retained checkpoint before deleting the former marker target.
         checkpoint_io.write_bytes_atomic(str(marker), str(newest).encode())
-    cleanup_old_checkpoints(root, 0, kept | protected)
+    cleanup_old_checkpoints(root, 0, kept | protected, latest_step=latest)
 
 
 def _result(
@@ -381,11 +381,21 @@ def create_parser() -> argparse.ArgumentParser:
     launch = iris_commands.add_parser("launch")
     launch.add_argument("--config", required=True, type=Path)
     launch.add_argument("--forward-env", action="append", default=[], metavar="NAME")
+    retain = iris_commands.add_parser("retain-checkpoints")
+    retain.add_argument("--config", required=True, type=Path)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = create_parser().parse_args(argv)
+    if args.action == "retain-checkpoints":
+        config = load_launch_config(args.config)
+        export_root, attempt_id = str(config.artifacts.export_root), str(config.run.attempt_id)
+        attempt = read_attempt(export_root, attempt_id)
+        if config.run.mode != RunMode.TRAIN or not attempt or not attempt.result or attempt.result.state != LaunchState.SUCCEEDED:
+            raise ValueError("Terminal checkpoint retention requires a successful training attempt")
+        _retain_terminal_checkpoints(config)
+        return 0
     with contextlib.redirect_stdout(sys.stderr):
         result = execute_launch(args.config, forward_env=tuple(args.forward_env))
     json.dump(result.model_dump(mode="json"), sys.stdout, sort_keys=True)

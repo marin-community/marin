@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from iris.cluster.config import (
+    OPENBAO_SA_TOKEN_PATH,
     AuthConfig,
     CiliumConfig,
     ControllerVmConfig,
@@ -35,6 +36,7 @@ from iris.cluster.config import (
     ScaleGroupConfig,
     SliceConfig,
     StorageConfig,
+    StorageCredentialsBrokerConfig,
     resolve_config_secrets,
     resolve_principal_references,
     validate_config,
@@ -462,6 +464,42 @@ def test_start_controller_local_state_dir_uses_hostpath_not_pvc():
         "hostPath": {"path": "/mnt/local/iris-controller-state", "type": "DirectoryOrCreate"},
     } in spec["volumes"]
 
+    provider.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("audience", "expected_tokens"),
+    [("vault", [("vault", str(OPENBAO_SA_TOKEN_PATH))]), ("", [])],
+)
+def test_start_controller_mounts_the_openbao_token_the_storage_broker_reads(audience, expected_tokens):
+    """A broker audience mounts a token for that audience where the broker reads it."""
+    provider, k8s = _make_provider()
+    cluster_config = _make_cluster_config()
+    cluster_config.auth = AuthConfig(
+        storage_credentials_broker=StorageCredentialsBrokerConfig(
+            openbao_addr="https://openbao.oa.dev",
+            k8s_auth_mount="k8s-cw-rno2a",
+            k8s_auth_role="iris-spoke-cw-rno2a",
+            k8s_auth_audience=audience,
+        )
+    )
+    _seed_prerequisites(k8s, cluster_config)
+
+    provider.start_controller(cluster_config)
+
+    spec = k8s.get_json(K8sResource.DEPLOYMENTS, "iris-controller")["spec"]["template"]["spec"]
+    token_sources = {
+        volume["name"]: source["serviceAccountToken"]
+        for volume in spec["volumes"]
+        for source in volume.get("projected", {}).get("sources", [])
+        if "serviceAccountToken" in source
+    }
+    mounted_tokens = [
+        (token_sources[mount["name"]]["audience"], f"{mount['mountPath']}/{token_sources[mount['name']]['path']}")
+        for mount in spec["containers"][0]["volumeMounts"]
+        if mount["name"] in token_sources
+    ]
+    assert mounted_tokens == expected_tokens
     provider.shutdown()
 
 

@@ -7,31 +7,16 @@ import hashlib
 import json
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
-from typing import NamedTuple
+from functools import cache
+from statistics import mean
 
 import pyarrow as pa
-from evalrecords.eval_measurements import measurement_from_record
-from evalrecords.records import EvalRunRecord, RunStatus, evaluation_identity, read_record
-from finestore.rl.rl_progress import Comparison, ComparisonRole, EvalPoint
-from rigging.filesystem.storage_path import StoragePath
+from evalrecords.records import CheckpointSamplingDefaults, EvalRunRecord, RunStatus, evaluation_identity, read_record
+from finestore.rl.rl_progress import MIN_COVERAGE, Comparison, ComparisonRole, Count, EvalPoint, Fraction
+from pydantic import BaseModel, Field, FiniteFloat
 
 from experiments.post_training.rl_scoring import score_answers, score_membership, score_slices
-
-_SCORE_DIR = "checkpoint-scores"
-_MINI_LITE = frozenset(
-    "gpqa-diamond supergpqa-2500 longbench-v2 livecodebench-sample simpleqa-verified multichallenge "
-    "physics-verified ifbench genomeqa facts-grounding-v2 tb2 ot-tblite ds-1000 swebench-multilingual "
-    "swebench-pro-hard swebench-science".split()
-)
-_FULL_MINI = _MINI_LITE | {
-    "arc-agi-2",
-    "imo-answerbench",
-    "imo-proofbench",
-    "pdbthink",
-    "frontierscience-olympiad",
-    "frontierscience-research",
-    "mrcr",
-}
+from vendor.skyrl.marinskyrl.checkpoint_paths import checkpoint_scores_path
 
 
 def _digest(value: object) -> str:
@@ -90,145 +75,156 @@ def answer_points(
     return points
 
 
-class EvalRound(NamedTuple):
-    step: int
-    final: bool
-    records: dict[str, EvalRunRecord | None]
+class _ReceiptScore(BaseModel):
+    run_id: str
+    record_path: str
+    metric: str = "score"
+    value: FiniteFloat | None = None
+    n_expected: Count | None = None
+    n_attempted: Count | None = None
+    n_scored: Count | None = None
+    n_excused_outages: Count = 0
+    length_stop_fraction: Fraction | None = None
+    trial_reduction: tuple[str, int | None] | None = None
+
+    def eligible(self, minimum: float) -> bool:
+        expected, scored = self.n_expected, self.n_scored
+        return (
+            self.value is not None
+            and expected is not None
+            and expected > 0
+            and scored is not None
+            and self.n_attempted == expected
+            and scored >= minimum * expected
+            and scored + self.n_excused_outages == expected
+        )
 
 
-def attempt_eval_records(
-    run_output: str,
-    attempt_id: str,
-    cache: dict[str, EvalRunRecord] | None = None,
-) -> list[EvalRound]:
-    """Resolve evaluation records indexed by the attempt's score receipts."""
-    cached = {} if cache is None else cache
-    root = StoragePath(run_output) / _SCORE_DIR
-    rounds = []
+class _Receipt(BaseModel):
+    attempt_id: str
+    step: Count
+    status: str
+    scores: dict[str, _ReceiptScore] = Field(default_factory=dict)
+    pooled_score: FiniteFloat | None = None
+    settings_key: str | None = None
+    sampling_defaults: CheckpointSamplingDefaults | None = None
+    min_trial_coverage: Fraction = MIN_COVERAGE
+    error: str | None = None
+
+
+@cache
+def _mini_rosters() -> tuple[str, frozenset[str], frozenset[str]]:
+    from experiments.post_training.rl_mini import MINI_LITE_EVALUATIONS, MINI_VERSION, mini_evaluations  # noqa: PLC0415
+
+    return (
+        MINI_VERSION,
+        frozenset(MINI_LITE_EVALUATIONS),
+        frozenset(item.name for group in mini_evaluations("full") for item in group),
+    )
+
+
+def _receipts(run_output: str, attempt_id: str) -> Iterable[tuple[_Receipt, bool]]:
+    root = checkpoint_scores_path(run_output)
     for final, folder in [(False, root), (True, root / "final")]:
-        for path in (folder / attempt_id / "[0-9]*.json").glob():
+        for path in sorted((folder / attempt_id / "[0-9]*.json").glob(), key=lambda p: p.name):
             step = path.name.removesuffix(".json")
             if not step.isdecimal():
                 continue
             try:
-                receipt = json.loads(path.read_text())
+                receipt = _Receipt.model_validate_json(path.read_text())
             except (FileNotFoundError, ValueError):
                 continue
-            scores = receipt.get("scores") if isinstance(receipt, dict) else None
-            rows = {
-                name: row.get("record_path") if isinstance(row, dict) else None
-                for name, row in (scores.items() if isinstance(scores, dict) else ())
-            }
-            rounds.append((int(step), final, rows))
+            if (receipt.attempt_id, receipt.step) == (attempt_id, int(step)):
+                yield receipt, final
+
+
+def checkpoint_points(
+    run_output: str, attempt_id: str, native_run_id: str, cached: dict[str, EvalRunRecord] | None = None
+) -> list[EvalPoint]:
+    """Read the coordinator's score receipts and verify their EvalDash identities."""
+    receipts = list(_receipts(run_output, attempt_id))
+    if not receipts:
+        return []
+    version, lite, full = _mini_rosters()
+    if cached is None:
+        cached = {}
+    paths = {score.record_path for receipt, _ in receipts for score in receipt.scores.values()}
 
     def load(path: str) -> tuple[str, EvalRunRecord | None]:
         try:
             return path, read_record(path)
-        except (OSError, ValueError):
+        except (FileNotFoundError, ValueError):
             return path, None
 
-    paths = {path for _, _, rows in rounds for path in rows.values() if isinstance(path, str)}
-    missing = paths - cached.keys()
-    records = {path: cached[path] for path in paths - missing}
-    if missing:
+    records = {path: cached[path] for path in paths & cached.keys()}
+    if paths - records.keys():
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for path, record in pool.map(load, missing):
+            for path, record in pool.map(load, paths - records.keys()):
                 if record is not None:
                     records[path] = record
                     if record.status is RunStatus.SUCCEEDED:
                         cached[path] = record
-    return [
-        EvalRound(
-            step, final, {name: records.get(path) if isinstance(path, str) else None for name, path in rows.items()}
-        )
-        for step, final, rows in rounds
-    ]
-
-
-def _record_point(record: EvalRunRecord, step: int, final: bool) -> EvalPoint:
-    measured = measurement_from_record(record)
-    coverage = measured.coverage if measured is not None else None
-    return EvalPoint(
-        suite=record.version or record.evaluation.name,
-        panel="final" if final else None,
-        benchmark=record.evaluation.name,
-        metric=measured.metric if measured else "score",
-        step=step,
-        value=measured.value if measured and record.status is RunStatus.SUCCEEDED else None,
-        n_scored=coverage.n_scored if coverage else None,
-        n_expected=coverage.n_attempted if coverage else None,
-        truncated=next(
-            (value for metrics in record.metrics.values() if (value := metrics.get("length_stop_fraction")) is not None),
-            None,
-        ),
-        comparability=_digest(evaluation_identity(record.evaluation)),
-        record=record.run_id,
-    )
-
-
-def record_points(rounds: Iterable[EvalRound], attempt_id: str, native_run_id: str) -> list[EvalPoint]:
-    """Project benchmark scores and pool the complete members of each checkpoint round."""
-    groups: dict[tuple[str, bool], dict[int, dict[str, EvalPoint]]] = {}
-    missing = {}
-    for step, final, records in rounds:
-        unplaced = set()
-        observed = set()
-        for name, record in records.items():
+    points = []
+    for receipt, final in receipts:
+        names = receipt.scores.keys()
+        # A final receipt can come from an explicitly requested lite round. A full-only
+        # member identifies full even when other records have yet to appear.
+        roster = lite if not final or names == lite else full if names & (full - lite) else frozenset()
+        rows = {}
+        for name, observed in receipt.scores.items():
+            record = records.get(observed.record_path)
             ref = record.rl_attempt if record else None
             if (
                 record is None
                 or ref is None
-                or (ref.run_id, ref.attempt_id, ref.step) != (native_run_id, attempt_id, step)
+                or (ref.run_id, ref.attempt_id, ref.step) != (native_run_id, attempt_id, receipt.step)
+                or (record.run_id, record.evaluation.name) != (observed.run_id, name)
             ):
-                unplaced.add(name)
                 continue
-            point = _record_point(record, step, final)
-            observed.add(point.suite)
-            groups.setdefault((point.suite, final), {}).setdefault(step, {})[record.evaluation.name] = point
-        missing[step, final] = unplaced, observed
-
-    points = []
-    known_members = {(final, name) for (_, final), steps in groups.items() for rows in steps.values() for name in rows}
-    for (suite, final), steps in groups.items():
-        # Carry each member's last observed protocol across incomplete steps.
-        identities = {
-            name: point.comparability for _, rows in sorted(steps.items(), reverse=True) for name, point in rows.items()
-        }
-        panel_suites = {name for name, finished in groups if finished == final}
-        for (step, finished), (absent, observed) in missing.items():
-            if finished != final:
-                continue
-            permitted = observed or panel_suites
-            named = absent & identities.keys()
-            if named or not observed or suite in observed:
-                steps.setdefault(step, {})
-            if permitted == {suite}:
-                for name in absent:
-                    if (final, name) not in known_members:
-                        identities.setdefault(name, None)
-        for step, rows in sorted(steps.items()):
-            points.extend(rows.values())
-            complete = [point.value for point in rows.values() if point.complete and point.value is not None]
-            identities.update({name: point.comparability for name, point in rows.items()})
-            points.append(
-                EvalPoint(
-                    suite=suite,
-                    suite_name=(
-                        ("Full mini" if final else "Mini-lite")
-                        if identities.keys() == (_FULL_MINI if final else _MINI_LITE)
-                        else None
-                    ),
-                    panel="final" if final else None,
-                    metric="benchmark_mean",
-                    step=step,
-                    value=sum(complete) / len(complete) if complete else None,
-                    n_scored=len(complete),
-                    n_expected=len(identities),
-                    comparability=_digest((final, identities)),
-                )
+            defaults = ref.sampling_defaults or receipt.sampling_defaults
+            rows[name] = EvalPoint(
+                suite=record.version or version,
+                panel="final" if final else None,
+                benchmark=name,
+                metric=observed.metric,
+                step=receipt.step,
+                value=observed.value,
+                n_scored=observed.n_scored,
+                n_expected=observed.n_expected,
+                truncated=observed.length_stop_fraction,
+                eligible=observed.eligible(receipt.min_trial_coverage),
+                comparability=_digest(
+                    (
+                        evaluation_identity(record.evaluation),
+                        defaults.model_dump() if defaults else None,
+                        observed.trial_reduction,
+                    )
+                ),
+                record=record.run_id,
             )
-    if not groups:
-        points.extend(
-            EvalPoint(suite="Evaluation", metric="benchmark_mean", step=step, value=None) for step, _ in missing
+        points.extend(rows.values())
+        qualified = {name: rows[name] for name in roster & rows.keys() if rows[name].complete}
+        releases = {row.suite for row in rows.values()}
+        suite = next(iter(releases)) if len(releases) == 1 else version
+        comparability = receipt.settings_key
+        pooled = None
+        if roster and len(qualified) == len(roster) and len(releases) == 1 and not receipt.error:
+            if roster == lite:
+                pooled = receipt.pooled_score if receipt.status == "complete" else None
+            else:
+                pooled = mean(row.value for row in qualified.values() if row.value is not None)
+                comparability = _digest(dict(sorted((name, row.comparability) for name, row in qualified.items())))
+        points.append(
+            EvalPoint(
+                suite=suite,
+                suite_name="Full mini" if roster == full else "Mini-lite" if roster == lite else None,
+                panel="final" if final else None,
+                metric="benchmark_mean",
+                step=receipt.step,
+                value=pooled,
+                n_scored=len(qualified),
+                n_expected=len(roster) or None,
+                comparability=comparability,
+            )
         )
     return points

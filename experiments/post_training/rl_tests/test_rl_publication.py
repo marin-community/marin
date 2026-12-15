@@ -10,13 +10,15 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Barrier, local
+from time import monotonic
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
-from evalrecords.records import EvalRunRecord, write_record
+from evalrecords.records import EvalRunRecord, TaskCoverage, write_record
 from finestore.rl.rl_progress import Verdict
 from finestore.rl.rollouts import RolloutAttempt, RolloutLog, RolloutOutcome, RolloutRecord
 from finestore.rl.run_records import (
@@ -34,13 +36,18 @@ from iris.cluster.backends.k8s.tasks import POD_DELETED_TERMINAL_REASON
 from iris.cluster.types import JobCategory
 from iris.resources.state import JobState, TaskState
 from marin.execution.artifact import RECORD_FILENAME
+from marin.execution.lazy import ArtifactStep
+from marin.execution.step_status import StatusFile
 from marin.rl.skyrl_records import read_stored_skyrl_attempts, recorded_launch
+from rigging.filesystem.step_status import STATUS_SUCCESS
 from rolloutengine.agents.pi.agent import PI_HARNESS
+from taskcompendium.evaluation.spec import Metrics, SummaryKind
 
+from experiments.evaluation.pipeline import EvaluationResult
 from experiments.post_training import rl as runner
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
-from experiments.post_training import rl_index
+from experiments.post_training import rl_index, rl_mini_scoring
 from experiments.post_training import rl_nightly_controls as nightly
 from experiments.post_training import rl_publication as publication
 from experiments.post_training import snowball_rl as snowball_model
@@ -48,6 +55,7 @@ from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_index import APPLET_ID
 from experiments.post_training.rl_index import list_attempts as read_progress_index
 from experiments.post_training.rl_measurements import lineage_gpu_hours
+from experiments.post_training.rl_mini import MINI_LITE_EVALUATIONS, MINI_VERSION, mini_evaluations
 from experiments.post_training.rl_presets import UPDATE_SECONDS_METRIC
 from experiments.post_training.rl_tests.fixtures import (
     FakeIris,
@@ -62,6 +70,7 @@ from experiments.post_training.rl_tests.fixtures import (
 from experiments.post_training.rl_tests.fixtures import controls as write_controls
 from experiments.post_training.skyrl_test_support import read_skyrl_metrics, selection_summary
 from infra.marina.tests.rl_progress_fixtures import grader_report
+from vendor.skyrl.marinskyrl.checkpoint_paths import checkpoint_scores_path
 
 pytestmark = pytest.mark.usefixtures("source_provenance")
 
@@ -315,74 +324,157 @@ def test_running_publication_adds_checkpoint_measurements(recorded_runs, monkeyp
     )
     marina = FakeMarina(monkeypatch)
     cache, published = {}, {}
-    path = root / "checkpoint-scores" / "live"
-    path.mkdir(parents=True)
+    score_root = checkpoint_scores_path(str(root))
     native_run_id = read_stored_skyrl_attempts(str(root))[1]["live"].run_id
-    (path / "0.json").write_text('{"scores": null}')
+    (root / "checkpoint-scores" / "live").mkdir(parents=True)
+    write_json(root / "checkpoint-scores/live/0.json", dict(attempt_id="live", step=0, status="incomplete", scores={}))
+    lite = tuple(MINI_LITE_EVALUATIONS)
+    full = tuple(item.name for group in mini_evaluations("full") for item in group)
+    measurements, excused = {}, {}
+    monkeypatch.setattr(rl_mini_scoring, "ReadView", lambda path: SimpleNamespace(path=path, read_blob=lambda _: b"{}"))
+    monkeypatch.setattr(rl_mini_scoring, "benchmark_scores", lambda reader, **_: measurements[reader.path])
+    monkeypatch.setattr(rl_mini_scoring, "_excused_outages", lambda reader: excused.get(reader.path, 0))
 
-    def receipt(step, scored, *, missing=False):
-        scores = {}
-        for index, count in enumerate(scored):
-            name = f"bench-{index}"
+    def receipt(step, *, final=False, outage=False, excused_outage=False, missing=False, temperature=0.6):
+        names = full if final else lite
+        export = root / f"policy-{step}-{final}"
+        export.mkdir()
+        sample = {"temperature": temperature, "top_p": 0.95}
+        write_json(export / "generation_config.json", sample)
+        prefix = str(root / "eval-records")
+        run_names = {}
+        for index, name in enumerate(names):
+            run_id = f"eval-{step}-{int(final)}-{index}"
+            run_names[run_id] = name
+            if missing and index == 0:
+                continue
+            failed = outage and index == 0
+            expected, count = 5, 4 if failed else 5
             record = EvalRunRecord.model_validate(
                 {
-                    "run_id": f"eval-{step}-{index}",
+                    "run_id": run_id,
                     "group_id": f"eval-{step}",
                     "created_at": "2026-12-01T00:00:00Z",
                     "user": "test",
-                    "version": "panel" if index < 2 else "other",
-                    "rl_attempt": {"run_id": native_run_id, "attempt_id": "live", "step": step},
+                    "version": MINI_VERSION,
+                    "rl_attempt": {
+                        "run_id": native_run_id,
+                        "attempt_id": "live",
+                        "step": step,
+                        "sampling_defaults": sample,
+                    },
                     "eval": {
                         "name": name,
-                        "mechanism": "evalchemy",
-                        "tasks": [{"name": name, "num_fewshot": step // 2}],
+                        "mechanism": "curated",
+                        "curated": {
+                            "datasets": [name],
+                            "settings": {"source_rows": ["fixture:0"]},
+                        },
                     },
                     "model": {"name": "fixture", "location": "s3://example/policy", "backend": "vllm"},
                     "hardware": {"platform": "cw", "accelerator": "H100", "region_or_cluster": None},
-                    "status": "succeeded",
-                    "error": None,
-                    "results_path": "s3://example/results",
-                    "metrics": {name: {"acc,none": 0.25 + 0.5 * index, "length_stop_fraction": 0.1}},
-                    "coverage": {name: {"n_attempted": 4, "n_scored": count}},
+                    "status": "failed" if failed else "succeeded",
+                    "error": "fixture outage" if failed else None,
+                    "results_path": str(root / run_id),
+                    "metrics": {name: {"accuracy": 0.01, "length_stop_fraction": 0.0}},
                     "jobs": {},
                     "log_tails": {},
                     "provenance": {"git_sha": "fixture", "launch_host": "fixture"},
                 }
             )
-            record_path = (
-                str(root / "missing-record")
-                if missing and index == 2
-                else write_record(record, str(root / "eval-records"))
-            )
-            scores[name] = {"record_path": record_path, "score": 9.0}
-        (path / f"{step}.json").write_text(json.dumps({"scores": scores}))
+            write_record(record, prefix)
+            value = 0.25 if name in lite else 0.9
+            measurements[record.results_path] = {
+                name: SimpleNamespace(
+                    protocol=SimpleNamespace(
+                        primary_metric="accuracy",
+                        trials=SimpleNamespace(count=expected),
+                        metrics=(Metrics.ACCURACY,),
+                        summary=SummaryKind.MEAN,
+                    ),
+                    metrics={"accuracy": value, "length_stop_fraction": 0.1},
+                    coverage=TaskCoverage(n_scored=count, n_attempted=expected, errors={"infra_error": int(failed)}),
+                    primary_trials={(name, str(trial), 0): (value, 1) for trial in range(count)},
+                )
+            }
+            if failed and excused_outage:
+                excused[record.results_path] = 1
+        evaluation = ArtifactStep.adopt(
+            f"eval-{step}-{final}",
+            "fixture-dev",
+            str(root / f"evaluation-{step}-{final}"),
+            kind=EvaluationResult,
+            read_only=True,
+        )
+        result = EvaluationResult(
+            path=evaluation.path(),
+            group_id="fixture",
+            records_prefix=prefix,
+            run_ids=tuple(run_names),
+            results_paths=(),
+            eval_names=run_names,
+        )
+        output = Path(evaluation.path())
+        write_artifact_record(
+            output,
+            evaluation.name,
+            evaluation.version,
+            EvaluationResult,
+            fingerprint=evaluation.fingerprint(),
+            result=result.result_payload(),
+        )
+        StatusFile(str(output), "fixture").write_status(STATUS_SUCCESS)
+        rl_mini_scoring.record_mini_receipt(
+            score_root / "final" if final else score_root,
+            dict(attempt_id="live", step=step, export_path=str(export)),
+            [evaluation],
+            monotonic(),
+        )
 
-    receipt(1, (4, 2))
+    receipt(1, outage=True)
     publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
-    one = [point for point in marina.by_attempt("live").evals if point.suite == "panel"]
-    first = next(point for point in one if point.step == 1 and point.benchmark is None)
-    assert (first.value, first.n_scored, first.n_expected, first.complete) == (0.25, 1, 2, False)
-    assert any(point.record == "eval-1-0" and point.truncated == 0.1 for point in one)
-    assert any(point.step == 0 and point.value is None for point in one)
-    receipt(2, (4, 4, 4))
+    first = marina.by_attempt("live").evals
+    assert any(point.step == 0 and point.value is None for point in first)
+    partial = next(point for point in first if point.step == 1 and point.benchmark is None)
+    assert (partial.value, partial.n_scored, partial.n_expected, partial.complete) == (None, 15, 16, False)
+    failed = next(point for point in first if point.record == "eval-1-0-0")
+    assert (failed.value, failed.complete, failed.truncated, failed.n_scored, failed.n_expected) == (
+        0.25,
+        False,
+        0.1,
+        4,
+        5,
+    )
+
+    receipt(2, outage=True, excused_outage=True, temperature=0.8)
+    receipt(3, missing=True)
+    receipt(3, final=True)
     publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
     assert len(marina.history) == 2
-    second = next(
-        point
-        for point in marina.history[-1].evals
-        if point.suite == "panel" and point.step == 2 and point.benchmark is None
+    live = marina.by_attempt("live").evals
+    second = next(point for point in live if point.step == 2 and point.benchmark is None)
+    native = json.loads((root / "checkpoint-scores/live/2.json").read_text())
+    assert (second.value, second.complete, second.comparability) == (
+        native["pooled_score"],
+        True,
+        native["settings_key"],
     )
-    assert (second.value, second.complete) == (0.5, True)
-    assert first.comparability != second.comparability
-    receipt(3, (4, 4, 4), missing=True)
-    publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
-    pools = {point.suite: point for point in marina.history[-1].evals if point.step == 3 and point.benchmark is None}
-    assert pools["panel"].complete
-    assert not pools["other"].complete and pools["other"].n_expected == 1
+    recovered = next(point for point in live if point.record == "eval-2-0-0")
+    assert recovered.complete and recovered.comparability != failed.comparability
+    assert (
+        next(point for point in live if point.step == 3 and point.panel is None and point.benchmark is None).value
+        is None
+    )
+    terminal = [point for point in live if point.panel == "final"]
+    *members, full_pool = terminal
+    assert len(members) == 23 and {row.benchmark for row in members} == set(full)
+    assert (full_pool.suite_name, full_pool.n_expected, full_pool.complete) == ("Full mini", 23, True)
+    assert full_pool.value == pytest.approx((16 * 0.25 + 7 * 0.9) / 23)
+    assert full_pool.value != json.loads((root / "checkpoint-scores/final/live/3.json").read_text())["pooled_score"]
 
-    monkeypatch.setattr(publication, "attempt_eval_records", Mock(side_effect=OSError("temporary read failure")))
+    monkeypatch.setattr(publication, "checkpoint_points", Mock(side_effect=OSError("temporary read failure")))
     publication.publish_running(str(root), preset, table, "watcher", None, published, cache)
-    assert len(marina.history) == 3
+    assert len(marina.history) == 2
 
 
 def test_concurrent_issue_claims_keep_one_lineage_issue(tmp_path, monkeypatch):
