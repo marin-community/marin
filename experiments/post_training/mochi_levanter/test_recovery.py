@@ -3,6 +3,7 @@
 
 import json
 from dataclasses import replace
+from unittest.mock import Mock
 
 import equinox as eqx
 import jax
@@ -16,7 +17,7 @@ from safetensors import safe_open
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig, Transformer
 from experiments.grug.moe_hero_ep.ops import upload_hf
-from experiments.grug.moe_hero_ep.ops.export_cpu import full_bank_export_memory, full_expert_bank_read_bytes
+from experiments.grug.moe_hero_ep.ops.export_cpu import full_expert_bank_read_bytes
 from experiments.grug.moe_hero_ep.optimizer import GrugMoeMuonHConfig
 from experiments.post_training.mochi_levanter import checkpoint_export
 from experiments.post_training.mochi_levanter.debug_node import copy_learner
@@ -105,10 +106,22 @@ def checkpoint(tmp_path):
             yield ContinuationCheck(path, learner, provenance), state, next_batch, update
 
 
-def test_mochi_export_budget_fits_full_expert_bank_and_iris_reservation():
-    host_bytes, read_budget = full_bank_export_memory(MOCHI_MODEL, stored_router_bias=True)
-    assert full_expert_bank_read_bytes(MOCHI_MODEL, stored_router_bias=True) <= read_budget < host_bytes
-    assert host_bytes == LEVANTER_EXPORT_MEMORY_BYTES
+def test_mochi_export_budget_fits_full_expert_bank_and_iris_reservation(monkeypatch):
+    metadata = {"step": 1, "learner": checkpoint_export.learner_model_identity(MOCHI_MODEL)}
+    monkeypatch.setattr(checkpoint_export, "load_checkpoint_metadata", lambda _: metadata)
+    convert = Mock(side_effect=InterruptedError)
+    monkeypatch.setattr(checkpoint_export, "export_portable_hf", convert)
+    with pytest.raises(InterruptedError):
+        checkpoint_export.export_checkpoint(
+            "checkpoint",
+            "export",
+            step=1,
+            source_revision="a" * 40,
+            tokenizer_uri="tokenizer",
+            tokenizer_revision="b" * 40,
+        )
+    config = convert.call_args.args[0]
+    assert full_expert_bank_read_bytes(MOCHI_MODEL) <= config.read_host_budget_bytes < LEVANTER_EXPORT_MEMORY_BYTES
 
 
 def test_export_committed_learner_weights(checkpoint, tmp_path, monkeypatch):

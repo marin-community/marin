@@ -154,7 +154,7 @@ class LevanterPolicyGroup(NativePolicy):
         """Require every learner rank to acknowledge the checkpoint step."""
         with self._collective():
             self._reports(
-                self.request("save", {"path": path, "verify_continuation": self.verify_continuation}),
+                self.request("save", {"path": path, "step": step, "verify_continuation": self.verify_continuation}),
                 expected_step=step,
             )
 

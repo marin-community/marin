@@ -275,9 +275,10 @@ class TrainingWorker:
         if jax.distributed.is_initialized():
             jax.distributed.shutdown()
 
-    def _save(self, path: str, *, verify_continuation: bool) -> dict:
+    def _save(self, path: str, step: int, *, verify_continuation: bool) -> dict:
         assert self.sender is not None and self.state is not None
-        step = int(self.state.step)
+        if np.any(process_allgather(np.asarray(int(self.state.step))) != step):
+            raise RuntimeError(f"Learner steps do not match requested checkpoint step {step}")
         save_learner(path, self.state, provenance=self.provenance)
         if verify_continuation and step < self.config.total_steps:
             self.continuation = ContinuationCheck(path, self.config, self.provenance)
@@ -332,7 +333,9 @@ class TrainingWorker:
                 case "publication":
                     return publish(self.sender, payload, model=self.state.params, version=int(self.state.step))
                 case "save":
-                    return self._save(payload["path"], verify_continuation=payload["verify_continuation"])
+                    return self._save(
+                        payload["path"], payload["step"], verify_continuation=payload["verify_continuation"]
+                    )
                 case "restore":
                     return self._restore(payload["path"])
                 case "train_batch":

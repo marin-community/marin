@@ -23,7 +23,6 @@ from experiments.post_training.mochi_levanter.replay_online import (
 )
 
 if importlib.util.find_spec("skyrl_train") is not None:
-    import ray
     import torch
     from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME
     from omegaconf import open_dict
@@ -49,6 +48,7 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from tests.cpu.task_specs import lowered_task, task_input, text_task
     from tests.cpu.test_prompt_quarantine import Prompts
 
+    from experiments.post_training.mochi_levanter import training_worker
     from experiments.post_training.mochi_levanter.monitoring import policy_metrics
     from experiments.post_training.mochi_levanter.optimizer import learner_optimizer
     from experiments.post_training.mochi_levanter.replay_capture import _credit
@@ -625,34 +625,21 @@ def checkpoint_driver(tmp_path):
             trajectory_runner=None,
             context=None,
         )
-        trainer.policy_model = SimpleNamespace(step=200, save=save, restore=restore)
+        trainer.policy_model = SimpleNamespace(save=save, restore=restore)
         return trainer
 
     return fresh
 
 
-def test_checkpoint_refuses_stale_learner(checkpoint_driver, optimizer_config, monkeypatch):
-    writer = checkpoint_driver("writer")
-    writer.global_step = 200
-    with open_dict(writer.cfg):
-        writer.cfg.trainer.placement.policy_num_nodes = 1
-        writer.cfg.trainer.policy.optimizer_config = optimizer_config
-        writer.cfg.generator.engine_init_kwargs.max_model_len = 262144
-    group = LevanterPolicyGroup(
-        writer.cfg,
-        SimpleNamespace(bundle_specs=[{"GPU": 4, "CPU": 4}]),
-        learner_python="python",
-        total_steps=200,
-        provenance={},
-    )
-    group.step = 199
-    monkeypatch.setattr(group, "request", lambda *_: [{"rank": rank, "step": 199} for rank in range(group.world_size)])
-    monkeypatch.setattr(ray, "get", lambda refs, **_: refs)
-    writer.policy_model = group
-    rollout = TrainingContextState(PromptLoaderState({"offset": 27}, [{"uid": "retry"}]), [], None)
-    with pytest.raises(RuntimeError, match=r"Learner acknowledged steps.*expected 200"):
-        writer._snapshot_checkpoint(rollout)
-    assert checkpoint_driver().load_checkpoints() == (0, None)
+def test_checkpoint_refuses_stale_learner(monkeypatch, tmp_path):
+    worker = training_worker.TrainingWorker()
+    worker.state = SimpleNamespace(step=199)
+    worker.sender = SimpleNamespace(rank=0)
+    worker.provenance = {}
+    monkeypatch.setattr(training_worker, "save_learner", lambda path, *_args, **_kwargs: Path(path).mkdir(parents=True))
+    with pytest.raises(RuntimeError, match="Learner steps do not match requested checkpoint step 200"):
+        worker._save(str(tmp_path / "step-200"), 200, verify_continuation=False)
+    assert not (tmp_path / "step-200").exists()
 
 
 def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path, checkpoint_driver):

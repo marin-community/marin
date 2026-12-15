@@ -33,8 +33,10 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -94,14 +96,6 @@ from skyrl_train.hf_model_io import has_completed_hf_model_export, verify_hf_mod
 from skyrl_train.io import io
 
 @dataclass(frozen=True)
-class LevanterExport:
-    checkpoint: str
-    source_revision: str
-    tokenizer_uri: str
-    tokenizer_revision: str
-
-
-@dataclass(frozen=True)
 class ExportJobSpec:
     request: HFExportRequest
     cluster: str
@@ -118,7 +112,6 @@ class ExportJobSpec:
     disk: str | None = None
     allocation_gpus_per_node: int | None = None
     attempts_root: str | None = None
-    export_config: str | LevanterExport | None = None
 
     @property
     def allocated_gpus_per_node(self) -> int:
@@ -227,18 +220,28 @@ def write_checkpoint_export_config(
     return destination
 
 
-def build_command(spec: ExportJobSpec, *, forward_env: tuple[str, ...] = ()) -> list[str]:
-    """Return the config-native command for an export-only run."""
-    if isinstance(native := spec.export_config, LevanterExport):
-        request = spec.request
-        return [
+def _resolve_export(
+    training: DictConfig, spec: ExportJobSpec, *, forward_env: tuple[str, ...] = ()
+) -> tuple[list[str], Callable[[], None]]:
+    request = spec.request
+    if training.skyrl.trainer.strategy == "levanter":
+        revision = validate_export_source_revision((training.run.index or {}).get("source_revision"))
+        tokenizer_uri, tokenizer_revision = _pinned_tokenizer(training)
+        saved = read_trainer_state(request.checkpoint_path, request.step)
+        policy = join_resource_path(request.checkpoint_path, POLICY_CHECKPOINT_SUBDIRECTORY)
+        checkpoint = learner_checkpoint_path(policy, saved["config"]["runtime"]["attempt_id"], request.step)
+        command = [
             "python", "-m", LEVANTER_EXPORT_MODULE,
-            "--checkpoint", native.checkpoint, "--destination", policy_export_path(request.export_path, request.step),
-            "--step", str(request.step), "--source-revision", native.source_revision,
-            "--tokenizer-uri", native.tokenizer_uri, "--tokenizer-revision", native.tokenizer_revision,
+            "--checkpoint", checkpoint, "--destination", policy_export_path(request.export_path, request.step),
+            "--step", str(request.step), "--source-revision", revision,
+            "--tokenizer-uri", tokenizer_uri, "--tokenizer-revision", tokenizer_revision,
         ]
-    if native is None:
-        raise ValueError("checkpoint export requires a generated launch config")
+        return command, partial(
+            _submit_cpu_job, spec, name=spec.job_name or f"levanter-export-{request.step}", source=checkpoint,
+            entrypoint=Entrypoint.from_command(*command),
+            resources=ResourceSpec(cpu=16, memory=LEVANTER_EXPORT_MEMORY_BYTES, disk="64GiB"),
+            environment=EnvironmentSpec(env_vars={"JAX_PLATFORMS": "cpu"}, extras=["cpu", "dedup"], sync_packages=["marin-core"]),
+        )
     command = [
         sys.executable,
         "-m",
@@ -246,28 +249,12 @@ def build_command(spec: ExportJobSpec, *, forward_env: tuple[str, ...] = ()) -> 
         "iris",
         "launch",
         "--config",
-        native,
+        str(write_checkpoint_export_config(training, request, spec)),
     ]
 
     for name in forward_env:
         command.extend(("--forward-env", name))
-    return command
-
-
-def _with_checkpoint_export_config(training: DictConfig, spec: ExportJobSpec) -> ExportJobSpec:
-    if training.skyrl.trainer.strategy == "levanter":
-        source_revision = _levanter_source_revision(training)
-        tokenizer_uri, tokenizer_revision = _pinned_tokenizer(training)
-        request = spec.request
-        saved = read_trainer_state(request.checkpoint_path, request.step)
-        policy = join_resource_path(request.checkpoint_path, POLICY_CHECKPOINT_SUBDIRECTORY)
-        return replace(spec, export_config=LevanterExport(
-            checkpoint=learner_checkpoint_path(policy, saved["config"]["runtime"]["attempt_id"], request.step),
-            source_revision=source_revision,
-            tokenizer_uri=tokenizer_uri,
-            tokenizer_revision=tokenizer_revision,
-        ))
-    return replace(spec, export_config=str(write_checkpoint_export_config(training, spec.request, spec)))
+    return command, partial(_run_export, spec, command)
 
 
 def argument_parser() -> argparse.ArgumentParser:
@@ -352,8 +339,7 @@ def request_spec(args: argparse.Namespace, parser: argparse.ArgumentParser) -> E
         parser.error(f"invalid HF export request: {error}")
     if request is None:
         parser.error(f"no hf_export_request.json found under {args.request}")
-    spec = operational_spec(args, request, no_wait=False)
-    return _with_checkpoint_export_config(load_launch_config(Path(args.launch_config)), spec)
+    return operational_spec(args, request, no_wait=False)
 
 
 def operational_spec(args: argparse.Namespace, request: HFExportRequest, *, no_wait: bool) -> ExportJobSpec:
@@ -406,19 +392,10 @@ def manual_spec(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Ex
         )
     except ModelLocatorError as error:
         parser.error(str(error))
-    spec = operational_spec(args, request, no_wait=args.no_wait)
-    return _with_checkpoint_export_config(load_launch_config(Path(args.launch_config)), spec)
+    return operational_spec(args, request, no_wait=args.no_wait)
 
 
 def _run_export(spec: ExportJobSpec, command: list[str]) -> None:
-    if isinstance(native := spec.export_config, LevanterExport):
-        _submit_cpu_job(
-            spec, name=spec.job_name or f"levanter-export-{spec.request.step}", source=native.checkpoint,
-            entrypoint=Entrypoint.from_command(*command),
-            resources=ResourceSpec(cpu=16, memory=LEVANTER_EXPORT_MEMORY_BYTES, disk="64GiB"),
-            environment=EnvironmentSpec(env_vars={"JAX_PLATFORMS": "cpu"}, extras=["cpu", "dedup"], sync_packages=["marin-core"]),
-        )
-        return
     print(
         f"[export-hf] policy geometry {spec.request.num_nodes}x{spec.request.gpus_per_node} GPU ranks, "
         f"allocation {spec.request.num_nodes}x{spec.allocated_gpus_per_node} GPUs"
@@ -489,7 +466,7 @@ def _run_hub_upload(spec: ExportJobSpec) -> None:
     )
 
 
-def submit_requested_export(spec: ExportJobSpec, command: list[str]) -> None:
+def submit_requested_export(spec: ExportJobSpec, convert: Callable[[], None]) -> None:
     """Submit one export job, verify synchronous output, and persist request state."""
     export_path = policy_export_path(spec.request.export_path, spec.request.step)
     completed = has_completed_hf_model_export(export_path)
@@ -501,7 +478,7 @@ def submit_requested_export(spec: ExportJobSpec, command: list[str]) -> None:
     write_hf_export_request(request)
     try:
         if not completed:
-            _run_export(spec, command)
+            convert()
         if not has_completed_hf_model_export(export_path):
             raise ExportFailed(f"Export job returned without a completed HF model at {export_path}")
         if request.hf_hub_repo_id is not None:
@@ -544,21 +521,15 @@ def _training_export_request(training_config: DictConfig, step: int) -> HFExport
     )
 
 
-def validate_checkpoint_export(training_config: DictConfig, *, allow_unindexed: bool = False) -> None:
+def validate_checkpoint_export(training_config: DictConfig) -> None:
     """Validate the derived policy export without reading a checkpoint or submitting a job."""
     if training_config.skyrl.trainer.strategy == "levanter":
-        if not allow_unindexed or training_config.run.index is not None:
-            _levanter_source_revision(training_config)
         _pinned_tokenizer(training_config)
         return
     step = training_config.skyrl.trainer.max_steps
     request = _training_export_request(training_config, step if step is not None else 0)
     export = checkpoint_export_launch_config(training_config, request, _export_job_spec(training_config, request))
     validate_launch_config(export)
-
-
-def _levanter_source_revision(training: DictConfig) -> str:
-    return validate_export_source_revision((training.run.index or {}).get("source_revision"))
 
 
 def _pinned_tokenizer(training: DictConfig) -> tuple[str, str]:
@@ -613,12 +584,11 @@ def export_terminal_policy(
                 raise ValueError(f"completed request has no verified policy export at {export_path}")
         return
     spec = _export_job_spec(training_config, request)
-    resolved_spec = _with_checkpoint_export_config(training_config, spec)
-    command = build_command(resolved_spec, forward_env=forward_env)
+    command, convert = _resolve_export(training_config, spec, forward_env=forward_env)
     if dry_run:
-        _print_export_command(resolved_spec, command)
+        _print_export_command(spec, command)
         return
-    submit_requested_export(resolved_spec, command)
+    submit_requested_export(spec, convert)
 
 
 def export_checkpoint_step(training_config_path: Path, step: int, output: str) -> str:
@@ -653,8 +623,8 @@ def export_checkpoint_step(training_config_path: Path, step: int, output: str) -
                 (checkpoint / name).exists() for name in (TRAINER_STATE_FILENAME, ROLLOUT_STATE_FILENAME)
             ):
                 raise ValueError(f"No committed checkpoint at {request.checkpoint_path}")
-            resolved = _with_checkpoint_export_config(training, spec)
-            _run_export(resolved, build_command(resolved))
+            _, convert = _resolve_export(training, spec)
+            convert()
             verify_hf_model_export(export)
     finally:
         lease.release()
@@ -689,24 +659,25 @@ def main() -> None:
     if spec.no_wait and spec.request.hf_hub_repo_id is not None:
         parser.error("--no-wait cannot publish to the Hub: CPU publication must wait for GPU conversion to finish")
 
+    training = load_launch_config(Path(args.launch_config))
     if request is not None and request.status is HFExportStatus.COMPLETE:
         print(f"[export-hf] global_step_{request.step} is already complete")
         return
 
-    cmd = build_command(spec)
+    command, convert = _resolve_export(training, spec)
 
-    _print_export_command(spec, cmd)
+    _print_export_command(spec, command)
     if args.dry_run:
         return
     if request is None:
-        _run_export(spec, cmd)
+        convert()
         if not spec.no_wait:
             export_path = policy_export_path(spec.request.export_path, spec.request.step)
             verify_hf_model_export(export_path)
         if spec.request.hf_hub_repo_id is not None:
             _run_hub_upload(spec)
     else:
-        submit_requested_export(spec, cmd)
+        submit_requested_export(spec, convert)
 
 
 if __name__ == "__main__":

@@ -33,8 +33,9 @@ from experiments.grug.moe_hero_ep.launch_hero_sft import (
 )
 from experiments.grug.moe_hero_ep.ops.export_cpu import (
     DEFAULT_READ_HOST_BUDGET_BYTES,
+    EXPORT_HOST_OVERHEAD_BYTES,
     CpuExportConfig,
-    full_bank_export_memory,
+    full_expert_bank_read_bytes,
 )
 from experiments.grug.moe_hero_ep.ops.upload_hf import export_portable_hf
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
@@ -162,8 +163,10 @@ class MochiSFT:
                 raise ValueError("A new Mochi SFT export requires the submission's source revision")
         if self.checkpoints == "final":
             # A final-only checkpoint can store a whole expert bank in one native chunk.
-            model = sft_model_config(self.capacity_factor, self.shadow_experts)
-            host_bytes, read_budget = full_bank_export_memory(model)
+            increment = 64 * 1024**3
+            cache_bytes = full_expert_bank_read_bytes(sft_model_config(self.capacity_factor, self.shadow_experts))
+            read_budget = (cache_bytes + increment - 1) // increment * increment
+            host_bytes = read_budget + EXPORT_HOST_OVERHEAD_BYTES
             export_resources = replace(export_resources, cpu=32, ram=f"{host_bytes // 1024**3}GiB")
             export_fn = partial(_export_final_sft, read_host_budget_bytes=read_budget)
         export_step = apply(

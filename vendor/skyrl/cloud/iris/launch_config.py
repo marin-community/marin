@@ -308,7 +308,7 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
     return compose_launch_config(resolved)
 
 
-def load_launch_config(path: Path, *, composing: bool = False) -> DictConfig:
+def load_launch_config(path: Path) -> DictConfig:
     """Load and validate one complete SkyRL launch document."""
     config = compose_launch_config(OmegaConf.load(path))
     is_source_recipe = _is_source_recipe(config)
@@ -343,7 +343,7 @@ def load_launch_config(path: Path, *, composing: bool = False) -> DictConfig:
         if config.run.export_hf:
             from cloud.iris.export_hf_checkpoint import validate_checkpoint_export  # noqa: PLC0415 - shared loader
 
-            validate_checkpoint_export(config, allow_unindexed=composing)
+            validate_checkpoint_export(config)
     return config
 
 

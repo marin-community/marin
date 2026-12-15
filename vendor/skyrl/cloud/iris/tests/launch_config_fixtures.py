@@ -91,10 +91,10 @@ def raw_launch_config() -> dict[str, Any]:
 
 def raw_levanter_launch_config() -> dict[str, Any]:
     config = raw_launch_config()
-    config["runtime"].update(profile="levanter", entrypoint="experiments.post_training.mochi_levanter.training_driver")
+    config["runtime"].update(profile="levanter", entrypoint="experiments.post_training.mochi_levanter.capture_driver")
     config["iris"]["allocation"].update(num_nodes=2, gpus_per_node=4)
     skyrl = config["skyrl"]
-    skyrl["entrypoint"] = "levanter_train"
+    skyrl["entrypoint"] = "levanter_capture"
     skyrl["trainer"]["strategy"] = "levanter"
     skyrl["trainer"]["placement"].update(colocate_all=False, policy_num_gpus_per_node=4)
     skyrl["generator"].update(

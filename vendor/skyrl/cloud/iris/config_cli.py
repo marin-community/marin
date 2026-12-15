@@ -49,7 +49,7 @@ def main() -> None:
     configs = []
     for index, path in enumerate(args.paths, 1):
         stage(f"Compose document {index}/{len(args.paths)}")
-        configs.append(launch_config.load_launch_config(path, composing=True))
+        configs.append(launch_config.load_launch_config(path))
     stage("Convert native configurations")
     documents = [OmegaConf.to_container(config, resolve=True) for config in configs]
     if args.validate_driver:

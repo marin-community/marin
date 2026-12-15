@@ -50,6 +50,7 @@ from experiments.grug.moe_hero_ep.weights import (
 logger = logging.getLogger(__name__)
 DEFAULT_READ_HOST_BUDGET_BYTES = 96 * 1024**3
 DEFAULT_EXPORT_HOST_BUDGET_BYTES = 32 * 1024**3
+EXPORT_HOST_OVERHEAD_BYTES = DEFAULT_EXPORT_HOST_BUDGET_BYTES + 32 * 1024**3
 EXPERT_PATH = "/expert_mlp/"
 ROUTER_BIAS_PATH = "stacked_blocks/stacked/mlp/router_bias"
 
@@ -85,11 +86,11 @@ def _dtype(path: str, stored_router_bias: bool) -> ts.dtype:
     return ts.float32 if path == ROUTER_BIAS_PATH and stored_router_bias else ts.bfloat16
 
 
-def _source_cache_bytes(shapes: dict[str, tuple[int, ...]], stored_router_bias: bool) -> tuple[int, int]:
+def _source_cache_bytes(shapes: dict[str, tuple[int, ...]]) -> tuple[int, int]:
     ordinary_bytes = 0
     largest_block = 0
     for path, shape in shapes.items():
-        size = math.prod(shape) * np.dtype(_dtype(path, stored_router_bias).numpy_dtype).itemsize
+        size = math.prod(shape) * np.dtype(_dtype(path, True).numpy_dtype).itemsize
         if EXPERT_PATH in path:
             largest_block = max(largest_block, size)
         else:
@@ -97,19 +98,11 @@ def _source_cache_bytes(shapes: dict[str, tuple[int, ...]], stored_router_bias: 
     return ordinary_bytes, largest_block
 
 
-def full_expert_bank_read_bytes(model: GrugModelConfig, *, stored_router_bias: bool = False) -> int:
+def full_expert_bank_read_bytes(model: GrugModelConfig) -> int:
     """Cache size for ordinary weights and a whole native expert bank."""
     shapes = _native_shapes(model)
     paths = {spec.path for spec in grugmoe_inference_weight_specs(model)}
-    return sum(_source_cache_bytes({path: shapes[path] for path in paths}, stored_router_bias))
-
-
-def full_bank_export_memory(model: GrugModelConfig, *, stored_router_bias: bool = False) -> tuple[int, int]:
-    """Return the host reservation and reader budget in bytes for whole expert banks."""
-    cache_bytes = full_expert_bank_read_bytes(model, stored_router_bias=stored_router_bias)
-    increment = 64 * 1024**3
-    read_budget = (cache_bytes + increment - 1) // increment * increment
-    return read_budget + DEFAULT_EXPORT_HOST_BUDGET_BYTES + 32 * 1024**3, read_budget
+    return sum(_source_cache_bytes({path: shapes[path] for path in paths}))
 
 
 class CpuCheckpointWeights:
@@ -161,8 +154,7 @@ class CpuCheckpointWeights:
                     else store.shape
                 )
                 for path, store in self.stores.items()
-            },
-            config.stored_router_bias,
+            }
         )
         if self.ordinary_bytes + largest_block > config.read_host_budget_bytes:
             raise ValueError(
