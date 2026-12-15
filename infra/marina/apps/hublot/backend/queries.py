@@ -497,3 +497,41 @@ FROM "{LOG_NAMESPACE}"
 WHERE epoch_ms >= {search.start} AND epoch_ms < {search.end}
   AND cluster = {_literal(execution.cluster)} AND ({keys}) AND ({markers})
 ORDER BY epoch_ms, seq LIMIT {ARCHIVE_MATCH_LIMIT}"""
+
+
+def buffer_sql(execution: Execution, window: Window, limit: int, after: tuple[int, int] | None) -> str:
+    """Page by publication time. A wait snapshot can arrive after a periodic sample."""
+    cursor = ""
+    if after:
+        timestamp, seq = after
+        cursor = f"AND (timestamp_ms > {timestamp} OR (timestamp_ms = {timestamp} AND seq > {seq}))"
+    return f"""
+SELECT timestamp_ms, seq, name, body_json
+FROM "{NAMESPACE}"
+WHERE timestamp_ms >= {window.start} AND timestamp_ms < {window.end}
+  AND {_SERVICE_FILTER} AND ({execution.predicate}) AND (name = 'rollout_buffer_snapshot' OR ({_END})) {cursor}
+ORDER BY timestamp_ms, seq LIMIT {limit}"""
+
+
+def buffer_settings_sql(execution: Execution, window: Window, limit: int) -> str:
+    """Read only scalar settings and the family section of the driver startup log."""
+    setting = "^ ( (n_samples_per_prompt|train_batch_size)|   max_staleness_steps|     [a-zA-Z0-9_-]+): [0-9]+$"
+    return f"""
+SELECT substr(data, 1, 160) AS line
+FROM "{LOG_NAMESPACE}"
+WHERE epoch_ms >= {window.start} AND epoch_ms < {window.end}
+  AND cluster = {_literal(execution.cluster)} AND prefix(key, {_literal(execution.job + TASK_ZERO_SUFFIX)})
+  AND (data IN ('    groups_per_family:', '    batch_policy: rolling')
+       OR regexp_like(data, '{setting}'))
+ORDER BY epoch_ms, seq LIMIT {limit}"""
+
+
+def buffer_history_sql(execution: Execution, window: Window, limit: int) -> str:
+    """Read the batch chosen by the trainer and successful waits for older runs."""
+    return f"""
+SELECT timestamp_ms, seq, name, attributes_json, body_json
+FROM "{NAMESPACE}"
+WHERE timestamp_ms >= {window.start} AND timestamp_ms < {window.end}
+  AND {_SERVICE_FILTER} AND ({execution.predicate})
+  AND (name = 'rollout_group_disposition' OR ({_BATCH_WAIT} AND json_get(attributes_json, 'outcome') = 'success'))
+ORDER BY timestamp_ms, seq LIMIT {limit}"""

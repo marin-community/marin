@@ -14,6 +14,8 @@ from time import time
 from types import SimpleNamespace
 from typing import ClassVar
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from fastapi.testclient import TestClient
 from finelog.client import LogClient
@@ -37,6 +39,7 @@ from finestore.rl.rollouts import (
     RolloutOutcome,
     RolloutRecord,
     RolloutToolCall,
+    TaskInputRow,
 )
 from finestore.testing.simulated_s3 import SimulatedS3, simulated_s3
 from iris.cluster.stats.tables import CONTROLLER_TASK_ATTEMPT_NAMESPACE
@@ -46,7 +49,7 @@ from rigging.filesystem.storage_path import StoragePath
 from rigging.task_errors import ErrorCategory, RetryDisposition
 from rigging.timing import Duration, ExponentialBackoff
 
-from infra.marina.apps.hublot.backend import app, queries, rollouts
+from infra.marina.apps.hublot.backend import app, buffer, queries, rollouts
 
 HOUR_MS = 3_600_000
 NOW = int(time()) * 1_000
@@ -1254,3 +1257,118 @@ def test_phase_view_opens_if_step_history_exceeds_the_record_limit(
     assert len([row for row in phases.json()["rows"] if row["name"] == "work_completed"]) == 5
     [wait] = [row for row in phases.json()["rows"] if row["name"] == "async_phase_window"]
     assert wait["body_json"]["started_unix_ms"] == END - 2_000
+
+
+def test_buffer_pages_cover_same_millisecond_and_late_readings(
+    api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(buffer, "PAGE_SIZE", 1)
+    run = api.get("/run", params={"run": "iris:fixture"}).json()["run"]["id"]
+    params = {"run": run, "from": START, "to": RUN_END + 1}
+    first = Telemetry(END, "rollout_buffer_snapshot", "{}", '{"ordinal":1}')
+    telemetry.write([first, replace(first, job_id="other"), replace(first, body_json='{"ordinal":3}')])
+    telemetry.flush(timeout=10)
+    rows = []
+    while True:
+        page = api.get("/buffer", params=params).json()
+        rows.extend(json.loads(row)["ordinal"] for row in page["rows"])
+        if not page["next"]:
+            break
+        params["cursor"] = page["next"]
+    assert rows == [1, 3]
+    assert page["ended"]
+    telemetry.write([replace(first, timestamp_ms=END + 2, body_json='{"ordinal":2}')])
+    telemetry.flush(timeout=10)
+    late = api.get("/buffer", params={"run": run, "from": END + 1, "to": RUN_END}).json()
+    assert [json.loads(row)["ordinal"] for row in late["rows"]] == [2]
+    assert not late["ended"]
+
+
+def test_archive_buffer_uses_quota_family_final_retry_and_actual_batch(
+    api: TestClient, finelog_url: str, telemetry: Table, saved_archive: SimulatedS3
+) -> None:
+    panel = "s3://marin-us-east-02a/marin/rl-data/task-selection/fixture/1/train.parquet"
+    sink = pa.BufferOutputStream()
+    pq.write_table(pa.table({"family": ["slow", "fast"]}), sink)
+    saved_archive.put_object(panel, sink.getvalue().to_pybytes())
+    lines = [
+        "    max_staleness_steps: 3",
+        "    batch_policy: rolling",
+        "    groups_per_family:",
+        "      slow: 1",
+        "      fast: 1",
+        "  train_batch_size: 2",
+        "  n_samples_per_prompt: 2",
+    ]
+    with closing(LogServiceClientSync(finelog_url)) as logs:
+        logs.push_logs(
+            logging_pb2.PushLogsRequest(
+                key=JOB + "/0:0",
+                cluster="fixture",
+                entries=[
+                    logging_pb2.LogEntry(timestamp=logging_pb2.Timestamp(epoch_ms=START + i), source="stdout", data=line)
+                    for i, line in enumerate(lines)
+                ],
+            )
+        )
+
+    def attempt(uid: str, family: int, repetition: int, finish: int, retry: int = 0) -> RolloutRecord:
+        record = rollout_fixture("run", f"{uid}-{repetition}-{retry}", size=0, task=uid, retry_index=retry)
+        values = dict(
+            group_id=uid,
+            native_uid=uid,
+            policy_step=1,
+            repetition_index=repetition,
+            finished_at_ms=START + finish,
+            input_row=TaskInputRow(uri=panel, index=family),
+        )
+        return RolloutRecord(record.attempt.model_copy(update=values), ())
+
+    with closing(RolloutLog(ARCHIVE)) as store:
+        store.write(
+            [
+                attempt("a", 0, 0, 10),
+                attempt("a", 0, 1, 11),
+                attempt("a", 0, 1, 30, 1),
+                attempt("b", 1, 0, 15),
+                attempt("b", 1, 1, 16),
+                attempt("c", 1, 0, 18),
+                attempt("c", 1, 1, 19),
+                attempt("d", 1, 0, 21),
+                attempt("d", 1, 1, 22),
+                attempt("e", 0, 0, 24),
+            ],
+            {},
+        )
+    telemetry.write(
+        [
+            Telemetry(
+                END,
+                "async_phase_window",
+                '{"phase":"rollout_wait","outcome":"success","step":"1"}',
+                json.dumps(dict(started_unix_ms=START, finished_unix_ms=END)),
+            ),
+            *[
+                Telemetry(
+                    END,
+                    "rollout_group_disposition",
+                    json.dumps(dict(disposition=kind, source="shared")),
+                    json.dumps(dict(uid=uid, rollout_policy_step=1, batch_id=1)),
+                )
+                for uid, kind in [("a", "consumed"), ("c", "consumed"), ("d", "stale")]
+            ],
+        ]
+    )
+    telemetry.flush(timeout=10)
+    resolved = api.get("/run", params={"run": "iris:fixture"}).json()
+    params = {"run": resolved["run"]["id"], **resolved["window"]}
+    data = api.get("/buffer-archive", params=params).json()
+    assert data["events"] == [[START + 16, "fast", 1, 2], [START + 19, "fast", 1, 1], [START + 30, "slow", 1, 1]]
+    assert data["partial"] == 1 and data["stale"] == [START + 22]
+    params["revision"] = data["revision"]
+    assert api.get("/buffer-archive", params=params).json()["state"] == "unchanged"
+    with closing(RolloutLog(ARCHIVE)) as store:
+        store.write([attempt("e", 0, 1, 44)], {})
+    updated = api.get("/buffer-archive", params=params).json()
+    assert updated["events"] == data["events"] + [[START + 44, "slow", 1, 2]]
+    assert updated["partial"] == 0

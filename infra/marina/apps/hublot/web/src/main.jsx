@@ -20,6 +20,7 @@ import './style.css';
 
 const minRange = MIN_WINDOW_MS;
 const appBase = import.meta.env.BASE_URL;
+const BufferReplay = lazy(() => import('./BufferReplay.jsx'));
 const Rollouts = lazy(() => import('./Rollouts.jsx'));
 const metricSettleMs = 350;
 const busyRetryLimitMs = 30_000;
@@ -229,14 +230,14 @@ function runLocation() {
     date: params.get('date') ?? '',
     commitId: params.get('commit_id'),
     detail: hasRolloutDetail(params),
-    view: params.get('view') === 'rollouts' ? 'rollouts' : 'overview',
+    view: ['rollouts', 'buffer'].includes(params.get('view')) ? params.get('view') : 'overview',
     search,
   };
 }
 
 function runViewLink(run, date, view, commitId) {
   const params = lookupParams(run, date);
-  if (view === 'rollouts') params.set('view', view);
+  if (view !== 'overview') params.set('view', view);
   if (commitId) params.set('commit_id', commitId);
   return '?' + params;
 }
@@ -568,7 +569,7 @@ function App() {
         locating = false;
         const execution = result.run;
         setResolution({ id, date, runView, result });
-        if (runView === 'rollouts') {
+        if (runView !== 'overview') {
           setLoad({ state: 'ready' });
           return;
         }
@@ -599,7 +600,7 @@ function App() {
     };
   }, [id, date, runView, runRequest]);
 
-  const refresh = useRunRefresh(resolved, navigation, load.state === 'ready' && (runView === 'rollouts' || !paused), detailRequest, (result, next) => {
+  const refresh = useRunRefresh(resolved, navigation, load.state === 'ready' && (runView === 'rollouts' || (runView === 'overview' && !paused)), detailRequest, (result, next) => {
     if (next) {
       setOverview(next);
       // Finish the current set of metric pages while the timeline keeps advancing.
@@ -853,7 +854,7 @@ function App() {
       {resolved && <div className="run-banner">
         <RunHeading model={model ?? resolved} />
         <nav className="run-navigation" aria-label="Run views">
-          {[['overview', 'Overview'], ['rollouts', 'Rollouts']].map(([key, label]) =>
+          {[['overview', 'Overview'], ['buffer', 'Buffer'], ['rollouts', 'Rollouts']].map(([key, label]) =>
             <a key={key} href={key === runView ? navigation.search
               : key === 'rollouts' && rolloutLocation?.run === resolved.run.id
                 ? rolloutLocation.search : runViewLink(resolved.run.id, date, key, navigation.commitId)} onClick={followLink}
@@ -885,6 +886,11 @@ function App() {
             </li>)}
           </ul>}
         </div>}
+      </main>}
+      {runView === 'buffer' && resolved && <main className="buffer-page">
+        <Suspense fallback={<p role="status">Opening buffer…</p>}>
+          <BufferReplay key={resolved.run.id} resolved={resolved} date={date} read={readForeground} />
+        </Suspense>
       </main>}
       {runView === 'rollouts' && resolved && <main className="rollouts-page">
         <Suspense fallback={<p role="status">Opening Rollouts…</p>}>
@@ -963,6 +969,7 @@ function App() {
                   cursor={activeCursor} point={point?.id === id ? point : null} onPoint={(next) => { if (next) selectRange(visibleRange); setPoint(next); }} onInspect={inspect}
                   onPin={(pin) => setPins((current) => current.includes(pin) ? current : [...current, pin])}
                   onClose={closeCard} onMove={moveCard} onFocusSpan={focusSpan}
+                  onBuffer={() => navigate(runViewLink(model.run.id, date, 'buffer'))}
                   pinned={pins.includes(id)} pinIndex={pins.indexOf(id)} pinCount={pins.length}
                   active={selected === id} register={(node) => {
                     if (node) cardRefs.current.set(id, node);

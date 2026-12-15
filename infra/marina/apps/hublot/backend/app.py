@@ -35,7 +35,7 @@ from rigging.credentials import iap_provider_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
-from . import archive, queries, rollouts
+from . import archive, buffer, queries, rollouts
 from .project import driver_facts, run_facts, telemetry_rows
 from .queries import Execution, Window
 from .query_contract import (
@@ -75,6 +75,8 @@ INDEX_WAIT = 20
 MAX_ROLLOUT_ID_LENGTH = 1024
 MAX_ROLLOUT_PAGE_SIZE = 100
 MAX_SAFE_INTEGER = 2**53 - 1
+MIN_SEQ = -(2**63)
+MAX_SEQ = 2**63 - 1
 SUMMARY_SCAN_MS = 4 * 60 * MINUTE_MS
 BACKGROUND_SUMMARY_SCAN_MS = 60 * MINUTE_MS
 INFERENCE_TAB_FIRST_PAGE_MS = 20 * MINUTE_MS
@@ -349,10 +351,13 @@ def _read_timeout() -> RunError:
 
 
 def _phase_cursor(value: str, visible: Window) -> tuple[int, int]:
-    match = re.fullmatch(r"([0-9]{13}):([0-9]{1,19})", value)
+    match = re.fullmatch(r"([0-9]{13}):(-?[0-9]{1,19})", value)
     if match:
         timestamp, seq = map(int, match.groups())
-        if visible.start - COUNTER_MARGIN_MS <= timestamp < visible.end + SPAN_LOOKAHEAD_MS:
+        if (
+            MIN_SEQ <= seq <= MAX_SEQ
+            and visible.start - COUNTER_MARGIN_MS <= timestamp < visible.end + SPAN_LOOKAHEAD_MS
+        ):
             return timestamp, seq
     raise RunError(400, "Use Hublot's next phase cursor to continue reading the timeline.")
 
@@ -625,8 +630,11 @@ def hublot_api(
     slot = process_cache.get_or_create("hublot.read_slot", (), lambda: threading.BoundedSemaphore(1))
     # Keep a plain, typed record that all loaded app revisions can share.
     pace = process_cache.get_or_create("hublot.sample_pace", (finelog_key,), lambda: ReadPace(next_start=0.0))
+    histories = process_cache.get_or_create(
+        "hublot.buffers.v1", (finelog_key, run_archive), rollouts.RolloutIndexes[buffer.ArchiveReplay]
+    )
     indexes = process_cache.get_or_create(
-        "hublot.rollout_indexes.v5", (finelog_key, run_archive), rollouts.RolloutIndexes
+        "hublot.rollout_indexes.v5", (finelog_key, run_archive), rollouts.RolloutIndexes[rollouts.RolloutSummary]
     )
 
     @contextmanager
@@ -712,11 +720,16 @@ def hublot_api(
                         return previous
                 return rollouts.RolloutSummary(view, previous) if view is not None else None
 
-        pending, selected = indexes.start(lookup, build)
+        return prepared(indexes, lookup, build)
+
+    def prepared[T: rollouts.ArchiveTables](
+        cache: rollouts.RolloutIndexes[T], lookup: rollouts.RunLookup, build: Callable[[T | None], T | None]
+    ) -> T | JSONResponse:
+        pending, selected = cache.start(lookup, build)
         # Keep CPU available to the index builder on request-billed Marina instances.
         done, _ = wait([pending], timeout=INDEX_WAIT)
         if done:
-            indexes.finish(pending)
+            cache.finish(pending)
         if not selected or not done:
             return JSONResponse({"state": "loading"}, status_code=202, headers=NO_STORE)
         index = pending.result()
@@ -810,6 +823,85 @@ def hublot_api(
                 },
                 headers=NO_STORE,
             )
+
+    @api.get("/buffer")
+    def get_buffer(
+        run: str = "",
+        start: str | None = Query(None, alias="from"),
+        end: str | None = Query(None, alias="to"),
+        cursor: str | None = None,
+    ) -> JSONResponse:
+        execution, visible = _metrics_scope(run, start, end, None)
+        after = _phase_cursor(cursor, visible) if cursor is not None else None
+        with finelog_reader() as read:
+            page = read(queries.buffer_sql(execution, visible, buffer.PAGE_SIZE + 1, after), buffer.PAGE_SIZE + 1)
+        next_page = None
+        if len(page) > buffer.PAGE_SIZE:
+            page.pop()
+            next_page = f"{page[-1]['timestamp_ms']}:{page[-1]['seq']}"
+        return _window_response(
+            {
+                "rows": [row["body_json"] for row in page if row["name"] == "rollout_buffer_snapshot"],
+                "next": next_page,
+                "ended": any(row["name"] == "terminal" for row in page),
+            }
+        )
+
+    @api.get("/buffer-archive")
+    def get_archive_buffer(
+        run: str = "",
+        date: str | None = None,
+        start: str | None = Query(None, alias="from"),
+        end: str | None = Query(None, alias="to"),
+        revision: str | None = None,
+    ) -> JSONResponse:
+        execution, window = _metrics_scope(run, start, end, None)
+        lookup = rollouts.RunLookup(run, date, None)
+        attempt = execution.job.rsplit("/", 1)[-1].rsplit("-", 1)[-1]
+        if not re.fullmatch(r"[a-zA-Z0-9_]+", attempt):
+            return JSONResponse({"state": "absent"}, headers=NO_STORE)
+
+        def build(previous: buffer.ArchiveReplay | None) -> buffer.ArchiveReplay | None:
+            if previous is None:
+                startup = Window(window.start - ATTEMPT_MARGIN_MS, min(window.end, window.start + buffer.STARTUP_MS))
+                with finelog_reader() as read:
+                    lines = read(
+                        queries.buffer_settings_sql(execution, startup, buffer.SETTINGS_LIMIT), buffer.SETTINGS_LIMIT
+                    )
+                config = buffer.settings([row["line"] for row in lines])
+                if config is None:
+                    return None
+            else:
+                config = previous.config
+            since = max(window.start, previous.through - buffer.OVERLAP_MS) if previous else window.start
+            with finelog_reader() as read:
+                history = read(
+                    queries.buffer_history_sql(execution, Window(since, window.end), buffer.HISTORY_LIMIT),
+                    buffer.HISTORY_LIMIT,
+                )
+            with _archive_errors():
+                view = (
+                    archive.open_archive(StoragePath(previous.view.root), previous=previous.view)
+                    if previous
+                    else resolve_archive_view(lookup)
+                )
+                if view is None:
+                    return None
+                if (
+                    previous
+                    and view is previous.view
+                    and all((r["timestamp_ms"], r["seq"]) in previous.records for r in history)
+                ):
+                    previous.through = max(previous.through, window.end)
+                    return previous
+                return buffer.ArchiveReplay(view, attempt, config, history, window.end, previous)
+
+        index = prepared(histories, lookup, build)
+        if isinstance(index, JSONResponse):
+            return index
+        if revision == index.revision:
+            return JSONResponse({"state": "unchanged"}, headers=NO_STORE)
+        return _window_response({"state": "ready", "revision": index.revision, **index.result})
 
     @api.get("/window")
     def get_window(

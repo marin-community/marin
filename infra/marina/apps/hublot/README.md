@@ -30,6 +30,24 @@ Select ten minutes or less for 10-second points and per-engine charts.
 Checkpoint and evaluation bands use the trainer's logged timer names and durations.
 White chart backgrounds mark gaps between recorded phases.
 
+## Buffer
+
+Open **Buffer** or choose **Replay rollout buffer** in Trainer. Drag the timeline
+or pick a step. **Wait starts** shows what the trainer still needs. **Just before**
+and **Just after** show the whole batch leaving at once. Each bar division
+represents one batch quota. Policy age counts updates since dispatch. Groups
+assigned to later batches cannot fill the next batch. Leases include work that
+has yet to start. Scrubbing pauses refresh. Choose **Return to live** to catch up.
+
+With buffer snapshots, the pane shows the last reading at the cursor and leaves
+gaps between missing readings. On older rolling runs Hublot estimates arrivals
+from the final retry of each response and selections from the trainer waits.
+It reads the quotas from startup logs and the family column from a versioned
+training panel. It uses the trainer’s batch IDs where available and estimates
+other assignments in completion order. Grading, rejected groups and delayed
+archive writes can change these estimates. Runs without enough data show
+what is missing.
+
 ## Rollouts
 
 **Rollouts** checks the archive every 10 seconds while you follow an active
