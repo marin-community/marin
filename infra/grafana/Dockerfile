@@ -61,6 +61,7 @@ RUN /opt/bridge/venv/bin/python -m dashboard_stitch \
     && rm -rf /tmp/dashboards-src
 COPY nginx.conf /etc/nginx/marin.conf
 COPY entrypoint.sh /opt/entrypoint.sh
+COPY access_login.sh /opt/access_login.sh
 RUN mkdir -p /tmp/nginx/client-body /tmp/nginx/fastcgi /tmp/nginx/proxy /tmp/nginx/scgi /tmp/nginx/uwsgi \
     && chmod +x /opt/entrypoint.sh \
     && chown -R grafana:root /opt/bridge /etc/grafana/dashboards /tmp/nginx
@@ -74,7 +75,7 @@ USER grafana
 # Auth: Cloudflare Access is the gate. After a login it adds a signed RS256 token
 # in Cf-Access-Jwt-Assertion. Grafana's JWT login checks that token's signature
 # against the team's signing keys and its audience and issuer
-# (entrypoint.sh sets both from CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUDIENCE). The
+# (access_login.sh sets both from CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUDIENCE). The
 # email claim becomes the Grafana user, with the Editor role, which includes
 # alert-silence writes. A request without a valid token gets no session: the
 # plain Cf-Access-Authenticated-User-Email header is not trusted, and anonymous

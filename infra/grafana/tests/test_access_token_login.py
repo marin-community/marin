@@ -83,7 +83,7 @@ def grafana_url(signing_key: rsa.RSAPrivateKey, tmp_path_factory: pytest.TempPat
 
     environment = {
         **_auth_environment(),
-        # entrypoint.sh builds the key set URL and these claims from the deployment's
+        # access_login.sh builds the key set URL and these claims from the deployment's
         # team domain and audience; a key set file replaces the URL here.
         "GF_AUTH_JWT_JWK_SET_FILE": "/access-keys/certs.json",
         "GF_AUTH_JWT_EXPECT_CLAIMS": json.dumps({"aud": AUDIENCE, "iss": f"https://{TEAM_DOMAIN}"}),

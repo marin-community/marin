@@ -191,7 +191,7 @@ items:
                   value: https://grafana.oa.dev
                 # The Cloudflare Access team and the audience of the Grafana Access
                 # application (control-plane stack output grafanaAccessAud).
-                # entrypoint.sh refuses to start until the audience is a real value.
+                # access_login.sh refuses to start until the audience is a real value.
                 - name: CF_ACCESS_TEAM_DOMAIN
                   value: openathena-ai-pages.cloudflareaccess.com
                 - name: CF_ACCESS_AUDIENCE

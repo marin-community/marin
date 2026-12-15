@@ -942,8 +942,9 @@ without a valid token gets no session: Grafana does not trust the
 also holds for a request that reaches the pod without going through Access, such
 as a port-forward.
 
-`entrypoint.sh` builds the key set URL and the expected claims from 2 values in
-the manifest. It does not start Grafana when either is missing or malformed.
+`access_login.sh`, which `entrypoint.sh` runs first, builds the key set URL and
+the expected claims from 2 values in the manifest. It stops the container when
+either is missing or malformed.
 
 | Manifest variable | Value | Source |
 |---|---|---|

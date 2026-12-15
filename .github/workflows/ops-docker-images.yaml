@@ -16,6 +16,7 @@ on:
     paths:
       - 'infra/grafana/Dockerfile'
       - 'infra/grafana/entrypoint.sh'
+      - 'infra/grafana/access_login.sh'
       - 'infra/grafana/nginx.conf'
       - 'infra/grafana/pyproject.toml'
       - 'infra/grafana/uv.lock'
