@@ -283,11 +283,13 @@ def verify(previous_version: str, root: str, new_version: str) -> None:
     """Assert the new selection keeps main's non-CalibForge rows exactly."""
 
     def families(version: str) -> dict[str, str]:
-        panel = f"{root}/rl-data/task-selection/big-mochi/{version}/{TRAIN_FILENAME}"
+        panel = StoragePath(f"{root}/rl-data/task-selection/big-mochi/{version}/{TRAIN_FILENAME}".replace("//", "/"))
         counts: dict[str, str] = {}
-        for batch in pq.ParquetFile(panel).iter_batches(batch_size=256, columns=["task_id", "family"]):
-            for row in batch.to_pylist():
-                counts[row["task_id"]] = row["family"]
+        # Through StoragePath: pyarrow's own S3 client misses the bucket's endpoint config.
+        with panel.open() as handle:
+            for batch in pq.ParquetFile(handle).iter_batches(batch_size=256, columns=["task_spec", "family"]):
+                for row in batch.to_pylist():
+                    counts[json.loads(row["task_spec"])["id"]] = row["family"]
         return counts
 
     before, after = families(previous_version), families(new_version)
