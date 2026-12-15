@@ -201,9 +201,10 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
 
 - **Models**: `author.model` (DeepSeek V4.1 Flash), `solver.model` and `adversary.model` (GLM-5.3),
   each with `<role>.context_tokens`. There is no output cap; the prompt limit is the model's window.
-- **Review band**: `band.low`/`band.high` on the solver pass rate; `solver.k` trials. A task
+- **Review band**: `band.low`/`band.high` on the solver pass rate; `solver.k` trials. A generated task
   that is *too easy* gets one hardening round and is then accepted with `accepted_with: too_easy`,
-  reverting to the earlier submission if the hardening broke something.
+  reverting to the earlier submission if the hardening broke something. Repaired tasks skip hardening
+  unless `repair.harden_too_easy` is set.
 - **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`, `budget.max_validate_calls` (`0` = unlimited executed Arm T `validate` calls per session).
 - **Arm T transitions**: `arm_t.reuse_validation` (reuse a single complete tool validation on an unchanged Arm T submit; set `false` for unbiased S-vs-T arm comparisons).
 - **Adversary**: `adversary.roster` (names of adversary harnesses; empty by default),

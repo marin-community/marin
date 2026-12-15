@@ -57,6 +57,8 @@ from taskforge.model.review import (
     ControlResult,
     Incomplete,
     Modify,
+    Reject,
+    RejectKind,
     Retry,
     SearchLimit,
     TrialResult,
@@ -336,12 +338,12 @@ async def test_source_author_works_in_author_image_when_the_task_environment_wil
     class SourceSetupFails(Environments):
         @override
         async def create(
-            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
         ) -> FakeEnv:
             if requirements.docker_image == image:
                 self.requested.append(requirements)
                 raise EnvironmentSetupFailed("Environment setup command failed: exited, exit=128")
-            return await super().create(requirements)
+            return await super().create(requirements, role=role)
 
     harness = RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ())))
     setup = config(harness)
@@ -922,7 +924,7 @@ def test_grader_failure_classification_and_repair(workpiece: Workpiece, failure:
 def test_generation_limit_is_failed_solver_evidence(workpiece: Workpiece, grade: GradeResult | None) -> None:
     result = replace(evidence(), solver=(TrialResult(0, grade, Cause.GENERATION_LIMIT), evidence().solver[0]))
     setup = build_config(load_policy(DEFAULTS_DIR), "S", ShellboxContext())
-    band = BandRules(0.5, 0.5, frozenset({BandOutcome.IN_BAND}))
+    band = BandRules(0.5, 0.5, frozenset({BandOutcome.IN_BAND}), harden_repaired_too_easy=False)
     assert isinstance(default_review(workpiece.with_(evidence=(result,)), band, setup.budget), Accept)
     assert result.solver[0].cause is Cause.GENERATION_LIMIT and result.solver[0].grade is grade
     unavailable = replace(result, controls=(ControlResult(0, None, False, Cause.NO_GRADE),))
@@ -1052,3 +1054,29 @@ async def test_claim_result_regrades_fresh_only_for_verifier_machine_or_judge(
     await ctx.drain()
     assert finding.met
     assert seen == expected_fresh_flags
+
+
+def test_repaired_too_easy_review_decisions(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    repaired = Workpiece("rep", Repaired(workpiece.submission), submission=workpiece.submission)
+    setup = build_config(load_policy(DEFAULTS_DIR), "S", ShellboxContext())
+
+    no_controls = replace(evidence(3), controls=())
+    intake = default_review(repaired.with_(evidence=(no_controls,)), setup.band, setup.budget)
+    assert isinstance(intake, Modify) and NO_CONTROLS in intake.findings
+    assert not any("too_easy" in finding for finding in intake.findings)
+
+    accepted = decide(repaired.with_(round=1, evidence=(evidence(3),)))
+    assert accepted.terminal is Terminal.ACCEPTED and accepted.accepted_with is BandOutcome.TOO_EASY
+    assert accepted.too_easy_baseline is None and accepted.round == 1
+
+    opt_in_band = replace(setup.band, harden_repaired_too_easy=True)
+    hardening = default_review(repaired.with_(round=1, evidence=(evidence(3),)), opt_in_band, setup.budget)
+    assert isinstance(hardening, Modify) and hardening.placement is BandOutcome.TOO_EASY
+
+    reject_band = replace(setup.band, accepted=frozenset({BandOutcome.IN_BAND}), harden_repaired_too_easy=False)
+    rejected = default_review(repaired.with_(round=1, evidence=(evidence(3),)), reject_band, setup.budget)
+    assert isinstance(rejected, Reject) and rejected.category is RejectKind.TASK
+
+    too_hard = default_review(repaired.with_(round=1, evidence=(evidence(0),)), setup.band, setup.budget)
+    assert isinstance(too_hard, Modify) and too_hard.placement is BandOutcome.TOO_HARD

@@ -53,7 +53,7 @@ def after_submit(wp: Workpiece, *, band: BandRules) -> Stage:
         return Stage.VALIDATE
     if wp.session_tool_validations.count(wp.submission.digest) != 1:
         return Stage.VALIDATE
-    if isinstance(assess(latest, band), Incomplete):
+    if isinstance(assess(latest, band, wp.origin), Incomplete):
         return Stage.VALIDATE
     return Stage.REVIEW
 
