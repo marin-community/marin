@@ -4,7 +4,9 @@
 # estimate, which exceeds a GB200 node's 960 GB. Its config needs remote code, which Marin's vLLM fork
 # cannot pickle across nodes (#12215), so this serves upstream vLLM 0.34.0. The template cannot
 # disable reasoning; it takes reasoning_effort high (the default and IFM's reported setting), medium or
-# low, so thinking-off benchmarks use low.
+# low. Thinking-off benchmarks also use high because K2 Horizon frequently closes <ifm|think_faster>
+# blocks with </ifm|think>, which vLLM 0.34.0's k2_horizon reasoning parser fails to split
+# (vllm-project/vllm#62743), leaking thinking traces into content on MRCR.
 # The served chat template is the pinned chat_template.jinja with one change: an assistant turn with no
 # thinking field, such as a dataset's history turn or an agent's replay of its own reply, renders as one
 # with an empty field (<ifm|think>\n</ifm|think>) where the pinned template raises.
@@ -14,7 +16,7 @@ revision: 7a17b47a74b9371e71ed64b4080192e01caa6174
 apply_chat_template: true
 generation:
   thinking_off_template_kwargs:
-    reasoning_effort: low
+    reasoning_effort: high
 resource_hint:
   gpu:
     GB200: 4

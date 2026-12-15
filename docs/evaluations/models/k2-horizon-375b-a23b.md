@@ -1,7 +1,7 @@
 ---
 code_anchors:
 - target: experiments/evaluation/serve/models/IFM/K2-Horizon-375B-A23B.yaml
-  sha256: 3748540fa71141bb9f4cbd0d9373f938885796053af55aa6060f9a707d430279
+  sha256: 2f4221ab8cd91de836c235a6f3a110dc8dbf7cb03754be68712be574e2019fab
 ---
 # K2 Horizon 375B-A23B
 
@@ -34,7 +34,7 @@ code_anchors:
 | Tool-call parser | `k2_horizon` |
 | Custom chat template | Yes (inline Jinja override in catalog YAML) |
 | Extra vLLM args | `--enable-prefix-caching` `--enable-expert-parallel` `--trust-remote-code` `--chat-template-content-format` `string` |
-| Thinking-off override | `reasoning_effort=low` |
+| Thinking-off override | `reasoning_effort=high` |
 | Agent kwargs | `thinking_format=chat-template`, `interleaved_thinking=True` |
 <!-- END GENERATED: model:k2-horizon-375b-a23b -->
 
@@ -45,11 +45,11 @@ Because the 758 GB bf16 weights exceed a single 4x GB200 node, K2 Horizon serves
 ## Reasoning & Sampling
 
 - **Thinking-on / agent / Pi:** `reasoning_effort: high` (template default and IFM's reported benchmark setting; standard exploration sampling uses `temperature=1.0`, `top_p=0.95`).
-- **Thinking-off:** `reasoning_effort: low` via `thinking_off_template_kwargs` (lowest available setting; accepted values are `low`, `medium`, `high`).
+- **Thinking-off:** `reasoning_effort: high` via `thinking_off_template_kwargs`. Although the template accepts `low` and `medium`, K2 Horizon frequently closes `<ifm|think_faster>` blocks with `</ifm|think>`, which vLLM `0.34.0`'s `k2_horizon` reasoning parser fails to split ([vllm-project/vllm#62743](https://github.com/vllm-project/vllm/issues/62743)), leaking reasoning traces into content (20/30 MRCR items).
 - **Interleaved thinking:** `interleaved_thinking: true` is enabled for Terminus because resending content-only turns causes K2 to stop reasoning as its history fills with empty think blocks.
 
 ## Known Caveats
 
-- **Cannot disable reasoning:** Thinking-off rows run at `reasoning_effort=low` ([`K2-Horizon-375B-A23B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/IFM/K2-Horizon-375B-A23B.yaml)) and must be labeled accordingly, not as non-thinking ([Policy Governance](../governance.md)).
+- **Cannot disable reasoning:** Thinking-off rows run at `reasoning_effort=high` ([`K2-Horizon-375B-A23B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/IFM/K2-Horizon-375B-A23B.yaml)) and must be labeled accordingly, not as non-thinking ([Policy Governance](../governance.md)).
 - **Patched chat template:** Uses an inline copy of the pinned `chat_template.jinja` in [`K2-Horizon-375B-A23B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/IFM/K2-Horizon-375B-A23B.yaml) that renders an empty `<ifm|think>\n</ifm|think>` block when an assistant history turn omits a thinking field (where the upstream template raises, [PR #12366](https://github.com/marin-community/marin/pull/12366)).
 - **Served below native context:** Served at 262,144 tokens rather than its 512K native context window ([`K2-Horizon-375B-A23B.yaml`](https://github.com/marin-community/marin/blob/main/experiments/evaluation/serve/models/IFM/K2-Horizon-375B-A23B.yaml)).
