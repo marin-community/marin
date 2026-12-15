@@ -427,7 +427,7 @@ def _run_export(spec: ExportJobSpec, command: list[str]) -> None:
 
 
 def _run_levanter_export(spec: ExportJobSpec) -> None:
-    from experiments.grug.moe_hero_ep.ops.cpu_export_budget import DEFAULT_READ_HOST_BUDGET_BYTES
+    from experiments.grug.moe_hero_ep.ops.cpu_export_budget import MOCHI_LEARNER_EXPORT_MEMORY_BYTES
 
     request = spec.request
     saved = read_trainer_state(request.checkpoint_path, request.step)
@@ -436,7 +436,7 @@ def _run_levanter_export(spec: ExportJobSpec) -> None:
     _submit_cpu_job(
         spec, name=spec.job_name or f"levanter-export-{request.step}", source=checkpoint,
         entrypoint=Entrypoint.from_command(*build_command(spec, checkpoint=checkpoint)),
-        resources=ResourceSpec(cpu=16, memory=2 * DEFAULT_READ_HOST_BUDGET_BYTES, disk="64GiB"),
+        resources=ResourceSpec(cpu=16, memory=MOCHI_LEARNER_EXPORT_MEMORY_BYTES, disk="64GiB"),
         environment=EnvironmentSpec(env_vars={"JAX_PLATFORMS": "cpu"}, extras=["cpu", "dedup"], sync_packages=["marin-core"]),
     )
 

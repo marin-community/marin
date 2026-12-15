@@ -14,6 +14,7 @@ from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.log_setup import configure_logging
 
+from experiments.grug.moe_hero_ep.ops.cpu_export_budget import MOCHI_LEARNER_READ_HOST_BUDGET_BYTES
 from experiments.grug.moe_hero_ep.ops.export_cpu import CpuExportConfig
 from experiments.grug.moe_hero_ep.ops.export_metadata import INDEX_FILENAME, MANIFEST_FILENAME
 from experiments.grug.moe_hero_ep.ops.upload_hf import export_portable_hf
@@ -38,7 +39,13 @@ def export_checkpoint(
         raise ValueError(f"Checkpoint does not contain the requested Mochi model at step {step}: {checkpoint}")
     tokenizer_files = export_portable_hf(
         CpuExportConfig(
-            checkpoint, digest(metadata), MOCHI_MODEL, destination, source_revision, stored_router_bias=True
+            checkpoint,
+            digest(metadata),
+            MOCHI_MODEL,
+            destination,
+            source_revision,
+            read_host_budget_bytes=MOCHI_LEARNER_READ_HOST_BUDGET_BYTES,
+            stored_router_bias=True,
         ),
         tokenizer_uri=tokenizer_uri,
         tokenizer_revision=tokenizer_revision,
