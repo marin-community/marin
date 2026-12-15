@@ -463,13 +463,13 @@ class TaskSpec:
 @dataclass(frozen=True)
 class TaskFingerprint:
     task_id: str
-    prompt_sha256: str
+    normalized_prompt_sha256: str
     minhash: list[int]
 
     def to_row(self) -> dict[str, Any]:
         return {
             "task_id": self.task_id,
-            "prompt_sha256": self.prompt_sha256,
+            "normalized_prompt_sha256": self.normalized_prompt_sha256,
             "minhash": self.minhash,
         }
 

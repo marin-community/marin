@@ -42,6 +42,7 @@ from experiments.post_training.atlas_v2.projection import (
 )
 from experiments.post_training.atlas_v2.release.snapshot_db import run_snapshot_db
 from experiments.post_training.atlas_v2.runner import run_batch_pipeline
+from experiments.post_training.atlas_v2.stages.dedup import dedup_fingerprint_and_tag, write_dedup_outputs
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
 from tests.post_training.atlas_v2.support import (
     FakeEnvBuilder,
@@ -338,6 +339,43 @@ def test_projection_roundtrips_multi_status_clean_room_snapshot_and_cli(tmp_path
     assert payload["load_meta"]["load_id"] == summary.load_id
     by_id = {s["id"]: s for s in payload["sources"]["sources"]}
     assert by_id["src/depr"]["replacement_source_id"] == "src/avail"
+
+
+def test_cross_source_overlap_reads_prompts_for_old_fingerprints(
+    atlas_db: LocalAtlasDb, object_store: LocalObjectStore
+) -> None:
+    legacy_task = TaskSpec(task_id="old", prompt="  Solve for X. ", grader_type=GraderType.RULE_BASED)
+    legacy_tasks = object_store.write_parquet_immutable("old/tasks.parquet", [legacy_task.to_row()])
+    legacy_fingerprints = object_store.write_parquet_immutable(
+        "old/fingerprints.parquet", [{"task_id": "old", "prompt_sha256": "1" * 64}]
+    )
+    current_task = TaskSpec(task_id="new", prompt="solve for x.", grader_type=GraderType.UNIT_TEST)
+    tasks_uri, tasks_sha, fp_uri, fp_sha = write_dedup_outputs(
+        object_store, out_prefix="new", dedup_out=dedup_fingerprint_and_tag([current_task])
+    )
+    with atlas_db.transaction() as tx:
+        for source_id, (tasks, tasks_digest), (fingerprints, fp_digest) in (
+            ("old", legacy_tasks, legacy_fingerprints),
+            ("new", (tasks_uri, tasks_sha), (fp_uri, fp_sha)),
+        ):
+            tx.upsert_registry_status(source_id=source_id, status=SourceStatus.AVAILABLE)
+            tx.insert_stage_receipt(
+                source_id=source_id,
+                stage=StageName.DEDUP,
+                stage_commit_sha="a" * 40,
+                input_pin={},
+                output_ref={
+                    "tasks_uri": tasks,
+                    "tasks_sha256": tasks_digest,
+                    "fingerprints_uri": fingerprints,
+                    "fingerprints_sha256": fp_digest,
+                },
+            )
+
+    overlaps, _ = compute_cross_source_overlap(db=atlas_db, store=object_store)
+    (pair,) = overlaps
+    assert pair.exact_containment == 1.0
+    assert pair.shared_exact_prompts == 1
 
 
 def test_near_duplicate_sources_keep_partial_overlap(

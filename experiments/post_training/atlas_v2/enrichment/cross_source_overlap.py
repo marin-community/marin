@@ -13,8 +13,10 @@ from experiments.post_training.atlas_v2.models import (
     DuplicateGroupMember,
     SourceStatus,
     StageName,
+    sha256_bytes,
     slug,
 )
+from experiments.post_training.atlas_v2.stages.dedup import normalize_prompt
 from experiments.post_training.atlas_v2.storage import ObjectStore
 
 
@@ -80,7 +82,15 @@ def compute_cross_source_overlap(
         if not fp_uri or not fp_sha:
             continue
         fp_rows = store.read_parquet_verified(str(fp_uri), expected_sha256=str(fp_sha))
-        prompt_sets[row.source_id] = {str(r["prompt_sha256"]) for r in fp_rows}
+        if fp_rows and "normalized_prompt_sha256" not in fp_rows[0]:
+            # Earlier fingerprints hash the task specification. Read the archived prompts for exact containment.
+            task_rows = store.read_parquet_verified(
+                dedup.output_ref["tasks_uri"], expected_sha256=dedup.output_ref["tasks_sha256"]
+            )
+            hashes = {sha256_bytes(normalize_prompt(task["prompt"]).encode("utf-8")) for task in task_rows}
+        else:
+            hashes = {r["normalized_prompt_sha256"] for r in fp_rows}
+        prompt_sets[row.source_id] = hashes
         minhash_sigs[row.source_id] = [tuple(int(v) for v in r["minhash"]) for r in fp_rows if r.get("minhash")]
         task_counts[row.source_id] = len(fp_rows)
 
