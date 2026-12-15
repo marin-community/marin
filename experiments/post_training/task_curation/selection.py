@@ -108,6 +108,7 @@ FAMILY_CATEGORIES = MappingProxyType(
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
         "stem_mcqa_rima": "scientific_reasoning",
+        "taskforge": "agents",
         "terminal_pivot": "agents",
         STRUCTURAL_FAMILY: "format",
     }

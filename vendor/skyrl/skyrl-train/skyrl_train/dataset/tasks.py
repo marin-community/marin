@@ -265,12 +265,14 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
         if continues_assistant
         else config["harness_by_dataset"].get(task.source.dataset, config["default_harness"])
     )
-    session = {**config["session"], "task_session": harness}
-    actor = _task_machine_settings(config, task)
+    family = row.get(FAMILY_COLUMN)
+    family_settings = config["by_family"].get(family, {}) if family else {}
+    session = {**config["session"], **family_settings.get("session", {}), "task_session": harness}
+    actor = _task_machine_settings(config, task, family_settings.get("task_machine", {}))
     environment = task.environment_requirements
     if (
         actor is not None
-        and row.get(FAMILY_COLUMN) in config.get("online_setup_families", ())
+        and family in config.get("online_setup_families", ())
         and environment.setup_commands
         and environment.network is not NetworkPolicy.DENY
         and environment.required_backend is None
@@ -288,20 +290,23 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
         task_machine=actor,
         verifier_machine=_verifier_machine_settings(config, task),
     )
-    return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+    return {**_stored_prompt(lowered), FAMILY_COLUMN: family}
 
 
-def _task_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
-    """The actor's machine settings, overridden when it declares a backend."""
+def _task_machine_settings(
+    config: Mapping[str, Any], task: TaskSpec, family_machine: Mapping[str, Any]
+) -> MachineRuntimeSpec | None:
+    """The actor's machine settings: a declared backend's template or the default, then the family's settings."""
     if task_machine_reason(task) is None:
         return None
     required = task.environment_requirements.required_backend
     if required is not None:
-        return MachineRuntimeSpec.model_validate(_declared_backend_settings(config, required))
-    settings = dict(config["task_machine"])
-    if task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
-        settings = _filled_resource_defaults(settings, config.get("linux_task_resources", {}))
-    return MachineRuntimeSpec.model_validate(settings)
+        settings = _declared_backend_settings(config, required)
+    else:
+        settings = dict(config["task_machine"])
+        if task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
+            settings = _filled_resource_defaults(settings, config.get("linux_task_resources", {}))
+    return MachineRuntimeSpec.model_validate({**settings, **family_machine})
 
 
 def _verifier_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
