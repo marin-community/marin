@@ -18,9 +18,10 @@ class RepetitionStoppingScheduler(AsyncScheduler):
         super().__init__(*args, **kwargs)
         if not self.scheduler_config.async_scheduling:
             raise ValueError("RepetitionStoppingScheduler requires vLLM async scheduling")
-        self.min_repeat_tokens = self.vllm_config.additional_config.get("min_repeat_tokens", MIN_REPEAT_TOKENS)
-        if type(self.min_repeat_tokens) is not int or self.min_repeat_tokens < 1:
+        minimum = self.vllm_config.additional_config.get("min_repeat_tokens", MIN_REPEAT_TOKENS)
+        if not isinstance(minimum, int) or isinstance(minimum, bool) or minimum < 1:
             raise ValueError("additional_config.min_repeat_tokens must be a positive integer")
+        self.min_repeat_tokens = minimum
 
     def _update_request_with_output(
         self, request: Request, new_token_ids: list[int], is_stale: bool = False
