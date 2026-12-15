@@ -29,7 +29,7 @@ from marinskyrl.speculative_decoding import SpeculatorModelConfig
 from cloud.iris.hf_model_cache import HuggingFaceSnapshot, load_model_manifest
 from cloud.iris.launch import LaunchOutcome, LaunchState, execute_launch
 from cloud.iris.launch_config import load_launch_config
-from cloud.iris.tests.launch_config_fixtures import raw_launch_config
+from cloud.iris.tests.launch_config_fixtures import raw_launch_config, raw_levanter_launch_config
 from cloud.iris.tests.model_snapshot_fixtures import memory_model_snapshot
 from cloud.iris.iris_backend import supervise_iris_job
 from iris.resources.state import JobState
@@ -61,8 +61,8 @@ class RecordingBackend:
         self.exported = True
 
 
-def _config_path(tmp_path: Path, *, submission: str = "wait") -> Path:
-    config = raw_launch_config()
+def _config_path(tmp_path: Path, *, submission: str = "wait", levanter: bool = False) -> Path:
+    config = raw_levanter_launch_config() if levanter else raw_launch_config()
     config["run"]["submission"] = submission
     config["artifacts"].update(
         checkpoint_root=str(tmp_path / "checkpoints"),
@@ -121,15 +121,8 @@ def test_existing_run_rejects_changed_starting_checkpoint(tmp_path, previous_ste
 @pytest.mark.parametrize("levanter", [False, True], ids=["megatron", "levanter-missing-revision"])
 def test_detach_submits_without_exporting(tmp_path: Path, levanter: bool) -> None:
     backend = RecordingBackend()
-    path = _config_path(tmp_path, submission="detach")
+    path = _config_path(tmp_path, submission="detach", levanter=levanter)
     if levanter:
-        config = yaml.safe_load(path.read_text())
-        config["runtime"].update(profile="levanter", entrypoint="experiments.post_training.mochi_levanter.training_driver")
-        config["skyrl"]["entrypoint"] = "levanter_train"
-        config["skyrl"]["trainer"]["strategy"] = "levanter"
-        config["skyrl"]["trainer"]["placement"]["colocate_all"] = False
-        config["skyrl"]["generator"].update(weight_sync_transport="expert_block", expert_block_sync={"verify": True})
-        path.write_text(yaml.safe_dump(config))
         with pytest.raises(ValueError, match="source_revision must be a 40-character"):
             execute_launch(path, backend=backend)
         assert not backend.launched

@@ -87,3 +87,22 @@ def raw_launch_config() -> dict[str, Any]:
             },
         },
     }
+
+
+def raw_levanter_launch_config() -> dict[str, Any]:
+    config = raw_launch_config()
+    config["runtime"].update(profile="levanter", entrypoint="experiments.post_training.mochi_levanter.training_driver")
+    config["iris"]["allocation"].update(num_nodes=2, gpus_per_node=4)
+    skyrl = config["skyrl"]
+    skyrl["entrypoint"] = "levanter_train"
+    skyrl["trainer"]["strategy"] = "levanter"
+    skyrl["trainer"]["placement"].update(colocate_all=False, policy_num_gpus_per_node=4)
+    skyrl["generator"].update(
+        weight_sync_transport="expert_block",
+        expert_block_sync={"verify": True},
+        num_inference_engines=1,
+        inference_engine_data_parallel_size=4,
+        inference_engine_expert_parallel_size=4,
+        engine_init_kwargs={"moe_backend": "triton"},
+    )
+    return config

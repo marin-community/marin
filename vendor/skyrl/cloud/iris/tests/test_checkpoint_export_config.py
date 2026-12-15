@@ -24,7 +24,7 @@ from cloud.iris.export_hf_checkpoint import (
 from cloud.iris.iris_backend import IrisBackend
 from marinskyrl.model_manifest import write_local_model_manifest
 from cloud.iris.launch_config import derive_launch_topology, load_launch_config, validate_launch_config
-from cloud.iris.tests.launch_config_fixtures import raw_launch_config
+from cloud.iris.tests.launch_config_fixtures import raw_launch_config, raw_levanter_launch_config
 from cloud.iris.role_plan import derive_num_nodes, derive_policy_export_role_plan, derive_role_plan
 from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, RuntimeProfile
 from skyrl_train.callbacks.base import CallbackHandler, TrainerControl, TrainerState
@@ -371,26 +371,13 @@ def test_checkpoint_step_protects_retained_checkpoint(tmp_path, monkeypatch, cap
         (checkpoint / "data.pt").touch()
     (checkpoints / CHECKPOINT_MARKER_FILENAME).write_text("16" if outcome == "uncommitted" else "17" if terminal else "20")
     checkpoint = str(checkpoints / "global_step_17")
-    document = raw_launch_config()
+    document = raw_levanter_launch_config() if levanter else raw_launch_config()
     run_output = tmp_path / "training-run"
     document["artifacts"].update(
         checkpoint_root=str(checkpoints), export_root=str(stock), resolved_config_uri=str(run_output / "resolved.yaml")
     )
     if levanter:
-        document["runtime"].update(profile="levanter", entrypoint="experiments.post_training.mochi_levanter.training_driver")
-        document["skyrl"]["entrypoint"] = "levanter_train"
-        document["skyrl"]["trainer"]["strategy"] = "levanter"
         document["iris"]["priority"] = "production"
-        document["iris"]["allocation"].update(num_nodes=2, gpus_per_node=4)
-        document["skyrl"]["trainer"]["placement"].update(colocate_all=False, policy_num_gpus_per_node=4)
-        document["skyrl"]["generator"].update(
-            weight_sync_transport="expert_block",
-            expert_block_sync={"verify": True},
-            num_inference_engines=1,
-            inference_engine_data_parallel_size=4,
-            inference_engine_expert_parallel_size=4,
-            engine_init_kwargs={"moe_backend": "triton"},
-        )
         document["run"]["index"] = {"source_revision": "ab1234" if outcome == "levanter-short-revision" else "a" * 40}
         document["inputs"]["model"]["tokenizer_revision"] = "b" * 40
     training = tmp_path / "training.json"
