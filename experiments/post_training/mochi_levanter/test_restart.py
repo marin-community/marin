@@ -160,7 +160,7 @@ async def _attempt(root: Path, attempt: str, *, completed: int = 1, seed: int = 
         max_stale_retries=1,
         max_unusable_groups=1,
     )
-    config = RolloutBufferConfig(1, 1, 2, BatchPolicy.ROLLING, None, None)
+    config = RolloutBufferConfig(1, 1, 2, BatchPolicy.ROLLING, None, None, samples_per_prompt=2)
     buffer = RolloutBuffer(config)
     in_flight = asyncio.Event()
     started = []
@@ -199,7 +199,6 @@ async def _attempt(root: Path, attempt: str, *, completed: int = 1, seed: int = 
         ),
         SimpleNamespace(run_task=run_task),
         ObjectStorePayloads(str(root / "payloads" / attempt)),
-        samples_per_prompt=2,
         sampling_params={},
         rollout_spans=False,
     )

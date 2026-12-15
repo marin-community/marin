@@ -11,7 +11,14 @@ from dataclasses import dataclass, replace
 
 import draccus
 from evalrecords.policy_release import PolicyRelease, ReleasedRun
-from evalrecords.policy_runs import PolicyRunId, Verdict, effective_context_window, run_base
+from evalrecords.policy_runs import (
+    PolicyRunId,
+    Verdict,
+    effective_context_window,
+    infra_error_limit_exceeded,
+    reply_token_budget,
+    run_base,
+)
 from evalrecords.records import (
     CW_RECORDS_PREFIX,
     DEFAULT_RECORDS_PREFIX,
@@ -22,6 +29,7 @@ from evalrecords.records import (
     read_record,
     record_path,
 )
+from evalrecords.rollout_results import score_curated_record
 from iris.rpc import job_pb2
 from marin.evaluation.hardware import default_platform
 from marin.evaluation.model_config import ModelConfig, prompt_format
@@ -30,6 +38,7 @@ from marin.evaluation.serving_config import checkpoint_digest, inference_build_s
 from marin.execution.step_status import StatusFile
 from rigging.filesystem.step_status import STATUS_RUNNING, STATUS_SUCCESS
 from rigging.filesystem.storage_path import prefix_join
+from taskcompendium.evaluation.spec import OutputFit
 
 from experiments.evaluation.curated import (
     CURATED_EVAL_RUNTIME,
@@ -155,12 +164,35 @@ def _incompatibility(model: ModelConfig, evaluation: EvaluationSelection) -> str
         protocol_window=protocol_window,
         agent_max_input_tokens=variant.agent.max_input_tokens if variant.agent is not None else None,
     )
+    context_policy = variant.protocol.context_policy
     if (
-        evaluation.run.max_tokens is not None
+        context_policy is not None
+        and context_policy.output_fit is OutputFit.REQUIRE
+        and served_window is not None
         and effective_window is not None
-        and evaluation.run.max_tokens >= effective_window
     ):
-        return f"output limit {evaluation.run.max_tokens} does not fit in context {effective_window}"
+        sampling = variant.protocol.sampling
+        protocol_cap = sampling.max_tokens if sampling is not None else None
+        if context_policy.output_budget is not None:
+            run_cap = reply_token_budget(
+                served_window,
+                settings_max_tokens=evaluation.run.max_tokens,
+                model_max_gen_tokens=model.generation.max_gen_toks,
+            )
+            cap = min(run_cap, protocol_cap) if protocol_cap is not None else run_cap
+            min_required = context_policy.output_budget.multiplier * context_policy.output_budget.minimum
+            if min_required > cap:
+                return f"output limit {min_required} exceeds reply cap {cap}"
+            if min_required + context_policy.context_reserve >= effective_window:
+                return f"output limit {min_required} does not fit in context {effective_window}"
+        else:
+            # Omit reply_token_budget's (served_window - 1) clamp so unset/full-window caps on
+            # context_reserve=0 REQUIRE benchmarks (e.g. genomeqa) fail at plan time instead of
+            # leaving 1 token for the prompt.
+            caps = [b for b in (evaluation.run.max_tokens, model.generation.max_gen_toks, protocol_cap) if b is not None]
+            requested = min(caps, default=served_window)
+            if requested + context_policy.context_reserve >= effective_window:
+                return f"output limit {requested} does not fit in context {effective_window}"
     return None
 
 
@@ -237,10 +269,19 @@ def plan_evaluations(
                 inputs_digest=digest,
                 base=run_base(policy.version, model.name, evaluation.name, digest),
                 protocol_context_window=variant.protocol.context_window,
-                agent_max_input_tokens=variant.agent.max_input_tokens if variant.agent is not None else None,
             )
         )
     return tuple(planned)
+
+
+def _carried_run_meets_infra_cap(run: ReleasedRun, max_infra: float) -> bool:
+    try:
+        scored = score_curated_record(read_record(record_path(run.records_prefix, run.run_id)))
+    except FileNotFoundError:
+        return False
+    return bool(scored.coverage) and not any(
+        infra_error_limit_exceeded(coverage, max_infra) for coverage in scored.coverage.values()
+    )
 
 
 def carried_runs(
@@ -251,15 +292,24 @@ def carried_runs(
     baseline: bool,
     base_release: PolicyRelease | None,
 ) -> dict[str, ReleasedRun]:
-    """Return base-release runs whose inputs digest matches ``planned`` for one baseline."""
+    """Return base-release runs whose inputs digest matches ``planned`` and meets ``policy``'s infra-error cap."""
     if policy.base is None or not baseline or base_release is None or not planned:
         return {}
     by_eval = {run.evaluation: run for run in base_release.runs if run.model == model_name}
-    return {
-        item.name: run.model_copy(update={"carried_from": run.carried_from or policy.base})
-        for item in planned
-        if (run := by_eval.get(item.name)) is not None and run.inputs_digest == item.inputs_digest
-    }
+    carried: dict[str, ReleasedRun] = {}
+    for item in planned:
+        run = by_eval.get(item.name)
+        if run is None or run.inputs_digest != item.inputs_digest:
+            continue
+        is_agent = item.eval_ref.curated is not None and item.eval_ref.curated.agent is not None
+        policy_cap = policy.thresholds.max_infra_failure_fraction(agent=is_agent)
+        base_cap = (
+            base_release.max_agent_infra_failure_fraction if is_agent else base_release.max_chat_infra_failure_fraction
+        )
+        if policy_cap < base_cap and not _carried_run_meets_infra_cap(run, policy_cap):
+            continue
+        carried[item.name] = run.model_copy(update={"carried_from": run.carried_from or policy.base})
+    return carried
 
 
 def discover_runs(records_prefix: str, bases: Collection[str]) -> dict[str, tuple[FoundRun, ...]]:
@@ -444,6 +494,9 @@ def plan_launch(
             for item in planned
             if item.eval_ref.curated is not None and item.eval_ref.curated.agent is not None
         }
+        max_infra_by_eval = {
+            item.name: policy.thresholds.max_infra_failure_fraction(agent=item.name in agent_evals) for item in planned
+        }
         for group in server_groups(
             [selection for selection, _ in to_submit.values()],
             agent_evaluations=agent_evals,
@@ -464,6 +517,9 @@ def plan_launch(
                 run_ids={selection.name: to_submit[selection.name][1] for selection in group.evaluations},
                 provenance=provenance,
                 description=f"{policy.version} {'smoke' if limit is not None else 'full'} run of {model.name}",
+                max_infra_failure_fractions={
+                    selection.name: max_infra_by_eval[selection.name] for selection in group.evaluations
+                },
             )
             batches.append(prepare_evaluation_batch(spec))
     return ModelLaunchPlan(

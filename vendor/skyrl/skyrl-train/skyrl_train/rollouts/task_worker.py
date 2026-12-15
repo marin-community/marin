@@ -65,6 +65,7 @@ from skyrl_train.config.utils import DATASET_ROLLOUT_OVERRIDES, generation_conte
 from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
 from skyrl_gym.task_records import fold_grades, skipped_grade
 
+from skyrl_train.config.rollout_validation import Refill
 from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
@@ -422,6 +423,23 @@ def _unkeyed_trajectory_ids(task_ids: Sequence[str]) -> tuple[TrajectoryID, ...]
     return tuple(result)
 
 
+async def _collect_responses(
+    specs: Sequence[TaskRolloutSpec],
+    run: Callable[[int, TaskRolloutSpec], Awaitable[TrainingRollout]],
+    finish_response: Callable[[int], Awaitable[None]] | None,
+) -> list[TrainingRollout]:
+    """Release slots in completion order and return results in request order."""
+    async def response(index: int, spec: TaskRolloutSpec) -> TrainingRollout:
+        result = await run(index, spec)
+        if finish_response is not None:
+            await finish_response(index)
+        return result
+
+    async with asyncio.TaskGroup() as tasks:
+        pending = [tasks.create_task(response(index, spec)) for index, spec in enumerate(specs)]
+    return [task.result() for task in pending]
+
+
 class TaskRolloutWorker:
     """Run canonical task rollouts and submit complete groups to the buffer."""
 
@@ -517,7 +535,12 @@ class TaskRolloutWorker:
             harnesses[lowered.harness] = shell_harness(lowered.harness)
         return harnesses
 
-    async def _generate(self, request: TaskRequestBatch, group: _CompletedGroup) -> list[TrainingRollout]:
+    async def _generate(
+        self,
+        request: TaskRequestBatch,
+        group: _CompletedGroup,
+        finish_response: Callable[[int], Awaitable[None]] | None = None,
+    ) -> list[TrainingRollout]:
         lowered_tasks = [
             row.spec.model_copy(update={"judge_connection": self.judge_connection}) for row in request.rows
         ]
@@ -643,8 +666,7 @@ class TaskRolloutWorker:
                 attempt_id = f"{session_id}:retry-{retries}"
 
         with rollout_phase("collect"):
-            async with asyncio.TaskGroup() as tasks_in_flight:
-                pending = [tasks_in_flight.create_task(run(index, item)) for index, item in enumerate(lowered_tasks)]
+            responses = await _collect_responses(lowered_tasks, run, finish_response)
             if evidence:
                 assert self.task_health_export is not None
                 await asyncio.to_thread(write_attempt_receipts, self.task_health_export, evidence)
@@ -653,7 +675,7 @@ class TaskRolloutWorker:
                 group_graders,
                 # Attach the timeout identity before grading so group graders see
                 # the same loss eligibility the training decision will make.
-                [with_timeout_failure(task.result(), self.error_handling) for task in pending],
+                [with_timeout_failure(response, self.error_handling) for response in responses],
                 [item.instance_id for item in trajectory_ids],
                 self.group_graders,
                 phase,
@@ -723,9 +745,15 @@ class TaskRolloutWorker:
                 group.sampling,
             )
 
-    async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
+    async def _run_request(
+        self,
+        request: TaskRequestBatch,
+        *,
+        group_id: str | None = None,
+        finish_response: Callable[[int], Awaitable[None]] | None = None,
+    ) -> TrajectoryBatch:
         async with self._record_group(request, group_id) as (group, request):
-            outputs = await self._generate(request, group)
+            outputs = await self._generate(request, group, finish_response)
             batch = await self.training_batch(request, outputs)
         if self.archive is not None:
             batch["rollout_ids"] = group.rollout_ids(batch)
@@ -781,7 +809,15 @@ class TaskRolloutWorker:
 
     async def run_task(self, task: RolloutTask, writer: RolloutWriter) -> int:
         with self._active_request():
-            batch = await self._run_request(task.request, group_id=task.lease.lease_id)
+
+            async def finish_response(index: int) -> None:
+                await writer.finish_response(task.lease.lease_id, index)
+
+            batch = await self._run_request(
+                task.request,
+                group_id=task.lease.lease_id,
+                finish_response=finish_response if task.lease.refill is Refill.COMPLETION else None,
+            )
             return await write_trajectory_batch(task, writer, batch)
 
 
