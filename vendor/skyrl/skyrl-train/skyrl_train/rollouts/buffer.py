@@ -844,6 +844,9 @@ class RolloutBuffer:
     async def admit(self, timeout: float, *, observe: bool = False) -> Admission:
         """Wait up to ``timeout`` seconds for the current batch to progress.
 
+        With observation enabled, the first call for each batch returns the wait reading immediately,
+        even if no group has arrived.
+
         Returns newly admitted group metadata, prompts to regenerate, and groups that left the buffer. The call that
         completes the batch also returns how the batch was selected; the batch then counts as taken until the next
         ``publish``.
@@ -863,7 +866,8 @@ class RolloutBuffer:
             try:
                 await asyncio.wait_for(
                     self._changed.wait_for(
-                        lambda: self._unreported
+                        lambda: readings
+                        or self._unreported
                         or self._retries
                         or self._dispositions
                         or self._batch_complete()

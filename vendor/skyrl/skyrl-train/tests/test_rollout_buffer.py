@@ -6,7 +6,7 @@ import pytest
 
 from skyrl_train.config.rollout_validation import Refill
 from skyrl_train.dynamic_sampling import GroupSelectionResult
-from skyrl_train.group_admission import AdmissionRejection
+from skyrl_train.group_admission import AdmissionRejection, GroupAdmissionStalledError
 from skyrl_train.rollouts.buffer import (
     BatchPolicy,
     GroupRewards,
@@ -181,6 +181,26 @@ async def test_resume_requires_space_for_saved_groups_and_their_full_batch_ids()
         for step in (2, 3):
             await resumed.publish(step)
             assert (await resumed.admit(1)).selection is not None
+
+
+@pytest.mark.asyncio
+async def test_empty_batch_reports_wait_once_before_admission_stalls():
+    buffer = RolloutBuffer(RolloutBufferConfig(1, 1, 0, BatchPolicy.FULL_BATCH, None, None))
+    async with asyncio.timeout(BUFFER_TEST_TIMEOUT):
+        await buffer.publish(1)
+        lease = await buffer.acquire_lease()
+        start = await buffer.admit(1, observe=True)
+        [wait] = start.readings
+        assert (wait.stage, wait.step) == ("wait", 1)
+        assert not start.admitted and start.selection is None
+
+        with pytest.raises(GroupAdmissionStalledError):
+            await buffer.admit(0.01, observe=True)
+
+        await commit(buffer, lease)
+        batch = await buffer.admit(1, observe=True)
+        assert batch.selection is not None
+        assert [reading.stage for reading in batch.readings] == ["take"]
 
 
 @pytest.mark.asyncio
