@@ -16,7 +16,15 @@ from sqlalchemy.engine import Connection
 
 from experiments.post_training.atlas_v2.db import TABLES as ATLAS_TABLES
 from experiments.post_training.difficulty_v2.db import PANELS, TRIALS, DifficultyDb
-from experiments.post_training.difficulty_v2.models import Cell, GapCount, SolverConfig
+from experiments.post_training.difficulty_v2.models import (
+    DEFAULT_PANEL_SAMPLE_SIZE,
+    DEFAULT_PANEL_SEED,
+    Cell,
+    GapCount,
+    SolverConfig,
+)
+
+DEFAULT_STATUS_WINDOW = "24h"
 
 
 @contextmanager
@@ -130,7 +138,12 @@ def aggregate_cells(
 
 
 def status(
-    db: DifficultyDb, *, solvers: Sequence[SolverConfig], sample_size: int = 100, seed: int = 0, since: str = "24h"
+    db: DifficultyDb,
+    *,
+    solvers: Sequence[SolverConfig],
+    sample_size: int = DEFAULT_PANEL_SAMPLE_SIZE,
+    seed: int = DEFAULT_PANEL_SEED,
+    since: str = DEFAULT_STATUS_WINDOW,
 ) -> dict[str, Any]:
     """Return active-load cell states and counts scored during the requested window."""
     cutoff = db.now() - parse_since(since)

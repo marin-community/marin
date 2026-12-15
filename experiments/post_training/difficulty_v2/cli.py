@@ -19,11 +19,11 @@ from verifyit.modes.grade_judge import JudgeConnection
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
 from experiments.post_training.difficulty_v2.db import DifficultyDb
 from experiments.post_training.difficulty_v2.import_seal import import_seal, read_frozen_seal
-from experiments.post_training.difficulty_v2.models import SolverConfig
+from experiments.post_training.difficulty_v2.models import DEFAULT_PANEL_SAMPLE_SIZE, DEFAULT_PANEL_SEED, SolverConfig
 from experiments.post_training.difficulty_v2.run_trials import run_with_runtime
 from experiments.post_training.difficulty_v2.sample_panel import read_tasks, sample_panel
 from experiments.post_training.difficulty_v2.seal import seal
-from experiments.post_training.difficulty_v2.status import status
+from experiments.post_training.difficulty_v2.status import DEFAULT_STATUS_WINDOW, status
 
 
 def argument_parser() -> argparse.ArgumentParser:
@@ -68,10 +68,10 @@ def argument_parser() -> argparse.ArgumentParser:
     importing.add_argument("--manifest-uri", required=True)
     importing.add_argument("--manifest-sha256")
     reporting = commands.add_parser("status")
-    reporting.add_argument("--since", default="24h")
+    reporting.add_argument("--since", default=DEFAULT_STATUS_WINDOW)
     for command in (sample, sealing, reporting):
-        command.add_argument("--sample-size", type=int, default=100)
-        command.add_argument("--seed", type=int, default=0)
+        command.add_argument("--sample-size", type=int, default=DEFAULT_PANEL_SAMPLE_SIZE)
+        command.add_argument("--seed", type=int, default=DEFAULT_PANEL_SEED)
     for command in (trial, reporting):
         command.add_argument("--solvers", type=Path, required=True, help="JSON list of SolverConfig objects")
     sealing.add_argument("--solvers", type=Path, help="Full solver list for an active-load seal")

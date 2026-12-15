@@ -7,6 +7,7 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator
+from dataclasses import dataclass
 from itertools import zip_longest
 
 import pyarrow.parquet as pq
@@ -21,14 +22,26 @@ from taskcompendium.task_key import format_task_key, parse_task_key
 from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY
 from experiments.post_training.atlas_v2.storage import MissingObjectError, ObjectStore
 from experiments.post_training.difficulty_v2.db import PANELS, DifficultyDb
-from experiments.post_training.difficulty_v2.models import Panel, SourcePin
+from experiments.post_training.difficulty_v2.models import (
+    DEFAULT_PANEL_SAMPLE_SIZE,
+    DEFAULT_PANEL_SEED,
+    Panel,
+    SourcePin,
+)
 
 logger = logging.getLogger(__name__)
 _PARQUET_BATCH_SIZE = 64
 
 
-def _iter_verified_rows(store: ObjectStore, source: SourcePin) -> Iterator[tuple[str, str, str]]:
-    """Stream verified (task_key, task_id, grader_config_json) tuples and enforce population invariants."""
+@dataclass(frozen=True)
+class _VerifiedRow:
+    task_key: str
+    task_id: str
+    config_json: str
+
+
+def _iter_verified_rows(store: ObjectStore, source: SourcePin) -> Iterator[_VerifiedRow]:
+    """Stream verified task rows and enforce the pinned population's identity and count."""
     seen: set[str] = set()
     with store.open_verified_file(source.tasks_uri, source.tasks_sha256) as path:
         parquet_file = pq.ParquetFile(path)
@@ -43,7 +56,7 @@ def _iter_verified_rows(store: ObjectStore, source: SourcePin) -> Iterator[tuple
                 if key in seen:
                     raise ValueError(f"Inconsistent or duplicate task identity: {key}")
                 seen.add(key)
-                yield key, task_id, str(config_json or "{}")
+                yield _VerifiedRow(key, task_id, str(config_json or "{}"))
     if len(seen) != source.task_count:
         raise ValueError("Final task count differs from the pinned Atlas population")
 
@@ -65,10 +78,10 @@ def read_tasks(
     """Verify the pinned parquet and decode Atlas v2's canonical TaskCompendium payloads."""
     wanted = set(only_task_keys) if only_task_keys is not None else None
     tasks: dict[str, TaskSpec] = {}
-    for key, task_id, config_json in _iter_verified_rows(store, source):
-        if wanted is not None and key not in wanted:
+    for row in _iter_verified_rows(store, source):
+        if wanted is not None and row.task_key not in wanted:
             continue
-        tasks[key] = _decode_task(source.source_id, task_id, config_json)
+        tasks[row.task_key] = _decode_task(source.source_id, row.task_id, row.config_json)
     return tasks
 
 
@@ -82,8 +95,8 @@ def sample_panel(
     db: DifficultyDb,
     store: ObjectStore,
     *,
-    sample_size: int = 100,
-    seed: int = 0,
+    sample_size: int = DEFAULT_PANEL_SAMPLE_SIZE,
+    seed: int = DEFAULT_PANEL_SEED,
     source_ids: Collection[str] | None = None,
     on_missing: Callable[[SourcePin], None] | None = None,
 ) -> list[Panel]:
@@ -111,8 +124,9 @@ def sample_panel(
             continue
         subsets: dict[str, list[TaskRow]] = defaultdict(list)
         try:
-            for key, task_id, config_json in _iter_verified_rows(store, source):
-                task = _decode_task(source.source_id, task_id, config_json)
+            for row in _iter_verified_rows(store, source):
+                key = row.task_key
+                task = _decode_task(source.source_id, row.task_id, row.config_json)
                 subsets[task_subset(task)].append(TaskRow(key, f"{seed}:{key}", task.tags, task.labels, 0, 0))
         except MissingObjectError as error:
             if on_missing is None:

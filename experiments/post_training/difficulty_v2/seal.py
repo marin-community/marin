@@ -13,7 +13,7 @@ from taskcompendium.identity import canonical_sha256
 from experiments.post_training.atlas_v2.storage import ObjectStore
 from experiments.post_training.difficulty_v2.db import IMPORTS, SEAL_CELLS, SEAL_LOADS, SEALS, DifficultyDb
 from experiments.post_training.difficulty_v2.import_seal import imported_cells
-from experiments.post_training.difficulty_v2.models import SolverConfig
+from experiments.post_training.difficulty_v2.models import DEFAULT_PANEL_SAMPLE_SIZE, DEFAULT_PANEL_SEED, SolverConfig
 from experiments.post_training.difficulty_v2.status import aggregate_cells, snapshot_connection
 
 
@@ -23,11 +23,11 @@ def seal(
     *,
     solvers: Sequence[SolverConfig] = (),
     manifest_root: str,
-    sample_size: int = 100,
-    seed: int = 0,
+    sample_size: int = DEFAULT_PANEL_SAMPLE_SIZE,
+    seed: int = DEFAULT_PANEL_SEED,
     import_snapshot_id: str | None = None,
 ) -> dict[str, Any]:
-    """Publish an immutable manifest and atomically bind its complete cells to the active load.
+    """Publish an immutable manifest and bind its complete cells to an active or frozen scope.
 
     Readers see either the previous seal or all cells of the replacement. Snapshots remain immutable;
     subsequent trial progress produces a new snapshot for the same load. No task or trace objects are read.

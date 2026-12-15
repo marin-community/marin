@@ -16,6 +16,9 @@ from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.task_key import TaskKey, format_task_key, parse_task_key
 
+DEFAULT_PANEL_SAMPLE_SIZE = 100
+DEFAULT_PANEL_SEED = 0
+
 
 class TrialStatus(StrEnum):
     SCORED = "scored"
