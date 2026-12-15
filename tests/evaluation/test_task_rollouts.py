@@ -1600,8 +1600,9 @@ class FlakyProviderFactory(ShellSimMachineFactory):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent_timeout", [None, 0.3, 0.9])
 async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failures(
-    tmp_path, episode_corpus, run_config
+    tmp_path, episode_corpus, run_config, agent_timeout
 ):
     requests = []
 
@@ -1623,6 +1624,7 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
         update={
             "concurrency": 1,
             "source_limit": None,
+            "agent_timeout": agent_timeout,
             "task_machine": machine_runtime(),
             "agent_extra_body": {"chat_template_kwargs": {"enable_thinking": True}},
         }
@@ -1651,7 +1653,10 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
     }
     assert finished["rows.jsonl:0", 0][1]["failure"]["operation"] == "start"
     stalled = finished["rows.jsonl:1", 0][1]
-    assert (stalled["stop_reason"], stalled["limits"]["total_turn_timeout"]) == ("total_turn_timeout", 0.5)
+    assert (stalled["stop_reason"], stalled["limits"]["total_turn_timeout"]) == (
+        "total_turn_timeout",
+        min(agent_timeout or 0.5, 0.5),
+    )
     samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
     assert sorted(sample.grading.score for sample in samples if sample.grading.score is not None) == [0, 1, 1]
     assert {(spec.memory_mb, spec.network) for spec in factory.created} == {(512, NetworkPolicy.DENY)}
@@ -2938,7 +2943,7 @@ async def test_reuse_reads_a_source_saved_before_attempts_recorded_stop_reasons(
     }
 
 
-def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimited():
+def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimited(run_config):
     base_run = RolloutLimits(
         max_turns=1,
         max_total_tokens=None,
@@ -2961,8 +2966,9 @@ def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimite
         ),
     )
     inputs = EpisodeInputs(agent_timeout=3600, verifier_timeout=600)
+    config = run_config.model_copy(update={"limits": base_run})
 
-    resolved = evaluation.episode_limits(base_run, operation, inputs)
+    resolved = evaluation.episode_limits(config, operation, inputs)
     assert resolved.model_turn_timeout == 7200
     assert resolved.total_turn_timeout == 3600
     assert resolved.verifier_timeout == 600
@@ -2972,7 +2978,7 @@ def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimite
         harness=ShellAgent(),
         limits=operation.limits.model_copy(update={"model_turn_timeout": None}),
     )
-    assert evaluation.episode_limits(base_run, unlimited_task, inputs).model_turn_timeout is None
+    assert evaluation.episode_limits(config, unlimited_task, inputs).model_turn_timeout is None
 
 
 class UserTurnTokenizer(CharacterTokenizer):
