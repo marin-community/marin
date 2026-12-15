@@ -210,6 +210,17 @@ SIMPLEQA_AGENT = HarborDataset(
     rule=simpleqa_answer,
     requires_judge=True,
 )
+# This package grades one Python file. Run its verifier bootstrap in a clean
+# container so package manager operations during the episode cannot block tests.
+_PIPELINE_PARALLEL_PACKAGE = ("69e2d3b09a267356049da82f9eef649637da81b96bde2673fa3ec5cb126d9a39",)
+_PIPELINE_PARALLEL_EDITS = (
+    ScopedPackageEdit(
+        "task.toml", "artifacts = []", 'artifacts = ["/app/pipeline_parallel.py"]', packages=_PIPELINE_PARALLEL_PACKAGE
+    ),
+    ScopedPackageEdit(
+        "task.toml", "[verifier]\n", '[verifier]\nenvironment_mode = "separate"\n', packages=_PIPELINE_PARALLEL_PACKAGE
+    ),
+)
 TERMINAL_BENCH_2_1 = HarborDataset(
     recipe="terminal-bench-2.1",
     benchmark="terminal-bench-2.1",
@@ -220,8 +231,9 @@ TERMINAL_BENCH_2_1 = HarborDataset(
         "sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a",
         read=package_rows,
     ),
-    version=VERSION,
+    version="2026.12.13",
     attempt_timeout=TERMINAL_BENCH_ATTEMPT_TIMEOUT,
+    edits=_PIPELINE_PARALLEL_EDITS,
 )
 LONG_MAX_INPUT_TOKENS = 65536
 LONG_MAX_OUTPUT_TOKENS = 16384
