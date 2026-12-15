@@ -19,7 +19,13 @@ from rigging.openbao_secrets import (
     user_owner_for_secret_ref,
     validate_openbao_user_segment,
 )
-from rigging.secrets import COREWEAVE_SECRET_NAMES, validate_secret_name
+from rigging.secrets import (
+    COREWEAVE_KEY_PAIR,
+    COREWEAVE_SECRET_NAMES,
+    CW_KEY_EXPIRATION,
+    CW_SESSION_TOKEN,
+    validate_secret_name,
+)
 from rigging.server_auth import ANONYMOUS_ADMIN, VerifiedIdentity, get_verified_identity, require_identity
 from rigging.timing import Duration, ExponentialBackoff, Timestamp
 from sqlalchemy import Row, bindparam, func, select
@@ -1138,6 +1144,8 @@ def _insert_local_job(
             priority_band=priority_band,
             submitting_user=launch.submitting_user,
         )
+        if launch.job_id.parent and reads.get_job_submitting_user(cur, launch.job_id) != launch.submitting_user:
+            raise ConnectError(Code.ABORTED, "The parent job's submitter changed during admission")
     dependencies.runtime.wake()
 
     with dependencies.db.read_snapshot() as snapshot:
@@ -1175,9 +1183,13 @@ def _provision_storage_credentials(
         dependencies.storage_creds,
         user_id=launch.submitting_user,
     )
-    key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
+    key_id_name, key_secret_name = COREWEAVE_KEY_PAIR
     updated.environment.secrets[key_id_name] = creds.access_key_id
     updated.environment.secrets[key_secret_name] = creds.secret_access_key
+    if creds.expiration:
+        updated.environment.secrets[CW_KEY_EXPIRATION] = creds.expiration
+    if creds.session_token:
+        updated.environment.secrets[CW_SESSION_TOKEN] = creds.session_token
     return updated
 
 
@@ -1209,7 +1221,7 @@ def launch_job(
         if error:
             raise ConnectError(Code.INVALID_ARGUMENT, error)
     if request.environment.secret_refs:
-        if not task_isolation(request.container_profile, request.egress_policy).supports_openbao_secrets:
+        if not task_isolation(request.container_profile, request.egress_policy).reaches_controller:
             raise ConnectError(
                 Code.INVALID_ARGUMENT,
                 "OpenBao secret_refs require a non-SANDBOX profile with CLUSTER or ALLOWLIST egress "
@@ -1281,7 +1293,7 @@ def mint_openbao_token(
     secret_refs = list(env.secret_refs)
     if not secret_refs:
         raise ConnectError(Code.FAILED_PRECONDITION, f"Job {job_id} has no OpenBao secret_refs")
-    if not task_isolation(job.container_profile, job.egress_policy).supports_openbao_secrets:
+    if not task_isolation(job.container_profile, job.egress_policy).reaches_controller:
         raise ConnectError(
             Code.FAILED_PRECONDITION,
             f"Job {job_id} isolation policy does not permit OpenBao secret fetching",

@@ -492,6 +492,7 @@ def test_default_inherit_submissions_and_broker_creds_work_without_bao_token(
             access_key_id="cw-temp-key",
             secret_access_key="cw-temp-secret",
             expiration="2099-01-01T00:00:00Z",
+            session_token="cw-temp-session",
         ),
         plan=SubmitPlan(SubmitDisposition.QUEUE, pinned_peer_id="cw-rno2a"),
     )
@@ -506,9 +507,11 @@ def test_default_inherit_submissions_and_broker_creds_work_without_bao_token(
             _verified_identity.reset(tok)
 
         assert len(queued_requests) == 1
-        key_id_name, key_secret_name = COREWEAVE_SECRET_NAMES
-        assert queued_requests[0].environment.secrets[key_id_name] == "cw-temp-key"
-        assert queued_requests[0].environment.secrets[key_secret_name] == "cw-temp-secret"
+        credentials = queued_requests[0].environment.secrets
+        assert set(credentials) == COREWEAVE_SECRET_NAMES
+        assert credentials["CW_KEY_ID"] == "cw-temp-key"
+        assert credentials["CW_KEY_SECRET"] == "cw-temp-secret"
+        assert credentials["CW_SESSION_TOKEN"] == "cw-temp-session"
         assert list(queued_requests[0].environment.secret_refs) == ["secret/tasks/users/alice@openathena.ai/hf"]
     finally:
         db.close()
@@ -540,10 +543,16 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
 
         # Simulate the task pod's /run/rigging/secrets after fetch-secrets ran.
         secrets_dir = tmp_path / "task-secrets"
+        storage_key = {
+            "CW_KEY_ID": "broker-cw-key",
+            "CW_KEY_SECRET": "broker-cw-secret",
+            "CW_KEY_EXPIRATION": "2099-01-01T00:00:00Z",
+            "CW_SESSION_TOKEN": "broker-session",
+        }
         materialize_secrets_to_dir(
             {"HF_TOKEN": "hf_from_openbao_never_persist", "WANDB_API_KEY": "wandb_from_openbao_never_persist"},
             output_dir=secrets_dir,
-            base_secrets={"CW_KEY_ID": "broker-cw-key", "CW_KEY_SECRET": "broker-cw-secret"},
+            base_secrets=storage_key,
             file_mode=0o440,
         )
         monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets_dir))
@@ -611,7 +620,7 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
         child_env = proto_from_json(child_row.environment_json, job_pb2.EnvironmentConfig)
         assert "HF_TOKEN" not in child_env.secrets
         assert "WANDB_API_KEY" not in child_env.secrets
-        assert child_env.secrets["CW_KEY_ID"] == "broker-cw-key"
+        assert dict(child_env.secrets) == storage_key
         assert list(child_env.secret_refs) == [
             "secret/tasks/users/alice@openathena.ai/hf",
             "secret/tasks/teams/research/wandb",
