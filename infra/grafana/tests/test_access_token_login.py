@@ -68,14 +68,14 @@ def _expected_claims() -> str:
     return result.stdout
 
 
-def _token(key: rsa.RSAPrivateKey, *, audience: str = AUDIENCE) -> str:
+def _token(key: rsa.RSAPrivateKey, *, audience: str = AUDIENCE, team_domain: str = TEAM_DOMAIN) -> str:
     now = int(time.time())
     claims = {
         "aud": [audience],
         "email": EMAIL,
         "exp": now + 600,
         "iat": now,
-        "iss": f"https://{TEAM_DOMAIN}",
+        "iss": f"https://{team_domain}",
         "sub": str(uuid.uuid4()),
         "type": "app",
     }
@@ -145,6 +145,14 @@ def test_request_without_token_gets_no_session(grafana_url: str):
 
 def test_token_for_another_application_gets_no_session(grafana_url: str, signing_key: rsa.RSAPrivateKey):
     token = _token(signing_key, audience="b" * 64)
+
+    response = httpx.get(f"{grafana_url}/api/user", headers={"Cf-Access-Jwt-Assertion": token})
+
+    assert response.status_code == 401
+
+
+def test_token_from_another_team_gets_no_session(grafana_url: str, signing_key: rsa.RSAPrivateKey):
+    token = _token(signing_key, team_domain="another-team.cloudflareaccess.com")
 
     response = httpx.get(f"{grafana_url}/api/user", headers={"Cf-Access-Jwt-Assertion": token})
 
