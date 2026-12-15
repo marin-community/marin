@@ -23,6 +23,7 @@ from verifyit.reasoning_markup import (
 
 from skyrl_train.inference_engines.base import (
     CHOICE_POLICY_STEPS_KEY,
+    SAMPLING_EXTRA_ARGS_KEY,
     SESSION_ID_HEADER,
     ChatContinuation,
     InferenceEngineInput,
@@ -49,6 +50,7 @@ from skyrl_train.rollout_observability import rollout_phase
 
 # The per-turn output limit, as the trainer config (`max_generate_length`) and vLLM (`max_tokens`) spell it. Chat
 # requests carry it only as `max_completion_tokens`, which vLLM prefers over `max_tokens`.
+_VLLM_XARGS_KEY = "vllm_xargs"
 _SAMPLING_OUTPUT_LIMIT_KEYS = ("max_generate_length", "max_tokens")
 _CHAT_SAMPLING_EXCLUSIONS = frozenset({*_SAMPLING_OUTPUT_LIMIT_KEYS, "logprobs", "stop"})
 
@@ -438,8 +440,8 @@ class DirectModelClient:
             }
             body[EXACT_PROMPT_TOKEN_IDS_KEY] = prompt_ids
             # vLLM exposes SamplingParams.extra_args as vllm_xargs on its chat endpoint.
-            if extra_args := body.pop("extra_args", None):
-                body["vllm_xargs"] = {**(body.get("vllm_xargs") or {}), **extra_args}
+            if extra_args := body.pop(SAMPLING_EXTRA_ARGS_KEY, None):
+                body[_VLLM_XARGS_KEY] = {**(body.get(_VLLM_XARGS_KEY) or {}), **extra_args}
             if sampling_params.get("stop") is not None:
                 body["stop"] = sampling_params["stop"]
             if sampling_params.get("logprobs") is not None:

@@ -10,6 +10,7 @@ MessageType = Dict[str, str]
 ConversationType = List[MessageType]
 OnlineEagleResult = Dict[str, Any] | List[Dict[str, Any]]
 SESSION_ID_HEADER = "x-skyrl-session-id"
+SAMPLING_EXTRA_ARGS_KEY = "extra_args"
 
 
 _GROUPED_REQUEST_PREFIX = "skyrl-group-"

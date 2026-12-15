@@ -67,7 +67,12 @@ from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_
 from skyrl_gym.task_records import fold_grades, skipped_grade
 
 from skyrl_train.config.rollout_validation import Refill
-from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
+from skyrl_train.inference_engines.base import (
+    SAMPLING_EXTRA_ARGS_KEY,
+    ChatContinuation,
+    InferenceEngineInterface,
+    InferenceEngineInput,
+)
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.repetition import CHECK_REPETITION
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
@@ -459,8 +464,8 @@ def _task_sampling(
         enabled = RepetitionScope.AGENTIC in scopes
     else:
         enabled = spec.limits.max_turns == 1 and RepetitionScope.SINGLE_TURN in scopes
-    extra = {**(sampling.get("extra_args") or {}), CHECK_REPETITION: int(enabled)}
-    return {**sampling, "extra_args": extra}
+    extra = {**(sampling.get(SAMPLING_EXTRA_ARGS_KEY) or {}), CHECK_REPETITION: int(enabled)}
+    return {**sampling, SAMPLING_EXTRA_ARGS_KEY: extra}
 
 
 class TaskRolloutWorker:
