@@ -13,8 +13,10 @@ wrong answer that earns full reward is also rejected.
 Both run with the grader packages (``GRADER_PACKAGES``), including Marin's repairs to pinned scorers.
 Both also reject a row whose reference names a class that the repaired scorer scores 0, such as an
 ``Integral`` the generator left unevaluated, the ``family_relationships`` in-law and ``aiw``
-colleagues rows, whose references reasoning-gym computes wrongly up to 0.1.25, and a ``knight_swap``
-row whose reference is "No" although the board the question shows has a swap.
+colleagues rows, whose references reasoning-gym computes wrongly up to 0.1.25, a ``knight_swap``
+row whose reference is "No" although the board the question shows has a swap, and the
+``sentence_reordering``, ``power_function`` and ``string_insertion`` rows that
+``entry_reference_defect`` describes.
 """
 
 import json
@@ -308,6 +310,36 @@ def _wrong_reference_defect(task_name: str, metadata: Mapping[str, Any]) -> Impo
     return None
 
 
+def entry_reference_defect(task_name: str, reference: str | None, metadata: Mapping[str, Any]) -> ImportRejection | None:
+    """Reject an entry whose reference, by its own fields, is wrong or is the input the question shows.
+
+    ``sentence_reordering`` orders the shuffled words by each word's first position in the sentence, so a repeated
+    word ends up next to its first occurrence. ``power_function`` prints a negative base without parentheses, so for
+    an even exponent the expression in the question, ``-(b^e)`` by standard precedence, has the opposite sign of the
+    reference ``(-b)^e``. A ``string_insertion`` input that contains none of the five patterns is its own reference,
+    so copying the input earns full reward. Nemotron Ultra rows carry the same fields, and its converter applies
+    these checks too.
+    """
+    if reference is None:
+        return None
+    if task_name == "sentence_reordering":
+        words = reference.split()
+        if len(set(words)) < len(words):
+            return source_defect(
+                "wrong_reference",
+                "The sentence_reordering reference moves each repeated word next to its first occurrence",
+            )
+    if task_name == "power_function" and metadata["base"] < 0 and metadata["exponent"] % 2 == 0:
+        return source_defect(
+            "wrong_reference",
+            f"The question shows {metadata['base']}^{metadata['exponent']} without parentheses, which by standard "
+            "precedence has the opposite sign of the reference",
+        )
+    if task_name == "string_insertion" and reference == metadata["string"]:
+        return source_defect("gold_leak", "The string_insertion reference is the input the question shows")
+    return None
+
+
 def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     try:
         entry = row.data["entry"]
@@ -334,6 +366,8 @@ def convert_generated(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
     if rejection := _task_solving_reference_defect(task_name, entry["answer"]):
         return rejection
     if rejection := _wrong_reference_defect(task_name, entry["metadata"]):
+        return rejection
+    if rejection := entry_reference_defect(task_name, entry["answer"], entry["metadata"]):
         return rejection
     contract = {
         "task": task_name,
@@ -399,6 +433,8 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
     if rejection := _task_solving_reference_defect(dataset, reference):
         return rejection
     if rejection := _wrong_reference_defect(dataset, metadata):
+        return rejection
+    if rejection := entry_reference_defect(dataset, reference, metadata):
         return rejection
     package = verifyit_package(
         ReasoningGymSpec(dataset=dataset),

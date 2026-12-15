@@ -203,6 +203,15 @@ def test_row_whose_reference_is_an_unevaluated_integral_is_rejected(recipe):
         # To make entry 4 impossible, the generator removed the knight move A3-B1 from the board it scores on, but on
         # the squares the question shows, the knights swap in 18 moves.
         ("knight_swap", 4, "No"),
+        # Entry 12's sentence is "The moon is immeasurably ... our communication is fully established."; ordering the
+        # words by their first position moves the second "is" next to the first.
+        (
+            "sentence_reordering",
+            12,
+            "The moon is is immeasurably less distant than Mars, yet with Mars our communication fully established.",
+        ),
+        # Entry 0 asks for -37.5067^4, which is -(37.5067^4) by standard precedence, but the reference is positive.
+        ("power_function", 0, "1978952.7225544918"),
     ],
 )
 def test_row_whose_generator_computes_a_wrong_reference_is_rejected(recipe, task_name, index, answer):
@@ -215,8 +224,30 @@ def test_row_whose_generator_computes_a_wrong_reference_is_rejected(recipe, task
 
 
 @pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
-@pytest.mark.parametrize(("task_name", "index", "answer"), [("family_relationships", 0, "brother"), ("aiw", 2, "6")])
-def test_other_family_relationships_and_aiw_rows_are_kept(recipe, task_name, index, answer):
+def test_string_insertion_row_whose_reference_is_its_input_is_rejected(recipe):
+    # Entry 0's input contains none of the five patterns, so a copy of the input is the reference.
+    row = generated_row("string_insertion", 0)
+    entry = row["entry"]
+    assert entry["answer"] == entry["metadata"]["string"]
+    result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "gold_leak")
+
+
+@pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
+@pytest.mark.parametrize(
+    ("task_name", "index", "answer"),
+    [
+        ("family_relationships", 0, "brother"),
+        ("aiw", 2, "6"),
+        ("sentence_reordering", 0, "The awakening is to take place here in my house."),
+        # Entry 2 asks for -518.129^-1; with an odd exponent both readings of the sign agree.
+        ("power_function", 2, "-0.001930021288134808"),
+        # Entry 50's input ABCCCEEBDEABE contains DEAB, so the reference inserts a D.
+        ("string_insertion", 50, "ABCCCEEBDEABDE"),
+    ],
+)
+def test_other_rows_of_the_checked_families_are_kept(recipe, task_name, index, answer):
     row = generated_row(task_name, index)
     entry = row["entry"]
     assert entry["answer"] == answer

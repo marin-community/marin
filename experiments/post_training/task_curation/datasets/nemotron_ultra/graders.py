@@ -80,6 +80,7 @@ from verifyit.spec import (
 
 from experiments.post_training.glm import GLM_MODEL
 from experiments.post_training.task_curation.datasets.reasoning_gym.answer_format import reasoning_gym_answer_format
+from experiments.post_training.task_curation.datasets.reasoning_gym.tasks import entry_reference_defect
 
 VERIFIER_REVISION = "d8b6e8c163def3660e9d3072c1c174226a1709fa"
 """The NeMo Gym revision whose agents grade the pinned Ultra blends."""
@@ -484,6 +485,8 @@ def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> Normalized
     dataset = metadata.get("source_dataset") if isinstance(metadata, dict) else None
     if not isinstance(dataset, str) or not dataset:
         return source_defect("invalid_reasoning_gym_metadata", "A Reasoning Gym entry must name its source dataset")
+    if defect := entry_reference_defect(dataset, request.contract.get("answer"), metadata):
+        return defect
     normalized = _scored(row, request, REASONING_GYM_GRADE, context)
     task = normalized.task.model_copy(update={"answer_format": reasoning_gym_answer_format(dataset)})
     return replace(normalized, task=task)

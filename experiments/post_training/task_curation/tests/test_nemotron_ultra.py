@@ -250,6 +250,24 @@ def test_reasoning_gym_rejects_confirmed_invalid_tsumego_ground_truth():
 
 
 @pytest.mark.parametrize(
+    ("answer", "metadata", "reason"),
+    [
+        # The input contains none of the five patterns, so the reference is the input the question shows.
+        ("DDACAAABADB", {"source_dataset": "string_insertion", "string": "DDACAAABADB"}, "gold_leak"),
+        # The question shows -316.8012^0, which is -1 by standard precedence.
+        ("1.0", {"source_dataset": "power_function", "base": -316.8012, "exponent": 0}, "wrong_reference"),
+    ],
+)
+def test_reasoning_gym_rejects_rows_whose_reference_is_wrong_or_the_input(answer, metadata, reason):
+    path = "ultra_sft_step3200_reasoning_gym"
+    result = convert_row(
+        RECIPES[pipeline_name("rlvr2", path)], {**COMPONENT_ROWS[path], "answer": answer, "metadata": metadata}
+    )
+    assert isinstance(result, ImportRejection)
+    assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, reason)
+
+
+@pytest.mark.parametrize(
     "task_name",
     ["coin_flip", "complex_arithmetic", "game_of_life_halting", "propositional_logic", "puzzle24"],
 )
