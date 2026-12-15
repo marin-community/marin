@@ -41,9 +41,23 @@ uv run --frozen python -m experiments.post_training.mochi_rl --preset train-long
 Both presets use the [Big Mochi lock](../task_sets/big-mochi.lock.json).
 The locked selection excludes Goedel and held-out Polaris tasks.
 Each update takes six groups from CalibForge, eight from Polaris, five each from calendar,
-IFEval and Reasoning Gym, and three from STEM MCQA. The presets run 120 updates with
-EvalLite before training and every ten updates. A run samples from the pool and covers
-3,840 prompt groups at that schedule.
+IFEval and Reasoning Gym, and three from STEM MCQA. The presets run 200 updates
+with 6,400 prompt groups in total.
+
+EvalLite runs before training and every ten updates. During evaluation the learner
+holds the policy fixed and stops dispatching new training groups. Active training
+requests can finish alongside EvalLite on the same workers. Compare
+`rollout/in_flight_groups_at_eval`, `timing/eval_drain` and total evaluation time
+to check for contention. Set `--set trainer.overlap_eval_with_rollouts=false` to
+drain all training requests first.
+
+Both layouts save a native checkpoint every five updates and at the end. The run
+keeps the two latest complete checkpoints under `checkpoints/` in durable output.
+After the old driver stops, repeat the original launch with the same checkout,
+version, inputs, settings, layout and login. Check that the new attempt loads the
+step in `latest_ckpt_global_step.txt`, restores the rollout ledger and publishes
+that policy version before training. In-flight prompts may regenerate. A normal
+retry needs no `--resume`. HF export stays off.
 
 Set `DAYTONA_RL_API_KEY` for CalibForge and `WANDB_API_KEY` for logging in the
 [job secrets directory](../../../docs/tutorials/installation.md#credentials-for-iris-jobs).

@@ -725,6 +725,14 @@ def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenanc
     trainer = recipe["trainer"]
     generator = recipe["generator"]
     assert trainer["strategy"] == "levanter"
+    assert trainer["max_steps"] == 200
+    assert trainer["resume_mode"] == "latest"
+    assert trainer["overlap_eval_with_rollouts"]
+    callbacks = {callback["type"]: callback for callback in trainer["callbacks"]}
+    assert callbacks["checkpoint"]["save_steps"] == 5
+    assert callbacks["evaluation"]["eval_before_train"]
+    assert callbacks["evaluation"]["eval_steps"] == 10
+    assert "hf_model_save" not in callbacks
     assert trainer["placement"]["policy_num_nodes"] == learner_hosts
     assert generator["num_inference_engines"] == engines
     assert generator["inference_engine_expert_parallel_size"] == 16
@@ -745,3 +753,10 @@ def test_levanter_plans_use_big_mochi_without_goedel(selection, source_provenanc
     (step,) = experiment.runs
     execution = skyrl_execution(step)
     assert execution is not None and "DAYTONA_RL_API_KEY" in execution.required_env_vars
+    assert preset.output_ttl_days is None
+    prefix = artifact_prefix(preset.recipe.layout.cluster)
+    first, retry = [yaml.safe_load(materialized_config(step, prefix).launch_config_yaml) for _ in range(2)]
+    assert first["run"]["attempt_id"] != retry["run"]["attempt_id"]
+    for launch in (first, retry):
+        assert launch["artifacts"]["checkpoint_root"] == f"{step.path(prefix)}/checkpoints"
+        assert launch["artifacts"]["resume_checkpoint_count"] == 2

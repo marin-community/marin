@@ -61,9 +61,15 @@ also covers a single-turn comparison without Daytona.
 uv run python -m experiments.post_training.mochi_rl --preset train-long-levanter --version dev --plan
 ```
 
-Mochi saves no checkpoint or HF export by default. Scheduled evaluation scores the live policy.
-Enable checkpointing if you need to resume. The default Mochi run path is under the cluster's
-`tmp/ttl=3d/` prefix. Set `MARIN_PREFIX` to a durable S3 root for runs that may use the full 96-hour time limit.
+The two Levanter presets run 200 updates and keep the latest two native checkpoints
+in durable run output. They save every five updates and at training end, with HF export
+disabled. To recover after interruption, repeat the same launch from the same checkout
+and login after the previous attempt stops. Keep the layout and settings unchanged.
+
+EvalLite scores the initial policy and every tenth update. Levanter pauses new training
+dispatch and holds the evaluated weights fixed while active rollouts finish alongside
+evaluation. The other presets in the table drain rollouts first and default to temporary
+output without checkpointing or HF export.
 
 Both Mochi layouts restrict NCCL to the `ibp` InfiniBand rails. The long presets evaluate the
 EvalLite active set as `eval_lite_100`.

@@ -100,6 +100,7 @@ def experiment_spec(version: str, mode: Mode, *, top_k: int, workload: Workload)
                 micro_forward_batch_size_per_gpu=plan.micro_train_batch_size_per_gpu,
                 eval_interval=-1,
                 resume_mode="latest" if mode.updates else "none",
+                verify_levanter_continuation=mode is Mode.TRAIN,
                 # Keep one mid-run recovery point and the final checkpoint on the 25-step run.
                 ckpt_interval=(mode.updates + 1) // 2 if mode.updates > 2 else mode.updates,
                 hf_save_interval=-1,

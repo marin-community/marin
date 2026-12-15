@@ -16,7 +16,7 @@ from marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE
 from marinskyrl.resource_locator import join_resource_path
 from marinskyrl.runtime_options import RayTeardownOwner
 from omegaconf import DictConfig, OmegaConf
-from skyrl_train.checkpoint_listing import cleanup_old_checkpoints
+from skyrl_train.checkpoint_listing import cleanup_old_checkpoints, committed_checkpoint_steps
 from skyrl_train.entrypoints.main_base import TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT, BasePPOExp, run_ray_driver
 from skyrl_train.io import io
 from skyrl_train.telemetry import critical_phase
@@ -245,8 +245,17 @@ class MochiTrainer(RayPPOTrainer):
 
     def _cleanup_old_checkpoints(self, step: int) -> None:
         # The native checkpoint is shared S3 storage, so no per-host deletion RPCs are needed.
-        if self.cfg.trainer.max_ckpts_to_keep > 0:
-            cleanup_old_checkpoints(self.cfg.trainer.ckpt_path, self.cfg.trainer.max_ckpts_to_keep, latest_step=step)
+        keep = self.cfg.trainer.max_ckpts_to_keep
+        if keep <= 0:
+            return
+        root = self.cfg.trainer.ckpt_path
+        # A failed upload may leave a newer directory without a rollout ledger.
+        committed = sorted(committed_checkpoint_steps(root, step, strict=True))
+        protected = set(committed[-keep:])
+        if every := self.cfg.trainer.get("checkpoint_keep_every"):
+            protected.update(saved for saved in committed if saved % every == 0)
+        if step in protected:
+            cleanup_old_checkpoints(root, 0, protected, latest_step=step)
 
     async def _teardown_model_workers(self) -> None:
         try:

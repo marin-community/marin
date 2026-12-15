@@ -25,6 +25,7 @@ if importlib.util.find_spec("skyrl_train") is not None:
     import torch
     from omegaconf import open_dict
     from rolloutengine.models import ModelTurn
+    from skyrl_train.config.rollout_validation import BatchPolicy
     from skyrl_train.config.utils import get_default_config
     from skyrl_train.config.worker_environment import configured_ray_worker_environment
     from skyrl_train.dataset.preprocess import convert_prompts_responses_to_batch_tensors
@@ -32,13 +33,16 @@ if importlib.util.find_spec("skyrl_train") is not None:
     from skyrl_train.group_admission import GroupAdvantageInvariant
     from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
     from skyrl_train.inference_engines.vllm.route_capture import response_routes
-    from skyrl_train.rollouts.context import TrainingContextState
+    from skyrl_train.rollouts.buffer import RolloutBufferConfig
+    from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
     from skyrl_train.rollouts.loader import PromptLoaderState
+    from skyrl_train.rollouts.payloads import MemoryPayloads
     from skyrl_train.rollouts.task_projections import WholeTaskProjection
     from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
+    from skyrl_train.rollouts.workers import RolloutWorkerPool, RolloutWorkerResources
     from skyrl_train.training_batch import TrainingInputBatch
     from skyrl_train.trajectory_runners.trajectory_processing import concatenate_trajectory_batches, token_reward_rows
-    from skyrl_train.trajectory_runners.types import TaskRequestBatch
+    from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch
     from taskcompendium.grading_result import GradeResult, Outcome
     from tests.cpu.task_specs import lowered_task, task_input, text_task
 
@@ -445,6 +449,95 @@ def test_full_context_multi_turn_projection_and_training(driver):
     np.testing.assert_array_equal(first.replay_experts[[0, 8192, 106_496, 114_688, 212_992], 0, 0], [1, 0, 2, 0, 3])
     assert (first.score_topk_indices[first.loss_mask == 0] == -1).all()
     assert (first.score_topk_indices[first.loss_mask > 0, 0] == 5).all()
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+def test_evaluation_controls_pending_and_new_training_requests(driver, overlap):
+    async def exercise():
+        cfg = driver.cfg
+        cfg.trainer.overlap_eval_with_rollouts = overlap
+        cfg.trajectory_runner.max_concurrent_tasks = 2
+        driver._inference_policy_step = driver.global_step
+        workers = RolloutWorkerPool(
+            SimpleNamespace(config=cfg),
+            RolloutWorkerResources(1, 1, 1, 30, 0),
+        )
+        started = asyncio.Event()
+        finish = asyncio.Event()
+        phases = []
+
+        async def run(request, observe):
+            phase = request.batch_metadata.training_phase
+            phases.append(phase)
+            if phase == "train":
+                started.set()
+                await finish.wait()
+            return {}, None
+
+        async def session(**kwargs):
+            pass
+
+        workers._actors = [
+            SimpleNamespace(
+                run=SimpleNamespace(remote=run),
+                start_eval_session=SimpleNamespace(remote=session),
+                stop_eval_session=SimpleNamespace(remote=session),
+            )
+        ]
+        driver.eval_trajectory_runner = workers
+        context = TrainingContext(
+            loader=None,
+            config=RolloutBufferConfig(1, 1, 2, BatchPolicy.FULL_BATCH, None, None),
+            buffer=None,
+            content_policy=None,
+            workers=workers,
+            payloads=MemoryPayloads(),
+            samples_per_prompt=1,
+            sampling_params={},
+            rollout_spans=False,
+        )
+        driver.context = context
+        context._failure = asyncio.get_running_loop().create_future()
+        train = TaskRequestBatch((), batch_metadata=BatchMetadata(2, "train"))
+        evaluation = TaskRequestBatch((), batch_metadata=BatchMetadata(3, "eval"))
+        pending = asyncio.create_task(workers.run(train))
+        context._running.add(pending)
+        await started.wait()
+
+        async with asyncio.timeout(5):
+            if not overlap:
+                asyncio.get_running_loop().call_soon(finish.set)
+            failure = "rollout failed" if overlap else "failed grade"
+            with pytest.raises(ValueError, match=failure):
+                async with driver._evaluation_session() as pool:
+                    assert not context._submission_allowed.is_set()
+                    queued = asyncio.create_task(workers.run(train))
+                    await pool.run("held_out", lambda: workers.run(evaluation))
+                    assert phases == ["train", "eval"]
+                    assert pending.done() != overlap
+                    if not overlap:
+                        raise ValueError("failed grade")
+                    context._failure.set_exception(ValueError("rollout failed"))
+            assert context._submission_allowed.is_set()
+            finish.set()
+            await pending
+            await queued
+            assert phases == ["train", "eval", "train"]
+
+    asyncio.run(exercise())
+
+
+def test_incomplete_upload_does_not_displace_a_recoverable_checkpoint(driver, tmp_path):
+    driver.cfg.trainer.ckpt_path = str(tmp_path)
+    driver.cfg.trainer.max_ckpts_to_keep = 2
+    for step in (5, 10, 15, 20):
+        path = tmp_path / f"global_step_{step}"
+        path.mkdir()
+        (path / "trainer_state.pt").touch()
+        if step != 15:
+            (path / "data.pt").touch()
+    driver._cleanup_old_checkpoints(20)
+    assert {path.name for path in tmp_path.glob("global_step_*")} == {"global_step_10", "global_step_20"}
 
 
 def test_checkpoint_publication_couples_native_version_to_rollout_state(tmp_path, monkeypatch):
