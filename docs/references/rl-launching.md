@@ -381,9 +381,14 @@ With rolling quotas, `async/stale_count/<family>/<reason>` counts each attempt t
 rejects as stale, including retries. If the family’s next opening falls after the last
 planned update, the buffer counts the attempt only under `beyond_run`, even if it arrived
 late. Otherwise, `on_arrival` means the group already exceeded the age limit at the latest
-published policy step. `at_next_slot` means the group was within the limit on arrival but
-would be too old by the next opening. For run totals, sum each batch’s counts and include
-the final `rollout_drain` log entry if present.
+published policy step. `at_next_slot` means the group was within the limit at that step
+but would be too old at its family’s next opening. If the trainer has already taken the
+last batch within the group’s age limit, raising the family quota cannot help.
+
+W&B and FineStore batch metrics omit stale rejections after the trainer takes the last
+batch. At shutdown, the trainer logs these counts under `rollout_drain` and sends them
+to training telemetry if enabled. For a run total, sum the batch counts from either
+W&B or FineStore. If the log has a final `rollout_drain` entry, add its counts once.
 
 For Mochi’s `train-long-agentic` preset, [pass a setting](../recipes/rl-experiments.md#change-one-input)
 with `--set trainer.rollout_buffer.batch_policy=rolling`. The runner derives the counts from
