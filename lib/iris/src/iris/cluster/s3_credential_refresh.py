@@ -72,9 +72,10 @@ def refresh(launch: Path, current: Path) -> None:
         remaining = 0
     if remaining > 0:
         _publish(current, payload)
-    # Even tasks that start with an expired key must stagger their requests.
-    first_delay = remaining - _REFRESH_MARGIN - random.uniform(0, _REFRESH_JITTER)
-    time.sleep(first_delay if first_delay > 0 else random.random())
+        time.sleep(max(0, remaining - _REFRESH_MARGIN - random.uniform(0, _REFRESH_JITTER)))
+    else:
+        # Stagger tasks that must obtain a new key before setup.
+        time.sleep(random.random())
 
     startup_deadline = time.monotonic() + _STARTUP_TIMEOUT
     delay = 1
