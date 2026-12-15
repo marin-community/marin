@@ -45,7 +45,7 @@ Because the 758 GB bf16 weights exceed a single 4x GB200 node, K2 Horizon serves
 ## Reasoning & Sampling
 
 - **Thinking-on / agent / Pi:** `reasoning_effort: high` (template default and IFM's reported benchmark setting; standard exploration sampling uses `temperature=1.0`, `top_p=0.95`).
-- **Thinking-off:** `reasoning_effort: high` via `thinking_off_template_kwargs`. Although the template accepts `low` and `medium`, K2 Horizon frequently closes `<ifm|think_faster>` blocks with `</ifm|think>`, which vLLM `0.34.0`'s `k2_horizon` reasoning parser fails to split ([vllm-project/vllm#62743](https://github.com/vllm-project/vllm/issues/62743)), leaking reasoning traces into content (20/30 MRCR items).
+- **Thinking-off:** `reasoning_effort: high` via `thinking_off_template_kwargs`. Although the template accepts `low` and `medium`, K2 Horizon frequently closes `<ifm|think_faster>` blocks with `</ifm|think>`, which vLLM `0.34.0`'s `k2_horizon` reasoning parser fails to split ([vllm-project/vllm#62743](https://github.com/vllm-project/vllm/issues/62743)), leaking reasoning traces into content.
 - **Interleaved thinking:** `interleaved_thinking: true` is enabled for Terminus because resending content-only turns causes K2 to stop reasoning as its history fills with empty think blocks.
 
 ## Known Caveats
