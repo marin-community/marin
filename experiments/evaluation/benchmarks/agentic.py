@@ -23,6 +23,7 @@ from experiments.evaluation.benchmarks.harbor import (
     FULL_CONTEXT_MAX_OUTPUT_TOKENS,
     FULL_CONTEXT_PROTOCOL,
     IMAGE_LOCKS,
+    MINI_SWE_FULL_CONTEXT_PROTOCOL,
     PI_MAX_OUTPUT_TOKENS,
     TMUX_INSTALL,
     HarborDataset,
@@ -716,6 +717,15 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
                 protocol=FULL_CONTEXT_PROTOCOL,
                 job=JobSettings(agent_install=TMUX_INSTALL),
+            )
+            for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
+        ),
+        *(
+            harbor_source(
+                dataset,
+                MiniSweAgent(),
+                max_output_tokens=FULL_CONTEXT_MAX_OUTPUT_TOKENS,
+                protocol=MINI_SWE_FULL_CONTEXT_PROTOCOL,
             )
             for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
         ),
