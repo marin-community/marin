@@ -26,6 +26,7 @@ from cloudflare_access import (  # pyrefly: ignore[missing-import]
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
 )
+from iac.config import load_iris_config
 from iris_hub import (  # pyrefly: ignore[missing-import]
     IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME,
     IRIS_HUB_CONFIGMAP_NAME,
@@ -221,6 +222,12 @@ def test_control_plane_namespaces_labeled_and_default_denied() -> None:
 
 
 def test_openbao_network_policy_only_admits_the_iris_controller_from_the_spoke() -> None:
+    auth = load_iris_config("cw-us-east-02a").auth
+    assert auth is not None
+    broker = auth.storage_credentials_broker
+    assert broker is not None
+    assert broker.openbao_addr == OPENBAO_ACTIVE_SERVICE_URL
+
     policies = build_control_plane_network_policies()[OPENBAO_NAMESPACE]
     by_port = _allowed_ingress_sources_by_port(policies)
 
