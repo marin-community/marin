@@ -29,7 +29,9 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.models import TaskSpec
 
 DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-swe-rebench-v1"
-SEALED_TASKS = "s3://marin-us-east-02a/marin/swe-rebench-v2-1-repaired-release-20261211-v1/2026.12.11.3/final/part-00000.parquet"
+SEALED_TASKS = (
+    "s3://marin-us-east-02a/marin/swe-rebench-v2-1-repaired-release-20261211-v1/2026.12.11.3/final/part-00000.parquet"
+)
 SEALED_TASK_COLUMN = "task_json"
 TASK_COLUMN = "task_spec"
 AUDIT = (
@@ -68,7 +70,8 @@ SWE_REBENCH_DROPS = (
     SweRebenchDrop(
         "swe-rebench-v2-1-repaired-534719458151291354e7a96ff3627ab13f248a2872c02e05bb126a437646e783",
         "data/train-00001-of-00006.parquet:3009",
-        "the grader's stdout overwrites test_output.log, losing the required TestEncode result; the reference scores 0 in all three runs",
+        "the grader's stdout overwrites test_output.log, losing the required TestEncode result; "
+        "the reference scores 0 in all three runs",
         AUDIT,
     ),
     SweRebenchDrop(
@@ -182,13 +185,15 @@ SWE_REBENCH_DROPS = (
     SweRebenchDrop(
         "swe-rebench-v2-1-repaired-fcff0a5b7704d268504d72b7287bf0740dd899208dc5abaa325771c55e5aa58f",
         "data/train-00003-of-00006.parquet:92",
-        "required getEnsAddress/getEnsName/getEnsProfile call a live ENS service; the reference scores 0 in all three runs",
+        "required getEnsAddress/getEnsName/getEnsProfile call a live ENS service; "
+        "the reference scores 0 in all three runs",
         AUDIT,
     ),
     SweRebenchDrop(
         "swe-rebench-v2-1-repaired-b696c8fcf5593ab924401e963c2ad0c15c4888e503a0f6ef135e4a93906b0908",
         "data/train-00003-of-00006.parquet:91",
-        "required getEnsAddress/getEnsName/getEnsProfile call a live ENS service; the reference scores 0 in all three runs",
+        "required getEnsAddress/getEnsName/getEnsProfile call a live ENS service; "
+        "the reference scores 0 in all three runs",
         AUDIT,
     ),
     SweRebenchDrop(
@@ -286,8 +291,7 @@ def main() -> None:
         "builder": str(Path(__file__).relative_to(Path(__file__).resolve().parents[4])),
         "commit": args.commit or _git_commit(),
         "added": [
-            {"task_id": d.task_id, "source_row": d.source_row, "reason": d.reason, "evidence": d.evidence}
-            for d in added
+            {"task_id": d.task_id, "source_row": d.source_row, "reason": d.reason, "evidence": d.evidence} for d in added
         ],
     }
     buffer = io.BytesIO()
