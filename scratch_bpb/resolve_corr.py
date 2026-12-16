@@ -62,6 +62,7 @@ LABEL_OFFSETS = {
     "ext_glm": (8, -12),
     "ext_qwen": (-8, 6),
     "ext_nemotron": (-8, -13),
+    "ext_granite": (-8, 4),
 }
 INK, MUTED, GRID = "#1f1f1e", "#6b6a64", "#e4e3de"
 RESAMPLES = 4000
@@ -113,6 +114,7 @@ def main() -> None:
         ("all scored", used),
         ("without Mochi-SFT", used.drop(index=list(OURS), errors="ignore")),
         ("without our models", used.drop(index=[*OURS, "ext_snowball01"], errors="ignore")),
+        ("without Gemma 4 31B", used.drop(index=["ext_gemma"], errors="ignore")),
     ):
         for scale, y in (
             ("bpb", frame["bpb_tool_args"].to_numpy()),
