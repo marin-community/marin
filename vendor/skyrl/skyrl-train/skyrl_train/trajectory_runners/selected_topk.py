@@ -76,8 +76,13 @@ def collate_response_topk(
 ) -> ResponseTopKBatch:
     """Pad exact candidate IDs and sampler logprobs to [batch, response, K].
 
-    Tool observations occupy response offsets but never contribute candidates.
-    The returned selection mask excludes both observations and response padding.
+    Each response needs [length, K] arrays for IDs and scores. Include rows
+    for masked tool tokens. If rollout_logprobs is present, check the score
+    wherever a candidate matches a sampled token in the loss mask. A shape
+    or score mismatch raises ValueError.
+
+    The output mask selects loss tokens. Outside the mask, IDs (int32 or
+    int64) are -1 and scores (float32) are NaN.
     """
     validate_response_topk(batch, top_k)
     ids = batch["student_topk_indices"]

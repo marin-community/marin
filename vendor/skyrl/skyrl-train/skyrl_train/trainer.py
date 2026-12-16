@@ -2351,7 +2351,7 @@ class RayPPOTrainer:
                 )
                 training_input.metadata["response_length"] = width
                 self.all_metrics["closure/repair_tokens"] = float(repair_mask.sum())
-            training_input["student_topk_indices"] = candidates.long()
+            training_input["student_topk_indices"] = candidates
             training_input["ftpo_chosen_mask"] = chosen
             if ftpo.auxiliary_weight is None:
                 training_input["loss_mask"] = weights

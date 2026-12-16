@@ -54,7 +54,7 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     normalize_trajectory_batches,
     token_reward_rows,
 )
-from skyrl_train.trajectory_runners.selected_topk import align_student_topk
+from skyrl_train.trajectory_runners.selected_topk import align_student_topk, collate_response_topk
 from skyrl_train.trajectory_runners.types import BatchFields, TrajectoryID
 from skyrl_train.utils.importance_ratio_diagnostics import mismatch_ratio_metrics
 from skyrl_train.metric_reduction import WorldReduction
@@ -124,7 +124,9 @@ def test_verified_closure_trainer_preserves_rollouts_and_trains_verified_repairs
     prompt = tokenizer.encode("assistant " + prefix, add_special_tokens=False)
     responses = [tokenizer.encode(text, add_special_tokens=False) for text in (" ]", " ", " ]", " ]")]
     original_responses = deepcopy(responses)
-    candidates = [tokenizer.encode(text, add_special_tokens=False)[0] for text in ("]", "}", "x", "\n")]
+    candidates = np.array(
+        [tokenizer.encode(text, add_special_tokens=False)[0] for text in ("]", "}", "x", "\n")], dtype=np.int32
+    )
     verification = VerificationResult.verified(
         0,
         diagnostics={
@@ -176,6 +178,7 @@ def test_verified_closure_trainer_preserves_rollouts_and_trains_verified_repairs
     assert trajectory["response_ids"] == original_responses
     repaired = batch["sequences"][1][batch["attention_mask"][1].bool()].tolist()
     assert tokenizer.decode(repaired, clean_up_tokenization_spaces=False) == 'assistant [{"a":1 }]'
+    assert batch["student_topk_indices"].dtype == torch.int32
     assert batch["student_topk_indices"][batch["ftpo_chosen_mask"]].tolist() == [candidates[1]]
     assert trainer.all_metrics["ftpo/selected_boundaries"] == 1
 
@@ -593,16 +596,11 @@ def test_fresh_rollout_reports_candidate_validation_failure(scores, reason):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("width", [0, 2])
-async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabled(tmp_path, width, monkeypatch):
-    config = RolloutBufferConfig(5, 5, 1, BatchPolicy.FULL_BATCH, None, None)
-    payloads = ObjectStorePayloads(str(tmp_path))
-    original = RolloutBuffer(config)
-
-    writer = payloads.writer(SimpleNamespace(commit=SimpleNamespace(remote=original.commit)), rollout_policy(None))
-    await original.publish(7)
-    uids = ["missing", "narrow", "duplicate", "mismatched", "matching"]
-    for uid in uids:
+@pytest.mark.parametrize("width", [0, 8], ids=["ppo", "ftpo"])
+async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabled(
+    tmp_path, width, monkeypatch, config
+):
+    def rollout(uid, ids=None, scores=None):
         batch = {
             "prompt_token_ids": [[1]],
             "response_ids": [[2]],
@@ -610,41 +608,62 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
             "rollout_logprobs": [np.array([-0.7])],
             "rewards": [1.0],
         }
-        if uid == "narrow":
-            batch.update(student_topk_indices=[np.array([[2]])], behavior_topk_logprobs=[np.array([[-0.7]])])
-        if uid == "duplicate":
-            batch.update(student_topk_indices=[np.array([[2, 2]])], behavior_topk_logprobs=[np.array([[-0.7, -0.7]])])
-        if uid == "mismatched":
-            batch.update(student_topk_indices=[np.array([[2, 3]])], behavior_topk_logprobs=[np.array([[-1.0, -0.7]])])
-        if uid == "matching":
-            batch.update(student_topk_indices=[np.array([[2, 3]])], behavior_topk_logprobs=[np.array([[-0.7, -1.0]])])
-        await writer.write_rollout(await original.acquire_lease(), RolloutGroup(batch, uid, 7, {"uid": uid}))
+        if ids is not None:
+            batch["student_topk_indices"] = [np.array([ids], dtype=np.int32)]
+            batch["behavior_topk_logprobs"] = [np.array([scores], dtype=np.float32)]
+        return RolloutGroup(batch, uid, 7, {"uid": uid})
+
+    saved_ids = list(range(2, 10))
+    saved_scores = [-0.7, -2, -3, -4, -5, -6, -7, -8]
+    saved_groups = [
+        rollout("missing"),
+        rollout("narrow", [2, 3], [-0.7, -2]),
+        rollout("duplicate", [2, *range(2, 9)], saved_scores),
+        rollout("mismatched", saved_ids, [-1.0, *saved_scores[1:]]),
+        rollout("matching", saved_ids, saved_scores),
+    ]
+    uids = [group.uid for group in saved_groups]
+    original = RolloutBuffer(RolloutBufferConfig(len(uids), len(uids), 1, BatchPolicy.FULL_BATCH, None, None))
+    payloads = ObjectStorePayloads(str(tmp_path))
+    writer = payloads.writer(SimpleNamespace(commit=SimpleNamespace(remote=original.commit)), rollout_policy(None))
+    await original.publish(7)
+    for group in saved_groups:
+        await writer.write_rollout(await original.acquire_lease(), group)
 
     class Prompts(list):
         def uid(self, index):
             return self[index]
 
     # Keep the real loader and buffer. Only replace the Ray actor boundary.
+    restored = None
+
     def local_buffer(config):
         nonlocal restored
         restored = RolloutBuffer(config)
         return SimpleNamespace(
+            commit=SimpleNamespace(remote=restored.commit),
             restore=SimpleNamespace(remote=restored.restore),
             publish=SimpleNamespace(remote=restored.publish),
             admit=SimpleNamespace(remote=restored.admit),
             payload_refs=SimpleNamespace(remote=AsyncMock(side_effect=restored.payload_refs)),
         )
 
-    restored: RolloutBuffer
     monkeypatch.setattr("skyrl_train.rollouts.context.start_rollout_buffer", local_buffer)
-    cfg = get_default_config()
+    cfg = config if width else get_default_config()
+    cfg.trainer.algorithm.off_policy_correction = "none"
+    cfg.trainer.logger = "console"
     cfg.generator.n_samples_per_prompt = 1
     cfg.generator.sampling_params.logprobs = width
     cfg.trainer.train_batch_size = len(uids)
+    cfg.trainer.policy_mini_batch_size = len(uids)
+    cfg.trainer.placement.colocate_all = False
+    cfg.trainer.placement.policy_num_gpus_per_node = 1
+    cfg.trainer.placement.ref_num_gpus_per_node = 1
     cfg.trainer.rollout_buffer.max_staleness_steps = 3
     cfg.trainer.rollout_buffer.dispatch_batches = 1
     cfg.trainer.rollout_buffer.object_store_root = str(tmp_path)
     cfg.trainer.rollout_spans = False
+    validate_cfg(cfg)
     prompts = Prompts([*uids, "in-flight"])
     saved = TrainingContextState(
         PromptLoaderState({"epoch": 0, "position": 0}, [{"uid": "in-flight"}]), original.snapshot().ready, str(tmp_path)
@@ -664,11 +683,24 @@ async def test_resume_regenerates_incompatible_groups_only_when_capture_is_enabl
         assert ("student_topk_indices" in fields) == bool(width)
         assert ("behavior_topk_logprobs" in fields) == bool(width)
 
-    if not width:
-        # Exercise the driver read too. The checkpoint still holds the original payloads.
-        context._failure = asyncio.get_running_loop().create_future()
-        await context.publish(7)
-        groups, _ = await context.next_batch(stall_timeout=5, on_admitted=AsyncMock())
-        batch = concatenate_trajectory_batches([group.trajectory_batch for group in groups])
-        assert len(batch["response_ids"]) == len(uids)
+    context._failure = asyncio.get_running_loop().create_future()
+    await context.publish(7)
+    fresh_ids = [2, *range(10, 17)]
+    fresh_scores = [-0.7, -3, -4, -5, -6, -7, -8, -9]
+    if width:
+        for uid in uids[:-1]:
+            prompt = context.loader.next_prompt(live=retained)
+            assert prompt["uid"] == uid
+            await context._writer.write_rollout(await restored.acquire_lease(), rollout(uid, fresh_ids, fresh_scores))
+
+    groups, _ = await context.next_batch(stall_timeout=5, on_admitted=AsyncMock())
+    batch = concatenate_trajectory_batches([group.trajectory_batch for group in groups])
+    assert sorted(group.uid for group in groups) == sorted(uids)
+    if width:
+        selected = collate_response_topk(batch, (len(uids), 1), width)
+        for row, group in enumerate(groups):
+            ids, scores = (saved_ids, saved_scores) if group.uid == "matching" else (fresh_ids, fresh_scores)
+            assert selected.indices[row, 0].tolist() == ids
+            assert selected.logprobs[row, 0].tolist() == pytest.approx(scores)
+    else:
         assert "student_topk_indices" not in batch and "behavior_topk_logprobs" not in batch
