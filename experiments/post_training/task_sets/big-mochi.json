@@ -73,7 +73,7 @@
     "polaris": 45223,
     "reasoning_gym": 1838,
     "stem_mcqa_rima": 1944,
-    "swe_rebench": 7143,
+    "swe_rebench": 7113,
     "taskforge": 3705
   },
   "held_out_sets": [
