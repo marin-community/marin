@@ -11,10 +11,9 @@ from typing import Any
 
 from finestore.rl.difficulty import DifficultyGap
 from sqlalchemy import and_, case, distinct, func, select
-from sqlalchemy.engine import Connection
 
 from experiments.post_training.atlas_v2.db import TABLES as ATLAS_TABLES
-from experiments.post_training.difficulty_v2.db import PANELS, TRIALS, DifficultyDb
+from experiments.post_training.difficulty_v2.db import PANELS, TRIALS, DifficultyConnection, DifficultyDb
 from experiments.post_training.difficulty_v2.models import (
     DEFAULT_PANEL_SAMPLE_SIZE,
     DEFAULT_PANEL_SEED,
@@ -34,7 +33,7 @@ def parse_since(value: str) -> timedelta:
 
 
 def aggregate_cells(
-    conn: Connection,
+    conn: DifficultyConnection,
     *,
     load_id: str,
     solvers: Sequence[SolverConfig],

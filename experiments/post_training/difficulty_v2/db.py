@@ -3,8 +3,8 @@
 
 """SQLAlchemy transactions over the Atlas database; no object-storage scans."""
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
@@ -32,9 +32,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.postgresql.dml import Insert as PostgresInsert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.dialects.sqlite.dml import Insert as SqliteInsert
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.engine import CursorResult, Dialect, Engine
 from sqlalchemy.schema import CreateTable
-from sqlalchemy.sql.dml import Update
+from sqlalchemy.sql import Executable
 from taskcompendium.task_key import format_task_key, parse_task_key
 
 from experiments.post_training.atlas_v2.db import DIFFICULTY_SEAL_METADATA
@@ -124,21 +124,64 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-class _UpdateResult(Protocol):
+class _SqlMappings(Protocol):
+    def __iter__(self) -> Iterator[Mapping[str, Any]]: ...
+
+    def one(self) -> Mapping[str, Any]: ...
+
+    def all(self) -> Sequence[Mapping[str, Any]]: ...
+
+
+class _SqlScalars(Protocol):
+    def __iter__(self) -> Iterator[Any]: ...
+
+    def all(self) -> Sequence[Any]: ...
+
+
+class _SqlResult(Protocol):
+    rowcount: int
+
+    def mappings(self) -> _SqlMappings: ...
+
+    def scalars(self) -> _SqlScalars: ...
+
+    def scalar_one(self) -> Any: ...
+
+    def scalar_one_or_none(self) -> Any: ...
+
+
+class DifficultyConnection(Protocol):
+    """Statement interface shared by direct SQL and Marina HTTP."""
+
     @property
-    def rowcount(self) -> int: ...
+    def dialect(self) -> Dialect: ...
+
+    def execute(
+        self,
+        statement: Executable,
+        parameters: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
+        /,
+    ) -> CursorResult[Any] | _SqlResult: ...
 
 
-class _LeaseConnection(Protocol):
-    def execute(self, statement: Update, /) -> _UpdateResult: ...
+class _DifficultyEngine(Protocol):
+    def connect(self) -> AbstractContextManager[DifficultyConnection]: ...
+
+    def begin(self) -> AbstractContextManager[DifficultyConnection]: ...
+
+    def dispose(self) -> None: ...
 
 
 class DifficultyDb:
     """Own a Difficulty connection pool using Atlas v2's Core transaction pattern."""
 
     def __init__(self, engine: Engine, *, now: Callable[[], datetime] = utc_now):
-        self.engine = engine
+        self._direct_engine = engine
         self.now = now
+
+    @property
+    def engine(self) -> _DifficultyEngine:
+        return self._direct_engine
 
     @classmethod
     def open(cls, dsn: str) -> "DifficultyDb":
@@ -150,7 +193,7 @@ class DifficultyDb:
 
     def ensure_schema(self) -> None:
         """Create the Difficulty tables and the Atlas preview seal tables."""
-        with self.engine.begin() as conn:
+        with self._direct_engine.begin() as conn:
             METADATA.create_all(conn)
             DIFFICULTY_SEAL_METADATA.create_all(conn)
 
@@ -158,9 +201,9 @@ class DifficultyDb:
         self.engine.dispose()
 
     @contextmanager
-    def snapshot_connection(self) -> Iterator[Connection]:
+    def snapshot_connection(self) -> Iterator[DifficultyConnection]:
         """Open a REPEATABLE READ transaction on PostgreSQL (or a BEGIN transaction on SQLite)."""
-        with self.engine.connect() as conn:
+        with self._direct_engine.connect() as conn:
             if conn.dialect.name == "postgresql":
                 conn = conn.execution_options(isolation_level="REPEATABLE READ")
             if conn.dialect.name == "sqlite":
@@ -174,11 +217,11 @@ class DifficultyDb:
                 conn.rollback()
                 raise
 
-    def active_load(self, conn: Connection) -> str:
+    def active_load(self, conn: DifficultyConnection) -> str:
         current = ATLAS_TABLES["current"]
         return conn.execute(select(current.c.load_id).where(current.c.singleton_id == 1)).scalar_one()
 
-    def sources(self, conn: Connection, load_id: str) -> list[SourcePin]:
+    def sources(self, conn: DifficultyConnection, load_id: str) -> list[SourcePin]:
         table = ATLAS_TABLES["load_sources"]
         rows = conn.execute(select(table).where(table.c.load_id == load_id, table.c.status == "Available")).mappings()
         pins = []
@@ -223,7 +266,7 @@ class DifficultyDb:
         return existing
 
     @staticmethod
-    def conflict_insert(conn: Connection, table: Table) -> PostgresInsert | SqliteInsert:
+    def conflict_insert(conn: DifficultyConnection, table: Table) -> PostgresInsert | SqliteInsert:
         if conn.dialect.name == "postgresql":
             return pg_insert(table)
         if conn.dialect.name == "sqlite":
@@ -281,15 +324,14 @@ class DifficultyDb:
 
     def missing(self, panel: Panel, config: SolverConfig) -> list[tuple[str, int]]:
         with self.engine.connect() as conn:
-            complete = set(
-                conn.execute(
-                    select(TRIALS.c.task_key, TRIALS.c.attempt_idx).where(
-                        TRIALS.c.panel_id == panel.panel_id,
-                        TRIALS.c.solver_id == config.solver_id,
-                        TRIALS.c.status != TrialStatus.INFRA_ERROR.value,
-                    )
-                ).tuples()
-            )
+            rows = conn.execute(
+                select(TRIALS.c.task_key, TRIALS.c.attempt_idx).where(
+                    TRIALS.c.panel_id == panel.panel_id,
+                    TRIALS.c.solver_id == config.solver_id,
+                    TRIALS.c.status != TrialStatus.INFRA_ERROR.value,
+                )
+            ).mappings()
+            complete = {(row["task_key"], row["attempt_idx"]) for row in rows}
         return [
             (format_task_key(key.source_id, key.task_id), attempt)
             for key in panel.task_keys
@@ -307,7 +349,7 @@ class DifficultyDb:
         if trial.task_key not in panel.task_keys:
             raise ValueError("Trial is outside the panel")
 
-    def _renew_lease(self, conn: _LeaseConnection, lease: CellLease, ttl: int) -> None:
+    def _renew_lease(self, conn: DifficultyConnection, lease: CellLease, ttl: int) -> None:
         now = self.now()
         renewed = conn.execute(
             update(LOCKS)

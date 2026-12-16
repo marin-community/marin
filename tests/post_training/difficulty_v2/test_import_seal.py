@@ -104,8 +104,8 @@ def test_import_cli_is_idempotent_and_historical_seal_preserves_outcomes(db, sto
     }
     assert saved["imported_from"]["manifest_sha256"] == digest
     with db.engine.connect() as conn:
-        assert conn.execute(select(SEAL_LOADS.c.load_id)).first() is None
-        assert conn.execute(select(SEALS.c.snapshot_id)).first() is None
+        assert conn.execute(select(SEAL_LOADS.c.load_id)).scalar_one_or_none() is None
+        assert conn.execute(select(SEALS.c.snapshot_id)).scalar_one_or_none() is None
     with pytest.raises(ValueError, match="conflicts"):
         import_seal(db, replace(frozen, manifest_sha256="f" * 64))
 

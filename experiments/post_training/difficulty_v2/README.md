@@ -56,9 +56,8 @@ gate could otherwise decide. Infrastructure interruptions preserve partial
 transcripts and never supply solver rewards. Binary workspace outputs are
 base64-encoded in the immutable trace.
 
-`DifficultyGap` is mandatory for unscored receipts, validated at the Python
-write boundary and by a SQL check containing every enum member name. Free-text
-errors stay in traces. Rewards must be finite and normalized to `[0, 1]`.
+Unscored receipts require a typed `DifficultyGap`. Free-text errors stay in
+traces. Scored rewards must be finite and normalized to `[0, 1]`.
 
 ## Seals and status
 

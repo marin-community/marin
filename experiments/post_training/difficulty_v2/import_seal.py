@@ -17,9 +17,8 @@ from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.cluster_config import data_buckets, get_bucket_location
 from rigging.filesystem.storage_path import StoragePath
 from sqlalchemy import case, func, select
-from sqlalchemy.engine import Connection
 
-from experiments.post_training.difficulty_v2.db import FROZEN_OUTCOMES, IMPORTS, DifficultyDb
+from experiments.post_training.difficulty_v2.db import FROZEN_OUTCOMES, IMPORTS, DifficultyConnection, DifficultyDb
 
 MAX_MANIFEST_BYTES = 1024 * 1024
 ATTEMPTS_FILE = "attempts.jsonl"
@@ -195,7 +194,7 @@ def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
     }
 
 
-def historical_manifest(conn: Connection, snapshot_id: str) -> dict[str, Any]:
+def historical_manifest(conn: DifficultyConnection, snapshot_id: str) -> dict[str, Any]:
     """Summarize the archived scores under their original measurement contexts."""
     receipt = dict(conn.execute(select(IMPORTS).where(IMPORTS.c.snapshot_id == snapshot_id)).mappings().one())
     created_at = receipt["created_at"]
@@ -217,7 +216,7 @@ def historical_manifest(conn: Connection, snapshot_id: str) -> dict[str, Any]:
         .group_by(*identity, outcome.queue_sha256)
         .order_by(*identity, outcome.queue_sha256.nulls_first())
     ).mappings()
-    groups = [{**row, "observed_pass_rate": row["solved_attempts"] / row["scored_attempts"]} for row in rows]
+    groups = [dict(row, observed_pass_rate=row["solved_attempts"] / row["scored_attempts"]) for row in rows]
     if sum(group["scored_attempts"] for group in groups) != receipt["scored_count"]:
         raise ValueError("Historical SQL archive no longer matches its immutable import receipt")
     return {"imported_from": receipt, "groups": groups}

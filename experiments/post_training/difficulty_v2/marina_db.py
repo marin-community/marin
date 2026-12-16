@@ -15,7 +15,7 @@ from sqlalchemy import bindparam, cast, select
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import NoResultFound
-from sqlalchemy.sql import Executable
+from sqlalchemy.sql import Executable, Insert
 
 from experiments.post_training.atlas_v2.models import LockHeldError
 from experiments.post_training.difficulty_v2.db import (
@@ -117,12 +117,6 @@ class _MarinaResult:
             raise NoResultFound(f"Expected at most 1 row, got {len(values)}")
         return values[0]
 
-    def tuples(self) -> list[tuple[Any, ...]]:
-        if not self._rows:
-            return []
-        cols = self._columns or list(self._rows[0])
-        return [tuple(row[col] for col in cols) for row in self._rows]
-
 
 class _MarinaConnection:
     """Minimal SQLAlchemy-compatible Connection over Marina's single-statement HTTP /query API."""
@@ -150,12 +144,14 @@ class _MarinaConnection:
         parameters: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
     ) -> _MarinaResult:
         if isinstance(parameters, Sequence) and not isinstance(parameters, (str, bytes)):
+            if not isinstance(statement, Insert):
+                raise ValueError("Marina bulk execution requires an INSERT statement")
             total_rows = 0
             for start in range(0, len(parameters), _BULK_INSERT_CHUNK):
                 chunk = list(parameters[start : start + _BULK_INSERT_CHUNK])
                 if not chunk:
                     continue
-                compiled = statement.values(chunk).compile(dialect=_PG_NAMED_DIALECT)  # type: ignore[attr-defined]
+                compiled = statement.values(chunk).compile(dialect=_PG_NAMED_DIALECT)
                 params = {k: _serialize_param(v) for k, v in compiled.params.items()}
                 res = self._query(_normalize_pg_casts(str(compiled)), params)
                 total_rows += int(res.get("row_count", 0))
@@ -200,16 +196,16 @@ def parse_marina_dsn(dsn: str) -> tuple[str, str | None]:
 
 
 class MarinaDifficultyDb(DifficultyDb):
-    """DifficultyDb backed by Marina's single-statement HTTP ``/a/<applet_id>/query`` API.
-
-    Avoids multi-statement transactions and ``RETURNING`` clauses so Iris workers can write
-    directly to live Atlas Postgres using Marina's existing authentication.
-    """
+    """Open a Difficulty database via Marina's authenticated single-statement SQL API."""
 
     def __init__(self, query: MarinaQuery, *, now: Callable[[], datetime] = utc_now) -> None:
         self._query = query
-        self.engine: Any = _MarinaEngine(query)
+        self._engine = _MarinaEngine(query)
         self.now = now
+
+    @property
+    def engine(self) -> _MarinaEngine:
+        return self._engine
 
     @classmethod
     def open(cls, dsn: str) -> "MarinaDifficultyDb":
@@ -220,7 +216,7 @@ class MarinaDifficultyDb(DifficultyDb):
         return cls(applet_query(service_url or DEFAULT_MARINA_URL, applet_id))
 
     @contextmanager
-    def snapshot_connection(self) -> Iterator[Any]:
+    def snapshot_connection(self) -> Iterator[_MarinaConnection]:
         """Yield a per-statement Marina connection (no multi-statement snapshot isolation)."""
         with self.engine.connect() as conn:
             yield conn
