@@ -248,6 +248,7 @@ def convert_environment(env: EnvironmentConfig | None, device: DeviceConfig | No
         pip_packages=list(env.pip_packages) if env is not None else [],
         env_vars=env_vars,
         secrets=dict(env.secrets) if env is not None else {},
+        secret_refs=list(env.secret_refs) if env is not None else [],
         secret_behavior=env.secret_behavior if env is not None else SecretBehavior.INHERIT,
         extras=list(env.extras) if env is not None else [],
         setup_scripts=list(env.setup_scripts) if env is not None and env.setup_scripts is not None else None,

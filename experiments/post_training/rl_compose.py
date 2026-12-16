@@ -127,7 +127,7 @@ _DERIVED_RECIPE_KEYS = frozenset(
         "generator.inference_engine_expert_parallel_size",
     }
 )
-RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.trajectory_retention", "generator.run_engines_locally"}
+RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.run_engines_locally"}
 _GATED_KEYS = frozenset(
     {
         "trainer.max_steps",
@@ -320,10 +320,16 @@ def published_model(value: str, *, preset: Preset) -> SkyRLModelSource:
 
 
 def recovery_checkpoint(value: str, *, preset: Preset) -> presets.StoredResume:
-    """Pin the newest retained recovery checkpoint and starting model from a stopped run."""
-    name, separator, version = value.rpartition("@")
+    """Pin a retained recovery checkpoint and the starting model from a stopped run."""
+    name, separator, version_and_step = value.rpartition("@")
+    version, step_separator, step_text = version_and_step.partition(":")
     if not name or not separator or is_mutable_version(version):
-        raise click.BadParameter("use NAME@VERSION with an immutable run version")
+        raise click.BadParameter("use NAME@VERSION[:STEP] with an immutable run version")
+    requested_step = None
+    if step_separator:
+        if not step_text.isascii() or not step_text.isdecimal() or int(step_text) <= 0:
+            raise click.BadParameter("--resume STEP must be a positive integer")
+        requested_step = int(step_text)
     try:
         validate_path_segment("name", name)
         validate_path_segment("version", version)
@@ -333,14 +339,20 @@ def recovery_checkpoint(value: str, *, preset: Preset) -> presets.StoredResume:
     try:
         config = read_skyrl_launch_config(output)
         root = StoragePath(config["artifacts"]["checkpoint_root"])
-        step = int((root / "latest_ckpt_global_step.txt").read_text().strip())
+        latest_step = int((root / "latest_ckpt_global_step.txt").read_text().strip())
+        step = latest_step if requested_step is None else requested_step
         checkpoint = root / f"global_step_{step}"
-        committed = step > 0 and (checkpoint / "trainer_state.pt").exists()
+        committed = (
+            0 < step <= latest_step
+            and (checkpoint / "trainer_state.pt").exists()
+            and (requested_step is None or (checkpoint / "data.pt").exists())
+        )
     except (FileNotFoundError, KeyError, ValueError):
         committed = False
     if not committed:
+        reference = f"{name}@{version}:{requested_step}" if requested_step is not None else f"{name}@{version}"
         raise click.BadParameter(
-            f"no committed native checkpoint for {name}@{version}. "
+            f"no committed native checkpoint for {reference}. "
             "Checkpoint availability follows the source run's retention period."
         )
     recorded = config.get("inputs", {}).get("model")
@@ -553,21 +565,20 @@ def run_spec(
     init: SkyRLModelSource | None = None,
     resume: presets.StoredResume | None = None,
     settings: tuple[str, ...] = (),
-    model_name: str | None = None,
+    model_family: str | None = None,
 ) -> SkyRLSpec:
     """Build the complete default recipe with explicit candidate inputs and settings."""
     model = (resume.model if resume is not None else None) or init or preset.model
     config = _training_config(preset, settings, model)
-    if config.environment.env_class != "preference_pair" or config.trainer.evaluation_runner != "training":
-        workers = config.trajectory_runner.rollout_workers
-        required_cpus = workers.num_workers * workers.cpus_per_worker
-        driver_cpus = preset.recipe.layout.host_cpu
-        if required_cpus > driver_cpus:
-            raise click.BadParameter(
-                f"trajectory_runner.rollout_workers requests {required_cpus} CPUs "
-                f"({workers.num_workers} workers x {workers.cpus_per_worker}); "
-                f"the driver task's Iris CPU request is {driver_cpus}."
-            )
+    workers = config.trajectory_runner.rollout_workers
+    required_cpus = workers.num_workers * workers.cpus_per_worker
+    driver_cpus = preset.recipe.layout.host_cpu
+    if required_cpus > driver_cpus:
+        raise click.BadParameter(
+            f"trajectory_runner.rollout_workers requests {required_cpus} CPUs "
+            f"({workers.num_workers} workers x {workers.cpus_per_worker}); "
+            f"the driver task's Iris CPU request is {driver_cpus}."
+        )
     explicit = override_document(settings)
     authored = config.to_skyrl()
     batch_changes = {
@@ -680,7 +691,7 @@ def run_spec(
         version=RUN_ARTIFACT_VERSION,
         config_yaml=yaml.safe_dump(SkyRLRecipe.from_document(config.to_skyrl()).to_skyrl(), sort_keys=False),
         model=model,
-        model_name=model_name,
+        model_family=model_family,
         train_data=workload.training_data(training_selection),
         validation_data=validation_data,
         evaluation_data=tuple(evaluation_data),

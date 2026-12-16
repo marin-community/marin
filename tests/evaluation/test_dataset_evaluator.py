@@ -13,17 +13,22 @@ from evalrecords.records import (
     CuratedSettings,
     TaskMachineSettings,
 )
+from iris.client.client import JobFailedError, TaskLogEntry
+from iris.cluster.types import JobName
+from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from marin.evaluation.dataset_evaluator import CURATED_IMAGE_BACKENDS, DatasetEvaluator, runtime_config
 from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.evaluation.hardware import Platform
 from marin.evaluation.model_config import AgentConfig, GenerationConfig, ModelConfig, ServeConfig, load_model_config
+from marin.evaluation.runner import EvaluationError
 from marin.evaluation.task_worker import (
     JUDGE_API_KEY,
     JUDGE_ENDPOINT,
 )
 from marin.inference.types import InferenceBackendState
 from openai import OpenAI
+from rigging.timing import Timestamp
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from shellbox.deployment import DAYTONA_EGRESS
 from shellbox.machine import Backend
@@ -182,7 +187,9 @@ def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_f
 
 def test_agent_worker_receives_task_secrets_as_secrets_its_run_may_resolve(created, submitted):
     model = replace(MODEL, serve=ServeConfig(max_model_len=SERVED_CONTEXT))
-    settings = CuratedSettings(task_machine=TaskMachineSettings(backend=Backend.LOCAL))
+    settings = CuratedSettings(
+        task_machine=TaskMachineSettings(backend=Backend.LOCAL), agent_timeout=900, max_attempts=1
+    )
     evaluator = DatasetEvaluator(
         ("s3://corpora/agent",), model, settings, agent=AGENT, task_secrets=("SEC_EDGAR_API_KEY",)
     )
@@ -196,6 +203,7 @@ def test_agent_worker_receives_task_secrets_as_secrets_its_run_may_resolve(creat
 
     _, args, _ = submitted["entrypoint"].resolve()
     assert args[2].task_secrets == ("SEC_EDGAR_API_KEY",)
+    assert (args[2].agent_timeout, args[3]) == (900, 1)
     environment = submitted["environment"]
     assert environment.secrets["SEC_EDGAR_API_KEY"] == "edgar-key"
 
@@ -207,3 +215,31 @@ def test_agent_worker_rejects_a_server_window_other_than_the_planned_one(created
     with pytest.raises(ValueError, match="planned agent window"):
         evaluator(SESSION, "s3://results/agent", {}, backend_state=lambda: InferenceBackendState.READY)
     assert submitted == {}
+
+
+def test_failed_curated_worker_keeps_iris_log_text(created, monkeypatch):
+    job_id = JobName.from_wire("/test/eval")
+
+    def wait(**_kwargs):
+        raise JobFailedError(job_id, SimpleNamespace(state=JobState.FAILED, error_message="worker failed"))
+
+    def logs(**_kwargs):
+        return [TaskLogEntry(Timestamp.now(), job_id.task(0), "stderr", "model turn timed out\n")]
+
+    worker = SimpleNamespace(job_id=job_id, wait=wait, logs=logs)
+    client = SimpleNamespace(submit=lambda **_kwargs: worker)
+    monkeypatch.setattr("marin.evaluation.dataset_evaluator.iris_ctx", lambda: SimpleNamespace(client=client))
+    evaluator = DatasetEvaluator(("s3://corpora/chat",), MODEL, CuratedSettings())
+
+    with pytest.raises(EvaluationError, match="worker failed") as failed:
+        evaluator(SESSION, "s3://results/chat", {}, backend_state=lambda: InferenceBackendState.READY)
+
+    assert failed.value.log_tails == {"eval": ("model turn timed out",)}
+
+
+def test_runs_carry_the_serving_chat_template_override_without_changing_runs_that_have_none(created):
+    template = "{% for message in messages %}{{ message['content'] }}{% endfor %}"
+    model = replace(MODEL, serve=replace(MODEL.serve, chat_template=template))
+
+    assert runtime_config(model, CuratedSettings(), SESSION).model.chat_template == template
+    assert "chat_template" not in runtime_config(MODEL, CuratedSettings(), SESSION).model.model_dump(mode="json")

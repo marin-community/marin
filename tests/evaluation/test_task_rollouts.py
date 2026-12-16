@@ -3,7 +3,9 @@
 
 import asyncio
 import json
+import math
 import os
+import re
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -60,7 +62,7 @@ from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.core import UnsupportedTask
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.shell import ShellHarness
-from rolloutengine.likelihood import VllmLikelihood
+from rolloutengine.likelihood import LikelihoodScore, VllmLikelihood
 from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -92,6 +94,7 @@ from taskcompendium.evaluation.spec import (
     EpisodeLimits,
     EvaluationItem,
     EvaluationProtocol,
+    LikelihoodContext,
     LikelihoodMetric,
     LikelihoodNormalization,
     LikelihoodRequest,
@@ -123,6 +126,9 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, RawRow, SourceRecipe
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import PreTrainedTokenizerFast
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import (
     EmptyOutputPolicy,
@@ -180,6 +186,34 @@ async def test_provider_response_preserves_failures_without_executing_tools(fini
     assert json.loads(turn.text) == {"message": message, "finish_reason": finish_reason}
     assert "tool_calls" not in turn.message
     assert turn.metadata["evaluation_raw_message"] == message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation,graded",
+    [
+        (ChatGeneration(response_selection="final_only"), "Answer"),
+        # Text completions have no reasoning separator; a leading newline is the model's own output.
+        (TextGeneration(), "\n\nAnswer"),
+    ],
+)
+async def test_generation_turn_drops_reasoning_separator_only_for_chat(operation, graded):
+    async def model(request):
+        return ModelTurn(
+            {"role": "assistant", "content": "\n\nAnswer"},
+            prompt_token_ids=(),
+            response_token_ids=(),
+            logprobs=None,
+            stop_reason="stop",
+            text="\n\nAnswer",
+            metadata={},
+            usage=TokenUsage(1, 1),
+        )
+
+    prompt = ({"role": "user", "content": "question"},)
+    turn = await generation_turn(ModelRequest(prompt, {}), model=model, operation=operation)
+    assert turn.text == graded
+    assert turn.metadata["evaluation_raw_message"]["content"] == "\n\nAnswer"
 
 
 @pytest.fixture
@@ -1566,8 +1600,9 @@ class FlakyProviderFactory(ShellSimMachineFactory):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent_timeout", [None, 0.3, 0.9])
 async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failures(
-    tmp_path, episode_corpus, run_config
+    tmp_path, episode_corpus, run_config, agent_timeout
 ):
     requests = []
 
@@ -1589,6 +1624,7 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
         update={
             "concurrency": 1,
             "source_limit": None,
+            "agent_timeout": agent_timeout,
             "task_machine": machine_runtime(),
             "agent_extra_body": {"chat_template_kwargs": {"enable_thinking": True}},
         }
@@ -1617,7 +1653,10 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
     }
     assert finished["rows.jsonl:0", 0][1]["failure"]["operation"] == "start"
     stalled = finished["rows.jsonl:1", 0][1]
-    assert (stalled["stop_reason"], stalled["limits"]["total_turn_timeout"]) == ("total_turn_timeout", 0.5)
+    assert (stalled["stop_reason"], stalled["limits"]["total_turn_timeout"]) == (
+        "total_turn_timeout",
+        min(agent_timeout or 0.5, 0.5),
+    )
     samples = [sample_from_archive_row(row) for row in reader.iter_rows(ARCHIVE_SAMPLES_TABLE)]
     assert sorted(sample.grading.score for sample in samples if sample.grading.score is not None) == [0, 1, 1]
     assert {(spec.memory_mb, spec.network) for spec in factory.created} == {(512, NetworkPolicy.DENY)}
@@ -1816,6 +1855,194 @@ async def test_an_error_in_every_attempt_stops_the_run_after_the_first_repeated_
 
 
 @pytest.mark.asyncio
+async def test_final_pass_seals_partial_archive_within_infra_limit_and_retry_tail_does_not_abort(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, tuple(f"episode/{index}" for index in range(8)), PiAgent())
+    failing = {"episode/6", "episode/7"}
+
+    async def run_pi(context, complete):
+        if context.task.context.events[0].content in failing:
+            raise TypeError("persistent task-specific bug")
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    model, arguments = pi_run(run_pi)
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+
+    # Pass 1 (non-final) still raises even when within budget so retries always run first.
+    with pytest.raises(EvaluationInfrastructureError) as pass1:
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=False, max_infra_failure_fraction=0.25
+        )
+    assert (pass1.value.attempts, pass1.value.failures) == (8, 2)
+    assert not ReadView(output).is_sealed()
+
+    # Under strict 0.0 tolerance, a retry pass whose attempts all fail with one unexpected error still stops early.
+    with pytest.raises(RepeatedAttemptError):
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.0
+        )
+    assert not ReadView(output).is_sealed()
+
+    # With a positive tolerance, the 2-item retry tail does not abort on RepeatedAttemptError,
+    # still rejects when 2/8 (25%) exceeds a 10% cap, and seals once within a 25% cap.
+    with pytest.raises(EvaluationInfrastructureError) as too_tight:
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.10
+        )
+    assert (too_tight.value.attempts, too_tight.value.failures) == (2, 2)
+    assert not ReadView(output).is_sealed()
+
+    await run_evaluation((corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.25)
+    assert ReadView(output).is_sealed()
+    assert sorted(row["outcome"] for row in terminal_attempts(ReadView(output)).values()) == (
+        ["graded"] * 6 + ["infra_error"] * 2
+    )
+
+
+@pytest.mark.asyncio
+async def test_final_pass_rejects_chat_archive_exceeding_infra_limit_and_seals_within_limit(tmp_path, run_config):
+    corpus = publish_policy_corpus(tmp_path, [{"prompt": "p0"}, {"prompt": "p1"}, {"prompt": "p2"}, {"prompt": "p3"}])
+
+    async def flaky_model(request):
+        if request.messages[-1]["content"] == "p3":
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://solver.test/v1/chat/completions"))
+        return ModelTurn({"role": "assistant", "content": r"\boxed{2}"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    config = run_config.model_copy(
+        update={"concurrency": 1, "source_limit": None, "verifier_machine": machine_runtime()}
+    )
+    factory = ShellSimMachineFactory()
+    output = str(tmp_path / "results")
+
+    # 1 of 4 (25%) exceeds 10% cap -> still fails on final pass without sealing.
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation(
+            (corpus,), output, config, flaky_model, factory=factory, final_pass=True, max_infra_failure_fraction=0.10
+        )
+    assert not ReadView(output).is_sealed()
+
+    # Same archive with 25% cap seals cleanly on final pass.
+    await run_evaluation(
+        (corpus,), output, config, flaky_model, factory=factory, final_pass=True, max_infra_failure_fraction=0.25
+    )
+    assert ReadView(output).is_sealed()
+    assert sorted(row["outcome"] for row in terminal_attempts(ReadView(output)).values()) == [
+        "graded",
+        "graded",
+        "graded",
+        "infra_error",
+    ]
+
+
+def test_execute_with_retries_retries_before_sealing_admissible_partial_archive(tmp_path, run_config, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    tokenizer_dir = tmp_path / "tokenizer"
+    PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({"<bos>": 0, "<eos>": 1, "a": 2}, unk_token="<eos>")),
+        bos_token="<bos>",
+        eos_token="<eos>",
+        chat_template="{% for message in messages %}{{ message['content'] }}{% endfor %}",
+    ).save_pretrained(tokenizer_dir)
+    corpus = publish_colors_corpus(
+        tmp_path,
+        "retry-seal",
+        questions=("p0", "p1", "p2", "p3"),
+        trials=TrialPolicy(count=1, seed=None),
+    )
+
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            prompt = body["messages"][-1]["content"]
+            requests.append(prompt)
+            choices = (
+                []
+                if prompt == "p3"
+                else [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}]
+            )
+            payload = json.dumps(
+                {
+                    "id": f"resp-{len(requests)}",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "fixture",
+                    "choices": choices,
+                    "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(task_worker.time, "sleep", sleeps.append)
+    config = run_config.model_copy(
+        update={
+            "concurrency": 1,
+            "source_limit": None,
+            "deployment": ShellboxConfig(order=(Backend.SHELLSIM,)),
+            "model": run_config.model.model_copy(update={"tokenizer": str(tokenizer_dir), "tokenizer_revision": None}),
+        }
+    )
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        endpoint = f"http://127.0.0.1:{server.server_port}/v1"
+
+        sealed_output = str(tmp_path / "sealed")
+        task_worker.execute_with_retries(
+            (corpus,),
+            sealed_output,
+            config,
+            endpoint,
+            "test-key",
+            None,
+            max_attempts=3,
+            max_infra_failure_fraction=0.25,
+        )
+        assert ReadView(sealed_output).is_sealed()
+        assert sleeps == [task_worker.RETRY_WAIT, task_worker.RETRY_WAIT]
+        assert Counter(requests) == {"p0": 1, "p1": 1, "p2": 1, "p3": 3}
+        assert sorted(row["outcome"] for row in terminal_attempts(ReadView(sealed_output)).values()) == [
+            "graded",
+            "graded",
+            "graded",
+            "infra_error",
+        ]
+
+        requests.clear()
+        sleeps.clear()
+        unsealed_output = str(tmp_path / "unsealed")
+        with pytest.raises(EvaluationInfrastructureError):
+            task_worker.execute_with_retries(
+                (corpus,),
+                unsealed_output,
+                config,
+                endpoint,
+                "test-key",
+                None,
+                max_attempts=2,
+                max_infra_failure_fraction=0.10,
+            )
+        assert not ReadView(unsealed_output).is_sealed()
+        assert sleeps == [task_worker.RETRY_WAIT]
+        assert Counter(requests) == {"p0": 1, "p1": 1, "p2": 1, "p3": 2}
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("judge_endpoint", "transient", "wait"),
     [("always-503", 3, "OUTAGE_WAIT"), ("always-400", 0, "RETRY_WAIT"), ("always-408", 0, "RETRY_WAIT")],
@@ -2011,6 +2238,54 @@ async def test_a_separate_grader_gets_the_task_s_resources(tmp_path, run_config)
     ]
 
 
+class LostGraderFactory(ShellSimMachineFactory):
+    """ShellSim machines whose first two grader machines fail to start on the provider's side.
+
+    With one attempt at a time, each episode creates its agent's machine and then its grader's.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    async def create(self, spec):
+        self.calls += 1
+        if self.calls in (2, 4):
+            raise MachineTerminated("Daytona sandbox entered build_failed while starting: context canceled")
+        return await super().create(spec)
+
+
+@pytest.mark.asyncio
+async def test_a_grader_machine_lost_while_starting_is_retried_on_resume(tmp_path, run_config):
+    # Two lost graders: if MachineTerminated were not retryable, the repeated error would stop the run instead.
+    corpus = publish_episodes(
+        tmp_path, ("episode/solve", "episode/solve again"), ShellAgent(), convert=convert_separately_graded_episode_row
+    )
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(
+        update={
+            "source_limit": None,
+            "concurrency": 1,
+            "task_machine": machine_runtime(),
+            "verifier_machine": machine_runtime(),
+        }
+    )
+    arguments = {
+        "factory": LostGraderFactory(),
+        "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
+    }
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert sorted(row["outcome"] for row in finished) == ["graded", "graded", "infra_error", "infra_error"]
+
+
 class FullDiskFactory(ShellSimMachineFactory):
     """ShellSim machines whose first creation finds the disk full."""
 
@@ -2063,10 +2338,13 @@ async def test_a_broken_machine_is_retried_only_when_it_broke_before_the_agent_r
     assert [row["outcome"] for row in finished] == outcomes
 
 
-def rejecting_model(rejected_request, status, command="echo", calls=None):
+def rejecting_model(rejected_request, status, command="echo", calls=None, *, message=None):
     """Answer each episode with a call that runs ``command`` and then a reply; reject the ``rejected_request``-th
     request, counting from 0, with ``status``. Also return the provider's error body."""
-    provider_error = {"message": "Assistant message must have a string or a list of tool calls", "code": status}
+    provider_error = {
+        "message": message or "Assistant message must have a string or a list of tool calls",
+        "code": status,
+    }
 
     async def model(request):
         observations = sum(message["role"] == "tool" for message in request.messages)
@@ -2111,6 +2389,31 @@ async def test_an_episode_whose_later_request_is_rejected_ends_and_is_graded(tmp
     result = json.loads(reader.read_blob(finished["result_blob"]))
     assert (finished["outcome"], result["grade"]["reward"]) == ("graded", score)
     assert result["failure_evidence"] == {"provider_error": provider_error}
+
+
+@pytest.mark.asyncio
+async def test_vllm_serialization_error_disregards_the_grade_of_partial_agent_work(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/rejected",), ShellAgent(), convert=convert_score_file_episode_row)
+    model, provider_error = rejecting_model(
+        1,
+        400,
+        f"echo 1 > {SCORE_PATH}",
+        message="cannot pickle 'pydantic_core._pydantic_core.ValidatorIterator' object",
+    )
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation(
+            (corpus,), output, config, model, factory=ShellSimMachineFactory(), **SHELL_EPISODE_ARGUMENTS
+        )
+
+    reader = ReadView(output)
+    (finished,) = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    raw = json.loads(reader.read_blob(finished["result_blob"]))
+    assert finished["outcome"] == "infra_error"
+    assert raw["grade"]["reward"] is None
+    assert raw["failure_evidence"] == {"provider_error": provider_error}
 
 
 @pytest.mark.asyncio
@@ -2686,3 +2989,230 @@ async def test_reuse_reads_a_source_saved_before_attempts_recorded_stop_reasons(
     assert {(attempt["outcome"], attempt["stop_reason"], raw["grade"]["reward"]) for attempt, raw in evidence} == {
         ("graded", "stop", 1)
     }
+
+
+def test_episode_limits_extends_finite_model_turn_timeout_and_preserves_unlimited(run_config):
+    base_run = RolloutLimits(
+        max_turns=1,
+        max_total_tokens=None,
+        model_turn_timeout=7200,
+        tool_turn_timeout=30,
+        total_turn_timeout=7200,
+        attempt_timeout=7500,
+        verifier_timeout=300,
+        cleanup_timeout=60,
+    )
+    operation = AgentEpisode(
+        harness=ShellAgent(),
+        limits=EpisodeLimits(
+            max_turns=None,
+            max_total_tokens=None,
+            model_turn_timeout=600,
+            total_turn_timeout=None,
+            verifier_timeout=None,
+            attempt_timeout=14400,
+        ),
+    )
+    inputs = EpisodeInputs(agent_timeout=3600, verifier_timeout=600)
+    config = run_config.model_copy(update={"limits": base_run})
+
+    resolved = evaluation.episode_limits(config, operation, inputs)
+    assert resolved.model_turn_timeout == 7200
+    assert resolved.total_turn_timeout == 3600
+    assert resolved.verifier_timeout == 600
+    assert resolved.tool_turn_timeout == 30
+
+    unlimited_task = AgentEpisode(
+        harness=ShellAgent(),
+        limits=operation.limits.model_copy(update={"model_turn_timeout": None}),
+    )
+    assert evaluation.episode_limits(config, unlimited_task, inputs).model_turn_timeout is None
+
+
+class UserTurnTokenizer(CharacterTokenizer):
+    def __init__(self):
+        self.template_kwargs = []
+
+    def encode(self, text, *, add_special_tokens=False):
+        # Like a byte-level BPE vocabulary, a space before a letter joins it as one token, alone or in context.
+        return [ord(piece[-1]) + 1000 if len(piece) == 2 else ord(piece) for piece in re.findall(r" [A-Za-z]|.", text)]
+
+    def apply_chat_template(self, conversation, *, tokenize, add_generation_prompt, **kwargs):
+        assert not tokenize and add_generation_prompt
+        self.template_kwargs.append(kwargs)
+        (message,) = conversation
+        return f"<{message['role']}>{message['content']}<assistant>"
+
+
+@dataclass
+class TableScorer:
+    """Score each rendered (context, continuation) pair from a fixed probability table."""
+
+    probabilities: dict[tuple[str, str], float]
+    calls: list[tuple[str, str]] = field(default_factory=list)
+
+    async def __call__(self, context, continuation, *, seed):
+        self.calls.append((context, continuation))
+        return LikelihoodScore(math.log(self.probabilities[context, continuation]), False, 1)
+
+
+def rotated_choice_item(task):
+    # Two option orders; the first pools the "A" and " A" spellings of option 0.
+    requests = (("x", "A"), ("x", " A"), ("y", "B"), ("x", "B"), ("y", "A"))
+    return EvaluationItem(
+        task_id=task.id,
+        source_row=task.source.row,
+        operation=ChoiceLikelihood(
+            choices=("first", "second"),
+            requests=tuple(LikelihoodRequest(context=context, continuation=letter) for context, letter in requests),
+            gold=(0,),
+            context_format=LikelihoodContext.USER_TURN,
+            terms=(((0, 1), (2,)), ((3,), (4,))),
+        ),
+    )
+
+
+@pytest.fixture
+def rotated_corpus(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "rows.jsonl").write_text(json.dumps({"question": "x"}) + "\n")
+    recipe = SourceRecipe(
+        name="rotated",
+        version="1",
+        source=SourceFiles("rotated", "pinned", ("rows.jsonl",), SourceFormat.JSONL),
+        convert=convert,
+        rubric=None,
+        controls=None,
+        intended_use=IntendedUse.EVAL,
+    )
+    protocol = EvaluationProtocol(
+        benchmark="rotated",
+        version="1",
+        operation="choice_likelihood",
+        sampling=None,
+        trials=TrialPolicy(count=1, seed=None),
+        metrics=(Metric(name="acc", kind=MetricKind.BINARY, higher_is_better=True),),
+        primary_metric="acc",
+        summary=SummaryKind.MEAN,
+        likelihood_metrics=(LikelihoodMetric(name="acc", normalization=LikelihoodNormalization.RAW),),
+    )
+    corpus = str(tmp_path / "corpus")
+    client = LocalClient()
+    try:
+        with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
+            publish_evaluation_corpus(recipe, protocol, rotated_choice_item, context, str(source), corpus)
+    finally:
+        client.shutdown()
+    return corpus
+
+
+async def run_rotated(corpus, output, run_config, tokenizer, scorer, chat_template=None):
+    model = run_config.model.model_copy(update={"chat_template": chat_template})
+    config = run_config.model_copy(update={"chat_template_kwargs": {"enable_thinking": False}, "model": model})
+    async with openai.AsyncOpenAI(api_key="test", base_url="http://fixture.test/v1") as unused:
+        await run_evaluation(
+            (corpus,),
+            output,
+            config,
+            ChatModel(unused, "fixture", 16),
+            tokenizer=tokenizer,
+            likelihood=scorer,
+        )
+
+
+@pytest.mark.asyncio
+async def test_user_turn_choice_terms_score_rendered_contexts_and_record_folded_choices(
+    tmp_path, run_config, rotated_corpus
+):
+    tokenizer = UserTurnTokenizer()
+    scorer = TableScorer(
+        {
+            ("<user>x<assistant>", "A"): 0.2,
+            ("<user>x<assistant>", " A"): 0.1,
+            ("<user>y<assistant>", "B"): 0.3,
+            ("<user>x<assistant>", "B"): 0.4,
+            ("<user>y<assistant>", "A"): 0.2,
+        }
+    )
+    output = str(tmp_path / "results")
+    await run_rotated(rotated_corpus, output, run_config, tokenizer, scorer)
+
+    assert {context for context, _ in scorer.calls} == {"<user>x<assistant>", "<user>y<assistant>"}
+    assert tokenizer.template_kwargs == [{"enable_thinking": False}] * 5
+    (sample,) = [sample_from_archive_row(row) for row in ReadView(output).iter_rows(ARCHIVE_SAMPLES_TABLE)]
+    # Pooling spellings lets option 0 win (0.3 * 0.3 > 0.4 * 0.2); unpooled it would lose (0.2 * 0.3).
+    assert sample.metrics == {"acc": 1}
+    assert sample.model_choice == 0
+    assert [choice.loglikelihood for choice in sample.choices] == pytest.approx([math.log(0.09), math.log(0.08)])
+    assert sample.prompt_text == "<user>x<assistant>"
+
+
+class DummyPrefixTokenizer(UserTurnTokenizer):
+    def encode(self, text, *, add_special_tokens=False):
+        # Like SentencePiece, standalone text gains a dummy-prefix token that the same text after a context lacks.
+        if len(text) == 1 and text.isalpha():
+            return [ord(text) + 2000]
+        return super().encode(text, add_special_tokens=add_special_tokens)
+
+
+class ServedTemplateTokenizer(UserTurnTokenizer):
+    def apply_chat_template(self, conversation, *, tokenize, add_generation_prompt, chat_template=None, **kwargs):
+        assert chat_template is not None
+        (message,) = conversation
+        return chat_template.replace("{content}", message["content"])
+
+
+class SplitSpellingTokenizer(UserTurnTokenizer):
+    def encode(self, text, *, add_special_tokens=False):
+        # Every letter spelling takes two tokens, so no pooled alternative can be scored.
+        return [0, *super().encode(text, add_special_tokens=add_special_tokens)]
+
+
+@pytest.mark.asyncio
+async def test_pooled_terms_without_a_single_token_spelling_are_invalid_and_send_no_requests(
+    tmp_path, run_config, rotated_corpus
+):
+    scorer = TableScorer({})
+    output = str(tmp_path / "results")
+
+    await run_rotated(rotated_corpus, output, run_config, SplitSpellingTokenizer(), scorer)
+
+    assert scorer.calls == []
+    (attempt,) = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert attempt["outcome"] == "invalid_task"
+    assert "encodes as one token" in attempt["error"]
+
+
+@pytest.mark.asyncio
+async def test_pooled_spellings_that_tokenize_differently_in_context_are_invalid(tmp_path, run_config, rotated_corpus):
+    scorer = TableScorer({})
+    output = str(tmp_path / "results")
+
+    await run_rotated(rotated_corpus, output, run_config, DummyPrefixTokenizer(), scorer)
+
+    assert scorer.calls == []
+    (attempt,) = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert attempt["outcome"] == "invalid_task"
+    assert "tokenizes differently after its context" in attempt["error"]
+
+
+@pytest.mark.asyncio
+async def test_user_turns_render_with_the_serving_chat_template_override(tmp_path, run_config, rotated_corpus):
+    contexts = {"x": "[served]x[reply]", "y": "[served]y[reply]"}
+    scorer = TableScorer(
+        {
+            (contexts["x"], "A"): 0.2,
+            (contexts["x"], " A"): 0.1,
+            (contexts["y"], "B"): 0.3,
+            (contexts["x"], "B"): 0.4,
+            (contexts["y"], "A"): 0.2,
+        }
+    )
+    output = str(tmp_path / "results")
+
+    await run_rotated(
+        rotated_corpus, output, run_config, ServedTemplateTokenizer(), scorer, chat_template="[served]{content}[reply]"
+    )
+
+    assert {context for context, _ in scorer.calls} == set(contexts.values())

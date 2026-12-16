@@ -50,7 +50,10 @@ checkpoint root.
 
 Before a large launch, run a smoke through the same strategy, artifact handoffs, and role geometry.
 Confirm the runtime contains the required backend fixes and that host resources, credentials,
-context budget, checkpoint/export policy, and W&B identity are explicit.
+context budget, checkpoint/export policy, and W&B identity are explicit. On CoreWeave Iris, prefer
+OpenBao `--secret-ref` (for example launching under `iris job run --secret-behavior isolate --secret-ref ...`,
+which child RL jobs inherit server-side — see `lib/iris/docs/secrets.md#openbao-secret-references`),
+with local `RIGGING_SECRETS_DIR` as fallback for direct workstation launches.
 
 ## Submit and observe
 

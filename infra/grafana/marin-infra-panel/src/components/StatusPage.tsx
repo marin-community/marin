@@ -2,11 +2,7 @@ import React from 'react';
 import { css } from '@emotion/css';
 import { DataFrame } from '@grafana/data';
 import { useTheme2 } from '@grafana/ui';
-import { frameByRefId, workerRegions } from '../data';
-import { formatBytes } from '../format';
-import { CommitStrip } from './CommitStrip';
-import { NightlyMatrix } from './NightlyMatrix';
-import { PanelMessage } from './PanelMessage';
+import { frameByRefId } from '../data';
 import { WandbChart } from './WandbChart';
 
 interface Props {
@@ -16,25 +12,14 @@ interface Props {
 }
 
 const REF = {
-  nightlies: 'N',
-  builds: 'G',
-  workers: 'W',
   trainLoss: 'T',
   paloma: 'L',
   mfu: 'M',
 } as const;
 
-const STATUS_CARD_CLASS = css`flex:1;`;
-const STATUS_SECTION_CLASS = css`display:flex;flex-direction:column;`;
-
 function one(frames: DataFrame[], refId: string): DataFrame[] {
   const frame = frameByRefId(frames, refId);
   return frame ? [frame] : [];
-}
-
-function formatCores(millicores: number): string {
-  const cores = millicores / 1000;
-  return cores >= 1000 ? `${(cores / 1000).toFixed(1)}k` : Math.round(cores).toString();
 }
 
 function SectionTitle({ children, detail }: { children: React.ReactNode; detail?: string }) {
@@ -47,65 +32,9 @@ function SectionTitle({ children, detail }: { children: React.ReactNode; detail?
   );
 }
 
-function Card({ children, className }: { children: React.ReactNode; className?: string }) {
+function Card({ children }: { children: React.ReactNode }) {
   const theme = useTheme2();
-  return <div className={`${css`border:1px solid ${theme.colors.border.weak};border-radius:7px;background:${theme.colors.background.secondary};padding:14px;box-shadow:0 12px 30px rgba(0,0,0,.10);`} ${className ?? ''}`}>{children}</div>;
-}
-
-function RegionList({ title, rows }: { title: string; rows: Array<{ region: string; value: React.ReactNode }> }) {
-  const theme = useTheme2();
-  return (
-    <div>
-      <div className={css`font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:${theme.colors.text.secondary};margin-bottom:5px;`}>{title}</div>
-      {rows.map((row) => (
-        <div key={row.region} className={css`display:grid;grid-template-columns:1fr auto;gap:12px;padding:6px 0;border-top:1px solid ${theme.colors.border.weak};font-size:14px;`}>
-          <code>{row.region}</code>
-          {row.value}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function WorkerStatus({ frames }: { frames: DataFrame[] }) {
-  const theme = useTheme2();
-  const currentFrame = frameByRefId(frames, REF.workers);
-  const regions = currentFrame ? workerRegions(currentFrame).sort((a, b) => b.healthy - a.healthy) : [];
-  const totals = regions.reduce(
-    (value, region) => ({
-      healthy: value.healthy + region.healthy,
-      cpu: value.cpu + region.cpuMillicores,
-      memory: value.memory + region.memoryBytes,
-      chips: value.chips + region.tpuChips,
-    }),
-    { healthy: 0, cpu: 0, memory: 0, chips: 0 }
-  );
-
-  return (
-    <section className={STATUS_SECTION_CLASS} aria-label="Worker status">
-      <SectionTitle detail="current capacity">Workers</SectionTitle>
-      <Card className={STATUS_CARD_CLASS}>
-        {regions.length === 0 ? (
-          <PanelMessage width={400} height={220}>No worker data</PanelMessage>
-        ) : (
-          <>
-            <div className={css`display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 14px;margin-bottom:14px;`}>
-              <strong className={css`font-size:36px;color:${theme.colors.success.text};`}>{totals.healthy}</strong>
-              <span className={css`color:${theme.colors.text.secondary};font-size:16px;`}>healthy workers</span>
-              <span className={css`color:${theme.colors.text.disabled};`}>·</span>
-              <span><strong>{formatCores(totals.cpu)}</strong> CPU</span>
-              <span><strong>{formatBytes(totals.memory)}</strong> memory</span>
-              <span><strong>{totals.chips}</strong> TPU chips</span>
-            </div>
-            <RegionList
-              title="Availability by region"
-              rows={regions.map((region) => ({ region: region.region, value: <strong>{region.healthy}</strong> }))}
-            />
-          </>
-        )}
-      </Card>
-    </section>
-  );
+  return <div className={css`border:1px solid ${theme.colors.border.weak};border-radius:7px;background:${theme.colors.background.secondary};padding:14px;box-shadow:0 12px 30px rgba(0,0,0,.10);`}>{children}</div>;
 }
 
 export function StatusPage({ frames, width, height }: Props) {
@@ -126,14 +55,6 @@ export function StatusPage({ frames, width, height }: Props) {
       </header>
 
       <div className={css`display:flex;flex-direction:column;gap:20px;`}>
-        <section>
-          <NightlyMatrix frames={one(frames, REF.nightlies)} width={contentWidth} height={260} />
-        </section>
-        <section>
-          <SectionTitle>GitHub status</SectionTitle>
-          <Card><CommitStrip frames={one(frames, REF.builds)} width={contentWidth - 30} height={40} /></Card>
-        </section>
-        <WorkerStatus frames={frames} />
         <section aria-label="Hero run charts">
           <SectionTitle detail="public W&B report · cumulative training tokens">Hero run</SectionTitle>
           <div className={css`display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;@media(max-width:1000px){grid-template-columns:1fr;}`}>
