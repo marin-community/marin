@@ -17,7 +17,7 @@ folders are immutable: the script refuses to write into one that exists.
 Run it on CoreWeave, where the drop lists live, as an Iris CPU job:
 
     python -m experiments.post_training.task_curation.scripts.big_mochi_polaris_drops \
-        --source polaris --base-version 2026.12.14.13213646 --new-version 2026.12.15.2 --write
+        --source polaris --base-version 2026.12.15.2 --new-version 2026.12.17.1 --write
 
 The Polaris list is the default source; `--source stem-mcqa` builds the STEM MCQA list.
 """
@@ -25,12 +25,20 @@ The Polaris list is the default source; `--source stem-mcqa` builds the STEM MCQ
 import argparse
 import io
 import json
-import subprocess
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
+
+from experiments.post_training.task_curation.scripts.big_mochi_drop_list import (
+    TASK_SPEC_COLUMN,
+    ReviewedDrop,
+    add_publication_arguments,
+    publish,
+    task_id,
+)
 
 DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3"
 STEM_MCQA_DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-stem-mcqa-v4"
@@ -46,15 +54,7 @@ ROUND_21 = "https://github.com/marin-community/marin/pull/13234#issuecomment-774
 ROUND_24 = "https://github.com/marin-community/marin/pull/13509#issuecomment-7750581136"
 
 
-@dataclass(frozen=True)
-class ReviewedDrop:
-    task_id: str
-    source_row: str
-    reason: str
-    evidence: str
-
-
-REVIEW_2026_12_16 = ("never-solved answers review, 2026-12-16: tasks no Big Mochi training attempt solved",)
+REVIEW_2026_12_16 = "never-solved answers review, 2026-12-16: tasks no Big Mochi training attempt solved"
 STEM_TASK_PREFIX = "nemotron_ultra_rlvr2_ultra_sft_step3200_stem_mcqa_cot_rima_new-"
 
 REVIEWED_2026_12_16_DROPS = (
@@ -1037,52 +1037,42 @@ class DropSource:
     drops: tuple[ReviewedDrop, ...]
 
 
-SOURCES = {
-    "polaris": DropSource(DROPS_ROOT, POLARIS_RELEASE, POLARIS_DROPS),
-    "stem-mcqa": DropSource(STEM_MCQA_DROPS_ROOT, STEM_MCQA_RELEASE, STEM_MCQA_DROPS),
-}
-
-
-def _task_id(task_spec: str) -> str:
-    return json.loads(task_spec)["id"]
+DEFAULT_SOURCE = "polaris"
+SOURCES = MappingProxyType(
+    {
+        DEFAULT_SOURCE: DropSource(DROPS_ROOT, POLARIS_RELEASE, POLARIS_DROPS),
+        "stem-mcqa": DropSource(STEM_MCQA_DROPS_ROOT, STEM_MCQA_RELEASE, STEM_MCQA_DROPS),
+    }
+)
 
 
 def drop_table(
-    base: pa.Table, release: pa.Table, drops: tuple[ReviewedDrop, ...] = POLARIS_DROPS
+    base: pa.Table, release: pa.Table, drops: tuple[ReviewedDrop, ...]
 ) -> tuple[pa.Table, list[ReviewedDrop]]:
     """Return the base table plus the release spec of each drop it lacks, and those drops."""
-    base_ids = {_task_id(spec) for spec in base.column("task_spec").to_pylist()}
+    base_ids = {task_id(spec) for spec in base.column(TASK_SPEC_COLUMN).to_pylist()}
     specs = dict(zip(release.column("id").to_pylist(), release.column("task_spec").to_pylist(), strict=True))
     added = [drop for drop in drops if drop.task_id not in base_ids]
     for drop in added:
         row = json.loads(specs[drop.task_id])["source"]["row"]
         if row != drop.source_row:
             raise ValueError(f"{drop.task_id} is release row {row}, not {drop.source_row}")
-    new_rows = pa.table({"task_spec": pa.array([specs[drop.task_id] for drop in added], pa.string())})
+    new_rows = pa.table({TASK_SPEC_COLUMN: pa.array([specs[drop.task_id] for drop in added], pa.string())})
     return pa.concat_tables([base, new_rows.cast(base.schema)]), added
-
-
-def _git_commit() -> str:
-    return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--source", default="polaris", choices=sorted(SOURCES))
-    parser.add_argument("--base-version", required=True)
-    parser.add_argument("--new-version", required=True)
-    parser.add_argument("--commit", help="repository commit to record; defaults to `git rev-parse HEAD`")
-    parser.add_argument("--write", action="store_true", help="write the new version; without it, only report")
+    parser.add_argument("--source", default=DEFAULT_SOURCE, choices=sorted(SOURCES))
+    add_publication_arguments(parser, base_version=True)
     args = parser.parse_args()
 
     drop_source = SOURCES[args.source]
     root = StoragePath(drop_source.drops_root)
     base_path = root / args.base_version / "drops.parquet"
     new_dir = root / args.new_version
-    if new_dir.exists():
-        raise FileExistsError(f"{new_dir} already exists")
     base = pq.read_table(io.BytesIO(base_path.read_bytes()))
-    release = pq.read_table(io.BytesIO(StoragePath(drop_source.release).read_bytes()), columns=["id", "task_spec"])
+    release = pq.read_table(io.BytesIO(StoragePath(drop_source.release).read_bytes()), columns=["id", TASK_SPEC_COLUMN])
     table, added = drop_table(base, release, drop_source.drops)
     already = sorted({drop.task_id for drop in drop_source.drops} - {drop.task_id for drop in added})
     print(f"base {base.num_rows} rows, adding {len(added)}, already dropped {len(already)}: {already}")
@@ -1090,22 +1080,21 @@ def main() -> None:
     if not args.write:
         return
 
-    manifest = {
-        "base": str(base_path),
-        "base_rows": base.num_rows,
-        "rows": table.num_rows,
-        "builder": "experiments/post_training/task_curation/scripts/big_mochi_polaris_drops.py",
-        "commit": args.commit or _git_commit(),
-        "already_dropped": already,
-        "added": [
-            {"task_id": d.task_id, "source_row": d.source_row, "reason": d.reason, "evidence": d.evidence} for d in added
-        ],
-    }
-    buffer = io.BytesIO()
-    pq.write_table(table, buffer)
-    (new_dir / "drops.parquet").write_bytes(buffer.getvalue())
-    (new_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    print(f"wrote {new_dir}")
+    publish(
+        root,
+        args.new_version,
+        table,
+        builder="experiments/post_training/task_curation/scripts/big_mochi_polaris_drops.py",
+        source=str(StoragePath(drop_source.drops_root) / args.base_version),
+        added=added,
+        commit=args.commit,
+        extra={
+            "base": str(base_path),
+            "base_rows": base.num_rows,
+            "already_dropped": already,
+            "release": drop_source.release,
+        },
+    )
 
 
 if __name__ == "__main__":

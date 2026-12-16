@@ -6,7 +6,7 @@ import json
 import pytest
 
 from experiments.post_training.task_curation.scripts.big_mochi_if_calendar_drops import (
-    CalendarDrop,
+    ReviewedDrop,
     drop_table,
 )
 
@@ -23,7 +23,10 @@ def test_drop_table_keeps_only_the_drops_in_order():
         "task-a": _record("task-a", "10"),
         "kept": _record("kept", "30"),
     }
-    drops = (CalendarDrop("task-a", "10", "first"), CalendarDrop("task-b", "20", "second"))
+    drops = (
+        ReviewedDrop("task-a", "10", "first", "review"),
+        ReviewedDrop("task-b", "20", "second", "review"),
+    )
 
     table, added = drop_table(records, drops)
 
@@ -34,14 +37,14 @@ def test_drop_table_keeps_only_the_drops_in_order():
 def test_drop_table_refuses_a_moved_source_row():
     records = {"task-a": _record("task-a", "11")}
     with pytest.raises(ValueError, match="source row"):
-        drop_table(records, (CalendarDrop("task-a", "10", "moved"),))
+        drop_table(records, (ReviewedDrop("task-a", "10", "moved", "review"),))
 
 
 def test_drop_table_refuses_a_missing_task():
     with pytest.raises(ValueError, match="not in the calendar source"):
-        drop_table({}, (CalendarDrop("task-a", "10", "missing"),))
+        drop_table({}, (ReviewedDrop("task-a", "10", "missing", "review"),))
 
 
 def test_drop_table_writes_only_the_task_spec_column():
-    table, _ = drop_table({"task-a": _record("task-a", "10")}, (CalendarDrop("task-a", "10", "one"),))
+    table, _ = drop_table({"task-a": _record("task-a", "10")}, (ReviewedDrop("task-a", "10", "one", "review"),))
     assert table.schema.names == ["task_spec"]
