@@ -19,7 +19,6 @@ from finestore.rl.run_records import CheckpointReference
 import torch
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
-from skyrlrecipe.rules import static_preference_pairs_requested
 from ray.util.placement_group import PlacementGroup, placement_group
 from skyrl_train.utils.progress import tqdm
 from transformers import AutoTokenizer
@@ -59,7 +58,7 @@ from skyrl_train.tensor_math import masked_mean
 from skyrl_train.utils.policy_math import compute_approx_kl, normalize_advantages_dict
 from skyrl_train.utils.kl_controllers import get_kl_controller, FixedKLController, AdaptiveKLController
 from skyrl_train.utils.advantage_estimators import compute_advantages_and_returns
-from marinskyrl.runtime_options import PolicyLossType, reference_model_required
+from marinskyrl.runtime_options import reference_model_required
 from marinskyrl.distillation import (
     DistillationObjectiveKind,
     DistillationRewardMode,
@@ -257,9 +256,6 @@ def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None
         return "no provenance"
     if pinned != previous:
         return "data.train_data"
-    pairs = static_preference_pairs_requested(current)
-    if pairs != static_preference_pairs_requested(saved):
-        return "environment.env_class"
     keys = (
         "trainer.seed",
         "data.shuffle",
@@ -275,8 +271,6 @@ def _rollout_data_mismatch(current: DictConfig, saved: DictConfig) -> str | None
         "generator.chat_template_kwargs",
         "environment.task_sessions.task_spec",
     )
-    if pairs:
-        keys += ("data.preference_pair_format", "generator.sampling_params.max_generate_length")
     for key in keys:
         value, earlier = OmegaConf.select(current, key), OmegaConf.select(saved, key)
         if key == "runtime.tokenizer_source" and (not value or not earlier):
@@ -322,7 +316,6 @@ class RayPPOTrainer:
         context: TrainingContext,
         colocate_pg: Optional[PlacementGroup] = None,
         eval_dataset: Optional[PromptDataset] = None,
-        eval_trajectory_runner: TrajectoryRunner | None = None,
         callbacks: Optional[List[TrainerCallback]] = None,
         additional_eval_datasets: Mapping[str, PromptDataset] | None = None,
         ray_teardown_owner: RayTeardownOwner = RayTeardownOwner.TRAINER,
@@ -347,7 +340,6 @@ class RayPPOTrainer:
         self.eval_dataset = eval_dataset
         self.inference_engine_client = inference_engine_client
         self.trajectory_runner = trajectory_runner
-        self.eval_trajectory_runner = eval_trajectory_runner or trajectory_runner
         self.trajectory_selector = trajectory_selector_from_config(cfg)
         self.total_training_steps = None
         self._configure_training_schedule()
@@ -500,7 +492,7 @@ class RayPPOTrainer:
         async with session as pool:
             return await evaluator(
                 eval_dataloader=dataloader,
-                trajectory_runner=self.eval_trajectory_runner,
+                trajectory_runner=self.trajectory_runner,
                 cfg=cfg,
                 global_step=self.global_step,
                 tokenizer=self.tokenizer,
@@ -580,10 +572,9 @@ class RayPPOTrainer:
 
     async def _teardown(self) -> None:
         """Stop rollout workers before tearing down the model workers."""
-        self._guarded_sync(self.inference_engine_client.shutdown_http_endpoint, label="HTTP endpoint shutdown")
+        if self.inference_engine_client is not None:
+            self._guarded_sync(self.inference_engine_client.shutdown_http_endpoint, label="HTTP endpoint shutdown")
         runners = [(self.trajectory_runner, "Trajectory runner shutdown")]
-        if self.eval_trajectory_runner is not self.trajectory_runner:
-            runners.append((self.eval_trajectory_runner, "Evaluation trajectory runner shutdown"))
         shutdowns = [
             self._guarded_async(runner.shutdown(), timeout=_TRAJECTORY_RUNNER_SHUTDOWN_TIMEOUT, label=label)
             for runner, label in runners
@@ -621,7 +612,9 @@ class RayPPOTrainer:
 
         # The cluster owner reaps local inference workers and their weight groups.
         # A remote inference server can outlive the cluster and needs its RPC.
-        if trainer_reaps_model_workers or not self.cfg.generator.run_engines_locally:
+        if self.inference_engine_client is not None and (
+            trainer_reaps_model_workers or not self.cfg.generator.run_engines_locally
+        ):
             await self._guarded_async(
                 self.inference_engine_client.teardown(),
                 timeout=_RESOURCE_SHUTDOWN_TIMEOUT,
@@ -636,7 +629,7 @@ class RayPPOTrainer:
             return
         self._shutdown_started = True
         if self._shutdown_watchdog_timeout is not None:
-            self._start_exit_watchdog(self._shutdown_watchdog_timeout)
+            self.start_exit_watchdog(self._shutdown_watchdog_timeout)
         try:
             await self._drain_checkpoint_upload()
         finally:
@@ -647,9 +640,16 @@ class RayPPOTrainer:
             finally:
                 await self._teardown()
 
-    @staticmethod
-    def _start_exit_watchdog(timeout: int) -> None:
-        """Bound shutdown of the single-use trainer worker, including executor joins."""
+    def stop_exit_watchdog(self) -> None:
+        """Cancel the current process deadline and wait for its timer thread."""
+        if timer := getattr(self, "_exit_watchdog", None):
+            timer.cancel()
+            timer.join()
+            self._exit_watchdog = None
+
+    def start_exit_watchdog(self, timeout: int = 120) -> None:
+        """Replace the process watchdog with a fresh deadline."""
+        self.stop_exit_watchdog()
 
         def _force_exit():
             logger.error(
@@ -657,9 +657,9 @@ class RayPPOTrainer:
             )
             os._exit(1)
 
-        watchdog = threading.Timer(timeout, _force_exit)
-        watchdog.daemon = True
-        watchdog.start()
+        self._exit_watchdog = threading.Timer(timeout, _force_exit)
+        self._exit_watchdog.daemon = True
+        self._exit_watchdog.start()
 
     async def train(self):
         """Run the rollout-buffer training loop, then release every resource it started."""
@@ -673,20 +673,11 @@ class RayPPOTrainer:
             if self._distillation_runtime is not None:
                 await self._distillation_runtime.start()
             await self._startup_trajectory_runner()
-            if self.eval_trajectory_runner is not self.trajectory_runner:
-                await self.eval_trajectory_runner.startup()
             if self._rollout_spans_enabled and telemetry.runtime_status().configured:
-                runners = [self.trajectory_runner]
-                if self.eval_trajectory_runner is not self.trajectory_runner:
-                    runners.append(self.eval_trajectory_runner)
-                readers = [
-                    read
-                    for runner in runners
-                    if isinstance(runner, RolloutWorkerPool)
-                    for read in runner.activity_readers()
-                ]
-                if readers:
-                    response_monitor = asyncio.create_task(monitor_responses(readers))
+                if isinstance(self.trajectory_runner, RolloutWorkerPool):
+                    readers = self.trajectory_runner.activity_readers()
+                    if readers:
+                        response_monitor = asyncio.create_task(monitor_responses(readers))
             await self._train_loop()
         except Exception as error:
             log_exception_as_text(f"Train loop failed at global_step {self.global_step}", error)
@@ -1177,11 +1168,6 @@ class RayPPOTrainer:
         and their requests in flight resume on the new weights.
         """
         if not self._inference_engines_configured():
-            return
-        if self.cfg.trainer.algorithm.policy_loss_type == PolicyLossType.DPO and reason not in (
-            "initial",
-            "evaluation",
-        ):
             return
         timings = self.all_startup_timings if reason == "initial" else self.all_timings
         with Timer("sync_weights", timings) as update_timer:
@@ -1729,7 +1715,7 @@ class RayPPOTrainer:
         try:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
                 await self.context.pause_and_drain()
-            async with evaluation_session(self.eval_trajectory_runner, self.cfg, self.global_step) as pool:
+            async with evaluation_session(self.trajectory_runner, self.cfg, self.global_step) as pool:
                 if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
                     await self._sync_policy_for_rollouts(reason="evaluation")
                 yield pool

@@ -13,9 +13,9 @@
     },
     {
       "format": "task_spec",
-      "rows": 3981,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops/2026.12.11.1/drops.parquet",
-      "version": "2026.12.11.1"
+      "rows": 4749,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops/2026.12.14.5/drops.parquet",
+      "version": "2026.12.14.5"
     },
     {
       "format": "task_spec",
@@ -43,9 +43,9 @@
     },
     {
       "format": "task_spec",
-      "rows": 2686,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3/2026.12.14.13213646/drops.parquet",
-      "version": "2026.12.14.13213646"
+      "rows": 2695,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3/2026.12.15.2/drops.parquet",
+      "version": "2026.12.15.2"
     },
     {
       "format": "task_spec",
@@ -55,12 +55,14 @@
     }
   ],
   "family_limits": {
-    "calibforge": 375,
-    "if_calendar": 313,
-    "ifeval": 313,
+    "calibforge": 250,
+    "if_calendar": 250,
+    "ifeval": 250,
     "polaris": 500,
-    "reasoning_gym": 312,
-    "stem_mcqa_rima": 187
+    "reasoning_gym": 188,
+    "stem_mcqa_rima": 187,
+    "swe_rebench": 250,
+    "taskforge": 125
   },
   "held_out_sets": [
     "eval-lite"
@@ -102,7 +104,11 @@
   "seed": 20261207,
   "sources": {
     "AllenAI:rlvr_ifeval": "ifeval",
+    "Marin:forge-main-20261117": "taskforge",
+    "Marin:forge-main-remainder-20261207": "taskforge",
+    "Marin:taskforge-kimi-rich-20261207": "taskforge",
     "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_stem_mcqa_cot_rima_new": "stem_mcqa_rima",
+    "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124": "swe_rebench",
     "TaskTrove:laion__nemotron-gym-instruction-following-calendar-v3": "if_calendar"
   },
   "validation_per_family": 1

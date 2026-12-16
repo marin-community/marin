@@ -391,11 +391,22 @@ engine = RolloutEngine(machines, {"pi": pi_harness(options, VllmTokenizer(client
 
 The relay moves request fields that are not OpenAI chat parameters, such as `chat_template_kwargs`, into
 `extra_body`. Serve it with `ChatModel` under `TraceMode.MESSAGES`, so that context-length rejections reach Pi as
-`context_length_exceeded` errors. Context-length exits and ordinary errors after a completed turn end the agent
-normally so the engine can grade its work. An ordinary error before the first completed turn fails the attempt with
-Pi's diagnostic. If Pi reports a transport failure, the evaluation can retry the attempt. Signal kills and
-authentication errors fail the attempt. When the relay answered a `/tokenize` request with a 502 response because
-`tokenize` failed, Pi's error exit fails the attempt with the tokenizer's error, which an evaluation retries.
+`context_length_exceeded` errors.
+
+When Pi exits with an error, the harness either grades Pi's work, which counts against the model, or fails the
+attempt as an infrastructure failure, which an evaluation does not score and retries in a later pass:
+
+- Graded: a context-length exit, or an ordinary error after a completed turn. This includes a connection error that
+  only Pi reports, because the model's own commands can cause it.
+- Infrastructure failure: the host failed a `/tokenize` or chat request and no later chat request completed, and the
+  attempt fails with the host's error. This includes a chat request that Pi sent while its previous one still ran,
+  which Pi does when its HTTP client gives up on a slow turn; the recorder refuses it with `OverlappingModelRequest`.
+  Signal kills, authentication errors and a transport failure that Pi reports before its first completed turn are
+  infrastructure failures too.
+- Infrastructure failure of an unexpected kind: another ordinary error before the first completed turn fails the
+  attempt with Pi's diagnostic. An evaluation retries it as well, but stops the run if the first attempts of a pass
+  all fail with it.
+
 The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
 importer lowers from `task.toml`, and configures Pi's MCP extension for them.
 
@@ -679,12 +690,11 @@ task attempt has all of its content or none, and the events table has every task
 written, and `content_rows` how many rows, so a captured event with fewer message rows lost some. A message
 longer than 1 MiB is cut and marked `truncated`.
 
-The messages table repeats content that other stores hold after the fact. The FineStore archive of an evaluation
-has the transcript of each finished attempt, and SkyRL trajectory retention keeps a sample of the trajectories of
-an RL run. This table has the turns of a task attempt while it runs, for every producer, in one place that SQL
-reads across runs. Finelog is telemetry here, and the returned `Rollout` stays the record: a retry can repeat a
-row, so remove duplicates on `(rollout_id, event_index, message_index)`, and rows are lost when the engine's
-event queue or a table's buffer is full, or when the process dies.
+The messages table provides live turns from every producer for SQL queries across runs. FineStore stores completed
+SkyRL rollouts in `rollout_attempts` and `rollout_conversations`.
+The returned `Rollout` stays the record for task attempts. Retries can repeat a Finelog row, so remove duplicates
+on `(rollout_id, event_index, message_index)`. Rows are lost when the engine's event queue or a table's buffer fills
+or when the process dies.
 
 Each table buffers its rows in the process, up to 200,000 rows and 64 MiB of events or 128 MiB of messages by
 the client's size estimate. While Finelog is slow or down, a process with both buffers full held 132 MiB of event

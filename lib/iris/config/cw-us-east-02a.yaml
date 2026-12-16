@@ -100,6 +100,15 @@ auth:
   secret_group_members:
     research:
       - "*@openathena.ai"
+  # The local controller uses its service account token on the Kubernetes auth mount.
+  storage_credentials_broker:
+    openbao_addr: http://openbao-active.openbao.svc.cluster.local:8200
+    k8s_auth_mount: kubernetes
+    k8s_auth_role: iris-spoke-cw-us-east-02a
+    cw_object_endpoint: https://api.coreweave.com
+    cw_org_id: "208261"
+    default_oidc_role: cw-task-user
+    ttl_seconds: 43200
 
 kubernetes_provider:
   namespace: iris
@@ -124,6 +133,12 @@ kubernetes_provider:
       # LOTA resolves to an in-cluster endpoint that FQDN rules do not cover.
       - namespace: cw-object-storage
         labels: {app.kubernetes.io/name: lota}
+      # The local load balancer maps openbao.oa.dev:443 to Traefik's HTTPS port.
+      - namespace: traefik
+        labels:
+          app.kubernetes.io/name: traefik
+          app.kubernetes.io/instance: traefik-traefik
+        tcp_ports: [8443]
   kueue:
     # Pulumi owns the cluster-scoped ClusterQueue and cw-tas ResourceFlavor;
     # Iris reconciles the namespaced LocalQueue bound to it at controller start.

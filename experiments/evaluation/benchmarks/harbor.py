@@ -84,6 +84,8 @@ PI_MAX_OUTPUT_TOKENS = 16384
 """The reply limit Harbor gives Pi when its policy and model state none."""
 FULL_CONTEXT_PROTOCOL = "full-context"
 """Package timeouts and ``FULL_CONTEXT_MAX_OUTPUT_TOKENS`` replies, using the served model's full context window."""
+MINI_SWE_FULL_CONTEXT_PROTOCOL = "mini-swe-agent-full-context"
+"""The ``full-context`` protocol under ``mini-swe-agent`` on datasets whose default ``full-context`` runs Terminus 2."""
 FULL_CONTEXT_MAX_OUTPUT_TOKENS = 32768
 """The reply limit shared by every ``full-context`` agentic protocol."""
 PI_PACKAGE = "@earendil-works/pi-coding-agent"

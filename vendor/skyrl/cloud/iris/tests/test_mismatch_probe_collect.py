@@ -9,7 +9,7 @@ from omegaconf import OmegaConf
 
 from skyrl_train.mismatch_probe.collect import ProbeCollector
 from skyrl_train.mismatch_probe.protocol import request_seed
-from skyrl_train.task_inputs import PreferenceInput, TrajectoryMetadata
+from skyrl_train.task_inputs import TrajectoryMetadata
 
 
 class _PromptDataset(list):
@@ -48,9 +48,10 @@ class _ControlledRunner:
         await self.started.put(sample_id)
         try:
             await completion
-            token = 10 * int(identity.instance_id.removeprefix("prompt-")) + identity.repetition_id + 1
+            prompt = int(identity.instance_id.removeprefix("prompt-"))
+            token = 10 * prompt + identity.repetition_id + 1
             return {
-                "prompt_token_ids": list(request.prompts),
+                "prompt_token_ids": [[100 + prompt]],
                 "response_ids": [[token]],
                 "rewards": [1.0],
                 "loss_masks": [[1]],
@@ -92,7 +93,8 @@ def _trainer(runner, *, runner_limit=8, serving_dp=2, max_num_seqs=1):
     rows = _PromptDataset(
         {
             "uid": f"prompt-{index}",
-            "input": PreferenceInput([100 + index], {}, TrajectoryMetadata(f"prompt-{index}", "math")),
+            # The collector reads only the row's metadata; the runner stands in for generation.
+            "input": SimpleNamespace(metadata=TrajectoryMetadata(f"prompt-{index}", "math")),
         }
         for index in range(2)
     )

@@ -6,8 +6,8 @@
 import asyncio
 import json
 import time
-from collections.abc import Awaitable, Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 
 from loguru import logger
@@ -28,15 +28,65 @@ class Activity:
     oldest_ms: int
 
 
-type Snapshot = dict[str, Activity]
+@dataclass(frozen=True)
+class Snapshot:
+    families: dict[str, Activity]
+    machine_waiting: int
+    machine_in_use: int
+    machine_free: int | None
+    task_waiting: int
+
+
+class SlotActivity:
+    """Count attempts on both sides of a worker semaphore, including during startup."""
+
+    def __init__(self, limit: int | None, clock: Callable[[], float]):
+        self._clock = clock
+        self._limit = limit
+        self._slots = asyncio.Semaphore(limit) if limit is not None else None
+        self.waiting = 0
+        self.in_use = 0
+
+    @property
+    def free(self) -> int | None:
+        # A released slot can already belong to a waiter that has yet to resume.
+        return None if self._limit is None else max(0, self._limit - self.in_use - self.waiting)
+
+    @asynccontextmanager
+    async def hold(self, *, required: bool = True) -> AsyncIterator[float | None]:
+        """Yield the admission delay only when this attempt needs a finite permit."""
+        slots = self._slots
+        if not required or slots is None:
+            yield None
+            return
+        start = self._clock()
+        self.waiting += 1
+        try:
+            await slots.acquire()
+        finally:
+            self.waiting -= 1
+        self.in_use += 1
+        try:
+            yield self._clock() - start
+        finally:
+            self.in_use -= 1
+            slots.release()
 
 
 class ResponseActivity:
     """Track the lifetime of one logical response across all its retries on this event loop."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic):
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        machine_limit: int | None = None,
+        task_limit: int | None = None,
+    ):
         self._clock = clock
         self._active: dict[str, dict[object, float]] = {}
+        self.machines = SlotActivity(machine_limit, clock)
+        self.tasks = SlotActivity(task_limit, clock)
 
     @contextmanager
     def response(self, family: str) -> Iterator[None]:
@@ -56,22 +106,30 @@ class ResponseActivity:
 
     def snapshot(self) -> Snapshot:
         now = self._clock()
-        return {
+        families = {
             family: Activity(len(starts), round(1000 * (now - next(iter(starts.values())))))
             for family, starts in self._active.items()
         }
+        return Snapshot(families, self.machines.waiting, self.machines.in_use, self.machines.free, self.tasks.waiting)
 
 
 def activity_fields(reports: Sequence[Snapshot | None]) -> dict[str, int | str]:
     """Only a complete pool can report idle or a fleet-wide oldest response."""
-    reporting = sum(report is not None for report in reports)
-    fields: dict[str, int | str] = {"workers": len(reports), "reporting": reporting}
-    if reporting != len(reports):
+    complete = [report for report in reports if report is not None]
+    fields: dict[str, int | str] = {"workers": len(reports), "reporting": len(complete)}
+    if len(complete) != len(reports):
         return fields
+    fields["task_waiting"] = sum(r.task_waiting for r in complete)
+    free = [r.machine_free for r in complete if r.machine_free is not None]
+    if free and len(free) == len(complete):
+        fields["machine_free"] = sum(free)
+        fields["machine_in_use"] = sum(r.machine_in_use for r in complete)
+        fields["machine_waiting"] = sum(r.machine_waiting for r in complete)
+        fields["machine_queued_workers"] = sum(r.machine_waiting > 0 for r in complete)
+        fields["machine_max_waiting"] = max(r.machine_waiting for r in complete)
     totals: dict[str, Activity] = {}
-    for report in reports:
-        assert report is not None
-        for family, reading in report.items():
+    for report in complete:
+        for family, reading in report.families.items():
             if family not in totals and len(totals) >= MAX_FAMILIES:
                 family = OTHER
             previous = totals.get(family, Activity(0, 0))
