@@ -43,9 +43,9 @@
     },
     {
       "format": "task_spec",
-      "rows": 2686,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3/2026.12.14.13213646/drops.parquet",
-      "version": "2026.12.14.13213646"
+      "rows": 2695,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3/2026.12.15.2/drops.parquet",
+      "version": "2026.12.15.2"
     },
     {
       "format": "task_spec",
