@@ -114,13 +114,18 @@ def validate_source(
     source = DockerfileSource(source.context.resolve(), source.dockerfile.resolve())
     if source.dockerfile.parent != source.context:
         raise UnsupportedMachineSpec("Daytona requires the Dockerfile at the build context root")
+    validate_dockerfile(source.dockerfile.read_text())
+    return source
+
+
+def validate_dockerfile(contents: str) -> None:
+    """Require a prebuilt image for Dockerfiles that use ADD."""
     if re.search(
         r"^\s*ADD(?:\s|$)",
-        source.dockerfile.read_text(),
+        contents,
         re.IGNORECASE | re.MULTILINE,
     ):
         raise UnsupportedMachineSpec("Daytona Dockerfiles with ADD require a prebuilt registry image")
-    return source
 
 
 def snapshot_resources(*, cpus: int | None, memory_mb: int | None, storage_mb: int | None, gpus: int) -> Resources:

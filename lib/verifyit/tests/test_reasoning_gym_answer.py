@@ -9,6 +9,7 @@ import pytest
 import reasoning_gym
 from verifyit.grade import InvalidTask, Status, main, run, write_reward
 from verifyit.modes import grade_reasoning_gym
+from verifyit.modes.extract import strip_math_delimiters
 from verifyit.spec import ReasoningGymSpec, render_spec
 
 NEEDLE_ENTRY = {
@@ -227,6 +228,37 @@ def test_extracted_candidate_preserves_dataset_partial_credit(dataset, entry, ca
     assert (result.reward, result.status) == (expected, Status.SCORED)
 
 
+@pytest.mark.parametrize(
+    "reply", [r"\(\dfrac{358}{371}\)", r"\[\dfrac{358}{371}\]", r"\(\dfrac{358}{371}\).", r"$\dfrac{358}{371}$"]
+)
+def test_math_delimiters_around_the_whole_answer_are_unwrapped(reply):
+    metadata = {
+        "source_dataset": "fraction_simplification",
+        "numerator": 23628,
+        "denominator": 24486,
+        "simplified_numerator": 358,
+        "simplified_denominator": 371,
+        "style": "latex_dfrac",
+    }
+    entry = {"answer": r"$\dfrac{358}{371}$", "metadata": metadata}
+    spec = ReasoningGymSpec(dataset="fraction_simplification")
+    result = grade_reasoning_gym.grade_reasoning_gym_candidate(spec, entry, reply)
+    assert (result.reward, result.status) == (1.0, Status.SCORED)
+
+
+@pytest.mark.parametrize(("reply", "reward"), [("**3**", 1.0), ("__3__", 1.0), ("**3**.", 1.0), ("**3** or **4**", 0.0)])
+def test_bold_around_the_whole_answer_is_unwrapped(reply, reward):
+    entry = {"answer": "3", "metadata": {"source_dataset": "rectangle_count"}}
+    spec = ReasoningGymSpec(dataset="rectangle_count")
+    result = grade_reasoning_gym.grade_reasoning_gym_candidate(spec, entry, reply)
+    assert (result.reward, result.status) == (reward, Status.SCORED)
+
+
+@pytest.mark.parametrize("text", [r"\(a\) and \(b\)", r"\[a\] \cup \[b\]", "$a$ + $b$"])
+def test_two_math_spans_keep_their_delimiters(text):
+    assert strip_math_delimiters(text) == text
+
+
 @pytest.mark.parametrize("dataset", ["arc_agi", "rearc"])
 def test_arc_grid_scores_after_json_transport(dataset, tests_dir, workspace):
     entry = {
@@ -309,6 +341,13 @@ def test_scorer_failure_clears_reward_files_and_records_infrastructure_error(tes
     assert "KeyError" in verdict["detail"]["error"]
     assert not (logs_dir / "reward.json").exists()
     assert not (logs_dir / "reward.txt").exists()
+
+
+@pytest.mark.parametrize("dataset", ["countdown", "advanced_geometry"])
+@pytest.mark.parametrize("text", ["", "   \n"])
+def test_blank_reply_scores_zero_where_the_scorer_credits_any_reply(dataset, text):
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=42)[0]
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, text) == 0.0
 
 
 @pytest.mark.parametrize("text", [None, "", "   \n"])
@@ -485,6 +524,23 @@ def test_reply_written_as_code_never_runs_in_a_scorer_that_evaluates_text(datase
 def test_answer_of_a_scorer_that_evaluates_text_scores_one(dataset):
     entry = reasoning_gym.create_dataset(dataset, size=1, seed=7)[0]
     assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, entry["answer"]) == 1.0
+
+
+@pytest.mark.parametrize("dataset", ["intermediate_integration", "simple_integration"])
+@pytest.mark.parametrize(
+    "reply", ["Integral({integrand}, {variable})", "Integral({integrand}, ({variable}, 0, {variable}))"]
+)
+def test_integral_of_the_question_left_unevaluated_scores_zero(dataset, reply):
+    entry = reasoning_gym.create_dataset(dataset, size=1, seed=7)[0]
+    restated = reply.format(**entry["metadata"])
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, restated) == 0.0
+
+
+@pytest.mark.parametrize("sympy_class", ["Poly", "PurePoly"])
+def test_product_of_the_question_wrapped_in_a_polynomial_class_scores_zero(sympy_class):
+    entry = reasoning_gym.create_dataset("polynomial_multiplication", size=1, seed=7)[0]
+    wrapped = f"{sympy_class}({entry['metadata']['polynomial_expr']})"
+    assert grade_reasoning_gym.score_reasoning_gym_answer("polynomial_multiplication", entry, wrapped) == 0.0
 
 
 def test_n_queens_board_written_as_a_python_list_keeps_partial_credit():

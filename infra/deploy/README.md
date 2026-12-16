@@ -1,51 +1,53 @@
 # Marin deploy
 
-`marin-deploy` is the operator entry point for application rollouts and rollbacks. Each
-service owns its deployment implementation; this package provides one command tree.
+`marin-deploy` is the operator entry point for CoreWeave service rollouts and
+Finelog rollbacks. Export the CoreWeave S3 Pulumi backend environment,
+`PULUMI_CONFIG_PASSPHRASE`, `KUBECONFIG=~/.kube/coreweave-iris` (and
+`CLOUDFLARE_API_TOKEN` when touching Cloudflare) per
+[CoreWeave operations](../../docs/ops/coreweave-operations.md#2-running-pulumi-against-coreweave-s3)
+before running any rollout.
 
-Pulumi-managed application services use the same rollout interface:
+## Control-plane and CoreWeave services
 
 ```bash
-uv run --all-packages --extra deploy marin-deploy ducky rollout
-uv run --all-packages --extra deploy marin-deploy grafana rollout
-uv run --all-packages --extra deploy marin-deploy loom rollout
-uv run --all-packages --extra deploy marin-deploy marina rollout
-uv run --all-packages --extra deploy marin-deploy xprof rollout
+uv run --all-packages --extra deploy marin-deploy control-plane rollout
+uv run --all-packages --extra deploy marin-deploy loom-cw rollout
+uv run --all-packages --extra deploy marin-deploy openbao-config rollout
 ```
 
 Run these commands from the repository root with the Pulumi CLI installed. Each
-command previews and applies the production stack from its project under `infra/`.
-Pass `--yes` to skip Pulumi confirmation. Services that manage Cloudflare DNS load
-their provider token from Secret Manager.
+command previews and applies the `cw-us-east-02a` stack from its project under
+`infra/`. Pass `--yes` to skip Pulumi confirmation, or repeat
+`--config KEY=VALUE` for a one-off update-time override (applied through a
+temporary copy of the stack config).
 
-Repeat `--config KEY=VALUE` for an update-time configuration override. The command
-applies overrides through a temporary copy of the stack config, so they do not modify
-the checked-in `Pulumi.<stack>.yaml`. `marin-deploy` owns rollouts and rollbacks for
-the registered application projects listed above under `infra/<service>/`. Run Pulumi
-directly for shared infrastructure under `infra/pulumi/`, the bucket project under
-`infra/buckets/`, SaaS resource projects, durable stack configuration, imports, and
-application projects that are not registered here.
+## Finelog rollouts
 
-Changes on `main` deploy automatically through `ops-pulumi-rollout.yaml`. Dispatch
-that workflow to redeploy the current `main` revision with the production identity
-and GitHub-held service secrets. Local commands use operator credentials and
-target the same production stacks. Services other than Marina also permit
-deploying an unmerged checkout.
-
-Marina production updates require a clean checkout at the current remote main;
-use its main-branch workflow for a redeploy and local previews for branch work.
-This also applies to direct `pulumi up` on the `marin-marina` stack. Every Marina
-application uses `marina release` to publish its Postgres package independently;
-a runtime rollout updates the kernel and installed dependencies.
-
-Finelog Kubernetes deployments add revision rollback support:
+Roll the hub (`marin-cw`) before regional senders (`cw-us-east-02a`,
+`cw-rno2a`, `cw-us-east-08a`):
 
 ```bash
-uv run marin-deploy finelog rollout <cluster>
-uv run marin-deploy finelog rollback <cluster>
+uv run --all-packages --extra deploy marin-deploy finelog rollout <cluster>
+uv run --all-packages --extra deploy marin-deploy finelog rollback <cluster>
 ```
 
-Pass `--yes` to skip confirmation. A rollback selects the next older retained
-Kubernetes revision by default; use `--to-revision N` to select an exact revision.
-Finelog status, logs, secret synchronization, and GCE operations remain under
-`uv run finelog deploy`.
+A rollout captures the active Deployment revision, runs `pulumi up` in
+`infra/finelog`, verifies ingest health, and restores the captured ReplicaSet
+on failure. A rollback selects the next older retained Kubernetes revision by
+default; use `--to-revision N` to select an exact revision.
+
+## Other Pulumi projects
+
+Run Pulumi directly (always preview first) for cluster substrate, buckets, and
+SaaS projects:
+
+- `infra/pulumi` — CoreWeave CKS cluster prerequisites (RBAC, NodePools, Kueue, Traefik)
+- `infra/buckets` — shared CoreWeave S3, R2, and Hugging Face buckets
+- `infra/pulumi/github` — GitHub repository policy and Actions secret inventory
+
+Iris controllers follow
+[CoreWeave operations](../../docs/ops/coreweave-operations.md). Grafana is
+turned down (its CoreWeave manifest stays at `infra/grafana/k8s/cw-us-east-02a.yaml`).
+The inactive GCP Pulumi projects (`infra/ducky`, `infra/grafana`, `infra/loom`,
+`infra/marina`, `infra/xprof`, `infra/cloudsql`, `infra/shellsim`) keep their
+state backend disabled (`file:///dev/null/marin-iac-disabled`).

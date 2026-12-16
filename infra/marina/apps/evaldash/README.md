@@ -153,8 +153,18 @@ payload, the trajectory, lives as an archive blob referenced by URI, so paging t
 never materializes it.
 
 The artifact endpoint converts a curated sample's `evaluation-attempt://<blob>` evidence into a
-trajectory. The transcript shows messages in order and can display reasoning, token usage, and stop
-reasons alongside model replies. Nonempty extracted answers and references appear below it.
+trajectory, with reasoning, token usage, and stop reasons alongside model replies. Nonempty
+extracted answers and references appear below it.
+
+A harness records a new conversation each time it opens a model session, and each one restates
+history. The transcript shows every message once. A step that does not follow the one above it
+carries a `context` note saying which step its context resumes from, and a compaction summary names
+the kept steps that were sent after it (`then_sent_again`). A reply the harness ran nothing from is
+marked **Not run** with the harness's error; it is recognised by how the harness's next prompt
+opens, per harness, in `attempt_transcript.REPLY_NOT_RUN`, so a reworded harness prompt needs the
+rule updated. A Terminus 2 reply the harness ran is shown as its analysis, plan, and one
+`bash_command` per command, with the terminal output as the observation. A malformed reply that
+Terminus repaired before running is shown as written. **Raw** on a step shows the recorded text.
 
 The sample and artifact endpoints accept both FineStore format v2 and format v1 during the writer
 rollout. V2 reads are pinned to `HEAD`. V1 reads use `finestore.migrations.LegacyReadView`, which
@@ -284,6 +294,13 @@ benchmark config, evaluator revision, and thinking mode. Results share a row by 
 the selected cohort, including benchmark-specific serving overrides. Each run retains its source
 configuration and digest.
 
+A released eval policy version ([`experiments/evaluation/policy`](../../../../experiments/evaluation/policy/README.md))
+is a verified cohort. Ingest reads self-contained release manifests from `POLICY_RELEASES_PREFIX` into the
+`policy_releases` table (`policy release` pushes the git tag before writing the manifest, so every manifest
+represents a released version). Each released cohort overlays its pinned baseline runs at their manifest scores
+(including runs a patch carries from its base release) and directly verifies post-release runs at the release
+commit against the manifest's frozen evaluation specs. Non-compliant runs are reported under `policy_rejections`.
+
 Within the selected cohort, each benchmark uses the newest run that clears the request's admission rules
 (`min_coverage`, default 0.9, and a succeeded status). `min_benchmark_coverage`, also 0.9, is the share
 of the benchmark the run set out to grade; a capped run whose benchmark size is unrecorded is never
@@ -360,6 +377,7 @@ Resolved once when the kernel mounts the app, from the environment:
 | --- | --- | --- |
 | `RECORDS_PREFIXES` | the four roots above | Comma-separated record roots, highest precedence first. |
 | `PLAYGROUND_REPORT_PREFIXES` | the two report prefixes above | Comma-separated playground report roots. |
+| `POLICY_RELEASES_PREFIX` | `s3://marin-us-east-02a/marin/evals/policy-releases` for `postgres`, unset for `local` | Released eval policy manifests. |
 | `EVALDASH_STORE` | `postgres` | `local` serves from the record snapshot with no database. |
 | `EVALDASH_INGEST_INTERVAL` | `600` | Local-store polling cadence. Production uses the manifest's ten-minute schedule. |
 | `EVALDASH_INGEST_JOB` | unset | Full Cloud Run job resource queued by `POST /refresh`; Marina derives it from the manifest in production. |

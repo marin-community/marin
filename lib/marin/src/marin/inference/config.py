@@ -327,6 +327,30 @@ class SpeculativeServingConfig:
         )
 
 
+_TOKENIZER_SPEC_USAGE = "--tokenizer {spec!r} must be 'org/tokenizer' or 'org/tokenizer@revision'."
+
+
+def parse_tokenizer_spec(spec: str | None) -> tuple[str | None, str | None]:
+    """Split ``org/tokenizer@revision`` into its source and optional pinned revision.
+
+    Raises:
+        ValueError: If ``spec`` is not a valid repository reference.
+    """
+    if spec is None:
+        return None, None
+    # Keep Levanter's JAX and Transformers imports out of this config module, which CPU
+    # coordinators and CLI processes import directly.
+    from levanter.compat.hf_checkpoints import RepoRef  # noqa: PLC0415
+
+    try:
+        reference = RepoRef.from_string(spec)
+    except ValueError as error:
+        raise ValueError(_TOKENIZER_SPEC_USAGE.format(spec=spec)) from error
+    if not reference.model_name_or_path or reference.revision == "":
+        raise ValueError(_TOKENIZER_SPEC_USAGE.format(spec=spec))
+    return reference.model_name_or_path, reference.revision
+
+
 @dataclass(frozen=True)
 class ServedModelConfig:
     """Model and tokenizer inputs for local or Iris-backed serving.

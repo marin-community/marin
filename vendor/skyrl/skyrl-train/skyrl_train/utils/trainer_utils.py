@@ -4,7 +4,6 @@ from enum import Enum
 import ray
 from skyrl_train.workers.worker import PPORayActorGroup
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
-import os
 from loguru import logger
 import torch
 from torch.utils.data import Dataset, Subset
@@ -15,10 +14,7 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 )
 from skyrl_train.trajectory_runners.base import TrajectoryBatch
 from skyrl_train.config.reward_shaping import DEFAULT_ACCEPTED_STOP_REASONS
-from skyrl_train.io import io
 from skyrl_train.metric_names import ENVIRONMENT_METRIC_PREFIX
-from skyrl_train.checkpoint_listing import extract_step_from_path, list_checkpoint_dirs
-from marinskyrl.checkpoint_paths import GLOBAL_STEP_PREFIX
 from skyrl_train.dataset import PromptDataset
 from torchdata.stateful_dataloader import StatefulDataLoader
 from skyrl_train.batch_metrics import consumed_stop_metrics
@@ -78,29 +74,6 @@ def run_on_each_node(node_ids: List[str], fn: Callable, *args, **kwargs):
         refs.append(node_task.remote(*args, **kwargs))
 
     return ray.get(refs)
-
-
-def validate_consistency_for_latest_checkpoint(
-    root_ckpt_folder: str, ckpt_iteration: int, checkpoint_path: str, latest_checkpoint_file: str, save_interval: int
-):
-    """Validate that the checkpoint folder is consistent with the latest checkpoint file.
-
-    Asserts that the folder with the highest global step is the latest checkpoint tracked by `latest_checkpoint_file`.
-    Otherwise, the folder state is inconsistent and the user should delete other checkpoints.
-    """
-    if io.exists(root_ckpt_folder):
-        checkpoint_dirs = list_checkpoint_dirs(root_ckpt_folder)
-        if checkpoint_dirs:
-            global_step_values = [extract_step_from_path(d) for d in checkpoint_dirs]
-            max_global_step_in_folder = max(global_step_values)
-            # NOTE (sumanthrh): We allow a checkpoint folder to be `save_interval` steps ahead of the latest checkpoint in `latest_checkpoint_file`. This is because the last checkpoint can be an incomplete checkpoint.
-            if max_global_step_in_folder - ckpt_iteration > save_interval:
-                max_global_step_in_folder_path = os.path.join(
-                    root_ckpt_folder, f"{GLOBAL_STEP_PREFIX}{max_global_step_in_folder}"
-                )
-                raise ValueError(
-                    f"Inconsistent checkpoint folder. Latest checkpoint file {latest_checkpoint_file} points to {ckpt_iteration}, but the folder has checkpoints with higher global step - Found global steps {max_global_step_in_folder_path}. This is likely because checkpoint {max_global_step_in_folder_path} was created in a previous run while the latest run is at {checkpoint_path}. Please delete/move checkpoints from older runs and try again."
-                )
 
 
 def sanitize_data_source(data_source: str) -> str:

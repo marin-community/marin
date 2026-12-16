@@ -16,9 +16,11 @@ from lib.taskforge.tests.stage_fakes import CandidateEngine, Environments, Recor
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import GradedRollout, Model, Rollout, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, rollout_spec
+from shellbox.context import ShellboxContext
+from shellbox.image import TaskResource
 from shellbox.machine import ExitReason, Result
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec
+from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.arms import decided, validated
@@ -31,7 +33,7 @@ from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
 from taskforge.harness.tools import adversary_tools
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
-from taskforge.lowering import lowering_settings, machine_backend, requirements
+from taskforge.lowering import lowering_settings, requirements
 from taskforge.model.controls import CONTROL, CONTROLS, Candidate, Control, ControlKind, RewardBand
 from taskforge.model.llm import Completion, Message, Role, ToolCall, Usage
 from taskforge.model.proposal import (
@@ -100,7 +102,7 @@ def workpiece(author_proposal: TaskProposal) -> Workpiece:
 
 def config(harness: RecordingHarness | None = None) -> TaskforgeConfig:
     return replace(
-        build_config(load_policy(DEFAULTS_DIR), "S", {}),
+        build_config(load_policy(DEFAULTS_DIR), "S", ShellboxContext()),
         author=harness or RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ()))),
     )
 
@@ -244,9 +246,9 @@ def test_submit_gate_returns_a_source_task_whose_id_changed_to_the_author(workpi
     renamed = replace(original, task=original.task.model_copy(update={"id": "renamed"}))
     settings = lowering_settings(source_identity_config(original.task).policy)
     # The author hears of the rule as submit-tool feedback in the same session, before any modify round.
-    (finding,) = submit_gate(renamed, settings=settings, factories={})
+    (finding,) = submit_gate(renamed, settings=settings, machines=ShellboxContext())
     assert "'renamed'" in finding and repr(original.task.id) in finding
-    assert submit_gate(original, settings=settings, factories={}) == ()
+    assert submit_gate(original, settings=settings, machines=ShellboxContext()) == ()
 
 
 async def test_validate_returns_a_source_task_whose_id_changed_to_the_author(workpiece: Workpiece) -> None:
@@ -284,7 +286,7 @@ async def test_validate_returns_a_failing_environment_setup_to_the_author(workpi
         GradingResource(SetupFails(), "grader"),
         Clock(),
         Ids(),
-        {},
+        ShellboxContext(),
         FakeWeb({}, {}),
     )
     install(ctx, bundle)
@@ -307,7 +309,7 @@ async def test_review_reports_no_solve_rate_for_a_source_task_whose_setup_failed
         GradingResource(SetupFails(), "grader"),
         Clock(),
         Ids(),
-        {},
+        ShellboxContext(),
         FakeWeb({}, {}),
     )
     install(ctx, bundle)
@@ -381,10 +383,8 @@ async def test_author_reference_describes_valid_wire_values_and_supported_enviro
         control_schema.validate(control)
     resolved = tuple(EnvironmentRequirements.model_validate(value) for value in environments)
     assert resolved[0].docker_image == GRADER_BASE_IMAGE and resolved[1].docker_image is None
-    assert tuple(machine_backend(value).value for value in resolved) == ("gvisor", "shellsim")
     task_resolved = tuple(EnvironmentRequirements.model_validate(value) for value in task_environments)
     assert all(value.capabilities == ("shell",) for value in task_resolved)
-    assert tuple(machine_backend(value).value for value in task_resolved) == ("gvisor", "shellsim")
 
 
 async def test_validate_restart_joins_adversary_before_replay(
@@ -493,7 +493,7 @@ async def test_grading_machine_exhaustion_in_the_adversary_grade_tool_cannot_acc
     tools = adversary_tools(
         task_path="/workspace/task.json",
         policy=setup.policy,
-        factories=bundle.factories,
+        machines=bundle.machines,
         settings=lowering_settings(setup.policy),
     )
     harness = AgenticHarness(262144, sampling(setup.policy), "report findings", 20000)
@@ -812,7 +812,7 @@ def evidence(solved: int = 1, *, controls_met: bool = True) -> ValidationResult:
 
 def decide(wp: Workpiece) -> Workpiece:
     wp = wp.with_(session=wp.session or Conversation((Message(Role.SYSTEM, "author"),), ()))
-    setup = build_config(load_policy(DEFAULTS_DIR), "S", {})
+    setup = build_config(load_policy(DEFAULTS_DIR), "S", ShellboxContext())
     return decided(wp, Decided(default_review(wp, setup.band, setup.budget)), budget=setup.budget, policy=setup.policy)
 
 
@@ -919,7 +919,7 @@ def test_grader_failure_classification_and_repair(workpiece: Workpiece, failure:
 @pytest.mark.parametrize("grade", [None, GradeResult(Outcome.GRADED, 1)])
 def test_generation_limit_is_failed_solver_evidence(workpiece: Workpiece, grade: GradeResult | None) -> None:
     result = replace(evidence(), solver=(TrialResult(0, grade, Cause.GENERATION_LIMIT), evidence().solver[0]))
-    setup = build_config(load_policy(DEFAULTS_DIR), "S", {})
+    setup = build_config(load_policy(DEFAULTS_DIR), "S", ShellboxContext())
     band = BandRules(0.5, 0.5, frozenset({BandOutcome.IN_BAND}))
     assert isinstance(default_review(workpiece.with_(evidence=(result,)), band, setup.budget), Accept)
     assert result.solver[0].cause is Cause.GENERATION_LIMIT and result.solver[0].grade is grade

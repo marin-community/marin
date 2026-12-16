@@ -59,7 +59,11 @@ handled by the native loader, including flat checkpoints.
 
 Choose a permanent checkpoint and fresh destination in the same region.
 Copy `model` from the training run's recorded `config.yaml` artifact or resolved
-launch configuration into `export.yaml`:
+launch configuration into `export.yaml`. Pin `generation_config`'s
+`eos_token_id` list to the base model's stop ids, including its end-of-turn
+token; the export refuses a request without them and writes the file before
+publishing the completion manifest. Without those ids, vLLM decodes past the
+turn end to the token cap:
 
 ```yaml
 checkpoint: s3://marin-us-east-02a/marin/<run>/checkpoints/step-144000
@@ -67,6 +71,12 @@ metadata_digest: <digest from the command below>
 model: <complete GrugModelConfig mapping>
 destination: s3://marin-us-east-02a/marin/<new-export-root>
 source_revision: <40-character lowercase hexadecimal Marin exporter commit>
+generation_config:
+  do_sample: true
+  temperature: 0.6
+  top_p: 0.95
+  bos_token_id: 128000  # <|begin_of_text|>; must match what the pinned tokenizer derives
+  eos_token_id: [128001, 128009]  # the base model's end-of-text and end-of-turn stop ids
 expert_axis_size: 32
 replica_axis_size: 1
 export_host_budget_bytes: 34359738368
@@ -145,11 +155,12 @@ Tokenizer files are not copied. Set vLLM's `--tokenizer` and
 
 ### Resume and completion
 
-After interruption, keep the checkpoint, metadata digest, model, destination
-and source revision fixed. Memory budgets, request concurrency, writer count
-and device mesh sizes may change on retry. These execution settings are recorded
-in completion metadata separately from the artifact identity. Use the original
-exporter revision when resuming an older request schema.
+After interruption, keep the checkpoint, metadata digest, model, destination,
+source revision and generation config fixed. Memory budgets, request
+concurrency, writer count and device mesh sizes may change on retry. These
+execution settings are recorded in completion metadata separately from the
+artifact identity. Use the original exporter revision when resuming an older
+request schema.
 
 Resume preserves shards only after checking their identity, names, size and
 freshly computed SHA-256. Uncommitted uploads may be rewritten. If corruption is
@@ -157,8 +168,9 @@ reported, inspect the object; restore its original bytes or choose a fresh
 destination. Changed artifact inputs require a fresh destination.
 
 Use the output only when `export-manifest.json` exists. It is written after
-all shards, `config.json` and `model.safetensors.index.json`. Completed
-destinations are refused on subsequent runs.
+all shards, `config.json`, `generation_config.json` and
+`model.safetensors.index.json`. Completed destinations are refused on
+subsequent runs.
 
 ### Hugging Face upload
 
@@ -193,7 +205,8 @@ It does not change repository visibility. This delivery setting may change when
 resuming the same artifact inputs; it is outside the pinned upload identity.
 New branches start from the pinned metadata-only commit. The uploader binds each
 branch to its export, card, license and tokenizer through `hf-upload-request.json`,
-then stages at most eight missing shards per commit. It validates source BF16
+publishes the export's `generation_config.json` only after the pinned tokenizer
+derives the same generation settings, then stages at most eight missing shards per commit. It validates source BF16
 headers and hashes and checks Hub sizes and hashes before reusing uploaded files.
 Eight largest Hero shards need about 58 GB of staging disk per worker; use a
 128 GB disk-backed scratch volume for each worker. Hugging Face also documents a
@@ -214,9 +227,9 @@ shorter delay. Other HTTP failures propagate. Completed shards remain reusable
 if the retry limit is exhausted.
 
 Rerun the same artifact inputs after an interrupted transfer; batch size and
-commit pacing may change. The uploader accepts completed v2 and v3 CPU exports
-without rewriting their requests. V2 exports require the original full export
-configuration; v3 separates execution limits from artifact identity. Changed
+commit pacing may change. The uploader accepts completed current-version CPU
+exports and refuses older request schemas: export them again with a pinned
+generation config. Changed
 artifact inputs or unexpected Hub weights stop reuse. A checkpoint branch is
 complete only when `hf-upload-manifest.json` pins a verified weights commit. The uploader
 checks the published model card and official OpenMDW 1.1 license before writing
@@ -269,7 +282,7 @@ offline. Each periodic eval (`HERO_STEPS_PER_EVAL`) runs before that step's chec
 steps since the last checkpoint and fails again on retry. A rehearsal at a new context length should include an eval
 with `--eval-every`.
 
-Both commands below require `WANDB_API_KEY`, an authenticated GitHub CLI (`gh`),
+Both commands below require a `WANDB_API_KEY` file in your Rigging secrets directory, an authenticated GitHub CLI (`gh`),
 and a pristine checkout. Fork creation requires fetched main; subsequent launches
 use the same SHA recorded on the child, even if main advances.
 
@@ -531,7 +544,7 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
   --target-cluster cw-us-east-08a --priority interactive \
   --cpu 2 --memory 8GB --disk 32GB \
   --job-name "${run_id}-coord" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" -e WANDB_PROJECT "$WANDB_PROJECT" \
+  -e WANDB_PROJECT "$WANDB_PROJECT" \
   -e IRIS_PORT_JAX 32575 \
   -- python -m experiments.grug.moe_hero_ep.launch_diagnostics \
     --run-id "$run_id" --num-steps 200 --version dev --run
@@ -550,7 +563,7 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
   --target-cluster cw-us-east-08a --priority interactive \
   --cpu 2 --memory 8GB --disk 32GB \
   --job-name "${run_id}-coord" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" -e WANDB_PROJECT "$WANDB_PROJECT" \
+  -e WANDB_PROJECT "$WANDB_PROJECT" \
   -e IRIS_PORT_JAX 32576 \
   -- python -m experiments.grug.moe_hero_ep.launch_diagnostics \
     --run-id "$run_id" --num-steps 8 --schedule-steps 390251 \
@@ -560,30 +573,6 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
 
 The default batch, 16 at 262K, keeps the production local batch of one sequence per expert shard. The trace
 does not include the 11-rack `replica_dcn` collectives or their global histogram reduction.
-
-### Daily hero canary
-
-[`marin-canary-hero-gb200.yaml`](../../../.github/workflows/marin-canary-hero-gb200.yaml) runs the
-hero model and training step from `main` daily on one rack through `launch_diagnostics.py`.
-It leaves out `gate_router_weight_decay`, which the production `launch_scaling_ladder.py` applies and which is 0
-past the schedule. The canary restores the pinned permanent checkpoint `step-390251` and trains 35 updates on the
-long-context mix with a fixed seed. One dropless eval
-runs after the last update. A healthy run holds the rack for more than 20 minutes: 35 updates take about 17 minutes at 29 s/step, before restore, compile, and eval. The diagnostic does
-not exercise cross-rack collectives or checkpoint recovery.
-
-The workflow submits at 11:00 UTC at `batch` priority, the band of the hero-completions sampler,
-so neither preempts the other. If the training job has not started within five hours,
-`iris_monitor.py wait --child-wait-timeout-policy shutdown` cancels it and the day is skipped with
-a warning; a failed run alerts through Slack and Loom.
-
-[`hero_canary_report.py`](../../../scripts/ci/hero_canary_report.py) drops 4 warmup steps and
-reports median step time, MFU and tokens/s, peak HBM, drop fraction, final train loss and dropless
-eval loss against a baseline: the per-metric median of the last 5 scheduled canaries from the same
-checkpoint, limiting the effect of one outlier. Manual dispatches (`hero-canary-manual-*`) never
-enter it. The run fails when the final train loss is above 1.5 or the dropless eval macro loss
-is above 2.5; one-rack runs at 262K end near 0.83 and 2.05. The 30-step median is within about ±0.5%; a step-time change beyond 1.5% posts to Slack.
-Re-pin `HERO_CANARY_CHECKPOINT` when the checkpoint layout or context length changes; the next run
-starts a new baseline.
 
 ### Profile-guided scheduling
 
@@ -653,7 +642,7 @@ uv run iris --config lib/iris/config/marin.yaml job run --no-wait --enable-extra
   --target-cluster cw-us-east-08a --priority interactive \
   --cpu 2 --memory 8GB --disk 32GB \
   --job-name "${run_id}-coord" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" -e WANDB_PROJECT "$WANDB_PROJECT" \
+  -e WANDB_PROJECT "$WANDB_PROJECT" \
   -e IRIS_PORT_JAX 32576 \
   -- python -m experiments.grug.moe_hero_ep.small_scale_abl_launch \
     --run-id "$run_id" --size d1024 --flavor ep --version dev --run
