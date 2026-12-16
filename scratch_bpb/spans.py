@@ -71,6 +71,17 @@ def bos_id(tokenizer: Tokenizer) -> int | None:
     return with_special[0] if len(with_special) > len(plain) and with_special[-len(plain) :] == plain else None
 
 
+def faithful(tokenizer: Tokenizer, text: str, ids: list[int]) -> bool:
+    """Whether ``ids`` decode to ``text``, or to a text the tokenizer encodes to the same ``ids``.
+
+    The second case covers tokenizers that cannot tell two spellings apart: NFC normalization maps a decomposed
+    character to the composed one, and SentencePiece vocabularies read a literal U+2581 as a space. The model's input
+    is then the same for the session and its decoding.
+    """
+    decoded = tokenizer.decode(ids, skip_special_tokens=False)
+    return decoded == text or tokenizer.encode(decoded, add_special_tokens=False).ids == ids
+
+
 def copy_bytes_mask(data: bytes, spans: list[tuple[int, int]]) -> np.ndarray:
     """Boolean per byte of ``data``: inside a COPY_BYTES window, within one of the byte ``spans``, seen earlier."""
     covered = np.zeros(len(data), bool)
@@ -126,7 +137,7 @@ def labels(tokenizer: Tokenizer, text: str) -> Labels:
         ids=ids,
         flags=(OUTPUT * output + TOOL_CALL * call + TOOL_ARGS * args + COPY * copy).astype(np.uint8),
         span=span,
-        roundtrip=tokenizer.decode(encoding.ids, skip_special_tokens=False) == text,
+        roundtrip=faithful(tokenizer, text, encoding.ids),
         bytes_all=len(data),
         bytes_output=score.span_bytes(text, output_spans),
         bytes_tool_call=score.span_bytes(text, call_spans),
