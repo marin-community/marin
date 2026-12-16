@@ -708,6 +708,13 @@ _TB2_TORCH_CPU_WHEELS = MappingProxyType(
 VERIFIER_VENV_PACKAGES = (_BAKE_PINS["pytest"], _BAKE_PINS["pytest-json-ctrf"])
 """Default packages for each tb2 grading environment."""
 
+_GRADER_SUBPROCESS_PACKAGES = MappingProxyType(
+    {
+        # The verifier probes a child Python for both packages before rerunning analysis.py.
+        "contrastive_solver/data-science_20260606_153537_002": frozenset({_BAKE_NUMPY, "scipy==1.15.3"}),
+    }
+)
+
 _VENV_SEED_PACKAGES = ("setuptools==84.2.1", "wheel==0.48.0")
 """Build tooling every dependency venv carries beyond ``uv venv --seed``'s pip: a grader's
 own ``pip install .`` builds in isolation by default, so the venv's pip.conf disables
@@ -772,7 +779,7 @@ class VerifierVenv:
         )
 
 
-DEDICATED_IMAGE_PACKAGES = frozenset({"torch"})
+DEDICATED_IMAGE_PACKAGES = frozenset({"scipy", "torch"})
 """Packages too heavy for a shared base image: tasks whose graded venv carries one
 get a dedicated image (one per package set) instead of riding the shared bake."""
 
@@ -1706,6 +1713,8 @@ def _first_pass_bake_inputs(
             continue
         try:
             base_ref, needs = _task_offline_needs(raw)
+            if path in _GRADER_SUBPROCESS_PACKAGES:
+                needs = replace(needs, inferred_packages=needs.inferred_packages | _GRADER_SUBPROCESS_PACKAGES[path])
             for command in needs.pip_commands:
                 pip_packages(command)
             recipe = rebuild_task(raw)

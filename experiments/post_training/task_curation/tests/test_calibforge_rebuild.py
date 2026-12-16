@@ -932,3 +932,21 @@ def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
     assert "--extra-index-url" not in install_args
     (torch_wheel,) = [arg for arg in install_args if arg.startswith("torch @ ")]
     assert "torch-2.5.1%2Bcpu-cp313-cp313-linux_x86_64.whl#sha256=" in torch_wheel
+
+
+def test_the_scipy_grader_bakes_its_subprocess_dependencies(tmp_path):
+    task_id = "contrastive_solver/data-science_20260606_153537_002"
+    from_image = f"{TB2_BASE}sha256:{'0' * 64}"
+    raw = native_task(f"FROM {from_image}\nWORKDIR /app\n")
+    outcome = _rebuild_cohort(_write_cohort(tmp_path, {task_id: raw, "fixture": raw}), set())
+    requirements = {
+        row["path"]: json.loads(row[LOWERED_TASK_SPEC_COLUMN])["task"]["environment_requirements"]
+        for row in outcome.lowered
+    }
+    scipy_grader, shared_grader = (requirements[task] for task in (task_id, "fixture"))
+    for spec, expected in ((scipy_grader, {"numpy==2.2.6", "scipy==1.15.3"}), (shared_grader, set())):
+        dockerfile = base64.b64decode(spec["docker_build"]["files"][0]["source"]["content_base64"]).decode()
+        command = next(line for line in dockerfile.splitlines() if "uv pip install --python" in line)
+        dependencies = {word for word in shlex.split(command) if word.startswith(("numpy==", "scipy=="))}
+        assert dependencies == expected
+    assert scipy_grader["setup_commands"] == shared_grader["setup_commands"]
