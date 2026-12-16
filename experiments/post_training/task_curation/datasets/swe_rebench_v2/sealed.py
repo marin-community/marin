@@ -4,9 +4,9 @@
 """Sealed SWE-rebench-V2.1 repaired cohort declaration.
 
 Each published row wraps a Harbor package that only a Harbor trial grades: the package rides as
-verifier resources and the task has no grader. The import lowers the package, as Harbor runs it, into
-a task Marin runs and grades: the package's setup files go to the agent's machine and
-``tests/test.sh`` grades on that machine.
+verifier resources and the task has no grader. The import rewrites legacy full-clone solver
+checkouts to base-only checkouts before lowering the package into a task Marin runs and grades:
+the package's setup files go to the agent's machine and ``tests/test.sh`` grades on that machine.
 """
 
 # Build provenance: the atlas-env-audit branch at 71f91c2cd0 builds and seals this cohort through
@@ -17,6 +17,7 @@ a task Marin runs and grades: the package's setup files go to the agent's machin
 
 from pathlib import Path
 
+import tomlkit
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from taskcompendium.importers.harbor.config import parse_task_config
@@ -25,6 +26,12 @@ from taskcompendium.models import TaskSpec
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
 from experiments.post_training.task_curation.config import PipelineOptions
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.checkout import ensure_base_only_setup
+from experiments.post_training.task_curation.datasets.swe_rebench_v2.grader_warmup import (
+    SOURCE_INPUT,
+    native_grader_test,
+    warmed_bash_setup,
+)
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_canonical_prebuilt
 from experiments.post_training.task_curation.sealed_harbor import lower_sealed_wrapper
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
@@ -33,7 +40,7 @@ RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261211-v1"
 RELEASE_REVISION = "2e60e03b38381e916f7a57c05b25e4ce5d98de9c"
 SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
 SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
-RECIPE_VERSION = "2026.12.11.1"
+RECIPE_VERSION = "2026.12.11.3"
 COUNT = 7207
 """The published rows: the release holds 7,207 of the 7,484 sealed rows."""
 
@@ -49,6 +56,16 @@ def sealed_task(document: str) -> TaskSpec:
         setup = parse_task_config(package).environment.setup
         if setup is None:
             raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
+        repaired_command = ensure_base_only_setup(setup.command)
+        # Only packages graded by the shared-source bootstrap carry the input the warm-up reads.
+        source_input = package / SOURCE_INPUT
+        if source_input.exists():
+            repaired_command = warmed_bash_setup(repaired_command, native_grader_test(source_input.read_bytes()))
+        if repaired_command != setup.command:
+            manifest_path = package / "task.toml"
+            manifest = tomlkit.parse(manifest_path.read_text(encoding="utf-8"))
+            manifest["environment"]["setup"]["command"] = repaired_command
+            manifest_path.write_text(manifest.as_string(), encoding="utf-8")
         return JobSettings(setup_timeout=setup.timeout_sec)
 
     # Every sealed package pins its images by digest, and lowering raises on an unpinned image.

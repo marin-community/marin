@@ -52,6 +52,9 @@ class _UserMachine(Machine):
     async def reset(self) -> bool:
         return await self.machine.reset()
 
+    async def block_network(self) -> None:
+        await self.machine.block_network()
+
 
 @dataclass(frozen=True)
 class _UserProcessMachine(_UserMachine, ProcessMachine):

@@ -25,6 +25,7 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from shellbox import http_service
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
@@ -41,6 +42,8 @@ PROVIDER = "hosted_vllm"
 """Pi's provider name for the policy model, Harbor's name for a hosted vLLM endpoint."""
 RELAY_PORT = 8788
 """The task machine's loopback port of the model relay: Harbor's candidate-model relay port."""
+RELAY_TIMEOUT_MARGIN = 30.0
+"""Slack added above the model-turn deadline so RolloutEngine's turn timeout fires before the HTTP relay's 504."""
 API_KEY = "EMPTY"
 """The credential that Pi sends. The relay ignores it; the policy model's credentials stay on the host."""
 AGENT_LOGS_DIR = "/logs/agent"
@@ -456,6 +459,14 @@ def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[
     return servers
 
 
+def _relay_request_timeout(limits: RolloutLimits) -> float:
+    """Return the relay request timeout, extending past any configured turn deadline so RolloutEngine fires first."""
+    budget = limits.model_turn_timeout or limits.total_turn_timeout or limits.attempt_timeout
+    if budget is None:
+        return http_service.REQUEST_TIMEOUT
+    return max(http_service.REQUEST_TIMEOUT, budget + RELAY_TIMEOUT_MARGIN)
+
+
 async def run_pi(
     options: PiOptions, tokenize: PromptTokenizer, context: HarnessContext, complete: AgentCompletion
 ) -> None:
@@ -486,7 +497,9 @@ async def run_pi(
         return turn
 
     relay = ModelRelay(relayed_complete, tokenize)
-    async with serve_model_relay(context.machine, relay, port=options.relay_port):
+    async with serve_model_relay(
+        context.machine, relay, port=options.relay_port, request_timeout=_relay_request_timeout(context.limits)
+    ):
         await agent.setup()
         if options.setup_timeout is not None:
             context.begin_turn_budget()
