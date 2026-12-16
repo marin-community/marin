@@ -210,7 +210,6 @@ fn json_length_value(text: &str) -> Option<i64> {
     }
 }
 
-/// Maximum distinct JSON lookups cached per batch.
 const MAX_JSON_MEMO_ENTRIES: usize = 1024;
 
 /// Look up `key` in row `row` of a `Map<Utf8,Utf8>` column; absent keys return
@@ -1178,9 +1177,6 @@ mod tests {
 
     #[tokio::test]
     async fn json_udfs_evaluate_interleaved_utf8_view_and_overflow_past_memo_cap() {
-        // Exceed `MAX_JSON_MEMO_ENTRIES` distinct non-NULL documents within one
-        // batch while interleaving repeated scrape-like documents, nulls,
-        // explicit JSON nulls, and malformed rows on `Utf8View`.
         let total = MAX_JSON_MEMO_ENTRIES * 4;
         let mut docs: Vec<Option<String>> = Vec::with_capacity(total);
         let mut keys: Vec<Option<&str>> = Vec::with_capacity(total);
