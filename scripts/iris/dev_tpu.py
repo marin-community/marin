@@ -701,7 +701,7 @@ def cli(ctx, config: str | None, tpu_name: str | None, verbose: bool) -> None:
     "--priority",
     type=click.Choice(PRIORITY_BAND_NAMES, case_sensitive=False),
     default=None,
-    help="Iris priority band for the holder job (default: interactive).",
+    help="Iris priority band for the holder job (default: interactive, or your max band if it is lower).",
 )
 @click.option(
     "--system-reason",

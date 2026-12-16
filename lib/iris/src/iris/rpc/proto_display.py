@@ -90,6 +90,7 @@ PRIORITY_BAND_VALUES: tuple[int, ...] = (
     job_pb2.PRIORITY_BAND_PRODUCTION,
     job_pb2.PRIORITY_BAND_INTERACTIVE,
     job_pb2.PRIORITY_BAND_BATCH,
+    job_pb2.PRIORITY_BAND_SCAVENGER,
 )
 
 PRIORITY_BAND_NAMES: tuple[str, ...] = tuple(priority_band_name(b) for b in PRIORITY_BAND_VALUES)

@@ -32,6 +32,7 @@ fetch server-side, so nothing outside the container reaches it.
 GET /finelog/{cluster}/query?sql=&from=&to=      finelog SQL
 GET /finelog/{cluster}/v1/{node,training,runs,rl,accelerator,jobs}/overview
                                                     bounded shared dashboard datasets
+GET /finelog/marin/v1/fleet/allocated            fleet accelerator chips allocated, by cluster, chip type, band and user
 GET /finelog/{cluster}/v1/zephyr/overview        bounded ranked shuffle snapshot
 GET /finelog/{cluster}/v1/rl/recent              bounded recent RL runs
 GET /finelog/{cluster}/v1/rl/execution           selected job's executions
@@ -333,6 +334,7 @@ message and HTTP classification. Grafana's Cloud Run container has 4 GiB.
 ```
 src/server.py          the bridge routes (Starlette): finelog SQL, Iris, GitHub, k8s
 src/finelog_source.py  finelog query over its internal IP (LogClient)
+src/segment_backlog.py finelog hub table segment counts and the backlog alert projection
 src/hero_runs.py       hero-run enrollment from Iris state and Levanter telemetry
 src/hero_health.py     run-health signal scan and the telemetry/optimizer/health projections
 src/iris_source.py     live controller RPCs: jobs, workers, health, federation peers, ad-hoc query
@@ -364,6 +366,7 @@ of repeating the Kubernetes object name.
 | Fleet | Home | `home.json` | Is anything wrong right now? | none |
 | Fleet | Fleet health | `clusters.json` | Are the cluster control planes, nodes, racks, and telemetry paths healthy? | cluster |
 | Fleet | Fleet accelerators | `accelerators.json` | Where is GPU power going, and are the GPUs doing work? | cluster |
+| Fleet | Fleet utilization | `utilization.json` | Who are the fleet's accelerators allocated to, in which priority band? | cluster, chip type |
 | Cluster | Cluster capacity | `cluster_capacity.json` | What jobs and requests occupy one cluster and its nodes? | cluster |
 | Cluster | Node pools | `node_pools.json` | Is CoreWeave capacity at target? | cluster |
 | Node | Node details | `nodes.json` | What is happening on one physical GPU node? | cluster, node |
@@ -432,6 +435,29 @@ TPU hosts report no power, so this dashboard covers the GPU clusters only.
 Power is attributed to a run by joining the node agent's `node_name` to the
 `node_name` on Levanter's resource attributes, per time bucket — the residue is
 `(idle / unattributed)`, which is the number worth driving down.
+
+`utilization.json` shows who the fleet's accelerators are allocated to: chips allocated by priority
+band and by user, one row per cluster and chip type that has chips allocated somewhere in the range;
+within a row, buckets with no chips draw as zero. Allocated means chips of running Iris task
+attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. Both charts are
+`marin-infra-panel` views (`allocation`) reading `/v1/fleet/allocated`, one hub scan shared by the page. An attempt is allocated its job's chips
+from its `started_at` to its `finished_at` in the controller's attempt rows, or to the end of the
+range if an unfinished attempt wrote an `iris.task` usage sample in the preceding 10 minutes.
+A worker that dies can leave an attempt with no finish time. Unfinished attempts without a recent
+sample are excluded from chip totals for the entire range, including during gaps in cluster sample
+forwarding. Each attempt's newest
+row, and its job's newest config and job rows, must lie within 14 days of the range, so an attempt
+unchanged for longer than that is missed. Tasks whose chips are not known are left out:
+a job without a config row, or an accelerator job whose config stores 0 chips per task. The charts
+drop buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range
+end, so attempts not yet forwarded to the hub do not draw a drop; a cluster further behind in
+forwarding attempt rows still reads wrong at the right edge. The route rejects a range over 14 days, and the dashboard opens on 6
+hours with auto-refresh off. The dashboard has no cluster or chip-type dropdown: both charts always
+show every configured cluster and every chip type the route knows (a GPU type, or a TPU slice's
+generation), so they keep the same rows and height. Each cluster and chip type is its own row with its
+own scale, so chips of different types are never added together. The user chart names the nineteen
+users with the most chip-hours across all rows, each in a colour it keeps on every row, and groups
+the rest.
 
 `cluster_capacity.json` is the quick occupancy view for one cluster. It combines
 live `/k8s/workloads` placement and scheduler requests with `/k8s/nodes`
@@ -556,7 +582,8 @@ redeploy.
 
 Critical rules notify operators immediately: an unreachable cluster or
 federation peer, a crash-looping watched component, an admission webhook with no ready endpoints, a
-dead production Iris controller, an unhealthy finelog hub or mirror, CoreWeave
+dead production Iris controller, an unhealthy finelog hub or mirror, a finelog hub
+table with a segment backlog, CoreWeave
 storage above 80 percent of quota, or stalled training, a loss spike, silent
 telemetry, or an unstable optimizer on an enrolled hero run.
 Warning rules remain in Grafana's home alert list without sending email, Slack,
@@ -617,16 +644,33 @@ windows tolerate the observed 4–10-hour collection gaps; the projection
 includes the latest sample's age. The critical quota page reads measured
 usage from the same deduplicated query, and the telemetry warning fires
 after twelve hours without a collection.
-`CoreWeaveStorageHeadroomLow` uses `notification=storage-daily` to warn above
-80% current or projected quota use in `#marin-alerts` during the daily 15:00–16:00
-`America/Los_Angeles` window. Its 23-hour repeat interval permits a reminder
-the next afternoon across spring daylight saving time. The
+`CoreWeaveStorageHeadroomLow` uses `notification=storage-daily` to warn in
+`#marin-alerts` when growth projects quota exhaustion within 72 hours. It uses
+the same growth trend as `CoreWeaveStorageQuotaPredicted` and delivers in the
+daily 15:00–16:00 `America/Los_Angeles` window. Its 23-hour repeat interval
+permits a reminder the next afternoon across spring daylight saving time. The
+[CoreWeave viewer](https://cw-s3.oa.dev/?v=time) link in the alert shows bucket
+sizes and growth from its latest scan. The storage operator investigates growing
+prefixes and asks verified owners to review them in the alert thread. The
 [storage runbook](../../scripts/ops/storage/README.md#coreweave-storage-telemetry)
 describes sampling requirements and forecast limits.
+If Loom delivery fails, the bridge keeps returning an error so Grafana retries,
+but reports the failure only once in the alert thread until delivery recovers.
+The policy's five-minute group interval bounds each notification attempt; it
+does not impose a lifetime retry limit on a firing alert. The daily active
+window suppresses storage notifications outside 15:00–16:00 Pacific.
+
 `B200ClusterUnderutilized` uses the same route when a cluster's Ready GB200
 GPUs stay idle for 30 minutes; the thresholds are the constants in
 `src/b200_utilization_alert.py`. A cluster with incomplete telemetry or an
 unreadable node inventory does not fire, and its `state` label says why.
+`IrisPreemptibleCapacityHigh` checks Iris federation capacity every five
+minutes and posts to Slack when the counted share exceeds 40% of allocatable
+GPUs for 30 minutes. Every peer counts idle and Scavenger-held GPUs. Peers
+other than `cw-rno2a` and `cw-us-east-02a` also count Batch-held GPUs. The
+notification shows all three counts. The rule evaluates each Kubernetes peer
+and chip type with current capacity data. The total includes GPUs on cordoned
+nodes. Iris subtracts admitted GPU requests to estimate idle capacity.
 Other workload-tier signals (gated pods, Kueue backlog, workload crashloops) are
 dashboard panels rather than alert rules because they have expected benign
 causes. `severity=critical` routes to `ops-critical` (email
@@ -640,6 +684,20 @@ other execution errors. Finelog alert endpoints convert only retryable service
 failures into valid non-firing results because `FinelogFleetUnhealthy` reports
 that shared failure. The CoreWeave storage rules stay normal when a successful
 query returns no data.
+
+`FinelogSegmentBacklog` fires when a hub table's L0 segment count stays at or above
+`L0_SEGMENT_BACKLOG_THRESHOLD` in `src/segment_backlog.py` for 15 minutes. The bridge
+reads the per-level counts from `ListNamespaces`, a metadata call that opens no
+segments, so the rule keeps evaluating while queries miss their deadlines. The
+threshold of 500 is a judgment: compaction promotes L0 at 32 segments, and no
+healthy maximum was measured when it was set. The rule reads only the hub.
+
+If the hub returns no per-level counts for a table that has segments, the rule
+fires one `no_level_counts` alert for the hub. While it fires there are no
+per-table rows, so a real backlog is not reported.
+
+The Clusters dashboard lists the current counts per level under "Finelog hub table
+segments".
 
 Federation peer reachability comes from `ListPeers` on the Marin controller.
 The controller heartbeat traverses production DNS, TLS, Traefik, the source-IP
@@ -808,7 +866,7 @@ Creating the secrets:
 ## Develop
 
 ```bash
-uv run pytest                     # bridge unit tests
+TZ=UTC uv run pytest              # bridge unit tests; time buckets assume UTC, as on CI
 cd marin-infra-panel
 npm ci
 npm run typecheck && npm run lint && npm run test:ci && npm run build

@@ -59,6 +59,7 @@ from experiments.grug.moe_hero_ep.small_scale_abl_launch import (
     _small_model,
 )
 from experiments.grug.moe_hero_ep.train import (
+    HERO_TERMINATION_GRACE_SECONDS,
     GrugEvalConfig,
     GrugRunConfig,
     GrugTrainerConfig,
@@ -244,6 +245,7 @@ def build_h100_ladder_run(
         )
         return GrugRunConfig(
             model=model,
+            termination_grace_seconds=None if ctx.is_fingerprint else HERO_TERMINATION_GRACE_SECONDS,
             data=harrier_mix_2026_08_18_data_config(
                 ctx=ctx,
                 total_steps=num_steps,

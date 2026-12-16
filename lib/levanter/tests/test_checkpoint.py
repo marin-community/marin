@@ -51,6 +51,7 @@ from levanter.checkpoint import (
     latest_checkpoint_path,
     load_checkpoint,
     load_checkpoint_or_initialize,
+    resolve_checkpoint,
     save_checkpoint,
 )
 from levanter.trainer import TrainerConfig
@@ -923,6 +924,40 @@ def test_checkpointer_commits_application_metadata_with_every_save(tmp_path):
     assert (permanent["placement"], permanent["step"]) == ({"fingerprint": "abc"}, 2)
 
 
+def test_preemption_checkpoint_preserves_milestones_and_reuses_committed_recovery(tmp_path):
+    permanent = tmp_path / "checkpoints"
+    rolling = tmp_path / "rolling"
+    policies = [CheckpointInterval(every=2, until=2)]
+    checkpointer = Checkpointer(permanent, None, policies, temporary_base_path=rolling)
+    checkpointer.save_final_checkpoint(tree={"model": jnp.asarray(1)}, step=1)
+
+    milestone = {"model": jnp.asarray(2)}
+    checkpointer.save_preemption_checkpoint(tree=milestone, step=2)
+    assert latest_checkpoint_path(permanent, rolling) == str(permanent / "step-1")
+    checkpointer.on_step(tree=milestone, step=2)
+    checkpointer.wait_until_finished()
+    assert latest_checkpoint_path(permanent, rolling) == str(permanent / "step-2")
+
+    state = {"model": jnp.asarray(3)}
+    checkpointer.save_preemption_checkpoint(tree=state, step=3)
+    recovered = latest_checkpoint_path(permanent, rolling)
+    assert recovered == str(rolling / "step-3")
+    assert load_checkpoint_metadata(recovered)["is_temporary"]
+    assert not (permanent / "step-3").exists()
+
+    restarted = Checkpointer(permanent, None, policies, temporary_base_path=rolling)
+    template = {"model": jnp.asarray(0)}
+    restarted.save_preemption_checkpoint(tree={"model": jnp.asarray(99)}, step=3)
+    assert_trees_all_equal(load_checkpoint(template, recovered), state)
+
+    restarted.save_final_checkpoint(tree=state, step=3)
+    restarted.wait_until_finished()
+    final = latest_checkpoint_path(permanent, rolling)
+    assert final == str(permanent / "step-3")
+    assert not load_checkpoint_metadata(final)["is_temporary"]
+    assert_trees_all_equal(load_checkpoint(template, final), state)
+
+
 def test_final_checkpoint_waits_for_pending_temporary_save_and_restores_completed_state(tmp_path):
     permanent_path = tmp_path / "checkpoints"
     temporary_path = tmp_path / "temporary"
@@ -943,6 +978,29 @@ def test_final_checkpoint_waits_for_pending_temporary_save_and_restores_complete
     restored = load_checkpoint(jax.tree.map(jnp.zeros_like, state), path)
     assert_trees_all_equal(restored, state)
     assert load_checkpoint_metadata(path)["is_temporary"] is False
+
+
+def test_checkpoint_promotion_preserves_model_metadata(tmp_path):
+    class Model:
+        def checkpoint_metadata(self):
+            return {"outputs": 2}
+
+    checkpointer = Checkpointer(tmp_path, None, [], metadata={"format": "test"})
+    state = {"model": jnp.asarray([1.0, 2.0])}
+    checkpointer.request_checkpoint(CheckpointRetention.TEMPORARY)
+    checkpointer.on_step(tree=state, step=1, metadata_provider=Model())
+    checkpointer.wait_until_finished()
+
+    temporary = resolve_checkpoint(tmp_path)
+    assert temporary.path == str(tmp_path / "step-1")
+    assert temporary.metadata["is_temporary"] is True
+    assert temporary.metadata["outputs"] == 2
+
+    checkpointer.save_final_checkpoint(tree=state, step=1)
+    permanent = resolve_checkpoint(temporary.path)
+    assert permanent.metadata["is_temporary"] is False
+    assert permanent.metadata["outputs"] == 2
+    assert permanent.metadata["format"] == "test"
 
 
 _FORCED_SAVE_CRASH_SCRIPT = """

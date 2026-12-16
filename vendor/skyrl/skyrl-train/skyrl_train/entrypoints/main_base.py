@@ -7,8 +7,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from collections.abc import Mapping
 
+from finestore.rl.run_records import AttemptRecord, RolloutMetadata, write_attempt
 from skyrl_gym.task_factories import EpisodeFactory
-from skyrl_gym.rollout_specs import SHELLBOX_HARNESS
 
 from ray.util.placement_group import placement_group, PlacementGroup
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
@@ -39,11 +39,13 @@ from marinskyrl.speculative_decoding import (
 )
 from marinskyrl.runtime_options import (
     EvaluationRunner,
+    RayTeardownOwner,
     WeightSyncTransport,
     inference_engines_required,
-    static_preference_pairs_requested,
 )
+from skyrlrecipe.rules import static_preference_pairs_requested
 from marinskyrl.resource_locator import RolloutModelLoading
+from marinskyrl.task_sources import PreparedTaskCacheSource
 
 if TYPE_CHECKING:
     from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
@@ -57,6 +59,8 @@ mp.set_start_method("spawn", force=True)
 
 config_dir = str(Path(__file__).parent.parent / "config")
 __all__ = ["BasePPOExp", "config_dir"]
+
+TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT = 300
 
 
 def resolve_entrypoint_node_id(node_ip: str) -> str:
@@ -202,12 +206,8 @@ def create_ray_wrapped_inference_engines_from_config(
         pipeline_parallel_size=cfg.generator.inference_engine_pipeline_parallel_size,
         data_parallel_size=cfg.generator.inference_engine_data_parallel_size,
         expert_parallel_size=cfg.generator.inference_engine_expert_parallel_size,
-        # vLLM Decode Context Parallel (DCP). Default 1 (disabled) -> forwarded as the
-        # signature default and (per ray_wrapped_inference_engine) NOT passed to the vLLM
-        # engine, so flag-off engine init is byte-identical to today (G1). When > 1 it is
-        # threaded into vllm.LLM / AsyncEngineArgs as a native EngineArgs kwarg. DCP rides
-        # the TP GPUs and is NOT part of any GPU/placement math (G4). Reaches both the
-        # standard and terminal_bench entrypoints via this shared config-assembly seam (G5).
+        # Decode context parallelism uses the tensor-parallel GPUs. Pass values above 1
+        # as native vLLM engine arguments without changing placement.
         decode_context_parallel_size=cfg.generator.get("inference_engine_decode_context_parallel_size", 1),
         shared_pg=colocate_pg,
         inference_engine_enable_sleep=(cfg.trainer.placement.colocate_all and operation is EntrypointOperation.TRAIN),
@@ -246,7 +246,12 @@ def create_ray_wrapped_inference_engines_from_config(
             )
             engine_kwargs["enforce_eager"] = False
 
-    if stream_policy_model and rollout_model_path.startswith("s3://") and cfg.generator.backend == "vllm":
+    # Coordinated DP ranks must restart together after an actor fails during
+    # rendezvous, including when their checkpoint is staged on local disk.
+    if cfg.generator.backend == "vllm" and (
+        (stream_policy_model and rollout_model_path.startswith("s3://"))
+        or cfg.generator.inference_engine_data_parallel_size > 1
+    ):
         retry = cfg.trainer.model_load_retry
 
         def create_engines(remaining_timeout_seconds: float):
@@ -288,6 +293,8 @@ class BasePPOExp:
         cfg: DictConfig,
         *,
         sessions: Mapping[str, EpisodeFactory] | None = None,
+        ray_teardown_owner: RayTeardownOwner = RayTeardownOwner.TRAINER,
+        shutdown_watchdog_timeout: int | None = None,
     ):
         """
         Initializes a PPO experiment.
@@ -297,18 +304,27 @@ class BasePPOExp:
         from skyrl_train.tokenizer import validate_checkpoint_vocabulary  # noqa: PLC0415
 
         self.cfg = cfg
+        self._ray_teardown_owner = ray_teardown_owner
+        self._shutdown_watchdog_timeout = shutdown_watchdog_timeout
         self.evaluation_profiles = resolve_evaluation_profiles(cfg)
         self.sessions = {} if sessions is None else dict(sessions)
         self._configure_log_level()
         self.tokenizer = self.get_tokenizer()
         model = cfg.trainer.policy.model
-        validate_checkpoint_vocabulary(
+        fingerprint = validate_checkpoint_vocabulary(
             self.tokenizer,
             checkpoint_path=model.path,
             checkpoint_revision=model.get("revision"),
             checkpoint_identity=model.path,
             tokenizer_identity=str(model.tokenizer_path),
             disable_fast_tokenizer=cfg.trainer.disable_fast_tokenizer,
+        )
+        tokenizer_source = cfg.get("runtime", {}).get("tokenizer_source", {})
+        self.rollout_metadata = RolloutMetadata(
+            tokenizer_uri=tokenizer_source.get("uri", model.tokenizer_path),
+            tokenizer_revision=tokenizer_source.get("revision", model.get("tokenizer_revision")),
+            tokenizer_fingerprint=fingerprint,
+            inference_backend=cfg.generator.backend,
         )
         self.train_dataset = self.get_train_dataset()
         self.eval_dataset = self.get_eval_dataset()
@@ -391,36 +407,27 @@ class BasePPOExp:
                 max_completion_length=self.cfg.generator.sampling_params.max_generate_length,
             )
         prompts_dataset = self.task_dataset(self.cfg.data.train_data)
-        # make sure the dataset is large enough to train on
-        assert len(prompts_dataset) >= self.cfg.trainer.train_batch_size, (
-            f"dataset should be atleast as large as `train_batch_size` {self.cfg.trainer.train_batch_size}, got size {len(prompts_dataset)}"
-        )
+        batch_size = self.cfg.trainer.train_batch_size
+        if len(prompts_dataset) < batch_size:
+            raise ValueError(f"Training has {len(prompts_dataset)} prompts but needs {batch_size} for one batch")
         return prompts_dataset
 
     def task_dataset(self, data_files):
-        from skyrl_train.dataset.nemotron_ultra import NemotronTaskDataset  # noqa: PLC0415
         from skyrl_train.dataset.tasks import SourceTaskDataset  # noqa: PLC0415
-        from skyrl_train.rollouts.harbor_tasks import (
-            HarborTaskSettings,
-        )  # noqa: PLC0415 - optional training dependencies
 
-        terminal_data = list(self.cfg.data.get("terminal_bench_data", []))
-        dataset_type = NemotronTaskDataset if terminal_data else SourceTaskDataset
-        terminal_options = {}
-        if terminal_data:
-            terminal_options = {
-                "terminal_bench_data": terminal_data,
-                "cache_dir": Path(self.cfg.data.task_cache_dir),
-                "grader_override": HarborTaskSettings.from_config(self.cfg.terminal_bench_config).grader_override(),
-            }
-        return dataset_type(
+        runtime = self.cfg.get("runtime", {})
+        prepared_cache = runtime.get("prepared_task_cache")
+        return SourceTaskDataset(
             datasets=data_files,
             environment_configs=OmegaConf.to_container(self.cfg.environment.task_sessions, resolve=True),
             tokenizer=self.tokenizer,
             max_prompt_length=self.cfg.trainer.max_prompt_length,
             num_workers=8,
             chat_template_kwargs=dict(self.cfg.generator.chat_template_kwargs),
-            **terminal_options,
+            prepared_cache=None if prepared_cache is None else PreparedTaskCacheSource(**prepared_cache),
+            input_artifacts={
+                path: (uri, identity) for path, (uri, identity) in runtime.get("input_artifacts", {}).items()
+            },
         )
 
     def get_eval_dataset(self, data_files: list[str] | None = None):
@@ -434,8 +441,6 @@ class BasePPOExp:
         return None
 
     def _build_eval_dataset(self, data_files):
-        if EvaluationRunner(self.cfg.trainer.evaluation_runner) is EvaluationRunner.HARBOR:
-            return self.harbor_task_dataset(data_files)
         return self.task_dataset(data_files)
 
     def get_additional_eval_datasets(self):
@@ -448,19 +453,6 @@ class BasePPOExp:
                     raise ValueError(f"evaluation profile {name} requires a dataset")
                 datasets[name] = dataset
         return datasets
-
-    def harbor_task_dataset(self, data_files):
-        from skyrl_train.dataset.harbor import HarborTaskDataset  # noqa: PLC0415
-        from skyrl_train.rollouts.harbor_tasks import HarborTaskSettings  # noqa: PLC0415
-
-        return HarborTaskDataset(
-            data_files=data_files,
-            tokenizer=self.tokenizer,
-            max_prompt_length=self.cfg.trainer.max_prompt_length,
-            cache_dir=Path(self.cfg.data.task_cache_dir),
-            session={**dict(self.cfg.environment.task_sessions.session), "task_session": SHELLBOX_HARNESS},
-            grader_override=HarborTaskSettings.from_config(self.cfg.terminal_bench_config).grader_override(),
-        )
 
     def get_colocate_pg(self, timeout: int | None = None) -> PlacementGroup:
         """Initializes a placement group for colocated training.
@@ -544,8 +536,6 @@ class BasePPOExp:
             from skyrl_train.dataset.preference_pairs import PreferencePairFormat  # noqa: PLC0415
             from skyrl_train.trajectory_runners.preference_pairs import PreferencePairTrajectoryRunner  # noqa: PLC0415
 
-            if list(cfg.data.get("terminal_bench_data", [])):
-                raise ValueError("preference-pair training cannot mix terminal-bench rows")
             return PreferencePairTrajectoryRunner(
                 tokenizer,
                 data_format=PreferencePairFormat(cfg.data.preference_pair_format),
@@ -555,20 +545,16 @@ class BasePPOExp:
             )
         return self.get_task_runner(cfg, inference_engine_client)
 
-    def get_task_runner(self, cfg, inference_engine_client, *, harbor_config=None):
+    def get_task_runner(self, cfg, inference_engine_client):
         """Build the shared task worker pool for training or validation."""
         from skyrl_train.rollouts.workers import RolloutWorkerPool, RolloutWorkerResources  # noqa: PLC0415
         from skyrl_train.rollouts.task_worker import TaskRolloutWorkerSpec  # noqa: PLC0415
 
         resources = RolloutWorkerResources.from_config(cfg)
-        terminal_data = list(cfg.data.get("terminal_bench_data", []))
-        if terminal_data and not cfg.get("terminal_bench_config"):
-            raise ValueError("data.terminal_bench_data requires terminal_bench_config")
         return RolloutWorkerPool(
             TaskRolloutWorkerSpec.from_config(
                 cfg,
                 inference_engine_client.engines,
-                harbor_config=harbor_config if harbor_config is not None else cfg.get("terminal_bench_config"),
                 sessions=self.sessions,
             ),
             resources,
@@ -606,19 +592,13 @@ class BasePPOExp:
             inference_engine_client=inference_engine_client,
             trajectory_runner=trajectory_runner,
             eval_trajectory_runner=(
-                self.get_task_runner(
-                    cfg,
-                    inference_engine_client,
-                    harbor_config=(
-                        cfg.terminal_bench_config
-                        if EvaluationRunner(cfg.trainer.evaluation_runner) is EvaluationRunner.HARBOR
-                        else None
-                    ),
-                )
+                self.get_task_runner(cfg, inference_engine_client)
                 if EvaluationRunner(cfg.trainer.evaluation_runner) is not EvaluationRunner.TRAINING
                 else trajectory_runner
             ),
             colocate_pg=colocate_pg,
+            ray_teardown_owner=self._ray_teardown_owner,
+            shutdown_watchdog_timeout=self._shutdown_watchdog_timeout,
         )
 
     def get_worker_classes(self):
@@ -642,6 +622,7 @@ class BasePPOExp:
             experiment_name=self.cfg.trainer.run_name,
             backends=self.cfg.trainer.logger,
             config=self.cfg,
+            rollout_metadata=self.rollout_metadata,
         )
 
     def _setup_trainer(self, tracker):
@@ -704,14 +685,8 @@ class BasePPOExp:
         # libuv's epoll-ctl machinery SIGABRTs this orchestrator under Daytona
         # sandbox-teardown socket churn (uv__epoll_ctl_prep AND uv__io_poll asserts;
         # present across libuv 1.45-1.49+). Reset the policy in this shared
-        # BasePPOExp._run() path, which every training entrypoint funnels through
-        # (main_base.skyrl_entrypoint, skyrl_train.entrypoints.terminal_bench's
-        # TerminalBenchExp(BasePPOExp) which does NOT override run(), etc.) -- and
-        # it runs immediately before the asyncio.run() below creates the loop, so
-        # both asyncio.run() calls build a stock SelectorEventLoop with no libuv
-        # path. Placing it on the per-entrypoint skyrl_entrypoint wrapper is a
-        # trap: there are 26+ such functions and terminal_bench uses its own, so
-        # the fix must live on this shared _run() method. Orchestrator is
+        # BasePPOExp._run() path, which every training entrypoint uses, before
+        # asyncio.run() creates the loop. The orchestrator is
         # network-RTT-bound (vLLM/Daytona) so uvloop's throughput edge is moot.
         #
         # DEPRECATION NOTE: asyncio.set_event_loop_policy() emits a
@@ -723,28 +698,47 @@ class BasePPOExp:
         # See agent_logs/2026-05-29_skyrl_uvloop_integration_and_robustness_research.md
         asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
 
-        with self.get_tracker() as tracker:
-            trainer = None
-            try:
-                trainer = self._setup_trainer(tracker)
-                asyncio.run(trainer.train())
-            finally:
-                # Release GPU actors before a Ray retry can start another attempt.
-                if trainer is not None:
-                    try:
-                        asyncio.run(trainer.shutdown())
-                    except Exception as e:
-                        logger.warning(f"Error shutting down trainer: {e}")
+        started = time.monotonic()
+        trainer = None
+        try:
+            with self.get_tracker() as tracker:
+                try:
+                    trainer = self._setup_trainer(tracker)
+                    asyncio.run(trainer.train())
+                finally:
+                    if trainer is not None:
+                        try:
+                            asyncio.run(trainer.shutdown())
+                        except Exception as error:
+                            logger.warning("Error shutting down trainer: {}", error)
+        finally:
+            if trainer is not None:
+                elapsed = time.monotonic() - started - trainer.evaluation_wall_time
+                logger.info("Trainer time excluding evaluation: {:.3f} seconds", elapsed)
+                runtime = self.cfg.get("runtime") or {}
+                try:
+                    write_attempt(
+                        str(self.cfg.trainer.export_path),
+                        AttemptRecord(
+                            run_id=runtime["run_id"],
+                            attempt_id=runtime["attempt_id"],
+                            elapsed_excluding_eval_seconds=elapsed,
+                        ),
+                    )
+                except Exception as error:
+                    logger.warning(
+                        "Could not store trainer time for attempt {} ({})",
+                        runtime.get("attempt_id", "unknown"),
+                        type(error).__name__,
+                    )
 
 
-@ray.remote(num_cpus=1, max_retries=0)
-def skyrl_entrypoint(cfg: DictConfig):
-    # NOTE: the uvloop->stock-asyncio reset that prevents the libuv epoll SIGABRT
-    # lives in BasePPOExp.run() (the shared chokepoint all entrypoints funnel
-    # through), NOT here -- terminal_bench and other entrypoints use their own
-    # skyrl_entrypoint wrappers, so the fix must be on run(). See run() above.
-    # make sure that the training loop is not run on the head node.
-    exp = BasePPOExp(cfg)
+# The shutdown watchdog stays armed until this worker exits.
+@ray.remote(num_cpus=1, max_retries=0, max_calls=1)
+def skyrl_entrypoint(cfg: DictConfig, *, ray_teardown_owner: RayTeardownOwner):
+    exp = BasePPOExp(
+        cfg, ray_teardown_owner=ray_teardown_owner, shutdown_watchdog_timeout=TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT
+    )
     exp.run()
 
 
@@ -756,7 +750,11 @@ def run_ray_driver(
     failure_message: str = "Training failed",
 ) -> None:
     """Run one packaged experiment entrypoint with the shared Ray driver lifecycle."""
-    from skyrl_train.entrypoints.ray_lifecycle import exit_without_ray_destructors, shutdown_ray  # noqa: PLC0415
+    from skyrl_train.entrypoints.ray_lifecycle import (  # noqa: PLC0415
+        exit_without_ray_destructors,
+        ray_cluster_owner,
+        shutdown_ray,
+    )
     from marinskyrl.process_diagnostics import write_exception_receipt  # noqa: PLC0415
     from skyrl_train.telemetry import DRIVER_ROLE, process_telemetry  # noqa: PLC0415
     from skyrl_train.utils.logging_utils import log_exception_as_text  # noqa: PLC0415
@@ -782,7 +780,14 @@ def run_ray_driver(
         exit_code = None
         failure: Exception | None = None
         try:
-            exit_code = supervisor.wait(entrypoint.remote(cfg))
+            if operation is EntrypointOperation.TRAIN:
+                ray_teardown_owner = (
+                    RayTeardownOwner.CLUSTER_RUNTIME if ray_cluster_owner() else RayTeardownOwner.TRAINER
+                )
+                entrypoint_ref = entrypoint.remote(cfg, ray_teardown_owner=ray_teardown_owner)
+            else:
+                entrypoint_ref = entrypoint.remote(cfg)
+            exit_code = supervisor.wait(entrypoint_ref)
             if exit_code in (None, 0) and operation is EntrypointOperation.TRAIN:
                 logger.info("Training done!")
         except Exception as e:

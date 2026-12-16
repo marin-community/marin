@@ -8,10 +8,12 @@ import base64
 import json
 import shlex
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
 from daytona import DaytonaNotFoundError, SessionExecuteRequest
 from daytona._async.process import AsyncProcess
+from rigging.task_errors import setup_exit_is_task_failure
 
 from shellbox import process_framing
 from shellbox.backends.daytona import bridge
@@ -48,7 +50,11 @@ STREAM_MARKER_BYTES = b"\x01\x02"
 
 
 class DaytonaProcessSession(StreamProcessSession):
-    """A command whose provider session owns all of its processes."""
+    """A command whose provider session owns all of its processes.
+
+    ``provider_failures`` translates the provider's errors as the machine's commands do, so a lost
+    connection raises ``ConnectionError`` and a stopped sandbox ``MachineTerminated``.
+    """
 
     def __init__(
         self,
@@ -58,8 +64,10 @@ class DaytonaProcessSession(StreamProcessSession):
         stderr_limit: int,
         release: Callable[["DaytonaProcessSession"], None],
         failed_cleanup: Callable[[], Awaitable[None]],
+        provider_failures: Callable[[], AbstractAsyncContextManager[None]],
     ):
         self._process = process
+        self._provider_failures = provider_failures
         self.name = name
         self._release = release
         self._failed_cleanup = failed_cleanup
@@ -81,7 +89,7 @@ class DaytonaProcessSession(StreamProcessSession):
 
     async def start(self, argv: tuple[str, ...], cwd: str | None, environment: dict[str, str]) -> None:
         config = base64.b64encode(json.dumps({"argv": argv, "cwd": cwd, "environment": environment}).encode()).decode()
-        async with asyncio.timeout(INTERRUPT_TIMEOUT):
+        async with asyncio.timeout(INTERRUPT_TIMEOUT), self._provider_failures():
             await self._process.create_session(self.name, request_timeout=INTERRUPT_TIMEOUT)
             result = await self._process.execute_session_command(
                 self.name,
@@ -98,13 +106,14 @@ class DaytonaProcessSession(StreamProcessSession):
     async def _follow(self) -> None:
         assert self._command is not None
         try:
-            await self._process.get_session_command_logs_async(
-                self.name, self._command, self._receive_stdout, self._receive_stderr
-            )
+            async with self._provider_failures():
+                await self._process.get_session_command_logs_async(
+                    self.name, self._command, self._receive_stdout, self._receive_stderr
+                )
             self._stdout_frames.finish()
             self._stderr_lines.finish()
             if self._code is None:
-                raise RuntimeError("Daytona process stream ended without a complete exit frame")
+                await self._raise_for_missing_exit_frame()
         except asyncio.CancelledError:
             if self._closing is None:
                 self._error = MachineTerminated("Daytona process stream was interrupted")
@@ -115,6 +124,17 @@ class DaytonaProcessSession(StreamProcessSession):
             await self._output.finish(self._error)
             if self._error is not None and self._closing is None:
                 own_cleanup(self.close())
+
+    async def _raise_for_missing_exit_frame(self) -> None:
+        """Tell a bridge that failed to run, as without ``python3``, from a stream that lost its connection."""
+        assert self._command is not None
+        async with self._provider_failures():
+            command = await self._process.get_session_command(
+                self.name, self._command, request_timeout=INTERRUPT_TIMEOUT
+            )
+        if command.exit_code is not None and setup_exit_is_task_failure(command.exit_code):
+            raise RuntimeError(f"The Daytona process bridge exited with code {command.exit_code}")
+        raise ConnectionError("Daytona process stream ended without a complete exit frame")
 
     async def _receive_stdout(self, text: str) -> None:
         for frame in self._stdout_frames.feed(text.encode("ascii").translate(None, STREAM_MARKER_BYTES)):
@@ -143,9 +163,10 @@ class DaytonaProcessSession(StreamProcessSession):
             if self._closing is not None or self._finished.is_set():
                 raise MachineTerminated("Daytona process session is closed")
             text = encode_frame(STDIN, data[offset : offset + CHUNK_BYTES]).decode("ascii")
-            await self._process.send_session_command_input(
-                self.name, self._command, text, request_timeout=INTERRUPT_TIMEOUT
-            )
+            async with self._provider_failures():
+                await self._process.send_session_command_input(
+                    self.name, self._command, text, request_timeout=INTERRUPT_TIMEOUT
+                )
 
     async def _wait_provider(self) -> int:
         await self._finished.wait()

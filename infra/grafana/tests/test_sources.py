@@ -262,6 +262,75 @@ def test_controller_non_200_raises_upstream_error():
     assert excinfo.value.status_code == 502
 
 
+@pytest.mark.parametrize(
+    ("cluster", "chip_type", "expected_percent"),
+    [("cw-rno2a", "h100", 20.0), ("cw-us-east-02a", "h100", 20.0), ("cw-us-east-08a", "gb200", 45.0)],
+)
+def test_preemptible_capacity_counts_priority_bands_by_cluster(cluster, chip_type, expected_percent):
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    availability = {
+        "version": 3,
+        "observationEpochMs": str(now_ms),
+        "amounts": {chip_type: "10"},
+        "totalAmounts": {chip_type: "100"},
+        "heldByBand": [
+            {"band": "PRIORITY_BAND_BATCH", "amounts": {chip_type: "25"}},
+            {"band": "PRIORITY_BAND_SCAVENGER", "amounts": {chip_type: "10"}},
+            {"band": "PRIORITY_BAND_INTERACTIVE", "amounts": {chip_type: "55"}},
+        ],
+    }
+    peers = [
+        {
+            "peerId": peer_id,
+            "reachable": True,
+            "backends": [{"kind": "kubernetes", "availability": snapshot}],
+        }
+        for peer_id, snapshot in [
+            (cluster, availability),
+            ("cw-stale", {**availability, "observationEpochMs": str(now_ms - 600_000)}),
+        ]
+    ]
+
+    source = _iris(lambda request: httpx.Response(200, json={"peers": peers}))
+    with _app(source) as client:
+        response = client.get("/iris/marin/alerts/preemptible_capacity")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "cluster": cluster,
+            "chip_type": chip_type,
+            "idle": 10,
+            "batch": 25,
+            "scavenger": 10,
+            "total": 100,
+            "alert_capacity_percent": expected_percent,
+        }
+    ]
+
+
+def test_preemptible_capacity_surfaces_unsupported_snapshot_schema():
+    peer = {
+        "peerId": "cw-new",
+        "reachable": True,
+        "backends": [
+            {
+                "kind": "kubernetes",
+                "availability": {
+                    "version": 4,
+                    "observationEpochMs": str(int(datetime.now(UTC).timestamp() * 1000)),
+                },
+            }
+        ],
+    }
+    source = _iris(lambda request: httpx.Response(200, json={"peers": [peer]}))
+    with _app(source) as client:
+        response = client.get("/iris/marin/alerts/preemptible_capacity")
+
+    assert response.status_code == 502
+    assert response.json()["source"] == "iris"
+
+
 # --- GithubSource ----------------------------------------------------------
 
 

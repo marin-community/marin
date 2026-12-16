@@ -31,7 +31,14 @@ from shellbox.machine import (
     MachineSpec,
 )
 from taskcompendium.grading_result import GradeResult
-from taskcompendium.models import ConversationTrace, EnvironmentRequirements, GradingAttempt, TaskResource, TaskSpec
+from taskcompendium.models import (
+    ConversationTrace,
+    EnvironmentRequirements,
+    GradingAttempt,
+    TaskResource,
+    TaskSpec,
+    grader_environment,
+)
 from taskcompendium.pipeline.controls import FILE_SUBMISSION_MESSAGE
 from taskcompendium.pipeline.models import Reply, WorkspaceFiles
 from taskcompendium.runtime.task_grading import sandbox_grade
@@ -64,6 +71,8 @@ class LocalGraderMachines:
     """Docker machines that run one local grader image whatever environment a task names."""
 
     image: str = LOCAL_GRADER_IMAGE
+    cpus: int | None = None
+    """CPUs each Docker machine may use; ``None`` leaves it every CPU of the host."""
 
     def identity(self) -> dict:
         return {"backend": Backend.DOCKER.value, "image": self.image}
@@ -73,7 +82,7 @@ class LocalGraderMachines:
             return LocalGraderFactory(Backend.LOCAL, self.image), MachineSpec(HostImage(), memory_mb=memory_mb)
         assert environment.docker_image is not None
         return LocalGraderFactory(Backend.DOCKER, self.image), MachineSpec(
-            DockerImage(environment.docker_image), memory_mb=memory_mb
+            DockerImage(environment.docker_image), memory_mb=memory_mb, cpus=self.cpus
         )
 
 
@@ -96,7 +105,7 @@ def grade(
     else:
         trace = ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE))
         attempt = GradingAttempt(trace, dict(submission.files))
-    environment = task.grader.environment
+    environment = grader_environment(task.grader)
     assert environment is not None
     return asyncio.run(sandbox_grade(task, attempt, *machines.machine(environment, memory_mb)))
 

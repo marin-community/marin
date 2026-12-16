@@ -587,3 +587,29 @@ def test_missing_selected_sample_metric_is_reported_without_using_saved_verdict(
     assert page.available is False
     assert page.error is not None
     assert page.rows == ()
+
+
+def test_harbor_verifier_output_is_available_to_sample_viewer(tmp_path) -> None:
+    results = tmp_path / "results"
+    trial_id = "fix-git__abc123"
+    sample = EvalSample(task="terminal-bench", doc_id="fix-git", kind=SampleKind.AGENTIC, metrics={"reward": 0.0})
+    with EvaluationStore.open(str(results), writer_id="harbor") as store:
+        store.add_sample(sample, trial_id=trial_id)
+        store.seal()
+    trial_dir = results / "harbor_jobs" / "harbor_terminal-bench_e217262a908e" / trial_id
+    for attempt, stdout in (("000", "superseded"), ("001", "FAILED tests/test_outputs.py::test_merge")):
+        verifier_dir = trial_dir / "attempts" / attempt / "verifier"
+        verifier_dir.mkdir(parents=True)
+        (verifier_dir / "test-stdout.txt").write_text(stdout)
+    (trial_dir / "result.json").write_text(json.dumps({"trial_relpath": f"{trial_id}/attempts/001"}))
+
+    row = fetch_samples(str(results), "terminal-bench", offset=0, limit=10, correct="all").rows[0]
+
+    assert row.trial_id == trial_id
+    stdout = fetch_artifact(str(results), row.verifier_uris.stdout)
+    assert stdout.text == "FAILED tests/test_outputs.py::test_merge"
+    assert stdout.uri == row.verifier_uris.stdout
+    stderr = fetch_artifact(str(results), row.verifier_uris.stderr)
+    assert stderr.available is False
+    assert stderr.reason == "not written by this trial"
+    assert fetch_artifact(str(results), f"harbor-verifier://{trial_id}/../../result.json").available is False

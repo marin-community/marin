@@ -17,7 +17,7 @@ import pytest
 
 pytest.importorskip("daytona")
 
-from daytona import DaytonaNotFoundError
+from daytona import DaytonaNotFoundError, DaytonaTimeoutError
 from shellbox.backends.daytona.machine import DaytonaMachine
 from shellbox.http_service import HttpResponse, serve_http
 from shellbox.image import RegistryImage
@@ -36,6 +36,7 @@ class SessionAPI:
         self.delete_release = asyncio.Event()
         self.delete_release.set()
         self.corrupt_output = None
+        self.input_failure = None
         self.withheld_tail = 0
         self.leaked_marker = b""
 
@@ -84,7 +85,12 @@ class SessionAPI:
         await asyncio.gather(pump(process.stdout, stdout), pump(process.stderr, stderr))
         await process.wait()
 
+    async def get_session_command(self, name, command, request_timeout):
+        return SimpleNamespace(exit_code=self.sessions[name].returncode)
+
     async def send_session_command_input(self, name, command, data, request_timeout):
+        if self.input_failure is not None:
+            raise self.input_failure
         process = self.sessions[name]
         process.stdin.write(data.encode("ascii"))
         await process.stdin.drain()
@@ -141,7 +147,7 @@ def session_machine(tmp_path):
     resources = AsyncExitStack()
     resources.push_async_callback(api.close)
     machine = DaytonaMachine(
-        SimpleNamespace(process=api),
+        SimpleNamespace(process=api, id="fixture-sandbox"),
         MachineSpec(RegistryImage("fixture"), workdir=str(tmp_path), env={"TAG": "spec"}),
         resources,
     )
@@ -333,20 +339,76 @@ def test_daytona_machine_close_reclaims_active_process_and_releases_reader(sessi
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("wire", ["D!\n", "D" + "A" * 200000, ""])
+@pytest.mark.parametrize(
+    "wire,expected", [("D!\n", ValueError), ("D" + "A" * 200000, ValueError), ("", ConnectionError)]
+)
 @pytest.mark.requires_linux_process_api
-def test_daytona_process_rejects_corrupt_or_truncated_provider_stream_and_stops_child(session_machine, wire):
+def test_daytona_process_rejects_corrupt_or_truncated_provider_stream_and_stops_child(session_machine, wire, expected):
     async def scenario():
         machine, api = session_machine
         api.corrupt_output = wire
         try:
             session = await machine.open_process(Command((sys.executable, "-c", "import signal; signal.pause()")))
-            with pytest.raises((ValueError, RuntimeError)):
+            # A stream that ends before the exit frame is a lost connection, which callers retry.
+            with pytest.raises(expected):
                 await asyncio.wait_for(session.read(), 5)
             await session.close()
             assert not api.sessions
             assert all(child.returncode is not None for child in api.children)
         finally:
             await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_linux_process_api
+def test_daytona_process_reports_a_provider_timeout_on_input_as_a_lost_connection(session_machine):
+    async def scenario():
+        machine, api = session_machine
+        try:
+            session = await machine.open_process(Command((sys.executable, "-c", "import signal; signal.pause()")))
+            api.input_failure = DaytonaTimeoutError("Failed to send session command input")
+            # Callers retry a lost connection; the SDK's own timeout type is not a TimeoutError.
+            with pytest.raises(ConnectionError):
+                await session.write(b"request\n")
+            await session.close()
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("exit_code", "expected"),
+    [(127, RuntimeError), (0, ConnectionError), (137, ConnectionError), (None, ConnectionError)],
+    ids=["no-python", "stream-lost-its-tail", "killed", "still-running"],
+)
+def test_daytona_process_stream_without_an_exit_frame_is_a_lost_connection_unless_the_bridge_failed(exit_code, expected):
+    class EndedStream:
+        async def create_session(self, name, request_timeout):
+            pass
+
+        async def execute_session_command(self, name, request, timeout):
+            return SimpleNamespace(cmd_id="command")
+
+        async def get_session_command_logs_async(self, name, command, stdout, stderr):
+            pass
+
+        async def get_session_command(self, name, command, request_timeout):
+            return SimpleNamespace(exit_code=exit_code)
+
+        async def delete_session(self, name, request_timeout):
+            pass
+
+    async def scenario():
+        machine = DaytonaMachine(
+            SimpleNamespace(process=EndedStream(), id="fixture-sandbox"),
+            MachineSpec(RegistryImage("fixture"), workdir="/"),
+            AsyncExitStack(),
+        )
+        session = await machine.open_process(Command(("true",)))
+        with pytest.raises(expected):
+            await asyncio.wait_for(session.read(), 5)
+        await machine.close()
 
     asyncio.run(scenario())

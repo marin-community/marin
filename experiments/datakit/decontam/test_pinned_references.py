@@ -13,9 +13,13 @@ import pyarrow.parquet as pq
 import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
-from marin.datakit.decon import NGramConfig, RequiredEvalManifest, build_eval_bloom, decon_to_parquet
+from marin.datakit.decon import EvalBloom, NGramConfig, RequiredEvalManifest, build_eval_bloom, decon_to_parquet
 from marin.datakit.normalize import NormalizedData
+from marin.execution.artifact import read_artifact
+from marin.execution.step_runner import StepRunner
+from rigging.filesystem import factory, mirror
 
+from experiments.datakit import reference_pipeline
 from experiments.datakit.decontam import pinned_references
 from experiments.datakit.decontam.pinned_references import (
     ReferenceFile,
@@ -140,3 +144,56 @@ def test_source_pin_update_cannot_reuse_sealed_reference_release(tmp_path, monke
             ),
         )
     assert not (tmp_path / "bloom" / "_bloom" / "filter.bin").exists()
+
+
+def test_bloom_fetches_missing_atlas_release_from_another_region(tmp_path, monkeypatch):
+    local = tmp_path / "eu-west4"
+    remote = tmp_path / "us-west4"
+    release = remote / pinned_references.COVERAGE_RELATIVE
+    source = replace(next(source for source in SOURCES if source.name in SAMPLES), expected_records=1)
+    monkeypatch.setattr(pinned_references, "_reference_rows", lambda _: iter([SAMPLES[source.name]["row"]]))
+    manifest = prepare_references(str(release), (source,))
+
+    # Back the real mirror with local directories while the DAG selects its GCS input.
+    monkeypatch.setattr(mirror, "marin_prefix", lambda: str(local))
+    monkeypatch.setattr(mirror, "_mirror_remote_prefixes", lambda _: [str(remote)])
+    monkeypatch.setattr(mirror.MirrorFileSystem, "cachable", False)
+    regional_prefix = "gs://marin-eu-west4"
+    resolve = factory.url_to_fs
+    monkeypatch.setattr(
+        factory, "url_to_fs", lambda url, **kwargs: resolve(url.replace(regional_prefix, str(local), 1), **kwargs)
+    )
+    monkeypatch.setattr(reference_pipeline, "marin_prefix", lambda: regional_prefix)
+    monkeypatch.setattr(reference_pipeline, "reference_catalog", lambda: (source,))
+    monkeypatch.setattr(reference_pipeline, "ESTIMATED_DOC_COUNT", 1000)
+
+    base_evals = local / "base-evals"
+    monkeypatch.setattr(reference_pipeline, "eval_corpus_root", lambda: str(base_evals))
+    monkeypatch.setattr(reference_pipeline, "AA_BENCHMARK_NAMES", ())
+    monkeypatch.setattr(reference_pipeline, "UNCHEATABLE_BENCHMARK_NAMES", ())
+    monkeypatch.setattr(reference_pipeline, "required_lmh_tasks", dict)
+    complete = {"corpus_version": reference_pipeline.EVAL_CORPUS_VERSION, "status": "complete"}
+    required = {**complete, "required": True, "benchmarks": []}
+    for name, data in (
+        (reference_pipeline.AA_MANIFEST_RELATIVE, required),
+        (reference_pipeline.UNCHEATABLE_MANIFEST_RELATIVE, required),
+        (
+            reference_pipeline.LMH_MANIFEST_RELATIVE,
+            {**complete, "required": False, "included_leaf_tasks": [], "artifacts": []},
+        ),
+    ):
+        path = base_evals / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+
+    bloom = reference_pipeline.decontamination_steps({}, output_prefix=str(local)).bloom
+    with set_current_client(LocalClient()):
+        StepRunner().run([bloom])
+
+    result = read_artifact(bloom.output_path, EvalBloom)
+    assert result.n_eval_records == 1
+    assert set(pq.read_table(result.eval_hash_index_path).column("eval_id").to_pylist()) == {
+        SAMPLES[source.name]["record_id"]
+    }
+    for name in (pinned_references.COVERAGE_MANIFEST, manifest["benchmarks"][0]["artifact"]):
+        assert (local / pinned_references.COVERAGE_RELATIVE / name).read_bytes() == (release / name).read_bytes()

@@ -91,6 +91,30 @@ def test_top_level_import_reaches_transitive_dependents(tmp_path: Path) -> None:
     assert "zephyr" not in scopes_in(matrix), "a lazy import must not propagate"
 
 
+def test_taskforge_source_change_selects_external_importers_and_its_dedicated_suite(tmp_path: Path) -> None:
+    write(tmp_path, "lib/taskforge/src/taskforge/__init__.py")
+    write(tmp_path, "lib/taskforge/src/taskforge/events.py", "class Event: pass\n")
+    write(tmp_path, "lib/iris/src/iris/__init__.py")
+    write(tmp_path, "lib/iris/src/iris/driver.py", "from taskforge.events import Event\n")
+    write(tmp_path, "lib/iris/tests/test_driver.py", "from iris import driver\n")
+
+    selection = select_changed_tests(["lib/taskforge/src/taskforge/events.py"], tmp_path)
+
+    assert leg_paths(selection.matrix, "iris") == ["lib/iris/tests/test_driver.py"]
+    assert "taskforge-unit" in selection.suites
+
+
+@pytest.mark.parametrize("select_tests", [select_changed_tests, select_local_tests])
+def test_taskforge_source_change_runs_affected_taskforge_tests_locally_and_in_ci(
+    tmp_path: Path, select_tests: Callable[..., SelectionResult]
+) -> None:
+    write(tmp_path, "lib/taskforge/src/taskforge/__init__.py")
+    write(tmp_path, "lib/taskforge/src/taskforge/events.py", "class Event: pass\n")
+    write(tmp_path, "lib/taskforge/tests/test_events.py", "from taskforge.events import Event\n")
+    selection = select_tests(["lib/taskforge/src/taskforge/events.py"], tmp_path)
+    assert leg_paths(selection.matrix, "taskforge") == ["lib/taskforge/tests/test_events.py"]
+
+
 def test_selection_is_empty_when_nothing_depends_on_the_change(tmp_path: Path) -> None:
     _workspace(tmp_path)
     write(tmp_path, "lib/rigging/src/rigging/unused.py", "X = 1\n")
@@ -149,7 +173,6 @@ def test_experiments_changes_select_dependent_marin_tests(tmp_path: Path) -> Non
         (
             path,
             [
-                "experiments/post_training/curriculum_rl/test_launch.py",
                 "experiments/post_training/rl_tests/test_rl.py",
                 "experiments/post_training/rl_tests/test_rl_gate.py",
                 "tests/rl/test_skyrl.py",
@@ -182,9 +205,6 @@ def test_experiment_tests_run_for_test_and_dependency_changes(
         tmp_path,
         "experiments/post_training/rl_tests/test_rl_gate.py",
         "def test_native_protocol():\n    pass\n",
-    )
-    write(
-        tmp_path, "experiments/post_training/curriculum_rl/test_launch.py", "def test_native_allocation():\n    pass\n"
     )
     write(tmp_path, "tests/rl/test_skyrl.py", "def test_stored_record_boundary():\n    pass\n")
     selection = select_tests([changed_file], tmp_path)
@@ -388,7 +408,7 @@ def test_changed_helper_module_forces_full_scope(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "path", [".github/workflows/ops-loom-review.yaml", ".github/actions/launch-loom-run/action.yaml"]
+    "path", [".github/workflows/ops-codehealth-refinement.yaml", ".github/actions/launch-loom-run/action.yaml"]
 )
 def test_loom_workflow_change_runs_the_iac_suite(tmp_path: Path, path: str) -> None:
     write(tmp_path, "infra/loom/tests/test_infrastructure.py", "def test_workflow():\n    assert True\n")
@@ -424,17 +444,19 @@ def test_local_selection_targets_ci_tool_dependents(tmp_path: Path) -> None:
     ]
 
 
-def test_skyrl_changes_select_native_launch_and_snowball_owners(tmp_path: Path) -> None:
-    census = "tests/rl/test_rl_launch_documents.py"
+def test_skyrl_changes_select_rl_launcher_tests(tmp_path: Path) -> None:
     runner = "experiments/post_training/rl_tests/test_rl.py"
-    for path in (census, runner):
-        write(tmp_path, path, "def test_launch(): pass\n")
-    for changed in (
+    write(tmp_path, runner, "def test_launch(): pass\n")
+    native_changes = (
         "vendor/skyrl/uv.lock",
         "lib/skyrlrecipe/src/skyrlrecipe/recipe.py",
         "vendor/skyrl/skyrl-train/skyrl_train/callbacks/builtin.py",
-    ):
-        assert sorted(leg_paths(select_matrix([changed], tmp_path), "marin")) == [runner, census]
+    )
+    for changed in native_changes:
+        assert leg_paths(select_matrix([changed], tmp_path), "marin") == [runner]
+    matrix = select_matrix([*native_changes, runner], tmp_path)
+    paths = [path for leg in matrix if leg.package == UV_PACKAGE["marin"] for path in leg.test_paths.split()]
+    assert paths == [runner]
 
 
 @pytest.mark.parametrize(
@@ -492,13 +514,14 @@ def test_skyrl_changes_select_native_launch_and_snowball_owners(tmp_path: Path) 
                 "taskforge-unit",
             ],
         ),
-        ("vendor/harbor/src/harbor/job.py", ["harbor-unit", "skyrl-wheel"]),
-        ("vendor/harbor/uv.lock", ["harbor-unit", "skyrl-wheel"]),
-        ("lib/finestore/src/finestore/table.py", ["harbor-unit", "skyrl-wheel"]),
+        ("vendor/harbor/src/harbor/job.py", ["harbor-unit"]),
+        ("vendor/harbor/uv.lock", ["harbor-unit"]),
+        ("lib/finestore/src/finestore/table.py", ["harbor-unit", "skyrl-wheel", "taskforge-unit"]),
         ("lib/iris/src/iris/client/client.py", ["iris-e2e-smoke", "skyrl-wheel", "taskforge-unit"]),
         ("lib/taskforge/src/taskforge/llm/glm_client.py", ["taskforge-unit"]),
         ("vendor/skyrl/skyrl-train/skyrl_train/trainer.py", ["skyrl-wheel"]),
         ("vendor/skyrl/uv.lock", ["skyrl-wheel"]),
+        ("lib/taskforge/src/taskforge/unimported.py", ["taskforge-unit"]),
     ],
 )
 def test_execution_dependencies_select_isolated_suites(tmp_path: Path, changed_path: str, suites: list[str]) -> None:
@@ -514,27 +537,16 @@ def test_execution_dependencies_select_isolated_suites(tmp_path: Path, changed_p
 @pytest.mark.parametrize(
     "path",
     [
-        "experiments/post_training/task_curation/harbor_hub.py",
-        "experiments/post_training/task_curation/tests/test_harbor_hub.py",
         "experiments/post_training/task_curation/calibforge_rebuild.py",
         "experiments/post_training/task_curation/tests/test_calibforge_rebuild.py",
         "experiments/post_training/task_curation/daytona_identity.py",
         "experiments/post_training/task_curation/tests/test_daytona_identity.py",
     ],
 )
-def test_harbor_acquisition_changes_select_isolated_runtime(tmp_path: Path, path: str) -> None:
+def test_harbor_curation_changes_select_isolated_runtime(tmp_path: Path, path: str) -> None:
     selection = select_changed_tests([path], tmp_path)
 
     assert "harbor-unit" in selection.suites
-
-
-@pytest.mark.parametrize(
-    "path", ["experiments/post_training/capability_driven_envs/generate_tasks.py", "experiments/post_training/glm.py"]
-)
-def test_capability_environment_change_selects_the_taskforge_suite(tmp_path: Path, path: str) -> None:
-    selection = select_changed_tests([path], tmp_path)
-
-    assert "taskforge-unit" in selection.suites
 
 
 @pytest.mark.parametrize(
@@ -558,9 +570,9 @@ def test_required_unit_check_propagates_isolated_suite_result(suite: str, suite_
     assert result.returncode == expected_exit
 
 
-@pytest.mark.parametrize("lock_status,test_status,hub_status", [(0, 0, 0), (0, 7, 0), (0, 0, 8), (3, 0, 0)])
+@pytest.mark.parametrize("lock_status,test_status,rebuild_status", [(0, 0, 0), (0, 7, 0), (0, 0, 8), (3, 0, 0)])
 def test_local_runner_executes_harbor_only_changes_and_propagates_failures(
-    tmp_path: Path, lock_status: int, test_status: int, hub_status: int
+    tmp_path: Path, lock_status: int, test_status: int, rebuild_status: int
 ) -> None:
     source_root = Path(run_tests.__file__).resolve().parents[2]
     for name in ("run_tests.py", "run_harbor_tests.py", "select_tests.py"):
@@ -584,10 +596,10 @@ def test_local_runner_executes_harbor_only_changes_and_propagates_failures(
         #!/bin/sh
         if [ "$1" = lock ]; then exit {lock_status}; fi
         case " $* " in
-          *" experiments/post_training/task_curation/tests/test_harbor_hub.py "*)
+          *" experiments/post_training/task_curation/tests/test_calibforge_rebuild.py "*)
             case " $* " in *" --noconftest "*) ;; *) exit 9 ;; esac
-            touch harbor-hub-tests-ran
-            exit {hub_status}
+            touch harbor-rebuild-tests-ran
+            exit {rebuild_status}
             ;;
         esac
         touch harbor-tests-ran
@@ -604,9 +616,9 @@ def test_local_runner_executes_harbor_only_changes_and_propagates_failures(
         check=False,
     )
 
-    assert result.returncode == (lock_status or test_status or hub_status), result.stderr
+    assert result.returncode == (lock_status or test_status or rebuild_status), result.stderr
     assert (tmp_path / "harbor-tests-ran").exists() == (lock_status == 0)
-    assert (tmp_path / "harbor-hub-tests-ran").exists() == (lock_status == 0 and test_status == 0)
+    assert (tmp_path / "harbor-rebuild-tests-ran").exists() == (lock_status == 0 and test_status == 0)
 
 
 @pytest.mark.parametrize("changed_file", ["pyproject.toml", "uv.lock"])
@@ -653,6 +665,7 @@ def _tpu_lock(
     jax_version: str = "0.11.1",
     shared_version: str = "1",
     leaf_version: str = "1",
+    dev_group_version: str = "1",
     verifier_source: str = "workspace",
     tpu_marker: str = "",
     jax_source: str = 'registry = "https://pypi.org/simple"',
@@ -665,6 +678,7 @@ def _tpu_lock(
     marker = f', marker = "{tpu_marker}"' if tpu_marker else ""
     return f"""\
     version = 1
+    revision = 5
     requires-python = ">=3.12"
     [manifest]
     members = [{_verifier_members(verifier_source)}]
@@ -685,6 +699,7 @@ def _tpu_lock(
     [package.optional-dependencies]
     tpu = [{{ name = "jax", version = "{jax_version}"{marker} }}]
     [package.dev-dependencies]
+    dev = [{{ name = "matplotlib" }}]
     test = [{{ name = "pytest" }}]
     [[package]]
     name = "marin-haliax"
@@ -707,6 +722,10 @@ def _tpu_lock(
     name = "pytest"
     version = "8.0.0"
     source = {{ registry = "https://pypi.org/simple" }}
+    [[package]]
+    name = "matplotlib"
+    version = "{dev_group_version}"
+    source = {{ registry = "https://pypi.org/simple" }}
     """
 
 
@@ -728,9 +747,9 @@ def _tpu_manifest(verifier_source: str = "workspace") -> str:
     """
 
 
-def _commit_base_tpu_workspace(tmp_path: Path) -> str:
-    write(tmp_path, "uv.lock", _tpu_lock())
-    write(tmp_path, "pyproject.toml", _tpu_manifest())
+def _commit_base_tpu_workspace(tmp_path: Path, lock: str = _tpu_lock(), manifest: str = _tpu_manifest()) -> str:
+    write(tmp_path, "uv.lock", lock)
+    write(tmp_path, "pyproject.toml", manifest)
     write(
         tmp_path, "lib/levanter/tests/test_flash_attention.py", "@pytest.mark.tpu\ndef test_model():\n    assert True\n"
     )
@@ -764,6 +783,7 @@ def test_verifier_git_source_keeps_cpu_coverage_without_tpu(tmp_path: Path) -> N
         {"jax_version": "0.11.2"},
         {"shared_version": "2"},
         {"leaf_version": "2"},
+        {"dev_group_version": "2"},
         {"tpu_marker": "python_version >= '3.12'"},
         {"jax_source": 'git = "https://github.com/jax-ml/jax?rev=abc123"'},
     ],
@@ -788,6 +808,23 @@ def test_unavailable_or_invalid_dependency_graph_selects_tpu(tmp_path: Path, mis
     selection = select_changed_tests(["uv.lock"], tmp_path, base_ref=base)
 
     assert "levanter-tpu" in selection.suites
+
+
+def test_unrelated_change_to_repository_lock_skips_tpu(tmp_path: Path) -> None:
+    # uv, not the fixtures above, decides the lockfile format. If the selector cannot read the
+    # checked-in lock, every root manifest change silently selects the TPU lane.
+    repo_root = Path(__file__).resolve().parents[3]
+    lock = (repo_root / "uv.lock").read_text()
+    base = _commit_base_tpu_workspace(tmp_path, lock, (repo_root / "pyproject.toml").read_text())
+    # Nothing depends on an appended package, so the TPU install stays the same.
+    unreferenced_package = (
+        '\n[[package]]\nname = "unreferenced"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+    )
+    write(tmp_path, "uv.lock", lock + unreferenced_package)
+
+    selection = select_changed_tests(["uv.lock"], tmp_path, base_ref=base)
+
+    assert "levanter-tpu" not in selection.suites
 
 
 def test_scheduled_full_suite_still_selects_tpu(tmp_path: Path) -> None:
