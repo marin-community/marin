@@ -71,7 +71,7 @@ ROW_BATCH = 256
 """Rows read and written at once, so an import's memory does not grow with the cohort."""
 
 ReadTask = Callable[[str], NormalizedTask]
-"""Reads the task spec from a published row's task-spec document."""
+"""Read a published task and retain any repairs made during import."""
 
 
 def _published_task(document: str) -> NormalizedTask:
@@ -151,7 +151,7 @@ def _qualified_name(function: Callable) -> str:
 
 
 def _lowered_rows(local: Path) -> Iterator[tuple[NormalizedTask, str | None]]:
-    """The lowered envelopes' tasks: each row is the task spec plus its machine shapes."""
+    """Pair each task from a lowered envelope with its published package path."""
     for row in _table_rows(local):
         yield NormalizedTask(LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task), row["path"]
 

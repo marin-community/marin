@@ -43,6 +43,7 @@ RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261211-v1"
 RELEASE_REVISION = "2e60e03b38381e916f7a57c05b25e4ce5d98de9c"
 SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
 SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
+SETUP_FIELD = "task.toml.environment.setup.command"
 RECIPE_VERSION = "2026.12.11.4"
 COUNT = 7207
 """The published rows: the release holds 7,207 of the 7,484 sealed rows."""
@@ -64,7 +65,7 @@ def sealed_task(document: str) -> NormalizedTask:
             raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
         repaired_command = ensure_base_only_setup(setup.command)
         changes = field_change(
-            "task.toml.environment.setup.command",
+            SETUP_FIELD,
             original=setup.command,
             replacement=repaired_command,
             reason="Restrict the solver checkout to the base commit",
@@ -73,7 +74,7 @@ def sealed_task(document: str) -> NormalizedTask:
         if source_input.exists():
             warmed = warmed_bash_setup(repaired_command, native_grader_test(source_input.read_bytes()))
             changes += field_change(
-                "task.toml.environment.setup.command",
+                SETUP_FIELD,
                 original=repaired_command,
                 replacement=warmed,
                 reason="Warm the native grader caches before the solver starts",
