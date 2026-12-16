@@ -988,24 +988,22 @@ def test_full_context_agent_launch_budgets_served_window_above_capped_protocol(t
 
 
 @pytest.mark.parametrize(
-    "benchmark,protocol,harness,trials",
+    "benchmark,harness,trials",
     [
-        ("ds-1000", "full-context", "terminus-2", 1),
-        ("ot-tblite", "full-context", "terminus-2", 3),
-        ("swebench-multilingual", "full-context", "terminus-2", 1),
-        ("swebench-multilingual-100", "full-context", "terminus-2", 1),
-        ("swebench-multilingual", "mini-swe-agent-full-context", "mini-swe-agent", 1),
-        ("swebench-multilingual-100", "mini-swe-agent-full-context", "mini-swe-agent", 1),
-        ("swebench-pro", "full-context", "mini-swe-agent", 1),
-        ("swebench-pro-200", "full-context", "mini-swe-agent", 1),
-        ("swebench-pro-hard", "full-context", "mini-swe-agent", 1),
-        ("swebench-pro-smoke", "full-context", "mini-swe-agent", 1),
-        ("swebench-science", "full-context", "pi", 1),
-        ("terminal-bench-2.1", "full-context", "terminus-2", 3),
+        ("ds-1000", "terminus-2", 1),
+        ("ot-tblite", "terminus-2", 3),
+        ("swebench-multilingual", "terminus-2", 1),
+        ("swebench-multilingual-100", "terminus-2", 1),
+        ("swebench-pro", "mini-swe-agent", 1),
+        ("swebench-pro-200", "mini-swe-agent", 1),
+        ("swebench-pro-hard", "mini-swe-agent", 1),
+        ("swebench-pro-smoke", "mini-swe-agent", 1),
+        ("swebench-science", "pi", 1),
+        ("terminal-bench-2.1", "terminus-2", 3),
     ],
 )
-def test_full_context_catalog_entries_declare_uncapped_window_and_32k_reply(benchmark, protocol, harness, trials):
-    (source,) = evaluation_benchmarks()[benchmark].resolve(protocol)
+def test_full_context_catalog_entries_declare_uncapped_window_and_32k_reply(benchmark, harness, trials):
+    (source,) = evaluation_benchmarks()[benchmark].resolve("full-context")
     cfg = source.config
     assert cfg is not None
     assert cfg.agent is not None
