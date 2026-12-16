@@ -91,7 +91,7 @@ def build_iris_human_includes(
     for email in allowed_emails:
         includes.append(
             cloudflare.ZeroTrustAccessApplicationPolicyIncludeArgs(
-                email=cloudflare.ZeroTrustAccessApplicationPolicyIncludeEmailArgs(email=email)
+                email=cloudflare.ZeroTrustAccessApplicationPolicyIncludeEmailArgs(email=pulumi.Output.secret(email))
             )
         )
     return includes
@@ -182,7 +182,7 @@ class CloudflareControlPlaneAccess(pulumi.ComponentResource):
                     precedence=1,
                     includes=build_iris_human_includes(
                         email_domain=args.iris_allowed_email_domain,
-                        allowed_emails=args.iris_allowed_emails,
+                        allowed_emails=(),
                     ),
                 ),
             ],

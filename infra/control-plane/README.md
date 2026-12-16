@@ -77,8 +77,7 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      explicit allowlist) and Service Token policy (`iris-grafana`).
      Iris Hub verifies Cloudflare Access assertions natively in Rust (`CfAccessVerifier`, RS256)
      behind a Traefik Cloudflare IP allowlist (no Cloudflare Tunnel).
-   - `grafana.oa.dev` self-hosted Access application (8h session): human SSO (`openathena.ai` +
-     explicit allowlist).
+   - `grafana.oa.dev` uses domain-only human SSO with an 8h session.
    - `openbao.oa.dev` is DNS-only (`proxied=False`) and is not fronted by Cloudflare Access;
      Traefik restricts it to allowlisted HTTPS machine/CLI paths while UI and admin APIs require
      `kubectl port-forward`.
@@ -132,7 +131,12 @@ rm -f /tmp/state.json
 
 ## Deploy Procedure
 
-1. Populate any non-`openathena.ai` `irisAllowedEmails` in `Pulumi.cw-us-east-02a.yaml`.
+1. For external Iris access, list approved directory IDs under `irisAllowedPrincipals` in
+   `Pulumi.cw-us-east-02a.yaml`. Each ID needs an explicit `user` role in
+   [the hub config](../../lib/iris/config/marin.yaml). Preview and apply read the hub's
+   synced principal directory using the stack's Kubernetes context. For a fresh cluster,
+   use an empty list until VSO syncs the directory. Set scheduling limits on the hub
+   and grant submission separately on each approved spoke.
 2. Preview and apply with `enableDnsCutover: false`:
 
 ```bash

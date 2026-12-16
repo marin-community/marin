@@ -22,6 +22,7 @@ from iris_hub import (  # pyrefly: ignore[missing-import]
     DEFAULT_IRIS_HUB_IMAGE,
     IrisHubStack,
     IrisHubStackArgs,
+    iris_access_emails,
 )
 from openbao import (  # pyrefly: ignore[missing-import]
     OPENBAO_ACTIVE_SERVICE_URL,
@@ -63,12 +64,11 @@ class ControlPlaneConfig:
     enable_grafana_cutover: bool
     iris_hub_image: str
     iris_allowed_email_domain: str
-    iris_allowed_emails: tuple[str, ...]
+    iris_allowed_principals: tuple[str, ...]
 
     @classmethod
     def from_pulumi(cls) -> "ControlPlaneConfig":
         cfg = pulumi.Config("marin-control-plane")
-        iris_emails = cfg.get_object("irisAllowedEmails") or []
         return cls(
             cluster=cfg.require("cluster"),
             kube_context=cfg.require("kubeContext"),
@@ -88,7 +88,7 @@ class ControlPlaneConfig:
             enable_grafana_cutover=cfg.get_bool("enableGrafanaCutover") or False,
             iris_hub_image=cfg.get("irisHubImage") or DEFAULT_IRIS_HUB_IMAGE,
             iris_allowed_email_domain=cfg.get("irisAllowedEmailDomain") or "openathena.ai",
-            iris_allowed_emails=tuple(str(e) for e in iris_emails),
+            iris_allowed_principals=tuple(cfg.require_object("irisAllowedPrincipals")),
         )
 
 
@@ -158,7 +158,7 @@ def deploy_control_plane(config: ControlPlaneConfig, *, k8s_provider: pulumi.Pro
             account_id=config.account_id,
             traefik_target=config.traefik_target,
             iris_allowed_email_domain=config.iris_allowed_email_domain,
-            iris_allowed_emails=config.iris_allowed_emails,
+            iris_allowed_emails=iris_access_emails(config.kube_context, config.iris_allowed_principals),
             enable_dns_cutover=config.enable_dns_cutover,
             enable_grafana_cutover=config.enable_grafana_cutover,
         ),
