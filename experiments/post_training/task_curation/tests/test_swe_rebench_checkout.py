@@ -258,7 +258,7 @@ def test_repaired_setup_blocks_reference_fix_and_preserves_base_ancestry(tmp_pat
 def test_sealed_task_lowers_legacy_wrapper_to_non_leaking_checkout(tmp_path, upstream_fixture: UpstreamFixture):
     legacy_wrapper = _archived_task(upstream_fixture.base)
     lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
-    (checkout_cmd,) = (cmd for cmd in lowered.environment_requirements.setup_commands if "git fetch" in cmd)
+    (checkout_cmd,) = (cmd for cmd in lowered.task.environment_requirements.setup_commands if "git fetch" in cmd)
 
     repaired_checkout = tmp_path / "lowered-checkout"
     marker = tmp_path / "warmup-ran"
@@ -281,7 +281,14 @@ def test_sealed_task_lowers_already_repaired_wrapper_idempotently():
     lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
     repaired_row = repair_release.repaired_row(_release_row(legacy_wrapper))
     lowered_again = sealed.sealed_task(repaired_row["task_spec"])
-    assert lowered_again.environment_requirements.setup_commands == lowered.environment_requirements.setup_commands
+    checkout_change, warmup = lowered.changes
+    assert checkout_change.replacement == warmup.original
+    assert warmup.replacement == lowered.task.environment_requirements.setup_commands[-1]
+    assert lowered_again.changes == (warmup,)
+    assert (
+        lowered_again.task.environment_requirements.setup_commands
+        == lowered.task.environment_requirements.setup_commands
+    )
 
 
 @pytest.mark.parametrize(

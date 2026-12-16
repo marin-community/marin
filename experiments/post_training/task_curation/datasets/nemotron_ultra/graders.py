@@ -63,6 +63,7 @@ from taskcompendium.pipeline.models import (
     NormalizedTask,
     RawRow,
     Reply,
+    field_change,
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.candidate import grade_candidate
@@ -414,6 +415,16 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
     return _scored(row, _shown_answer_slot(request), MCQA_GRADE, context)
 
 
+def _replace_output_regex(request: BlendRequest, replacement: str, reason: str) -> BlendRequest:
+    template = request.contract["template_metadata"]
+    assert isinstance(template, dict) and isinstance(template["output_regex"], str)
+    changes = field_change(
+        "template_metadata.output_regex", original=template["output_regex"], replacement=replacement, reason=reason
+    )
+    contract = {**request.contract, "template_metadata": {**template, "output_regex": replacement}}
+    return replace(request, contract=contract, changes=request.changes + changes)
+
+
 def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
     """Unescape the answer regex's doubled braces when the prompt shows single ones.
 
@@ -429,14 +440,11 @@ def _unescape_template_braces(request: BlendRequest) -> BlendRequest:
     if any("{{" in event.content for event in request.context.events if isinstance(event, TextMessage)):
         return request
     repaired = pattern.replace(r"\{\{", r"\{").replace(r"\}\}", r"\}")
-    change = NormalizationChange(
-        field="template_metadata.output_regex",
-        reason="Match the single braces the prompt shows; the regex kept its str.format template's doubled braces",
-        original=pattern,
-        replacement=repaired,
+    return _replace_output_regex(
+        request,
+        repaired,
+        "Match the single braces the prompt shows; the regex kept its str.format template's doubled braces",
     )
-    contract = {**request.contract, "template_metadata": {**template, "output_regex": repaired}}
-    return replace(request, contract=contract, changes=(*request.changes, change))
 
 
 def _optional_choice_decoration(request: BlendRequest) -> BlendRequest:
@@ -458,14 +466,9 @@ def _optional_choice_decoration(request: BlendRequest) -> BlendRequest:
         f"{match['label']}(?:{match['opening']}{match['opening_space']})?{match['letter']}{STANDALONE_LETTER}"
         f"{match['closing_space']}{match['closing']}?"
     )
-    change = NormalizationChange(
-        field="template_metadata.output_regex",
-        reason="Accept the labeled choice letter without its decoration when no word follows it on its line",
-        original=pattern,
-        replacement=relaxed,
+    return _replace_output_regex(
+        request, relaxed, "Accept the labeled choice letter without its decoration when no word follows it on its line"
     )
-    contract = {**request.contract, "template_metadata": {**template, "output_regex": relaxed}}
-    return replace(request, contract=contract, changes=(*request.changes, change))
 
 
 def _shown_answer_slot(request: BlendRequest) -> BlendRequest:

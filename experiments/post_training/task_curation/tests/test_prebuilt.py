@@ -31,6 +31,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
 )
+from taskcompendium.pipeline.models import NormalizedTask, field_change
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 from taskcompendium.runtime.environment import task_shell
 from taskcompendium.runtime.resources import inline_resource
@@ -201,6 +202,28 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(
     _write_corpus({"fixture": str(destination)}, [], str(tmp_path / "report.json"), "converted")
     corpus = json.loads((tmp_path / "corpus.json").read_text())
     assert corpus["sources"][0]["converted_rows"] == 2
+
+
+def test_canonical_reader_preserves_repairs_in_both_views(tmp_path, monkeypatch):
+    published = _write_canonical(tmp_path, [_canonical_row("old")])
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
+
+    def rename(document: str) -> NormalizedTask:
+        original = TaskSpec.model_validate_json(document)
+        task = original.model_copy(update={"id": "new"})
+        return NormalizedTask(task, field_change("id", original=original.id, replacement=task.id, reason="Rename"))
+
+    source = _source(prebuilt.import_canonical_prebuilt, 1)
+    options = PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime())
+    artifact = run(prebuilt.import_canonical_prebuilt(source, options, read_task=rename))[0]
+    for view in ("normalize", "final"):
+        (row,) = pq.read_table(next((Path(artifact.path) / view).glob("*.parquet"))).to_pylist()
+        assert row["task_id"] == "new"
+        assert row["normalization_changes"] == [
+            {"field": "id", "original": "old", "replacement": "new", "reason": "Rename"}
+        ]
 
 
 SEALED_PACKAGE = {

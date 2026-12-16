@@ -73,10 +73,17 @@ class NormalizationChange(BaseModel):
     replacement: str
 
 
+def field_change(field: str, *, original: str, replacement: str, reason: str) -> tuple[NormalizationChange, ...]:
+    """Return an audit entry only when the field changed."""
+    if original == replacement:
+        return ()
+    return (NormalizationChange(field=field, original=original, replacement=replacement, reason=reason),)
+
+
 @dataclass(frozen=True)
 class NormalizedTask:
     task: TaskSpec
-    changes: tuple[NormalizationChange, ...]
+    changes: tuple[NormalizationChange, ...] = ()
 
 
 type Converter = Callable[[RawRow, ConversionContext], TaskSpec | NormalizedTask | ImportRejection]

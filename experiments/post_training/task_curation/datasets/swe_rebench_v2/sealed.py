@@ -15,6 +15,7 @@ the package's setup files go to the agent's machine and ``tests/test.sh`` grades
 # which is unmerged, so no in-repo producer revision can be pinned here. The 2026-12-11 release is
 # the 2026-12-07 release with each task's base image on cr.hf.co at the same digest.
 
+from collections.abc import MutableMapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -24,6 +25,7 @@ from marin.execution.lazy import ArtifactStep
 from taskcompendium.importers.harbor.config import parse_task_config
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
 from taskcompendium.models import NoGrader, TaskSpec
+from taskcompendium.pipeline.models import NormalizedTask, field_change
 from taskcompendium.runtime.resources import write_resources
 
 from experiments.post_training.task_curation.campaign import CampaignArtifact
@@ -41,12 +43,12 @@ RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261211-v1"
 RELEASE_REVISION = "2e60e03b38381e916f7a57c05b25e4ce5d98de9c"
 SOURCE_RELEASE_REPO = "open-athena/swe-rebench-v2-1-repaired-release-20261124-v1"
 SOURCE_RELEASE_REVISION = "937f71c7e245d8f80223c23f40b16a47423a656c"
-RECIPE_VERSION = "2026.12.11.3"
+RECIPE_VERSION = "2026.12.11.4"
 COUNT = 7207
 """The published rows: the release holds 7,207 of the 7,484 sealed rows."""
 
 
-def sealed_task(document: str) -> TaskSpec:
+def sealed_task(document: str) -> NormalizedTask:
     """A sealed row's Harbor package, lowered to a task with the package's own grader and machine size."""
     wrapper = TaskSpec.model_validate_json(document)
     if not isinstance(wrapper.grader, NoGrader):
@@ -61,14 +63,30 @@ def sealed_task(document: str) -> TaskSpec:
         if setup is None:
             raise ValueError(f"A sealed package has no setup to unpack its files: {wrapper.id}")
         repaired_command = ensure_base_only_setup(setup.command)
-        # Only packages graded by the shared-source bootstrap carry the input the warm-up reads.
+        changes = field_change(
+            "task.toml.environment.setup.command",
+            original=setup.command,
+            replacement=repaired_command,
+            reason="Restrict the solver checkout to the base commit",
+        )
         source_input = package / SOURCE_INPUT
         if source_input.exists():
-            repaired_command = warmed_bash_setup(repaired_command, native_grader_test(source_input.read_bytes()))
-        if repaired_command != setup.command:
+            warmed = warmed_bash_setup(repaired_command, native_grader_test(source_input.read_bytes()))
+            changes += field_change(
+                "task.toml.environment.setup.command",
+                original=repaired_command,
+                replacement=warmed,
+                reason="Warm the native grader caches before the solver starts",
+            )
+            repaired_command = warmed
+        if changes:
             manifest_path = package / "task.toml"
             manifest = tomlkit.parse(manifest_path.read_text(encoding="utf-8"))
-            manifest["environment"]["setup"]["command"] = repaired_command
+            environment = manifest["environment"]
+            assert isinstance(environment, MutableMapping)
+            setup_table = environment["setup"]
+            assert isinstance(setup_table, MutableMapping)
+            setup_table["command"] = repaired_command
             manifest_path.write_text(manifest.as_string(), encoding="utf-8")
         # Every sealed package pins its images by digest, and lowering raises on an unpinned image.
         task = lower_package(
@@ -80,7 +98,8 @@ def sealed_task(document: str) -> TaskSpec:
             job=JobSettings(setup_timeout=setup.timeout_sec),
         ).task
     # The wrapper's labels replace the lowered ones, which name the temporary package directory.
-    return task.model_copy(update={"tags": wrapper.tags, "labels": wrapper.labels})
+    task = task.model_copy(update={"tags": wrapper.tags, "labels": wrapper.labels})
+    return NormalizedTask(task, changes)
 
 
 def import_sealed_release(

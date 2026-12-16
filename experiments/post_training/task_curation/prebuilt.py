@@ -31,7 +31,7 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
 from taskcompendium.pipeline.conversion import normalization_columns
-from taskcompendium.pipeline.models import SourceStatus
+from taskcompendium.pipeline.models import IntendedUse, NormalizedTask, SourceStatus
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
@@ -53,6 +53,10 @@ class PrebuiltCohort:
     expected_rows: int
 
     @property
+    def intended_use(self) -> IntendedUse:
+        return IntendedUse.TRAIN
+
+    @property
     def dataset(self) -> SourceReference:
         return SourceReference(self.repo, self.revision, huggingface_dataset_url(self.repo, self.revision))
 
@@ -66,11 +70,15 @@ TASK_SPEC_SHA256_COLUMN = "task_sha256"
 ROW_BATCH = 256
 """Rows read and written at once, so an import's memory does not grow with the cohort."""
 
-ReadTask = Callable[[str], TaskSpec]
+ReadTask = Callable[[str], NormalizedTask]
 """Reads the task spec from a published row's task-spec document."""
 
 
-def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = TaskSpec.model_validate_json) -> str:
+def _published_task(document: str) -> NormalizedTask:
+    return NormalizedTask(TaskSpec.model_validate_json(document))
+
+
+def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = _published_task) -> str:
     """Download a cohort published as canonical task specs, validating every row.
 
     Rows carrying data this schema never defined fail validation; only their sibling-publisher
@@ -84,7 +92,7 @@ def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = TaskSpec.mode
     )
     seen = set()
     for row in _table_rows(local):
-        task = read_task(row[TASK_SPEC_COLUMN])
+        task = read_task(row[TASK_SPEC_COLUMN]).task
         if hashlib.sha256(row[TASK_SPEC_COLUMN].encode()).hexdigest() != row[TASK_SPEC_SHA256_COLUMN]:
             raise ValueError(f"Published task differs from its recorded hash: {task.id}")
         if task.id in seen:
@@ -142,13 +150,13 @@ def _qualified_name(function: Callable) -> str:
     return f"{function.__module__}.{function.__qualname__}"
 
 
-def _lowered_rows(local: Path) -> Iterator[tuple[TaskSpec, str | None]]:
+def _lowered_rows(local: Path) -> Iterator[tuple[NormalizedTask, str | None]]:
     """The lowered envelopes' tasks: each row is the task spec plus its machine shapes."""
     for row in _table_rows(local):
-        yield LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task, row["path"]
+        yield NormalizedTask(LoweredSpec.from_document(json.loads(row[LOWERED_TASK_SPEC_COLUMN])).task), row["path"]
 
 
-def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[TaskSpec, str | None]]:
+def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[NormalizedTask, str | None]]:
     """Each canonical task spec, with the package path it was published from if the cohort records one.
 
     ``canonical_cohort`` already validated the rows under the admission predicates.
@@ -170,7 +178,7 @@ def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptio
 def import_canonical_prebuilt(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
-    read_task: ReadTask = TaskSpec.model_validate_json,
+    read_task: ReadTask = _published_task,
 ) -> ArtifactStep[CampaignArtifact]:
     """Read a cohort published as canonical task specs back and admit its tasks."""
     return _prebuilt_artifact(
@@ -186,7 +194,7 @@ def _prebuilt_artifact(
     source: RlDataSource[PrebuiltCohort],
     options: PipelineOptions,
     import_cohort_rows: Callable[[PrebuiltCohort], str],
-    read_rows: Callable[[Path], Iterator[tuple[TaskSpec, str | None]]],
+    read_rows: Callable[[Path], Iterator[tuple[NormalizedTask, str | None]]],
     reader: str,
 ) -> ArtifactStep[CampaignArtifact]:
     """Read the published cohort back and admit its tasks."""
@@ -212,13 +220,16 @@ def _prebuilt_artifact(
             path.parent.mkdirs(exist_ok=True)
         with normalized.open("wb") as handle, pq.ParquetWriter(handle, NORMALIZED_SCHEMA) as writer:
             for batch in itertools.batched(read_rows(local), ROW_BATCH):
-                rows = [normalization_columns(task.id, task.source, task, None, (), path) for task, path in batch]
+                rows = [
+                    normalization_columns(item.task.id, item.task.source, item.task, None, item.changes, path)
+                    for item, path in batch
+                ]
                 writer.write_table(pa.Table.from_pylist(rows, schema=NORMALIZED_SCHEMA))
                 admitted += len(rows)
         copy(str(normalized), str(final))
         manifest = {
             "mode": invocation.mode.value,
-            "intended_use": "train",
+            "intended_use": config.intended_use.value,
             "input_rows": admitted,
             "converted_rows": admitted,
             "admitted_rows": admitted,
