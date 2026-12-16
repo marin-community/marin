@@ -4,14 +4,16 @@
 import asyncio
 from dataclasses import replace
 
-from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.backends.shellsim.machine import ShellSimMachine, ShellSimMachineFactory
 from shellbox.context import MachineFactory, ShellboxContext
 from shellbox.machine import (
     DEFAULT_MACHINE_WORKDIR,
     Backend,
+    Command,
     CommandSemantics,
     Machine,
     MachineSpec,
+    NetworkPolicy,
     PackageSpec,
 )
 from taskcompendium.grading_result import GradeResult, Outcome
@@ -35,6 +37,7 @@ from taskcompendium.runtime.resources import inline_resource
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec, MachineShape
 from experiments.post_training.task_curation.verify_empty_submissions import (
     LivenessOutcome,
+    QualificationNetwork,
     classify_result,
     run_one,
 )
@@ -129,6 +132,23 @@ def test_run_one_grades_agent_machine_after_setup_and_reports_setup_failure():
     bad_spec = _agent_machine_lowered_spec(setup_command="exit 2")
     bad_result = asyncio.run(run_one(bad_spec, "ubuntu:24.04", machines))
     assert bad_result.outcome == LivenessOutcome.INFRA_ERROR
+
+
+def test_run_one_grades_after_the_setup_only_network_cutoff(monkeypatch):
+    async def cut_network(machine: ShellSimMachine) -> None:
+        assert machine.spec.network is NetworkPolicy.ALLOW
+        result = await machine.run(Command(("sh", "-c", 'test "$(cat /etc/task-ready)" = setup')))
+        assert result.exit_code == 0
+        await machine.run(Command(("sh", "-c", "echo yes > /etc/task-ready")))
+
+    monkeypatch.setattr(ShellSimMachine, "block_network", cut_network)
+    machines = ShellboxContext((_ShellSimDockerFactory(),))
+    spec = _agent_machine_lowered_spec(setup_command="mkdir -p /etc && echo setup > /etc/task-ready")
+
+    result = asyncio.run(run_one(spec, "ubuntu:24.04", machines, network=QualificationNetwork.SETUP_ONLY))
+
+    assert result.outcome == LivenessOutcome.NEGATIVE_VERDICT
+    assert result.tests_executed == 2
 
 
 def test_run_one_executes_the_verifier_for_an_empty_text_submission():

@@ -23,8 +23,9 @@ Run it with an explicit Shellbox deployment::
         --sample-per-base 20 \
         --network deny
 
-Qualification denies machine network by default, matching the Stage 6 controls;
-pass ``--network allow`` to reproduce a forced-network run.
+Qualification denies machine network by default. Pass ``--network setup-only``
+to qualify in-place graders under Big Mochi's setup policy, or ``--network allow``
+to reproduce a forced-network run.
 
 """
 
@@ -62,15 +63,16 @@ covers a one-time multi-gigabyte build; later tasks on the base reuse the snapsh
 The verifier itself runs under the grader's own declared limit.
 """
 
-QUALIFICATION_NETWORK = NetworkPolicy.DENY
-"""Liveness qualification runs under the controls' offline policy by default.
-
-Verifier dependency installs that need network fail here the way they would at
-Stage 6 controls; pass ``NetworkPolicy.ALLOW`` to reproduce a forced-network run.
-"""
-
 UNKNOWN_BASE = "<unknown>"
 """The base bucket for tasks whose rebuild manifest names no base."""
+
+
+class QualificationNetwork(StrEnum):
+    """Network access during an empty-submission check."""
+
+    DENY = NetworkPolicy.DENY
+    ALLOW = NetworkPolicy.ALLOW
+    SETUP_ONLY = "setup-only"
 
 
 class LivenessOutcome(StrEnum):
@@ -146,7 +148,7 @@ def _agent_machine_runtime(shape: MachineShape, network: NetworkPolicy) -> Machi
 def _liveness_request(
     requirements: EnvironmentRequirements,
     shape: MachineShape,
-    network: NetworkPolicy = QUALIFICATION_NETWORK,
+    network: NetworkPolicy,
 ) -> MachineSpec:
     base_request = machine_spec(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR)
     return replace(
@@ -177,7 +179,11 @@ async def _grade_empty_in_agent_machine(
 
 
 async def run_one(
-    spec: LoweredSpec, base: str, machines: ShellboxContext, *, network: NetworkPolicy = QUALIFICATION_NETWORK
+    spec: LoweredSpec,
+    base: str,
+    machines: ShellboxContext,
+    *,
+    network: QualificationNetwork = QualificationNetwork.DENY,
 ) -> LivenessResult:
     """Grade an empty submission in the declared grader environment (or set-up task machine for AgentMachine)."""
     task = spec.task
@@ -196,11 +202,24 @@ async def run_one(
         return LivenessResult(
             task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "CPU qualification cannot provision GPUs"
         )
+    runtime_network = NetworkPolicy.DENY if network == QualificationNetwork.SETUP_ONLY else NetworkPolicy(network)
+    if (
+        network == QualificationNetwork.SETUP_ONLY
+        and in_agent_machine
+        and requirements.setup_commands
+        and requirements.network is not NetworkPolicy.DENY
+        and (requirements.required_backend is None or requirements.offline_after_setup)
+    ):
+        runtime_network = NetworkPolicy.ALLOW
+        setup = EnvironmentRequirements.model_validate(
+            {**dict(requirements), "network": runtime_network, "offline_after_setup": True}
+        )
+        task = task.model_copy(update={"environment_requirements": setup})
     try:
         if in_agent_machine:
-            outcome: GradeResult = await _grade_empty_in_agent_machine(task, shape, machines, network)
+            outcome: GradeResult = await _grade_empty_in_agent_machine(task, shape, machines, runtime_network)
         else:
-            request = _liveness_request(requirements, shape, network)
+            request = _liveness_request(requirements, shape, runtime_network)
             outcome = await grade_empty_in_sandbox(task, machines, request, timeout=None)
     except TimeoutError as error:
         return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, str(error))
@@ -242,7 +261,7 @@ async def run(
     output: Path,
     deployment: ShellboxConfig,
     *,
-    network: NetworkPolicy = QUALIFICATION_NETWORK,
+    network: QualificationNetwork = QualificationNetwork.DENY,
 ) -> None:
     async with deployment.context() as machines:
         with output.open("a") as handle:
@@ -264,10 +283,10 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--network",
-        type=NetworkPolicy,
-        choices=list(NetworkPolicy),
-        default=QUALIFICATION_NETWORK,
-        help="machine network policy during qualification (default: the controls' denied policy)",
+        type=QualificationNetwork,
+        choices=list(QualificationNetwork),
+        default=QualificationNetwork.DENY,
+        help="network access during qualification (default: deny)",
     )
     args = parser.parse_args()
     deployment = ShellboxConfig.model_validate_json(args.deployment.read_text())
