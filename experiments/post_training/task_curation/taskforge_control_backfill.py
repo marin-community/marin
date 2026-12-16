@@ -86,7 +86,7 @@ def match_indexed_workpiece(
     row: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], source_dataset: str, source_revision: str
 ) -> tuple[WorkpiecePointer, str | None]:
     """Return the unique archive and, for Forge exports, the pinned canonical record hash."""
-    pointers = {indexed_workpiece(row, entry) for entry in entries}
+    pointers = {indexed_workpiece(row, entry) for entry in entries if entry.get("id") == row["path"]}
     if source_dataset == FORGE_RECORD_DATASET:
         # The original GLM remainder retains the Forge export's canonical hash
         # while its intake index authenticates the compressed object bytes.

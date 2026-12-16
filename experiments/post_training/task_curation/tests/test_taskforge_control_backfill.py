@@ -6,9 +6,7 @@ import hashlib
 import json
 
 import pytest
-from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
-from taskforge.model.controls import CONTROLS, Candidate, Control, ControlKind, RewardBand
 
 from experiments.post_training.task_curation.taskforge_control_backfill import (
     decode_archived_controls,
@@ -16,18 +14,10 @@ from experiments.post_training.task_curation.taskforge_control_backfill import (
     indexed_workpiece,
     match_indexed_workpiece,
 )
+from experiments.post_training.task_curation.tests.taskforge_test_support import authored_workpiece
 
 TASK_ID = "arithmetic/01"
 URI = "s3://fixture-bucket/records/arithmetic/01/state.json"
-
-
-def authored_workpiece():
-    controls = (
-        Control(Candidate("7"), RewardBand(Outcome.GRADED, reward_min=1), ControlKind.POSITIVE),
-        Control(Candidate("8"), RewardBand(Outcome.GRADED, reward_max=0), ControlKind.NEGATIVE),
-    )
-    workpiece = {"terminal": "accepted", "submission": {"controls": CONTROLS.dump_python(controls, mode="json")}}
-    return controls, workpiece
 
 
 @pytest.fixture

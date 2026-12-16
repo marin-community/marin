@@ -11,7 +11,6 @@ import pyarrow.parquet as pq
 import pytest
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.context import ShellboxContext
-from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import run_controls
@@ -22,15 +21,15 @@ from taskcompendium.pipeline.repair_records import RepairStatus
 
 from experiments.post_training.task_curation import taskforge_controls_repair as repair
 from experiments.post_training.task_curation.taskforge_release_controls import CONTROLS_COLUMN
-from experiments.post_training.task_curation.tests.test_taskforge import (
+from experiments.post_training.task_curation.tests.taskforge_test_support import (
     CANONICAL_RELEASE,
     LOWERED_RELEASE,
     RELEASES,
+    authored_workpiece,
     release_row,
     reply_task,
 )
-from experiments.post_training.task_curation.tests.test_taskforge_control_backfill import authored_workpiece
-from lib.taskcompendium.tests.pipeline_stages import ShellSimImages
+from lib.taskcompendium.tests.pipeline_stages import ShellSimImages, UnavailableImages
 
 
 @dataclass(frozen=True)
@@ -57,7 +56,10 @@ def missing_controls(request):
         uri = "s3://fixture-test/accepted/state.json"
         payload = json.dumps({"workpiece": workpiece}).encode()
         canonical_digest = hashlib.sha256(payload).hexdigest()
-        inventory = ({"id": task.id, "state": uri, "sha256": canonical_digest},)
+        inventory = (
+            {"id": "unrelated/01", "state": "s3://fixture-test/accepted/unrelated.json", "sha256": "0" * 64},
+            {"id": task.id, "state": uri, "sha256": canonical_digest},
+        )
     update = {"revision": canonical_digest}
     if release == CANONICAL_RELEASE:
         update["dataset"] = "taskforge-workpieces"
@@ -135,11 +137,15 @@ def test_existing_controls_and_working_legacy_rows_are_not_findings():
     assert repair.detect_missing_authored_controls(invalid) is None
 
 
-def test_infrastructure_outage_has_no_repair_output(missing_controls, monkeypatch):
+def test_infrastructure_outage_has_no_repair_output(missing_controls):
     row = missing_controls.row
-    monkeypatch.setattr(repair, "replay_control_reply", lambda *_, **__: GradeResult(Outcome.INFRA_ERROR, None))
     finding = repair.detect_missing_authored_controls(row)
     assert finding is not None
-    result = repair.repair_missing_authored_controls(row, finding, open_machines=machines, **missing_controls.archive)
+    result = repair.repair_missing_authored_controls(
+        row,
+        finding,
+        open_machines=lambda: ShellboxContext((UnavailableImages(),)),
+        **missing_controls.archive,
+    )
     assert result.receipt.status == RepairStatus.INFRASTRUCTURE_ERROR
     assert result.receipt.output_sha256 is None and result.row is None
