@@ -35,6 +35,8 @@ class K2HorizonAnyThinkEndReasoningParser(K2HorizonReasoningParser):
         self._end_token_ids: tuple[int, ...] = tuple(
             token_id for token in self._END_TOKENS if (token_id := self.vocab.get(token)) is not None
         )
+        if len(self._end_token_ids) != len(self._END_TOKENS):
+            raise RuntimeError(f"{REASONING_PARSER_NAME}: tokenizer lacks one of {self._END_TOKENS}")
 
     def _split_at_boundary(self, text: str) -> tuple[str, str] | None:
         matches = ((pos, tag) for tag in self._END_TOKENS if (pos := text.find(tag)) != -1)
@@ -54,21 +56,6 @@ class K2HorizonAnyThinkEndReasoningParser(K2HorizonReasoningParser):
             reasoning, content = split
             return reasoning, content or None
         return "", output or None
-
-    def count_reasoning_tokens(self, token_ids: Sequence[int]) -> int:
-        count = 0
-        depth = 0
-        for token_id in token_ids:
-            if token_id == self.start_token_id:
-                depth += 1
-                continue
-            if token_id in self._end_token_ids:
-                if depth > 0:
-                    depth -= 1
-                continue
-            if depth > 0:
-                count += 1
-        return count
 
     def is_reasoning_end(self, input_ids: Sequence[int]) -> bool:
         tokens = (self.start_token_id, *self._end_token_ids, self._tool_calls_start_id)
