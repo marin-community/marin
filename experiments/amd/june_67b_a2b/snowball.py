@@ -14,6 +14,9 @@ under ``<output-root>/<run id>``; ``--initialize-from`` is read only when that d
 ``sequences_per_microbatch`` sequences per microbatch (4 of 8,192 tokens, or 1 of 65,536) and ZeRO-1 needs at least
 2 microbatches, so the node count must divide 64.
 
+``--hidden-dim`` below June's 2,560 runs ``scaled_phases`` instead: the same three phases over 45 steps on a model of
+that width, with its learning rates from the same heuristic, to check a cluster end to end in minutes.
+
 Launch one process per node from the repository root, after ``jax.distributed`` can find the Slurm job::
 
     srun --ntasks-per-node=1 python -m experiments.amd.june_67b_a2b.snowball --phase A --run-id ID --nodes N \\
@@ -193,6 +196,87 @@ PHASES = {
 }
 
 
+# The scaled-down run: A for 30 steps at rehearsal.py's 128 x 8,192 tokens, B for 10 at twice the batch, C for 5 at
+# B's tokens per step in sequences of 65,536. Its learning rates are rehearsal.py's: the heuristic's for an 80,000-step
+# horizon at 128 x 8,192 tokens, with June's beta2.
+SCALED_BATCH = 128
+SCALED_A_END = 30
+SCALED_B_END = 40
+SCALED_C_END = 45
+SCALED_LR_HORIZON = 80_000
+JUNE_BETA2 = 0.95
+
+
+def _scaled_muonh(hidden_dim: int, batch_size: int, seq_len: int) -> GrugMoeMuonHConfig:
+    horizon_tokens = float(SCALED_LR_HORIZON * SCALED_BATCH * SEQ_LEN)
+    base = _HEURISTIC.build_muonh_config(batch_size, horizon_tokens, hidden_dim, seq_len)
+    return dataclasses.replace(
+        base, beta2=JUNE_BETA2, rmsnorm_to_adam=True, schedule_num_train_steps_override=SCALED_LR_HORIZON
+    )
+
+
+def scaled_phases(hidden_dim: int) -> dict[str, Phase]:
+    """Phases A, B and C over ``SCALED_C_END`` steps on a ``hidden_dim`` model, with the heuristic's learning rates
+    for its width and batch, joined as June's are: B ramps from A's rate to its own over 2 steps, and C decays
+    linearly from B's rate to 5% of B's peak."""
+    pretrain = _scaled_muonh(hidden_dim, SCALED_BATCH, SEQ_LEN)
+    doubled = _scaled_muonh(hidden_dim, 2 * SCALED_BATCH, SEQ_LEN)
+    cooldown_batch = 2 * SCALED_BATCH * SEQ_LEN // COOLDOWN_SEQ_LEN
+    cooldown = dataclasses.replace(
+        _scaled_muonh(hidden_dim, cooldown_batch, COOLDOWN_SEQ_LEN),
+        learning_rate=doubled.learning_rate,
+        adam_lr=doubled.adam_lr,
+    )
+
+    def doubled_lr(step: int) -> float:
+        return float(doubled.lr_scheduler(SCALED_LR_HORIZON)(step))
+
+    return {
+        "A": dataclasses.replace(
+            PHASES["A"],
+            end_step=SCALED_A_END,
+            batch_size=SCALED_BATCH,
+            optimizer=pretrain,
+            milestone_every=SCALED_A_END,
+            eval_every=SCALED_A_END,
+        ),
+        "B": dataclasses.replace(
+            PHASES["B"],
+            start_step=SCALED_A_END,
+            end_step=SCALED_B_END,
+            batch_size=2 * SCALED_BATCH,
+            source_batch_size=SCALED_BATCH,
+            optimizer=GrugMoeMuonHResumeConfig(
+                **dataclasses.asdict(doubled),
+                resume_step=SCALED_A_END,
+                ramp_end_step=SCALED_A_END + 2,
+                end_step=SCALED_LR_HORIZON,
+                lr_at_resume=float(pretrain.lr_scheduler(SCALED_LR_HORIZON)(SCALED_A_END)),
+                lr_at_ramp_end=doubled_lr(SCALED_A_END + 2),
+            ),
+            milestone_every=SCALED_B_END - SCALED_A_END,
+            eval_every=SCALED_B_END - SCALED_A_END,
+        ),
+        # No eval in C: 1,024 sequences of 65,536 tokens per validation set would outlast its 5 steps.
+        "C": dataclasses.replace(
+            PHASES["C"],
+            start_step=SCALED_B_END,
+            end_step=SCALED_C_END,
+            batch_size=cooldown_batch,
+            optimizer=GrugMoeMuonHResumeConfig(
+                **dataclasses.asdict(cooldown),
+                resume_step=SCALED_B_END,
+                ramp_end_step=SCALED_B_END + 1,
+                end_step=SCALED_C_END,
+                lr_at_resume=doubled_lr(SCALED_B_END),
+                lr_at_ramp_end=doubled_lr(SCALED_B_END),
+            ),
+            milestone_every=SCALED_C_END - SCALED_B_END,
+            eval_every=SCALED_LR_HORIZON,
+        ),
+    }
+
+
 def microbatches(phase: Phase, num_devices: int) -> int:
     """Microbatches per step for ``num_devices`` GPUs at the phase's ``sequences_per_microbatch``; at least 2, as
     ZeRO-1 needs."""
@@ -205,10 +289,21 @@ def microbatches(phase: Phase, num_devices: int) -> int:
     return phase.batch_size // per_microbatch
 
 
-def phase_model(phase: Phase, *, capacity_factor: float, transport_capacity_factor: float) -> GrugModelConfig:
+def phase_model(
+    phase: Phase, *, hidden_dim: int, capacity_factor: float, transport_capacity_factor: float
+) -> GrugModelConfig:
+    """June's model at ``phase.seq_len``, with the heuristic's shape for ``hidden_dim``."""
     model, _ = preset("full", phase.seq_len)
+    shape = _HEURISTIC.build_model_config(hidden_dim, seq_len=phase.seq_len)
     return dataclasses.replace(
         model,
+        hidden_dim=shape.hidden_dim,
+        intermediate_dim=shape.intermediate_dim,
+        shared_expert_intermediate_dim=shape.shared_expert_intermediate_dim,
+        num_layers=shape.num_layers,
+        num_heads=shape.num_heads,
+        num_kv_heads=shape.num_kv_heads,
+        initializer_std=shape.initializer_std,
         attention_implementation=ATTENTION,
         qk_mult=phase.qk_mult,
         capacity_factor=capacity_factor,
@@ -314,6 +409,12 @@ def main() -> None:
     )
     parser.add_argument("--checkpoint-minutes", type=float, default=60.0, help="Minutes between temporary saves.")
     parser.add_argument("--log-dir", type=Path, default=Path("logs"))
+    parser.add_argument(
+        "--hidden-dim",
+        type=int,
+        default=SNOWBALL_HIDDEN_DIM,
+        help="Model width; below June's 2,560 the phases are scaled_phases(hidden_dim).",
+    )
     args = parser.parse_args()
 
     configure_logging(logging.INFO)
@@ -322,11 +423,15 @@ def main() -> None:
     check_launch_env(jax.process_count())
     if jax.process_count() != args.nodes:
         raise ValueError(f"--nodes {args.nodes} but {jax.process_count()} processes")
-    phase = PHASES[args.phase]
+    phases = PHASES if args.hidden_dim == SNOWBALL_HIDDEN_DIM else scaled_phases(args.hidden_dim)
+    phase = phases[args.phase]
     config = phase_run_config(
         phase,
         model=phase_model(
-            phase, capacity_factor=args.capacity_factor, transport_capacity_factor=args.transport_capacity_factor
+            phase,
+            hidden_dim=args.hidden_dim,
+            capacity_factor=args.capacity_factor,
+            transport_capacity_factor=args.transport_capacity_factor,
         ),
         data=snowball_data_config(
             caches_json=args.caches_json,

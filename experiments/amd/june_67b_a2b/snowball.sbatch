@@ -10,7 +10,8 @@
 # Phases B and C also need INIT_FROM: phase A's <OUTPUT_ROOT>/<run id>/checkpoints/step-15000 for B, phase B's
 # .../step-39000 for C. Optional: SITE_ENV, a file sourced first for the site's network plugin and library paths;
 # WANDB_API_KEY (W&B runs offline without it); CAPACITY_FACTOR and TRANSPORT_CAPACITY_FACTOR (default 2.0, no
-# dropped tokens at 67B); COOLDOWN_UPWEIGHT (phase C, default 1.0); MAX_RESTARTS (default 3).
+# dropped tokens at 67B); COOLDOWN_UPWEIGHT (phase C, default 1.0); MAX_RESTARTS (default 3); HIDDEN_DIM
+# (default 2560; smaller widths run snowball.py's scaled-down phases).
 #SBATCH --ntasks-per-node=1
 #SBATCH --gpus-per-node=8
 #SBATCH --exclusive
@@ -60,7 +61,7 @@ while :; do
     "$PY" -m experiments.amd.june_67b_a2b.snowball --phase "$PHASE" --run-id "$RUN_ID" --nodes "$SLURM_NNODES" \
       --caches-json "$CACHES_JSON" --validation-root "$VALIDATION_ROOT" --output-root "$OUTPUT_ROOT" \
       --capacity-factor "${CAPACITY_FACTOR:-2.0}" --transport-capacity-factor "${TRANSPORT_CAPACITY_FACTOR:-2.0}" \
-      --cooldown-upweight "${COOLDOWN_UPWEIGHT:-1.0}" --log-dir "$LOGS/jsonlogs" \
+      --cooldown-upweight "${COOLDOWN_UPWEIGHT:-1.0}" --log-dir "$LOGS/jsonlogs" --hidden-dim "${HIDDEN_DIM:-2560}" \
       ${INIT_FROM:+--initialize-from "$INIT_FROM"} </dev/null
   rc=$?
   echo "=== $RUN_ID attempt $attempt exit $rc end $(date -u +%FT%T)"
