@@ -965,6 +965,14 @@ endpoints, including the node-local LOTA cache. See
 [container profiles](container-profiles.md#egress-policy) for the base
 allowlist, job overrides, and exceptions.
 
+On `cw-us-east-02a`, the load balancer for `openbao.oa.dev:443` sends requests
+to local Traefik pods on TCP 8443. The Cilium policy permits this destination
+for task secret references. If Traefik changes, compare the service selector
+and the `websecure` port in its EndpointSlices with `cilium.egress_endpoints`.
+The storage broker uses the internal OpenBao service. Before you activate the
+broker, make sure that `openbao-allow-control-plane` permits TCP 8200 from
+`app=iris-controller` in `iris` and blocks direct access from task pods.
+
 The CoreWeave `infra/pulumi` stacks manage the controller's permission to
 create and patch Cilium policies. Iris installs the namespace policy at
 controller deploy and creates job-specific policies as needed. Before

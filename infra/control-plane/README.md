@@ -15,8 +15,8 @@ backups, and Cloudflare Zero Trust Access for `cw-us-east-02a`.
      `marin.oa.dev/plane=control-plane`.
    - Default-deny + minimal allow `NetworkPolicy` manifests in each control-plane namespace:
      - `openbao`: TCP 8200 only from `iris-hub`, `finelog-hub`, `loom`, `grafana`, `cert-manager`,
-       `postgres`, `marina`, `traefik`, and `openbao`; TCP 8201 Raft peer-to-peer within `openbao`
-       only. The `iris` task namespace is blocked.
+       `postgres`, `marina`, `traefik`, `openbao`, and pods with `app: iris-controller` in `iris`.
+       Iris tasks use HTTPS through Traefik. Only Raft peers in `openbao` can use TCP 8201.
      - `iris-hub`: TCP 10000 only from `traefik`, `loom`, `iris-hub`, and `marina` pods labeled
        `app: marina`. Grafana reaches the hub through Cloudflare and `traefik`.
      - `finelog-hub`: TCP 10001 only from `traefik`, `iris-hub`, `finelog-hub`, `grafana`, and

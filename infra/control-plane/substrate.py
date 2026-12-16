@@ -24,6 +24,7 @@ K8S_NAMESPACE_NAME_LABEL = "kubernetes.io/metadata.name"
 
 OPENBAO_NAMESPACE = "openbao"
 IRIS_HUB_NAMESPACE = "iris-hub"
+IRIS_SPOKE_NAMESPACE = "iris"
 FINELOG_HUB_NAMESPACE = "finelog-hub"
 LOOM_NAMESPACE = "loom"
 GRAFANA_NAMESPACE = "grafana"
@@ -462,8 +463,8 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
 
     Each namespace receives an explicit default-deny policy paired with minimal
     allow rules:
-    - `openbao`: port 8200 only from control-plane callers, `cert-manager`, and `traefik`;
-      port 8201 Raft peer-to-peer within `openbao` only. The `iris` task namespace is never permitted.
+    - `openbao` permits port 8200 from control-plane callers, the Iris spoke controller,
+      `cert-manager`, and `traefik`. Only Raft peers in `openbao` can use port 8201.
     - `iris-hub`: controller port 10000 only from `traefik`, `loom`, `iris-hub`, and
       `marina` pods labeled `app: marina`. Grafana reaches the hub through Cloudflare and
       `traefik`.
@@ -505,6 +506,7 @@ def build_control_plane_network_policies(*, loom_port: int = LOOM_PORT) -> dict[
                     {
                         "from": [
                             _namespace_peer(IRIS_HUB_NAMESPACE),
+                            _namespace_pod_peer(IRIS_SPOKE_NAMESPACE, app="iris-controller"),
                             _namespace_peer(FINELOG_HUB_NAMESPACE),
                             _namespace_peer(LOOM_NAMESPACE),
                             _namespace_peer(GRAFANA_NAMESPACE),

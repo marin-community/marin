@@ -210,11 +210,12 @@ def test_control_plane_namespaces_labeled_and_default_denied() -> None:
         assert deny_spec["ingress"] == []
 
 
-def test_openbao_network_policy_blocks_iris_task_namespace() -> None:
+def test_openbao_network_policy_only_admits_the_iris_controller_from_the_spoke() -> None:
     policies = build_control_plane_network_policies()[OPENBAO_NAMESPACE]
     by_port = _allowed_ingress_sources_by_port(policies)
 
     assert by_port[OPENBAO_API_PORT] == {
+        "iris",
         "iris-hub",
         "finelog-hub",
         "loom",
@@ -227,8 +228,19 @@ def test_openbao_network_policy_blocks_iris_task_namespace() -> None:
     }
     assert by_port[OPENBAO_RAFT_PORT] == {"openbao"}
     assert by_port[ACME_HTTP01_SOLVER_PORT] == {"traefik"}
-    assert "iris" not in by_port[OPENBAO_API_PORT]
-    assert "iris" not in by_port[OPENBAO_RAFT_PORT]
+    iris_peers = [
+        peer
+        for policy in policies
+        for rule in policy["spec"].get("ingress", [])
+        for peer in rule.get("from", [])
+        if peer["namespaceSelector"]["matchLabels"][K8S_NAMESPACE_NAME_LABEL] == "iris"
+    ]
+    assert iris_peers == [
+        {
+            "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: "iris"}},
+            "podSelector": {"matchLabels": {"app": "iris-controller"}},
+        }
+    ]
 
 
 def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
