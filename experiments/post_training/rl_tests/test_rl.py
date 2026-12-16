@@ -285,10 +285,12 @@ def test_launcher_validates_driver_settings(selection, preset_table, monkeypatch
     table = preset_table(replace(preset, recipe=replace(preset.recipe, layout=layout, config=recipe_config)))
     result = cli(table, preset.name, mode, entry_module=snowball_model.__name__)
     assert result.exit_code == (0 if reason is None else 4), (result.output, result.exception)
-    if reason is not None:
-        assert reason in result.output
     if workers is None:
-        assert json.loads(result.stdout)["verdict"] == "invalid"
+        status = json.loads(result.stdout)
+        assert status["verdict"] == "invalid"
+        assert reason in status["reason"]
+    elif reason is not None:
+        assert reason in result.output
     assert not iris.requests
 
 
