@@ -223,17 +223,23 @@ def test_plan_refuses_a_swe_rebench_selection_without_a_task_machine(selection):
     summary["harness_graded_datasets"] = ["ibragim-bad/SWE-rebench-V2.1"]
     summary_path.write_text(json.dumps(summary))
     preset = SNOWBALL.by_name["train-medium-agentic"]
-    with pytest.raises(click.BadParameter, match="SWE-rebench training requires a task machine"):
+    with pytest.raises(click.BadParameter, match="Harness-graded training requires a daytona task machine template"):
         rl_compose.run_spec(preset, name="rejected-swe-rebench-selection", tasks=selection)
 
 
-def test_plan_binds_the_converted_swesmith_selection(selection, tmp_path):
+def test_plan_binds_the_converted_swesmith_selection(selection, tmp_path, monkeypatch):
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
     preset = SNOWBALL.by_name["train-medium-agentic"]
     summary_path = Path(selection.path()) / rl_compose.SUMMARY_FILENAME
     summary = json.loads(summary_path.read_text())
     summary["harness_graded_datasets"] = ["long-loop-smartie-swesmith"]
     summary_path.write_text(json.dumps(summary))
-    [converted] = rl.build_experiment(preset, table=SNOWBALL, tasks=selection).runs
+    [converted] = rl.build_experiment(
+        preset,
+        table=SNOWBALL,
+        tasks=selection,
+        settings=("environment.task_sessions.task_spec.task_machine_by_backend.daytona.cpus=2",),
+    ).runs
     document = yaml.safe_load(materialized_config(converted, str(tmp_path)).launch_config_yaml)
     (training,) = document["inputs"]["train_data"]
     assert training["identity"].startswith(f"{selection.name}-pi-native@")

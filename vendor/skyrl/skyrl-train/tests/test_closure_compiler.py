@@ -24,7 +24,6 @@ from skyrl_train.trajectory_runners.trajectory_reward_shaping import (
     shape_trajectory_rewards,
 )
 from skyrl_train.config.closure_compiler import ClosureCompilerConfig
-from experiments.post_training.closure_replay import ReplayTrajectory, ReplayTurn, replay
 
 
 def test_failed_multiturn_trajectory_shares_one_cap_and_preserves_task_rewards():
@@ -142,6 +141,14 @@ class _ReplayTokenizer:
 
 
 def test_replay_separates_passed_false_positives_and_unlocalizable_historical_mass():
+    # The replay helpers live in the Marin experiments tree; the packaging leg installs only
+    # the SkyRL wheel, so this check skips there rather than failing collection.
+    replay_module = pytest.importorskip("experiments.post_training.closure_replay")
+    ReplayTrajectory, ReplayTurn, replay = (
+        replay_module.ReplayTrajectory,
+        replay_module.ReplayTurn,
+        replay_module.replay,
+    )
     text = '{"keystrokes":17}'
     schema = {"type": "object", "properties": {"keystrokes": {"type": "string"}}}
     sampled = tuple(map(ord, text))

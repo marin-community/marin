@@ -1036,29 +1036,6 @@ def test_selection_refuses_invalid_released_tasks(tmp_path, fault, message):
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
-def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
-    """Write a release in the lowered envelope form: one task per [path, lowered_task_spec] row."""
-    rows = [
-        {
-            "lowered_task_spec": json.dumps(
-                {"task": task.model_dump(mode="json"), "runtime": {"task_machine": None, "verifier_machine": None}}
-            )
-        }
-        for task in tasks
-    ]
-    pq.write_table(pa.Table.from_pylist(rows), path)
-    return ReleasedSource(
-        uri=str(path),
-        version="2026.11.04",
-        rows=len(tasks),
-        format=PanelFormat.LOWERED,
-        family="agentic",
-        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-        agentic=True,
-        license="Apache-2.0",
-    )
-
-
 def test_selection_reads_lowered_releases(tmp_path):
     tasks = tuple(source_task(f"lowered-{index}") for index in range(3))
     release = lowered_release(tmp_path / "lowered.parquet", *tasks)
@@ -1173,8 +1150,6 @@ def test_grader_admission_preserves_published_selection_fingerprints():
     evaluation_sources = curated(part.source_id for part in evaluation.sources)
     assert eval_lite_step(evaluation_sources, evaluation).fingerprint() == "4fd3f893"
     task_selection_step(curated(agentic.sources), agentic)
-
-
 
 
 @pytest.mark.parametrize("shared_id", ["shared-unsampled", "shared-alias"])

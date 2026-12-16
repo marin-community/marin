@@ -17,6 +17,7 @@ import click
 import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
+from botocore.exceptions import NoCredentialsError
 from finestore.rl.strata import MembershipState, SelectionTaskRow, read_selection_manifest
 from finestore.schema import arrow_schema
 from iris.rpc import job_pb2
@@ -556,15 +557,16 @@ def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) 
         raise click.BadParameter("Harness-graded datasets require separate selections")
     # Dataset names are mapping keys, not dotted-path segments: a name may itself
     # contain a dot, so the binding map is read by direct key.
-    backends = get_path(authored, "environment.task_sessions.task_spec.task_machine_by_backend")
-    templates = {} if backends is MISSING else dict(backends)
-    if "daytona" not in templates:
-        raise click.BadParameter("Harness-graded training requires a daytona task machine template")
     if legacy == {SWESMITH_DATASET}:
         harnesses = get_path(authored, "environment.task_sessions.task_spec.harness_by_dataset")
         harness = MISSING if harnesses is MISSING else harnesses.get(SWESMITH_DATASET, MISSING)
         if harness != PI_HARNESS:
             raise click.BadParameter("SWESmith training requires the Pi harness")
+    backends = get_path(authored, "environment.task_sessions.task_spec.task_machine_by_backend")
+    templates = {} if backends is MISSING else dict(backends)
+    if "daytona" not in templates:
+        raise click.BadParameter("Harness-graded training requires a daytona task machine template")
+    if legacy == {SWESMITH_DATASET}:
         return native_swesmith_selection(selection)
     return native_swe_rebench_selection(selection)
 
@@ -790,7 +792,12 @@ def run_step(
         if not isinstance(source, ArtifactDataSource):
             raise ValueError("Backend preflight requires materialized canonical task sources")
         path = StoragePath(source.step.path()) / source.relative_path
-        routes.append(task_backend_routes(path, task_sessions, excluded_families=source.excluded_families))
+        try:
+            routes.append(task_backend_routes(path, task_sessions, excluded_families=source.excluded_families))
+        except NoCredentialsError:
+            # A plan can be composed where the training data's bucket is unreadable (a
+            # checkout without storage credentials); the route audit needs the rows.
+            logger.info("Skipping the backend preflight for %s: no storage credentials on this host", path)
     _, selection = task_selections(preset, tasks)
     logger.info(
         "Training backend preflight for %s@%s: %s", selection.name, selection.version, json.dumps(routes, sort_keys=True)

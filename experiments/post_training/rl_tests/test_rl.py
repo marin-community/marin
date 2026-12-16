@@ -36,9 +36,8 @@ from rigging.provenance import Provenance
 from experiments.post_training import rl as snowball
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
-from experiments.post_training import rl_presets
+from experiments.post_training import rl_presets, task_sets
 from experiments.post_training import snowball_rl as snowball_model
-from experiments.post_training import task_sets
 from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_tests.fixtures import (
     RL_TEST_MARKS,

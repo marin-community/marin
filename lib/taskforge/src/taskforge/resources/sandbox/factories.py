@@ -7,7 +7,7 @@
 
 import shellsim
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import MachineFactory
+from shellbox.task import MachineFactory
 from taskcompendium.models import (
     EnvironmentRequirements,
     TaskSpec,

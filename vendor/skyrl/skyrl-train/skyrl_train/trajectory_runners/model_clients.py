@@ -506,7 +506,6 @@ class RetainedModelClient:
         session_id = (request.get("session_ids") or [None])[0]
         headers = {} if session_id is None else {SESSION_ID_HEADER: str(session_id)}
         body = {
-            "model": self.inference.model_name,
             "messages": [{"role": "user", "content": ""}],
             **sampling,
             EXACT_PROMPT_TOKEN_IDS_KEY: prompts[0],

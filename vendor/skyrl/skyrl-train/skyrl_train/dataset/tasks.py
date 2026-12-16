@@ -33,6 +33,8 @@ from taskcompendium.models import (
     Source,
     TaskSpec,
     TextMessage,
+    grader_environment,
+    grades_with_judge,
     task_subset,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
