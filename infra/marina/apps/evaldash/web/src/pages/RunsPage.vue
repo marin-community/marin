@@ -19,12 +19,23 @@ const FACETS = [
   { key: 'accelerator', label: 'Accelerator', searchable: false },
 ] as const
 
+const RL_FILTERS = [
+  { key: 'rl_run', label: 'RL run' },
+  { key: 'rl_attempt', label: 'RL attempt' },
+  { key: 'rl_step', label: 'RL step' },
+] as const
+const filterKeys = [...FACETS, ...RL_FILTERS].map(({ key }) => key)
+
 type View = 'launches' | 'runs'
 
 const { queryValue, offset, query, search, submitSearch, updateCatalogQuery, changePage } = useCatalogQuery()
 
 const group = computed(() => queryValue('group'))
-const view = computed<View>(() => queryValue('view') === 'runs' || group.value ? 'runs' : 'launches')
+const rlFilters = computed(() => RL_FILTERS.map((filter) => ({ ...filter, value: queryValue(filter.key) })))
+const view = computed<View>(() => {
+  const chosen = queryValue('view')
+  return group.value || chosen === 'runs' || (!chosen && rlFilters.value.some(({ value }) => value)) ? 'runs' : 'launches'
+})
 const unit = computed(() => view.value === 'launches' ? 'launch' : 'run')
 const pluralUnit = computed(() => view.value === 'launches' ? 'launches' : 'runs')
 
@@ -49,19 +60,19 @@ const facets = computed(() => FACETS.map((facet) => {
   }
   return { ...facet, value, options: value && !options.includes(value) ? [value, ...options] : options }
 }))
-const activeFacets = computed(() => facets.value.filter(({ value }) => value))
+const activeFacets = computed(() => [...facets.value, ...rlFilters.value].filter(({ value }) => value))
 
 function setFacet(key: string, value: string) {
-  void updateCatalogQuery({ [key]: value })
+  void updateCatalogQuery({ [key]: value, ...(value && RL_FILTERS.some((filter) => filter.key === key) ? { view: 'runs' } : {}) })
 }
 
 function clearFilters() {
-  void updateCatalogQuery(Object.fromEntries(FACETS.map(({ key }) => [key, ''])))
+  void updateCatalogQuery(Object.fromEntries(filterKeys.map((key) => [key, ''])))
 }
 
 function resetSearch() {
   void updateCatalogQuery({
-    ...Object.fromEntries(FACETS.map(({ key }) => [key, ''])),
+    ...Object.fromEntries(filterKeys.map((key) => [key, ''])),
     q: '',
     group: '',
     ...(group.value ? { view: 'runs' } : {}),
@@ -200,6 +211,10 @@ const resultLabel = computed(() => {
               </select>
             </label>
           </template>
+          <label v-for="filter in rlFilters" :key="filter.key" class="facet-select">
+            {{ filter.label }}
+            <input :value="filter.value" type="text" @change="setFacet(filter.key, ($event.target as HTMLInputElement).value.trim())" />
+          </label>
           <label class="facet-select">
             Result limit
             <input :disabled="!catalog" :value="limit || undefined" type="number" min="1" @change="setLimit" />
