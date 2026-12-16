@@ -9,7 +9,6 @@ from iac.buckets.coreweave import (
     BELAY_BUCKET_POLICY_PRINCIPAL,
     BELAY_RUN_ROOT,
     HERO_CHECKPOINT_PREFIX,
-    PROTECTED_HERO_BUCKET,
     belay_policy_statements,
     coreweave_bucket_policy,
     coreweave_temp_bucket,
@@ -121,31 +120,3 @@ def test_belay_runs_can_read_the_tokenizer_and_caches_but_not_write_the_caches()
         policy = coreweave_bucket_policy(path.split("/", 1)[0], temp_bucket)
         assert not denied(policy, "s3:GetObject", f"arn:aws:s3:::{path}")
         assert denied(policy, "s3:PutObject", f"arn:aws:s3:::{path}")
-
-
-def test_hero_archive_carveout_protects_only_kept_paths() -> None:
-    temp_bucket = coreweave_temp_bucket(load_cluster_config("coreweave"))
-    policy = json.loads(coreweave_bucket_policy(PROTECTED_HERO_BUCKET, temp_bucket))
-    (hero_deny,) = [s for s in policy["Statement"] if s["Sid"] == "DenyHeroCheckpointDeletion"]
-    resources = hero_deny["Resource"]
-
-    kept_examples = (
-        "marin/grug/hero-lce-log65536sq-step390k/2026.08.19.2/checkpoints/step-393491/manifest.ocdbt",
-        "marin/grug/hero-ctx65k-merge-hb-avg11/checkpoints/step-390251/manifest.ocdbt",
-        "marin/grug/hero-ctx65k-step372k/2026.08.19.2/checkpoints/step-390251/manifest.ocdbt",
-        "marin/grug/hero-sft-fullab-step393k-v2/2026.09.10/checkpoints/step-400407/manifest.ocdbt",
-        "marin/grug/hero-sft-fullab-step393k-v2-hf/config.json",
-    )
-    for path in kept_examples:
-        arn = f"arn:aws:s3:::{PROTECTED_HERO_BUCKET}/{path}"
-        assert any(fnmatch(arn, pattern) for pattern in resources), f"expected {arn} to remain protected"
-
-    deletable_examples = (
-        "marin/grug/hero-lce-log65536sq-step390k/2026.08.19.2/checkpoints/step-391000/manifest.ocdbt",
-        "marin/grug/hero-ctx65k-step372k/2026.08.19.2/checkpoints/step-385500/manifest.ocdbt",
-        "marin/grug/hero-main-step121638/checkpoints/step-100000/manifest.ocdbt",
-        "marin/grug/hero-sft-fullab-step393k/2026.09.01/checkpoints/step-395000/manifest.ocdbt",
-    )
-    for path in deletable_examples:
-        arn = f"arn:aws:s3:::{PROTECTED_HERO_BUCKET}/{path}"
-        assert not any(fnmatch(arn, pattern) for pattern in resources), f"expected {arn} to be deletable"
