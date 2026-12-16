@@ -19,13 +19,13 @@ CHECKPOINT_DELETE_ACTIONS = ("s3:DeleteObject", "s3:DeleteObjectVersion")
 
 # Temporary carve-out for deleting hero checkpoints on marin-us-east-02a that have been copied
 # and verified in Hugging Face (hf://buckets/open-athena/marin-mochi-checkpoints/marin/grug).
-# Keeps the four active/pinned checkpoints delete-protected during the Disky sweep.
-# Revert to the `marin/grug/hero-*` wildcard immediately after the sweep completes.
+# Keeps the four retained checkpoints delete-protected; revert to the `marin/grug/hero-*`
+# wildcard once the deletion finishes.
 HERO_ARCHIVE_KEPT_PATHS = (
-    "marin/grug/hero-lce-log65536sq-step390k/2026.08.19.2/checkpoints/step-393491/*",
-    "marin/grug/hero-ctx65k-merge-hb-avg11/checkpoints/step-390251/*",
-    "marin/grug/hero-ctx65k-step372k/2026.08.19.2/checkpoints/step-390251/*",
-    "marin/grug/hero-sft-fullab-step393k-v2*",
+    f"{HERO_CHECKPOINT_PREFIX}lce-log65536sq-step390k/2026.08.19.2/checkpoints/step-393491/*",
+    f"{HERO_CHECKPOINT_PREFIX}ctx65k-merge-hb-avg11/checkpoints/step-390251/*",
+    f"{HERO_CHECKPOINT_PREFIX}ctx65k-step372k/2026.08.19.2/checkpoints/step-390251/*",
+    f"{HERO_CHECKPOINT_PREFIX}sft-fullab-step393k-v2*",
 )
 COREWEAVE_ORGANIZATION_ID = "208261"
 COREWEAVE_MULTIPART_ABORT_RULE_ID = "marin-abort-incomplete-mpu"
