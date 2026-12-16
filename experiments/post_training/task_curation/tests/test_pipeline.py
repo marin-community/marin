@@ -712,13 +712,7 @@ def test_together_routes_translate_pinned_judge_names_for_the_together_endpoint(
 
 
 def test_the_campaign_judge_connection_routes_the_together_endpoint(config, tmp_path):
-    """The judge connection built for a Together base URL carries the pinned-name routes.
-
-    The b1r abstention campaign points ``--base-url`` at Together while its judge
-    specs pin the relay-local ``glm-5.3``; the connection now resolves the pin to
-    the identity Together serves instead of failing every judged control with a
-    provider 404.
-    """
+    """A Together base URL attaches pinned-name routes; other endpoints carry none."""
     recipe = math500()
     assert recipe.controls is not None
     for base_url, routes in (
