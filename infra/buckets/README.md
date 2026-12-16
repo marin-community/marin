@@ -107,7 +107,8 @@ organization grants also reach the user, so the explicit bucket-policy denies ar
 
 OpenBao OIDC principals (`role/https://openbao.oa.dev/v1/identity/oidc:*`) are also bounded
 fail-closed on `marin-iac-state` using the `oidc:208261:cw_role` claim: every OpenBao OIDC role
-except `cw-operator` is denied `s3:*` on `marin-iac-state` and `marin-iac-state/*`.
+except `cw-operator` is denied `s3:*` on `marin-iac-state` and `marin-iac-state/*`. Direct
+CoreWeave static keys remain governed by organization access policies until retired.
 
 `marin-rno2a` is the RNO2A regional data bucket. It uses the same organization access policy,
 multipart cleanup, and `tmp/ttl=Nd/` lifecycle rules as the other regional buckets. RNO2A task
