@@ -39,6 +39,10 @@ class EvaluationTokenizer(Protocol):
     ) -> str | list[int]: ...
 
 
+def _chat_template_override(chat_template: str | None) -> dict[str, str]:
+    return {"chat_template": chat_template} if chat_template is not None else {}
+
+
 def user_turn_context(
     tokenizer: EvaluationTokenizer,
     text: str,
@@ -49,12 +53,11 @@ def user_turn_context(
 
     ``chat_template`` is the serving-side override; without one the tokenizer's own template renders.
     """
-    override = {"chat_template": chat_template} if chat_template is not None else {}
     rendered = tokenizer.apply_chat_template(
         [{"role": "user", "content": text}],
         tokenize=False,
         add_generation_prompt=True,
-        **override,
+        **_chat_template_override(chat_template),
         **chat_template_kwargs,
     )
     if not isinstance(rendered, str):
@@ -148,14 +151,13 @@ def prompt_tokens(
     if prefix_chars is not None:
         message = messages[prefix_message]
         messages[prefix_message] = {**message, "content": message["content"][:prefix_chars]}
-    override = {"chat_template": chat_template} if chat_template is not None else {}
     return len(
         tokenizer.apply_chat_template(
             messages,
             tokenize=True,
             add_generation_prompt=True,
             return_dict=False,
-            **override,
+            **_chat_template_override(chat_template),
             **protocol.sampling.chat_template_kwargs,
         )
     )
@@ -319,8 +321,9 @@ def select_cases(
 ) -> Iterator[SelectionDecision]:
     """Yield a full source-order ledger with task-group ordering and the declared limit stage.
 
-    Nonempty ``source_rows`` restricts the candidates to those of its rows this corpus holds; every other row is
-    excluded. Rows of other corpora are ignored, so one list can span a benchmark's partitions.
+    ``chat_template`` is the serving-side override used when measuring prompt tokens; without one the tokenizer's own
+    template renders. Nonempty ``source_rows`` restricts the candidates to those of its rows this corpus holds; every
+    other row is excluded. Rows of other corpora are ignored, so one list can span a benchmark's partitions.
     """
     if protocol.fingerprint != corpus.protocol.fingerprint:
         raise ValueError("Selection protocol differs from its published corpus")
