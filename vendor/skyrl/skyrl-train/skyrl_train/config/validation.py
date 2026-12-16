@@ -16,11 +16,6 @@ def validate_batch_invariant_config(cfg: DictConfig) -> None:
         return
     if cfg.generator.backend != "vllm":
         raise ValueError("trainer.algorithm.batch_invariant=true requires generator.backend='vllm'")
-    if not cfg.generator.run_engines_locally:
-        raise ValueError(
-            "trainer.algorithm.batch_invariant=true cannot configure a remote inference server; "
-            "run the vLLM engines locally so both rollout and trainer activation is guaranteed"
-        )
 
 
 def validate_muonh_geometry(tensor_parallel: int, expert_tensor_parallel: int | None) -> None:
@@ -47,7 +42,7 @@ def validate_megatron_config(cfg: DictConfig):
     if projection_chunk is not None:
         if policy.megatron_config.tensor_model_parallel_size != 1:
             raise ValueError("output_projection_chunk_size requires TP1")
-        if cfg.trainer.algorithm.get("policy_loss_type", "regular") in ("ftpo", "dpo"):
+        if cfg.trainer.algorithm.get("policy_loss_type", "regular") == "ftpo":
             raise ValueError("output_projection_chunk_size currently supports PPO only")
         for name in ("transformer_config_kwargs", "model_config_kwargs"):
             for path, value in _iter_config_kwargs(policy.megatron_config.get(name, {})):

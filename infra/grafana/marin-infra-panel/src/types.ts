@@ -45,14 +45,6 @@ export interface WandbPoint {
   reportUrl: string;
 }
 
-export interface WorkerRegion {
-  region: string;
-  healthy: number;
-  cpuMillicores: number;
-  memoryBytes: number;
-  tpuChips: number;
-}
-
 export interface WorkloadAllocation {
   cluster: string;
   namespace: string;

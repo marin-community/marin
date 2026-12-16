@@ -36,6 +36,7 @@ def _answer(workspace: Path, text: str) -> None:
         ("0.5", "\\boxed{2}", 0.0),
         ("2\\sqrt{3}", "\\boxed{2\\sqrt 3}", 1.0),
         ("2\\sqrt{3}", "\\boxed{3\\sqrt{2}}", 0.0),
+        ("2x+2", "\\boxed{2\\big(x+1\\big)}", 1.0),
         ("x^2+1", "\\boxed{1 + x^2}", 1.0),
         # No boxed expression: the last line is the answer.
         ("42", "First I add the parts.\nThe answer is 42\n", 1.0),
@@ -151,6 +152,11 @@ def test_math_scalar_answers_are_compared_symbolically(tmp_path, expected, text,
         (r"\textbf{(D)}\ 7", "**Final answer:** D because the total is 7.", 1.0),
         (r"\textbf{(D)}\ 7", r"The answer is (D) 7 \text{or 8}.", 0.0),
         ("7", "The answer is (D) 7", 0.0),
+        # Fixed delimiter sizes are presentation only.
+        (r"e^{-2\pi/z}", r"f(z)=\exp\!\Big(-\frac{2\pi}{z}\Big)", 1.0),
+        (r"2\tan x+2\sec x-2\cot x-2\csc x-2x", r"2\big(\tan x+\sec x-\cot x-\csc x-x\big)", 1.0),
+        ("2x+2", r"2\Bigl[x+1\Bigr]", 1.0),
+        ("2x+1", r"2\bigg(x+1\bigg)", 0.0),
     ],
 )
 def test_unboxed_math_grades_the_whole_final_answer(expected, text, reward):
@@ -538,37 +544,8 @@ def test_math_grades_from_a_worker_thread(tmp_path):
     assert results[0].status == Status.SCORED and results[0].reward == 1.0
 
 
-@pytest.mark.parametrize("grader", [grade_math.grade_math_candidate, grade_math.grade_math_text_candidate])
-def test_threaded_symbolic_math_times_out_and_scores_failure(grader):
-    # This exact binomial requires unbounded integer arithmetic without a deadline.
-    # The outer worker also bounds the regression on the former implementation.
-    result = call_bounded(
-        grading_in_thread,
-        grader,
-        MathSpec(expected="1"),
-        r"\binom{1000000000}{500000000}",
-        timeout=15,
-    )
-    assert result.status == Status.SCORED
-    assert result.reward == 0.0
-    assert result.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE
-
-
-def test_threaded_symbolic_worker_preserves_valid_answers_and_invalid_references():
-    assert (
-        call_bounded(
-            grading_in_thread, grade_math.grade_math_candidate, MathSpec(expected="1/2"), "0.5", timeout=15
-        ).reward
-        == 1.0
-    )
-    with pytest.raises(InvalidTask):
-        call_bounded(
-            grading_in_thread, grade_math.grade_math_candidate, MathSpec(expected=r"\frac{1}{0}"), "1", timeout=15
-        )
-
-
-def test_math_mismatched_trigonometric_equation_scores_zero_on_a_worker_thread():
-    """This Polaris reference previously exhausted the comparison deadline."""
+def test_math_comparison_past_its_deadline_scores_zero_on_a_worker_thread():
+    """SymPy's solve on this Polaris reference runs for more than 30 minutes against a wrong equation."""
     spec = MathSpec(expected=r"4\cos^22x+2\cos2x-1=0", math_type=MathType.EQUATION)
     results: list = []
     worker = threading.Thread(
@@ -615,8 +592,8 @@ def test_parser_failure_cannot_trigger_fallback_or_positive_reward(monkeypatch, 
     assert (result.status, result.reward) == (Status.INFRA_ERROR, 0.0)
 
 
-@pytest.mark.parametrize("operation, status", [("parse", Status.SCORED), ("verify", Status.INFRA_ERROR)])
-def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, operation, status):
+@pytest.mark.parametrize("operation", ["parse", "verify"])
+def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, operation):
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text('mode="math"\nexpected="2"\n')
     _answer(tmp_path, "The answer is 1+1.")
@@ -640,20 +617,16 @@ def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, op
     else:
         monkeypatch.setattr(math_verify, "verify", expired)
     result = run(spec_path, tmp_path)
-    assert (result.status, result.reward) == (status, 0.0)
+    assert (result.status, result.reward) == (Status.SCORED, 0.0)
     write_reward(logs, result)
-    assert json.loads((logs / "verdict.json").read_text())["status"] == status
-    if status is Status.SCORED:
-        assert float((logs / "reward.txt").read_text()) == 0.0
-    else:
-        assert result.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE
-        assert not (logs / "reward.txt").exists()
-        assert not (logs / "reward.json").exists()
+    assert json.loads((logs / "verdict.json").read_text())["status"] == Status.SCORED
+    assert float((logs / "reward.txt").read_text()) == 0.0
 
 
 def test_math_deadline_verdicts_carry_their_phase(monkeypatch):
     """Reference-parse deadlines are a task property; candidate-parse and comparison
-    deadlines follow the reply. The verdict tags which step ran out."""
+    deadlines follow the reply. The verdict tags which step ran out, and a comparison
+    that runs out scores the reply 0."""
 
     spec = MathSpec(expected="y=x+1", math_type=MathType.EQUATION)
     original_reference_parse = latex2sympy2_extended.latex2sympy
@@ -679,13 +652,12 @@ def test_math_deadline_verdicts_carry_their_phase(monkeypatch):
     assert candidate.value.detail["phase"] == grade_math.MATH_DEADLINE_CANDIDATE_PARSE
 
     monkeypatch.setattr(math_verify, "parse", original_parse)
-    monkeypatch.setattr(sympy, "simplify", deadline)
-    with pytest.raises(GradingInfraError) as comparison:
-        grade_math.grade_math_candidate(spec, "y=x+2")
-    assert comparison.value.detail["phase"] == grade_math.MATH_DEADLINE_COMPARISON
-    assert all(
-        error.value.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE for error in (reference, candidate, comparison)
-    )
+    monkeypatch.setattr(math_verify, "verify", deadline)
+    comparison = grade_math.grade_math_candidate(spec, "y=x+2")
+    assert (comparison.status, comparison.reward) == (Status.SCORED, 0.0)
+    assert comparison.detail["phase"] == grade_math.MATH_DEADLINE_COMPARISON
+    assert comparison.detail["reason"] == grade_math.MATH_VERIFIER_DEADLINE
+    assert all(error.value.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE for error in (reference, candidate))
 
 
 @pytest.mark.parametrize(
@@ -728,7 +700,7 @@ def test_nonfinite_difference_cannot_be_an_additive_constant(monkeypatch, tmp_pa
     assert result.reward == 0.0
 
 
-def test_additive_backend_deadline_is_infrastructure_failure(tmp_path, monkeypatch):
+def test_additive_backend_deadline_scores_zero(tmp_path, monkeypatch):
     def deadline(expression):
         raise TimeoutException("additive simplification deadline")
 
@@ -737,7 +709,7 @@ def test_additive_backend_deadline_is_infrastructure_failure(tmp_path, monkeypat
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(MathSpec(expected="x", allow_additive_constant=True)))
     result = run(spec_path, tmp_path)
-    assert result.status is Status.INFRA_ERROR
+    assert result.status is Status.SCORED
     assert result.reward == 0.0
 
 
@@ -902,6 +874,22 @@ def test_interval_comparison_keeps_a_relation_chain_whole():
     spec = MathSpec(expected="(1,3)", math_type=MathType.INTERVAL, profile=MathProfile.ANCHORED)
 
     assert grade_math.grade_math_candidate(spec, "1<x<3").reward == 1
+
+
+# math-verify reads a reference inequality as a set when the reply is one, chained or not.
+@pytest.mark.parametrize(
+    ("expected", "text", "reward"),
+    [
+        (r"x > 2", r"\boxed{(2, \infty)}", 1.0),
+        (r"-2 \leq a \leq 6", r"\boxed{[-2, 6]}", 1.0),
+        (r"0 < b \leqslant 1", r"\boxed{(0, 1]}", 1.0),
+        (r"-2 \leq a \leq 6", r"\boxed{(-2, 6)}", 0.0),
+        (r"-2 \leq a \leq 6", r"\boxed{[-2, 5]}", 0.0),
+        (r"-2 \leq a \leq 6", r"\boxed{a \geq -2}", 0.0),
+    ],
+)
+def test_an_inequality_reference_accepts_the_same_interval(expected, text, reward):
+    assert grade_math.grade_math_text_candidate(MathSpec(expected=expected), text).reward == reward
 
 
 @pytest.mark.parametrize("profile", [MathProfile.ANCHORED, MathProfile.BOXED])

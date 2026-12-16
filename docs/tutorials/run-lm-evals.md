@@ -9,7 +9,8 @@ Evaldash computes scores from the raw results.
 
 Use the repository environment and configure Iris access for the selected cluster.
 Hugging Face credentials must permit any gated source datasets. Executable graders
-run inside a privileged Iris CPU worker, isolated with Shellbox bubblewrap.
+run inside a non-privileged Iris CPU worker on Kubernetes, isolated with Shellbox
+bubblewrap.
 
 Keep source corpora, grader environments and result storage near the evaluation
 cluster. The launcher uses that cluster's artifact prefix. See
@@ -240,7 +241,7 @@ Harbor's hosted verifier. See [Harbor integration](../harbor-integration.md).
 Curated agent benchmarks and Harbor use the Daytona eval organization's key.
 Save it as `DAYTONA_EVAL_API_KEY` in the submitter's
 [job secrets directory](installation.md#credentials-for-iris-jobs).
-The evaluation worker receives `DAYTONA_EVAL_API_KEY` as a secret and may reach `app.daytona.io`. When the task machines are on
+The evaluation worker receives `DAYTONA_EVAL_API_KEY` as a secret and may reach `app.daytona.io` and the S3 endpoint that holds Daytona's image build files. When the task machines are on
 Daytona, package tests that grade in a separate verifier machine run on Daytona too, so
 the agent's changes execute only on Daytona. Graders run on the task machines' backend
 in general, and in the worker's local sandbox when a run has no task machines. Judged agent graders use the

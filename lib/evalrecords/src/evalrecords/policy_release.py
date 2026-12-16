@@ -21,7 +21,6 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from evalrecords.eval_policy import record_policy_violations
 from evalrecords.policy_runs import (
-    PolicyRunId,
     agent_token_budgets,
     curated_archive_problems,
     effective_served_window,
@@ -85,8 +84,26 @@ class ReleasedRun(BaseModel):
     commit: str
     record_sha256: str
     archive_version: str
-    scores: dict[str, dict[str, float]]
     carried_from: str | None = None
+
+
+@dataclass(frozen=True)
+class RecordOrigin:
+    """Observed object-storage prefix and raw ``record.json`` SHA-256 of an ingested run."""
+
+    records_prefix: str
+    record_sha256: str | None = None
+
+
+def _pin_matches_origin(pin: ReleasedRun, origins: Mapping[str, RecordOrigin] | None) -> bool:
+    if origins is None:
+        return True
+    origin = origins.get(pin.run_id)
+    if origin is None:
+        return False
+    return (
+        origin.records_prefix.rstrip("/") == pin.records_prefix.rstrip("/") and origin.record_sha256 == pin.record_sha256
+    )
 
 
 class PolicyRelease(BaseModel):
@@ -100,9 +117,16 @@ class PolicyRelease(BaseModel):
     baselines: tuple[str, ...] = ()
     evaluations: dict[str, PolicyEvalSpec] = Field(default_factory=dict)
     runs: tuple[ReleasedRun, ...] = ()
+    max_chat_infra_failure_fraction: float = Field(default=0.0, ge=0.0, le=1.0)
+    max_agent_infra_failure_fraction: float = Field(default=0.0, ge=0.0, le=1.0)
 
     def content(self) -> bytes:
-        return self.model_dump_json(indent=2).encode()
+        exclude = (
+            {"max_chat_infra_failure_fraction", "max_agent_infra_failure_fraction"}
+            if self.max_chat_infra_failure_fraction == 0.0 and self.max_agent_infra_failure_fraction == 0.0
+            else None
+        )
+        return self.model_dump_json(indent=2, exclude=exclude).encode()
 
 
 def release_tag(version: str) -> str:
@@ -172,16 +196,20 @@ def _release_record_violations(
         actual_identity = strip_agent_budgets(evaluation_identity(record.evaluation))
         reasons.extend(json_differences(format_spec.identity, actual_identity, "eval"))
 
+    max_infra = (
+        release.max_agent_infra_failure_fraction
+        if curated.agent is not None
+        else release.max_chat_infra_failure_fraction
+    )
     reasons.extend(
         curated_archive_problems(
             record,
             expected_model_window=model_config.serve.max_model_len,
             protocol_context_window=format_spec.protocol_context_window if format_spec is not None else None,
-            agent_max_input_tokens=format_spec.agent_max_input_tokens if format_spec is not None else None,
-            max_tokens=curated.settings.max_tokens,
             full_run=True,
             step_succeeded=(record.step_status == STATUS_SUCCESS),
             require_archive_window=require_archive_window,
+            max_infra_failure_fraction=max_infra,
         )
     )
     served_window = effective_served_window(record)
@@ -206,10 +234,15 @@ def _release_record_violations(
 
 
 def release_violations(
-    record: EvalRunRecord, release: PolicyRelease, *, require_archive_window: bool = False
+    record: EvalRunRecord,
+    release: PolicyRelease,
+    *,
+    origin: RecordOrigin | None = None,
+    require_archive_window: bool = False,
 ) -> tuple[str, ...]:
     """Check ``record`` against one explicit ``release`` manifest, admitting pinned and carried runs."""
-    if any(run.run_id == record.run_id for run in release.runs):
+    origins = {record.run_id: origin} if origin is not None else None
+    if any(run.run_id == record.run_id and _pin_matches_origin(run, origins) for run in release.runs):
         return ()
     if record.version != release.version:
         return (f"version {record.version!r}, release gives {release.version!r}",)
@@ -221,16 +254,21 @@ class ReleaseAdmission:
     """Cohort admission rules for released policy versions, falling back to legacy rules for others."""
 
     releases: Mapping[str, PolicyRelease] = field(default_factory=lambda: MappingProxyType({}))
+    origins: Mapping[str, RecordOrigin] | None = None
     _pinned_by_version: Mapping[str, Mapping[str, ReleasedRun]] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "releases", MappingProxyType(dict(self.releases)))
+        frozen_origins = MappingProxyType(dict(self.origins)) if self.origins is not None else None
+        object.__setattr__(self, "origins", frozen_origins)
         object.__setattr__(
             self,
             "_pinned_by_version",
             MappingProxyType(
                 {
-                    version: MappingProxyType({run.run_id: run for run in release.runs})
+                    version: MappingProxyType(
+                        {run.run_id: run for run in release.runs if _pin_matches_origin(run, frozen_origins)}
+                    )
                     for version, release in self.releases.items()
                 }
             ),
@@ -240,29 +278,21 @@ class ReleaseAdmission:
         """Return reasons ``record`` is not admitted to its cohort, or empty when admitted."""
         release = self.releases.get(record.version) if record.version is not None else None
         if release is None:
-            if PolicyRunId.try_parse(record.run_id) is not None:
-                return (f"policy {record.version!r} has no published release",)
             return record_policy_violations(record)
         if record.run_id in self.pinned_runs(record.version):
             return ()
         return _release_record_violations(record, release)
 
     def pinned_runs(self, version: str | None) -> Mapping[str, ReleasedRun]:
-        """Return pinned runs for ``version`` keyed by run ID, or empty if unreleased."""
+        """Return verified pinned runs for ``version`` keyed by run ID, or empty if unreleased."""
         if version is None:
             return _EMPTY_PINS
         return self._pinned_by_version.get(version, _EMPTY_PINS)
 
     def cohort_record(self, record: EvalRunRecord, version: str | None) -> EvalRunRecord | None:
-        """Return ``record`` as seen by cohort ``version`` (applying pinned scores), or None if excluded."""
-        if (pin := self.pinned_runs(version).get(record.run_id)) is not None:
-            return record.model_copy(
-                update={
-                    "version": version,
-                    "metrics": pin.scores,
-                    "canonical_metrics": pin.scores,
-                }
-            )
+        """Return ``record`` as seen by cohort ``version``, or None if excluded."""
+        if version is not None and record.run_id in self.pinned_runs(version):
+            return record if record.version == version else record.model_copy(update={"version": version})
         if version is not None and record.version == version and self.violations(record):
             return None
         return record

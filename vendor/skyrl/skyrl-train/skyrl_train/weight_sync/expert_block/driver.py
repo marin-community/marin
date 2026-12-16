@@ -284,18 +284,32 @@ class ExpertBlockSync:
                     f"Receiver {report.participant} compared {report.compared_bytes} bytes; the schedule assigns "
                     f"{expected_bytes[report.participant]} and it holds {report.parameter_bytes} parameter bytes"
                 )
-        for row in policy_rows:
-            replicas = ReplicaReport(**row["replicas"])
+        trainer_reports = [ReplicaReport(**row["replicas"]) for row in policy_rows]
+        if sorted(report.participant for report in trainer_reports) != list(range(self.schedule.trainer_count)):
+            raise RuntimeError("Not every planned trainer reported the replica comparison")
+        for replicas in trainer_reports:
             if replicas.version != version or replicas.mismatched_bytes != 0:
                 raise RuntimeError(
                     f"Trainer rank {replicas.participant} differs from its data-parallel peers on "
                     f"{replicas.mismatched_bytes} of {replicas.compared_bytes} bytes"
                 )
-        return {"verify_seconds": time.perf_counter() - started}
+        return {
+            "verify_seconds": time.perf_counter() - started,
+            "expert_block_sync/verified_receivers": float(len(receivers)),
+            "expert_block_sync/verified_trainers": float(len(trainer_reports)),
+            "expert_block_sync/verified_version": float(version),
+            "expert_block_sync/receiver_replay_seconds": max(report.seconds for report in receivers),
+            "expert_block_sync/trainer_replica_seconds": max(report.seconds for report in trainer_reports),
+        }
 
     async def close(self) -> None:
+        if self.store is None and self.schedule is None:
+            return
         try:
-            await asyncio.gather(self._policy("shutdown"), self._receivers("shutdown"))
+            # A finished request can leave other vLLM ranks running DP padding
+            # collectives. Stop all schedulers before either side destroys groups.
+            async with self.client.hold_generation_paused():
+                await asyncio.gather(self._policy("shutdown"), self._receivers("shutdown"))
         finally:
             if self.store is not None:
                 self.store.close()

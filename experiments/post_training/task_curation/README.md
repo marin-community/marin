@@ -5,12 +5,11 @@ Data Atlas through [all_sources()](sources.py). See the
 [reference](../../../docs/references/task-curation.md) for source fields, grading,
 reviewed SAMPLE/FULL campaigns and artifact outputs.
 
-## Final task selection
+## Task sets
 
-Build a versioned [task selection](../../../docs/references/task-curation.md#final-task-selection)
-from a FULL campaign or a saved admitted corpus. See the
-[Snowball handoff](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
-to use it in training.
+[Define and lock a task set](../../../docs/references/task-curation.md#define-and-lock-a-task-set)
+from a FULL campaign's admitted corpus. The definition records selection policy,
+and the lock pins source manifests and the version used by the RL launcher.
 
 The #105 loop-judge mix (see [marin-logbooks #105](https://github.com/marin-community/marin-logbooks/issues/105))
 is pinned in `recipes/mochi-loop-judge-105-mix-v2.json`: five released families — calibforge
@@ -41,9 +40,8 @@ membership and reference-model measurements.
 
 ## Snowball training selections
 
-The [training recipes](recipes/) declare quotas and heldout inputs. Use the
-published manifest for the exact composition of any version. The mixed
-selection's [release record](https://github.com/marin-community/marin/pull/11728)
+Snowball and Mochi read the Snowball 100K training lock and the EvalLite
+evaluation lock. The [mixed selection's release record](https://github.com/marin-community/marin/pull/11728)
 includes its run evidence.
 
 ## Local conversion loop
@@ -372,8 +370,10 @@ uv run iris --cluster=marin job run --target-cluster YOUR-CW-REGION \
   --max-workers 128 --worker-cpu 4 --worker-memory 8g --coordinator-memory 8g
 ```
 
-For optional rewrites, pass the credential to the Iris job with
-`--secret GLM_BULK_TOKEN file:/path/to/glm-key` before `--`.
+For optional rewrites, store `GLM_BULK_TOKEN` in OpenBao
+(`iris --cluster=marin secret put glm --from-file GLM_BULK_TOKEN=/path/to/glm-key`) and
+pass `--secret-behavior isolate --secret-ref secret/tasks/users/me/glm` before `--`
+(or set `IRIS_ENABLE_INSECURE_SECRET=1` when using legacy `--secret`).
 The driver prints the final artifact `root` and `paths`; the Atlas manifest is
 `<root>/release.json` after publication. It checks source-manifest hashes before
 processing. The default `--representation direct` skips model rewrites. For rewrite

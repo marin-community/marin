@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from verifyit.compat import StrEnum
-from verifyit.execution.worker import call_bounded
+from verifyit.execution.fork_server import DeadlineExceeded, ForkFailure, call_forked
 from verifyit.grade import (
     GradingInfraError,
     InvalidTask,
@@ -53,7 +53,10 @@ from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
 SET_TYPES = frozenset({MathType.SET, MathType.INTERVAL})
 
 CLOSERS = {"(": ")", "[": "]", "{": "}"}
-SIZE_COMMANDS = ("\\left", "\\right", "\\big", "\\Big", "\\bigg", "\\Bigg")
+STRETCH_COMMANDS = ("\\left", "\\right")
+DELIMITER_SIZE = re.compile(r"\\(?:big|Big|bigg|Bigg)[lrm]?(?![A-Za-z])")
+"""A fixed delimiter size such as ``\\Big(`` or ``\\bigl[``. The size is presentation only, and the
+LaTeX parser rejects it, so a parse removes it first. Operators such as ``\\bigcup`` keep their name."""
 MATH_VERIFIER_DEADLINE = "math_verifier_deadline"
 MATH_DEADLINE_REFERENCE_PARSE = "reference_parse"
 MATH_DEADLINE_CANDIDATE_PARSE = "candidate_parse"
@@ -61,7 +64,14 @@ MATH_DEADLINE_COMPARISON = "comparison"
 """Which grading step ran out: the reference parse is a task property, while the
 candidate parse and the comparison follow the reply."""
 TIMEOUT = 5
-"""Seconds for a symbolic operation, or the whole subprocess call from a worker thread."""
+"""Seconds math-verify may spend parsing or comparing one expression. Its timeout arms
+``signal.alarm``, which only the main thread may do, so a worker thread grades math answers
+in a child process."""
+GRADE_PROCESS_TIMEOUT = 30.0
+"""Wall time for one math grade requested from a worker thread. The grade runs in a child
+process whose math-verify timeouts bound each parse and comparison; this deadline also
+covers SymPy work those timeouts cannot interrupt, such as one huge integer power. A kill
+at this deadline does not say which step ran long, so it is an infrastructure error."""
 
 
 def _timeout() -> int:
@@ -174,6 +184,7 @@ def _parse(text: str, strip_units: bool) -> list:
     if not strip_units:
         latex = replace(latex, normalization_config=replace(latex.normalization_config, units=False))
     extraction_config = [latex, ExprExtractionConfig()]
+    text = DELIMITER_SIZE.sub("", text)
     return _math_verify_parse(
         f"${strip_math_delimiters(text)}$",
         extraction_config=extraction_config,
@@ -209,7 +220,7 @@ def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, b
     from math_verify.parser import LatexExtractionConfig  # noqa: PLC0415
 
     # Normalization would otherwise leave a dangling exponent before an ordinal text group.
-    value = ORDINAL_SUFFIX.sub(r"\1", strip_math_delimiters(text))
+    value = ORDINAL_SUFFIX.sub(r"\1", DELIMITER_SIZE.sub("", strip_math_delimiters(text)))
     text_groups = list(NON_CONNECTOR_TEXT_GROUP.finditer(value))
     symbolic_text_group = False
     if re.search(r"(?<!\\)\$", value) or any(delimiter in value for delimiter in (r"\(", r"\)", r"\[", r"\]")):
@@ -364,10 +375,14 @@ def _compare_equations(gold: object, target: object) -> bool | None:
 
 def _verify_pair(gold: Any, target: Any, allow_set_relation_comp: bool) -> bool:
     from math_verify import verify  # noqa: PLC0415
-    from sympy import Eq, Ne  # noqa: PLC0415
+    from sympy import Eq, Ne, Set  # noqa: PLC0415
 
-    if (_is_relation_chain(gold) or _is_relation_chain(target)) and (
-        not allow_set_relation_comp or _is_relation_chain(gold) == _is_relation_chain(target)
+    # A set reply is compared with the whole chain: math-verify turns a reference relation
+    # into a set when the reply is a set, so [1, 2] matches 1 <= x <= 2.
+    if (
+        (_is_relation_chain(gold) or _is_relation_chain(target))
+        and not isinstance(target, Set)
+        and (not allow_set_relation_comp or _is_relation_chain(gold) == _is_relation_chain(target))
     ):
         # A chain a < b < c parses as a conjunction of relations, which SymPy
         # deduplicates (m < -n < n < -m keeps two: n < -m is m < -n) and orders.
@@ -446,8 +461,8 @@ def _split_members(text: str) -> list[str]:
     character: ``[1, 2], [3, 4]`` keeps both bracketed members, and ``(1,2),(3,4)`` keeps both
     parenthesized pairs.
     """
-    value = strip_math_delimiters(text)
-    for command in SIZE_COMMANDS:
+    value = DELIMITER_SIZE.sub("", strip_math_delimiters(text))
+    for command in STRETCH_COMMANDS:
         value = value.replace(command, "")
     value = value.strip()
     spans, first_close = _scan_brackets(value)
@@ -621,28 +636,30 @@ def validate_math(spec: MathSpec) -> None:
 
 def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
     """Score extracted math content under the task's parsing profile."""
-    if threading.current_thread() is not threading.main_thread():
-        return _bounded_math_grade(grade_math_candidate, spec, candidate)
     return _grade_extracted_math(spec, candidate, _parse)
-
-
-def _bounded_math_grade(function: Callable[[MathSpec, str], Reward], spec: MathSpec, candidate: str) -> Reward:
-    try:
-        return call_bounded(function, spec, candidate, timeout=TIMEOUT)
-    except TimeoutError:
-        return scored(0.0, reason="math_verifier_timeout", code=MATH_VERIFIER_DEADLINE, phase="worker")
-    except GradingInfraError as error:
-        if error.detail.get("code") != MATH_VERIFIER_DEADLINE:
-            raise
-        return scored(0.0, reason="math_verifier_timeout", **error.detail)
 
 
 def _grade_extracted_math(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
     validate_math(spec)
+    if threading.current_thread() is threading.main_thread():
+        return _grade_with_deadlines(spec, candidate, parse_candidate)
+    return _grade_in_child(spec, candidate, parse_candidate)
+
+
+def _grade_with_deadlines(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
         return _grade_math_candidate(spec, candidate, parse_candidate)
+    except _ComparisonDeadline:
+        # A reply SymPy cannot compare in time is not shown equal to the reference.
+        return scored(
+            0.0,
+            reason=MATH_VERIFIER_DEADLINE,
+            phase=MATH_DEADLINE_COMPARISON,
+            extracted=candidate,
+            expected=spec.expected,
+        )
     except TimeoutException as error:
         # This backend exception inherits BaseException, unlike Python's TimeoutError.
         # Phase-tagged deadlines are raised by _deadline_phase below; this catch is the
@@ -650,22 +667,51 @@ def _grade_extracted_math(spec: MathSpec, candidate: str, parse_candidate: Calla
         raise GradingInfraError("math verifier deadline exhausted", code=MATH_VERIFIER_DEADLINE) from error
 
 
+def _grade_in_child(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
+    """Grade in a forked child, whose main thread arms math-verify's timeouts.
+
+    A thread running SymPy cannot be stopped, so a child that misses
+    ``GRADE_PROCESS_TIMEOUT`` is killed. The kill does not say whether the reference,
+    the reply or the host ran long, so it raises ``GradingInfraError``.
+    """
+    try:
+        return call_forked(
+            _grade_with_deadlines,
+            spec,
+            candidate,
+            parse_candidate,
+            timeout=GRADE_PROCESS_TIMEOUT,
+            preload=(__name__, "math_verify"),
+        )
+    except DeadlineExceeded as error:
+        raise GradingInfraError("math grading process missed its deadline", code=MATH_VERIFIER_DEADLINE) from error
+    except ForkFailure as error:
+        raise GradingInfraError("math grading process ended without a result") from error
+
+
+class _ComparisonDeadline(Exception):
+    """math-verify ran out of time comparing a parsed reply with the reference."""
+
+
 @contextmanager
 def _deadline_phase(phase: str):
     """Re-raise a math-verify deadline from one grading step with its phase tagged.
 
     The reference parse is a property of the task; the candidate parse and the
-    comparison follow the reply.
+    comparison follow the reply. A comparison deadline scores the reply 0.
     """
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
         yield
     except TimeoutException as error:
+        if phase == MATH_DEADLINE_COMPARISON:
+            raise _ComparisonDeadline from error
         raise GradingInfraError("math verifier deadline exhausted", code=MATH_VERIFIER_DEADLINE, phase=phase) from error
 
 
 def _grade_raw_math(spec: MathSpec, candidate: str) -> Reward:
+    from math_verify.errors import TimeoutException  # noqa: PLC0415
     from math_verify.parser import ExprExtractionConfig, LatexExtractionConfig  # noqa: PLC0415
     from math_verify.utils import timeout  # noqa: PLC0415
 
@@ -698,12 +744,16 @@ def _grade_raw_math(spec: MathSpec, candidate: str) -> Reward:
             match = _positive_symbol_match(expected, parsed, spec.positive_symbols)
         chosen = None
         if parsed:
-            gold_strings = strings_of(expected)
-            prediction_strings = strings_of(parsed)
-            chosen = next(
-                (value for value in prediction_strings if any(_verify(gold, value) for gold in gold_strings)),
-                prediction_strings[0],
-            )
+            try:
+                gold_strings = strings_of(expected)
+                prediction_strings = strings_of(parsed)
+                chosen = next(
+                    (value for value in prediction_strings if any(_verify(gold, value) for gold in gold_strings)),
+                    prediction_strings[0],
+                )
+            except TimeoutException:
+                # parsed_candidate is a diagnostic; running out of time on it leaves the verdict as is.
+                chosen = None
         if not match and spec.allow_additive_constant:
             latex_prediction = _math_verify_parse(
                 candidate, extraction_config=[LatexExtractionConfig()], parsing_timeout=_timeout(), raise_on_error=True
@@ -833,8 +883,6 @@ def _grade_symbolic(spec: MathSpec, workspace: Path) -> Reward:
 
 def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     """Extract math under the task's parsing profile and grade the result."""
-    if threading.current_thread() is not threading.main_thread():
-        return _bounded_math_grade(grade_math_text_candidate, spec, text)
     if spec.profile is MathProfile.RAW:
         return grade_math_candidate(spec, text)
     if BOXED in text:

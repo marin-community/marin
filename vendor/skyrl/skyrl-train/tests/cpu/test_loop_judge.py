@@ -34,9 +34,8 @@ from skyrl_train.trajectory_runners.routed_experts import encode_routed_experts
 from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics, token_reward_rows
 from skyrl_train.trajectory_runners.types import (
     JUDGE_TIMEOUT_LOSS_MASKS_KEY,
-    BatchMetadata,
     BatchFields,
-    PreferenceRequestBatch,
+    BatchMetadata,
     TaskRequestBatch,
     TrajectoryID,
 )
@@ -60,10 +59,8 @@ def verdict(*, looping=False, off_policy=False):
 
 def batch(scores, *, phase="train", token_rewards=False):
     ids = [TrajectoryID(f"task-{i}", 0) for i in range(len(scores))]
-    request = PreferenceRequestBatch(
-        prompts=tuple([] for _ in scores),
-        preferences=tuple({} for _ in scores),
-        metadata=(),
+    request = TaskRequestBatch(
+        rows=(),
         trajectory_ids=tuple(ids),
         batch_metadata=BatchMetadata(global_step=7, training_phase=phase),
     )

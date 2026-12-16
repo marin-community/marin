@@ -32,7 +32,6 @@ from experiments.post_training.rl_presets import (
     Recipe,
     Training,
 )
-
 # vLLM splitting ops for piecewise CUDA graphs, shared with main's Mochi preset.
 _SPLITTING_OPS = ("vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv")
 
@@ -332,21 +331,6 @@ _SHARED_PROTOCOL = RecipePatch(
             non_termination=sections.NonTermination(penalty=1.0),
             overlong=sections.Overlong(penalty_scale=0.0),
             reasoning_span=sections.ReasoningSpan(penalty=0.1, target="marker"),
-        ),
-        # .131's sampled trajectory export: 10% of train and eval trajectories,
-        # byte-capped at 64 MiB/step and 512 MiB/run. This is the measurement
-        # substrate for the post-run loop/judge flag-rate analysis.
-        trajectory_retention=sections.TrajectoryRetention(
-            enabled=True,
-            phases=("train", "eval"),
-            sample_count_per_step=0,
-            sample_fraction=0.1,
-            always_retain_failures=False,
-            always_retain_non_terminating=False,
-            always_retain_loops=False,
-            max_bytes_per_step=64 * 1024**2,
-            max_bytes_per_run=512 * 1024**2,
-            required=True,
         ),
     ),
     # .131's launch environment: InfiniBand transport for cross-node NCCL and

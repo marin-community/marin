@@ -10,13 +10,14 @@ in its ShellSim sandbox), since curation cannot provision one. A task's authored
 solution, in its ``oracle`` resources, is its golden control; without one, its in-process grader's
 reference answer is. The converter rejects a task whose solution files cannot produce a submission
 its grader reads, and a task with no golden control: the releases do not carry the controls that
-Taskforge authored, and an empty submission alone never shows that the grader gives credit.
+Taskforge authored, and an empty submission alone never shows that the grader gives credit. It
+rejects a task graded by an LLM judge, which these releases are meant to leave out.
 """
 
 import json
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, VerifyitGrader
+from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, VerifyitGrader, grades_with_judge
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
@@ -40,7 +41,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
-CONVERTER_VERSION = "3"
+CONVERTER_VERSION = "4"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 TAGS = ("rlvr", "synthetic", "taskforge")
@@ -49,6 +50,7 @@ NO_ENVIRONMENT = "no_declared_environment"
 UNBUILDABLE_GOLDEN = "unbuildable_golden_control"
 MACHINE_SHAPE = "machine_shape_not_carried"
 MISSING_GOLDEN = "missing_golden_control"
+JUDGE_GRADED = "judge_graded"
 
 ORACLE_SOLVE_SCRIPT = "solution/solve.sh"
 ORACLE_ANSWER_FILE = "solution/answer.txt"
@@ -71,6 +73,10 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
     reason = missing_environment(task)
     if reason is not None:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=NO_ENVIRONMENT, detail=f"{task.id}: {reason}")
+    if grades_with_judge(task.grader):
+        return ImportRejection(
+            kind=ImportFailureKind.UNSUPPORTED, reason=JUDGE_GRADED, detail=f"{task.id}: grading needs an LLM judge"
+        )
     defect = _unbuildable_golden(task)
     if defect is not None:
         return ImportRejection(

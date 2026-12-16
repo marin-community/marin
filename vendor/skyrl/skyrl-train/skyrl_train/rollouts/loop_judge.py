@@ -32,8 +32,8 @@ from skyrl_train.trajectory_runners.trajectory_reward_shaping import (
 )
 from skyrl_train.trajectory_runners.types import (
     JUDGE_TIMEOUT_LOSS_MASKS_KEY,
+    TaskRequestBatch,
     TrajectoryBatch,
-    TrajectoryRequestBatch,
 )
 
 # Frozen validation artifact: https://github.com/marin-community/marin-logbooks/issues/103
@@ -384,7 +384,7 @@ class LoopJudgeCallback:
             ).encode()
         ).hexdigest()
 
-    async def apply(self, request: TrajectoryRequestBatch, output: TrajectoryBatch) -> None:
+    async def apply(self, request: TaskRequestBatch, output: TrajectoryBatch) -> None:
         if output.get("reward_shaping_components") is None:
             shape_trajectory_rewards(output, {"enabled": True})
         size = len(output["response_ids"])
@@ -411,11 +411,11 @@ class LoopJudgeCallback:
             # The restore masks exist only for this pass; no later consumer reads them.
             del output[JUDGE_TIMEOUT_LOSS_MASKS_KEY]
 
-    async def _judge(self, request: TrajectoryRequestBatch, output: TrajectoryBatch, group: list[int]) -> None:
+    async def _judge(self, request: TaskRequestBatch, output: TrajectoryBatch, group: list[int]) -> None:
         async with self.slots:
             await self._judge_in_slot(request, output, group)
 
-    async def _judge_in_slot(self, request: TrajectoryRequestBatch, output: TrajectoryBatch, group: list[int]) -> None:
+    async def _judge_in_slot(self, request: TaskRequestBatch, output: TrajectoryBatch, group: list[int]) -> None:
         """Judge one group and apply its verdict: build context, call, persist, charge."""
         last = group[-1]
         trace, messages = self._trajectory_trace(request, output, group)
@@ -455,7 +455,7 @@ class LoopJudgeCallback:
         excluded[last] = False
 
     def _trajectory_trace(
-        self, request: TrajectoryRequestBatch, output: TrajectoryBatch, group: list[int]
+        self, request: TaskRequestBatch, output: TrajectoryBatch, group: list[int]
     ) -> tuple[JudgeTrace, list[ChatCompletionMessageParam]]:
         """Build the judge prompt and its pre-call trace record for one group."""
         last = group[-1]

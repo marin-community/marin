@@ -19,6 +19,9 @@ from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
+# tiktoken downloads the o200k vocabulary from this host on first use in a process.
+OFFICIAL_TOKENIZER_HOST = "openaipublic.blob.core.windows.net"
+
 
 @cache
 def official_tokenizer():

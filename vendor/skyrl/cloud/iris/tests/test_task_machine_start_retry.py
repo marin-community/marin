@@ -1,9 +1,13 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
+import json
+from contextlib import ExitStack
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cloud.iris.tests.task_worker_fixtures import ScriptedClient, WorkerTokenizer, sampled_reply
@@ -21,6 +25,10 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import Backend, Command, Machine, MachineOperationFailed, MachineSpec, Result
 from shellbox.machine import Machine as ShellboxMachine
 from shellbox.task import MachineFactory
+from skyrl_train.config.rollout_validation import Refill
+from skyrl_train.rollouts import activity
+from skyrl_train.rollouts.activity import ResponseActivity, activity_fields
+from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, TaskRolloutWorkerSpec
 from skyrl_train.rollouts.training_record import TrainingRollout
@@ -378,3 +386,131 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
     assert not result.steps
     assert result.grade.diagnostics[CLEANUP_ERRORS_DIAGNOSTIC]
     assert result.failure.retry_disposition is RetryDisposition.TRANSIENT
+
+
+@pytest.mark.asyncio
+async def test_completion_refill_keeps_slot_across_machine_retries(worker_config):
+    factory = ResettingFactory(failures=2)
+    events = []
+
+    async def wait(_delay):
+        assert worker.activity.snapshot()["fixture"].count == 1
+        events.append("retry")
+
+    async def finish_response(lease_id, index):
+        assert not worker.activity.snapshot()
+        events.append((lease_id, index))
+
+    async def write_rollout(_lease, _group):
+        events.append("commit")
+
+    writer = SimpleNamespace(
+        finish_response=finish_response,
+        write_rollout=write_rollout,
+    )
+    worker = TaskRolloutWorker(
+        worker_config,
+        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        ScriptedClient([sampled_reply("Done")]),
+        ShellboxContext((factory,)),
+        retry_wait=wait,
+        retry=RETRY_SETTINGS,
+        shutdown_timeout=5,
+    )
+    task = text_task().model_copy(update={"environment_requirements": SHELL_ENVIRONMENT})
+    request = TaskRequestBatch(rows=(task_input(lowered_task(task, max_turns=2, machine=True)),))
+    lease = RolloutLease("prompt", 1, 1, refill=Refill.COMPLETION)
+    try:
+        await worker.run_task(RolloutTask(lease, {"uid": task.id}, request), writer)
+    finally:
+        await worker.shutdown()
+    assert events == ["retry", "retry", ("prompt", 0), "commit"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_response_leaves_no_unfinished_work(worker_config):
+    retrying = asyncio.Event()
+
+    async def backoff(_delay):
+        retrying.set()
+        await asyncio.Future()
+
+    worker = TaskRolloutWorker(
+        worker_config,
+        WholeTaskProjection(worker_config, WorkerTokenizer()),
+        ScriptedClient([]),
+        ShellboxContext((ResettingFactory(failures=1),)),
+        retry_wait=backoff,
+        retry=RETRY_SETTINGS,
+        shutdown_timeout=5,
+    )
+    spec = text_task(source="shell").model_copy(update={"environment_requirements": SHELL_ENVIRONMENT})
+    request = TaskRequestBatch(rows=(task_input(lowered_task(spec, machine=True)),))
+    pending = asyncio.create_task(worker.generate(request))
+    try:
+        await asyncio.wait_for(retrying.wait(), timeout=5)
+        assert worker.activity.snapshot()["shell"].count == 1
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert not worker.activity.snapshot()
+    finally:
+        await worker.shutdown()
+
+
+def test_pool_reports_oldest_response_and_withholds_totals_after_worker_loss():
+    now = 0.0
+    first, second = ResponseActivity(lambda: now), ResponseActivity(lambda: now)
+    with first.response("shell"):
+        now = 5.0
+        with second.response("shell"), first.response("math"):
+            now = 8.5
+            report = activity_fields([first.snapshot(), second.snapshot()])
+            assert json.loads(report["families"]) == {"shell": [2, 8500], "math": [1, 3500]}
+            assert activity_fields([first.snapshot(), None]) == {"workers": 2, "reporting": 1}
+        assert json.loads(activity_fields([first.snapshot(), second.snapshot()])["families"]) == {"shell": [1, 8500]}
+    assert json.loads(activity_fields([first.snapshot(), second.snapshot()])["families"]) == {}
+
+
+def test_many_task_sources_fit_in_one_event_and_keep_total_count():
+    workers = [ResponseActivity(), ResponseActivity()]
+    with ExitStack() as stack:
+        for index in range(100):
+            stack.enter_context(workers[index % 2].response(f"{index:02}" + "x" * 90))
+        stack.enter_context(workers[0].response("λ" * 2000))
+        encoded = activity_fields([worker.snapshot() for worker in workers])["families"]
+        assert len(encoded.encode()) <= 4096
+        assert sum(count for count, _ in json.loads(encoded).values()) == 101
+
+@pytest.mark.asyncio
+async def test_slow_worker_does_not_block_new_coverage_or_replay_late_counts(monkeypatch):
+    release = asyncio.Event()
+    calls = 0
+    events = asyncio.Queue()
+
+    async def stalled():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await release.wait()
+            return {"late": activity.Activity(1, 3000)}
+        return {}
+
+    async def idle():
+        return {}
+
+    monkeypatch.setattr(activity, "DEADLINE", 0.05)
+    monkeypatch.setattr(activity, "INTERVAL", 0.01)
+    monkeypatch.setattr(activity, "record_event", lambda name, fields, **kwargs: events.put_nowait(fields))
+    monitor = asyncio.create_task(activity.monitor_responses([stalled, idle]))
+    try:
+        async with asyncio.timeout(5):
+            for _ in range(2):
+                assert await events.get() == {"workers": 2, "reporting": 1}
+            assert calls == 1
+            release.set()
+            assert await events.get() == {"workers": 2, "reporting": 2, "families": "{}"}
+    finally:
+        monitor.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await monitor

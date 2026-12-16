@@ -21,6 +21,7 @@ from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, Machine, MachineSpec
 from shellbox.requirements import MachineRuntimeSpec
 from skyrl_gym.rollout_specs import is_shell_harness
+from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.tasks import SourceTaskDataset
 from marinskyrl.agent_harnesses import PI_HARNESS
@@ -61,9 +62,12 @@ class LocalAdmissionFactory:
         raise AssertionError(f"Admission must not acquire a machine: {spec}")
 
 
-def _load(tmp_path: Path, tasks, **task_spec_overrides) -> list[TaskInput]:
+def _load(tmp_path: Path, tasks, families=None, **task_spec_overrides) -> list[TaskInput]:
     path = tmp_path / "tasks.parquet"
-    pq.write_table(pa.Table.from_pylist([{"task_spec": task.model_dump_json()} for task in tasks]), path)
+    rows = [{"task_spec": task.model_dump_json()} for task in tasks]
+    if families is not None:
+        rows = [{**row, FAMILY_COLUMN: family} for row, family in zip(rows, families, strict=True)]
+    pq.write_table(pa.Table.from_pylist(rows), path)
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]")),
         unk_token="[UNK]",
@@ -128,6 +132,26 @@ def test_dataset_harness_binding_keeps_agent_and_assistant_prefix_execution(tmp_
     assert loaded[0].harness == PI_HARNESS
     assert is_shell_harness(loaded[1].harness)
     assert loaded[2].harness == ASSISTANT_PREFIX_HARNESS
+
+
+def test_family_settings_separate_families_that_share_a_dataset(tmp_path: Path):
+    tasks = [
+        text_task(f"{family}-task", source="shared").model_copy(update={"environment_requirements": NATIVE_ENVIRONMENT})
+        for family in ("taco", "if_calendar", "taskforge")
+    ]
+    by_family = {
+        "taco": {"session": {"max_turns": 128}, "task_machine": {"network": "deny"}},
+        "taskforge": {"session": {"max_turns": 128}},
+    }
+
+    defaults = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)["task_spec"]
+    online = {**defaults["task_machine"], "network": "allow"}
+
+    inputs = _load(tmp_path, tasks, ("taco", "if_calendar", "taskforge"), task_machine=online, by_family=by_family)
+    taco, calendar, taskforge = (item.spec for item in inputs)
+
+    assert [spec.limits.max_turns for spec in (taco, calendar, taskforge)] == [128, 1, 128]
+    assert [spec.task_machine.network for spec in (taco, calendar, taskforge)] == ["deny", "allow", "allow"]
 
 
 def test_canonical_rows_lower_at_load_and_admit_image_and_package_graders(tmp_path: Path):

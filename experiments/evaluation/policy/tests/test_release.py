@@ -9,19 +9,21 @@ from pathlib import Path
 import pytest
 from evalrecords.policy_release import (
     PolicyRelease,
+    RecordOrigin,
     ReleaseAdmission,
     ReleasedRun,
     load_releases,
     release_tag,
     release_violations,
 )
-from evalrecords.records import PromptFormat, RunStatus
+from evalrecords.records import EvaluationSelection, PromptFormat, RunStatus
 from evalrecords.rollout_results import score_curated_record
 from rigging.filesystem.step_status import STATUS_SUCCESS
 
 from experiments.evaluation.policy import release
 from experiments.evaluation.policy.identity import current_checkout
 from experiments.evaluation.policy.plan import SkipCarried, SubmitRun, plan_launch
+from experiments.evaluation.policy.schema import ComplianceThresholds
 from experiments.evaluation.policy.tests.support import (
     EVALUATIONS,
     HEAD_CHECKOUT,
@@ -122,7 +124,6 @@ def test_patch_chains_carry_unchanged_runs_by_inputs_digest(qwen, tmp_path):
                 commit="a" * 40,
                 record_sha256="0" * 64,
                 archive_version="1",
-                scores={},
             )
             for name, item in v1_planned.items()
         ),
@@ -149,7 +150,6 @@ def test_patch_chains_carry_unchanged_runs_by_inputs_digest(qwen, tmp_path):
         commit="b" * 40,
         record_sha256="1" * 64,
         archive_version="1",
-        scores={},
     )
     v1_1_release = PolicyRelease(
         version="marin-v1.1",
@@ -342,7 +342,6 @@ def test_plan_launch_skips_carried_runs_and_only_submits_changed_evaluations(qwe
                 commit="a" * 40,
                 record_sha256="0" * 64,
                 archive_version="1",
-                scores={},
             )
             for name, item in v1_planned.items()
         ),
@@ -368,9 +367,7 @@ def test_plan_launch_skips_carried_runs_and_only_submits_changed_evaluations(qwe
     assert [e.identity.eval_ref.name for batch in launch_plan.batches for e in batch.evaluations] == ["gsm8k-0shot"]
 
 
-def test_release_admission_overlays_pinned_scores_and_release_violations_handles_carried_and_foreign(
-    qwen, repo, tmp_path
-):
+def test_release_admission_verifies_pin_origins_and_release_violations_handles_carried_and_foreign(qwen, repo, tmp_path):
     records = str(tmp_path / "records")
     checkout = current_checkout(repo)
     planned = plan_for(qwen, {"aime24"}, records_prefix=records, policy=TWO)["aime24"]
@@ -378,22 +375,30 @@ def test_release_admission_overlays_pinned_scores_and_release_violations_handles
     write_archive(record.results_path, EVALUATIONS["aime24"], context_window=qwen.serve.max_model_len)
     scored = score_curated_record(record).model_copy(update={"step_status": STATUS_SUCCESS})
 
-    # Policy-format runs of an unreleased version are rejected from cohort admission until published.
+    # Unreleased policy runs are not rejected as violations; they simply are not in verified_cohorts yet.
     empty_admission = ReleaseAdmission()
-    assert any("no published release" in reason for reason in empty_admission.violations(scored))
-    assert empty_admission.cohort_record(scored, TWO.version) is None
-    # Non-policy runs without a release fall back to legacy policy rules.
+    assert empty_admission.violations(scored) == ()
+    assert empty_admission.cohort_record(scored, TWO.version) == scored
     legacy = scored.model_copy(update={"run_id": "20261201-000000-qwen-aime24-abcd", "version": "adhoc"})
     assert empty_admission.violations(legacy) == ()
     assert empty_admission.cohort_record(legacy, "adhoc") == legacy
 
     candidate = release.release_candidate(TWO, repo, records_prefix=records)
-    pinned = candidate.release.runs[0].model_copy(update={"scores": {"aime24": {"accuracy": 0.75}}})
+    pinned = candidate.release.runs[0]
     pinned_release = candidate.release.model_copy(update={"runs": (pinned,)})
-    admission = ReleaseAdmission(releases={TWO.version: pinned_release})
+    matching_origin = RecordOrigin(records_prefix=records, record_sha256=pinned.record_sha256)
+    admission = ReleaseAdmission(releases={TWO.version: pinned_release}, origins={scored.run_id: matching_origin})
     view = admission.cohort_record(scored, TWO.version)
-    assert view is not None
-    assert view.metrics == {"aime24": {"accuracy": 0.75}}
+    assert view is scored
+    assert admission.violations(scored) == ()
+
+    # A pin does not admit a record from a different prefix or with altered bytes.
+    wrong_hash = ReleaseAdmission(
+        releases={TWO.version: pinned_release},
+        origins={scored.run_id: RecordOrigin(records_prefix=records, record_sha256="f" * 64)},
+    )
+    assert wrong_hash.pinned_runs(TWO.version) == {}
+    assert wrong_hash.cohort_record(scored, TWO.version) is None
 
     # Explicit release_violations admits carried pins (from a base version) and rejects foreign versions.
     patch_release = pinned_release.model_copy(
@@ -403,7 +408,12 @@ def test_release_admission_overlays_pinned_scores_and_release_violations_handles
             "runs": (pinned.model_copy(update={"carried_from": TWO.version}),),
         }
     )
-    assert release_violations(scored, patch_release) == ()
+    assert release_violations(scored, patch_release, origin=matching_origin) == ()
+    patch_admission = ReleaseAdmission(releases={"marin-patch": patch_release}, origins={scored.run_id: matching_origin})
+    carried_view = patch_admission.cohort_record(scored, "marin-patch")
+    assert carried_view is not None
+    assert carried_view.version == "marin-patch"
+    assert carried_view.metrics == scored.metrics
     foreign = scored.model_copy(update={"run_id": "other-run", "version": "unrelated"})
     assert any("release gives" in reason for reason in release_violations(foreign, patch_release))
 
@@ -484,3 +494,111 @@ def test_evaluation_code_changes_reports_absent_commit_without_crashing(repo):
     head = _git("rev-parse", "HEAD", cwd=repo)
     output = release.evaluation_code_changes("f" * 40, head, repo)
     assert "not in this clone" in output
+
+
+def test_release_admission_rejects_zero_trial_archive_and_admits_model_capped_require_benchmark(qwen, repo, tmp_path):
+    records = str(tmp_path / "records")
+    checkout = current_checkout(repo)
+    genome = with_run_overrides(EvaluationSelection(benchmark="genomeqa"), max_tokens=65_536)
+    policy = replace(TWO, evaluations=(genome,))
+    candidate = release.release_candidate(policy, repo, records_prefix=records)
+    admission = ReleaseAdmission(releases={policy.version: candidate.release})
+
+    supplied = replace(
+        model_with_window(qwen, 65_536),
+        name="qwen-8k-gen",
+        generation=replace(qwen.generation, max_gen_toks=8_192),
+    )
+    planned = plan_for(supplied, {"genomeqa"}, records_prefix=records, policy=policy, baseline=False)["genomeqa"]
+    valid_rec = write_policy_record(planned, policy=policy, checkout=checkout, attempt=1)
+    write_archive(valid_rec.results_path, genome, context_window=65_536, items=2)
+    scored_valid = score_curated_record(valid_rec).model_copy(update={"step_status": STATUS_SUCCESS})
+    assert admission.violations(scored_valid) == ()
+
+    empty_rec = write_policy_record(planned, policy=policy, checkout=checkout, attempt=2)
+    write_archive(empty_rec.results_path, genome, context_window=65_536, items=0, excluded=5)
+    scored_empty = score_curated_record(empty_rec).model_copy(update={"step_status": STATUS_SUCCESS})
+    assert any("admitted no trials" in reason for reason in admission.violations(scored_empty))
+
+
+def test_release_enforces_infra_limits_and_tighter_patch_does_not_carry_partial_run(qwen, repo, tmp_path):
+    records = str(tmp_path / "records")
+    checkout = current_checkout(repo)
+    mixed = replace(
+        POLICY,
+        version="marin-v1",
+        baselines=(QWEN_NAME,),
+        evaluations=tuple(e for e in POLICY.evaluations if e.name in {"math500", "ds-1000-local"}),
+        thresholds=ComplianceThresholds(
+            min_scored_fraction=0.70,
+            max_chat_infra_failure_fraction=0.25,
+            max_agent_infra_failure_fraction=0.0,
+        ),
+    )
+    planned = plan_for(qwen, {"math500", "ds-1000-local"}, records_prefix=records, policy=mixed)
+    chat_baseline = write_policy_record(planned["math500"], policy=mixed, checkout=checkout)
+    write_archive(
+        chat_baseline.results_path,
+        EVALUATIONS["math500"],
+        context_window=qwen.serve.max_model_len,
+        items=4,
+        outcomes=("graded", "graded", "graded", "infra_error"),
+    )
+    agent_baseline = write_policy_record(planned["ds-1000-local"], policy=mixed, checkout=checkout)
+    write_archive(
+        agent_baseline.results_path,
+        EVALUATIONS["ds-1000-local"],
+        context_window=qwen.serve.max_model_len,
+        items=4,
+    )
+    v1_release = release.release_candidate(mixed, repo, records_prefix=records).release
+    assert v1_release.max_chat_infra_failure_fraction == 0.25
+    assert v1_release.max_agent_infra_failure_fraction == 0.0
+
+    # Frozen manifest admits a supplied chat run with 1/4 infra_error and rejects an agent run with 1/4 infra_error.
+    supplied = replace(qwen, name="qwen-supplied")
+    supplied_planned = plan_for(
+        supplied, {"math500", "ds-1000-local"}, records_prefix=records, policy=mixed, baseline=False
+    )
+    for name, expected_valid in (("math500", True), ("ds-1000-local", False)):
+        rec = write_policy_record(supplied_planned[name], policy=mixed, checkout=checkout)
+        write_archive(
+            rec.results_path,
+            EVALUATIONS[name],
+            context_window=supplied.serve.max_model_len,
+            items=4,
+            outcomes=("graded", "graded", "graded", "infra_error"),
+        )
+        scored = score_curated_record(rec).model_copy(update={"step_status": STATUS_SUCCESS})
+        violations = release_violations(scored, v1_release, require_archive_window=True)
+        assert (violations == ()) is expected_valid
+
+    # Carrying a partial run into a patch with the same cap preserves its partial-coverage warning.
+    release.publish(v1_release, repo)
+    v1_same_cap = replace(mixed, version="marin-v1.0.1", base="marin-v1")
+    carried_candidate = release.release_candidate(v1_same_cap, repo, records_prefix=records)
+    assert any("math500" in warning and "partial coverage" in warning for warning in carried_candidate.warnings)
+
+    # Tightening chat tolerance to 0.0 in a patch drops the partial math500 run while keeping clean ds-1000-local.
+    v1_1 = replace(mixed, version="marin-v1.1", base="marin-v1", thresholds=ComplianceThresholds())
+    v1_1_planned = plan_for(qwen, {"math500", "ds-1000-local"}, records_prefix=records, policy=v1_1)
+    carried = release.carried_runs(v1_1, QWEN_NAME, v1_1_planned.values(), baseline=True, base_release=v1_release)
+    assert set(carried) == {"ds-1000-local"}
+
+
+def test_zero_cap_release_manifest_preserves_legacy_bytes_and_digest():
+    legacy_json = (
+        "{\n"
+        '  "version": "marin-v0",\n'
+        '  "commit": "' + ("a" * 40) + '",\n'
+        '  "base": null,\n'
+        '  "baselines": [],\n'
+        '  "evaluations": {},\n'
+        '  "runs": []\n'
+        "}"
+    ).encode()
+    manifest = PolicyRelease.model_validate_json(legacy_json)
+    assert manifest.max_chat_infra_failure_fraction == 0.0
+    assert manifest.max_agent_infra_failure_fraction == 0.0
+    assert manifest.content() == legacy_json
+    assert hashlib.sha256(manifest.content()).hexdigest() == hashlib.sha256(legacy_json).hexdigest()

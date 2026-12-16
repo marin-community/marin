@@ -176,11 +176,11 @@ def parse_rl_config(document: Mapping[str, Any] | DictConfig) -> ParsedRLConfig:
     )
 
 
-def _apply_policy_model_source(trainer: Dict[str, Any], exp_args: Dict[str, Any]) -> str | None:
+def _apply_policy_model_source(trainer: Dict[str, Any], exp_args: Dict[str, Any]) -> None:
     """Apply the task-visible policy path and its replayable source identity."""
     model_path = exp_args.get("model_path")
     if not model_path:
-        return None
+        return
     policy_model = trainer.setdefault("policy", {}).setdefault("model", {})
     policy_model["path"] = model_path
     model_revision = exp_args.get("model_revision")
@@ -194,7 +194,6 @@ def _apply_policy_model_source(trainer: Dict[str, Any], exp_args: Dict[str, Any]
     if model_source:
         policy_model["source_uri"] = model_source.uri
         policy_model["source_identity"] = model_source.identity
-    return model_path
 
 
 def _role_gpus_per_node(
@@ -246,19 +245,6 @@ def _data_override(value: Any) -> Any:
     if not isinstance(value, str) or not value.startswith("["):
         return value
     return json.loads(value)
-
-
-def _apply_trajectory_retention_path(generator: Dict[str, Any], experiments_dir: str, job_name: str) -> None:
-    retention = dict(generator.get("trajectory_retention", {}))
-    if not retention.get("output_path") and experiments_dir and job_name:
-        retention["output_path"] = join_resource_path(
-            experiments_dir,
-            job_name,
-            "trace_jobs",
-            "training_trajectories",
-        )
-    if retention:
-        generator["trajectory_retention"] = retention
 
 
 def _apply_loop_judge_trace_root(generator: Dict[str, Any], exp_args: Mapping[str, Any]) -> None:
@@ -329,16 +315,8 @@ def _skyrl_config_sections(
         trainer["ckpt_path"] = exp_args["checkpoint_root"]
     elif not trainer.get("ckpt_path") and experiments_dir and job_name:
         trainer["ckpt_path"] = join_resource_path(experiments_dir, job_name, "checkpoints")
-    _apply_trajectory_retention_path(generator, experiments_dir, job_name)
     _apply_loop_judge_trace_root(generator, exp_args)
     _reject_loop_judging_without_a_judge_session(generator, environment)
-    if exp_args.get("trajectory_root"):
-        generator.setdefault("trajectory_retention", {})["output_path"] = exp_args["trajectory_root"]
-    if exp_args.get("judge_trace_root"):
-        judge = dict(generator.get("loop_judge", {}))
-        if judge.get("enabled"):
-            judge["trace_root"] = exp_args["judge_trace_root"]
-            generator["loop_judge"] = judge
     if exp_args.get("resume_checkpoint_count") is not None:
         trainer["max_ckpts_to_keep"] = int(exp_args["resume_checkpoint_count"])
     if exp_args.get("seed") is not None:
@@ -368,9 +346,7 @@ def _skyrl_config_sections(
             raise ValueError(f"data.{key} conflicts with the nonempty launch inputs")
         data[key] = supplied
 
-    model_path = _apply_policy_model_source(trainer, dict(exp_args))
-    if model_path:
-        generator.setdefault("engine_init_kwargs", {})["served_model_name"] = model_path.rsplit("/", 1)[-1]
+    _apply_policy_model_source(trainer, dict(exp_args))
 
     hf_hub_repo_id = exp_args.get("hf_hub_repo_id")
     if exp_args.get("export_hf_artifact") is not None:
