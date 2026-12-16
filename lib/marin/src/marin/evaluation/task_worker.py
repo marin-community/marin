@@ -15,7 +15,7 @@ from iris.rpc import job_pb2
 from levanter.compat.hf_checkpoints import load_tokenizer
 from openai import AsyncOpenAI
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from rigging.secrets import get_secret, require_secret
+from rigging.secrets import SecretSpec, get_secret, require_secret
 from rolloutengine.agents.mini_swe.agent import MiniSweOptions, mini_swe_harness
 from rolloutengine.agents.model_relay import VllmTokenizer
 from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, pi_harness
@@ -32,6 +32,7 @@ from taskcompendium.evaluation.spec import EpisodeAgent, PiAgent
 from transformers import PreTrainedTokenizerBase
 from verifyit.modes.grade_judge import JudgeConnection
 
+from marin.evaluation.eval_env import require_secret_spec
 from marin.rollouts.evaluation import (
     EpisodeBudget,
     EvaluationInfrastructureError,
@@ -192,6 +193,7 @@ async def execute(
     responses_from: str | None = None,
     final_pass: bool = False,
     max_infra_failure_fraction: float = 0.0,
+    task_secrets: Mapping[str, str] | None = None,
 ) -> None:
     """Evaluate the supplied corpora and persist raw results, retaining completed attempts on resume.
 
@@ -222,6 +224,7 @@ async def execute(
             reuse_from=responses_from,
             final_pass=final_pass,
             max_infra_failure_fraction=max_infra_failure_fraction,
+            task_secrets=task_secrets,
         )
 
 
@@ -241,6 +244,7 @@ def execute_with_retries(
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
     max_infra_failure_fraction: float = 0.0,
+    task_secrets: Mapping[str, str] | None = None,
 ) -> None:
     """Resume infrastructure failures with the same run identity, in up to ``max_attempts`` passes."""
     if max_attempts < 1:
@@ -258,6 +262,7 @@ def execute_with_retries(
                     responses_from=responses_from,
                     final_pass=passes_left == 0,
                     max_infra_failure_fraction=max_infra_failure_fraction,
+                    task_secrets=task_secrets,
                 )
             )
             return
@@ -269,6 +274,14 @@ def execute_with_retries(
             time.sleep(wait)
 
 
+def _worker_judge_api_key(secret_specs: Mapping[str, SecretSpec] | None) -> str:
+    if get_secret(JUDGE_API_KEY) is not None:
+        return require_secret(JUDGE_API_KEY)
+    if secret_specs is not None and JUDGE_API_KEY in secret_specs:
+        return require_secret_spec(JUDGE_API_KEY, secret_specs[JUDGE_API_KEY])
+    return require_secret(JUDGE_API_KEY)
+
+
 def run_worker(
     datasets: tuple[str, ...],
     output: str,
@@ -276,6 +289,7 @@ def run_worker(
     max_attempts: int,
     responses_from: str | None = None,
     max_infra_failure_fraction: float = 0.0,
+    secret_specs: Mapping[str, SecretSpec] | None = None,
 ) -> None:
     """Execute the corpora and persist resumable raw results using Iris-provided connections."""
     logging.basicConfig(level=logging.INFO)
@@ -283,7 +297,12 @@ def run_worker(
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     judge_endpoint = get_secret(JUDGE_ENDPOINT)
-    judge = JudgeConnection(judge_endpoint, require_secret(JUDGE_API_KEY)) if judge_endpoint else None
+    judge = JudgeConnection(judge_endpoint, _worker_judge_api_key(secret_specs)) if judge_endpoint else None
+    task_secrets = (
+        {name: require_secret_spec(name, secret_specs[name]) for name in config.task_secrets}
+        if secret_specs is not None
+        else None
+    )
     execute_with_retries(
         datasets,
         output,
@@ -294,4 +313,5 @@ def run_worker(
         max_attempts=max_attempts,
         responses_from=responses_from,
         max_infra_failure_fraction=max_infra_failure_fraction,
+        task_secrets=task_secrets,
     )

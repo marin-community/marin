@@ -37,14 +37,14 @@ POLICY = Policy(
 ```bash
 uv run python -m experiments.evaluation.policy.cli show --policy marin-2026-11-20-trial [--model NAME]
 uv run python -m experiments.evaluation.policy.cli launch --policy marin-2026-11-20-trial \
-  --baselines --priority batch [--evaluations a,b] [--limit 20] [--dry-run]
+  --baselines --priority batch [--evaluations a,b] [--limit 20] [--secret-ref PATH] [--dry-run]
 uv run python -m experiments.evaluation.policy.cli status --policy marin-2026-11-20-trial
 uv run python -m experiments.evaluation.policy.cli verify --policy marin-2026-11-20-trial RUN_ID...
 uv run python -m experiments.evaluation.policy.cli release --policy marin-2026-11-20-trial [--dry-run]
 uv run python -m experiments.evaluation.policy.cli docs [--policy marin-2026-11-20-trial] [--write] [--update-anchors]
 ```
 
-`show`, `launch`, and `status` accept `--model KEY` (repeatable), `--baselines`, or `--model-config FILE`. `show` and `status` default to `--baselines`.
+`show`, `launch`, and `status` accept `--model KEY` (repeatable), `--baselines`, or `--model-config FILE`. `show` and `status` default to `--baselines`. Pass `--secret-ref` (repeatable) to `launch` with OpenBao KV entries holding the keys required by the run (such as `HF_TOKEN`, the policy's judge API key, and `DAYTONA_EVAL_API_KEY`).
 
 ## Runs and compliance
 

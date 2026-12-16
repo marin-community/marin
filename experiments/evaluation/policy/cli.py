@@ -415,6 +415,13 @@ def show(version: str, model_names: tuple[str, ...], all_baselines: bool, model_
     multiple=True,
     help="Run ID of an invalid or flagged run to rerun as a new attempt. Repeatable.",
 )
+@click.option(
+    "--secret-ref",
+    "secret_refs",
+    multiple=True,
+    help="OpenBao KV v2 secret ref to fetch at orchestrator startup with SecretBehavior.ISOLATE "
+    "(for example --secret-ref secret/tasks/users/me/evals). Repeatable.",
+)
 def launch(
     version: str,
     model_names: tuple[str, ...],
@@ -426,6 +433,7 @@ def launch(
     federated_cluster: str | None,
     dry_run: bool,
     rerun: tuple[str, ...],
+    secret_refs: tuple[str, ...],
 ) -> None:
     """Submit policy evaluations for each chosen model without waiting for results."""
     policy = _load_policy(version)
@@ -457,6 +465,7 @@ def launch(
                     limit=limit,
                     priority_band=priority_band_value(priority),
                     federated_cluster=federated_cluster,
+                    secret_refs=secret_refs,
                 )
             )
         except ValueError as error:

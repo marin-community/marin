@@ -13,19 +13,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 from evalrecords.policy_runs import PolicyRunId, Verdict
 from evalrecords.records import EvaluationSelection, RunStatus, ServingParams, TaskMachineSettings, read_record
 from evalrecords.rollout_results import terminal_attempts
 from finestore.reader import ReadView
 from fray.local_backend import LocalClient
+from iris.client.client import IrisClient
+from iris.cluster.client import remote_client
+from iris.rpc import controller_pb2
 from marin.evaluation import dataset_evaluator, task_worker
 from marin.evaluation import runner as evaluation_runner
 from marin.evaluation.runner import _record, run_evaluation_steps
+from marin.evaluation.task_worker import JUDGE_API_KEY
 from marin.execution.step_status import StatusFile
 from marin.inference import vllm_backend
 from marin.inference.types import InferenceBackendState
 from marin.rollouts.evaluation import EvaluationInfrastructureError
 from rigging.filesystem.step_status import STATUS_RUNNING
+from rigging.secrets import SECRETS_DIR_ENV, SecretResolutionError
 from shellbox.machine import Backend
 from taskcompendium.convert.answers import exact_answer_task
 from taskcompendium.evaluation.corpus import chat_item
@@ -36,10 +42,12 @@ from taskcompendium.pipeline.models import IntendedUse, RawRow, SourceRecipe
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
+from verifyit.modes.grade_judge import JudgeConnection
 from zephyr.context import ZephyrContext
 
 from experiments.evaluation import launch as evaluation_launch
 from experiments.evaluation.launch import build_evaluation_steps
+from experiments.evaluation.policy import cli as policy_cli
 from experiments.evaluation.policy.identity import CheckoutState, current_checkout
 from experiments.evaluation.policy.plan import (
     BlockedInvalid,
@@ -704,3 +712,203 @@ def test_run_evaluation_steps_leases_every_step_before_sessions_open_and_bounds_
     assert not errors
     assert sorted(ran) == sorted(eval_names)
     assert peak_active <= 2
+
+
+def test_policy_cli_launch_with_secret_refs_isolates_and_submits_without_insecure_opt_in(tmp_path, monkeypatch):
+    monkeypatch.delenv("IRIS_ENABLE_INSECURE_SECRET", raising=False)
+    monkeypatch.setenv("HF_TOKEN", "hf_ambient_should_not_forward")
+    monkeypatch.setenv("TOGETHER_API_KEY", "together_ambient_should_not_forward")
+    requests = []
+
+    def submit(request, **_kwargs):
+        requests.append(request)
+        return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
+
+    monkeypatch.setattr(
+        remote_client,
+        "ControllerServiceClientSync",
+        lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
+    )
+    monkeypatch.setattr(policy_cli, "configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr(policy_cli, "current_checkout", lambda _root: HEAD_CHECKOUT)
+    monkeypatch.setattr(policy_cli, "tagged_commit", lambda _version, _root: None)
+    monkeypatch.setattr(
+        policy_cli,
+        "open_iris_client",
+        lambda **_kwargs: IrisClient.remote("http://controller.invalid"),
+    )
+    records = str(tmp_path / "records")
+    real_plan_launch = policy_cli.plan_launch
+    monkeypatch.setattr(policy_cli, "plan_launch", partial(real_plan_launch, records_prefix=records))
+
+    result = CliRunner().invoke(
+        policy_cli.cli,
+        [
+            "launch",
+            "--policy",
+            POLICY.version,
+            "--model",
+            QWEN_NAME,
+            "--evaluations",
+            "financebench",
+            "--priority",
+            "batch",
+            "--secret-ref",
+            "secret/tasks/users/me/hf",
+            "--secret-ref",
+            "secret/tasks/users/me/evals",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    (request,) = requests
+    assert dict(request.environment.secrets) == {}
+    assert list(request.environment.secret_refs) == [
+        "secret/tasks/users/me/hf",
+        "secret/tasks/users/me/evals",
+    ]
+
+
+def test_run_evaluation_steps_openbao_secrets_preflight_and_resolve_on_worker_without_plaintext_copy(
+    qwen, tmp_path, monkeypatch
+):
+    records = str(tmp_path / "records")
+    aliased_financebench = with_run_overrides(
+        EVALUATIONS["financebench"],
+        task_secrets={"API_KEY": ("secret:PROVIDER_KEY",)},
+    )
+    policy = replace(
+        POLICY,
+        evaluations=tuple(aliased_financebench if e.name == "financebench" else e for e in POLICY.evaluations),
+    )
+    plan = plan_launch(
+        policy,
+        qwen,
+        baseline=True,
+        checkout=HEAD_CHECKOUT,
+        evaluations={"financebench"},
+        records_prefix=records,
+        secret_refs=("secret/tasks/users/me/evals",),
+    )
+    (batch,) = plan.batches
+    orchestrator_secrets = tmp_path / "orchestrator_secrets"
+    orchestrator_secrets.mkdir()
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(orchestrator_secrets))
+    monkeypatch.delenv(JUDGE_API_KEY, raising=False)
+    monkeypatch.delenv("TOGETHER_API_KEY", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.delenv("PROVIDER_KEY", raising=False)
+
+    monkeypatch.setattr(evaluation_runner, "configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr(evaluation_runner, "iris_ctx", lambda: SimpleNamespace(job_id="orchestrator-test"))
+    monkeypatch.setattr(
+        evaluation_runner,
+        "_prepare_all",
+        lambda _configs: (_ for _ in ()).throw(AssertionError("serving should not start when secrets fail preflight")),
+    )
+
+    # Missing or whitespace-only OpenBao keys fail before reserving serving accelerators.
+    with pytest.raises(SecretResolutionError):
+        run_evaluation_steps(batch, partial(build_evaluation_steps, batch), str(tmp_path / "group-missing"))
+    (orchestrator_secrets / "TOGETHER_API_KEY").write_text("   \n")
+    (orchestrator_secrets / "PROVIDER_KEY").write_text("openbao-provider-key\n")
+    with pytest.raises(SecretResolutionError):
+        run_evaluation_steps(batch, partial(build_evaluation_steps, batch), str(tmp_path / "group-empty"))
+
+    # With valid OpenBao files, the real DatasetEvaluator submits the worker without copying
+    # OpenBao values into worker secrets or env_vars, and the worker resolves them from its own mount.
+    (orchestrator_secrets / "TOGETHER_API_KEY").write_text("openbao-together-key\n")
+    worker_secrets = tmp_path / "worker_secrets"
+    worker_secrets.mkdir()
+    (worker_secrets / "TOGETHER_API_KEY").write_text("openbao-together-key\n")
+    (worker_secrets / "PROVIDER_KEY").write_text("openbao-provider-key\n")
+
+    context_window = qwen.serve.max_model_len
+
+    class ModelsHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            payload = json.dumps(
+                {
+                    "object": "list",
+                    "data": [{"id": qwen.name, "object": "model", "max_model_len": context_window}],
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ModelsHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+        session = SimpleNamespace(
+            model=SimpleNamespace(
+                name=qwen.name,
+                endpoint=SimpleNamespace(base_url=base_url, api_key="ephemeral-solver-key", model=qwen.name),
+            ),
+            metrics_url=None,
+            effective_serving=None,
+            check_alive=lambda: None,
+            backend_state=lambda: InferenceBackendState.READY,
+            preemption_count=lambda: 0,
+            jobs=(),
+        )
+        monkeypatch.setattr(evaluation_runner, "_prepare_all", lambda configs: configs)
+        monkeypatch.setattr(evaluation_runner, "_open_sessions", lambda _stack, _prepared: (session, None))
+        monkeypatch.setattr(evaluation_runner, "_local_endpoint_session", lambda active: active)
+        monkeypatch.setattr(
+            evaluation_launch,
+            "corpus_steps",
+            lambda _selection, _runtime: (
+                SimpleNamespace(lower=lambda: SimpleNamespace(output_path=str(tmp_path / "c"))),
+            ),
+        )
+
+        submitted: list[object] = []
+        observed_worker: list[tuple[object, object]] = []
+
+        def capture_execute(_datasets, _output, _config, _endpoint, _api_key, judge, *, task_secrets=None, **_kwargs):
+            observed_worker.append((judge, task_secrets))
+
+        monkeypatch.setattr(task_worker, "execute_with_retries", capture_execute)
+
+        class FakeWorkerClient:
+            def submit(self, *, entrypoint, environment, **_kwargs):
+                submitted.append(environment)
+                for name, value in environment.secrets.items():
+                    (worker_secrets / name).write_text(value)
+                fn, args, kwargs = entrypoint.resolve()
+
+                class Job:
+                    job_id = "/test/curated-eval"
+
+                    def wait(self, **_wait_kwargs):
+                        with monkeypatch.context() as worker_env_ctx:
+                            worker_env_ctx.setenv(SECRETS_DIR_ENV, str(worker_secrets))
+                            fn(*args, **kwargs)
+
+                return Job()
+
+        monkeypatch.setattr(dataset_evaluator, "iris_ctx", lambda: SimpleNamespace(client=FakeWorkerClient()))
+
+        run_evaluation_steps(batch, partial(build_evaluation_steps, batch), str(tmp_path / "group-ok"))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    (worker_env,) = submitted
+    for forbidden_key in (JUDGE_API_KEY, "TOGETHER_API_KEY", "API_KEY", "PROVIDER_KEY"):
+        assert forbidden_key not in worker_env.secrets
+        assert forbidden_key not in worker_env.env_vars
+    for forbidden_value in ("openbao-together-key", "openbao-provider-key"):
+        assert forbidden_value not in worker_env.secrets.values()
+        assert forbidden_value not in worker_env.env_vars.values()
+    ((judge_conn, resolved_task_secrets),) = observed_worker
+    assert judge_conn == JudgeConnection("https://api.together.xyz/v1", "openbao-together-key")
+    assert resolved_task_secrets == {"API_KEY": "openbao-provider-key"}

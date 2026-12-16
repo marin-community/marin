@@ -449,6 +449,7 @@ def plan_launch(
     priority_band: int = job_pb2.PRIORITY_BAND_BATCH,
     federated_cluster: str | None = None,
     records_prefix: str | None = None,
+    secret_refs: tuple[str, ...] = (),
 ) -> ModelLaunchPlan:
     """Resolve evaluations, inspect existing runs, and build launch batches once."""
     selected = select_evaluations(policy, model, baseline=baseline, names=evaluations)
@@ -517,6 +518,7 @@ def plan_launch(
                 run_ids={selection.name: to_submit[selection.name][1] for selection in group.evaluations},
                 provenance=provenance,
                 description=f"{policy.version} {'smoke' if limit is not None else 'full'} run of {model.name}",
+                secret_refs=secret_refs,
                 max_infra_failure_fractions={
                     selection.name: max_infra_by_eval[selection.name] for selection in group.evaluations
                 },
