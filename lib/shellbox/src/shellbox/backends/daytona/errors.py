@@ -105,7 +105,6 @@ _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:=-]{1,128}")
 
 class DaytonaErrorDiagnostics(TypedDict):
     provider_sdk_call: str
-    provider_status_code: NotRequired[int]
     provider_error_code: NotRequired[str]
     provider_rate_limits: NotRequired[dict[str, int]]
     provider_request_id: NotRequired[str]
@@ -121,14 +120,12 @@ def _request_id(headers: Mapping[str, Any]) -> str | None:
 
 
 def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
-    """Return the SDK call, status, error code, request ID and rate-limit metadata without response text.
+    """Return the SDK call, error code, request ID and rate-limit metadata without response text.
 
     The message is left out because it can contain credential-bearing URLs; the error code and request ID are
     kept only when they look like machine-readable identifiers. The request ID comes from the outermost error or
     wrapped cause whose response carried one."""
     diagnostics: DaytonaErrorDiagnostics = {"provider_sdk_call": "unknown"}
-    if isinstance(error.status_code, int):
-        diagnostics["provider_status_code"] = int(error.status_code)
     if isinstance(error.error_code, str) and _ERROR_CODE_PATTERN.fullmatch(error.error_code):
         diagnostics["provider_error_code"] = error.error_code
     rate_limits = {

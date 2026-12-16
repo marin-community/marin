@@ -2197,11 +2197,11 @@ async def test_a_stored_daytona_failure_keeps_its_request_sandbox_phase_and_elap
     [row] = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     failure = json.loads(reader.read_blob(row["result_blob"]))["failure"]
     assert (failure["exception_type"], failure["cause_type"]) == ("MachineOperationFailed", "DaytonaValidationError")
+    assert failure["provider_status_code"] == 400
     diagnostics = failure["diagnostics"]
     assert diagnostics["provider_elapsed"] >= 0
     assert {key: diagnostics[key] for key in diagnostics.keys() - {"provider_elapsed"}} == {
         "provider_sdk_call": "unknown",
-        "provider_status_code": 400,
         "provider_request_id": "req-7f3a",
         "provider_operation": "run",
         "sandbox_id": "sandbox-1",

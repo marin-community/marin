@@ -2755,23 +2755,22 @@ def test_daytona_connection_and_delete_conflict_use_shared_retry_identity(status
 
 
 @pytest.mark.parametrize(("error_code", "kept"), [("SANDBOX_LIMIT_EXCEEDED", True), ("see https://x/?t=1", False)])
-def test_daytona_failure_keeps_status_and_error_code_but_not_the_message(error_code, kept):
+def test_daytona_failure_keeps_safe_provider_diagnostics(error_code, kept):
     error = DaytonaError(
         "Failed: https://user:token@proxy.example/sandbox",
         status_code=HTTPStatus.SERVICE_UNAVAILABLE,
         headers={"Retry-After": "7"},
         error_code=error_code,
     )
-    diagnostics = daytona_operation_failure(error, operation="create", elapsed=1.5).diagnostics
-    assert diagnostics == {
+    failure = daytona_operation_failure(error, operation="create", elapsed=1.5)
+    assert failure.provider_status_code == 503
+    assert failure.diagnostics == {
         "provider_sdk_call": "unknown",
-        "provider_status_code": 503,
         **({"provider_error_code": error_code} if kept else {}),
         "provider_rate_limits": {"retry-after": 7},
         "provider_operation": "create",
         "provider_elapsed": 1.5,
     }
-    assert "token" not in str(diagnostics)
 
 
 def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
@@ -2800,14 +2799,15 @@ def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
         machine = DaytonaMachine(sandbox, MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""), AsyncExitStack())
         with pytest.raises(MachineOperationFailed) as caught:
             await machine.run(Command(("true",)))
-        return caught.value.failure.diagnostics
+        return caught.value.failure
 
-    diagnostics = asyncio.run(scenario())
+    failure = asyncio.run(scenario())
+    assert failure.provider_status_code == 400
+    diagnostics = failure.diagnostics
     assert 0 <= diagnostics.pop("provider_elapsed") < 60
     # The state is the one Shellbox read while classifying the failure.
     assert diagnostics == {
         "provider_sdk_call": "unknown",
-        "provider_status_code": 400,
         "provider_request_id": "RXAQv1E84dI0_3jiUm9j90Rov==",
         "provider_operation": "run",
         "sandbox_id": "sandbox-1",
