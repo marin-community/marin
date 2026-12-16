@@ -1,10 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Grade a standalone option letter or the last ``Answer: X`` in the output.
+"""Grade a multiple-choice answer according to its ``McqExtraction`` mode.
 
-Answer lines may wrap the letter in boxes, markdown or brackets. A bare letter must
-occupy the entire stripped output; prose ending in a letter is not an answer.
+``ANSWER_LINE`` reads a standalone option letter or the last ``Answer: X`` line; ``FINAL_CHOICE``
+extracts one boxed, labeled, or bare option letter (or matching option text) from the final answer;
+``SUPERGPQA_REFERENCE`` and ``MEDMCQA_COT_REFERENCE`` match their benchmark runners.
 """
 
 import math
@@ -19,6 +20,7 @@ from verifyit.compat import StrEnum
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
 from verifyit.modes.extract import (
     BOXED,
+    EMPHASIS,
     collapse_whitespace,
     extract_boxed,
     last_line,
@@ -37,10 +39,10 @@ MEDMCQA_FINAL_ANSWER = re.compile(r"Final Answer:\s*(?:\*\*)?\s*([A-D])(?![A-Za-
 MAX_OPTIONS = len(string.ascii_uppercase)
 
 _LATEX_TEXT_WRAPPERS = (r"\textbf", r"\text", r"\mathbf", r"\mathrm", r"\mathit", r"\mbox")
+_CLAIM_BODY = r"(?:the\s+)?(?:final\s+)?(?:correct\s+)?(?:answer|option|choice)(?:\s+is\s*:?|\s*:)"
 _CHOICE_CLAIM = re.compile(
-    r"(?:^|[.?!,;]\s+)(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
-    r"(?:\*\*|__)?(?:(?:the\s+)?(?:final\s+)?(?:correct\s+)?(?:answer|option|choice)"
-    r"(?:\s+is\s*:?|\s*:))(?:\*\*|__)?\s*(.+)$",
+    rf"(?:^|[.?!,;]\s+)(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
+    rf"(?:(?P<bold>\*\*|__){_CLAIM_BODY}(?P=bold)|{_CLAIM_BODY})\s*(.+)$",
     re.IGNORECASE,
 )
 _ENCLOSED_LETTER = re.compile(r"^(?:\(\s*([A-Za-z])\s*\)|\[\s*([A-Za-z])\s*\]|([A-Za-z]))[.)]?$")
@@ -51,25 +53,31 @@ _LABELED_CHOICE_PREFIX = re.compile(
 _LATEX_SPACES = re.compile(r"(?:\\(?:quad|qquad|,|;|:|\s)|~)+")
 
 
+def _closing_brace(text: str, body: int) -> int:
+    """Index of the matching ``}`` for an opening brace right before ``body``, or ``-1``."""
+    depth = 0
+    for index in range(body, len(text)):
+        char = text[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            if depth == 0:
+                return index
+            depth -= 1
+    return -1
+
+
 def _all_boxed(text: str) -> list[str]:
     """Brace-balanced contents of every ``\\boxed{...}`` in ``text``, in order."""
     results: list[str] = []
     pos = 0
     while (start := text.find(BOXED, pos)) >= 0:
         body = start + len(BOXED)
-        depth = 0
-        for index in range(body, len(text)):
-            char = text[index]
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                if depth == 0:
-                    results.append(text[body:index].strip())
-                    pos = index + 1
-                    break
-                depth -= 1
-        else:
+        end = _closing_brace(text, body)
+        if end < 0:
             break
+        results.append(text[body:end].strip())
+        pos = end + 1
     return results
 
 
@@ -78,16 +86,10 @@ def _unwrap_latex_group(text: str, prefix: str) -> tuple[str, str] | None:
     if not text.startswith(prefix + "{"):
         return None
     body = len(prefix) + 1
-    depth = 0
-    for index in range(body, len(text)):
-        char = text[index]
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            if depth == 0:
-                return text[body:index].strip(), text[index + 1 :].strip()
-            depth -= 1
-    return None
+    end = _closing_brace(text, body)
+    if end < 0:
+        return None
+    return text[body:end].strip(), text[end + 1 :].strip()
 
 
 def _strip_choice_wrappers(text: str) -> str:
@@ -97,7 +99,7 @@ def _strip_choice_wrappers(text: str) -> str:
     while changed:
         changed = False
         unwrapped = unwrap_bold_answer(strip_math_delimiters(value))
-        for marker in ("*", "_", "`"):
+        for marker in EMPHASIS:
             if unwrapped.startswith(marker) and unwrapped.endswith(marker) and len(unwrapped) > 2 * len(marker):
                 unwrapped = unwrapped[len(marker) : -len(marker)].strip()
         if unwrapped != value:
@@ -163,7 +165,12 @@ def _parse_choice_expression(expr: str, letters: tuple[str, ...], option_texts: 
 
 
 def extract_final_choice(text: str, letters: tuple[str, ...], option_texts: tuple[str, ...]) -> str | None:
-    """Extract one option letter from the final answer of ``text``, failing closed on ambiguity."""
+    """Extract one option letter from the final answer of ``text``, failing closed on ambiguity.
+
+    Checks boxed expression(s) on the final line (requiring agreement when multiple boxes appear),
+    then an explicit answer/option claim on the final line, then the last ``\\boxed{...}`` earlier
+    in the response, and finally a bare choice or exact option text on the final line.
+    """
     stripped = text.strip()
     if not stripped:
         return None
@@ -179,7 +186,7 @@ def extract_final_choice(text: str, letters: tuple[str, ...], option_texts: tupl
         return parsed[0] if len(unique) == 1 else None
     # 2. Explicit answer/option claim on the final line (e.g. `The answer is (D).`, `Answer: **D**`).
     if claim := _CHOICE_CLAIM.search(line):
-        return _parse_choice_expression(claim.group(1), letters, option_texts)
+        return _parse_choice_expression(claim.group(2), letters, option_texts)
     # 3. Last boxed expression earlier in the response.
     if (boxed := extract_boxed(stripped)) is not None:
         return _parse_choice_expression(boxed, letters, option_texts)
@@ -323,7 +330,7 @@ def validate_mcq(spec: McqSpec) -> None:
 
 
 def grade_mcq_candidate(spec: McqSpec, candidate: str) -> Reward:
-    """Score an extracted MCQ option letter, or the full response under a reference extraction."""
+    """Score an extracted option letter (``ANSWER_LINE``) or the full response for other modes."""
     validate_mcq(spec)
     letters = tuple(string.ascii_uppercase[: spec.options])
     expected = spec.expected.strip().upper()

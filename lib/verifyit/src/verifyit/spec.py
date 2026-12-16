@@ -158,7 +158,7 @@ class McqSpec:
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     extraction: McqExtraction = field(default=McqExtraction.ANSWER_LINE, kw_only=True)
-    # The text of each option, in letter order; the SuperGPQA extraction maps matched option text to its letter.
+    # The text of each option, in letter order; used by SUPERGPQA_REFERENCE and FINAL_CHOICE.
     option_texts: tuple[str, ...] = field(default=(), kw_only=True)
 
 
