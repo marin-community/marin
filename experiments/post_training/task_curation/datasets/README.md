@@ -75,6 +75,7 @@ ones stay out of `final/`.
 | [protocol_probes.py](protocol_probes.py) | Generated evaluation tasks for agent protocols (answer file, tool execution, URL loading). Each answer is a nonce, so the exact-match reward is the protocol result. |
 | [thoughtcrime.py](thoughtcrime.py) | Evaluation prefixes mined from Marin pi trajectories, one per benchmark task, before a reply that closed its reasoning span twice or opened a second span; one-turn tool-calling tasks that verifyit's `reasoning_markup` mode grades in process. |
 | [taskforge.py](taskforge.py) | Taskforge releases, one row per serialized TaskSpec that Taskforge authored and accepted. The converter keeps each contract and binds the row identity. The golden control replays the task's `solution/` files: the solve script writes the submission of a file- or state-graded task, and a reply-graded task replies with its recorded `solution/answer.txt`. A task with no `solution/` files replies with the expected answer stored in its verifyit grader, such as the number a math task expects. The converter rejects tasks that need a machine but declare no environment, tasks whose `solution/` files cannot produce a graded submission, tasks with no golden control, and tasks graded by an LLM judge. |
+| [bixbench_instruction_following_fixes.py](bixbench_instruction_following_fixes.py) | Synthetic file-delivery tasks targeting failures observed in Mochi-SFT's BixBench traces, with separate training and held-out splits. |
 | [nemo_tool_calls.py](nemo_tool_calls.py) | Evaluation-only next actions from the pinned NeMo conversational tool-use source; verifyit matches function names and strict JSON arguments in process. |
 | [tasktrove/code.py](tasktrove/code.py) | TaskTrove competitive programming (Code Contests, Codeforces, Nemotron competitive coding, TACO), graded by stdio cases with `COMPILER_GRADER_PACKAGES`. |
 | [tasktrove/python_tests.py](tasktrove/python_tests.py) | TaskTrove Python unit-test sources as one table, graded by pytest. |
@@ -84,43 +85,6 @@ ones stay out of `final/`.
 | [tasktrove/math.py](tasktrove/math.py) | TaskTrove math, graded by verifyit's `math` mode in the grader sandbox; source scorer parity is not guaranteed. |
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
 | [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge.py](tasktrove/multichallenge.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
-
-## BixBench Instruction-Following Fixes
-
-[BixBench Instruction-Following Fixes](https://huggingface.co/datasets/timodonnell/bixbench-instruction-following-fixes/tree/2c3f0114edf9a5d4bae9bc00bc720f24137211dd)
-contains synthetic tasks targeting missing answer-file submissions and related
-tool-use and stopping problems observed in Mochi's BixBench traces. It contains
-no BixBench benchmark examples. Improvement on BixBench after RL has not been measured.
-
-The [converter](bixbench_instruction_following_fixes.py) registers three separately
-selectable sources: `bixbench-instruction-following-fixes-train`,
-`bixbench-instruction-following-fixes-calibration`, and
-`bixbench-instruction-following-fixes-evaluation`. Calibration and evaluation are
-held out from training. Each source reads its own pinned Parquet file and rejects
-rows labeled for another split. Conversion preserves the published instructions,
-worker files, tools, output paths and private graders, binds the row identity and
-provenance, and installs the reference program only as a private oracle resource.
-The golden control runs that program and submits its output files to the grader.
-
-The [experiment record](https://github.com/timodonnell/post-training-data-experiments/blob/682a74a15d2823848b1f04c7c6d2b2bceb127406/experiments/2026-12-03-bixbench-description-diversity/README.md)
-contains generation provenance, validation and reproduction commands. Splits have
-disjoint seeds and input files but share six computational templates. Small answer
-spaces and fixed paths limit diversity; reward does not penalize continued looping
-after the correct artifact is saved.
-
-Run conversion locally with the normal QUICK path:
-
-```bash
-uv run python -m experiments.post_training.task_curation.driver \
-  --source bixbench-instruction-following-fixes-train --mode quick \
-  --cache-dir /tmp/bixbench-instruction-following-fixes-cache \
-  --output-root /tmp/bixbench-instruction-following-fixes-train-quick --run
-```
-
-Use the corresponding source name for held-out conversion. QUICK produces
-conversion evidence; reviewed training admission through SAMPLE/FULL remains
-pending. See the [curation workflow](../../../../docs/references/task-curation.md)
-for review, grader controls and publication.
 
 ## Judge-graded sources
 
