@@ -73,6 +73,8 @@ from rigging.server_auth import VerifiedIdentity, _verified_identity, identity_s
 from rigging.testing import FakeOpenBaoServer
 from rigging.token_authority import JwksVerifier, generate_ed25519_keypair
 
+_KEY_EXPIRATION = "2099-01-01T00:00:00Z"
+
 
 def _make_service(
     tmp_path: Path,
@@ -491,7 +493,7 @@ def test_default_inherit_submissions_and_broker_creds_work_without_bao_token(
         storage_credential_minter=lambda *_a, **_kw: TemporaryS3Credentials(
             access_key_id="cw-temp-key",
             secret_access_key="cw-temp-secret",
-            expiration="2099-01-01T00:00:00Z",
+            expiration=_KEY_EXPIRATION,
             session_token="cw-temp-session",
         ),
         plan=SubmitPlan(SubmitDisposition.QUEUE, pinned_peer_id="cw-rno2a"),
@@ -546,7 +548,7 @@ def test_child_job_from_openbao_task_inherits_refs_without_copying_plaintext_val
         storage_key = {
             "CW_KEY_ID": "broker-cw-key",
             "CW_KEY_SECRET": "broker-cw-secret",
-            "CW_KEY_EXPIRATION": "2099-01-01T00:00:00Z",
+            "CW_KEY_EXPIRATION": _KEY_EXPIRATION,
             "CW_SESSION_TOKEN": "broker-session",
         }
         materialize_secrets_to_dir(
@@ -1019,7 +1021,7 @@ def test_local_spoke_replaces_hub_key_and_keeps_task_secrets_on_https(tmp_path: 
         auth_config=config.auth,
         cluster_name=config.name,
         storage_credential_minter=lambda *_args, **_kwargs: TemporaryS3Credentials(
-            access_key_id="spoke-key", secret_access_key="spoke-secret", expiration="2099-01-01T00:00:00Z"
+            access_key_id="spoke-key", secret_access_key="spoke-secret", expiration=_KEY_EXPIRATION
         ),
     )
     try:
@@ -1039,7 +1041,7 @@ def test_local_spoke_replaces_hub_key_and_keeps_task_secrets_on_https(tmp_path: 
         assert row is not None
         env = proto_from_json(row.environment_json, job_pb2.EnvironmentConfig)
         assert env.secrets["CW_KEY_ID"] == "spoke-key"
-        assert env.secrets["CW_KEY_EXPIRATION"] == "2099-01-01T00:00:00Z"
+        assert env.secrets["CW_KEY_EXPIRATION"] == _KEY_EXPIRATION
 
         attempt_uid = _start_attempt(db, job_id, worker_name="worker-local")
         with identity_scope(VerifiedIdentity(user, TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=attempt_uid)):
