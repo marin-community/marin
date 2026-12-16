@@ -435,11 +435,7 @@ VERIFIER_DEP_DOCKERFILE = "Dockerfile"
 
 
 def bake_recipe_dockerfile(base_ref: str, installs: tuple[str, ...]) -> str:
-    """The task image build recipe: its pinned base and offline-bake install commands.
-
-    HOME is pinned so the uv bootstrap and warm caches land at the same absolute
-    paths the grade-time rerun reads (the build's default HOME is not /root).
-    """
+    """Build an offline recipe with uv caches at the grader's /root paths."""
     return f"FROM {base_ref}\nENV HOME=/root\n" + "".join(f"RUN {install}\n" for install in installs)
 
 
@@ -706,8 +702,7 @@ cannot fit the provider's 5 GB snapshot cap."""
 
 
 VERIFIER_VENV_PACKAGES = (_BAKE_PINS["pytest"], _BAKE_PINS["pytest-json-ctrf"])
-"""The package set the tb2 verifier venv itself provides; a grader needing nothing
-beyond it grades in that venv instead of a redundant dependency venv."""
+"""Default packages for each tb2 grading environment."""
 
 _VENV_SEED_PACKAGES = ("setuptools==84.2.1", "wheel==0.48.0")
 """Build tooling every dependency venv carries beyond ``uv venv --seed``'s pip: a grader's
@@ -763,9 +758,7 @@ class VerifierVenv:
 
     @property
     def install(self) -> str:
-        """The build-time venv creation: pip seeded, a pip.conf that keeps the grader's own
-        ``pip install .`` offline (no PEP 517 build isolation, so the seeded setuptools serves
-        the build), then build tooling and the grader's package pins."""
+        """Bake a grading environment that can build local packages offline."""
         return (
             f"uv venv {self.prefix} --python {self.base_python} --seed"
             f" && printf '[install]\\nno-build-isolation = true\\n' > {self.prefix}/pip.conf"
@@ -1659,12 +1652,7 @@ def _exclusion_status(path: str, excluded: set[str]) -> TaskEvidence | None:
 
 
 def _offline_bake_commands(bake: BaseBake, path: str) -> tuple[str, ...]:
-    """The image build commands one task's lowered spec carries.
-
-    A task with a dedicated graded venv gets that venv's install, a task routed onto a
-    uvx warm-batch image gets the batch's build, and every other task its base's
-    shared bake.
-    """
+    """Select the task image variant and append its distro Python layer when needed."""
     dedicated = bake.dedicated.get(path)
     batch_key = bake.task_batches.get(path)
     if dedicated is not None:

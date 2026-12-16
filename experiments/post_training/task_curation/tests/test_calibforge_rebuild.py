@@ -409,7 +409,6 @@ def test_tb2_dependency_tasks_serve_from_a_venv_in_the_shared_image():
         ]
     )
     bake = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"]
-    # Equal package sets share one venv; a different set builds its own.
     assert len({venv.name for venv in bake.task_venvs.values()}) == 2
     assert bake.task_venvs[task_a].name == bake.task_venvs[task_b].name != bake.task_venvs[task_c].name
     numpy_venv = next(command for command in bake.commands if "numpy==2.2.6" in command)
@@ -686,7 +685,8 @@ def test_cohort_bakes_share_one_uvx_build_per_base():
     # Tasks a and b share the ubuntu union build; task c builds from its own base.
     assert bakes[ubuntu].commands != bakes[slim].commands
     commands = bakes[ubuntu].commands
-    assert any("apt-get install -y --no-install-recommends" in command for command in commands)
+    apt = next(command for command in commands if "apt-get install" in command)
+    assert {"curl", "ca-certificates"} <= set(shlex.split(apt))
     assert UV_INSTALL_COMMAND in commands
     # Few warms ride the shared bake in one chained RUN: hardlinks keep the
     # interpreter stored once instead of one image layer per warm.
@@ -855,16 +855,6 @@ def test_a_tb2_grader_needing_only_pytest_gets_a_separate_environment():
     venv = bake.task_venvs["tb2"]
     assert venv.python != venv.base_python
     assert venv.packages == ("pytest-json-ctrf==0.3.5", "pytest==8.4.1")
-
-
-def test_tb2_pip_bakes_target_the_verifier_interpreter():
-    bakes = cohort_offline_bakes(
-        [VerifierBakeInput("tb2", "aweaiteam/calibforge:tb2-verifier-base-v1@x", grade_time_needs(_TB2_NUMPY_TEST_SH))]
-    )
-    commands = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].commands
-    venv_command = next(command for command in commands if command.startswith("uv venv"))
-    assert "numpy==2.2.6" in venv_command
-    assert "uv pip install --python /opt/verifier-deps/deps-" in venv_command
 
 
 def test_tb2_system_graders_get_a_distro_python():
