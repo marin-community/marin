@@ -24,6 +24,7 @@ SPEC = McqSpec("C", options=4, extraction=McqExtraction.SUPERGPQA_REFERENCE, opt
         ("I think B\nAnswer: $\\boxed{C}$", 1, "C"),
         ("\\boxed{C}", 1, "C"),
         (r"The answer is \boxed{\textbf{(C)}}", 1, "C"),
+        (r"\boxed{\textbf{(C)}~7}", 1, "C"),
         (r"The answer is \boxed{\textbf{(A)}}", 0, "A"),
         ("Answer: A", 0, "A"),
         # A letter-pattern match in lowercase is kept as is and scored wrong.
