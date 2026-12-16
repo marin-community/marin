@@ -159,18 +159,12 @@ vanilla Track's (1.1% at either without the 1% floor on a gain).
 
 ## Eval contamination
 
-Both `prepare` commands mark the prepared documents for eval contamination with the steps that decontaminate the
-Datakit catalog (`marin.datakit.decon`). They decode the train cache back into its documents, scan them for the
-catalog's eval keys, score the candidate pairs on H100 workers, and mark each document whose best pair reaches the
-catalog's cutoff (0.6). The marks and the steps' outputs go under `decon/` in the cache directory, and an interrupted
-scan resumes from them. The command prints, and the cache manifest records, the fraction of documents that match an
-item of each verdict group.
-
-The item table holds some of the verdict's sets: MMLU-Pro, PIQA, GSM8K, the MATH test set (MATH-500's source),
-HumanEval and the Uncheatable Eval dumps. It does not hold Paloma, TriviaQA, TruthfulQA, WinoGrande, MBPP+ or
-CRUXEval, so a gain on those is not checked; the output names them. A marked document holds an eval item by the
-encoder's judgment; the scan can miss edited or reformatted copies
-(`experiments/datakit/decontam/encoder/README.md` measures both).
+Both `prepare` commands mark the train cache's documents with the Datakit catalog's decontamination steps
+([`experiments/datakit/decontam/`](../datakit/decontam/)) at its cutoff (0.6). The steps write under `decon/` in the
+cache directory and resume from it. The command prints, and the cache manifest records, the fraction of documents that
+match an item of each verdict group. The item table does not hold Paloma, TriviaQA, TruthfulQA, WinoGrande, MBPP+ or
+CRUXEval, so a gain on those is not checked, and the output names them. The scan can miss edited or reformatted copies
+([measured here](../datakit/decontam/encoder/README.md)).
 
 ## Model and validation
 
