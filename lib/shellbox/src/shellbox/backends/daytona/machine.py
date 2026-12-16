@@ -125,7 +125,7 @@ CUTOFF_ALLOW_LIST = "192.0.2.0/24"
 OFFLINE_NETWORK: Mapping[str, str | bool] = {"network_allow_list": CUTOFF_ALLOW_LIST}
 CUTOFF_TIMEOUT = 60.0
 CUTOFF_POLL = 5.0
-OPEN_EGRESS_RETRIES = 2
+OPEN_EGRESS_RETRIES = 5
 PROBE_OPEN = "OPEN"
 PROBE_CLOSED = "CLOSED"
 PROBE_UNAVAILABLE = "NO_PROBE"
@@ -275,7 +275,7 @@ async def _stop_keepalive(task: asyncio.Task[None]) -> None:
 
 
 class _OpenEgress(MachineOperationFailed):
-    """The last completed probe still reached the public network after the cutoff window."""
+    """A newly created offline sandbox still has direct egress before task setup."""
 
 
 async def _delete_named_sandbox(client: AsyncDaytona, name: str, *, failure: BaseException | None = None) -> None:
@@ -907,7 +907,8 @@ class DaytonaMachine(ProcessMachine):
         try:
             # The probes poll for CUTOFF_TIMEOUT; the last one may then run for one command timeout.
             async with asyncio.timeout(CUTOFF_TIMEOUT + INTERRUPT_TIMEOUT):
-                await _require_no_egress(self.sandbox)
+                if not await _egress_closed(self.sandbox):
+                    raise MachineOperationFailed("The Daytona sandbox still has OPEN egress after online setup")
         except TimeoutError as error:
             raise MachineOperationFailed("The Daytona sandbox's egress probe did not answer") from error
 
@@ -959,8 +960,8 @@ async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None =
         raise ConnectionError(f"Daytona cannot reach new sandbox {sandbox.id}: {error}") from error
 
 
-async def _require_no_egress(sandbox: AsyncSandbox) -> None:
-    """Prove from inside the sandbox, as root, that public addresses refuse TCP connections.
+async def _egress_closed(sandbox: AsyncSandbox) -> bool:
+    """Check direct TCP from the guest as root, raising if the result is inconclusive.
 
     The provider applies a network policy asynchronously, so the probe repeats every ``CUTOFF_POLL`` seconds for
     up to ``CUTOFF_TIMEOUT`` seconds. Only a completed probe that answers CLOSED passes.
@@ -975,11 +976,9 @@ async def _require_no_egress(sandbox: AsyncSandbox) -> None:
             break
         await asyncio.sleep(CUTOFF_POLL)
     # The SDK reports a missing exit status as None, which is not a completed probe.
-    if probe.exit_code != 0 or answer != PROBE_CLOSED:
-        message = f"The Daytona sandbox has egress although its network is blocked: {probe.result.strip()!r}"
-        if probe.exit_code == 0 and answer == PROBE_OPEN:
-            raise _OpenEgress(message)
-        raise MachineOperationFailed(message)
+    if probe.exit_code != 0 or answer not in (PROBE_OPEN, PROBE_CLOSED):
+        raise MachineOperationFailed(f"Inconclusive Daytona egress probe: {probe.result.strip()!r}")
+    return answer == PROBE_CLOSED
 
 
 async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
@@ -1095,8 +1094,8 @@ class DaytonaMachineFactory(MachineFactory):
     async def _create_once(self, spec: MachineSpec, timeout: float, deadline: float) -> DaytonaMachine:
         network = self._network_parameters(spec)
         async with AsyncExitStack() as lifetime:
-            client = await lifetime.enter_async_context(_open_client(self._clients()))
             async with asyncio.timeout_at(deadline), AsyncExitStack() as build:
+                client = await lifetime.enter_async_context(_open_client(self._clients()))
                 source = build.enter_context(stage_image(self._check_spec(spec)))
                 request = snapshot_request_for_spec(replace(spec, source=source))
                 name = f"shellbox-{uuid.uuid4().hex}"
@@ -1142,19 +1141,19 @@ class DaytonaMachineFactory(MachineFactory):
             try:
                 async with asyncio.timeout_at(deadline):
                     effective_spec = await _prepared_spec(sandbox, spec)
-                    if self._offline(spec):
-                        await _require_no_egress(sandbox)
+                    if self._offline(spec) and not await _egress_closed(sandbox):
+                        raise _OpenEgress("The Daytona sandbox has OPEN egress at offline startup")
+                    machine = DaytonaMachine(
+                        sandbox,
+                        effective_spec,
+                        lifetime,
+                        output_collection_timeout=self.output_collection_timeout,
+                    )
+                    if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
+                        await machine._require_user_switch()
             except TimeoutError as error:
                 raise ConnectionError(
                     f"Daytona sandbox {sandbox.id} did not answer before its startup deadline"
                 ) from error
-            machine = DaytonaMachine(
-                sandbox,
-                effective_spec,
-                lifetime,
-                output_collection_timeout=self.output_collection_timeout,
-            )
-            if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
-                await machine._require_user_switch()
             machine.resources = lifetime.pop_all()
             return machine

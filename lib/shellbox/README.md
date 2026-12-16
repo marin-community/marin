@@ -378,11 +378,19 @@ range. Daytona's own `network_block_all` setting does not stop outbound connecti
 a machine, the factory checks from inside the sandbox, as root and for up to a minute
 of the startup deadline while the provider applies the policy, that TCP connections
 to public IPv4 and IPv6 addresses fail. If the final probe still reports `OPEN`, the factory
-logs the runner ID, waits for deletion and tries up to two fresh sandboxes within the original
-startup deadline. Daytona chooses the runner for each attempt. An inconclusive check, failed
-deletion or exhausted retry budget stops startup. This check covers direct TCP connections only.
+logs the runner ID, waits for deletion and tries up to five fresh sandboxes within the original
+startup deadline. This applies to both agent and separate verifier machines created offline.
+Daytona chooses the runner for each attempt and can reuse the same runner. An inconclusive check,
+failed deletion or exhausted retry budget stops startup. The check covers direct TCP connections
+only. A gateway proxy can still provide access to external hosts.
 A policy that blocks access cannot satisfy a required `NETWORK` bit.
-A spec with `offline_after_setup=True` (from `MachineRequirements.offline_after_setup`) is created online and asks for the `NETWORK_CUTOFF` capability, which only Daytona advertises. Callers that run a task's setup commands call `finish_setup(machine, spec)` once they succeed. Daytona then switches the running sandbox to the same unroutable allow-list and runs the same in-sandbox check, raising instead of letting the agent, oracle or grader run online. A grader that needs to download something during grading then fails offline and the attempt is graded 0, not left ungraded: such tasks should prefetch what their tests need during setup.
+A spec with `offline_after_setup=True` (from `MachineRequirements.offline_after_setup`) is created
+online and asks for the `NETWORK_CUTOFF` capability, which only Daytona advertises. Callers that
+run a task's setup commands call `finish_setup(machine, spec)` once they succeed. Daytona then
+switches the running sandbox to the same unroutable allow-list and runs the same in-sandbox
+check. If the check fails, startup stops without replaying setup on another sandbox.
+Graders should prefetch dependencies during setup. A download failure during offline grading
+gives the attempt a score of zero.
 `MachineSpec.startup_timeout` bounds image preparation and sandbox creation. Without
 this value, the factory uses its `create_timeout` setting.
 Daytona gives stdout and stderr collection a shared 60-second deadline after a

@@ -823,7 +823,7 @@ def test_daytona_replaces_only_persistently_open_starts(monkeypatch, caplog, ima
             assert clients[-1].deleted and clients[-1].waited_for_delete and clients[-1].closed
         client = LocalDaytona()
         client.sandbox.runner_id = f"runner-{len(clients)}"
-        client.sandbox.process = EgressProbes(("OPEN", "OPEN", last_answer)[len(clients)])
+        client.sandbox.process = EgressProbes(last_answer if len(clients) == 5 else "OPEN")
         clients.append(client)
         return client
 
@@ -836,16 +836,17 @@ def test_daytona_replaces_only_persistently_open_starts(monkeypatch, caplog, ima
         else:
             machine = await factory.create(spec)
             try:
-                assert machine.sandbox is clients[2].sandbox
-                assert not clients[2].deleted
+                assert machine.sandbox is clients[-1].sandbox
+                assert not clients[-1].deleted
             finally:
                 await machine.close()
 
     asyncio.run(scenario())
-    assert len({client.params.name for client in clients}) == 3
+    assert len(clients) == len({client.params.name for client in clients}) == 6
+    assert clients[-1].timeout < clients[0].timeout
     assert all(client.deleted and client.closed for client in clients)
     assert all(client.params.network_allow_list == daytona_machine.CUTOFF_ALLOW_LIST for client in clients)
-    for index in range(3 if last_answer == "OPEN" else 2):
+    for index in range(6 if last_answer == "OPEN" else 5):
         assert any(f"runner-{index}" in message and "OPEN" in message for message in caplog.messages)
 
 
@@ -2921,8 +2922,8 @@ def test_daytona_cut_that_leaves_egress_open_fails_the_machine(tmp_path, monkeyp
         client = _cutoff_client()
         machine = await DaytonaMachineFactory(lambda: client).create(_cutoff_spec(tmp_path))
         try:
-            with pytest.raises(MachineOperationFailed, match="has egress although"):
-                await machine.block_network()
+            with pytest.raises(MachineOperationFailed, match=r"OPEN.*after online setup"):
+                await finish_setup(machine, machine.spec)
         finally:
             await machine.close()
             server.close()
