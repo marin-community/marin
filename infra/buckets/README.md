@@ -109,7 +109,10 @@ OpenBao OIDC principals (`role/https://openbao.oa.dev/v1/identity/oidc:*`) are a
 fail-closed on ops storage using the `oidc:208261:cw_role` claim: `marin-iac-state` denies every
 OpenBao OIDC role except `cw-operator`, and ops prefixes in shared data buckets
 (`openbao-snapshots/*`, `iris/*/state/*`, and `finelog/*`) deny every OpenBao OIDC role outside
-each prefix's owning service roles and `cw-operator`.
+each prefix's owning service roles and `cw-operator`. Because spoke OIDC roles (`cw-iris-spoke`,
+`cw-finelog-spoke`) carry no cluster claim today, they share access across `iris/*/state/*` and
+`finelog/*` respectively. Direct CoreWeave static keys remain governed by organization access
+policies until retired.
 
 `marin-rno2a` is the RNO2A regional data bucket. It uses the same organization access policy,
 multipart cleanup, and `tmp/ttl=Nd/` lifecycle rules as the other regional buckets. RNO2A task
