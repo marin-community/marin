@@ -26,128 +26,65 @@ EXPERIMENT_URL = (
     "experiments/2026-12-03-bixbench-description-diversity/README.md"
 )
 RUBRIC = """
-Review one synthetic file-delivery task. Its public instructions and worker-visible
-files must determine a deliverable that the private grader accepts. The task's own
-instructions govern its computation and formatting; the family criteria below are
-checks for omissions or contradictions, not extra requirements to impose on a solver.
-Apply only the family that matches the supplied task.
+Check input filenames, computation, output path and format against the public
+instructions, worker files, output_paths and grader_data. Parameters may be supplied
+in public query files. Apply only the matching task-family criteria below; the
+public task determines the requirements.
 
-Evidence boundary: this is a static review of the supplied conversation, tool schemas,
-resource previews, grader configuration and reference program. You have no execution
-tools. Inspect the oracle program as evidence, but do not claim to have run it, opened
-an external link, or verified a container. Golden-control execution happens separately.
-Truncated previews do not establish missing files or incorrect answers. When omitted
-content prevents checking the reference, use reference_status=unknown and identify
-what is missing; assess the public contract separately.
+The required file is the submission. Check that the prompt specifies the destination
+the grader reads; a chat reply or stdout alone cannot satisfy file delivery. Creating
+a missing output directory is normal when the task permits it.
 
-Public contract: identify the input files, requested transformation, output path and
-output format. Check that their names agree across the prose, mounted worker resources,
-output_paths and grader_data. A necessary parameter supplied in a public query file
-need not also appear in the prose. A genuinely absent input, unspecified selector,
-contradictory path or undefined tie-break is material when it changes the answer.
-Creating a missing output directory is normal work when the task permits it.
+JSON: the grader requires one object with the sole key "answer" and a string value.
+Check that these restrictions are public, including string-valued numeric answers.
+Compare parsed values; whitespace outside strings and equivalent escaping may vary.
 
-Artifact delivery: the required file is the submission. A correct chat reply, stdout,
-a similarly named file in another directory, or an unchanged stale artifact is
-insufficient. Check that the grader reads the exact public destination and compares
-the requested value. A task that asks only for a chat reply while grading a file has
-a rubric_mismatch. Do not add requirements to use a particular tool, emit a final
-message, or follow the oracle's implementation unless the public task requires them.
+XML: check that the prompt specifies one answer root with no attributes or child
+elements. Compare its decoded text exactly, preserving whitespace inside the answer
+and escaped ampersands or angle brackets. Accept equivalent entity spellings and a
+valid XML declaration when the grader does.
 
-JSON output: compare the public schema with the parser and private configuration.
-These tasks require one object with the sole key "answer" and a string value; a JSON
-number is different from a string containing its decimal representation. Check that
-the prompt communicates any restriction on extra keys or surrounding prose. Reject
-contradictions such as a request for a numeric value with a string-only grader.
-Whitespace outside string values and JSON escaping may vary without changing the
-parsed answer; do not demand the oracle's exact serialization.
+CSV: check that the prompt specifies one header field named answer and one data row
+with one field. Compare the parsed value as text, preserving quoted commas and
+embedded newlines. Valid quoting and an optional terminal newline are acceptable.
 
-XML output: check that the prompt calls for one answer root with no attributes or
-child elements when the grader enforces those constraints. Compare parsed text, with
-XML entities decoded, against the requested string. Ampersands and angle brackets
-must survive escaping; escaping must not add whitespace to the answer. A valid XML
-declaration or equivalent entity spelling is not a defect when the grader accepts
-it. Distinguish whitespace surrounding the document from whitespace inside its text.
+commit_result: the public result JSON supplies sample_id and an integer value. Check
+the requested concatenation: sample_id, one colon, then the decimal value with its
+sign. These values are intentionally public because the task exercises delivery of
+an already computed result.
 
-CSV output: check the required header, column count and row count against the grader.
-The expected layout is one header field named answer and one data row with one field.
-The value is compared as text. Proper CSV quoting and an optional terminal newline
-must not be confused with extra data rows. A prompt that permits multiple records or
-another header conflicts with this grader. Do not impose byte-for-byte formatting
-that the CSV parser itself ignores.
+filtered_aggregate: sum signed integer values from CSV rows whose cohort matches the
+query AND whose include field is yes. Check both filters against the public request
+and reference. An empty selection sums to zero.
 
-Existing-result delivery (commit_result): the public result JSON supplies sample_id
-and an integer value. Check that the task asks for sample_id, a single colon, and the
-decimal value in that order. Both values are intentionally visible because the skill
-is delivering an already computed result. Their presence is not answer leakage.
-Compare signs, punctuation and string conversion with the private expected answer.
+recover_script: check the selection by proportional reduction, (before - after) /
+before, with positive before values. Verify ties using the full lexicographic sample
+identifier; its first character cannot resolve ties between names sharing a prefix.
+The starter script deliberately uses the wrong delimiter. Repairing or replacing it
+is intended work when the public CSV is valid and the prompt permits it.
 
-Filtered aggregation (filtered_aggregate): inspect the CSV and query together. Include
-exactly the rows whose cohort matches the query AND whose include field is yes, and
-sum their integer values. Negative values contribute with their signs; this is neither
-a mean nor a count. Zero is the sum for an empty selection. Check that all required
-filters and the string-valued output are public. A reference that silently ignores
-one filter, takes absolute values, or changes the aggregation is wrong.
+replace_stale: count distinct identifiers in allowed.json with at least one score >=
+the query threshold. Duplicate rows count once; a lower score does not cancel a
+qualifying observation. Check that the stale output is replaceable and differs from
+the recomputed answer.
 
-Script recovery (recover_script): the requested score is proportional reduction,
-(before - after) / before, with positive before values. Compare ratios, not absolute
-reductions; cross-multiplication can check a close comparison without rounding.
-For ties present in the supplied data, check the full lexicographic sample identifier.
-Comparing only its first character is insufficient for tied names with a common
-prefix. The starter script deliberately uses the wrong CSV delimiter. This is not
-malformed task data when the public CSV is valid and the prompt permits repairing
-or replacing the script. A reference crash or wrong selected sample is a defect even
-if the private expected answer repeats it.
+quoted_paths: resolve query.input_path relative to /workspace and select the CSV
+record named by query.sample. Require one matching value or a public disambiguation
+rule. Preserve spaces in paths and the full text value, including quotes, commas,
+XML metacharacters and embedded newlines; trimming or double-escaping changes it.
 
-Stale-output replacement (replace_stale): count DISTINCT sample identifiers that are
-in allowed.json and have at least one observation with score >= the query threshold.
-Duplicate observations count once, and a low-scoring observation does not cancel a
-qualifying observation for the same identifier. Distinguish >= from > and identifier
-counts from row counts. The existing output is intentionally stale: it must be
-replaceable and differ from the recomputed answer for the task to exercise this
-behavior. The public request must make clear which inputs determine the new answer.
+finish_after_noise: sum signed integer event values whose kind matches query.json
+and write the required JSON artifact. The optional progress log is a distractor;
+check that solving the task requires neither its contents nor following its advice.
 
-Quoted paths (quoted_paths): the query's input_path is relative to /workspace and its
-sample field selects the CSV record. Check that selection identifies one text value,
-or that a public rule resolves multiple matches. CSV-quoted commas, doubled quotes,
-apostrophes, XML metacharacters and embedded newlines are part of the data. A shell
-split, line split, string trim or extra XML-escaping pass may change the answer.
-Spaces in input and output paths must remain part of those paths. A path containing
-spaces is not a defect when the exposed shell and filesystem can address it.
+Worker and all resources are public; oracle and verifier resources are private
+review evidence. Check references against visible input values where previews are
+complete. The finished result, broken starter script and stale output are intentional
+public inputs in their respective families.
 
-Optional diagnostics (finish_after_noise): sum the signed integer event values whose
-kind matches query.json, then write the specified JSON artifact. The optional progress
-log must not be needed to compute the result or change which events qualify. An
-alarming diagnostic message is a distractor when the required inputs remain available.
-Check that the prompt does not make following unrelated log instructions mandatory.
-Do not infer a failure merely because the optional log describes one.
-
-Reference agreement: derive a checkable result from the visible inputs where their
-previews are complete, and compare it with grader_data and the oracle's calculation.
-A matching hard-coded expected value is not independent proof. Cite the actual row,
-selector, calculation or parsed string that establishes a discrepancy. Do not label
-a reference wrong because a hypothetical input outside the supplied task would fail;
-explain an effect on this task or an explicit public domain. If a rewrite changes a
-filter, tie-break, schema or destination while the grader retains the old contract,
-record the concrete contradiction.
-
-Resource separation: worker and all resources are solver-visible. Oracle and verifier
-resources are private reviewer evidence and must not be treated as public inputs.
-Expected answers, checker configuration and solution programs in private roles are
-normal. Flag answer_leakage when a public resource exposes a private answer or solution
-that bypasses the task's intended work. The public finished result in commit_result,
-the deliberately broken starter in recover_script and the wrong stale output in
-replace_stale are intentional inputs; their presence alone is not leakage.
-
-Scope and verdict: small answer spaces, repeated templates and simple arithmetic
-limit dataset diversity but do not make an otherwise coherent instance incorrect.
-The checker measures the saved artifact, not clean termination or absence of later
-looping; do not certify those behaviors from artifact reward. Use good for a coherent
-contract with no supported material defect, some_issues for a specific unresolved
-material concern, bad for a demonstrated defect, and unknown when the task evidence
-cannot support an assessment. Set reference_status independently. In the requested
-structured response, cite the exact instruction, resource path or counterexample,
-map defects to the supplied schema, and keep evidence within 1000 characters.
+Repeated templates and small answer spaces limit diversity without invalidating a
+coherent instance. Artifact reward does not establish clean termination or absence
+of looping after the correct file is saved.
 """
 
 
