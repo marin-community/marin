@@ -52,7 +52,17 @@ LADDER = {
     "snowflake_sft_d768": "Snowflake d768",
     "snowball_sft": "Snowball SFT 10.05",
 }
-LABEL_OFFSETS: dict[str, tuple[int, int]] = {}
+# Label positions for the crowded upper-right of the scatter, in points from each marker.
+LABEL_OFFSETS = {
+    "ext_k2": (-8, 6),
+    "ext_inkling": (-8, -12),
+    "ext_deepseek": (8, 8),
+    "ext_mistral": (-2, 22),
+    "ext_beam": (-8, -14),
+    "ext_glm": (8, -12),
+    "ext_qwen": (-8, 6),
+    "ext_nemotron": (-8, -13),
+}
 INK, MUTED, GRID = "#1f1f1e", "#6b6a64", "#e4e3de"
 RESAMPLES = 4000
 Y_TICKS = (0.03, 0.05, 0.07, 0.1, 0.15, 0.2, 0.3)
@@ -104,7 +114,10 @@ def main() -> None:
         ("without Mochi-SFT", used.drop(index=list(OURS), errors="ignore")),
         ("without our models", used.drop(index=[*OURS, "ext_snowball01"], errors="ignore")),
     ):
-        for scale, y in (("bpb", frame["bpb_tool_args"].to_numpy()), ("log bpb", np.log(frame["bpb_tool_args"]).to_numpy())):
+        for scale, y in (
+            ("bpb", frame["bpb_tool_args"].to_numpy()),
+            ("log bpb", np.log(frame["bpb_tool_args"]).to_numpy()),
+        ):
             corr_rows.append({"set": label, "scale": scale, **correlations(y, frame["resolve"].to_numpy(), rng)})
     corr = pd.DataFrame(corr_rows)
     corr.to_csv(out / "resolve_model_corr.csv", index=False)
@@ -127,7 +140,9 @@ def main() -> None:
         row = cells.loc[model]
         side.errorbar(0, row["bpb_tool_args"], yerr=[[row["bpb_tool_args"] - row["lo"]], [row["hi"] - row["bpb_tool_args"]]],
                       fmt="s", ms=5, color=MUTED, ecolor=MUTED, lw=1)  # fmt: skip
-        side.annotate(name, (0, row["bpb_tool_args"]), textcoords="offset points", xytext=(7, -3), fontsize=7.5, color=INK)
+        side.annotate(
+            name, (0, row["bpb_tool_args"]), textcoords="offset points", xytext=(7, -3), fontsize=7.5, color=INK
+        )
     side.set_xlim(-0.3, 2.2)
     side.set_xticks([0])
     side.set_xticklabels(["resolve rate\nnot measured"], fontsize=8)
@@ -145,7 +160,9 @@ def main() -> None:
     ax.minorticks_off()
     ax.invert_yaxis()
     ax.set_xlabel("SWE-bench Pro 200 resolve rate (mini-swe-agent, marin-2026-11-30)")
-    ax.set_ylabel("AgenticBPB, bits per tool-argument byte\n(495 sessions, 95% CI over sessions; lower is better, axis inverted)")
+    ax.set_ylabel(
+        "AgenticBPB, bits per tool-argument byte\n(495 sessions, 95% CI over sessions; lower is better, axis inverted)"
+    )
     for a in (ax, side):
         a.grid(color=GRID, lw=0.6)
         a.spines[["top", "right"]].set_visible(False)

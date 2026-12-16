@@ -138,9 +138,7 @@ async def alignment_check(client: httpx.AsyncClient, url: str, model: str, ids: 
     }
 
 
-def plan_windows(
-    lengths: list[int], first_ids: list[int], context: int, bos: int | None
-) -> tuple[list[Window], int]:
+def plan_windows(lengths: list[int], first_ids: list[int], context: int, bos: int | None) -> tuple[list[Window], int]:
     bpb = repo.bpb_module()
     window = min(context, MAX_WINDOW) - (0 if bos is None else 1)  # swe_pretrain.bpb.window_len
     windows = [
@@ -214,7 +212,10 @@ async def score(args: argparse.Namespace) -> None:
         raise ValueError(f"tokenizer roundtrip is lossy on {failures[:5]}")
 
     tokenizer = spans.load_tokenizer(args.tokenizer)
-    bos, vocab = spans.bos_id(tokenizer), tokenizer.get_vocab_size(with_added_tokens=True)
+    bos = tokenizer.token_to_id(args.bos_token) if args.bos_token else spans.bos_id(tokenizer)
+    if args.bos_token and bos is None:
+        raise ValueError(f"{args.bos_token!r} is not in the vocabulary")
+    vocab = tokenizer.get_vocab_size(with_added_tokens=True)
     logger.info("BOS id %s, vocabulary %d", bos, vocab)
     windows, window = plan_windows(lengths, [int(x.ids[0]) for x in labelled], args.context, bos)
     partial_path = f"{args.out}/partial/{args.label}{args.tag}.npz"
@@ -324,6 +325,11 @@ def main() -> None:
         help="the server's max-model-len when it exceeds the window (every window then fits in one prompt)",
     )
     parser.add_argument("--tag", default="")
+    parser.add_argument(
+        "--bos-token",
+        default="",
+        help="BOS token for a tokenizer that leaves it to the chat template (default: what the tokenizer itself adds)",
+    )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--concurrency", type=int, default=2, help="concurrent windows per server URL")
     parser.add_argument("--workers", type=int, default=8)

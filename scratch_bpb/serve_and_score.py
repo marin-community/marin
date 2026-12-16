@@ -43,6 +43,7 @@ def main() -> None:
     parser.add_argument("--sessions", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--tag", default="")
+    parser.add_argument("--bos-token", default="", help="see score_vllm --bos-token")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--workers", type=int, default=8)
