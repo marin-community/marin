@@ -81,10 +81,6 @@ Worker and all resources are public; oracle and verifier resources are private
 review evidence. Check references against visible input values where previews are
 complete. The finished result, broken starter script and stale output are intentional
 public inputs in their respective families.
-
-Repeated templates and small answer spaces limit diversity without invalidating a
-coherent instance. Artifact reward does not establish clean termination or absence
-of looping after the correct file is saved.
 """
 
 
