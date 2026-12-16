@@ -24,9 +24,9 @@ def replace_phrases(text: str, phrases: Sequence[tuple[str, str]]) -> str:
 def rewritten_task(
     task: TaskSpec, *, original: str, reason: str, changes: tuple[NormalizationChange, ...] = ()
 ) -> TaskSpec | NormalizedTask:
-    """``task``, with a change record when its first message differs from the source's ``original``.
+    """Preserve prior changes and append any substantive first-message rewrite.
 
-    Stripping outer whitespace alone is not recorded as a change.
+    Return the bare task when there are no edits. Outer whitespace alone does not count.
     """
     prompt = task.context.events[0]
     assert isinstance(prompt, TextMessage)
