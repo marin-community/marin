@@ -30,6 +30,43 @@ OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL = f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID
 OPENBAO_OIDC_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:cw_role"
 CW_OPERATOR_OIDC_ROLE = "cw-operator"
 
+
+@dataclass(frozen=True)
+class OpsPrefixRule:
+    """An ops object prefix in a shared data bucket restricted to specific OpenBao OIDC roles."""
+
+    sid: str
+    prefix: str
+    allowed_oidc_roles: tuple[str, ...]
+
+
+OPS_PREFIX_RULES_BY_BUCKET: dict[str, tuple[OpsPrefixRule, ...]] = {
+    "marin-us-east-02a": (
+        OpsPrefixRule(
+            "DenyNonBackupOidcOpenBaoSnapshots",
+            "openbao-snapshots/*",
+            ("cw-openbao-backup", CW_OPERATOR_OIDC_ROLE),
+        ),
+        OpsPrefixRule(
+            "DenyNonIrisOidcControllerState",
+            "iris/*/state/*",
+            ("cw-iris-hub", "cw-iris-spoke", CW_OPERATOR_OIDC_ROLE),
+        ),
+        OpsPrefixRule(
+            "DenyNonFinelogOidcArchives",
+            "finelog/*",
+            ("cw-finelog-hub", "cw-finelog-spoke", CW_OPERATOR_OIDC_ROLE),
+        ),
+    ),
+    "marin-us-west-04a": (
+        OpsPrefixRule(
+            "DenyNonIrisOidcControllerState",
+            "iris/*/state/*",
+            ("cw-iris-hub", "cw-iris-spoke", CW_OPERATOR_OIDC_ROLE),
+        ),
+    ),
+}
+
 # Marin Belay's dedicated CoreWeave user. Iris attaches the submitter's keys to every CoreWeave job, so this
 # principal's access bounds what Belay runs (including agent-written code) can read and write. The organization
 # access policy below grants that access, but `admin-use-bucket-go-fast` grants every principal far more, so the bounds
@@ -95,8 +132,27 @@ BELAY_READ_PREFIXES = (
 )
 
 
+def ops_prefix_bucket_denies(bucket_name: str) -> list[dict[str, object]]:
+    """Deny OpenBao OIDC roles outside each ops prefix's allowlist."""
+    return [
+        {
+            "Sid": rule.sid,
+            "Effect": "Deny",
+            "Principal": {"CW": [OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL]},
+            "Action": ["s3:*"],
+            "Resource": f"arn:aws:s3:::{bucket_name}/{rule.prefix}",
+            "Condition": {
+                "StringNotEquals": {
+                    OPENBAO_OIDC_ROLE_CLAIM: list(rule.allowed_oidc_roles),
+                }
+            },
+        }
+        for rule in OPS_PREFIX_RULES_BY_BUCKET.get(bucket_name, ())
+    ]
+
+
 def coreweave_bucket_policy(bucket_name: str, temp_bucket: str) -> str:
-    """Return organization access, protecting hero checkpoints in the 02a bucket and bounding Belay."""
+    """Return organization access, protecting hero checkpoints, ops prefixes, and bounding Belay."""
     statements: list[dict[str, object]] = [
         {
             "Sid": "AllowOrganizationS3Access",
@@ -124,6 +180,7 @@ def coreweave_bucket_policy(bucket_name: str, temp_bucket: str) -> str:
                 "Resource": f"arn:aws:s3:::{bucket_name}/{HERO_CHECKPOINT_PREFIX}*",
             }
         )
+    statements.extend(ops_prefix_bucket_denies(bucket_name))
     statements.extend(belay_bucket_denies(bucket_name, temp_bucket))
     return json.dumps(
         {

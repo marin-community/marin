@@ -106,8 +106,10 @@ it does not use. The `marin-belay` organization access policy grants that access
 organization grants also reach the user, so the explicit bucket-policy denies are what bound it.
 
 OpenBao OIDC principals (`role/https://openbao.oa.dev/v1/identity/oidc:*`) are also bounded
-fail-closed on `marin-iac-state` using the `oidc:208261:cw_role` claim: every OpenBao OIDC role
-except `cw-operator` is denied `s3:*` on `marin-iac-state` and `marin-iac-state/*`.
+fail-closed on ops storage using the `oidc:208261:cw_role` claim: `marin-iac-state` denies every
+OpenBao OIDC role except `cw-operator`, and ops prefixes in shared data buckets
+(`openbao-snapshots/*`, `iris/*/state/*`, and `finelog/*`) deny every OpenBao OIDC role outside
+each prefix's owning service roles and `cw-operator`.
 
 `marin-rno2a` is the RNO2A regional data bucket. It uses the same organization access policy,
 multipart cleanup, and `tmp/ttl=Nd/` lifecycle rules as the other regional buckets. RNO2A task
