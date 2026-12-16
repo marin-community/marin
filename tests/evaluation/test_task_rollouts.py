@@ -1468,6 +1468,33 @@ async def test_model_rendering_overrides_preserve_published_corpus_identity(tmp_
     assert saved["datasets"][0]["protocol"] == published.model_dump(mode="json")
 
 
+@pytest.mark.asyncio
+async def test_chat_selection_uses_served_chat_template_override(tmp_path, mixed_corpora, run_config):
+    corpus = next(root for root in mixed_corpora if evaluation_protocol(root)[0].operation == "chat_generation")
+    override = "[served]"
+
+    class OverrideRequiredTokenizer(CharacterTokenizer):
+        def apply_chat_template(self, conversation, *, tokenize, add_generation_prompt, chat_template=None, **kwargs):
+            if chat_template != override:
+                raise ValueError("default template rejects conversation")
+            return self.encode(chat_template + "".join(message["content"] for message in conversation))
+
+    async def model(_request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    config = run_config.model_copy(update={"model": run_config.model.model_copy(update={"chat_template": override})})
+    output = str(tmp_path / "served-template")
+    await run_evaluation((corpus,), output, config, model, tokenizer=OverrideRequiredTokenizer())
+    selections = list(ReadView(output).iter_rows(SELECTIONS_TABLE))
+    selected = [row for row in selections if row["status"] == "selected"]
+    expected_lengths = {
+        case.item.source_row: len(override) + sum(len(event.content) for event in case.task.context.events)
+        for case in evaluation_cases(corpus)
+    }
+    assert selected
+    assert all(row["prompt_tokens"] == expected_lengths[row["source_row"]] for row in selected)
+
+
 STALL = "episode/stall"
 
 
@@ -2236,6 +2263,54 @@ async def test_a_separate_grader_gets_the_task_s_resources(tmp_path, run_config)
         (512, NetworkPolicy.DENY),
         (512, config.verifier_machine.network),
     ]
+
+
+class LostGraderFactory(ShellSimMachineFactory):
+    """ShellSim machines whose first two grader machines fail to start on the provider's side.
+
+    With one attempt at a time, each episode creates its agent's machine and then its grader's.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    async def create(self, spec):
+        self.calls += 1
+        if self.calls in (2, 4):
+            raise MachineTerminated("Daytona sandbox entered build_failed while starting: context canceled")
+        return await super().create(spec)
+
+
+@pytest.mark.asyncio
+async def test_a_grader_machine_lost_while_starting_is_retried_on_resume(tmp_path, run_config):
+    # Two lost graders: if MachineTerminated were not retryable, the repeated error would stop the run instead.
+    corpus = publish_episodes(
+        tmp_path, ("episode/solve", "episode/solve again"), ShellAgent(), convert=convert_separately_graded_episode_row
+    )
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(
+        update={
+            "source_limit": None,
+            "concurrency": 1,
+            "task_machine": machine_runtime(),
+            "verifier_machine": machine_runtime(),
+        }
+    )
+    arguments = {
+        "factory": LostGraderFactory(),
+        "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
+    }
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert sorted(row["outcome"] for row in finished) == ["graded", "graded", "infra_error", "infra_error"]
 
 
 class FullDiskFactory(ShellSimMachineFactory):

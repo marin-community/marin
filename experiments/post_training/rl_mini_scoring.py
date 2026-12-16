@@ -46,6 +46,20 @@ _MIN_TRIAL_COVERAGE = 0.8
 logger = logging.getLogger(__name__)
 
 
+def eligible_mini_coverage(
+    expected: int | None, attempted: int | None, scored: int | None, excused: int, minimum: float
+) -> bool:
+    """Check the trial coverage required to use a recorded Mini score."""
+    return (
+        expected is not None
+        and expected > 0
+        and attempted == expected
+        and scored is not None
+        and scored >= minimum * expected
+        and scored + excused == expected
+    )
+
+
 def _excused_outages(reader: ReadView) -> int:
     blobs = [
         attempt["result_blob"]
@@ -129,11 +143,7 @@ def mini_lite_scores(results: Sequence[EvaluationResult], export_path: str | Non
                 benchmark_score["trial_scores"] = {
                     json.dumps(key): observation for key, observation in benchmark.primary_trials.items()
                 }
-                if (
-                    attempted == expected > 0
-                    and scored >= _MIN_TRIAL_COVERAGE * expected
-                    and scored + excused == expected
-                ):
+                if eligible_mini_coverage(expected, attempted, scored, excused, _MIN_TRIAL_COVERAGE):
                     eligible[name] = value
     pooled = mean(eligible.values()) if len(eligible) == len(MINI_LITE_EVALUATIONS) else None
     identity = (settings, defaults, reductions)

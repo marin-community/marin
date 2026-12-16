@@ -286,6 +286,8 @@ def _summary_rows(
     columns: Sequence[str],
     summarize: Callable[[pa.RecordBatch], pa.RecordBatch],
     previous: "RolloutSummary | None" = None,
+    *,
+    attempt_id: str | None = None,
 ) -> pa.Table | None:
     # Compaction preserves row versions. A newer shard can contain corrections
     # alongside old rows, so include the cached winners in the same version merge.
@@ -314,8 +316,14 @@ def _summary_rows(
         compact = []
         with closing(shard):
             for batch in shard:
-                values = summarize(batch.rows)
-                identity = batch.identity
+                rows, identity = batch.rows, batch.identity
+                if attempt_id is not None:
+                    owned = pc.equal(identity["attempt_id"], attempt_id)
+                    identity = identity.filter(owned)
+                    if not identity.num_rows:
+                        continue
+                    rows = rows.filter(owned)
+                values = summarize(rows)
                 compact.append(
                     pa.record_batch(
                         [*identity.columns, *values.columns], names=[*identity.column_names, *values.column_names]
@@ -413,9 +421,13 @@ def _conversation_matches(rows: pa.RecordBatch, term: str) -> pa.RecordBatch:
     return pa.record_batch({"path": pa.array(paths, type=pa.string()), "snippet": pa.array(snippets, type=pa.string())})
 
 
-def _find_rollout_matches(view: ReadView, term: str) -> tuple[SearchHit, ...]:
+def _find_rollout_matches(view: ReadView, term: str, attempt_id: str | None) -> tuple[SearchHit, ...]:
     conversations = _summary_rows(
-        view, ROLLOUT_CONVERSATIONS_TABLE, _TEXT_COLUMNS, lambda rows: _conversation_matches(rows, term)
+        view,
+        ROLLOUT_CONVERSATIONS_TABLE,
+        _TEXT_COLUMNS,
+        lambda rows: _conversation_matches(rows, term),
+        attempt_id=attempt_id,
     )
     if conversations is None:
         return ()
@@ -528,8 +540,9 @@ def rollout_page(
 class RolloutSummary:
     """Keep a pinned snapshot, its compact summary, and recent search matches."""
 
-    def __init__(self, view: ReadView, previous: "RolloutSummary | None" = None):
+    def __init__(self, view: ReadView, previous: "RolloutSummary | None" = None, *, attempt_id: str | None = None):
         self.view = view
+        self.attempt_id = attempt_id
         assert view.token is not None
         self.commit_id = view.token.commit_id
         attempt_fields = [
@@ -539,10 +552,10 @@ class RolloutSummary:
         ]
         self.tables = {
             ROLLOUT_ATTEMPTS_TABLE: _summary_rows(
-                view, ROLLOUT_ATTEMPTS_TABLE, attempt_fields, lambda rows: rows, previous
+                view, ROLLOUT_ATTEMPTS_TABLE, attempt_fields, lambda rows: rows, previous, attempt_id=attempt_id
             ),
             ROLLOUT_CONVERSATIONS_TABLE: _summary_rows(
-                view, ROLLOUT_CONVERSATIONS_TABLE, _COUNT_COLUMNS, _conversation_counts, previous
+                view, ROLLOUT_CONVERSATIONS_TABLE, _COUNT_COLUMNS, _conversation_counts, previous, attempt_id=attempt_id
             ),
         }
         self.directory = TemporaryDirectory(prefix="hublot-rollouts-")
@@ -571,7 +584,7 @@ class RolloutSummary:
                     return future, False
             if len(self._searches) >= SEARCH_COUNT:
                 self._searches.popitem(last=False)
-            future = executor.submit(_find_rollout_matches, self.view, term)
+            future = executor.submit(_find_rollout_matches, self.view, term, self.attempt_id)
             self._searches[term] = future
             return future, True
 

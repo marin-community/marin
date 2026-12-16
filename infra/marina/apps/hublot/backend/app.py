@@ -124,11 +124,28 @@ class TelemetryRead:
 
 @dataclass(frozen=True)
 class RunArchive:
-    """A rollout archive and the execution that wrote it."""
+    """The archive owned by a sidecar's Iris task."""
 
-    execution_uid: str
-    job: str
+    execution: Execution
     root: StoragePath
+    available_at_ms: int
+    run_id: str | None = None
+    attempt_id: str | None = None
+
+    def match(self, run: str) -> "RunMatch":
+        execution = self.execution
+        if run not in (execution.uid, execution.job, execution.link_id, self.run_id):
+            raise RunError(404, f"This Hublot serves rollouts only for {execution.uid} of {execution.job}.")
+        return RunMatch(
+            execution.cluster,
+            execution.uid,
+            execution.job,
+            self.run_id,
+            self.available_at_ms,
+            int(time.time() * 1000),
+            None,
+            None,
+        )
 
 
 @dataclass(frozen=True)
@@ -216,11 +233,15 @@ def _rollout_lookup(
     return rollouts.RunLookup(_validated_run_lookup(run), date, commit_id)
 
 
-def _metrics_scope(run: str, start: str | None, end: str | None, card: str | None) -> tuple[Execution, Window]:
+def _metrics_scope(
+    run: str, start: str | None, end: str | None, card: str | None, run_archive: RunArchive | None
+) -> tuple[Execution, Window]:
     execution = Execution.from_link_id(_validated_run_lookup(run))
     visible = _requested_window(start, end)
     if execution is None or visible is None:
         raise RunError(400, "Open a run before loading its metrics.")
+    if run_archive is not None and execution != run_archive.execution:
+        raise RunError(404, "This Hublot serves metrics only for its own Iris execution.")
     if card is not None and card not in DETAIL_NAMES:
         raise RunError(400, "Unknown metrics card.")
     return execution, visible
@@ -434,10 +455,7 @@ def _read_driver(
     return driver_facts(rows)
 
 
-def _run_metadata(
-    read: ReadRows, run: str, search: Window, date_hint: str | None, after_seq: int, overview: bool
-) -> dict[str, Any]:
-    resolved = _resolve_execution(read, run, search, date_hint, after_seq)
+def _run_metadata(resolved: RunMatch, read: ReadRows | None = None) -> dict[str, Any]:
     execution = resolved.execution
     start, end = resolved.start_ms, resolved.end_ms
     first = start if start is not None else resolved.first_ms
@@ -447,7 +465,7 @@ def _run_metadata(
     earliest = max(first, newest - MAX_OVERVIEW_MS)
     visible = Window(earliest, max(newest, earliest + MIN_WINDOW_MS))
     activity = None
-    if overview and end is None:
+    if read is not None and end is None:
         now = int(time.time() * 1000)
         recent = Window(now - 5 * MINUTE_MS, now)
         try:
@@ -720,23 +738,32 @@ def hublot_api(
         run: str = "", date: str | None = None, after_seq: int = Query(0, ge=MIN_SEQ, le=MAX_SEQ), overview: bool = False
     ) -> JSONResponse:
         run = _validated_run_lookup(run)
+        if run_archive is not None:
+            match = run_archive.match(run)
+            if not overview:
+                return JSONResponse(_run_metadata(match), headers=NO_STORE)
+            try:
+                with finelog_reader() as read:
+                    window = Window(match.first_ms, match.last_ms + 1)
+                    [match] = _matches_with_activity(read, run, window, [match], after_seq)
+                    return JSONResponse(_run_metadata(match, read), headers=NO_STORE)
+            except RunError:
+                # The sidecar can still open its own archive while Finelog is unavailable.
+                return JSONResponse({**_run_metadata(match), "activity": {"unavailable": True}}, headers=NO_STORE)
         search = _search_window(date)
         with finelog_reader() as read:
-            return JSONResponse(_run_metadata(read, run, search, date, after_seq, overview), headers=NO_STORE)
+            match = _resolve_execution(read, run, search, date, after_seq)
+            return JSONResponse(_run_metadata(match, read if overview else None), headers=NO_STORE)
 
     def resolve_archive_view(lookup: rollouts.RunLookup) -> ReadView | None:
         run, date, commit_id = lookup
+        if run_archive is not None:
+            run_archive.match(run)
+            return archive.open_archive(run_archive.root, commit_id=commit_id)
         with finelog_reader() as read:
             match = _resolve_execution(read, run, _search_window(date), date)
-        if run_archive is None:
-            with finelog_reader() as read:
-                root = _rollout_archive_path(read, match, int(time.time() * 1000))
-        elif (match.execution_uid, match.job_id) == (run_archive.execution_uid, run_archive.job):
-            root = run_archive.root
-        else:
-            raise RunError(
-                404, f"This Hublot serves rollouts only for {run_archive.execution_uid} of {run_archive.job}."
-            )
+        with finelog_reader() as read:
+            root = _rollout_archive_path(read, match, int(time.time() * 1000))
         return archive.open_archive(root, commit_id=commit_id) if root is not None else None
 
     def prepare_rollouts(lookup: rollouts.RunLookup, known_commit: str | None) -> rollouts.RolloutSummary | JSONResponse:
@@ -750,7 +777,8 @@ def hublot_api(
                     )
                     if view is previous.view:
                         return previous
-                return rollouts.RolloutSummary(view, previous) if view is not None else None
+                attempt_id = run_archive.attempt_id if run_archive is not None else None
+                return rollouts.RolloutSummary(view, previous, attempt_id=attempt_id) if view is not None else None
 
         pending, selected = indexes.start(lookup, build)
         # Keep CPU available to the index builder on request-billed Marina instances.
@@ -832,6 +860,8 @@ def hublot_api(
         attempt: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
         rollout: str = Query(min_length=1, max_length=MAX_ROLLOUT_ID_LENGTH),
     ) -> JSONResponse:
+        if run_archive is not None and run_archive.attempt_id not in (None, attempt):
+            raise RunError(404, "This rollout was not found in the selected archive.")
         with _archive_errors():
             view = indexes.prepared_view(lookup)
             if view is None:
@@ -869,7 +899,7 @@ def hublot_api(
         view: Literal["overview", "phases"] = "overview",
         phase_cursor: str | None = None,
     ) -> JSONResponse:
-        execution, visible = _metrics_scope(run, start, end, card)
+        execution, visible = _metrics_scope(run, start, end, card, run_archive)
         if since is not None and not visible.start <= since < visible.end:
             raise RunError(400, "Refresh from inside the selected window.")
         with finelog_reader(background=background) as read:
@@ -895,7 +925,7 @@ def hublot_api(
         card: str = "",
         until: str = "",
     ) -> JSONResponse:
-        execution, visible = _metrics_scope(run, start, end, card)
+        execution, visible = _metrics_scope(run, start, end, card, run_archive)
         if card in (ROLLOUT_CARD, DISPATCH_DETAIL_CARD):
             raise RunError(400, "Load rollout metrics through the window endpoint.")
         times = until.split(",")

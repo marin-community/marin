@@ -332,6 +332,7 @@ def inference_config_for_model(
     instances: int | None = None,
     broker: BrokerConfig | None = None,
     request_timeout_seconds: float | None = None,
+    secret_refs: tuple[str, ...] = (),
 ) -> RemoteInferenceConfig:
     """Lower one model and selected accelerator into remote inference configuration."""
     if request_timeout_seconds is None:
@@ -391,10 +392,11 @@ def inference_config_for_model(
             environment = create_environment(
                 setup_scripts=[default_setup_script(packages=["marin-core"])],
                 env_vars={**worker_env, **vllm_environment_variables},
+                secret_refs=list(secret_refs),
             )
         else:
             engine = LevanterEngineConfig()
-            environment = create_environment(extras=["gpu"], env_vars=worker_env)
+            environment = create_environment(extras=["gpu"], env_vars=worker_env, secret_refs=list(secret_refs))
     else:
         if accelerator.tpu_type is None:
             raise ValueError("TPU accelerator choice requires tpu_type")
@@ -407,10 +409,10 @@ def inference_config_for_model(
         )
         if serve.backend is ServeBackend.VLLM:
             engine = _vllm_engine_config(serve, accelerator.platform, extra_args)
-            environment = create_environment(extras=["tpu"], env_vars=worker_env)
+            environment = create_environment(extras=["tpu"], env_vars=worker_env, secret_refs=list(secret_refs))
         else:
             engine = LevanterEngineConfig()
-            environment = create_environment(extras=["tpu"], env_vars=worker_env)
+            environment = create_environment(extras=["tpu"], env_vars=worker_env, secret_refs=list(secret_refs))
 
     return RemoteInferenceConfig(
         model=ServedModelConfig(

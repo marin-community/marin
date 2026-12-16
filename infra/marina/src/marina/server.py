@@ -18,6 +18,7 @@ admits only GET and HEAD routes for applets whose stored mode is public, includi
 the named hosts it is configured to resolve.
 """
 
+import gzip
 import html
 import mimetypes
 import os
@@ -77,6 +78,7 @@ from marina.applets import (
 from marina.auth import build_policy, identity_for
 from marina.db import DatabaseSpec, database_from_env
 from marina.host_bindings import normalize_hostname
+from marina.http_encoding import API_GZIP_MIN_BYTES, accepts_encoding
 from marina.mcp import marina_mcp
 from marina.runtime import RuntimeConfig, load_runtime_config
 
@@ -361,22 +363,6 @@ def applet_directory(
     ]
 
 
-def accepts_encoding(header: str, encoding: str) -> bool:
-    """Whether an HTTP Accept-Encoding value permits one named encoding."""
-    qualities: dict[str, float] = {}
-    for item in header.split(","):
-        name, *parameters = item.split(";")
-        name = name.strip().lower()
-        if name not in {encoding.lower(), "*"}:
-            continue
-        quality = next((value for value in parameters if value.strip().lower().startswith("q=")), "q=1")
-        try:
-            qualities[name] = float(quality.split("=", 1)[1])
-        except ValueError:
-            qualities[name] = 0
-    return qualities.get(encoding.lower(), qualities.get("*", 0)) > 0
-
-
 def index_fallback(accept: str) -> IndexFallback:
     accepted = {item.split(";", 1)[0].strip().lower() for item in accept.split(",")}
     if "text/html" in accepted:
@@ -647,20 +633,36 @@ async def call_applet_api(app: ASGIApp, request: Request, path: str) -> Response
         for name, value in request.headers.items()
         if name.lower() not in {"content-length", "host", "transfer-encoding"}
     }
+    headers.setdefault("accept-encoding", "identity")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://applet") as client:
-        response = await client.request(
+        async with client.stream(
             request.method,
             f"/{path}",
             params=request.query_params,
             headers=headers,
             content=await request.body(),
-        )
+        ) as response:
+            body = b"".join([chunk async for chunk in response.aiter_raw()])
     forwarded = {
         name: value
         for name, value in response.headers.items()
-        if name.lower() not in {"content-length", "content-encoding", "transfer-encoding", "connection"}
+        if name not in {"content-length", "transfer-encoding", "connection"}
     }
-    return Response(response.content, status_code=response.status_code, headers=forwarded)
+    cache_directives = {value.strip().lower() for value in forwarded.get("cache-control", "").split(",")}
+    can_transform = (
+        response.status_code != 206
+        and not {"content-range", "content-encoding", "content-digest", "repr-digest", "content-md5"} & forwarded.keys()
+        and ("etag" not in forwarded or forwarded["etag"].startswith("W/"))
+        and "no-transform" not in cache_directives
+    )
+    if can_transform and (len(body) > API_GZIP_MIN_BYTES or response.status_code == 304):
+        vary = forwarded.get("vary", "")
+        if not {"accept-encoding", "*"}.intersection(value.strip().lower() for value in vary.split(",")):
+            forwarded["vary"] = ", ".join(filter(None, (vary, "Accept-Encoding")))
+        if len(body) > API_GZIP_MIN_BYTES and accepts_encoding(headers["accept-encoding"], "gzip"):
+            body = await run_in_threadpool(gzip.compress, body, compresslevel=6, mtime=0)
+            forwarded["content-encoding"] = "gzip"
+    return Response(body, status_code=response.status_code, headers=forwarded)
 
 
 async def uploaded_applet_package(request: Request) -> AppletPackage:

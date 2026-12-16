@@ -22,7 +22,7 @@ import draccus
 from huggingface_hub import CommitInfo, CommitOperationAdd, HfApi, RepoFile, hf_hub_download, snapshot_download
 from huggingface_hub.errors import HfHubHTTPError
 from levanter.compat.hf_export import HFShardRecord
-from levanter.compat.hf_generation_config import export_generation_config, write_generation_config
+from levanter.compat.hf_generation_config import GENERATION_CONFIG_FILENAME, export_generation_config
 from levanter.tokenizers import load_tokenizer
 from marin.inference.generation_config import MARIN_GENERATION_CONFIG_DEFAULTS
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -38,7 +38,6 @@ from experiments.grug.moe_hero_ep.ops.export_metadata import (
     MANIFEST_FILENAME,
     artifact_config,
     bf16_hf_config,
-    export_identity,
 )
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
 
@@ -283,12 +282,9 @@ def _upload_plan(config: UploadConfig) -> _UploadPlan:
     manifest = json.loads((root / MANIFEST_FILENAME).read_text())
     request = manifest["request"]
     version = request["export_version"]
-    if version == 2:
-        expected_config = export_identity(draccus.encode(config.export))
-    elif version == EXPORT_VERSION:
-        expected_config = artifact_config(draccus.encode(config.export))
-    else:
+    if version != EXPORT_VERSION:
         raise ValueError(f"Unsupported export request version: {version}")
+    expected_config = artifact_config(draccus.encode(config.export))
     if request["config"] != expected_config:
         raise ValueError("Completed export differs from the pinned export configuration")
     expected_hf_config = bf16_hf_config(config.export.model)
@@ -299,6 +295,9 @@ def _upload_plan(config: UploadConfig) -> _UploadPlan:
     config_text = (root / "config.json").read_text()
     if json.loads(config_text) != request["hf_config"]:
         raise ValueError("Export HF configuration differs from its request")
+    generation_text = (root / GENERATION_CONFIG_FILENAME).read_text()
+    if json.loads(generation_text) != request["config"]["generation_config"]:
+        raise ValueError("Export generation configuration differs from its request")
     index_text = (root / INDEX_FILENAME).read_text()
     index = json.loads(index_text)
     if index["metadata"]["total_size"] != config.expected_payload_bytes:
@@ -428,8 +427,8 @@ def _commit_shards(
         (scratch / record.filename).unlink()
 
 
-def write_tokenizer_metadata(metadata: Path, *, repo_id: str, revision: str, token: str | None = None) -> None:
-    """Write the pinned tokenizer files and generation settings for a Hero export."""
+def write_tokenizer_metadata(metadata: Path, *, repo_id: str, revision: str, token: str | None = None) -> dict:
+    """Write the pinned tokenizer files and return the generation settings they imply for a Hero export."""
     snapshot_download(
         repo_id,
         revision=revision,
@@ -438,13 +437,10 @@ def write_tokenizer_metadata(metadata: Path, *, repo_id: str, revision: str, tok
         allow_patterns=["tokenizer*", "special_tokens_map.json", "added_tokens.json", "chat_template*"],
     )
     tokenizer = load_tokenizer(str(metadata))
-    write_generation_config(
-        str(metadata),
-        export_generation_config(
-            tokenizer,
-            chat_template=tokenizer.chat_template,
-            sampling_defaults=MARIN_GENERATION_CONFIG_DEFAULTS,
-        ),
+    return export_generation_config(
+        tokenizer,
+        chat_template=tokenizer.chat_template,
+        sampling_defaults=MARIN_GENERATION_CONFIG_DEFAULTS,
     )
 
 
@@ -479,7 +475,12 @@ def _complete_upload(
     _status(config, "finalizing", verified_shards=len(records))
     metadata = scratch / "metadata"
     metadata.mkdir()
-    write_tokenizer_metadata(metadata, repo_id=config.tokenizer, revision=config.tokenizer_revision, token=api.token)
+    generation_config = write_tokenizer_metadata(
+        metadata, repo_id=config.tokenizer, revision=config.tokenizer_revision, token=api.token
+    )
+    if generation_config != plan.manifest["request"]["config"]["generation_config"]:
+        raise ValueError("Pinned tokenizer generation settings differ from the export request")
+    (metadata / GENERATION_CONFIG_FILENAME).write_bytes((plan.root / GENERATION_CONFIG_FILENAME).read_bytes())
     (metadata / "README.md").write_bytes(card)
     (metadata / "LICENSE").write_bytes(license_text)
     (metadata / "config.json").write_text(config_text)

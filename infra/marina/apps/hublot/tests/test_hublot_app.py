@@ -7,7 +7,6 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from threading import Event
 from time import time
@@ -374,7 +373,9 @@ def test_live_poll_finds_late_trials_without_advancing_the_clock(api: TestClient
     assert api.get("/window", params=params).json()["rows"][1:] == tail
 
 
-def test_latest_worker_snapshot_separates_idle_incomplete_and_unknown(api: TestClient, telemetry: Table) -> None:
+def test_latest_worker_snapshot_separates_idle_incomplete_and_unknown(
+    api: TestClient, telemetry: Table, finelog_url: str
+) -> None:
     uid = "iris:collecting"
     run = {"run": f"fixture@{uid}@{JOB}", "overview": True}
     stamp = int(time() * 1000) - 20_000
@@ -388,12 +389,21 @@ def test_latest_worker_snapshot_separates_idle_incomplete_and_unknown(api: TestC
         assert result["latest_ms"] == stamp
         return result["activity"]
 
-    assert sample(1, 2, '{"shell":[12,39000]}') == {
+    active = sample(1, 2, '{"shell":[12,39000]}')
+    assert active == {
         "workers": 2,
         "reporting": 2,
         "timestamp_ms": stamp + 1,
         "families": [{"family": "shell", "count": 12, "oldest_ms": 39000}],
     }
+    owned = app.RunArchive(queries.Execution("fixture", uid, JOB), StoragePath(ARCHIVE), stamp)
+    sidecar = app.hublot_api(lambda _: LogClient.connect(finelog_url), finelog_key=finelog_url, run_archive=owned)
+    with TestClient(sidecar) as client:
+        opened = client.get("/run", params=run).json()
+        assert opened["activity"] == active and opened["appended"] == 1
+        poll = client.get("/run", params={**run, "after_seq": opened["cursor"]}).json()
+        assert poll["appended"] == 0
+
     idle = sample(3, 2, "{}")
     assert idle is not None and idle["families"] == []
     assert sample(2, 2, '{"shell":[1,40000]}') == idle
@@ -550,34 +560,24 @@ def test_rollouts_without_catalog_or_startup_record_are_unavailable(api: TestCli
     assert rollout_page(api)["state"] == "absent"
 
 
-def test_run_archive_serves_only_its_own_execution(
-    telemetry: Table, finelog_url: str, archive_storage: SimulatedS3, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_archive_serves_only_its_own_execution_without_finelog(archive_storage: SimulatedS3) -> None:
     other = "iris:other-execution"
-    telemetry.write(
-        [
-            Telemetry(
-                START,
-                "lifecycle",
-                '{"role":"controller"}',
-                '{"state":"started"}',
-                execution_uid=other,
-                run_id="other-run",
-            ),
-        ]
-    )
-    assert telemetry.flush(timeout=5) is not None
-    monkeypatch.setattr(queries, "PAGE_ROWS", 2)
-    owned = app.RunArchive("iris:fixture", JOB, StoragePath(ARCHIVE))
-    sidecar = app.hublot_api(partial(app._connect, finelog_url), finelog_key=finelog_url, run_archive=owned)
+    execution = queries.Execution("fixture", "iris:fixture", JOB)
+    owned = app.RunArchive(execution, StoragePath(ARCHIVE), RUN_END, attempt_id="train")
+    sidecar = app.hublot_api(lambda _: LogClient.connect("http://127.0.0.1:1"), finelog_key="sidecar", run_archive=owned)
 
     with TestClient(sidecar) as client:
-        assert rollout_page(client)["total"] == 28
+        assert client.get("/run", params={"run": JOB}).json()["run"]["id"] == execution.link_id
+        assert rollout_page(client)["total"] == 27
+        assert client.get("/rollout", params={"run": JOB, "attempt": "eval", "rollout": "shared"}).status_code == 404
         assert client.get("/rollouts", params={"run": other}).status_code == 404
         assert client.get("/rollouts", params={"run": f"fixture@{other}@{JOB}"}).status_code == 404
         assert client.get("/rollouts", params={"run": "other-run"}).status_code == 404
         detail = client.get("/rollout", params={"run": other, "attempt": "train", "rollout": "rollout-1"})
         assert detail.status_code == 404
+        foreign = {"run": f"fixture@{other}@{JOB}", "from": str(RUN_END - 10000), "to": str(RUN_END)}
+        for route in ("/window", "/samples"):
+            assert client.get(route, params=foreign).status_code == 404
 
 
 def test_rollout_detail_uses_the_snapshot_shown_in_the_table(
@@ -608,10 +608,10 @@ def test_rollout_search_starts_on_demand_and_leaves_the_table_ready(
     release = Event()
     find_matches = rollouts._find_rollout_matches
 
-    def delayed_search(view: ReadView, term: str) -> tuple[rollouts.SearchHit, ...]:
+    def delayed_search(view: ReadView, term: str, attempt_id: str | None) -> tuple[rollouts.SearchHit, ...]:
         started.set()
         assert release.wait(timeout=10)
-        return find_matches(view, term)
+        return find_matches(view, term, attempt_id)
 
     monkeypatch.setattr(rollouts, "_find_rollout_matches", delayed_search)
     assert rollout_page(api)["total"] == 28
