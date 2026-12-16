@@ -499,7 +499,6 @@ def test_build_image_local_warns_and_excludes_uncommitted_tracked_changes(
         check=True,
     ).stdout.strip()
 
-    # Modify a tracked file without committing.
     (repo_root / "config" / "cluster.yaml").write_text("name: uncommitted-edit\n")
 
     monkeypatch.setattr(image_build, "find_marin_root", lambda: repo_root)
