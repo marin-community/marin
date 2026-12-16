@@ -65,18 +65,10 @@ def _statement_matches(
     cw_principal = statement["Principal"]["CW"]
     if not _matches_any(cw_principal, principal):
         return False
-    if "Action" in statement:
-        if not _matches_any(statement["Action"], action):
-            return False
-    elif "NotAction" in statement:
-        if _matches_any(statement["NotAction"], action):
-            return False
-    if "Resource" in statement:
-        if not _matches_any(statement["Resource"], resource):
-            return False
-    elif "NotResource" in statement:
-        if _matches_any(statement["NotResource"], resource):
-            return False
+    if not _matches_any(statement["Action"], action):
+        return False
+    if not _matches_any(statement["Resource"], resource):
+        return False
     for operator, conditions in statement.get("Condition", {}).items():
         if operator == "StringEquals":
             for key, expected in conditions.items():

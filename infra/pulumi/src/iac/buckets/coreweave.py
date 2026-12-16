@@ -13,8 +13,9 @@ from rigging.filesystem.cluster_config import DataConfig, StoreType
 
 from iac.buckets.lifecycle import expiration_rules
 
+PRIMARY_EAST_BUCKET = "marin-us-east-02a"
 HERO_CHECKPOINT_PREFIX = "marin/grug/hero-"
-PROTECTED_HERO_BUCKET = "marin-us-east-02a"
+PROTECTED_HERO_BUCKET = PRIMARY_EAST_BUCKET
 CHECKPOINT_DELETE_ACTIONS = ("s3:DeleteObject", "s3:DeleteObjectVersion")
 COREWEAVE_ORGANIZATION_ID = "208261"
 COREWEAVE_MULTIPART_ABORT_RULE_ID = "marin-abort-incomplete-mpu"
@@ -40,31 +41,27 @@ class OpsPrefixRule:
     allowed_oidc_roles: tuple[str, ...]
 
 
+IRIS_STATE_OPS_PREFIX_RULE = OpsPrefixRule(
+    "DenyNonIrisOidcControllerState",
+    "iris/*/state/*",
+    ("cw-iris-hub", "cw-iris-spoke", CW_OPERATOR_OIDC_ROLE),
+)
+
 OPS_PREFIX_RULES_BY_BUCKET: dict[str, tuple[OpsPrefixRule, ...]] = {
-    "marin-us-east-02a": (
+    PRIMARY_EAST_BUCKET: (
         OpsPrefixRule(
             "DenyNonBackupOidcOpenBaoSnapshots",
             "openbao-snapshots/*",
             ("cw-openbao-backup", CW_OPERATOR_OIDC_ROLE),
         ),
-        OpsPrefixRule(
-            "DenyNonIrisOidcControllerState",
-            "iris/*/state/*",
-            ("cw-iris-hub", "cw-iris-spoke", CW_OPERATOR_OIDC_ROLE),
-        ),
+        IRIS_STATE_OPS_PREFIX_RULE,
         OpsPrefixRule(
             "DenyNonFinelogOidcArchives",
             "finelog/*",
             ("cw-finelog-hub", "cw-finelog-spoke", CW_OPERATOR_OIDC_ROLE),
         ),
     ),
-    "marin-us-west-04a": (
-        OpsPrefixRule(
-            "DenyNonIrisOidcControllerState",
-            "iris/*/state/*",
-            ("cw-iris-hub", "cw-iris-spoke", CW_OPERATOR_OIDC_ROLE),
-        ),
-    ),
+    "marin-us-west-04a": (IRIS_STATE_OPS_PREFIX_RULE,),
 }
 
 # Marin Belay's dedicated CoreWeave user. Iris attaches the submitter's keys to every CoreWeave job, so this
@@ -75,7 +72,7 @@ OPS_PREFIX_RULES_BY_BUCKET: dict[str, tuple[OpsPrefixRule, ...]] = {
 BELAY_USER_ID = "unAfPLe6TaiRmJsewaUog"
 BELAY_PRINCIPAL = f"coreweave/{BELAY_USER_ID}"
 BELAY_BUCKET_POLICY_PRINCIPAL = f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID}:coreweave/{BELAY_USER_ID}"
-BELAY_BUCKET = "marin-us-east-02a"
+BELAY_BUCKET = PRIMARY_EAST_BUCKET
 BELAY_RUN_ROOT = "marin/tmp/ttl=30d/belay"
 BELAY_RUN_PREFIX = f"{BELAY_BUCKET}/{BELAY_RUN_ROOT}/*"
 BELAY_WRITE_ACTIONS = (
