@@ -2779,7 +2779,9 @@ def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
         status=HTTPStatus.BAD_REQUEST,
         reason=HTTPStatus.BAD_REQUEST.phrase,
         data=b'{"message": "invalid request: https://user:token@proxy.example/"}',
-        headers=CIMultiDictProxy(CIMultiDict({"Content-Type": "application/json", "X-Request-Id": "req-7f3a"})),
+        headers=CIMultiDictProxy(
+            CIMultiDict({"Content-Type": "application/json", "X-Amz-Cf-Id": "RXAQv1E84dI0_3jiUm9j90Rov=="})
+        ),
     )
     provider_error = _sdk_error(ToolboxApiException(http_resp=response))
 
@@ -2806,7 +2808,7 @@ def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
     assert diagnostics == {
         "provider_sdk_call": "unknown",
         "provider_status_code": 400,
-        "provider_request_id": "req-7f3a",
+        "provider_request_id": "RXAQv1E84dI0_3jiUm9j90Rov==",
         "provider_operation": "run",
         "sandbox_id": "sandbox-1",
         "sandbox_state": "started",

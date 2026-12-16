@@ -46,6 +46,7 @@ from rigging.task_errors import RetryDisposition
 from rigging.timing import ExponentialBackoff
 
 from shellbox.backends.daytona.errors import (
+    DAYTONA_CREATE_OPERATION,
     DAYTONA_DELETE_OPERATION,
     daytona_error_identity,
     daytona_operation_failure,
@@ -216,7 +217,10 @@ async def _create_sandbox(
             await sleep(delay)
         except (DaytonaConnectionError, DaytonaTimeoutError) as error:
             # A connection that cannot succeed, such as one whose TLS certificate fails verification, is permanent.
-            if daytona_error_identity(error, operation="create").retry_disposition is RetryDisposition.PERMANENT:
+            if (
+                daytona_error_identity(error, operation=DAYTONA_CREATE_OPERATION).retry_disposition
+                is RetryDisposition.PERMANENT
+            ):
                 raise
             await retry_or_raise(error, "Lost the connection to Daytona creating")
         except DaytonaError as error:
@@ -1087,7 +1091,7 @@ class DaytonaMachineFactory(MachineFactory):
             backend=self.backend,
         )
 
-    @machine_errors("create")
+    @machine_errors(DAYTONA_CREATE_OPERATION)
     async def create(self, spec: MachineSpec) -> DaytonaMachine:
         started = time.monotonic()
         network = self._network_parameters(spec)
@@ -1125,7 +1129,7 @@ class DaytonaMachineFactory(MachineFactory):
                     provider_error = error if isinstance(error, DaytonaError) else error.__cause__
                     if isinstance(provider_error, DaytonaError):
                         failure = daytona_operation_failure(
-                            provider_error, operation="create", elapsed=time.monotonic() - started
+                            provider_error, operation=DAYTONA_CREATE_OPERATION, elapsed=time.monotonic() - started
                         )
                         if failure.retry_disposition is RetryDisposition.TRANSIENT:
                             raise MachineStartupRefused("Daytona sandbox creation failed", failure=failure) from error

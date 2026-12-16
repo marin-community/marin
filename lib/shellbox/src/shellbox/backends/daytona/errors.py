@@ -15,6 +15,7 @@ from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_ident
 from shellbox.machine import MachineOperationFailed
 from shellbox.task_errors import ERROR_CATEGORIES
 
+DAYTONA_CREATE_OPERATION = "create"
 DAYTONA_DELETE_OPERATION = "delete"
 
 
@@ -94,11 +95,12 @@ DAYTONA_RATE_LIMIT_HEADERS = frozenset(
 ) | {"retry-after"}
 
 
-DAYTONA_REQUEST_ID_HEADERS = ("x-request-id", "cf-ray")
-"""Response headers that identify a request to Daytona or its Cloudflare edge, in order of preference."""
+DAYTONA_REQUEST_ID_HEADERS = ("x-request-id", "x-amz-cf-id")
+"""Response headers that identify a request, in order of preference. Daytona's API answers through CloudFront,
+which sets ``x-amz-cf-id``; the toolbox proxy sets neither."""
 
 _ERROR_CODE_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
-_REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+_REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:=-]{1,128}")
 
 
 class DaytonaErrorDiagnostics(TypedDict):
