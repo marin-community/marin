@@ -23,7 +23,6 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
-from types import TracebackType
 
 from daytona import (
     AsyncDaytona,
@@ -1118,12 +1117,7 @@ class DaytonaMachineFactory(MachineFactory):
                         image=daytona_image(request.source), resources=request.resources, **sandbox_fields
                     )
 
-                async def delete_on_exit(
-                    _type: type[BaseException] | None, error: BaseException | None, _traceback: TracebackType | None
-                ) -> None:
-                    await _delete_named_sandbox(client, name, failure=error)
-
-                lifetime.push_async_exit(delete_on_exit)
+                lifetime.push_async_exit(lambda _type, error, _tb: _delete_named_sandbox(client, name, failure=error))
                 try:
                     sandbox = await _create_sandbox(client, params, timeout=timeout)
                 except (ConnectionError, DaytonaError) as error:
