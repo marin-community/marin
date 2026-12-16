@@ -425,9 +425,7 @@ _BAKE_PINS = MappingProxyType(
         "pyyaml": "pyyaml==6.0.2",
     }
 )
-"""Pins the bake applies to unpinned pip packages it installs at build time.
-
-apt packages stay unpinned: the digest-pinned base fixes their repository state."""
+"""Pins for grader pip dependencies. Apt packages use the base's configured repositories."""
 
 
 VERIFIER_DEP_DOCKERFILE = "Dockerfile"

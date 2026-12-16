@@ -43,7 +43,11 @@ from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, content_version, publish_once
 from experiments.post_training.task_curation.selection import TRAIN_FILENAME
+from experiments.post_training.task_sets import TASK_SETS_DIRECTORY
 from experiments.post_training.task_sets.lock import lock_task_set
+
+CALIBFORGE_DROP_PREFIX = "big-mochi-drops-calibforge"
+BIG_MOCHI_RECIPES = ("big-mochi", "big-mochi-pilot")
 
 CONTRACT_DROPS = {
     "contrastive_solver/software-engineering_20260513_204848_012": (
@@ -292,10 +296,10 @@ def build(release: Path, output: Path) -> None:
 
 def apply(drops_uri: str, drops_version: str, dropped: int, definition_directory: Path) -> None:
     """Point both Big Mochi definitions at the new drop list and set the full-recipe limit."""
-    for name in ("big-mochi", "big-mochi-pilot"):
+    for name in BIG_MOCHI_RECIPES:
         path = definition_directory / f"{name}.json"
         document = json.loads(path.read_text())
-        kept = [item for item in document["exclusions"] if "big-mochi-drops-calibforge" not in item["uri"]]
+        kept = [item for item in document["exclusions"] if CALIBFORGE_DROP_PREFIX not in item["uri"]]
         kept.append({"format": "task_spec", "rows": dropped, "uri": drops_uri, "version": drops_version})
         document["exclusions"] = kept
         if name == "big-mochi":
@@ -355,7 +359,7 @@ def _publish_drops(repo: str, revision: str, day: date) -> PublishedDrops:
     contents = path.read_bytes()
     digest = hashlib.sha256(contents).hexdigest()
     version = content_version({"sha256": digest}, day)
-    root = StoragePath(CANONICAL_ARTIFACT_ROOT) / "rl-data" / "inputs" / "big-mochi-drops-calibforge" / version
+    root = StoragePath(CANONICAL_ARTIFACT_ROOT) / "rl-data" / "inputs" / CALIBFORGE_DROP_PREFIX / version
     publish_once(root, {path.name: contents})
     drops_uri = str(root / path.name)
     print(f"drop list: {drops_uri} rows={dropped_rows} sha256={digest}")
@@ -373,6 +377,12 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
     selection panel builds and the receipt; the released rows come from Hugging Face
     under the ambient ``HF_TOKEN``.
     """
+    release_uri = f"hf://datasets/{repo}@{revision}/tasks.parquet"
+    for name in BIG_MOCHI_RECIPES:
+        document = json.loads((definitions / f"{name}.json").read_text())
+        release = next(item for item in document["released"] if item["family"] == "calibforge")
+        if release["uri"] != release_uri:
+            raise ValueError(f"{name} pins {release['uri']} but relock requested {release_uri}")
     day = datetime.now(UTC).date()
     drops = _publish_drops(repo, revision, day)
     apply(drops.uri, drops.version, drops.rows, definitions)
@@ -382,7 +392,7 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
         attempts += 1
         assert attempts <= 2, "the shortfall retry must converge in one pass"
         try:
-            for name in ("big-mochi", "big-mochi-pilot"):
+            for name in BIG_MOCHI_RECIPES:
                 lock = lock_task_set(name, (), directory=definitions, artifact_root=CANONICAL_ARTIFACT_ROOT, day=day)
                 built[name] = lock.model_dump(mode="json", exclude_defaults=True)
                 (StoragePath(job_root) / f"{name}.lock.json").write_text(
@@ -395,7 +405,7 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
             # family quota cannot be derived from the release alone: set it to the
             # measured eligible count and rebuild once.
             shortfall = re.search(r"Selection shortfall for (\w+): requested \d+, eligible (\d+)", str(error))
-            if shortfall is None or shortfall.group(1) != "calibforge":
+            if name != "big-mochi" or shortfall is None or shortfall.group(1) != "calibforge":
                 raise
             family, eligible = shortfall.group(1), int(shortfall.group(2))
             print(f"shortfall: {family} eligible {eligible}; setting the full recipe's quota and rebuilding once")
@@ -429,7 +439,7 @@ def main() -> None:
     apply_parser.add_argument("--drops-uri", required=True)
     apply_parser.add_argument("--drops-version", required=True)
     apply_parser.add_argument("--dropped", type=int, required=True)
-    apply_parser.add_argument("--definitions", type=Path, default=Path("experiments/post_training/task_sets"))
+    apply_parser.add_argument("--definitions", type=Path, default=TASK_SETS_DIRECTORY)
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("--previous-version", required=True, help="main's lock version")
     verify_parser.add_argument("--new-version", required=True, help="the rebuilt lock version")
@@ -439,7 +449,7 @@ def main() -> None:
     relock_parser.add_argument("--revision", required=True, help="the pinned release revision")
     relock_parser.add_argument("--previous-version", required=True, help="main's big-mochi lock version")
     relock_parser.add_argument("--job-root", required=True, help="S3 prefix for the receipt and locks")
-    relock_parser.add_argument("--definitions", type=Path, default=Path("experiments/post_training/task_sets"))
+    relock_parser.add_argument("--definitions", type=Path, default=TASK_SETS_DIRECTORY)
     args = parser.parse_args()
     if args.command == "build":
         build(args.release, args.output)
