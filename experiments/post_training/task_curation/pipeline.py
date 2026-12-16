@@ -72,12 +72,7 @@ from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
 from zephyr.runners import SubprocessRunner
 
-from experiments.post_training.glm import (
-    GLM_REQUEST_ATTEMPTS,
-    GLM_REQUEST_TIMEOUT,
-    resolve_glm_base_url,
-    together_model_routes,
-)
+from experiments.post_training.glm import GLM_REQUEST_ATTEMPTS, GLM_REQUEST_TIMEOUT, resolve_glm_base_url
 from experiments.post_training.task_curation.campaign import CampaignArtifact, CampaignRuntime, PipelineResult
 from experiments.post_training.task_curation.config import InputOverrides, PipelineOptions, RecipeSettings
 from experiments.post_training.task_curation.environment import Environment, Placement, placement
@@ -453,13 +448,7 @@ def _execution_config(
         )
         config = replace(config, execution=replace(config.execution, reviewer=reviewer))
     if needs_judge:
-        # The judge connection carries the provider-name translation for the route it
-        # serves (a Together route resolves the relay-local glm-5.3 pin to its served
-        # identity); the relay resolves its own pins natively and keeps no routes.
-        config = replace(
-            config,
-            judge_connection=JudgeConnection(base_url, settings.api_key, model_routes=together_model_routes(base_url)),
-        )
+        config = replace(config, judge_connection=JudgeConnection(base_url, settings.api_key))
     return config
 
 
