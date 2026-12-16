@@ -15,12 +15,8 @@ Stage 6 controls deny machine network at grade time, and grading must work
 offline. Anything the fixed bases cannot serve is deferred with an explicit
 reason, never silently altered.
 
-On the tb2 verifier base the rebuild also shields the grader from the agent's
-accidental installs: the machine PATH drops /opt/verifier/bin and the setup
-script makes the verifier tree read-only behind a private copy of the managed
-interpreter that the agent's python3 resolves to. This closes the PATH-driven
-vector the rollouts observed; an agent running as root can still change the
-grader's interpreter.
+On the tb2 base the agent keeps the image's Python environment. The grader runs
+with its own package environment. The shared machine still permits root access.
 """
 
 import argparse
@@ -34,7 +30,7 @@ import shlex
 import tarfile
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
@@ -383,15 +379,13 @@ PRE_SOLVED = {
 """Tasks excluded because their own fixtures satisfy their verifier."""
 
 REPAIR_IMPORTER_REVISION = "6"
+TB2_IMPORTER_REVISION = "7"
 EXECUTABLE_MODE = "0755"
 TB2_VERIFIER_PYTHON = "/opt/verifier/bin/python"
 TB2_BASE = "aweaiteam/calibforge:tb2-verifier-base-v1@"
 VERIFIER_TREE = "/opt/verifier"
-MANAGED_PYTHON_ROOT = "/opt/uv/python"
-AGENT_PYTHON_ROOT = "/opt/agent-python"
-AGENT_PATH = "/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
-"""The shell PATH for tb2 tasks with /opt/verifier/bin removed, so the agent's python3,
-pip and uv resolve outside the verifier tree."""
+DISTRO_PYTHON = "/usr/bin/python3"
+_DISTRO_PYTHON_PATH = re.compile(rb"(?<![\w/.-])" + re.escape(DISTRO_PYTHON.encode()) + rb"(?:\.\d+)?(?![\w./-])")
 TEST_WRAPPER_PATH = "test.sh"
 TEST_SOURCE_PATH = "test.source.sh"
 UVX_OFFLINE = re.compile(rb"\buvx\b")
@@ -413,37 +407,6 @@ VERIFIER_STDOUT_LOG = f"{VERIFIER_LOG_DIR}/test-stdout.txt"
 VERIFIER_STDOUT_TAIL_BYTES = 12288
 UV_INSTALL_COMMAND = "curl -LsSf https://astral.sh/uv/0.9.5/install.sh | sh"
 """The astral uv bootstrap the archived graders run; it must also run at build time."""
-
-
-def isolation_setup(venv_prefix: str | None) -> tuple[str, ...]:
-    """Setup lines shielding the verifier tree from the agent on the tb2 base.
-
-    The agent's python3 is retargeted at a private copy of the verifier environment —
-    the task's dependency venv when it has one, the verifier venv otherwise — so pip
-    installs and ensurepip mutate the copy, never the interpreter or venv the grader
-    runs. chmod binds for non-root processes; the PATH change plus the copy close the
-    accidental PATH-driven vector the rollouts observed.
-    """
-    select = ()
-    if venv_prefix is not None:
-        select = (f"if [ -d {venv_prefix} ]; then", f"  copy_source={venv_prefix}", "fi")
-    return (
-        "# Shield the verifier tree and give the agent's python its own venv copy.",
-        f"if [ -d {VERIFIER_TREE} ] && [ -L /usr/local/bin/python3 ]; then",
-        f"  copy_source={VERIFIER_TREE}",
-        *select,
-        f'  cp -a "$copy_source" {AGENT_PYTHON_ROOT}',
-        "  for link in /usr/local/bin/python /usr/local/bin/python3 /usr/local/bin/python3.13; do",
-        '    if [ -L "$link" ]; then',
-        f'      ln -sf {AGENT_PYTHON_ROOT}/bin/python3 "$link"',
-        "    fi",
-        "  done",
-        # The base ships a verifier smoke helper beside the agent's tools; the agent
-        # has no use for it.
-        "  rm -f /usr/local/bin/tb2-verifier-smoke",
-        f"  chmod -R a-w {VERIFIER_TREE} {VERIFIER_DEPS_ROOT} {MANAGED_PYTHON_ROOT}",
-        "fi",
-    )
 
 
 _BAKE_NUMPY = "numpy==2.2.6"
@@ -495,7 +458,9 @@ class GradeTimeNeeds:
     """Packages the graders' flags imply (the CTRF plugin behind ``--ctrf``) that no
     parsed install carries."""
     targets_verifier_python: bool = False
-    """The grader resolves the tb2 verifier interpreter (its script mentions /opt/verifier)."""
+    """The grader names the tb2 verifier interpreter in its script."""
+    targets_distro_python: bool = False
+    """The grader names a distro interpreter in its script."""
 
 
 _IMPORT_PACKAGES = MappingProxyType(
@@ -641,18 +606,22 @@ def grade_time_needs(test_sh: str) -> GradeTimeNeeds:
             pip.append(statement)
         elif re.search(r"\bcurl\b|\bwget\b", statement):
             raise DeferredRebuild("requires_offline_bake_support:" + statement[:60])
-    declares_ctrf = any(
-        "pytest-json-ctrf" in command or "pytest_json_ctrf" in command or "-w pytest-json-ctrf" in command
-        for command in (*pip, *uvx)
-    )
+    declares_ctrf = any("pytest-json-ctrf" in command or "pytest_json_ctrf" in command for command in (*pip, *uvx))
     inferred: frozenset[str] = frozenset()
     if "--ctrf" in test_sh and not uvx and not declares_ctrf:
         # A grader passing --ctrf runs pytest with the CTRF plugin in the interpreter
         # its script reaches; without a uvx/uv-provided environment that is the
         # base's interpreter, so the bake must carry the plugin.
         inferred = frozenset({_BAKE_PINS["pytest-json-ctrf"]})
+    script_lines = "\n".join(line for line in test_sh.splitlines() if not line.lstrip().startswith("#"))
     return GradeTimeNeeds(
-        frozenset(apt), installs_uv, tuple(pip), tuple(uvx), frozenset(), inferred, "/opt/verifier" in test_sh
+        apt_packages=frozenset(apt),
+        installs_uv=installs_uv,
+        pip_commands=tuple(pip),
+        uvx_specs=tuple(uvx),
+        inferred_packages=inferred,
+        targets_verifier_python=VERIFIER_TREE in script_lines,
+        targets_distro_python=bool(_DISTRO_PYTHON_PATH.search(script_lines.encode())),
     )
 
 
@@ -748,11 +717,11 @@ isolation and these pins serve the build offline."""
 
 def _tb2_package_pins(packages: Iterable[str]) -> tuple[str, ...]:
     """The tb2 venv's package pins: the grader's pytest set plus torch on the CPU wheel."""
-    resolved = set(VERIFIER_VENV_PACKAGES)
+    resolved = {package.partition("==")[0]: package for package in VERIFIER_VENV_PACKAGES}
     for package in packages:
         match = re.fullmatch(r"torch==([0-9][0-9.]*)", package)
-        resolved.add(f"torch=={match.group(1)}+cpu" if match else package)
-    return tuple(sorted(resolved))
+        resolved[package.partition("==")[0]] = f"torch=={match.group(1)}+cpu" if match else package
+    return tuple(sorted(resolved.values()))
 
 
 def _tb2_install(packages: tuple[str, ...], *, python: str) -> str:
@@ -767,7 +736,7 @@ def _system_pip_install(base_ref: str, packages: tuple[str, ...]) -> str:
     --ignore-installed: the base's apt packages (pluggy, pytest) carry no pip
     RECORD on some distros, so pip's uninstall step would fail the shared build.
     """
-    installer = "pip3" if re.search(r"(ubuntu|debian)", base_ref) or base_ref.startswith(TB2_BASE) else "pip"
+    installer = "pip3" if re.search(r"(ubuntu|debian)", base_ref) else "pip"
     return f"{installer} install --no-cache-dir --break-system-packages --ignore-installed {' '.join(packages)}"
 
 
@@ -782,6 +751,7 @@ class VerifierVenv:
 
     name: str
     packages: tuple[str, ...]
+    base_python: str = TB2_VERIFIER_PYTHON
 
     @property
     def prefix(self) -> str:
@@ -797,7 +767,7 @@ class VerifierVenv:
         ``pip install .`` offline (no PEP 517 build isolation, so the seeded setuptools serves
         the build), then build tooling and the grader's package pins."""
         return (
-            f"uv venv {self.prefix} --seed"
+            f"uv venv {self.prefix} --python {self.base_python} --seed"
             f" && printf '[install]\\nno-build-isolation = true\\n' > {self.prefix}/pip.conf"
             f" && {_tb2_install((*_VENV_SEED_PACKAGES, *self.packages), python=self.python)}"
         )
@@ -813,8 +783,20 @@ def _venv_name(packages: tuple[str, ...]) -> str:
 
 
 @dataclass(frozen=True)
+class DistroPythonLayer:
+    """A task-specific distro Python and its verifier environment."""
+
+    apt_packages: frozenset[str]
+    venv: VerifierVenv
+
+    @property
+    def commands(self) -> tuple[str, ...]:
+        return (_apt_install_command(self.apt_packages | {"python3", "python3-venv"}), self.venv.install)
+
+
+@dataclass(frozen=True)
 class BaseBake:
-    """One base's shared offline bake: every task on the base runs this same image build."""
+    """A base's shared build and its task-specific image variants."""
 
     commands: tuple[str, ...]
     task_venvs: Mapping[str, VerifierVenv]
@@ -825,6 +807,8 @@ class BaseBake:
     """Warm batch → its image's install commands (base prefix plus one chained warm RUN)."""
     task_batches: Mapping[str, tuple[str, ...]] = MappingProxyType({})
     """Task id → the warm batch image it rides (absent when it rides the shared bake)."""
+    distro_layers: Mapping[str, DistroPythonLayer] = MappingProxyType({})
+    """Task id → distro Python layer for graders that select it explicitly."""
 
 
 @dataclass(frozen=True)
@@ -841,11 +825,9 @@ class VerifierBakeInput:
 
 
 def _grades_in_own_venv(task: VerifierBakeInput) -> bool:
-    """Whether the task's grader runs in its own dependency venv, not the shared interpreter."""
-    return (
-        task.base_ref.startswith(TB2_BASE)
-        and task.needs.targets_verifier_python
-        and bool(task.needs.pip_commands or task.needs.imported_packages or task.needs.inferred_packages)
+    """Whether a tb2 grader uses an explicit or PATH-resolved managed Python."""
+    return task.base_ref.startswith(TB2_BASE) and (
+        task.needs.targets_verifier_python or not task.needs.targets_distro_python
     )
 
 
@@ -865,7 +847,7 @@ def _task_grade_pins(task: VerifierBakeInput) -> dict[str, str]:
     Empty when the task grades in its own dependency venv: its pins never touch the
     shared interpreter.
     """
-    if _grades_in_own_venv(task):
+    if task.base_ref.startswith(TB2_BASE):
         return {}
     return _grader_package_pins(task)
 
@@ -883,8 +865,7 @@ class _BaseNeeds:
     uvx_apt: dict[str, set[str]] = field(default_factory=dict)
     """Task id → the task's grade-time apt needs, carried onto its batch image."""
     interpreter_packages: dict[str, str] = field(default_factory=dict)
-    system_packages: dict[str, str] = field(default_factory=dict)
-    """Grade-time pins for tb2 graders that resolve the base's distro python."""
+    distro_layers: dict[str, DistroPythonLayer] = field(default_factory=dict)
     venvs: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
     dedicated: dict[str, VerifierVenv] = field(default_factory=dict)
     """Per-task graded venvs that need their own image beside the shared bake."""
@@ -901,12 +882,20 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
     needs: dict[str, _BaseNeeds] = {}
     for task in tasks:
         base = needs.setdefault(task.base_ref, _BaseNeeds())
-        base.apt |= task.needs.apt_packages
+        shared_apt = set(task.needs.apt_packages)
+        if task.base_ref.startswith(TB2_BASE) and task.needs.targets_distro_python:
+            packages = _tb2_package_pins(_grader_package_pins(task).values())
+            base.distro_layers[task.task_id] = DistroPythonLayer(
+                frozenset(shared_apt),
+                VerifierVenv(name=f"distro-{_venv_name(packages)}", packages=packages, base_python=DISTRO_PYTHON),
+            )
+            shared_apt.clear()
+        base.apt |= shared_apt
         if task.needs.installs_uv or task.needs.uvx_specs:
             base.needs_uv = True
         if task.uvx_warm_batch:
             base.uvx_tasks[task.task_id] = task.uvx_warm_batch
-            base.uvx_apt[task.task_id] = set(task.needs.apt_packages)
+            base.uvx_apt[task.task_id] = shared_apt
         if _grades_in_own_venv(task):
             # One venv per package set, with one pin per package name. The venv is the
             # graded interpreter, so it carries only grade-time pins (the grader's
@@ -915,29 +904,17 @@ def _collect_base_needs(tasks: Iterable[VerifierBakeInput]) -> dict[str, _BaseNe
             # would poison the shared build for every task on the base, and the agent
             # can install its own packages at rollout time.
             named = _grader_package_pins(task)
-            # Packages the verifier venv itself carries add nothing: a grader whose
-            # need is already served grades in that venv, its script unmodified.
-            for package in VERIFIER_VENV_PACKAGES:
-                if named.get(package.partition("==")[0]) == package:
-                    del named[package.partition("==")[0]]
-            if not named:
-                continue
             packages = _tb2_package_pins(named.values())
             if any(package.partition("==")[0] in DEDICATED_IMAGE_PACKAGES for package in packages):
                 base.dedicated[task.task_id] = VerifierVenv(name=_venv_name(packages), packages=packages)
             else:
                 base.venvs.setdefault(tuple(sorted(set(packages))), []).append(task.task_id)
             continue
-        pins = (
-            base.system_packages
-            if (task.base_ref.startswith(TB2_BASE) and not task.needs.targets_verifier_python)
-            else base.interpreter_packages
-        )
         for name, package in _task_grade_pins(task).items():
-            known = pins.get(name)
+            known = base.interpreter_packages.get(name)
             if known is not None and known != package:
                 raise DeferredRebuild("requires_conflict_free_verifier_packages:" + name)
-            pins[name] = package
+            base.interpreter_packages[name] = package
     return needs
 
 
@@ -954,12 +931,7 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
     """One base's BaseBake: its Dockerfile RUN commands and per-task venv assignments."""
     commands: list[str] = []
     apt = set(base.apt)
-    tb2_system = base_ref.startswith(TB2_BASE) and bool(base.system_packages)
-    if tb2_system:
-        # The tb2 base ships no distro python; graders that resolve /usr/bin/python3
-        # need it (with pip) installed by the bake.
-        apt |= {"python3", "python3-pip"}
-    if base.interpreter_packages and not re.search(r"python:", base_ref) and not base_ref.startswith(TB2_BASE):
+    if base.interpreter_packages and not re.search(r"python:", base_ref):
         apt.add("python3-pip")
     if apt or base.needs_uv:
         commands.append(_apt_install_command(apt))
@@ -970,14 +942,9 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
     if warms and not uvx_batches:
         # One chained RUN: hardlinks keep the interpreter stored once per image.
         commands.append(" && ".join(warms))
-    if tb2_system:
-        commands.append(_system_pip_install(base_ref, tuple(sorted(base.system_packages.values()))))
     if base.interpreter_packages:
         packages = tuple(sorted(base.interpreter_packages.values()))
-        if base_ref.startswith(TB2_BASE):
-            commands.append(_tb2_install(packages, python=TB2_VERIFIER_PYTHON))
-        else:
-            commands.append(_system_pip_install(base_ref, packages))
+        commands.append(_system_pip_install(base_ref, packages))
     task_venvs: dict[str, VerifierVenv] = {}
     for packages, task_ids in sorted(base.venvs.items()):
         venv = VerifierVenv(name=_venv_name(packages), packages=packages)
@@ -989,6 +956,7 @@ def _render_base_bake(base_ref: str, base: _BaseNeeds) -> BaseBake:
         dedicated=MappingProxyType(base.dedicated),
         uvx_batches=MappingProxyType(uvx_batches),
         task_batches=MappingProxyType(task_batches),
+        distro_layers=MappingProxyType(base.distro_layers),
     )
 
 
@@ -1033,22 +1001,11 @@ def _uvx_batch_images(
 
 
 def cohort_offline_bakes(tasks: Iterable[VerifierBakeInput]) -> dict[str, BaseBake]:
-    """One offline bake per base, shared by every task on that base.
-
-    Each base's build unions the grade-time needs of all its tasks: the apt packages,
-    the uv bootstrap, every uvx tool environment (warmed at build time so the
-    grade-time rerun hits the cache offline), and the interpreter's pip packages. A
-    base with more warm environments than the shared bake may carry splits them into
-    batch images; each uvx task rides the batch holding its warm set. Tasks whose
-    tests need packages beyond the interpreter's (the tb2 dependency tasks) get a
-    dedicated venv in the shared image (a torch-carrying venv gets its own image
-    beside it); the grader points at that venv's python and the isolation setup
-    copies it for the agent, so no task's environment conflicts with another's.
-    """
+    """Plan shared offline verifier builds and the image variants for each base."""
     return {base_ref: _render_base_bake(base_ref, base) for base_ref, base in _collect_base_needs(tasks).items()}
 
 
-def agent_machine_test_wrapper(workdir: str) -> str:
+def agent_machine_test_wrapper(workdir: str, *, grader_bin: str = f"{VERIFIER_TREE}/bin") -> str:
     """Wrapper script that runs ``test.source.sh`` in-place and writes ``reward.json`` when ``reward.txt`` is numeric."""
     quoted_workdir = shlex.quote(workdir)
     return (
@@ -1056,8 +1013,7 @@ def agent_machine_test_wrapper(workdir: str) -> str:
         "set -u\n"
         f"mkdir -p {quoted_workdir} {VERIFIER_LOG_DIR}\n"
         f"cd {quoted_workdir} || exit 1\n"
-        # The agent's PATH excludes /opt/verifier/bin; the verifier's interpreter stays reachable here.
-        f'export PATH="{VERIFIER_TREE}/bin:$PATH"\n'
+        f'export PATH="{grader_bin}:$PATH"\n'
         f'bash "$(dirname "$0")/{TEST_SOURCE_PATH}" > {VERIFIER_STDOUT_LOG} 2>&1\n'
         "status=$?\n"
         f"reward=$(head -n 1 {VERIFIER_REWARD_PATH} 2>/dev/null || true)\n"
@@ -1112,6 +1068,7 @@ class RebuiltTask:
     payload_sha256: str
     setup_sha256: str
     dependency_commands: tuple[str, ...] = ()
+    agent_path: str | None = None
 
 
 def parse_instructions(dockerfile: str) -> list[Instruction]:
@@ -1182,6 +1139,7 @@ class CompiledRecipe:
     setup_script: str
     payload: bytes
     dependency_commands: tuple[str, ...] = ()
+    agent_path: str | None = None
 
 
 def _pack_tar(files: dict[str, bytes], modes: dict[str, int]) -> bytes:
@@ -1212,21 +1170,18 @@ def compile_recipe(
     instructions: list[Instruction],
     files: dict[str, bytes],
     modes: dict[str, int],
-    *,
-    isolation: tuple[str, ...] = (),
 ) -> CompiledRecipe:
     """Compile a native recipe into a base, workdir, setup script and fixture archive.
 
     Dependency installs run verbatim in the start-time setup, copies come from the
     fixture payload, and ENV assignments persist in the setup script. Task execution
     supersedes container startup directives and metadata. Unsupported build steps
-    defer with the reason admission records. A verifier-isolated task ends its setup
-    by shielding the verifier tree and retargeting the agent's python at a private
-    copy.
+    defer with the reason admission records.
     """
     base_ref = _resolved_base(_single_from(instructions))
     workdir, steps = _recipe_body(instructions, files)
-    steps.commands.extend(isolation)
+    if base_ref.startswith(TB2_BASE):
+        steps.commands.append("rm -f /usr/local/bin/tb2-verifier-smoke")
     steps.commands.extend(teardown_commands())
     if steps.env_exports:
         steps.commands[2:2] = steps.env_exports
@@ -1236,6 +1191,7 @@ def compile_recipe(
         "\n".join(steps.commands) + "\n",
         _pack_tar(steps.resources, modes),
         tuple(steps.dependency_commands),
+        steps.agent_path,
     )
 
 
@@ -1260,6 +1216,7 @@ class _RecipeSteps:
     env_exports: list[str] = field(default_factory=list)
     resources: dict[str, bytes] = field(default_factory=dict)
     copied_files: set[str] = field(default_factory=set)
+    agent_path: str | None = None
 
 
 def _recipe_body(instructions: list[Instruction], files: dict[str, bytes]) -> tuple[str, _RecipeSteps]:
@@ -1293,6 +1250,10 @@ def _extend_env_exports(item: Instruction, steps: _RecipeSteps) -> None:
     if not item.args or any("=" not in argument for argument in item.args) or _has_shell_metacharacters(item.args):
         raise DeferredRebuild("requires_env_support")
     steps.env_exports.extend("export " + shlex.quote(argument) for argument in item.args)
+    for argument in item.args:
+        name, _, value = argument.partition("=")
+        if name == "PATH":
+            steps.agent_path = value
 
 
 def _enter_workdir(item: Instruction, workdir: str, steps: _RecipeSteps) -> str:
@@ -1400,20 +1361,8 @@ def _stage_copy(item: Instruction, workdir: str, files: dict[str, bytes], steps:
         steps.commands.extend(copy_commands('"$stage"/' + shlex.quote(name), file_target, into_directory=False))
 
 
-def rebuild_task(
-    task_binary: bytes,
-    *,
-    isolate_verifier: bool = False,
-    venv: VerifierVenv | None = None,
-) -> RebuiltTask:
-    """Lower one native task tar onto the fixed base set.
-
-    The recipe's dependency installs stay in the start-time setup. A verifier-isolated
-    task (tb2 base) ends its setup by shielding the verifier tree and retargeting the
-    agent's python at a private copy of ``venv``.
-    """
-    if venv is not None and not isolate_verifier:
-        raise ValueError("a dependency venv only exists on verifier-isolated tasks")
+def rebuild_task(task_binary: bytes) -> RebuiltTask:
+    """Lower one native task tar onto the fixed base set."""
     with open_task_tar(task_binary) as archive:
         files: dict[str, bytes] = {}
         modes: dict[str, int] = {}
@@ -1436,12 +1385,7 @@ def rebuild_task(
         for name, content in files.items()
         if name.startswith(ENVIRONMENT_PREFIX)
     }
-    recipe = compile_recipe(
-        instructions,
-        context_files,
-        environment_modes,
-        isolation=isolation_setup(venv.prefix if venv is not None else None) if isolate_verifier else (),
-    )
+    recipe = compile_recipe(instructions, context_files, environment_modes)
     base_ref, workdir = recipe.base_ref, recipe.workdir
     setup_script, payload = recipe.setup_script, recipe.payload
     output_files = {name: content for name, content in files.items() if not name.startswith(ENVIRONMENT_PREFIX)}
@@ -1456,6 +1400,7 @@ def rebuild_task(
         payload_sha256=hashlib.sha256(payload).hexdigest(),
         setup_sha256=hashlib.sha256(setup_script.encode()).hexdigest(),
         dependency_commands=recipe.dependency_commands,
+        agent_path=recipe.agent_path if base_ref.startswith(TB2_BASE) else None,
     )
 
 
@@ -1517,7 +1462,8 @@ def lowered_task_spec(
     *,
     offline_bake: tuple[str, ...] = (),
     verifier_venv: VerifierVenv | None = None,
-    isolate_verifier: bool = False,
+    distro_venv: VerifierVenv | None = None,
+    agent_path: str | None = None,
 ) -> LoweredSpec:
     """Lower a rebuilt task into the rollout envelope preserving its workspace, setup and verifier.
 
@@ -1527,15 +1473,10 @@ def lowered_task_spec(
     staged verifier runs behind a wrapper that preserves exit status, records the CTRF
     executed-test receipt, and emits the trailing verifier stdout.
 
-    ``offline_bake`` is the task's image build: it executes every grade-time download
-    of the base's graders (the astral uv bootstrap and its uvx warmups, the apt and
-    pip installs) on the pinned base, so grading works under the controls' denied
-    network policy. The recipe's own dependency installs stay in the start-time
-    setup, which runs before the network is cut.
-
-    ``verifier_venv`` is the task's dependency venv in the shared image when its tests
-    need packages beyond the verifier base's own: the grader's interpreter path points
-    at that venv, and a verifier-isolated task's setup copies it for the agent.
+    The image build supplies the task's offline verifier dependencies. The recipe's
+    own installs stay in start-time setup. The tb2 verifier uses the baked managed
+    venv for PATH-resolved and explicit verifier Python calls. Explicit distro
+    Python calls use the task's distro venv.
     """
     with open_task_tar(task_binary) as archive:
         files = {member.name: archive.extractfile(member).read() for member in archive.getmembers() if member.isfile()}
@@ -1556,11 +1497,10 @@ def lowered_task_spec(
         return EXECUTABLE_MODE if content.startswith(b"#!") else None
 
     venv_python = verifier_venv.python if verifier_venv is not None else None
-    environment_variables = {"PATH": AGENT_PATH} if isolate_verifier else {}
     common = {
         "capabilities": ("shell", "filesystem"),
         "command_semantics": CommandSemantics.LINUX_PROCESS,
-        "environment_variables": environment_variables,
+        "environment_variables": {} if agent_path is None else {"PATH": agent_path},
         "working_directory": workdir,
         "setup_commands": (f"sh {SETUP_ROOT}/{setup_script}",),
     }
@@ -1591,11 +1531,16 @@ def lowered_task_spec(
             content = files[path]
             if venv_python is not None:
                 content = content.replace(TB2_VERIFIER_PYTHON.encode(), venv_python.encode())
+            if distro_venv is not None:
+                content = _DISTRO_PYTHON_PATH.sub(distro_venv.python.encode(), content)
             content = offline_uvx(content)
             verifier.append(resource(TEST_SOURCE_PATH, content, script_mode(content)))
         else:
             verifier.append(resource(staged, files[path]))
-    verifier.append(resource(TEST_WRAPPER_PATH, agent_machine_test_wrapper(workdir).encode(), EXECUTABLE_MODE))
+    default_venv = verifier_venv or distro_venv
+    grader_bin = f"{default_venv.prefix}/bin" if default_venv is not None else f"{VERIFIER_TREE}/bin"
+    wrapper = agent_machine_test_wrapper(workdir, grader_bin=grader_bin)
+    verifier.append(resource(TEST_WRAPPER_PATH, wrapper.encode(), EXECUTABLE_MODE))
     setup = tuple(
         resource(path, files[path], script_mode(files[path]))
         for path in sorted(files)
@@ -1616,7 +1561,10 @@ def lowered_task_spec(
             reward=PACKAGE_REWARD,
         ),
         source=Source(
-            dataset="smartie-calibforge-rebuilt", revision="1", row=task_id, importer_revision=REPAIR_IMPORTER_REVISION
+            dataset="smartie-calibforge-rebuilt",
+            revision="1",
+            row=task_id,
+            importer_revision=TB2_IMPORTER_REVISION if base_ref.startswith(TB2_BASE) else REPAIR_IMPORTER_REVISION,
         ),
         resources=ResourceGroups(verifier=tuple(verifier), all=setup),
     )
@@ -1638,6 +1586,8 @@ class TaskEvidence:
     archive_sha256: str | None = None
     setup_uses_network: bool = False
     """The recipe kept start-time dependency installs; setup runs before the network is cut."""
+    bake_kind: str | None = None
+    verifier_venvs: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         """The manifest row: only the fields this task's status carries."""
@@ -1655,6 +1605,8 @@ class TaskEvidence:
             "setup_sha256": self.setup_sha256,
             "archive_sha256": self.archive_sha256,
             "setup_uses_network": self.setup_uses_network,
+            "bake_kind": self.bake_kind,
+            "verifier_venvs": self.verifier_venvs,
         }
 
 
@@ -1690,15 +1642,7 @@ def _task_offline_needs(task_binary: bytes) -> tuple[str, GradeTimeNeeds]:
         declared |= needs.inferred_packages
         declared_names = {package.partition("==")[0] for package in declared}
         imported = frozenset(package for package in imported if package.partition("==")[0] not in declared_names)
-    return base_ref, GradeTimeNeeds(
-        needs.apt_packages,
-        needs.installs_uv,
-        needs.pip_commands,
-        needs.uvx_specs,
-        imported,
-        needs.inferred_packages,
-        needs.targets_verifier_python,
-    )
+    return base_ref, replace(needs, imported_packages=imported)
 
 
 def _exclusion_status(path: str, excluded: set[str]) -> TaskEvidence | None:
@@ -1714,22 +1658,23 @@ def _exclusion_status(path: str, excluded: set[str]) -> TaskEvidence | None:
     return None
 
 
-def _offline_bake_commands(bake: BaseBake | None, path: str) -> tuple[str, ...]:
+def _offline_bake_commands(bake: BaseBake, path: str) -> tuple[str, ...]:
     """The image build commands one task's lowered spec carries.
 
     A task with a dedicated graded venv gets that venv's install, a task routed onto a
     uvx warm-batch image gets the batch's build, and every other task its base's
     shared bake.
     """
-    if bake is None:
-        return ()
     dedicated = bake.dedicated.get(path)
-    if dedicated is not None:
-        return (UV_INSTALL_COMMAND, dedicated.install)
     batch_key = bake.task_batches.get(path)
-    if batch_key is not None:
-        return bake.uvx_batches[batch_key]
-    return bake.commands
+    if dedicated is not None:
+        commands = (UV_INSTALL_COMMAND, dedicated.install)
+    elif batch_key is not None:
+        commands = bake.uvx_batches[batch_key]
+    else:
+        commands = bake.commands
+    distro = bake.distro_layers.get(path)
+    return (*commands, *distro.commands) if distro is not None else commands
 
 
 def _first_pass_bake_inputs(
@@ -1796,22 +1741,34 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             evidence.append(TaskEvidence(task_id=path, status=DEFERRED, reason=str(first)))
             continue
         base_ref = first.base_ref
-        bake = bakes.get(base_ref)
-        dedicated = bake.dedicated.get(path) if bake is not None else None
-        venv = dedicated if dedicated is not None else (bake.task_venvs.get(path) if bake is not None else None)
-        isolate = base_ref.startswith(TB2_BASE)
+        bake = bakes[base_ref]
+        venv = bake.dedicated.get(path) or bake.task_venvs.get(path)
+        distro = bake.distro_layers.get(path)
+        commands = _offline_bake_commands(bake, path)
         try:
-            rebuilt = rebuild_task(raw, isolate_verifier=isolate, venv=venv)
+            rebuilt = rebuild_task(raw)
             spec = lowered_task_spec(
                 path,
                 rebuilt.task_binary,
-                offline_bake=_offline_bake_commands(bake, path),
+                offline_bake=commands,
                 verifier_venv=venv,
-                isolate_verifier=isolate,
+                distro_venv=distro.venv if distro is not None else None,
+                agent_path=rebuilt.agent_path,
             )
         except DeferredRebuild as error:
             evidence.append(TaskEvidence(task_id=path, status=DEFERRED, reason=str(error)))
             continue
+        if path in bake.dedicated:
+            bake_kind = "dedicated"
+        elif path in bake.task_batches:
+            bake_kind = "uvx_batch"
+        elif distro is not None:
+            bake_kind = "distro_python"
+        else:
+            bake_kind = "shared" if commands else "base_image"
+        venvs = (venv,) if venv is not None else ()
+        if distro is not None:
+            venvs = (*venvs, distro.venv)
         base_refs.append(rebuilt.base_ref)
         evidence.append(
             TaskEvidence(
@@ -1824,6 +1781,8 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
                 setup_sha256=rebuilt.setup_sha256,
                 archive_sha256=hashlib.sha256(rebuilt.task_binary).hexdigest(),
                 setup_uses_network=first.setup_uses_network,
+                bake_kind=bake_kind,
+                verifier_venvs=tuple(environment.prefix for environment in venvs),
             )
         )
         records.append({"path": path, "source": path, "task_binary": rebuilt.task_binary})
@@ -1845,6 +1804,8 @@ def _evidence_manifest(
         "pre_solved_count": sum(1 for row in evidence if row.status == EXCLUDED_PRE_SOLVED),
         "rebuilt_count": len(records),
         "deferred_count": sum(1 for row in evidence if row.status == DEFERRED),
+        "setup_uses_network_count": sum(row.setup_uses_network for row in evidence),
+        "tasks_with_verifier_venvs": sum(bool(row.verifier_venvs) for row in evidence),
         # The Atlas counter measures the snapshot identities from these refs; the
         # rebuild itself stays free of the Harbor measurement environment.
         "snapshot_identity_count": None,

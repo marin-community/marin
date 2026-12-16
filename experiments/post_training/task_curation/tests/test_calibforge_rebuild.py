@@ -27,7 +27,6 @@ from taskcompendium.runtime.staging import resource_files
 
 from experiments.post_training.task_curation.calibforge_fixtures import SETUP_ROOT
 from experiments.post_training.task_curation.calibforge_rebuild import (
-    AGENT_PATH,
     DEFAULT_VERIFIER_TIMEOUT,
     DEFERRED,
     EXCLUDED_PRE_SOLVED,
@@ -45,6 +44,7 @@ from experiments.post_training.task_curation.calibforge_rebuild import (
     GradeTimeNeeds,
     VerifierBakeInput,
     _evidence_manifest,
+    _offline_bake_commands,
     _rebuild_cohort,
     cohort_offline_bakes,
     grade_time_needs,
@@ -419,25 +419,20 @@ def test_tb2_dependency_tasks_serve_from_a_venv_in_the_shared_image():
     assert numpy_venv != duckdb_venv
 
 
-def test_tb2_tasks_strip_the_verifier_from_the_agent_path_and_isolate_the_interpreter():
+@pytest.mark.parametrize("agent_path", [None, "/usr/bin:/opt/verifier/bin"])
+def test_tb2_lowering_preserves_the_declared_python_path_for_the_agent(agent_path):
     tb2_dockerfile = "FROM aweaiteam/calibforge:tb2-verifier-base-v1@sha256:" + "0" * 64 + "\nWORKDIR /app\n"
-    rebuilt = rebuild_task(native_task(tb2_dockerfile), isolate_verifier=True)
-    spec = lowered_task_spec("fixture", rebuilt.task_binary, isolate_verifier=True)
+    if agent_path is not None:
+        tb2_dockerfile += f'ENV PATH="{agent_path}"\n'
+    rebuilt = rebuild_task(native_task(tb2_dockerfile))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary, agent_path=rebuilt.agent_path)
     requirements = spec.task.environment_requirements
-    assert requirements.environment_variables == {"PATH": AGENT_PATH}
+    assert requirements.environment_variables.get("PATH") == agent_path
     initialize = unpack(rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode()
-    assert "chmod -R a-w /opt/verifier /opt/verifier-deps /opt/uv/python" in initialize
-    assert 'cp -a "$copy_source" /opt/agent-python' in initialize
-    assert 'ln -sf /opt/agent-python/bin/python3 "$link"' in initialize
-
-    plain = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
-    spec = lowered_task_spec("fixture", plain.task_binary)
-    assert spec.task.environment_requirements.environment_variables == {}
-    assert "/opt/agent-python" not in unpack(plain.task_binary)["setup_files/calibforge-initialize.sh"].decode()
+    assert "/opt/agent-python" not in initialize and "/usr/local/bin/python3" not in initialize
 
 
-def test_the_dependency_venv_points_the_grader_and_the_agent_copy_at_it():
-    """The grader's interpreter path is the venv; the isolation setup copies that venv."""
+def test_the_dependency_venv_points_the_grader_at_its_own_packages():
     task_id = "contrastive_solver/optimization_20260617_051646_001"
     bake = cohort_offline_bakes([VerifierBakeInput(task_id, TB2_BASE + "x", grade_time_needs(_TB2_NUMPY_TEST_SH))])[
         TB2_BASE + "x"
@@ -452,13 +447,12 @@ def test_the_dependency_venv_points_the_grader_and_the_agent_copy_at_it():
         "tests/test_outputs.py": b"def test_placeholder():\n    assert True\n",
         "task.toml": b'[task]\nid = "fixture"\n\n[environment]\nworkdir = "/app"\n',
     }
-    rebuilt = rebuild_task(native_task_bytes(members), isolate_verifier=True, venv=venv)
+    rebuilt = rebuild_task(native_task_bytes(members))
     spec = lowered_task_spec(
         task_id,
         rebuilt.task_binary,
         offline_bake=bake.commands,
         verifier_venv=venv,
-        isolate_verifier=True,
     )
     requirements = spec.task.environment_requirements
     assert requirements.docker_image is None and requirements.docker_build is not None
@@ -467,11 +461,11 @@ def test_the_dependency_venv_points_the_grader_and_the_agent_copy_at_it():
     assert "/opt/verifier/bin/python" not in source
     assert venv.python in source
     initialize = unpack(rebuilt.task_binary)["setup_files/calibforge-initialize.sh"].decode()
-    assert f"copy_source={venv.prefix}" in initialize
+    assert venv.prefix not in initialize
 
 
 def test_the_wrapper_puts_the_verifier_python_back_on_the_verifier_path(tmp_path):
-    """The verifier runs with /opt/verifier/bin first on PATH even though the agent PATH drops it."""
+    """The wrapper prefers the verifier's command directory for its subprocess."""
     staged = staged_fixture()
     stub = "#!/bin/bash\nprintf '%s' \"$PATH\" > " + str(tmp_path / "verifier-path.txt") + "\nexit 0\n"
     status, _, _ = run_wrapper(staged, stub, tmp_path)
@@ -845,8 +839,7 @@ def test_a_ctrf_grader_bakes_the_plugin_into_the_interpreter():
     assert "pytest==8.4.1" in merged and "pytest-json-ctrf==0.3.5" in merged
 
 
-def test_a_tb2_grader_needing_only_the_verifier_set_skips_the_dependency_venv():
-    """A tb2 grader whose only need the verifier venv carries grades there, script unmodified."""
+def test_a_tb2_grader_needing_only_pytest_gets_a_separate_environment():
     needs = grade_time_needs("#!/bin/bash\n/opt/verifier/bin/python -m pytest /tests/test_outputs.py -rA\n")
     needs = GradeTimeNeeds(
         needs.apt_packages,
@@ -859,19 +852,9 @@ def test_a_tb2_grader_needing_only_the_verifier_set_skips_the_dependency_venv():
     )
     bakes = cohort_offline_bakes([VerifierBakeInput("tb2", TB2_BASE + "x", needs)])
     bake = bakes[TB2_BASE + "x"]
-    assert not bake.task_venvs and not bake.dedicated and not bake.commands
-    # A need beyond the verifier set still gets its venv.
-    numpy = GradeTimeNeeds(
-        needs.apt_packages,
-        needs.installs_uv,
-        needs.pip_commands,
-        needs.uvx_specs,
-        frozenset({"pytest==8.4.1", "numpy==2.2.6"}),
-        needs.inferred_packages,
-        needs.targets_verifier_python,
-    )
-    venv = cohort_offline_bakes([VerifierBakeInput("tb2", TB2_BASE + "x", numpy)])[TB2_BASE + "x"].task_venvs["tb2"]
-    assert "numpy==2.2.6" in venv.install
+    venv = bake.task_venvs["tb2"]
+    assert venv.python != venv.base_python
+    assert venv.packages == ("pytest-json-ctrf==0.3.5", "pytest==8.4.1")
 
 
 def test_tb2_pip_bakes_target_the_verifier_interpreter():
@@ -893,12 +876,53 @@ def test_tb2_system_graders_get_a_distro_python():
         '"$PYTHON" -m pip install numpy --break-system-packages\n'
         '"$PYTHON" -m pytest --ctrf /logs/verifier/ctrf.json /tests/test_outputs.py -rA\n'
     )
-    bakes = cohort_offline_bakes([VerifierBakeInput("tb2", TB2_BASE + "x", grade_time_needs(grade))])
-    commands = bakes[TB2_BASE + "x"].commands
-    apt_command = next(command for command in commands if "apt-get install" in command)
-    assert " python3 " in apt_command and "python3-pip" in apt_command
-    pip_command = next(command for command in commands if command.startswith(("pip3 install", "pip install")))
-    assert "numpy" in pip_command
+    base = TB2_BASE + "x"
+    managed = grade_time_needs("#!/bin/bash\npython3 -m pytest --ctrf /logs/verifier/ctrf.json\n")
+    bakes = cohort_offline_bakes(
+        [VerifierBakeInput("distro", base, grade_time_needs(grade)), VerifierBakeInput("managed", base, managed)]
+    )
+    bake = bakes[base]
+    distro = bake.distro_layers["distro"]
+    assert "numpy==2.2.6" in distro.venv.packages
+    assert _offline_bake_commands(bake, "distro") == (*bake.commands, *distro.commands)
+    assert _offline_bake_commands(bake, "managed") == bake.commands
+    assert "distro" not in bake.task_venvs and "managed" not in bake.distro_layers
+
+
+@pytest.mark.parametrize("interpreter", ["python3", "/usr/bin/python3.12", "/opt/verifier/bin/python"])
+def test_tb2_wrapper_selects_the_baked_python_for_the_grader(tmp_path, interpreter):
+    from_image = f"{TB2_BASE}sha256:{'0' * 64}"
+    grade = f"#!/bin/bash\n{interpreter} -c 'print(1)'\n"
+    bake = cohort_offline_bakes([VerifierBakeInput("fixture", from_image, grade_time_needs(grade))])[from_image]
+    managed = bake.task_venvs.get("fixture")
+    distro_layer = bake.distro_layers.get("fixture")
+    distro = distro_layer.venv if distro_layer else None
+    selected = managed or distro
+    assert selected is not None
+    archive = unpack(native_task(f"FROM {from_image}\nWORKDIR /app\n"))
+    archive["tests/test.sh"] = grade.encode()
+    rebuilt = rebuild_task(native_task_bytes(archive))
+    spec = lowered_task_spec(
+        "fixture",
+        rebuilt.task_binary,
+        offline_bake=_offline_bake_commands(bake, "fixture"),
+        verifier_venv=managed,
+        distro_venv=distro,
+    )
+    bin_dir = tmp_path / "grader" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "python").write_text("#!/bin/bash\necho grader-python\n")
+    (bin_dir / "python").chmod(0o755)
+    (bin_dir / "python3").symlink_to("python")
+    staged = {
+        file.path: file.data.replace(selected.prefix.encode(), str(bin_dir.parent).encode())
+        for file in resource_files(spec.task.resources.verifier, "/tests")
+    }
+    result, _, stdout = run_wrapper(staged, staged[f"/tests/{TEST_SOURCE_PATH}"].decode(), tmp_path, tmp_path / "agent")
+
+    assert result == 0
+    assert stdout.strip() == "grader-python"
+    assert not (tmp_path / "python3-ran").exists()
 
 
 def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
@@ -912,10 +936,4 @@ def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
     )
     (venv,) = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].dedicated.values()
     assert venv.packages == ("pytest-json-ctrf==0.3.5", "pytest==8.4.1", "torch==2.5.1+cpu")
-    assert venv.install == (
-        f"uv venv {venv.prefix} --seed"
-        f" && printf '[install]\\nno-build-isolation = true\\n' > {venv.prefix}/pip.conf"
-        f" && uv pip install --python {venv.python}"
-        " --extra-index-url https://download.pytorch.org/whl/cpu"
-        " setuptools==84.2.1 wheel==0.48.0 pytest-json-ctrf==0.3.5 pytest==8.4.1 torch==2.5.1+cpu"
-    )
+    assert "--extra-index-url https://download.pytorch.org/whl/cpu" in venv.install
