@@ -247,7 +247,7 @@ bao kv put secret/finelog/hub/env \
 # Grafana bridge Cloudflare Access Service Token (from infra/control-plane outputs)
 GRAFANA_CF_ID="$(pulumi -C infra/control-plane stack output --json serviceTokenClientIds | jq -r '.["iris-grafana"]')"
 GRAFANA_CF_SECRET="$(pulumi -C infra/control-plane stack output --show-secrets --json serviceTokenClientSecrets | jq -r '.["iris-grafana"]')"
-bao kv put secret/grafana/iris-bridge \
+bao kv put secret/grafana/iris-cf-access \
   CF_ACCESS_CLIENT_ID="${GRAFANA_CF_ID}" \
   CF_ACCESS_CLIENT_SECRET="${GRAFANA_CF_SECRET}"
 
@@ -369,7 +369,7 @@ Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification 
    kubectl --context marin-gpu_US-EAST-02A get certificates -A
    ```
 5. **Reconnect Grafana bridge via Cloudflare Access Service Token:**
-   Configure Grafana's Iris and Finelog datasources / alert bridge to send `CF-Access-Client-Id` and `CF-Access-Client-Secret` from OpenBao `secret/grafana/iris-bridge` (replacing legacy Google IAP ID tokens), then redeploy Grafana and confirm dashboards and alert queries return `200 OK`.
+   Configure Grafana's Iris and Finelog datasources / alert bridge to send `CF-Access-Client-Id` and `CF-Access-Client-Secret` from OpenBao `secret/grafana/iris-cf-access` (replacing legacy Google IAP ID tokens), then redeploy Grafana and confirm dashboards and alert queries return `200 OK`.
 
 ---
 
