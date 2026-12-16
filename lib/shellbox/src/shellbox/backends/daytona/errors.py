@@ -160,5 +160,7 @@ def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
                 diagnostics["provider_sdk_call"] = ".".join(call)
             traceback = traceback.tb_next
         # The SDK translates HTTP errors with `raise ... from None`.
-        nested_error = nested_error.__cause__ or nested_error.__context__
+        nested_error = nested_error.__cause__ or (
+            nested_error.__context__ if nested_error.__suppress_context__ else None
+        )
     return diagnostics

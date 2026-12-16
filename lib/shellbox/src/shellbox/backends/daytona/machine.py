@@ -1142,17 +1142,17 @@ class DaytonaMachineFactory(MachineFactory):
                     effective_spec = await _prepared_spec(sandbox, spec)
                     if self._offline(spec):
                         await _require_no_egress(sandbox)
+                    machine = DaytonaMachine(
+                        sandbox,
+                        effective_spec,
+                        lifetime,
+                        output_collection_timeout=self.output_collection_timeout,
+                    )
+                    if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
+                        await machine._require_user_switch()
             except TimeoutError as error:
                 raise ConnectionError(
                     f"Daytona sandbox {sandbox.id} did not answer before its startup deadline"
                 ) from error
-            machine = DaytonaMachine(
-                sandbox,
-                effective_spec,
-                lifetime,
-                output_collection_timeout=self.output_collection_timeout,
-            )
-            if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
-                await machine._require_user_switch()
             machine.resources = lifetime.pop_all()
             return machine

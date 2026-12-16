@@ -2816,17 +2816,35 @@ def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
     assert "token" not in str(diagnostics)
 
 
-def test_daytona_status_less_startup_failure_records_its_sandbox_and_phase():
+def test_daytona_failure_ignores_request_id_from_an_implicitly_chained_error():
+    try:
+        try:
+            raise DaytonaConflictError("sandbox already exists", headers={"X-Request-Id": "create-request"})
+        except DaytonaConflictError:
+            # A separate request can fail while the conflict is being handled.
+            raise DaytonaError("startup probe failed")  # noqa: B904
+    except DaytonaError as error:
+        diagnostics = daytona_operation_failure(error, operation="start", elapsed=1).diagnostics
+
+    assert "provider_request_id" not in diagnostics
+
+
+@pytest.mark.parametrize("probe", ["setsid", "su --help"])
+def test_daytona_status_less_startup_failure_records_its_sandbox_and_phase(probe):
     class FailedStartup(LocalProcess):
         async def exec(self, command, **kwargs):
-            if "setsid" in command:
+            if probe in command:
                 raise DaytonaError("Failed to execute command")
+            if "setsid" in command:
+                return SimpleNamespace(exit_code=0, result="")
             return await super().exec(command, **kwargs)
 
     client = LocalDaytona()
     client.sandbox.process = FailedStartup()
+    spec = MachineSpec(RegistryImage("ubuntu:24.04"), required_command_user="nobody")
     with pytest.raises(MachineOperationFailed) as caught:
-        asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("ubuntu:24.04"))))
+        asyncio.run(DaytonaMachineFactory(lambda: client).create(spec))
+    assert client.closed and client.deleted
     diagnostics = caught.value.failure.diagnostics
     assert diagnostics.keys() == {
         "provider_sdk_call",
