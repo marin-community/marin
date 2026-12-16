@@ -2151,6 +2151,66 @@ async def test_a_daytona_toolbox_lost_during_an_episode_fails_only_that_attempt(
 
 
 @pytest.mark.asyncio
+async def test_a_stored_daytona_failure_keeps_its_request_sandbox_phase_and_elapsed_time(tmp_path, run_config):
+    daytona = pytest.importorskip("daytona")
+    daytona_machine = pytest.importorskip("shellbox.backends.daytona.machine")
+    corpus = publish_episodes(tmp_path, ("episode/solve",), PiAgent())
+    rejection = daytona.DaytonaValidationError(
+        "Failed to execute command: https://user:token@proxy.example/",
+        status_code=400,
+        headers={"Content-Type": "application/json", "X-Request-Id": "req-7f3a"},
+    )
+
+    class Toolbox:
+        async def exec(self, command, **kwargs):
+            raise rejection
+
+    async def refresh_data(request_timeout=None):
+        pass
+
+    class DaytonaFactory(ShellSimMachineFactory):
+        async def create(self, spec):
+            sandbox = SimpleNamespace(
+                id="sandbox-1", state=daytona.SandboxState.STARTED, process=Toolbox(), refresh_data=refresh_data
+            )
+            return daytona_machine.DaytonaMachine(sandbox, spec, AsyncExitStack())
+
+    async def run_pi(context, complete):
+        await context.machine.run(Command(("ls",)))
+
+    async def model(request):
+        raise AssertionError("the episode fails before its first request")
+
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation(
+            (corpus,),
+            output,
+            config,
+            model,
+            factory=DaytonaFactory(),
+            harnesses={"pi": lambda _agent, _budget: AgentHarness(run_pi)},
+        )
+
+    reader = ReadView(output)
+    [row] = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    failure = json.loads(reader.read_blob(row["result_blob"]))["failure"]
+    assert (failure["exception_type"], failure["cause_type"]) == ("MachineOperationFailed", "DaytonaValidationError")
+    assert failure["provider_status_code"] == 400
+    diagnostics = failure["diagnostics"]
+    assert diagnostics["provider_elapsed"] >= 0
+    assert {key: diagnostics[key] for key in diagnostics.keys() - {"provider_elapsed"}} == {
+        "provider_sdk_call": "unknown",
+        "provider_request_id": "req-7f3a",
+        "provider_operation": "run",
+        "sandbox_id": "sandbox-1",
+        "sandbox_state": "started",
+        "error": "Machine provider operation failed",
+    }
+
+
+@pytest.mark.asyncio
 async def test_a_fixed_item_subset_spans_corpora_and_rejects_rows_no_corpus_has(tmp_path, published_corpora, run_config):
     requests = []
 
