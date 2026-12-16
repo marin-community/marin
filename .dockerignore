@@ -3,7 +3,28 @@
 # Sibling checkouts. Builds whose context is the repo root would otherwise send every
 # worktree's venv and caches to the daemon.
 .worktrees
-.claude/worktrees
+
+# Secrets, credentials, and local agent/developer state
+**/gha-creds-*.json
+**/.config
+**/.levanter.yaml
+**/.marin.yaml
+**/.env*
+**/.entire
+**/.claude
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.kubeconfig
+**/*.tfstate
+**/*.tfstate.*
+**/id_rsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/*credentials*.json
+**/*service-account*.json
 
 # Locally downloaded toolchains (zig, …); no image builds from them.
 .tools
@@ -92,7 +113,6 @@ celerybeat.pid
 
 # Environments. Patterns are context-root-anchored, so the `**/` forms are what exclude
 # nested venvs (lib/*/.venv and the ones inside sibling checkouts).
-.env
 .venv
 **/.venv
 env/

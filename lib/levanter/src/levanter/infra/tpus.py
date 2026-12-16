@@ -16,12 +16,17 @@ from levanter.infra.docker import make_docker_run_command
 logger = logging.getLogger(__name__)
 
 
-def setup_vm_docker(tpu_name, zone, node_count):
-    """Change docker permissions on `tpu_name`, remove any old runs, and setup the cache volume."""
-    tpu_ssh(
-        tpu_name,
-        zone,
-        node_count,
+def _artifact_registry_host(image_id: str) -> str | None:
+    """Return the Artifact Registry host (e.g. 'us-west4-docker.pkg.dev') if `image_id` uses one."""
+    host = image_id.split("/", 1)[0]
+    if host.endswith("-docker.pkg.dev"):
+        return host
+    return None
+
+
+def setup_vm_docker(tpu_name, zone, node_count, docker_registry_host: str | None = None):
+    """Configure docker access, cache volume, cleanup, and optional Artifact Registry auth on `tpu_name`."""
+    cmd = [
         "sudo",
         "usermod",
         "-aG",
@@ -40,7 +45,10 @@ def setup_vm_docker(tpu_name, zone, node_count):
         "rm",
         "-f",
         "levanter",
-    )
+    ]
+    if docker_registry_host:
+        cmd.extend(["&&", "gcloud", "auth", "configure-docker", "--quiet", docker_registry_host])
+    tpu_ssh(tpu_name, zone, node_count, *cmd)
 
 
 def describe_tpu_queued_resource(tpu_name, zone):
@@ -179,6 +187,7 @@ def launch_job(
         tpu_name=tpu_name,
         zone=zone,
         node_count=node_count,
+        docker_registry_host=_artifact_registry_host(full_image_id),
     )
 
     docker_command = make_docker_run_command(full_image_id, command, env=env, foreground=foreground)
