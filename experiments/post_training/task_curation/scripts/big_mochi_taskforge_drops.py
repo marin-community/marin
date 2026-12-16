@@ -18,12 +18,19 @@ Run it on CoreWeave, where the drop lists live, as an Iris CPU job:
 import argparse
 import io
 import json
-import subprocess
 from dataclasses import dataclass
 
-import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
+
+from experiments.post_training.task_curation.scripts.big_mochi_drop_lists import (
+    append_specs,
+    dropped_ids,
+    empty_drop_list,
+    read_drop_list,
+    write_drop_version,
+)
+from experiments.post_training.task_curation.selection import TASK_JSON_COLUMN
 
 DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-taskforge"
 CURATED_SOURCES = {
@@ -31,7 +38,6 @@ CURATED_SOURCES = {
         "s3://marin-us-east-02a/marin/data/rl/forge-main-remainder-20261207-d2a93183056c4272/2026.10.12.1"
     ),
 }
-TASK_JSON_COLUMN = "task_json"
 ROUND_25 = "https://github.com/marin-community/marin/pull/13234#issuecomment-7756622097"
 
 
@@ -93,10 +99,6 @@ def _curated_specs(root: str, task_ids: set[str]) -> dict[str, str]:
     return specs
 
 
-def _git_commit() -> str:
-    return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base-version", help="existing version whose rows the new version keeps")
@@ -109,39 +111,34 @@ def main() -> None:
     new_dir = root / args.new_version
     if new_dir.exists():
         raise FileExistsError(f"{new_dir} already exists")
-    base = pa.table({"task_spec": pa.array([], pa.string())})
-    base_path = None
-    if args.base_version:
-        base_path = root / args.base_version / "drops.parquet"
-        base = pq.read_table(io.BytesIO(base_path.read_bytes()))
-    base_ids = {json.loads(spec)["id"] for spec in base.column("task_spec").to_pylist()}
+    base_dir = root / args.base_version if args.base_version else None
+    base = empty_drop_list() if base_dir is None else read_drop_list(base_dir)
+    base_ids = dropped_ids(base)
     added = [drop for drop in TASKFORGE_DROPS if drop.task_id not in base_ids]
     curated: dict[str, str] = {}
     for source in sorted({drop.source for drop in added}):
         ids = {drop.task_id for drop in added if drop.source == source}
         curated |= _curated_specs(CURATED_SOURCES[source], ids)
-    new_rows = pa.table({"task_spec": pa.array(drop_specs(curated, tuple(added)), pa.string())})
-    table = pa.concat_tables([base, new_rows.cast(base.schema)])
+    table = append_specs(base, drop_specs(curated, tuple(added)))
     already = sorted(base_ids & {drop.task_id for drop in TASKFORGE_DROPS})
     print(f"base {base.num_rows} rows, adding {len(added)}, already dropped {len(already)}: {already}")
     print(f"new version {new_dir}: {table.num_rows} rows")
     if not args.write:
         return
 
-    manifest = {
-        "base": None if base_path is None else str(base_path),
-        "base_rows": base.num_rows,
-        "rows": table.num_rows,
-        "builder": "experiments/post_training/task_curation/scripts/big_mochi_taskforge_drops.py",
-        "commit": args.commit or _git_commit(),
-        "curated_sources": {drop.source: CURATED_SOURCES[drop.source] for drop in added},
-        "already_dropped": already,
-        "added": [{"task_id": d.task_id, "reason": d.reason, "evidence": d.evidence} for d in added],
-    }
-    buffer = io.BytesIO()
-    pq.write_table(table, buffer)
-    (new_dir / "drops.parquet").write_bytes(buffer.getvalue())
-    (new_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    write_drop_version(
+        new_dir,
+        table,
+        base_dir=base_dir,
+        base_rows=base.num_rows,
+        builder="experiments/post_training/task_curation/scripts/big_mochi_taskforge_drops.py",
+        commit=args.commit,
+        details={
+            "curated_sources": {drop.source: CURATED_SOURCES[drop.source] for drop in added},
+            "already_dropped": already,
+            "added": [{"task_id": d.task_id, "reason": d.reason, "evidence": d.evidence} for d in added],
+        },
+    )
     print(f"wrote {new_dir}")
 
 

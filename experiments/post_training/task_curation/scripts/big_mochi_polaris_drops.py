@@ -17,12 +17,19 @@ Run it on CoreWeave, where the drop lists live, as an Iris CPU job:
 import argparse
 import io
 import json
-import subprocess
 from dataclasses import dataclass
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
+
+from experiments.post_training.task_curation.scripts.big_mochi_drop_lists import (
+    append_specs,
+    dropped_ids,
+    read_drop_list,
+    write_drop_version,
+)
+from experiments.post_training.task_curation.selection import TASK_SPEC_COLUMN
 
 DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3"
 POLARIS_RELEASE = "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v7-drops-20261207-v1@23fab1d4c64766868cf93022566d7f90c61e57d4/tasks.parquet"
@@ -96,25 +103,16 @@ POLARIS_DROPS = (
 )
 
 
-def _task_id(task_spec: str) -> str:
-    return json.loads(task_spec)["id"]
-
-
 def drop_table(base: pa.Table, release: pa.Table) -> tuple[pa.Table, list[PolarisDrop]]:
     """Return the base table plus the release spec of each drop it lacks, and those drops."""
-    base_ids = {_task_id(spec) for spec in base.column("task_spec").to_pylist()}
-    specs = dict(zip(release.column("id").to_pylist(), release.column("task_spec").to_pylist(), strict=True))
+    base_ids = dropped_ids(base)
+    specs = dict(zip(release.column("id").to_pylist(), release.column(TASK_SPEC_COLUMN).to_pylist(), strict=True))
     added = [drop for drop in POLARIS_DROPS if drop.task_id not in base_ids]
     for drop in added:
         row = json.loads(specs[drop.task_id])["source"]["row"]
         if row != drop.source_row:
             raise ValueError(f"{drop.task_id} is release row {row}, not {drop.source_row}")
-    new_rows = pa.table({"task_spec": pa.array([specs[drop.task_id] for drop in added], pa.string())})
-    return pa.concat_tables([base, new_rows.cast(base.schema)]), added
-
-
-def _git_commit() -> str:
-    return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    return append_specs(base, [specs[drop.task_id] for drop in added]), added
 
 
 def main() -> None:
@@ -126,12 +124,12 @@ def main() -> None:
     args = parser.parse_args()
 
     root = StoragePath(DROPS_ROOT)
-    base_path = root / args.base_version / "drops.parquet"
+    base_dir = root / args.base_version
     new_dir = root / args.new_version
     if new_dir.exists():
         raise FileExistsError(f"{new_dir} already exists")
-    base = pq.read_table(io.BytesIO(base_path.read_bytes()))
-    release = pq.read_table(io.BytesIO(StoragePath(POLARIS_RELEASE).read_bytes()), columns=["id", "task_spec"])
+    base = read_drop_list(base_dir)
+    release = pq.read_table(io.BytesIO(StoragePath(POLARIS_RELEASE).read_bytes()), columns=["id", TASK_SPEC_COLUMN])
     table, added = drop_table(base, release)
     already = sorted({drop.task_id for drop in POLARIS_DROPS} - {drop.task_id for drop in added})
     print(f"base {base.num_rows} rows, adding {len(added)}, already dropped {len(already)}: {already}")
@@ -139,21 +137,21 @@ def main() -> None:
     if not args.write:
         return
 
-    manifest = {
-        "base": str(base_path),
-        "base_rows": base.num_rows,
-        "rows": table.num_rows,
-        "builder": "experiments/post_training/task_curation/scripts/big_mochi_polaris_drops.py",
-        "commit": args.commit or _git_commit(),
-        "already_dropped": already,
-        "added": [
-            {"task_id": d.task_id, "source_row": d.source_row, "reason": d.reason, "evidence": d.evidence} for d in added
-        ],
-    }
-    buffer = io.BytesIO()
-    pq.write_table(table, buffer)
-    (new_dir / "drops.parquet").write_bytes(buffer.getvalue())
-    (new_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    write_drop_version(
+        new_dir,
+        table,
+        base_dir=base_dir,
+        base_rows=base.num_rows,
+        builder="experiments/post_training/task_curation/scripts/big_mochi_polaris_drops.py",
+        commit=args.commit,
+        details={
+            "already_dropped": already,
+            "added": [
+                {"task_id": d.task_id, "source_row": d.source_row, "reason": d.reason, "evidence": d.evidence}
+                for d in added
+            ],
+        },
+    )
     print(f"wrote {new_dir}")
 
 
