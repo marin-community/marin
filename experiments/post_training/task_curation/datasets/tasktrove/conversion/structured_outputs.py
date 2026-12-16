@@ -19,7 +19,7 @@ with an explicit missing-data convention.
 Both checks must pass. Judge transport or configuration errors remain unscored infrastructure
 failures. The task image installs the schema and judge extras required by the composition.
 
-The dataset's schemas are LLM-generated and often not quite valid JSON Schema; ``normalize_schema``
+The dataset's schemas are LLM-generated and often not quite valid JSON Schema; ``repair_keywords``
 repairs the shapes worth fixing (see ``json_schemas``) and a metaschema check after normalizing
 rejects the rest. A schema every answer in its format satisfies is a null grader: an empty TOML
 table that validates, an XML or CSV schema with no name to look for. So is an array-typed schema
@@ -30,6 +30,8 @@ import json
 from enum import StrEnum
 
 from jsonschema.validators import validator_for
+from taskcompendium.convert.json_schema import rewrite_schema
+from taskcompendium.pipeline.models import NormalizationChange
 from verifyit.spec import (
     CsvColumnsSpec,
     JsonSchemaSpec,
@@ -48,7 +50,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
     TaskFiles,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.json_schemas import (
-    normalize_schema,
+    repair_keywords,
     usable_schema,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.result import (
@@ -139,41 +141,11 @@ NESTED_TYPES = frozenset({"object", "array"})
 """Property types a CSV cell cannot carry, so the old grader never asked for their column."""
 
 
-def missing_value_schema(schema: dict | bool) -> dict | bool:
-    """Allow the missing-data marker at field values while preserving all other constraints."""
-    if isinstance(schema, bool):
-        return schema
-    result = dict(schema)
+def _allow_missing_values(node: dict) -> None:
+    """Allow the missing-data marker at field values."""
     for keyword in ("properties", "patternProperties"):
-        if keyword in schema:
-            result[keyword] = {
-                name: {"anyOf": [missing_value_schema(child), {"const": MISSING_VALUE}]}
-                for name, child in schema[keyword].items()
-            }
-    for keyword in ("$defs", "definitions", "dependentSchemas"):
-        if keyword in schema:
-            result[keyword] = {name: missing_value_schema(child) for name, child in schema[keyword].items()}
-    for keyword in (
-        "items",
-        "additionalItems",
-        "additionalProperties",
-        "unevaluatedProperties",
-        "contains",
-        "propertyNames",
-        "if",
-        "then",
-        "else",
-        "not",
-    ):
-        child = schema.get(keyword)
-        if isinstance(child, dict | bool):
-            result[keyword] = missing_value_schema(child)
-        elif isinstance(child, list):
-            result[keyword] = [missing_value_schema(item) for item in child]
-    for keyword in ("allOf", "anyOf", "oneOf", "prefixItems"):
-        if keyword in schema:
-            result[keyword] = [missing_value_schema(child) for child in schema[keyword]]
-    return result
+        if keyword in node:
+            node[keyword] = {name: {"anyOf": [child, {"const": MISSING_VALUE}]} for name, child in node[keyword].items()}
 
 
 def top_level_names(schema: dict) -> tuple[list[str], dict]:
@@ -227,7 +199,7 @@ def csv_spec(schema: dict) -> CsvColumnsSpec | Rejected:
     return Rejected(ConvertStatus.NULL_GRADER, "schema names no top-level scalar field: any CSV table would score 1")
 
 
-def graded_by(schema_type: SchemaType, schema: object) -> tuple[Spec, dict[str, bytes]] | Rejected:
+def graded_by(schema_type: SchemaType, schema: dict) -> tuple[Spec, dict[str, bytes]] | Rejected:
     """The mode for one schema type and the files it ships, or why the task cannot be graded."""
     if schema_type in SCHEMA_FORMATS:
         validated = usable_schema(schema)
@@ -238,13 +210,9 @@ def graded_by(schema_type: SchemaType, schema: object) -> tuple[Spec, dict[str, 
             if rejected is not None:
                 return rejected
         spec = JsonSchemaSpec(schema=SCHEMA_NAME, format=SCHEMA_FORMATS[schema_type])
-        return spec, {SCHEMA_FILE: json.dumps(missing_value_schema(validated), indent=2).encode()}
+        return spec, {SCHEMA_FILE: json.dumps(rewrite_schema(validated, _allow_missing_values), indent=2).encode()}
 
-    if not isinstance(schema, dict) or not schema:
-        return Rejected(ConvertStatus.NULL_GRADER, f"schema missing or not an object: {type(schema).__name__}")
-    normalized = normalize_schema(schema)
-    assert isinstance(normalized, dict)
-    structural = xml_spec(normalized) if schema_type is SchemaType.XML else csv_spec(normalized)
+    structural = xml_spec(schema) if schema_type is SchemaType.XML else csv_spec(schema)
     return structural if isinstance(structural, Rejected) else (structural, {})
 
 
@@ -256,7 +224,21 @@ def convert_nemotron_structured_outputs(task: TaskFiles) -> ConvertedTask | Reje
         schema_type = SchemaType(raw_type)
     except ValueError:
         return Rejected(ConvertStatus.UNSUPPORTED_VARIANT, f"unknown schema_type {raw_type!r}")
-    graded = graded_by(schema_type, data.get("schema"))
+    original = data.get("schema")
+    if not isinstance(original, dict) or not original:
+        return Rejected(ConvertStatus.NULL_GRADER, f"schema missing or not an object: {type(original).__name__}")
+    schema = rewrite_schema(original, repair_keywords)
+    changes = ()
+    if schema != original:
+        changes = (
+            NormalizationChange(
+                field="schema",
+                original=json.dumps(original, ensure_ascii=False),
+                replacement=json.dumps(schema, ensure_ascii=False),
+                reason="Normalize malformed required, additionalProperties and numeric constraints",
+            ),
+        )
+    graded = graded_by(schema_type, schema)
     if isinstance(graded, Rejected):
         return graded
     format_spec, data_files = graded
@@ -289,4 +271,5 @@ def convert_nemotron_structured_outputs(task: TaskFiles) -> ConvertedTask | Reje
         dockerfile=task.text(DOCKERFILE),
         tags=("structured-outputs", "grounded", "script", "nemotron", schema_type.value),
         data_files=nested_files,
+        changes=changes,
     )

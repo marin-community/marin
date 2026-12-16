@@ -228,6 +228,12 @@ production machine requests. The [catalog][catalog] derives the verdict
 from that count and any execution failures. `oracle_validation` records
 [execution qualification](#sources-without-oracle-solutions) separately.
 
+Use `taskcompendium.convert.json_schema.rewrite_schema` for schema keyword edits.
+The callback edits one schema object at a time. Property names and literal
+examples stay intact. Each converter chooses its repair rules and validator.
+Pass schema changes to `rewritten_task` when adapting the prompt so the audit
+retains both edits.
+
 Publish converted datasets under a private `open-athena` repository until
 explicit release. Include pinned upstream provenance, exclusions, license and
 research-artifact status in the card. Verify the uploaded files by hash with the

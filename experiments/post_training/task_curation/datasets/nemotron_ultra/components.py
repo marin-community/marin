@@ -474,6 +474,7 @@ COMPONENTS: dict[str, Component] = {
 
 BASE_RECIPE_VERSION = "4"
 REPAIRED_RECIPE_VERSION = "5"
+STRUCTURED_OUTPUT_RECIPE_VERSION = "6"
 TOOLCALL_SCHEMA_RECIPE_VERSION = "7"
 EXECUTABLE_GRADER_RECIPE_VERSION = "7"
 REASONING_GYM_RECIPE_VERSION = "11"
@@ -482,9 +483,9 @@ PARENT_COMPARISON_RECIPE_VERSION = "10"
 MCQA_RECIPE_VERSION = "6"
 RECIPE_VERSIONS = {
     "ultra_sft_step3200_nvarc_transductive": REPAIRED_RECIPE_VERSION,
-    "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
-    "ultra_sft_step3200_structured_outputs_v3": REPAIRED_RECIPE_VERSION,
-    "ultra_v3_agentic_rl_step73_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
+    "ultra_sft_step3200_structured_outputs_v2": STRUCTURED_OUTPUT_RECIPE_VERSION,
+    "ultra_sft_step3200_structured_outputs_v3": STRUCTURED_OUTPUT_RECIPE_VERSION,
+    "ultra_v3_agentic_rl_step73_structured_outputs_v2": STRUCTURED_OUTPUT_RECIPE_VERSION,
     "ultra_sft_step3200_toolcall_schema": TOOLCALL_SCHEMA_RECIPE_VERSION,
     "ultra_sft_step3200_calendar_v2": REASONING_MARKUP_RECIPE_VERSION,
     "ultra_sft_step3200_comp_coding": PARENT_COMPARISON_RECIPE_VERSION,

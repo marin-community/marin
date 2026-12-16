@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
+from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizationChange
 from verifyit.spec import Spec
 
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
@@ -34,6 +34,7 @@ class ConvertedTask:
     """The source Dockerfile after conversion, before runtime environment assembly."""
     tags: tuple[str, ...]
     language: str = ""
+    changes: tuple[NormalizationChange, ...] = ()
     data_files: dict[str, bytes] = field(default_factory=dict)
     """Files the spec references, keyed by path under the task root (``tests/cases/...``)."""
     solution_files: dict[str, bytes] = field(default_factory=dict)
