@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import httpx
 import openai
 import pytest
+from daytona import DaytonaError
 from evalrecords.records import (
     CuratedRef,
     CuratedSettings,
@@ -56,7 +57,7 @@ from marin.rollouts.evaluation import (
 )
 from rolloutengine.agents.environment import ExecResult
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError
-from rolloutengine.agents.terminus.tmux_session import TmuxCommandError
+from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, TmuxCommandError
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.core import UnsupportedTask
@@ -65,6 +66,7 @@ from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import LikelihoodScore, VllmLikelihood
 from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
 from rolloutengine.test_support import machine_runtime
+from shellbox.backends.daytona.errors import machine_errors
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
@@ -75,6 +77,7 @@ from shellbox.machine import (
     CommandSemantics,
     ExitReason,
     MachineDiskFull,
+    MachinePreempted,
     MachineSpec,
     MachineTerminated,
     NetworkPolicy,
@@ -1855,13 +1858,19 @@ async def test_an_error_in_every_attempt_stops_the_run_after_the_first_repeated_
 
 
 @pytest.mark.asyncio
-async def test_final_pass_seals_partial_agent_archive_only_within_transient_infra_limit(tmp_path, run_config):
+async def test_final_pass_seals_recognized_agent_failures_only_within_infra_limit(tmp_path, run_config):
     corpus = publish_episodes(tmp_path, tuple(f"episode/{index}" for index in range(8)), PiAgent())
-    failing = {"episode/6", "episode/7"}
 
     async def run_pi(context, complete):
-        if context.task.context.events[0].content in failing:
-            raise openai.APIConnectionError(request=httpx.Request("POST", "http://solver.test/v1/chat/completions"))
+        match context.task.context.events[0].content:
+            case "episode/6":
+                raise MachinePreempted("Iris sandbox task is preempted: WorkloadEvictedDueToPreempted")
+            case "episode/7":
+                # Archived GLM-4.7-Flash ot-tblite attempt e9110cb8: a SIGTERM with no sender recorded.
+                raise TmuxBatchProtocolError(
+                    "batched tmux call returned no recognized status marker: "
+                    "return_code=143, stderr='Terminated\\n', stdout=''"
+                )
         await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
 
     model, arguments = pi_run(run_pi)
@@ -1873,7 +1882,7 @@ async def test_final_pass_seals_partial_agent_archive_only_within_transient_infr
         await run_evaluation(
             (corpus,), output, config, model, **arguments, final_pass=False, max_infra_failure_fraction=0.25
         )
-    assert (pass1.value.attempts, pass1.value.failures) == (8, 2)
+    assert (pass1.value.attempts, pass1.value.failures, pass1.value.transient_failures) == (8, 2, 1)
     assert not ReadView(output).is_sealed()
 
     with pytest.raises(EvaluationInfrastructureError):
@@ -1895,13 +1904,14 @@ async def test_final_pass_seals_partial_agent_archive_only_within_transient_infr
 
 
 @pytest.mark.asyncio
-async def test_final_pass_keeps_unknown_agent_failure_unsealed_within_limit(tmp_path, run_config):
+@pytest.mark.parametrize("transport_cause", [None, ConnectionError("transport interrupted")])
+async def test_final_pass_keeps_unexpected_agent_failure_unsealed_within_limit(tmp_path, run_config, transport_cause):
     corpus = publish_episodes(tmp_path, ("episode/a", "episode/b", "episode/c"), PiAgent())
 
     async def run_pi(context, complete):
         instruction = context.task.context.events[0].content
         if instruction == "episode/b":
-            raise TypeError("unclassified task failure")
+            raise TypeError("unexpected task failure") from transport_cause
         if instruction == "episode/c":
             raise openai.APIConnectionError(request=httpx.Request("POST", "http://solver.test/v1/chat/completions"))
         await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
@@ -1915,7 +1925,7 @@ async def test_final_pass_keeps_unknown_agent_failure_unsealed_within_limit(tmp_
         await run_evaluation(
             (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.75
         )
-    assert (stopped.value.failures, stopped.value.transient_failures) == (2, 1)
+    assert (stopped.value.failures, stopped.value.transient_failures) == (2, 1 + (transport_cause is not None))
     assert not ReadView(output).is_sealed()
     assert finished_outcomes(output) == ["graded", "infra_error", "infra_error", "infra_error", "infra_error"]
 
@@ -2473,6 +2483,52 @@ def convert_machine_graded_episode_row(row: RawRow, context: ConversionContext):
     task = convert_episode_row(row, context)
     grader = ScriptGrader(argv=GRADER_ARGV, cwd=None, placement=AgentMachine(), answer_path=None)
     return task.model_copy(update={"grader": grader, "answer_type": AnswerType.WORKSPACE_STATE})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code", [None, 503], ids=["archived-unknown", "provider-unavailable"])
+async def test_final_pass_uses_daytona_provider_evidence_for_grading_failure(tmp_path, run_config, status_code):
+    class ProviderFailingGraderFactory(ShellSimMachineFactory):
+        async def create(self, spec):
+            machine = await super().create(spec)
+            run = machine.run
+
+            async def grade(command):
+                if command.argv == GRADER_ARGV and not self.failed:
+                    self.failed = True
+                    # Snowball Science r2, task_017. The archive recorded a DaytonaError with no HTTP status.
+                    async with machine_errors("run"):
+                        raise DaytonaError("opaque provider error", status_code=status_code)
+                return await run(command)
+
+            machine.run = grade
+            return machine
+
+        failed = False
+
+    corpus = publish_episodes(
+        tmp_path, ("episode/a", "episode/b"), PiAgent(), convert=convert_machine_graded_episode_row
+    )
+
+    async def run_pi(_context, complete):
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    model, arguments = pi_run(run_pi)
+    arguments["factory"] = ProviderFailingGraderFactory()
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    if status_code is None:
+        with pytest.raises(EvaluationInfrastructureError) as stopped:
+            await run_evaluation(
+                (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.5
+            )
+        assert (stopped.value.failures, stopped.value.transient_failures) == (1, 0)
+    else:
+        await run_evaluation(
+            (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.5
+        )
+    assert ReadView(output).is_sealed() == (status_code == 503)
+    assert finished_outcomes(output) == ["graded", "infra_error"]
 
 
 class StuckGraderFactory(ShellSimMachineFactory):

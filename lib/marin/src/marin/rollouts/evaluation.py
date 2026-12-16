@@ -231,6 +231,7 @@ class _PassTally:
     attempts: int = 0
     failures: int = 0
     transient_failures: int = 0
+    has_unexpected_failure: bool = False
     first_errors: list[tuple[RolloutOperation, Exception] | None] = dataclasses.field(default_factory=list)
 
     def add(self, scored: _Scored, *, track_repeated: bool = True) -> None:
@@ -238,6 +239,7 @@ class _PassTally:
         if scored.outcome is Outcome.INFRA_ERROR:
             self.failures += 1
             self.transient_failures += scored.transient
+            self.has_unexpected_failure |= scored.unexpected is not None
         if track_repeated and len(self.first_errors) < REPEATED_ERROR_ATTEMPTS:
             self.first_errors.append(scored.unexpected)
 
@@ -1470,7 +1472,7 @@ async def run_evaluation(
         if tally.failures:
             if (
                 final_pass
-                and tally.failures == tally.transient_failures
+                and not tally.has_unexpected_failure
                 and partial_scores_acceptable(store.read_view(), max_infra_failure_fraction)
             ):
                 logger.warning(
