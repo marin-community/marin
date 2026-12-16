@@ -6,7 +6,7 @@ import json
 import pyarrow as pa
 
 from experiments.post_training.task_curation.scripts.big_mochi_polaris_drops import (
-    PolarisDrop,
+    ReviewedDrop,
     drop_table,
 )
 
@@ -27,8 +27,8 @@ def test_drop_table_uses_the_drops_it_is_given_and_skips_the_base():
     )
     base = pa.table({"task_spec": [_task("stem-a", "row:1")["task_spec"]]})
     drops = (
-        PolarisDrop("stem-a", "row:1", "already dropped", "review"),
-        PolarisDrop("stem-b", "row:2", "new", "review"),
+        ReviewedDrop("stem-a", "row:1", "already dropped", "review"),
+        ReviewedDrop("stem-b", "row:2", "new", "review"),
     )
 
     table, added = drop_table(base, release, drops)

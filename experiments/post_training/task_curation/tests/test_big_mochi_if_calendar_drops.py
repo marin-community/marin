@@ -3,7 +3,6 @@
 
 import json
 
-import pyarrow as pa
 import pytest
 
 from experiments.post_training.task_curation.scripts.big_mochi_if_calendar_drops import (
@@ -46,4 +45,3 @@ def test_drop_table_refuses_a_missing_task():
 def test_drop_table_writes_only_the_task_spec_column():
     table, _ = drop_table({"task-a": _record("task-a", "10")}, (CalendarDrop("task-a", "10", "one"),))
     assert table.schema.names == ["task_spec"]
-    assert isinstance(table, pa.Table)
