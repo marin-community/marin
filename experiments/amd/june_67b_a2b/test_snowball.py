@@ -14,12 +14,18 @@ import logging
 import math
 from pathlib import Path
 
+import jax
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
+from haliax import Axis
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import ConcatDatasetComponent, DatasetComponent, DirectDatasetComponent, LmDataConfig
 from levanter.testing.devices import use_test_devices
 from levanter.tracker.json_logger import JsonLoggerConfig
 from marin.datakit.sources import all_sources
+from marin.processing.tokenize.attributes import TokenizedAttrData
+from marin.processing.tokenize.store_builder import BuildLevanterStoreConfig, build_levanter_store
 
 from experiments.amd.june_67b_a2b.snowball import (
     PHASES,
@@ -175,3 +181,38 @@ def test_mixture_rejects_sources_missing_from_the_registry(tmp_path):
     caches_json.write_text(json.dumps({"not-a-source": "/caches/x"}))
     with pytest.raises(ValueError, match="not-a-source"):
         snowball_data_config(caches_json=str(caches_json), validation_root="/v", cooldown_upweight=1.0)
+
+
+def _build_store(root: Path, split: str) -> str:
+    """A Levanter store with one split, written by build_levanter_store as build_caches.py does."""
+    attrs = root / "attrs" / split
+    attrs.mkdir(parents=True)
+    rows = [{"id": f"doc{i:03d}", "chunk_index": 0, "input_ids": list(range(i, i + 20))} for i in range(16)]
+    pq.write_table(pa.Table.from_pylist(rows), attrs / "part-00000.parquet")
+    tokenized = TokenizedAttrData(
+        output_dirs={split: str(attrs)},
+        source_keys={split: "fixture"},
+        tokenizer="passthrough",
+        tokenizer_backend="huggingface",
+        counters={},
+    )
+    build_levanter_store(BuildLevanterStoreConfig(sources=[tokenized], cache_path=str(root / "store"), max_workers=1))
+    return str(root / "store")
+
+
+def test_mixture_loads_train_only_stores(tmp_path):
+    train_store = _build_store(tmp_path / "train", "train")
+    validation_store = _build_store(tmp_path / "validation", "validation")
+    validation_root = tmp_path / "validation_root"
+    for name in VALIDATION_SETS:
+        (validation_root / name).parent.mkdir(parents=True, exist_ok=True)
+        (validation_root / name).symlink_to(validation_store)
+    caches_json = tmp_path / "caches.json"
+    caches_json.write_text(json.dumps({"svg": train_store, "cp/peps": train_store}))
+    config = snowball_data_config(
+        caches_json=str(caches_json), validation_root=str(validation_root), cooldown_upweight=1.0
+    )
+    Pos = Axis("position", 8)
+
+    assert sorted(config.validation_sets(Pos)) == sorted(VALIDATION_SETS)
+    assert sorted(config.train_sets(Pos, key=jax.random.PRNGKey(0))) == ["svg", TAIL]

@@ -181,7 +181,14 @@ VALIDATION_SETS = (
 
 
 def _component(name: str, cache_path: str) -> DatasetComponent:
-    return DatasetComponent(source=None, cache_dir=cache_path, format=TextLmDatasetFormat(), tags=[name])
+    # build_caches.py writes only a train split.
+    return DatasetComponent(
+        source=None,
+        cache_dir=os.path.join(cache_path, "train"),
+        format=TextLmDatasetFormat(),
+        tags=[name],
+        flat_cache=True,
+    )
 
 
 def _validation_component(cache_dir: str) -> DatasetComponent:
