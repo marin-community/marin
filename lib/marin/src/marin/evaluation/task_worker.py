@@ -280,6 +280,8 @@ def execute_with_retries(
 
 
 def _worker_secret_reader(secret_specs: Mapping[str, SecretSpec] | None) -> Callable[[str], str]:
+    """Resolve logical worker secret names via OpenBao vault-key specs, falling back to direct lookup."""
+
     def read_secret(name: str) -> str:
         if secret_specs is not None and name in secret_specs:
             return require_secret_spec(name, secret_specs[name])

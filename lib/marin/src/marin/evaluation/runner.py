@@ -625,11 +625,14 @@ def run_evaluation_step(
 
 
 def _batch_secret_env(batch: EvaluationBatch, pending: Sequence[Evaluation]) -> dict[str, str]:
-    """Resolve ``batch.secret_env`` entries needed by pending evaluations."""
+    """Validate required secret specs under OpenBao refs, or collect inline secrets when refs are absent."""
     required = {key for evaluation in pending for key in evaluation.secret_env_keys}
     if not batch.secret_refs:
         return {name: value for name in batch.secret_env if name in required and (value := get_secret(name))}
-    return {name: require_secret_spec(name, spec) for name, spec in batch.secret_env.items() if name in required}
+    for name, spec in batch.secret_env.items():
+        if name in required:
+            require_secret_spec(name, spec)
+    return {}
 
 
 def run_evaluation_steps(
