@@ -99,12 +99,16 @@ class McqExtraction(StrEnum):
     ``ANSWER_LINE`` reads the last ``Answer: X`` line or a bare letter. ``SUPERGPQA_REFERENCE``
     reproduces the SuperGPQA runner's zero-shot extraction, including its option-text fallback.
     ``MEDMCQA_COT_REFERENCE`` reproduces lm-eval-harness's ``medmcqa_cot`` filter: the first
-    ``Final Answer: X``, where X must be a standalone letter.
+    ``Final Answer: X``, where X must be a standalone letter. ``FINAL_CHOICE`` reads one option
+    letter (including LaTeX, Markdown, parenthesis, and labeled-option-text wrappers) or matching
+    option text from the final answer, failing closed on ambiguity, prose discussion, or
+    out-of-range letters.
     """
 
     ANSWER_LINE = "answer_line"
     SUPERGPQA_REFERENCE = "supergpqa_reference"
     MEDMCQA_COT_REFERENCE = "medmcqa_cot_reference"
+    FINAL_CHOICE = "final_choice"
 
 
 @dataclass(frozen=True)

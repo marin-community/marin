@@ -26,11 +26,10 @@ from verifyit.execution.worker import call_bounded
 from verifyit.grade import GradingInfraError
 
 SUPERGPQA_LETTERS = "ABCDEFGHIJ"
-# Also allow \textbf{...} alongside \mathbf/\mathrm/\text for AMC-style boxed choice labels like \boxed{\textbf{(D)}}.
 SUPERGPQA_LABEL_PATTERNS = (
-    r"[Tt]he\s+(?:\w+\s+)?(?:answer|option)(?:\w+\s+)?\s+is?:?\s*(?:[\*\$\{(\[\\(]*?(?:(?:\\boxed|\\mathbf|\\mathrm|\\text|\\textbf){)?)*\s*([<OPT>])(?:\\?\}?\$?\)?\]?\}?)*(?:[\s:\.\*)]|$)",
-    r"(?i:Answer)[\*\s]*:\s*(?:[\*\$\{(\[\\(]*?(?:(?:\\boxed|\\mathbf|\\mathrm|\\text|\\textbf){)?)*\s*([<OPT>])(?:\\?\}?\$?\)?\]?\}?)*(?:[\s:\.\*)]|$)",
-    r"^[^\w\r\n]*(?:[\*\$\{(\[\\(]*?(?:(?:\\boxed|\\mathbf|\\mathrm|\\text|\\textbf){)?)*\s*([<OPT>])(?:\\?\}?\$?\)?\]?\}?)*(?:[\s:\.\*)]|$)",
+    r"[Tt]he\s+(?:\w+\s+)?(?:answer|option)(?:\w+\s+)?\s+is?:?\s*(?:[\*\$\{(\[\\(]*?(?:(?:\\boxed|\\mathbf|\\mathrm|\\text){)?)*\s*([<OPT>])(?:\\?\}?\$?\)?\]?\}?)*(?:[\s:\.\*)]|$)",
+    r"(?i:Answer)[\*\s]*:\s*(?:[\*\$\{(\[\\(]*?(?:(?:\\boxed|\\mathbf|\\mathrm|\\text){)?)*\s*([<OPT>])(?:\\?\}?\$?\)?\]?\}?)*(?:[\s:\.\*)]|$)",
+    r"^[^\w\r\n]*(?:[\*\$\{(\[\\(]*?(?:(?:\\boxed|\\mathbf|\\mathrm|\\text){)?)*\s*([<OPT>])(?:\\?\}?\$?\)?\]?\}?)*(?:[\s:\.\*)]|$)",
 )
 SUPERGPQA_CONTENT_PATTERNS = (
     r"[Tt]he\s+(?:\w+\s+)?(?:answer|option)(?:\w+\s+)?\s+is:?\s*(?:[\*\$\{\(\[\\(]*?(?:(?:\\boxed|\\mathbf|\\mathrm|\\text){)?)*\s*(<CONTENT>)(?:\\?\}?\$?\)?\]?\}?)*(?:[\s:\.\*)]|$)",
