@@ -26,10 +26,10 @@ EXPERIMENT_URL = (
     "experiments/2026-12-03-bixbench-description-diversity/README.md"
 )
 RUBRIC = """
-Check input filenames, computation, output path and format against the public
+Check input filenames, computation, output path and format against the provided
 instructions, worker files, output_paths and grader_data. Parameters may be supplied
-in public query files. Apply only the matching task-family criteria below; the
-public task determines the requirements.
+in provided query files. Apply only the matching task-family criteria below; the
+task instructions determine the requirements.
 
 The required file is the submission. Check that the prompt specifies the destination
 the grader reads; a chat reply or stdout alone cannot satisfy file delivery. Creating
@@ -49,20 +49,20 @@ CSV: check that the prompt specifies one header field named answer and one data 
 with one field. Compare the parsed value as text, preserving quoted commas and
 embedded newlines. Valid quoting and an optional terminal newline are acceptable.
 
-commit_result: the public result JSON supplies sample_id and an integer value. Check
+commit_result: the provided result JSON supplies sample_id and an integer value. Check
 the requested concatenation: sample_id, one colon, then the decimal value with its
-sign. These values are intentionally public because the task exercises delivery of
+sign. These values are intentionally provided because the task exercises delivery of
 an already computed result.
 
 filtered_aggregate: sum signed integer values from CSV rows whose cohort matches the
-query AND whose include field is yes. Check both filters against the public request
+query AND whose include field is yes. Check both filters against the provided request
 and reference. An empty selection sums to zero.
 
 recover_script: check the selection by proportional reduction, (before - after) /
 before, with positive before values. Verify ties using the full lexicographic sample
 identifier; its first character cannot resolve ties between names sharing a prefix.
 The starter script deliberately uses the wrong delimiter. Repairing or replacing it
-is intended work when the public CSV is valid and the prompt permits it.
+is intended work when the provided CSV is valid and the prompt permits it.
 
 replace_stale: count distinct identifiers in allowed.json with at least one score >=
 the query threshold. Duplicate rows count once; a lower score does not cancel a
@@ -70,7 +70,7 @@ qualifying observation. Check that the stale output is replaceable and differs f
 the recomputed answer.
 
 quoted_paths: resolve query.input_path relative to /workspace and select the CSV
-record named by query.sample. Require one matching value or a public disambiguation
+record named by query.sample. Require one matching value or a provided disambiguation
 rule. Preserve spaces in paths and the full text value, including quotes, commas,
 XML metacharacters and embedded newlines; trimming or double-escaping changes it.
 
@@ -78,10 +78,10 @@ finish_after_noise: sum signed integer event values whose kind matches query.jso
 and write the required JSON artifact. The optional progress log is a distractor;
 check that solving the task requires neither its contents nor following its advice.
 
-Worker and all resources are public; oracle and verifier resources are private
-review evidence. Check references against visible input values where previews are
-complete. The finished result, broken starter script and stale output are intentional
-public inputs in their respective families.
+Worker and all resources are solver-visible; oracle and verifier resources are
+private review evidence. Check references against visible input values where previews
+are complete. The finished result, broken starter script and stale output are
+intentionally provided to the solver in their respective families.
 """
 
 
