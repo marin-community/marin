@@ -9,18 +9,28 @@ replaces. It rejects a task that needs a machine but declares no environment (Ta
 in its ShellSim sandbox), since curation cannot provision one. A task's authored reference
 solution, in its ``oracle`` resources, is its golden control; without one, its in-process grader's
 reference answer is. The converter rejects a task whose solution files cannot produce a submission
-its grader reads, and a task with no golden control: the releases do not carry the controls that
-Taskforge authored, and an empty submission alone never shows that the grader gives credit. It
-rejects a task graded by an LLM judge, which these releases are meant to leave out.
+its grader reads, and a task with no golden control. A private versioned controls field supplies
+an authored positive and negative instead of the legacy solution lookup. It rejects a task
+that needs an LLM judge, which these releases are meant to leave out.
 """
 
 import json
+from collections.abc import Mapping
+from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec, VerifyitGrader, grades_with_judge
+from taskcompendium.models import (
+    CONVERSATION_ANSWERS,
+    AnswerType,
+    TaskSpec,
+    TextMessage,
+    VerifyitGrader,
+    grades_with_judge,
+)
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import (
+    AuthoredControlPair,
     Controls,
     ControlSubmission,
     Converter,
@@ -31,6 +41,7 @@ from taskcompendium.pipeline.models import (
     NormalizedTask,
     OracleCommand,
     RawRow,
+    Reply,
 )
 from taskcompendium.runtime.resources import resource_bytes
 
@@ -40,8 +51,13 @@ from experiments.post_training.task_curation.lowered_envelope import LOWERED_TAS
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.prebuilt import TASK_SPEC_COLUMN
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+from experiments.post_training.task_curation.taskforge_release_controls import (
+    CONTROLS_COLUMN,
+    decode_release_controls,
+    released_task_payload,
+)
 
-CONVERTER_VERSION = "4"
+CONVERTER_VERSION = "5"
 BUILD_PATH = "Taskforge"
 FAMILY = "synthetic-cross-domain"
 TAGS = ("rlvr", "synthetic", "taskforge")
@@ -51,6 +67,8 @@ UNBUILDABLE_GOLDEN = "unbuildable_golden_control"
 MACHINE_SHAPE = "machine_shape_not_carried"
 MISSING_GOLDEN = "missing_golden_control"
 JUDGE_GRADED = "judge_graded"
+INVALID_AUTHORED_CONTROLS = "invalid_authored_controls"
+UNSUPPORTED_AUTHORED_CONTROLS = "unsupported_authored_controls"
 
 ORACLE_SOLVE_SCRIPT = "solution/solve.sh"
 ORACLE_ANSWER_FILE = "solution/answer.txt"
@@ -69,14 +87,50 @@ def _unbuildable_golden(task: TaskSpec) -> str | None:
     return None
 
 
-def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection:
-    reason = missing_environment(task)
-    if reason is not None:
-        return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=NO_ENVIRONMENT, detail=f"{task.id}: {reason}")
-    if grades_with_judge(task.grader):
+class UnsupportedAuthoredControls(ValueError):
+    """The current replay cannot preserve an authored submission."""
+
+
+def authored_pair(task: TaskSpec, data: Mapping[str, Any]) -> AuthoredControlPair | None:
+    """Decode a private pair without adding its contents to the TaskSpec."""
+    if CONTROLS_COLUMN not in data:
+        return None
+    task_payload, runtime_payload = released_task_payload(data)
+    payload = data[CONTROLS_COLUMN]
+    if not isinstance(payload, str):
+        raise ValueError("authored controls must be a serialized document")
+    pair = decode_release_controls(payload, task_payload=task_payload, runtime_payload=runtime_payload)
+    if (
+        task.answer_type not in CONVERSATION_ANSWERS
+        or task.answer_type == AnswerType.NATIVE_ACTION
+        or pair.golden.files
+        or pair.negative.files
+    ):
+        # Do not drop workspace files or reinterpret them as replies.
+        raise UnsupportedAuthoredControls("authored replay currently supports reply-only controls")
+    return AuthoredControlPair(
+        golden=Reply(TextMessage(role="assistant", content=pair.golden.reply)),
+        negative=Reply(TextMessage(role="assistant", content=pair.negative.reply)),
+        negative_requires_rejection=pair.negative_outcome == "rejected",
+    )
+
+
+def _control_rejection(task: TaskSpec, data: Mapping[str, Any]) -> ImportRejection | None:
+    try:
+        pair = authored_pair(task, data)
+    except UnsupportedAuthoredControls as error:
         return ImportRejection(
-            kind=ImportFailureKind.UNSUPPORTED, reason=JUDGE_GRADED, detail=f"{task.id}: grading needs an LLM judge"
+            kind=ImportFailureKind.UNSUPPORTED, reason=UNSUPPORTED_AUTHORED_CONTROLS, detail=str(error)
         )
+    except ValueError:
+        # Pydantic error details can contain private answers.
+        return ImportRejection(
+            kind=ImportFailureKind.SOURCE_DEFECT,
+            reason=INVALID_AUTHORED_CONTROLS,
+            detail="Authored controls are invalid or bound to a different task and runtime",
+        )
+    if pair is not None:
+        return None
     defect = _unbuildable_golden(task)
     if defect is not None:
         return ImportRejection(
@@ -88,6 +142,20 @@ def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection
             reason=MISSING_GOLDEN,
             detail=f"{task.id}: no solution files and no in-process reference answer",
         )
+    return None
+
+
+def _bound_task(task: TaskSpec, row: RawRow) -> NormalizedTask | ImportRejection:
+    reason = missing_environment(task)
+    if reason is not None:
+        return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason=NO_ENVIRONMENT, detail=f"{task.id}: {reason}")
+    if grades_with_judge(task.grader):
+        return ImportRejection(
+            kind=ImportFailureKind.UNSUPPORTED, reason=JUDGE_GRADED, detail=f"{task.id}: grading needs an LLM judge"
+        )
+    rejection = _control_rejection(task, row.data)
+    if rejection is not None:
+        return rejection
     bound = task.model_copy(update={"id": row.id, "source": row.source})
     changes = (
         NormalizationChange(field="id", reason=IDENTITY_REASON, original=task.id, replacement=bound.id),
@@ -143,6 +211,9 @@ def reference_solution(task: TaskSpec) -> ControlSubmission | None:
     return OracleCommand(ORACLE_SOLVE_COMMAND, answer_file=STAGED_ORACLE_ANSWER)
 
 
+TASKFORGE_CONTROLS = Controls(golden=reference_solution, authored=authored_pair)
+
+
 def _release(
     *, name: str, upstream_name: str, repository: str, revision: str, convert: Converter, notes: str
 ) -> RlDataSource[CurationRecipe]:
@@ -164,7 +235,7 @@ def _release(
             source=HfSource(repository, revision, (TASKS_FILENAME,), SourceFormat.PARQUET),
             convert=convert,
             intended_use=IntendedUse.TRAIN,
-            controls=Controls(golden=reference_solution),
+            controls=TASKFORGE_CONTROLS,
         ),
         pipeline=process_rows,
     )

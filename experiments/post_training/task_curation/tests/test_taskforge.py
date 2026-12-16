@@ -19,12 +19,18 @@ from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import JudgeSpec
 
 from experiments.post_training.task_curation.datasets.taskforge import (
+    INVALID_AUTHORED_CONTROLS,
     JUDGE_GRADED,
     MACHINE_SHAPE,
     MISSING_GOLDEN,
     NO_ENVIRONMENT,
     UNBUILDABLE_GOLDEN,
     sources,
+)
+from experiments.post_training.task_curation.taskforge_release_controls import (
+    CONTROLS_COLUMN,
+    ReleaseSubmission,
+    encode_release_controls,
 )
 from lib.taskcompendium.tests.pipeline_stages import ShellSimImages, script_graded
 
@@ -197,3 +203,52 @@ def test_a_verifyit_task_is_graded_in_process_on_its_recorded_or_reference_answe
 )
 def test_a_machine_graded_task_runs_its_solve_script_before_grading(task, expected):
     assert control_checks(task, ShellboxContext((ShellSimImages(),))) == expected
+
+
+def with_authored_controls(row: RawRow, negative_reply: str) -> RawRow:
+    payload = row.data.get("lowered_task_spec", row.data.get("task_spec"))
+    assert isinstance(payload, str)
+    controls = encode_release_controls(
+        task_payload=payload,
+        workpiece_sha256="a" * 64,
+        golden_index=0,
+        negative_index=1,
+        golden=ReleaseSubmission(reply="7"),
+        negative=ReleaseSubmission(reply=negative_reply),
+        negative_outcome="no_credit",
+    )
+    return RawRow(row.id, row.source, {**row.data, CONTROLS_COLUMN: controls})
+
+
+@pytest.mark.parametrize("release", [LOWERED_RELEASE, CANONICAL_RELEASE])
+@pytest.mark.parametrize(("negative_reply", "negative_status"), [("8", PASS), ("7", CheckStatus.DEFECT)])
+def test_private_controls_make_a_script_task_verifiable_without_solution_files(release, negative_reply, negative_status):
+    task = reply_task()
+    old_row = release_row(release, task)
+    recipe = RELEASES[release].config
+    assert recipe is not None and recipe.controls is not None
+    old = convert_row(old_row, recipe.convert, ConversionContext({}, None))
+    assert isinstance(old, ImportRejection) and old.reason == MISSING_GOLDEN
+
+    row = with_authored_controls(old_row, negative_reply)
+    converted_row = convert_row(row, recipe.convert, ConversionContext({}, None))
+    assert not isinstance(converted_row, ImportRejection)
+    assert converted_row.task.resources == task.resources
+    report = run_controls(
+        converted_row.task,
+        controls=recipe.controls,
+        machines=ShellboxContext((ShellSimImages(),)),
+        source_data=row.data,
+    )
+    assert {check.check: check.status for check in report.checks} == {"golden": PASS, "negative": negative_status}
+
+
+def test_invalid_controls_do_not_fall_back_to_a_valid_legacy_solution():
+    task = reply_task(answer=b"7")
+    original = release_row(CANONICAL_RELEASE, task)
+    row = RawRow(original.id, original.source, {**original.data, CONTROLS_COLUMN: '{"version":2}'})
+    recipe = RELEASES[CANONICAL_RELEASE].config
+    assert recipe is not None
+    result = convert_row(row, recipe.convert, ConversionContext({}, None))
+    assert isinstance(result, ImportRejection)
+    assert result.reason == INVALID_AUTHORED_CONTROLS
