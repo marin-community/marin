@@ -4,7 +4,7 @@
 """Bind Atlas task rows to the Datakit scan, score, and mark stages."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 import pyarrow as pa
@@ -34,7 +34,8 @@ from experiments.post_training.atlas_v2.stages.decontaminate import Decontaminat
 
 DATAKIT_CLUSTER = "cw-us-east-02a"
 DATAKIT_REGION_PREFIX = "s3://marin-us-east-02a/marin"
-SCAN_RESOURCES = ResourceConfig(cpu=8, ram="16g", target_cluster=DATAKIT_CLUSTER)
+# The regional Atlas worker submits all Datakit children to its own controller.
+SCAN_RESOURCES = ResourceConfig(cpu=8, ram="16g")
 SCAN_WORKERS = 4
 INPUT_SHARD_ROWS = 16_384
 DEFAULT_TEXT_FIELD = "prompt"
@@ -150,14 +151,11 @@ def open_datakit_decontaminator(*, keys_artifact: str, storage_root: str, text_f
         if not path.is_relative_to(prefix) or not path.isfile() or path.size() == 0:
             raise ValueError(f"Missing regional Datakit key data: {artifact}")
     require_decon_models()
-    score_workers = replace(
-        GPU_SCORE_WORKERS, resources=replace(GPU_SCORE_WORKERS.resources, target_cluster=DATAKIT_CLUSTER)
-    )
     return DatakitDecontaminator(
         keys=keys,
         keys_artifact=keys_artifact,
         scorer=decon_models(),
-        score_workers=score_workers,
+        score_workers=GPU_SCORE_WORKERS,
         text_field=text_field,
         cutoff=CUTOFF,
     )
