@@ -29,7 +29,9 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.models import TaskSpec
 
 DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-swe-rebench-v1"
-SEALED_TASKS = "s3://marin-us-east-02a/marin/swe-rebench-v2-1-repaired-release-20261211-v1/2026.12.11.3/final/part-00000.parquet"
+SEALED_TASKS = (
+    "s3://marin-us-east-02a/marin/swe-rebench-v2-1-repaired-release-20261211-v1/2026.12.11.3/final/part-00000.parquet"
+)
 SEALED_TASK_COLUMN = "task_json"
 TASK_COLUMN = "task_spec"
 AUDIT = (
@@ -68,7 +70,7 @@ SWE_REBENCH_DROPS = (
     SweRebenchDrop(
         "swe-rebench-v2-1-repaired-534719458151291354e7a96ff3627ab13f248a2872c02e05bb126a437646e783",
         "data/train-00001-of-00006.parquet:3009",
-        "the grader's stdout overwrites test_output.log, losing the required TestEncode result; the reference scores 0 in all three runs",
+        "the grader's stdout overwrites test_output.log, losing the required TestEncode result; reference 0 in 3/3 runs",
         AUDIT,
     ),
     SweRebenchDrop(
@@ -104,7 +106,7 @@ SWE_REBENCH_DROPS = (
     SweRebenchDrop(
         "swe-rebench-v2-1-repaired-8fc966167120a449874cbf7c849cfd8ba8db61eed2ddd9591966c5f315e75661",
         "data/train-00001-of-00006.parquet:2802",
-        "Maven cannot resolve artifacts offline; the reference scores 0 in all three runs",
+        "Maven cannot resolve artifacts offline; the reference scores 0 in 3/3 runs",
         AUDIT,
     ),
     SweRebenchDrop(
@@ -122,7 +124,7 @@ SWE_REBENCH_DROPS = (
     SweRebenchDrop(
         "swe-rebench-v2-1-repaired-45fe89775f8c54e7a975a07c729e9a368931038f8a5eeb1d0c3994bbd27f1585",
         "data/train-00004-of-00006.parquet:168",
-        "cargo runs offline and cannot fetch crates; the reference scores 0 in all three runs",
+        "cargo runs offline and cannot fetch crates; the reference scores 0 in 3/3 runs",
         AUDIT,
     ),
     SweRebenchDrop(
@@ -164,13 +166,13 @@ SWE_REBENCH_DROPS = (
     SweRebenchDrop(
         "swe-rebench-v2-1-repaired-a181dc4df76afcb209e8b4268576b8cbca2f0c0e4eccfcecdea7b5d1b3cea309",
         "data/train-00003-of-00006.parquet:1273",
-        "two PASS_TO_PASS entries are log fragments, not test names; the reference scores 0 in all three runs",
+        "two PASS_TO_PASS entries are log fragments, not test names; the reference scores 0 in 3/3 runs",
         AUDIT,
     ),
     SweRebenchDrop(
         "swe-rebench-v2-1-repaired-0185c87798fb848e165da767a1f78a79e155f4a661da163bd1abb6e2e4034c8b",
         "data/train-00001-of-00006.parquet:1639",
-        "the reference scores 0 in one of three runs with no parseable test output",
+        "the reference scores 0 in 1 of 3 runs with no parseable test output",
         AUDIT,
     ),
     SweRebenchDrop(
@@ -182,13 +184,13 @@ SWE_REBENCH_DROPS = (
     SweRebenchDrop(
         "swe-rebench-v2-1-repaired-fcff0a5b7704d268504d72b7287bf0740dd899208dc5abaa325771c55e5aa58f",
         "data/train-00003-of-00006.parquet:92",
-        "required getEnsAddress/getEnsName/getEnsProfile call a live ENS service; the reference scores 0 in all three runs",
+        "required getEnsAddress/getEnsName/getEnsProfile call a live ENS service; the reference scores 0 in 3/3 runs",
         AUDIT,
     ),
     SweRebenchDrop(
         "swe-rebench-v2-1-repaired-b696c8fcf5593ab924401e963c2ad0c15c4888e503a0f6ef135e4a93906b0908",
         "data/train-00003-of-00006.parquet:91",
-        "required getEnsAddress/getEnsName/getEnsProfile call a live ENS service; the reference scores 0 in all three runs",
+        "required getEnsAddress/getEnsName/getEnsProfile call a live ENS service; the reference scores 0 in 3/3 runs",
         AUDIT,
     ),
     SweRebenchDrop(
@@ -224,7 +226,7 @@ SWE_REBENCH_DROPS = (
     SweRebenchDrop(
         "swe-rebench-v2-1-repaired-9a267bbd583713d6f46bcbba807dbc6cac1af753f9fa12c86f78ae24d944bc17",
         "data/train-00001-of-00006.parquet:696",
-        "the reference scores 0 in one of three runs with no parseable test output",
+        "the reference scores 0 in 1 of 3 runs with no parseable test output",
         AUDIT,
     ),
 )
@@ -286,8 +288,7 @@ def main() -> None:
         "builder": str(Path(__file__).relative_to(Path(__file__).resolve().parents[4])),
         "commit": args.commit or _git_commit(),
         "added": [
-            {"task_id": d.task_id, "source_row": d.source_row, "reason": d.reason, "evidence": d.evidence}
-            for d in added
+            {"task_id": d.task_id, "source_row": d.source_row, "reason": d.reason, "evidence": d.evidence} for d in added
         ],
     }
     buffer = io.BytesIO()
