@@ -28,6 +28,7 @@ from marin.rl.skyrl import ArtifactHfModel, run_skyrl_cpu, skyrl_cpu_command
 from marin.rl.skyrl_records import attempt_owned_by, read_stored_skyrl_attempt
 from rigging.filesystem.step_status import STATUS_SUCCESS, read_step_status
 from rigging.filesystem.storage_path import StoragePath
+from rigging.task_errors import RetryDisposition
 from taskcompendium.evaluation.spec import SummaryKind
 from taskcompendium.grading_result import Outcome, judge_provider_unavailable
 
@@ -59,6 +60,7 @@ def _excused_outages(reader: ReadView) -> int:
         operation = failure.get("operation")
         if (
             operation == "start"
+            or failure.get("retry_disposition") == RetryDisposition.TRANSIENT
             or (
                 operation == "model"
                 and failure.get("exception_type") in {"APIConnectionError", "RateLimitError", "InternalServerError"}

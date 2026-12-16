@@ -64,7 +64,7 @@ def _checkpoint_selection(evaluation: EvaluationSelection, *, agent: bool) -> Ev
             "source_rows": evaluation.run.source_rows[:rows],
             "max_tokens": min(evaluation.run.max_tokens or CHECKPOINT_MINI_MAX_TOKENS, CHECKPOINT_MINI_MAX_TOKENS),
             "agent_timeout": 15 * 60 if agent else None,
-            "max_attempts": 1,
+            "max_attempts": 2,
         }
     )
     return evaluation.model_copy(update={"run": run})
