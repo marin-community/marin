@@ -27,8 +27,8 @@ def lower_sealed_wrapper(
 ) -> TaskSpec:
     """Lower the package that ``package_files`` hold, keeping the wrapper's tags and labels.
 
-    ``job`` reads the written package, raises when the package fails the source's own checks, and
-    returns the settings to lower it with.
+    ``job`` reads the written package, may repair its files in place before lowering, raises when
+    the package fails the source's own checks, and returns the settings to lower it with.
     """
     if not isinstance(wrapper.grader, NoGrader):
         raise ValueError(f"A sealed wrapper already has a grader: {wrapper.id}")
