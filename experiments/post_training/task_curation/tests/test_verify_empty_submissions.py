@@ -58,8 +58,10 @@ class _ShellSimDockerFactory(MachineFactory):
 _DIGEST_IMAGE = f"ubuntu:24.04@sha256:{'0' * 64}"
 
 
-def _agent_machine_lowered_spec(*, setup_command: str, text_answer: bool = False) -> LoweredSpec:
-    if text_answer:
+def _agent_machine_lowered_spec(
+    *, setup_command: str, answer_type: AnswerType = AnswerType.WORKSPACE_STATE
+) -> LoweredSpec:
+    if answer_type is AnswerType.TEXT:
         verifier = (
             "#!/bin/sh\n"
             "mkdir -p /logs/verifier\n"
@@ -89,13 +91,13 @@ def _agent_machine_lowered_spec(*, setup_command: str, text_answer: bool = False
             working_directory="/app",
             setup_commands=(setup_command,),
         ),
-        answer_type=AnswerType.TEXT if text_answer else AnswerType.WORKSPACE_STATE,
+        answer_type=answer_type,
         answer_format=PlainText(),
         grader=ScriptGrader(
             argv=("sh", "/tests/test.sh"),
             cwd="/app",
             placement=AgentMachine(),
-            answer_path="/app/answer.txt" if text_answer else None,
+            answer_path="/app/answer.txt" if answer_type is AnswerType.TEXT else None,
             reward=FileReward(
                 files=(RewardFile(path="/logs/verifier/reward.json", format=RewardFileFormat.JSON_METRICS),)
             ),
@@ -154,7 +156,7 @@ def test_run_one_grades_after_the_setup_only_network_cutoff(monkeypatch):
 def test_run_one_executes_the_verifier_for_an_empty_text_submission():
     """A text grader whose empty-output policy rejects a blank reply still runs its verifier."""
     machines = ShellboxContext((_ShellSimDockerFactory(),))
-    spec = _agent_machine_lowered_spec(setup_command="true", text_answer=True)
+    spec = _agent_machine_lowered_spec(setup_command="true", answer_type=AnswerType.TEXT)
     result = asyncio.run(run_one(spec, "ubuntu:24.04", machines))
     assert result.outcome == LivenessOutcome.NEGATIVE_VERDICT
     assert result.passed and result.tests_executed == 2
