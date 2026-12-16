@@ -50,6 +50,7 @@ from openai import APIError, APITimeoutError, OpenAI
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import SecretBehavior
 from taskcompendium.evaluation.corpus import MANIFEST_FILENAME, chat_item
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
@@ -553,7 +554,8 @@ def sample_command(
             entrypoint=Entrypoint.from_callable(run_sampling, run),
             name=job_name or f"pivotrl-sample-{uuid.uuid4().hex[:8]}",
             resources=ResourceSpec(cpu=8, memory="32g", disk="64g"),
-            environment=EnvironmentSpec(env_vars=env),
+            # Weights load from object storage and the judge is self-served, so the job needs no forwarded secrets.
+            environment=EnvironmentSpec(env_vars=env, secret_behavior=SecretBehavior.ISOLATE),
             constraints=[
                 Constraint.create(key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value=accelerator.target_cluster)
             ],
