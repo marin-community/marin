@@ -435,8 +435,7 @@ def test_draft_opt_out_preserves_other_generator_settings_and_inputs(selection, 
 
         assert config["skyrl"]["generator"].get("speculative_decoding") is None
         assert (
-            snowball.build_experiment(preset, table=table, init=initializer, draft="none").runs[0].name
-            == alternate.name
+            snowball.build_experiment(preset, table=table, init=initializer, draft="none").runs[0].name == alternate.name
         )
         with pytest.raises(click.BadParameter, match="trained for"):
             snowball.build_experiment(preset, table=table, init=initializer, draft="dspark-dr-doom")
