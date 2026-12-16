@@ -256,32 +256,38 @@ def test_insufficient_controls_restates_the_exact_base_version(recorded_runs, mo
 
 
 @pytest.mark.parametrize(
-    "mode, problem, reason",
+    ("mode", "workers", "reason"),
     [
-        ("--plan", "batch", "lcm_dp_size=8"),
-        ("--run", "batch", "lcm_dp_size=8"),
-        ("--plan", "cpu", "rollout"),
+        ("--plan", None, "lcm_dp_size=8"),
+        ("--run", None, "lcm_dp_size=8"),
+        ("--plan", 5, "rollout"),
+        ("--plan", 4, None),
     ],
+    ids=["plan-batch-size", "run-batch-size", "overbooked", "fits"],
 )
-def test_launcher_refuses_invalid_driver_settings(selection, preset_table, monkeypatch, mode, problem, reason):
+def test_launcher_validates_driver_settings(selection, preset_table, monkeypatch, mode, workers, reason):
     iris = FakeIris(monkeypatch)
     preset = snowball_model.SNOWBALL.by_name["train-long"]
-    layout, settings = preset.recipe.layout, (
-        "trainer.policy_mini_batch_size=2",
-        "generator.n_samples_per_prompt=8",
-        "trainer.train_batch_size=2",
-    )
-    if problem == "cpu":
+    layout = preset.recipe.layout
+    if workers is None:
+        settings = (
+            "trainer.policy_mini_batch_size=2",
+            "generator.n_samples_per_prompt=8",
+            "trainer.train_batch_size=2",
+        )
+    else:
         layout = replace(layout, host_cpu=32)
         settings = (
-            "trajectory_runner.rollout_workers.num_workers=5",
+            f"trajectory_runner.rollout_workers.num_workers={workers}",
             "trajectory_runner.rollout_workers.cpus_per_worker=8",
         )
     recipe_config = preset.recipe.config.with_settings(settings)
     table = preset_table(replace(preset, recipe=replace(preset.recipe, layout=layout, config=recipe_config)))
     result = cli(table, preset.name, mode, entry_module=snowball_model.__name__)
-    assert result.exit_code == 4 and reason in result.output, (result.output, result.exception)
-    if problem == "batch":
+    assert result.exit_code == (0 if reason is None else 4), (result.output, result.exception)
+    if reason is not None:
+        assert reason in result.output
+    if workers is None:
         assert json.loads(result.stdout)["verdict"] == "invalid"
     assert not iris.requests
 

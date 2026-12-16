@@ -97,21 +97,23 @@ uv run python -m experiments.post_training.mochi_rl \
 
 ### Run Big Mochi
 
-The six-family pilot lock `2026.12.15.10938905` has 2,000 training tasks. The full lock
-`2026.12.15.15544385` has 65,199. Both exclude the 88 Polaris tasks that match the v2 holdout audit,
+The `big-mochi-pilot` task set samples 2,000 training tasks across the same families as
+`big-mochi`, which keeps every eligible task. Both read the drop lists named in their definitions
+in `experiments/post_training/task_sets/`, and their locks record the versions and row counts.
+Both exclude the 88 Polaris tasks that match the v2 holdout audit,
 the version-3 IFEval paragraph-count and repeat-prompt tasks, and the 106 STEM MCQA tasks with a
-grader template that requires doubled braces. Both recipes also exclude 2,686 Polaris tasks whose grader
-cannot check the requested answer: proofs, wrong or partial reference answers, and text answers graded
-as math. They also exclude 768 CalibForge tasks that need the network after setup: graders that
-install dependencies when they run, and prompts that require downloads or tools that setup does not
-provide.
+grader template that requires doubled braces. Both recipes also exclude 2,695 Polaris tasks whose grader
+cannot check the requested answer: proofs, wrong or partial reference answers, text answers graded as
+math, and text with no single answer, a contradiction, or a leftover instruction. They also exclude
+768 CalibForge tasks that need the network after setup: graders that install dependencies when they
+run, and prompts that require downloads or tools that setup does not provide.
 
 The Megatron learner projects logits in 1,024-token chunks. CalibForge uses `DAYTONA_RL_API_KEY` and
 limits turns to 45 minutes within a 60-minute attempt. Plan a fresh three-rack pilot for five updates
 and use an immutable `RUN_VERSION`.
 
-Big Mochi starts task machines offline by default. CalibForge can download dependencies during
-setup on Daytona. The runner verifies the network cutoff before the first
+Big Mochi starts task machines offline by default. CalibForge and SWE-rebench can download
+dependencies during setup on Daytona. The runner verifies the network cutoff before the first
 solver turn. In-place graders share the offline workspace, so their dependencies must be ready
 by the end of setup. Separately allocated graders use their own network policy.
 
@@ -244,8 +246,6 @@ uv run python -m experiments.post_training.snowball_rl --preset speed-short --ve
 
 Plans and host-side submissions run the native driver checks on CPU before Iris submission.
 The rollout worker count times its CPUs per worker must fit the driver task's Iris CPU request.
-Static preference training with `trainer.evaluation_runner=training` skips this check because it starts
-no inference rollout pool.
 A gated submission needs five completed controls for the preset and base version. The launcher
 checks requested metric keys against a stored control before submitting. A plan composes the
 candidate and prints its version without an Iris submission.

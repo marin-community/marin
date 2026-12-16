@@ -517,6 +517,7 @@ def _normalize_model_bindings(config: dict, recorded: RecordedLaunch) -> None:
         ("skyrl.trainer.policy.model.tokenizer_path", tokenizer_metadata),
         ("skyrl.trainer.ref.model.tokenizer_path", tokenizer_metadata),
         ("skyrl.generator.model_name", None),
+        # Archived control launches still carry the retired trajectory_retention section.
         ("skyrl.generator.trajectory_retention.model_path", None),
     ):
         value = get_path(config, path)
@@ -632,6 +633,7 @@ def comparison_document(
         ("skyrl.trainer.export_path", "export_root", ""),
         ("ray.rendezvous_dir", "attempts_root", "rendezvous"),
         ("ray.log_dir", "attempts_root", "ray-logs"),
+        # Archived control launches still carry the retired trajectory_retention section.
         ("skyrl.generator.trajectory_retention.output_path", "attempts_root", "trajectories"),
     ]
     if "trace_jobs_root" in launch["artifacts"]:

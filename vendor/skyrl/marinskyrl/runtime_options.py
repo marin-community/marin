@@ -7,7 +7,6 @@ from typing import Any
 
 from shellbox.deployment import ShellboxConfig
 from skyrlrecipe.declared import shellbox_options
-from skyrlrecipe.rules import static_preference_pairs_requested
 
 
 @dataclass(frozen=True)
@@ -81,13 +80,7 @@ class PolicyLossType(StrEnum):
     SAPO = "sapo"
     SFT = "sft"
     FTPO = "ftpo"
-    DPO = "dpo"
     IMPORTANCE_SAMPLING = "importance_sampling"
-
-
-class EvaluationRunner(StrEnum):
-    TRAINING = "training"
-    TASK = "task"
 
 
 def ftpo_requested(algorithm: Mapping[str, Any]) -> bool:
@@ -104,12 +97,4 @@ def reference_model_required(algorithm: Mapping[str, Any]) -> bool:
         algorithm.get("use_kl_loss")
         or algorithm.get("use_kl_in_reward")
         or ftpo_requested(algorithm)
-        or algorithm.get("policy_loss_type") == PolicyLossType.DPO
     )
-
-
-def inference_engines_required(config: Mapping[str, Any]) -> bool:
-    """Static preference training needs generation engines for task validation."""
-    if not static_preference_pairs_requested(config):
-        return True
-    return EvaluationRunner(config["trainer"]["evaluation_runner"]) is not EvaluationRunner.TRAINING
