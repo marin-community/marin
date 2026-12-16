@@ -15,6 +15,7 @@ import asyncio
 import io
 import json
 import logging
+import re
 import time
 import uuid
 from collections import Counter
@@ -50,6 +51,7 @@ from openai import APIError, APITimeoutError, OpenAI
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from rigging.secrets import SecretBehavior
 from taskcompendium.evaluation.corpus import MANIFEST_FILENAME, chat_item
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
@@ -335,8 +337,7 @@ def run_sampling(run: SamplingRun) -> None:
     configure_coreweave_s3()
     model = pinned_model(resolve_model_config(MODEL, None))
     accelerator = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, None)
-    env = env_vars_from_keys(EVAL_ENV_KEYS)
-    env.pop("MARIN_PREFIX", None)
+    env = _job_env()
     # No capability origin: the orchestrator runs in the serving cluster and reaches the server directly. The public
     # capability proxy would carry every request, and it limits all servers together.
     config = inference_config_for_model(model, accelerator, env_vars=env, priority=run.priority_band)
@@ -493,6 +494,16 @@ def archive_root(output: str, dataset: str) -> str:
     return str(StoragePath(output) / corpus.parent.name / corpus.name)
 
 
+_CREDENTIAL_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD", re.IGNORECASE)
+
+
+def _job_env() -> dict[str, str]:
+    """Forwarded eval settings without credentials, which the hub only accepts as secrets."""
+    env = env_vars_from_keys(EVAL_ENV_KEYS)
+    env.pop("MARIN_PREFIX", None)
+    return {name: value for name, value in env.items() if not _CREDENTIAL_NAME.search(name)}
+
+
 @click.group()
 def cli() -> None:
     """Generate graded Mochi samples on PivotRL candidates."""
@@ -546,14 +557,14 @@ def sample_command(
     run = SamplingRun(datasets, output, priority_band_value(priority), source_limit)
     model = resolve_model_config(MODEL, None)
     accelerator = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, None)
-    env = env_vars_from_keys(EVAL_ENV_KEYS)
-    env.pop("MARIN_PREFIX", None)
+    env = _job_env()
     with open_iris_client(cluster_name=EVALUATION_CONTROLLER_CLUSTER, workspace=find_project_root()) as client:
         job = client.submit(
             entrypoint=Entrypoint.from_callable(run_sampling, run),
             name=job_name or f"pivotrl-sample-{uuid.uuid4().hex[:8]}",
             resources=ResourceSpec(cpu=8, memory="32g", disk="64g"),
-            environment=EnvironmentSpec(env_vars=env),
+            # Weights load from object storage and the judge is self-served, so the job needs no forwarded secrets.
+            environment=EnvironmentSpec(env_vars=env, secret_behavior=SecretBehavior.ISOLATE),
             constraints=[
                 Constraint.create(key=CLUSTER_CONSTRAINT_KEY, op=ConstraintOp.EQ, value=accelerator.target_cluster)
             ],
