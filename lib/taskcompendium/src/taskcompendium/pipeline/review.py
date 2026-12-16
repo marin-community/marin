@@ -45,7 +45,7 @@ MAX_RETRY_BACKOFF_SECONDS = 120.0
 
 
 def sleep_retry_backoff(retry_backoff_seconds: float, attempt: int) -> None:
-    """Sleep before retry ``attempt`` (1-based), sharing rigging's capped doubling backoff."""
+    """Sleep with capped doubling backoff before retry ``attempt`` (1-based); non-positive values disable sleeping."""
     if retry_backoff_seconds > 0:
         backoff = ExponentialBackoff(
             initial=retry_backoff_seconds, maximum=MAX_RETRY_BACKOFF_SECONDS, factor=2.0, jitter=0
