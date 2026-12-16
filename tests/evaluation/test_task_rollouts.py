@@ -2487,27 +2487,31 @@ def convert_machine_graded_episode_row(row: RawRow, context: ConversionContext):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status_code", [None, 503], ids=["archived-unknown", "provider-unavailable"])
-async def test_final_pass_uses_daytona_provider_evidence_for_grading_failure(tmp_path, run_config, status_code):
+@pytest.mark.parametrize("provider_operation", ["create", "run"])
+async def test_final_pass_uses_daytona_provider_evidence_for_grading_failure(
+    tmp_path, run_config, status_code, provider_operation
+):
     class ProviderFailingGraderFactory(ShellSimMachineFactory):
+        created = 0
+
         async def create(self, spec):
+            self.created += 1
+            # The archives use a separate verifier and do not show which Daytona request failed.
+            failing_verifier = self.created == 2
+            if failing_verifier and provider_operation == "create":
+                await fail()
             machine = await super().create(spec)
-            run = machine.run
-
-            async def grade(command):
-                if command.argv == GRADER_ARGV and not self.failed:
-                    self.failed = True
-                    # Snowball Science r2, task_017, final attempt cd0dc45d. No provider status was saved.
-                    async with machine_errors("run"):
-                        raise DaytonaError("", status_code=status_code)
-                return await run(command)
-
-            machine.run = grade
+            if failing_verifier:
+                machine.run = fail
             return machine
 
-        failed = False
+    async def fail(_command=None):
+        # Snowball Science r2, task_017, final attempt cd0dc45d. No provider status was saved.
+        async with machine_errors(provider_operation):
+            raise DaytonaError("", status_code=status_code)
 
     corpus = publish_episodes(
-        tmp_path, ("episode/a", "episode/b"), PiAgent(), convert=convert_machine_graded_episode_row
+        tmp_path, ("episode/a", "episode/b"), PiAgent(), convert=convert_separately_graded_episode_row
     )
 
     async def run_pi(_context, complete):
@@ -2515,7 +2519,14 @@ async def test_final_pass_uses_daytona_provider_evidence_for_grading_failure(tmp
 
     model, arguments = pi_run(run_pi)
     arguments["factory"] = ProviderFailingGraderFactory()
-    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    config = run_config.model_copy(
+        update={
+            "concurrency": 1,
+            "source_limit": None,
+            "task_machine": machine_runtime(),
+            "verifier_machine": machine_runtime(),
+        }
+    )
     output = str(tmp_path / "results")
     if status_code is None:
         with pytest.raises(EvaluationInfrastructureError) as stopped:
