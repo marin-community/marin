@@ -572,7 +572,8 @@ class RayPPOTrainer:
 
     async def _teardown(self) -> None:
         """Stop rollout workers before tearing down the model workers."""
-        self._guarded_sync(self.inference_engine_client.shutdown_http_endpoint, label="HTTP endpoint shutdown")
+        if self.inference_engine_client is not None:
+            self._guarded_sync(self.inference_engine_client.shutdown_http_endpoint, label="HTTP endpoint shutdown")
         runners = [(self.trajectory_runner, "Trajectory runner shutdown")]
         shutdowns = [
             self._guarded_async(runner.shutdown(), timeout=_TRAJECTORY_RUNNER_SHUTDOWN_TIMEOUT, label=label)
@@ -611,7 +612,9 @@ class RayPPOTrainer:
 
         # The cluster owner reaps local inference workers and their weight groups.
         # A remote inference server can outlive the cluster and needs its RPC.
-        if trainer_reaps_model_workers or not self.cfg.generator.run_engines_locally:
+        if self.inference_engine_client is not None and (
+            trainer_reaps_model_workers or not self.cfg.generator.run_engines_locally
+        ):
             await self._guarded_async(
                 self.inference_engine_client.teardown(),
                 timeout=_RESOURCE_SHUTDOWN_TIMEOUT,
@@ -626,7 +629,7 @@ class RayPPOTrainer:
             return
         self._shutdown_started = True
         if self._shutdown_watchdog_timeout is not None:
-            self._start_exit_watchdog(self._shutdown_watchdog_timeout)
+            self.start_exit_watchdog(self._shutdown_watchdog_timeout)
         try:
             await self._drain_checkpoint_upload()
         finally:
@@ -637,9 +640,16 @@ class RayPPOTrainer:
             finally:
                 await self._teardown()
 
-    @staticmethod
-    def _start_exit_watchdog(timeout: int) -> None:
-        """Bound shutdown of the single-use trainer worker, including executor joins."""
+    def stop_exit_watchdog(self) -> None:
+        """Cancel the current process deadline and wait for its timer thread."""
+        if timer := getattr(self, "_exit_watchdog", None):
+            timer.cancel()
+            timer.join()
+            self._exit_watchdog = None
+
+    def start_exit_watchdog(self, timeout: int = 120) -> None:
+        """Replace the process watchdog with a fresh deadline."""
+        self.stop_exit_watchdog()
 
         def _force_exit():
             logger.error(
@@ -647,9 +657,9 @@ class RayPPOTrainer:
             )
             os._exit(1)
 
-        watchdog = threading.Timer(timeout, _force_exit)
-        watchdog.daemon = True
-        watchdog.start()
+        self._exit_watchdog = threading.Timer(timeout, _force_exit)
+        self._exit_watchdog.daemon = True
+        self._exit_watchdog.start()
 
     async def train(self):
         """Run the rollout-buffer training loop, then release every resource it started."""
