@@ -40,6 +40,7 @@ from rolloutengine.models import (
     ModelRequestError,
     ModelTurn,
     ModelTurnCompleted,
+    OverlappingModelRequest,
     Prompt,
     RenderedRequestFailure,
     Rollout,
@@ -368,7 +369,7 @@ class _Recorder:
                 raise asyncio.CancelledError
             raise refusal
         if self.model_call is not None:
-            raise RuntimeError("A harness sends only one model request at a time")
+            raise OverlappingModelRequest()
 
     def _refusal(self) -> RolloutEnded | None:
         """Why the attempt takes no more requests, or ``None`` if it takes them."""

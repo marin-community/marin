@@ -391,11 +391,22 @@ engine = RolloutEngine(machines, {"pi": pi_harness(options, VllmTokenizer(client
 
 The relay moves request fields that are not OpenAI chat parameters, such as `chat_template_kwargs`, into
 `extra_body`. Serve it with `ChatModel` under `TraceMode.MESSAGES`, so that context-length rejections reach Pi as
-`context_length_exceeded` errors. Context-length exits and ordinary errors after a completed turn end the agent
-normally so the engine can grade its work. An ordinary error before the first completed turn fails the attempt with
-Pi's diagnostic. If Pi reports a transport failure, the evaluation can retry the attempt. Signal kills and
-authentication errors fail the attempt. When the relay answered a `/tokenize` request with a 502 response because
-`tokenize` failed, Pi's error exit fails the attempt with the tokenizer's error, which an evaluation retries.
+`context_length_exceeded` errors.
+
+When Pi exits with an error, the harness either grades Pi's work, which counts against the model, or fails the
+attempt as an infrastructure failure, which an evaluation does not score and retries in a later pass:
+
+- Graded: a context-length exit, or an ordinary error after a completed turn. This includes a connection error that
+  only Pi reports, because the model's own commands can cause it.
+- Infrastructure failure: the host failed a `/tokenize` or chat request and no later chat request completed, and the
+  attempt fails with the host's error. This includes a chat request that Pi sent while its previous one still ran,
+  which Pi does when its HTTP client gives up on a slow turn; the recorder refuses it with `OverlappingModelRequest`.
+  Signal kills, authentication errors and a transport failure that Pi reports before its first completed turn are
+  infrastructure failures too.
+- Infrastructure failure of an unexpected kind: another ordinary error before the first completed turn fails the
+  attempt with Pi's diagnostic. An evaluation retries it as well, but stops the run if the first attempts of a pass
+  all fail with it.
+
 The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
 importer lowers from `task.toml`, and configures Pi's MCP extension for them.
 

@@ -105,6 +105,7 @@ from rolloutengine.models import (
     MachineReady,
     ModelTurn,
     ModelTurnCompleted,
+    OverlappingModelRequest,
     Prompt,
     RolloutContractError,
     RolloutEnded,
@@ -3367,7 +3368,10 @@ async def test_an_agent_with_two_open_requests_ends_only_its_own_attempt():
         await engine(model, harnesses={"agent": AgentHarness(agent)}).run_task(
             rollout_spec(arithmetic_task(), harness="agent")
         )
-    assert (interrupted.value.operation, type(interrupted.value.__cause__)) == (RolloutOperation.ADVANCE, RuntimeError)
+    assert (interrupted.value.operation, type(interrupted.value.__cause__)) == (
+        RolloutOperation.ADVANCE,
+        OverlappingModelRequest,
+    )
     assert len(model.requests) == 2
 
 
