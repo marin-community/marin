@@ -2755,21 +2755,20 @@ def test_daytona_connection_and_delete_conflict_use_shared_retry_identity(status
 
 
 @pytest.mark.parametrize(("error_code", "kept"), [("SANDBOX_LIMIT_EXCEEDED", True), ("see https://x/?t=1", False)])
-def test_daytona_failure_keeps_status_and_error_code_but_not_the_message(error_code, kept):
+def test_daytona_failure_keeps_safe_provider_diagnostics(error_code, kept):
     error = DaytonaError(
         "Failed: https://user:token@proxy.example/sandbox",
         status_code=HTTPStatus.SERVICE_UNAVAILABLE,
         headers={"Retry-After": "7"},
         error_code=error_code,
     )
-    diagnostics = daytona_operation_failure(error, operation="create").diagnostics
-    assert diagnostics == {
+    failure = daytona_operation_failure(error, operation="create")
+    assert failure.provider_status_code == 503
+    assert failure.diagnostics == {
         "provider_sdk_call": "unknown",
-        "provider_status_code": 503,
         **({"provider_error_code": error_code} if kept else {}),
         "provider_rate_limits": {"retry-after": 7},
     }
-    assert "token" not in str(diagnostics)
 
 
 @pytest.mark.parametrize(
