@@ -11,7 +11,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import wait
+from concurrent.futures import Future, wait
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -615,6 +615,18 @@ def _read_metrics(
     return _window_response({"buckets": rows, "bucketMs": bucket_ms, "next": end if end < visible.end else None})
 
 
+def _wait_for_index[T: rollouts.ArchiveTables](
+    cache: rollouts.RolloutIndexes[T], lookup: rollouts.RunLookup, build: Callable[[T | None], T | None]
+) -> Future[T | None] | None:
+    """Return the requested build when ready. Each caller checks its own revision."""
+    pending, selected = cache.start(lookup, build)
+    # Keep CPU available to the index builder on request-billed Marina instances.
+    done, _ = wait([pending], timeout=INDEX_WAIT)
+    if done:
+        cache.finish(pending)
+    return pending if selected and done else None
+
+
 def create_api(_services: Services) -> FastAPI:
     url = os.environ.get("HUBLOT_FINELOG_URL")
     return hublot_api(partial(_connect, url), finelog_key=url)
@@ -730,17 +742,8 @@ def hublot_api(
                         return previous
                 return rollouts.RolloutSummary(view, previous) if view is not None else None
 
-        return prepared(indexes, lookup, build)
-
-    def prepared[T: rollouts.ArchiveTables](
-        cache: rollouts.RolloutIndexes[T], lookup: rollouts.RunLookup, build: Callable[[T | None], T | None]
-    ) -> T | JSONResponse:
-        pending, selected = cache.start(lookup, build)
-        # Keep CPU available to the index builder on request-billed Marina instances.
-        done, _ = wait([pending], timeout=INDEX_WAIT)
-        if done:
-            cache.finish(pending)
-        if not selected or not done:
+        pending = _wait_for_index(indexes, lookup, build)
+        if pending is None:
             return JSONResponse({"state": "loading"}, status_code=202, headers=NO_STORE)
         index = pending.result()
         if index is None:
@@ -907,9 +910,12 @@ def hublot_api(
                     return previous
                 return ArchiveReplay(view, execution.job, config, history, window.end, previous)
 
-        index = prepared(histories, lookup, build)
-        if isinstance(index, JSONResponse):
-            return index
+        pending = _wait_for_index(histories, lookup, build)
+        if pending is None:
+            return JSONResponse({"state": "loading"}, status_code=202, headers=NO_STORE)
+        index = pending.result()
+        if index is None:
+            return JSONResponse({"state": "absent"}, headers=NO_STORE)
         if revision == index.revision:
             return JSONResponse({"state": "unchanged", "revision": index.revision}, headers=NO_STORE)
         return _window_response({"state": "ready", "revision": index.revision, **asdict(index.result)})
