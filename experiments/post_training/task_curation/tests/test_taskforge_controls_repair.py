@@ -114,6 +114,15 @@ def test_repair_reproduces_detection_and_verifies_parquet_round_trip(missing_con
     }
 
 
+def test_null_controls_can_be_detected_and_repaired(missing_controls):
+    row = replace(missing_controls.row, data={**missing_controls.row.data, CONTROLS_COLUMN: None})
+    finding = repair.detect_missing_authored_controls(row)
+    assert finding is not None and finding.defect == "missing_golden_control"
+    result = repair.repair_missing_authored_controls(row, finding, open_machines=machines, **missing_controls.archive)
+    assert result.receipt.status == RepairStatus.VERIFIED
+    assert result.row is not None and isinstance(result.row.data[CONTROLS_COLUMN], str)
+
+
 def test_finding_is_stale_if_any_release_column_changes(missing_controls):
     row = missing_controls.row
     finding = repair.detect_missing_authored_controls(row)

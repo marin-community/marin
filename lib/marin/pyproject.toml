@@ -71,6 +71,7 @@ test = [
     "pytest-json-report>=1.5",
     "pytest-xdist",
     "pytest-timeout",
+    "marin-taskforge",
     "marin-verifyit[math,reasoning-gym,schema]",
     "universal-pathlib",
     # for scaling law plotting tests

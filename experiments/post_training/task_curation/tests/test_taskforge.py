@@ -3,6 +3,8 @@
 
 """Taskforge release rows keep their contract under the row identity, and their solutions grade."""
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics
@@ -206,6 +208,29 @@ def test_private_controls_make_a_script_task_verifiable_without_solution_files(r
         source_data=row.data,
     )
     assert {check.check: check.status for check in report.checks} == {"golden": PASS, "negative": negative_status}
+
+
+@pytest.mark.parametrize("release", [LOWERED_RELEASE, CANONICAL_RELEASE])
+def test_mixed_release_parquet_keeps_legacy_golden_when_controls_column_is_null(release):
+    repaired = with_authored_controls(release_row(release, reply_task()), "8")
+    legacy = release_row(release, reply_task(answer=b"7"))
+    output = pa.BufferOutputStream()
+    pq.write_table(pa.Table.from_pylist([repaired.data, legacy.data]), output)
+    repaired_data, legacy_data = pq.read_table(pa.BufferReader(output.getvalue())).to_pylist()
+    assert legacy_data[CONTROLS_COLUMN] is None
+
+    recipe = RELEASES[release].config
+    assert recipe is not None and recipe.controls is not None
+    for row, payload, expected in (
+        (repaired, repaired_data, {"golden": PASS, "negative": PASS}),
+        (legacy, legacy_data, {"golden": PASS}),
+    ):
+        imported = convert_row(RawRow(row.id, row.source, payload), recipe.convert, ConversionContext({}, None))
+        assert not isinstance(imported, ImportRejection)
+        report = run_controls(
+            imported.task, controls=recipe.controls, machines=ShellboxContext((ShellSimImages(),)), source_data=payload
+        )
+        assert {check.check: check.status for check in report.checks} == expected
 
 
 def test_invalid_controls_do_not_fall_back_to_a_valid_legacy_solution():

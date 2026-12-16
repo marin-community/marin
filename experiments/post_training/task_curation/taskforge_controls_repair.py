@@ -59,7 +59,7 @@ def _row_digest(row: RawRow) -> str:
 
 def detect_missing_authored_controls(row: RawRow) -> RepairFinding | None:
     """Find only the missing-golden rejection, not invalid controls or working legacy rows."""
-    if CONTROLS_COLUMN in row.data:
+    if row.data.get(CONTROLS_COLUMN) is not None:
         return None
     result = convert_row(row, _converter(row), ConversionContext({}, None))
     if not isinstance(result, ImportRejection) or result.reason != MISSING_GOLDEN:

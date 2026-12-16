@@ -46,7 +46,7 @@ class SelectedControls:
 
     def with_release_field(self, row: Mapping[str, Any], *, workpiece_sha256: str) -> dict[str, Any]:
         """Add a verified pair to either exporter row without rewriting its task."""
-        if CONTROLS_COLUMN in row:
+        if row.get(CONTROLS_COLUMN) is not None:
             raise ValueError("release row already has a controls field")
         task_payload, runtime_payload = released_task_payload(row)
         negative_outcome: NegativeOutcome = (

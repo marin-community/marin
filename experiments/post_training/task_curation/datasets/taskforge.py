@@ -93,10 +93,10 @@ class UnsupportedAuthoredControls(ValueError):
 
 def authored_pair(task: TaskSpec, data: Mapping[str, Any]) -> AuthoredControlPair | None:
     """Decode a private pair without adding its contents to the TaskSpec."""
-    if CONTROLS_COLUMN not in data:
+    payload = data.get(CONTROLS_COLUMN)
+    if payload is None:
         return None
     task_payload, runtime_payload = released_task_payload(data)
-    payload = data[CONTROLS_COLUMN]
     if not isinstance(payload, str):
         raise ValueError("authored controls must be a serialized document")
     pair = decode_release_controls(payload, task_payload=task_payload, runtime_payload=runtime_payload)
