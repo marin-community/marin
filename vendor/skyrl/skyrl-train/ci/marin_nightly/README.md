@@ -1,7 +1,7 @@
-# Nightly end-to-end gates
+# Manual H100 qualification
 
-The nightly runs synchronous OPD, Grug Megatron training and the asynchronous
-CatCount learning canary on H100s. Colocated synchronous RL is not a production
+The hardware qualification scripts run synchronous OPD, Grug Megatron training and CatCount on-policy
+distillation on H100s. Colocated synchronous RL is not a production
 mode; CatCount covers learning. All policy updates use Megatron and the frozen
 root environment.
 
@@ -9,7 +9,7 @@ root environment.
 | --- | --- |
 | `run_opd_h100.sh` | run synchronous OPD with separate policy, rollout, and teacher roles |
 | `run_grug_megatron.sh` | run the softmax kernel, Grug parity/training/serving, and worker-batch gates on four H100s |
-| `run_cat_count_h100.sh` | submit the CatCount coordinator and gate sampled learning on four H100s |
+| `run_cat_count_opd_h100.sh` | run CatCount distillation with a synthetic teacher on four H100s |
 | `gate.py` | score a training run against its spec |
 | `specs/cat-count-canary-qwen2.5-0.5b-async.json` | CatCount sampled learning and per-step mechanism requirements |
 
@@ -61,25 +61,6 @@ steps and stops at the first qualifying score. It requires
 `policy/dp_weight_checksum_mismatch` = 0 after every optimizer step. The
 synchronous lane is a manual launcher option outside CI.
 
-## CatCount nightly
-
-`cat-count-h100` submits a 4-CPU, 16-GB-memory, 8-GB-disk coordinator and two
-worker tasks with two H100s and 65 CPUs each. It uses seed 17, behavior clipping
-and staleness 2, without checkpoints or HF export. The runner clones Marin main,
-sets the external MarinSkyRL source to the commit under test, and runs Marin's
-`config/update-external.py MarinSkyRL`. That pin supplies both the launcher
-package and the GPU runtime. Scheduled and manually dispatched workflows run
-all three lanes. The CatCount job summary reports dashboard readiness without
-affecting its learning result.
-
-Each attempt has a 20-minute deadline including queue time. A failure with no
-native training row is reported as `INFRASTRUCTURE_FAILURE` and retried once.
-A failed job after training starts, or a failed metric gate, is `GATE_FAILURE`
-and is not retried. The script records each attempt's wall time and exit status;
-`OK against ...cat-count-canary-qwen2.5-0.5b-async.json` is the passing gate line.
-The workflow uploads the combined native log and cancels its own named jobs
-in the shared cleanup step.
-
 ## Ray startup collisions
 
 Ray instances on the same node can read each other's temporary session state.
@@ -100,7 +81,7 @@ python3 skyrl-train/ci/marin_nightly/gate.py \
     --wall-clock-seconds 900
 ```
 
-The Grug lane runs `tests/gpu/test_grug_megatron.py`, the Levanter parity oracle
-and the two-GPU CP2
-FlashAttention forward/backward smoke with the frozen Megatron runtime closure;
-see [SkyRL CI checks](../../../../../docs/dev-guide/skyrl.md#ci-checks) for the Grug tests.
+Submit `run_grug_megatron.sh` from your local checkout with
+[Iris](../../../../../docs/dev-guide/skyrl.md#expert-block-weight-sync-placement).
+By default it runs `tests/gpu/test_grug_megatron.py`, the Levanter parity oracle, and the
+two-GPU CP2 FlashAttention forward/backward smoke with the frozen Megatron runtime.

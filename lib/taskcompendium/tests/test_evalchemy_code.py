@@ -14,7 +14,7 @@ import pyarrow.parquet as pq
 import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
-from shellbox.machine import PackageSpec
+from shellbox.machine import CommandSemantics, PackageSpec
 from zephyr.context import ZephyrContext
 
 from taskcompendium.evaluation.corpus import evaluation_cases
@@ -30,7 +30,7 @@ from taskcompendium.evaluation.spec import (
 )
 from taskcompendium.importers.evalchemy.assets import code_protocol
 from taskcompendium.importers.evalchemy.code import convert_python, python_item, read_crux
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, SourceRecipe
@@ -175,6 +175,32 @@ def _passes(program: str) -> bool:
     except Exception:
         return False
     return True
+
+
+@pytest.mark.parametrize(
+    ("coefficients", "root", "passed"),
+    [
+        ([-2, 1], 2.0, True),
+        ([-2, 1], 0.0, False),
+        ([9450000, 9, -7, 3, 2, 6, 1, -4, -10, 6, 17, -1], 17.3124550475086, True),
+        ([9450000, 9, -7, 3, 2, 6, 1, -4, -10, 6, 17, -1], 17.312455048, False),
+    ],
+)
+def test_humanevalplus_find_zero_checks_absolute_residual(coefficients, root, passed):
+    problem = {
+        "task_id": "HumanEval/32",
+        "entry_point": "find_zero",
+        "prompt": "def find_zero(xs):",
+        "test": (
+            "def _poly(xs, x):\n"
+            "    return sum(c * math.pow(x, i) for i, c in enumerate(xs))\n"
+            "def check(candidate):\n"
+            f"    inp = ({coefficients!r},)\n"
+            "    assert _poly(*candidate(*inp), inp) <= 0.0001"
+        ),
+    }
+    candidate = f"def find_zero(xs):\n    return {root}"
+    assert _passes(code_protocol.test_program(problem, candidate, "humanevalplus")) is passed
 
 
 @pytest.mark.parametrize(

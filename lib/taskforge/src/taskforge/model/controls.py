@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from pydantic import TypeAdapter
+from shellbox.image import TaskResource
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import TaskResource
 
 
 class ControlKind(StrEnum):

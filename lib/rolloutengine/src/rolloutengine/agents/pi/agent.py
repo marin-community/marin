@@ -25,11 +25,13 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from shellbox import http_service
+from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
-from rolloutengine.harness.core import HarnessContext, ModelSession
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
 
@@ -40,6 +42,8 @@ PROVIDER = "hosted_vllm"
 """Pi's provider name for the policy model, Harbor's name for a hosted vLLM endpoint."""
 RELAY_PORT = 8788
 """The task machine's loopback port of the model relay: Harbor's candidate-model relay port."""
+RELAY_TIMEOUT_MARGIN = 30.0
+"""Slack added above the model-turn deadline so RolloutEngine's turn timeout fires before the HTTP relay's 504."""
 API_KEY = "EMPTY"
 """The credential that Pi sends. The relay ignores it; the policy model's credentials stay on the host."""
 AGENT_LOGS_DIR = "/logs/agent"
@@ -382,12 +386,14 @@ class ContextLengthExceededError(Exception):
 
 
 @dataclass(frozen=True)
-class PiHarness:
+class PiHarness(Harness):
     """A harness that runs Pi on the task machine, with the task's MCP servers.
 
     ``check`` accepts the task's ``mcp:v1`` tool providers, which Pi's MCP extension serves, and otherwise
     applies ``AgentHarness.check``. The task context must be one user instruction.
     """
+
+    required_machine_capabilities = HTTP_SERVICE_CAPABILITIES
 
     harness: AgentHarness
 
@@ -427,7 +433,7 @@ def pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> PiHarness:
 def task_instruction(task: TaskSpec) -> str:
     events = task.context.events
     if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
-        raise ValueError("Pi requires one user instruction as the task context")
+        raise UnsupportedTask("Pi requires one user instruction as the task context")
     return events[0].content
 
 
@@ -435,7 +441,7 @@ def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[
     """Pi's MCP extension configuration of each ``mcp:v1`` provider, by name.
 
     Raises:
-        ValueError: A provider's initial state is not an HTTP transport and URL.
+        UnsupportedTask: A provider's initial state is not an HTTP transport and URL.
     """
     servers: dict[str, dict[str, Any]] = {}
     for name, provider in providers.items():
@@ -448,9 +454,17 @@ def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[
             or state["transport"] not in MCP_TRANSPORTS
             or not isinstance(state["url"], str)
         ):
-            raise ValueError(f"MCP server {name!r} must name an SSE or streamable HTTP transport and its URL")
+            raise UnsupportedTask(f"MCP server {name!r} must name an SSE or streamable HTTP transport and its URL")
         servers[name] = {"transport": state["transport"], "lifecycle": "eager", "url": state["url"]}
     return servers
+
+
+def _relay_request_timeout(limits: RolloutLimits) -> float:
+    """Return the relay request timeout, extending past any configured turn deadline so RolloutEngine fires first."""
+    budget = limits.model_turn_timeout or limits.total_turn_timeout or limits.attempt_timeout
+    if budget is None:
+        return http_service.REQUEST_TIMEOUT
+    return max(http_service.REQUEST_TIMEOUT, budget + RELAY_TIMEOUT_MARGIN)
 
 
 async def run_pi(
@@ -462,6 +476,9 @@ async def run_pi(
     Context-length exits and ordinary non-zero exits after a completed turn let the engine grade Pi's work.
     An ordinary non-zero exit before a completed turn raises ``ConnectionError`` for transport failures
     and propagates the command error otherwise.
+
+    Raises:
+        UnsupportedTask: The task is not one user instruction.
     """
     instruction = task_instruction(context.task)
     if context.machine is None:
@@ -480,7 +497,9 @@ async def run_pi(
         return turn
 
     relay = ModelRelay(relayed_complete, tokenize)
-    async with serve_model_relay(context.machine, relay, port=options.relay_port):
+    async with serve_model_relay(
+        context.machine, relay, port=options.relay_port, request_timeout=_relay_request_timeout(context.limits)
+    ):
         await agent.setup()
         if options.setup_timeout is not None:
             context.begin_turn_budget()

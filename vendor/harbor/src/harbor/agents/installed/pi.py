@@ -424,13 +424,6 @@ export default function (pi) {
             compaction_reserve_tokens=compaction_reserve_tokens,
         )
 
-    def _truncate_output(self, text: str | None, max_len: int = 1000) -> str:
-        if text is None:
-            return super()._truncate_output(text, max_len)
-        if self._api_key:
-            text = text.replace(self._api_key, "<redacted>")
-        return super()._truncate_output(text, max_len)
-
     @staticmethod
     def name() -> str:
         return AgentName.PI.value

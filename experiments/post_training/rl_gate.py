@@ -72,6 +72,7 @@ GATE_MARKDOWN_FILENAME = "gate_report.md"
 _NATIVE_PREPARATION_TIMEOUT = 300
 _NATIVE_CONFIG_MODULE = "cloud.iris.config_cli"
 _NATIVE_ERROR = "native configuration cannot be composed"
+_MODEL_STAGING = "<model-staging>"
 
 logger = logging.getLogger(__name__)
 
@@ -511,14 +512,14 @@ def _normalize_model_bindings(config: dict, recorded: RecordedLaunch) -> None:
         if tokenizer_uri
         else model_metadata
     )
-    model_staging = "<model-staging>"
-    model["local_path"] = model_staging
+    model["local_path"] = _MODEL_STAGING
     for path, metadata in (
         ("skyrl.trainer.policy.model.path", model_metadata),
         ("skyrl.trainer.ref.model.path", model_metadata),
         ("skyrl.trainer.policy.model.tokenizer_path", tokenizer_metadata),
         ("skyrl.trainer.ref.model.tokenizer_path", tokenizer_metadata),
         ("skyrl.generator.model_name", None),
+        # Archived control launches still carry the retired trajectory_retention section.
         ("skyrl.generator.trajectory_retention.model_path", None),
     ):
         value = get_path(config, path)
@@ -538,7 +539,7 @@ def _normalize_model_bindings(config: dict, recorded: RecordedLaunch) -> None:
                 raise InvalidComparison(f"native tokenizer revision differs from the staged tokenizer: {revision_path}")
             # Staging resolves the revision into the path, so the worker no longer needs it.
             set_path(config, revision_path, recorded.model_identity)
-        set_path(config, path, model_staging)
+        set_path(config, path, _MODEL_STAGING)
 
 
 def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -> dict:
@@ -615,20 +616,34 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
                 )
 
     _normalize_model_bindings(config, recorded)
+    # Keep the comparison keys used to index completed controls after removing these runtime fields.
+    generator = config["skyrl"]["generator"]
+    generator.setdefault("model_name", _MODEL_STAGING)
+    generator.setdefault("remote_inference_engine_urls", ["127.0.0.1:8001"])
+    generator.setdefault("override_existing_update_group", "auto")
     replace_alias(
         "skyrl.generator.engine_init_kwargs.served_model_name",
-        [uri.rstrip("/").rsplit("/", 1)[-1] for uri in (recorded.model_uri, recorded.model_local_path)],
+        [MISSING, *(uri.rstrip("/").rsplit("/", 1)[-1] for uri in (recorded.model_uri, recorded.model_local_path))],
         "<served-model-name>",
     )
     for field in ("checkpoint_root", "export_root", "attempts_root", "resolved_config_uri", "terminal_manifest_uri"):
         config["artifacts"][field] = f"<output:{field}>"
-    for path, field, suffix in (
+    artifact_paths = [
         ("skyrl.trainer.ckpt_path", "checkpoint_root", ""),
         ("skyrl.trainer.export_path", "export_root", ""),
         ("ray.rendezvous_dir", "attempts_root", "rendezvous"),
         ("ray.log_dir", "attempts_root", "ray-logs"),
+        # Archived control launches still carry the retired trajectory_retention section.
         ("skyrl.generator.trajectory_retention.output_path", "attempts_root", "trajectories"),
-    ):
+    ]
+    if "trace_jobs_root" in launch["artifacts"]:
+        config["artifacts"]["trace_jobs_root"] = "<output:trace_jobs_root>"
+        artifact_paths.append(("skyrl.generator.loop_judge.trace_root", "trace_jobs_root", "loop_judge_traces"))
+    else:
+        # Judge traces arrived after the archived launches; drop the new field so
+        # documents from both sides of the schema change compare equal.
+        config["artifacts"].pop("trace_jobs_root", None)
+    for path, field, suffix in artifact_paths:
         root = launch["artifacts"][field]
         replace_alias(path, [prefix_join(root, suffix) if suffix else root], f"<output:{field}/{suffix}>")
     for path in (

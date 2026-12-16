@@ -8,6 +8,8 @@ from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, PiT
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS, TerminusOptions, TerminusParser, terminus_harness
 from rolloutengine.harness.core import Harness
 
+from marinskyrl.runtime_options import POLICY_MODEL_ID
+
 class PiSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -34,7 +36,6 @@ class AgentHarnessSettings(BaseModel):
 @dataclass(frozen=True)
 class TaskAgentHarnesses:
     settings: AgentHarnessSettings
-    model: str
     tokenize: PromptTokenizer
 
     def bind(self, context_window: int, max_output_tokens: int) -> dict[str, Harness]:
@@ -43,7 +44,7 @@ class TaskAgentHarnesses:
         if pi := self.settings.pi:
             harnesses[PI_HARNESS] = pi_harness(
                 PiOptions(
-                    model=self.model,
+                    model=POLICY_MODEL_ID,
                     thinking_format=pi.thinking_format,
                     max_input_tokens=context_window,
                     max_output_tokens=max_output_tokens,
