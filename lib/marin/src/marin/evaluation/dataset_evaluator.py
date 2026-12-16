@@ -228,7 +228,6 @@ class DatasetEvaluator:
         if self.worker_secret_specs is None:
             secrets.update({name: env_vars[name] for name in self.task_secrets})
             secrets.update({name: env_vars[name] for name in config.deployment.credentials()})
-        excluded_env_keys = set(secrets) | set(self.worker_secret_specs or ())
         job = iris_ctx().client.submit(
             entrypoint=Entrypoint.from_callable(
                 run_worker,
@@ -244,7 +243,7 @@ class DatasetEvaluator:
             environment=EnvironmentSpec(
                 setup_scripts=(worker_setup_script(config),),
                 secrets=secrets,
-                env_vars={key: value for key, value in env_vars.items() if key not in excluded_env_keys},
+                env_vars={key: value for key, value in env_vars.items() if key not in secrets},
             ),
             egress_allow=config.deployment.egress(),
             container_profile=worker_container_profile(config.deployment),

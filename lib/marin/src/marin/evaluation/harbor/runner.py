@@ -18,7 +18,9 @@ from typing import Literal
 from evalrecords.records import BenchmarkMetadataRef, EvalTaskRef, ModelConfigRef, RunStatus, TaskCoverage
 from pydantic import BaseModel, ConfigDict, field_validator
 from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.secrets import SecretSpec
 
+from marin.evaluation.eval_env import require_secret_spec
 from marin.evaluation.harbor.agent_context import CANDIDATE_API_KEY_ENV
 from marin.evaluation.harbor.dataset import local_harbor_dataset_path
 from marin.evaluation.harbor.driver_config import (
@@ -477,7 +479,7 @@ class HarborExecutor:
     model_agent_kwargs: Mapping[str, object]
     model_config: ModelConfigRef
     judge_config: ModelConfigRef | None = None
-    secret_env_keys: tuple[str, ...] = ()
+    secret_specs: Mapping[str, SecretSpec] = field(default_factory=dict)
     min_completion_rate: float = DEFAULT_MIN_COMPLETION_RATE
     """Minimum scoreable fraction of attempted trials for accepting the run."""
     retry_unscored_trials: bool = False
@@ -556,7 +558,10 @@ class HarborExecutor:
         judge: RemoteInferenceSession | None = None,
     ) -> EvaluationOutcome:
         """Run Harbor with candidate inference and an optional hosted judge."""
-        driver_env = {key: env_vars[key] for key in self.secret_env_keys}
+        driver_env = {
+            key: env_vars[key] if key in env_vars else require_secret_spec(key, spec)
+            for key, spec in self.secret_specs.items()
+        }
         driver_env[CANDIDATE_API_KEY_ENV] = session.model.endpoint.api_key or "EMPTY"
         hf_token = env_vars.get("HF_TOKEN")
         if hf_token:
