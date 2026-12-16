@@ -264,6 +264,8 @@ class EvaluationBatch:
     # candidate, so no evaluation downloads a judge while the candidate's accelerators are reserved.
     prepared_judges: tuple[HostedJudge, ...] = ()
     secret_env: Mapping[str, SecretSpec] = field(default_factory=dict)
+    secret_refs: tuple[str, ...] = ()
+    """OpenBao KV v2 secret refs fetched at orchestrator startup with SecretBehavior.ISOLATE."""
     egress_allow: tuple[str, ...] = ()
     """Egress rules the orchestrator job and its children need beyond the cluster allowlist."""
     tags: JobTags | None = None
@@ -722,6 +724,7 @@ def _inference_configs(batch: EvaluationBatch, runtime_env: Mapping[str, str]) -
                 ),
                 default=batch.model.evaluation_request_timeout,
             ),
+            secret_refs=batch.secret_refs,
         )
     }
     if batch.judge is not None:
@@ -732,6 +735,7 @@ def _inference_configs(batch: EvaluationBatch, runtime_env: Mapping[str, str]) -
             capability_origin=batch.capability_origin,
             api_model=batch.judge.api_model,
             priority=batch.priority_band,
+            secret_refs=batch.secret_refs,
         )
     for index, judge in enumerate(batch.prepared_judges):
         configs[f"{_PREPARED_JUDGE_ROLE}-{index}"] = inference_config_for_model(
@@ -740,6 +744,7 @@ def _inference_configs(batch: EvaluationBatch, runtime_env: Mapping[str, str]) -
             env_vars=runtime_env,
             api_model=judge.api_model,
             priority=batch.priority_band,
+            secret_refs=batch.secret_refs,
         )
     return configs
 
