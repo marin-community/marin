@@ -12,7 +12,6 @@ import asyncio
 import hashlib
 import json
 import math
-import os
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
@@ -36,37 +35,26 @@ from daytona_api_client_async import SnapshotState
 from rigging.timing import ExponentialBackoff
 
 from shellbox.backends.daytona.transient import retry_transient
-from shellbox.image import DockerfileSource, RegistryImage, image_source_key
+from shellbox.image import DockerfileSource, RegistryImage, image_source_key, tree_fingerprint_parts
 from shellbox.machine import MachineSpec, UnsupportedMachineSpec
 
 SNAPSHOT_PREFIX = "shellbox-"
 SNAPSHOT_STALE_AFTER = timedelta(hours=1)
 SNAPSHOT_PAGE_SIZE = 100
 FAILED_SNAPSHOT_STATES = frozenset({SnapshotState.ERROR, SnapshotState.BUILD_FAILED, SnapshotState.INACTIVE})
-# Names the build-context key scheme below. Changing it re-uploads every context and
-# renames every Dockerfile snapshot, so snapshots built from older uploads are not reused.
 CONTEXT_KEY_VERSION = "shellbox-context-v1"
 
 
 def _context_key(path: Path, archive_path: str) -> str:
     digest = hashlib.md5(usedforsecurity=False)
-    digest.update(f"{CONTEXT_KEY_VERSION}\0{archive_path}\0".encode())
-    entries = [path] if path.is_symlink() or not path.is_dir() else [path, *sorted(path.rglob("*"))]
-    for entry in entries:
-        digest.update(f"{entry.relative_to(path)}\0{entry.lstat().st_mode}\0".encode())
-        if entry.is_symlink():
-            digest.update(os.readlink(entry).encode())
-        elif entry.is_file():
-            digest.update(entry.read_bytes())
+    digest.update(f"{CONTEXT_KEY_VERSION}\0{archive_path}\0{path.lstat().st_mode}\0".encode())
+    for part in tree_fingerprint_parts(path):
+        digest.update(part)
     return digest.hexdigest()
 
 
 async def _context_hash(self: AsyncObjectStorage, path_str: str, archive_base_path: str | None = None) -> str:
-    """Key a build context by names, bytes, file types, modes and link targets.
-
-    The SDK skips the upload when its key already exists, and its own key ignores type and mode,
-    so a different context could stand in for ours.
-    """
+    """Key a build context by everything its tar records; the SDK's key ignores file type and mode."""
     archive_path = archive_base_path if archive_base_path is not None else self.compute_archive_base_path(path_str)
     return await asyncio.to_thread(_context_key, Path(path_str), archive_path)
 

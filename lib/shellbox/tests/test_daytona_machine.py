@@ -67,6 +67,7 @@ from shellbox.backends.daytona.machine import (
 )
 from shellbox.backends.daytona.snapshot import (
     SnapshotRequest,
+    _context_key,
     list_snapshots,
     purge_stale_snapshots,
     snapshot_name,
@@ -2276,9 +2277,29 @@ def test_snapshot_identity_tracks_rounded_resources_and_image_source() -> None:
     assert name != snapshot_name(image, snapshot_resources(cpus=2, memory_mb=3072, storage_mb=2048, gpus=1))
 
 
+class _RecordingStore:
+    """Stands in for the SDK's S3 store: nothing exists yet, and every put is recorded."""
+
+    def __init__(self) -> None:
+        self.puts: list[str] = []
+
+    async def head_async(self, key: str) -> None:
+        raise FileNotFoundError(key)
+
+    async def put_async(self, key: str, chunks) -> None:
+        async for _ in chunks:
+            pass
+        self.puts.append(key)
+
+
 def _upload_key(path: Path, archive_path: str) -> str:
+    """Upload ``path`` through the SDK and return the context key that reached object storage."""
     storage = AsyncObjectStorage.__new__(AsyncObjectStorage)
-    return asyncio.run(storage._compute_hash_for_path_md5(str(path), archive_path))
+    store = _RecordingStore()
+    storage.store = store
+    returned = asyncio.run(storage.upload(str(path), "org", archive_path))
+    assert store.puts == [f"org/{returned}/context.tar"]
+    return returned
 
 
 def test_context_upload_key_covers_file_type_and_mode(tmp_path: Path) -> None:
@@ -2293,6 +2314,7 @@ def test_context_upload_key_covers_file_type_and_mode(tmp_path: Path) -> None:
     (linked / "raw.smi").symlink_to(tmp_path / "linked" / "blob")
 
     key = _upload_key(regular, "data")
+    assert key == _context_key(regular, "data")
     assert key == _upload_key(regular, "data")
     assert key != _upload_key(linked, "data")
     assert key != _upload_key(regular, "other")
