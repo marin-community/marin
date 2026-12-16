@@ -81,6 +81,7 @@ from taskcompendium.models import (
     VerifyitGrader,
     verifyit_spec,
 )
+from taskcompendium.pipeline.dropped_verifier_verdict import RewardFileObservation, detect_dropped_verifier_verdict
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, RawRow
 from taskcompendium.pipeline.pytest_missing_submission_import_job import ReviewedRepair, run_pytest_missing_import_repair
@@ -570,6 +571,62 @@ async def test_pytest_repair_requires_both_controls(shell_task, tmp_path, positi
         assert receipt.output_sha256 == row["task_sha256"] == canonical_sha256(repaired.model_dump(mode="json"))
         assert encoded.decode() not in row["task_spec"]
         assert "private-control-fixture" not in row["task_spec"]
+
+
+@pytest.mark.parametrize("passed", [False, True])
+@pytest.mark.asyncio
+async def test_detects_verdict_evidence_lost_by_numeric_reward(shell_task, tmp_path, passed):
+    script = (
+        b"import sys\n"
+        b"from pathlib import Path\n"
+        b"from verifyit.grade import Reward, Status, write_reward\n"
+        b"passed = Path(sys.argv[2]).read_bytes() == b'correct'\n"
+        b"write_reward(Path(sys.argv[1]), Reward(float(passed), Status.SCORED, {'tests_run': 1}))\n"
+    )
+    grader = ScriptGrader(
+        argv=("python3", "/tests/grade.py", "/logs/verifier", OUTPUT_PATH),
+        placement=GraderMachine(environment=GRADER_ENVIRONMENT),
+        reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
+    )
+    task = shell_task.model_copy(
+        update={"grader": grader, "resources": ResourceGroups(verifier=(inline_resource("grade.py", script),))}
+    )
+    attempt = GradingAttempt(finished(task), {OUTPUT_PATH: b"correct" if passed else b"wrong"})
+    legacy_root = tmp_path / "legacy"
+    legacy = await grade_in_sandbox(task, attempt, ShellboxContext((LocalGradingMachines(legacy_root),)), GRADER_MACHINE)
+    logs = legacy_root / "logs/verifier"
+    snapshot = RewardFileObservation(
+        canonical_sha256(task.model_dump(mode="json")),
+        legacy.diagnostics["exit_code"],
+        (logs / "reward.txt").read_bytes(),
+        (logs / "verdict.json").read_bytes(),
+    )
+    finding = detect_dropped_verifier_verdict(task, snapshot)
+    assert finding is not None
+    assert finding.source == task.source
+    assert finding.input_sha256 == snapshot.input_sha256
+    assert legacy.detail is None
+
+    structured = grader.model_copy(
+        update={
+            "reward": FileReward(
+                files=(RewardFile(path="/logs/verifier/verdict.json", format=RewardFileFormat.VERDICT_JSON),)
+            )
+        }
+    )
+    structured_task = task.model_copy(update={"grader": structured})
+    replay = await grade_in_sandbox(
+        structured_task, attempt, ShellboxContext((LocalGradingMachines(tmp_path / "structured"),)), GRADER_MACHINE
+    )
+    assert (legacy.status, legacy.reward) == (replay.status, replay.reward) == (Outcome.GRADED, float(passed))
+    assert replay.detail == {"tests_run": 1}
+    assert detect_dropped_verifier_verdict(task, replace(snapshot, exit_code=1)) is None
+    assert (
+        detect_dropped_verifier_verdict(task, replace(snapshot, numeric_reward=str(float(not passed)).encode())) is None
+    )
+    assert detect_dropped_verifier_verdict(task, replace(snapshot, structured_verdict=b"")) is None
+    assert detect_dropped_verifier_verdict(task, replace(snapshot, input_sha256="0" * 64)) is None
+    assert detect_dropped_verifier_verdict(structured_task, snapshot) is None
 
 
 @pytest.mark.parametrize("policy", [EmptyOutputPolicy.GRADE, EmptyOutputPolicy.ZERO])
