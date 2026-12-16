@@ -326,11 +326,17 @@ class ContextPolicy(EvaluationModel):
     context_reserve: int = Field(default=64, ge=0)
     output_budget: OutputBudget | None = None
     prefix_probe: PrefixProbe | None = None
+    variant_reserve: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    """Output tokens held back when choosing a ``fit_context`` prompt variant, if fewer than the output cap.
+
+    The reply then shrinks to the room the chosen prompt leaves, up to the cap."""
 
     @model_validator(mode="after")
     def check_prefix_probe(self) -> "ContextPolicy":
         if self.prefix_probe is not None and self.output_fit is not OutputFit.REQUIRE:
             raise ValueError("Prefix probes require a fixed output allowance")
+        if self.variant_reserve is not None and self.output_fit is not OutputFit.SHRINK:
+            raise ValueError("A variant reserve below the output cap requires shrinking the output to fit")
         return self
 
 

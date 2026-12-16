@@ -41,6 +41,7 @@ from taskcompendium.evaluation.spec import (
     MetricKind,
     OperationKind,
     OutputBudget,
+    OutputFit,
     Sampling,
     SummaryKind,
     TaskGroup,
@@ -552,6 +553,36 @@ def test_selected_payload_reread_retains_prompt_variant_chosen_before_output_cla
     assert decision.case is not None
     assert decision.case.task.context.events[0].content == "z" * 20
     assert decision.record.max_tokens == 16
+
+
+def test_variant_reserve_admits_the_longer_prompt_and_shrinks_the_reply(corpus, tmp_path):
+    source, output, recipe, protocol = corpus
+    (source / "rows.jsonl").write_text(json.dumps({"prompt": "f" * 30}) + "\n")
+    protocol = protocol.model_copy(
+        update={
+            "sampling": protocol.sampling.model_copy(update={"max_tokens": 80}),
+            "context_policy": ContextPolicy(context_reserve=0, variant_reserve=40),
+        }
+    )
+    publish((source, output, recipe, protocol), tmp_path, variant_item)
+    (decision,) = select_cases(
+        EvaluationCorpus(str(output)),
+        protocol,
+        dataset_id="variants",
+        context_window=100,
+        max_tokens=80,
+        limit=1,
+        tokenizer=CharacterTokenizer(),
+    )
+    assert decision.case is not None
+    assert decision.case.task.context.events[0].content == "f" * 30
+    assert decision.record.max_tokens == 100 - decision.record.prompt_tokens < 80
+
+
+def test_variant_reserve_keeps_unset_policies_identical_and_requires_shrinking():
+    assert ContextPolicy(variant_reserve=None).model_dump() == ContextPolicy().model_dump()
+    with pytest.raises(ValueError, match="variant reserve"):
+        ContextPolicy(output_fit=OutputFit.REQUIRE, variant_reserve=40)
 
 
 EPISODE = AgentEpisode(

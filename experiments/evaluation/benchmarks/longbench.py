@@ -9,6 +9,7 @@ from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
     CohortOrder,
     CohortPolicy,
+    ContextPolicy,
     EvaluationProtocol,
     Metric,
     MetricKind,
@@ -55,6 +56,11 @@ NO_THINKING = Sampling(
     stop=(),
     chat_template_kwargs={"enable_thinking": False},
 )
+# Output tokens held back when choosing how much of the document to keep. Holding back the whole
+# 32,768-token thinking budget left a 32,768-token window only the smallest copy of each document.
+# The reply gets all the room the chosen prompt leaves, up to its cap: about this many tokens or more,
+# less the chat template and context reserve, unless even the smallest copy is longer.
+LONGBENCH_V2_VARIANT_RESERVE = 16384
 # The Qwen3.5 model card's thinking-mode settings, without its presence penalty, which Sampling
 # does not express.
 THINKING = Sampling(
@@ -106,6 +112,11 @@ def longbench_source(protocol_name: str, sampling: Sampling, seed: int | None) -
                 primary_metric="accuracy",
                 summary=SummaryKind.MEAN,
                 cohort=LONGBENCH_V2_COHORT,
+                context_policy=(
+                    ContextPolicy(variant_reserve=LONGBENCH_V2_VARIANT_RESERVE)
+                    if sampling.max_tokens is not None and sampling.max_tokens > LONGBENCH_V2_VARIANT_RESERVE
+                    else None
+                ),
             ),
             partial(longbench_v2_item, budgets=LONGBENCH_V2_TOKEN_BUDGETS),
             protocol_name=protocol_name,
