@@ -22,7 +22,7 @@ from taskcompendium.evaluation.spec import Metrics, SummaryKind
 
 from experiments.evaluation.pipeline import EVALUATION_SUBMISSION_FILE, EvaluationResult
 from experiments.post_training import rl_mini_scoring
-from experiments.post_training.rl_mini import MINI_SERVING
+from experiments.post_training.rl_mini import MINI_LITE_EVALUATIONS, MINI_SERVING
 from experiments.post_training.rl_tests.fixtures import write_artifact_record
 from vendor.skyrl.marinskyrl.checkpoint_paths import LATEST_CHECKPOINT_FILE, checkpoint_scores_path, policy_export_path
 
@@ -385,3 +385,28 @@ def test_checkpoint_scoring_recovers_best_and_stops_at_the_terminal_export(tmp_p
         "settings_key": "fixture",
         "score_path": str(score_dir / "20.json"),
     }
+
+
+def test_delayed_mini_lite_logs_on_its_own_axis(monkeypatch):
+    metrics, axes = {}, {}
+    run = SimpleNamespace(
+        log=metrics.update, define_metric=lambda name, *, step_metric: axes.update({name: step_metric})
+    )
+
+    def init(*, settings, resume, **kwargs):
+        assert kwargs["id"] == "training-attempt" and resume == "must"
+        assert settings.mode == "shared" and not settings.x_primary and not settings.x_update_finish_state
+        return nullcontext(run)
+
+    monkeypatch.setattr(rl_mini_scoring.wandb, "init", init)
+    monkeypatch.setattr(rl_mini_scoring, "require_secret", lambda _: "fixture-key")
+    values = {"gpqa-diamond": 0.4, "tb2": 1.0}
+    scores = {name: dict(metric="accuracy", value=values.get(name, 0.2), n_scored=12) for name in MINI_LITE_EVALUATIONS}
+    receipt = dict(step=30, status="complete", scores=scores, pooled_score=0.2625)
+    rl_mini_scoring._log_mini_lite("team", "project", "training-attempt", rl_mini_scoring._mini_lite_metrics(receipt))
+    assert metrics[axes["eval/mini_lite/*"]] == 30 and "trainer/global_step" not in metrics
+    assert metrics["eval/mini_lite/avg_score"] == 0.2625
+    assert metrics["eval/mini_lite/chat_average"] == pytest.approx(0.22)
+    assert metrics["eval/mini_lite/agent_average"] == pytest.approx(1 / 3)
+    assert metrics["eval/mini_lite/tb2/accuracy"] == 1.0
+    assert metrics["eval/mini_lite/n_scored"] == 192

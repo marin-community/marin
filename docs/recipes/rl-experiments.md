@@ -644,6 +644,9 @@ benchmark scores and the number of shared trials per benchmark.
 The key covers the benchmark selections, Marin revision, judge identities, and the export's sampling defaults.
 An active scoring export holds a checkpoint lease. The lease expires when its owner stops refreshing it.
 
+With `--mini-during-run` and W&B enabled, the coordinator logs checkpoint results to the training run.
+Plot `eval/mini_lite/avg_score` against `mini_lite/step` to see the checkpoint step even when scores arrive later.
+
 Use `experiments.post_training.skyrl_evaluation.evaluate_model` to score a model in a separate evaluation
 job. Pass a `SkyRLPolicyModel` for an exported RL policy or an `ArtifactHfModel` for an SFT export,
 a serving `ModelConfig` with `location=""`, evaluation definitions, a version, and the accelerator
