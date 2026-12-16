@@ -35,6 +35,7 @@ import re
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import MappingProxyType
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -49,19 +50,30 @@ from experiments.post_training.task_sets.lock import lock_task_set
 CALIBFORGE_DROP_PREFIX = "big-mochi-drops-calibforge"
 BIG_MOCHI_RECIPES = ("big-mochi", "big-mochi-pilot")
 
-CONTRACT_DROPS = {
-    "contrastive_solver/software-engineering_20260513_204848_012": (
-        "the tests import RateLimiter and RateLimitManager, but the prompt never names the classes"
-    ),
-    "contrastive_solver/data-processing_20260603_181444_001": (
-        "the tests require support in source_systems and stripped title prefixes, while the prompt lists "
-        "mainframe,crm,web and never mentions honorifics"
-    ),
-    "contrastive_solver/scientific-computing_20260611_210349_004": (
-        "the test normalises by the exact spherical shell volume, a convention the prompt does not state"
-    ),
-}
-"""Audited rows whose prompt does not state what their hidden test enforces."""
+CONTRACT_DROPS = MappingProxyType(
+    {
+        "contrastive_solver/software-engineering_20260513_204848_012": (
+            "the tests import RateLimiter and RateLimitManager, but the prompt never names the classes"
+        ),
+        "contrastive_solver/data-processing_20260603_181444_001": (
+            "the tests require support in source_systems and stripped title prefixes, while the prompt lists "
+            "mainframe,crm,web and never mentions honorifics"
+        ),
+        "contrastive_solver/scientific-computing_20260611_210349_004": (
+            "the test normalises by the exact spherical shell volume, a convention the prompt does not state"
+        ),
+        "contrastive_solver/debugging_20260604_144210_002": (
+            "the grader executes dbread directly although the native archive ships it with mode 0644. "
+            "The test also requires four rows, while the 32-byte payload fits four or eight rows "
+            "and the prompt does not specify which header field is correct"
+        ),
+        "contrastive_solver/software-engineering_20260611_210349_005": (
+            "the prompt's gcc command omits zlib and the native setup deliberately excludes it. "
+            "The offline grader unconditionally links with -lz"
+        ),
+    }
+)
+"""Audited rows with a broken or underspecified prompt and grader contract."""
 
 BASE_MISSING_TOOLS = frozenset({"gcc", "make", "g++", "clang", "unzip", "dnsmasq", "valgrind", "cmake", "xxd"})
 """Tools the digest-pinned base images ship without (verified in the pinned images);
