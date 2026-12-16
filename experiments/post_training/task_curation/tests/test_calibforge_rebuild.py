@@ -928,4 +928,7 @@ def test_cohort_bakes_pin_tb2_torch_to_the_cpu_wheel():
     )
     (venv,) = bakes["aweaiteam/calibforge:tb2-verifier-base-v1@x"].dedicated.values()
     assert venv.packages == ("pytest-json-ctrf==0.3.5", "pytest==8.4.1", "torch==2.5.1+cpu")
-    assert "--extra-index-url https://download.pytorch.org/whl/cpu" in venv.install
+    install_args = shlex.split(venv.install.rsplit("&&", 1)[-1])
+    assert "--extra-index-url" not in install_args
+    (torch_wheel,) = [arg for arg in install_args if arg.startswith("torch @ ")]
+    assert "torch-2.5.1%2Bcpu-cp313-cp313-linux_x86_64.whl#sha256=" in torch_wheel

@@ -694,9 +694,15 @@ def _apt_install_packages(statement: str) -> set[str]:
     return packages
 
 
-_TB2_TORCH_CPU = "https://download.pytorch.org/whl/cpu"
-"""The torch CPU wheel index: the PyPI linux wheel carries the CUDA stack, which
-cannot fit the provider's 5 GB snapshot cap."""
+_TB2_TORCH_CPU_WHEELS = MappingProxyType(
+    {
+        "torch==2.5.1+cpu": (
+            "https://download-r2.pytorch.org/whl/cpu/torch-2.5.1%2Bcpu-cp313-cp313-linux_x86_64.whl"
+            "#sha256=5dbbdf83caa90d0bcaa50e4933ca424889133b35226db79000877d4ec5d9ea37"
+        )
+    }
+)
+"""CPU wheels for the pinned tb2 base's Python 3.13 Linux amd64 interpreter."""
 
 
 VERIFIER_VENV_PACKAGES = (_BAKE_PINS["pytest"], _BAKE_PINS["pytest-json-ctrf"])
@@ -718,9 +724,11 @@ def _tb2_package_pins(packages: Iterable[str]) -> tuple[str, ...]:
 
 
 def _tb2_install(packages: tuple[str, ...], *, python: str) -> str:
-    """One tb2 verifier-interpreter pip install; torch CPU wheels ride their own index."""
-    extra = f" --extra-index-url {_TB2_TORCH_CPU}" if any(package.endswith("+cpu") for package in packages) else ""
-    return f"uv pip install --python {python}{extra} {' '.join(packages)}"
+    """Install the Torch wheel directly so its index cannot shadow other pins."""
+    requirements = [
+        f"torch @ {_TB2_TORCH_CPU_WHEELS[package]}" if package.startswith("torch==") else package for package in packages
+    ]
+    return f"uv pip install --python {python} {shlex.join(requirements)}"
 
 
 def _system_pip_install(base_ref: str, packages: tuple[str, ...]) -> str:
