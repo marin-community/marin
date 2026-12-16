@@ -796,8 +796,11 @@ def run_step(
             routes.append(task_backend_routes(path, task_sessions, excluded_families=source.excluded_families))
         except NoCredentialsError:
             # A plan can be composed where the training data's bucket is unreadable (a
-            # checkout without storage credentials); the route audit needs the rows.
-            logger.info("Skipping the backend preflight for %s: no storage credentials on this host", path)
+            # checkout without storage credentials). The audit decides whether the launch
+            # needs the privileged local-machine profile, so an unaudited source keeps
+            # that requirement instead of silently dropping it.
+            logger.info("Counting %s as a local-machine route: no storage credentials on this host", path)
+            routes.append({"effective": {"task_machine": {"local": 1}, "verifier": {"local": 1}}})
     _, selection = task_selections(preset, tasks)
     logger.info(
         "Training backend preflight for %s@%s: %s", selection.name, selection.version, json.dumps(routes, sort_keys=True)

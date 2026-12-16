@@ -725,37 +725,6 @@ def _attach_structural_violations(
         ]
 
 
-def _prompt_groups(
-    excluded: Sequence[bool],
-    batch: TrajectoryBatch,
-    rollouts: Sequence[TrainingRollout],
-    request: TaskRequestBatch,
-) -> list[list[bool]]:
-    """Group the final batch rows of each trajectory under the prompt that requested it.
-
-    A GRPO group holds every sample drawn from one prompt, so the mask
-    audit needs per-prompt groups of final rows, not per-trajectory step
-    groups. Prompts come from ``trajectory_ids`` when the request carries
-    them and from ``task_id`` otherwise, where one task's repeats form its
-    group. A prompt's repeats are always requested together — one
-    ``prepare_trajectory_request`` call repeats one row's uid into one
-    request batch — so a group never spans two request batches and summing
-    per-batch group counts is exact.
-    """
-    final_steps = batch.get("is_last_step") or [True] * len(excluded)
-    ids = batch.get("trajectory_ids") or request.trajectory_ids
-    prompts = (
-        [identifier.instance_id for identifier in ids]
-        if ids is not None
-        else [rollout.task_id for rollout in rollouts]
-    )
-    groups: dict[str, list[bool]] = {}
-    for masked, last, prompt in zip(excluded, final_steps, prompts, strict=True):
-        if last:
-            groups.setdefault(prompt, []).append(masked)
-    return [flags for _, flags in sorted(groups.items())]
-
-
 def _merge_timeout_audit(
     metrics: dict[str, float], batch: TrajectoryBatch, excluded: Sequence[bool], final_steps: Sequence[bool]
 ) -> None:
@@ -810,30 +779,6 @@ def _prompt_groups(
         if last:
             groups.setdefault(prompt, []).append(masked)
     return [flags for _, flags in sorted(groups.items())]
-
-
-def _merge_timeout_audit(
-    metrics: dict[str, float], batch: TrajectoryBatch, excluded: Sequence[bool], final_steps: Sequence[bool]
-) -> None:
-    """Count classified (failed) timeouts and how many of them are masked."""
-    stop_reasons = batch["stop_reasons"]
-    # Only timeouts that failed grading are ever classified; passing timeouts
-    # keep their reward and never enter the masking audit. A final row is a
-    # failed timeout exactly when it carries the synthetic AgentTimeoutError
-    # identity that ``with_timeout_failure`` attached to the record.
-    identities = batch.get(ERROR_IDENTITIES_KEY) or [None] * len(excluded)
-    failed_timeouts = [
-        last
-        and identity is not None
-        and identity.exception_type == AGENT_TIMEOUT_ERROR
-        and stop == TOTAL_TURN_TIMEOUT_STOP_REASON
-        for last, identity, stop in zip(final_steps, identities, stop_reasons, strict=True)
-    ]
-    masked_timeouts = [masked and timeout for masked, timeout in zip(excluded, failed_timeouts, strict=True)]
-    # Counts only: rollout_counter_metrics sums this prefix across batches and
-    # derives the fraction from the summed counts.
-    metrics[MASKED_TIMEOUTS_METRIC] = float(sum(masked_timeouts))
-    metrics[TIMEOUTS_METRIC] = float(sum(failed_timeouts))
 
 
 def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> None:

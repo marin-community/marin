@@ -13,17 +13,20 @@ from taskcompendium.models import TaskSpec, grader_environment, grades_with_judg
 from rolloutengine.validation import task_machine_reason
 
 
-def task_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
-    """The actor's machine settings, overridden when it declares a backend."""
+def task_machine_settings(
+    config: Mapping[str, Any], task: TaskSpec, family_machine: Mapping[str, Any] | None = None
+) -> MachineRuntimeSpec | None:
+    """The actor's machine settings: a declared backend's template or the default, then the family's settings."""
     if task_machine_reason(task) is None:
         return None
     required = task.environment_requirements.required_backend
     if required is not None:
-        return MachineRuntimeSpec.model_validate(_declared_backend_settings(config, required))
-    settings = dict(config["task_machine"])
-    if task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
-        settings = _filled_resource_defaults(settings, config.get("linux_task_resources", {}))
-    return MachineRuntimeSpec.model_validate(settings)
+        settings = _declared_backend_settings(config, required)
+    else:
+        settings = dict(config["task_machine"])
+        if task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
+            settings = _filled_resource_defaults(settings, config.get("linux_task_resources", {}))
+    return MachineRuntimeSpec.model_validate({**settings, **(family_machine or {})})
 
 
 def verifier_machine_settings(config: Mapping[str, Any], task: TaskSpec) -> MachineRuntimeSpec | None:
