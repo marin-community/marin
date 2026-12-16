@@ -3,11 +3,8 @@
 
 """Shared record and publication for the Big Mochi drop-list builders.
 
-A drop list is one `task_spec` parquet version folder plus a manifest: the Big Mochi task
-sets exclude every task in it. Each source's builder resolves its own reviewed rows, then
-calls `write_version`, which refuses an existing version (version folders are immutable) and
-records the commit that built it. `recorded_commit` makes a missing commit an error rather
-than an "unknown" provenance value in an immutable manifest.
+A drop list is one `task_spec` parquet version folder plus a manifest, and the Big Mochi task
+sets exclude every task in it. Version folders are immutable.
 """
 
 import argparse
@@ -21,9 +18,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
 
-
-TASK_SPEC_COLUMN = "task_spec"
-"""The column every drop list carries: one TaskSpec document per dropped task."""
+DROPS_FILENAME = "drops.parquet"
+MANIFEST_FILENAME = "manifest.json"
 
 
 @dataclass(frozen=True)
@@ -37,7 +33,6 @@ class ReviewedDrop:
 
 
 def task_id(task_spec: str) -> str:
-    """The TaskCompendium id of one published task spec document."""
     return json.loads(task_spec)["id"]
 
 
@@ -62,8 +57,8 @@ def write_version(root: StoragePath, version: str, table: pa.Table, manifest: di
         raise FileExistsError(f"{directory} already exists")
     buffer = io.BytesIO()
     pq.write_table(table, buffer)
-    (directory / "drops.parquet").write_bytes(buffer.getvalue())
-    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (directory / DROPS_FILENAME).write_bytes(buffer.getvalue())
+    (directory / MANIFEST_FILENAME).write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"wrote {directory}", flush=True)
 
 

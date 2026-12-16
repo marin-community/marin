@@ -31,13 +31,13 @@ from experiments.post_training.task_curation.scripts.big_mochi_drop_list import 
     publish,
     task_id,
 )
+from experiments.post_training.task_curation.selection import TASK_SPEC_COLUMN
 
 DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-swe-rebench-v1"
 SEALED_TASKS = (
     "s3://marin-us-east-02a/marin/swe-rebench-v2-1-repaired-release-20261211-v1/2026.12.11.3/final/part-00000.parquet"
 )
-SEALED_TASK_COLUMN = "task_json"
-TASK_COLUMN = "task_spec"
+SEALED_TASK_SPEC_COLUMN = "task_json"
 AUDIT = (
     "Big Mochi never-solved audit, swe-rebench-zero lane (2026-12-16): the task's own reference "
     "solution run through the training grading path"
@@ -235,8 +235,8 @@ def drop_table(source: pa.Table) -> tuple[pa.Table, list[ReviewedDrop]]:
     """The dropped tasks' admitted specs, after checking each one's upstream source row."""
     specs = dict(
         zip(
-            (task_id(document) for document in source.column(SEALED_TASK_COLUMN).to_pylist()),
-            source.column(SEALED_TASK_COLUMN).to_pylist(),
+            (task_id(document) for document in source.column(SEALED_TASK_SPEC_COLUMN).to_pylist()),
+            source.column(SEALED_TASK_SPEC_COLUMN).to_pylist(),
             strict=True,
         )
     )
@@ -247,7 +247,7 @@ def drop_table(source: pa.Table) -> tuple[pa.Table, list[ReviewedDrop]]:
         row = TaskSpec.model_validate_json(specs[drop.task_id]).source.row
         if row != drop.source_row:
             raise ValueError(f"{drop.task_id} is source row {row}, not {drop.source_row}")
-    rows = pa.table({TASK_COLUMN: pa.array([specs[drop.task_id] for drop in SWE_REBENCH_DROPS], pa.string())})
+    rows = pa.table({TASK_SPEC_COLUMN: pa.array([specs[drop.task_id] for drop in SWE_REBENCH_DROPS], pa.string())})
     return rows, list(SWE_REBENCH_DROPS)
 
 
@@ -258,7 +258,7 @@ def main() -> None:
 
     root = StoragePath(DROPS_ROOT)
     new_dir = root / args.new_version
-    source = pq.read_table(io.BytesIO(StoragePath(SEALED_TASKS).read_bytes()), columns=[SEALED_TASK_COLUMN])
+    source = pq.read_table(io.BytesIO(StoragePath(SEALED_TASKS).read_bytes()), columns=[SEALED_TASK_SPEC_COLUMN])
     table, added = drop_table(source)
     print(f"sealed tasks {source.num_rows} rows, dropping {len(added)}")
     print(f"new version {new_dir}: {table.num_rows} rows")

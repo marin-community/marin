@@ -33,12 +33,13 @@ import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.task_curation.scripts.big_mochi_drop_list import (
-    TASK_SPEC_COLUMN,
+    DROPS_FILENAME,
     ReviewedDrop,
     add_publication_arguments,
     publish,
     task_id,
 )
+from experiments.post_training.task_curation.selection import TASK_SPEC_COLUMN
 
 DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3"
 STEM_MCQA_DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-stem-mcqa-v4"
@@ -1069,7 +1070,7 @@ def main() -> None:
 
     drop_source = SOURCES[args.source]
     root = StoragePath(drop_source.drops_root)
-    base_path = root / args.base_version / "drops.parquet"
+    base_path = root / args.base_version / DROPS_FILENAME
     new_dir = root / args.new_version
     base = pq.read_table(io.BytesIO(base_path.read_bytes()))
     release = pq.read_table(io.BytesIO(StoragePath(drop_source.release).read_bytes()), columns=["id", TASK_SPEC_COLUMN])
@@ -1085,14 +1086,13 @@ def main() -> None:
         args.new_version,
         table,
         builder="experiments/post_training/task_curation/scripts/big_mochi_polaris_drops.py",
-        source=str(StoragePath(drop_source.drops_root) / args.base_version),
+        source=drop_source.release,
         added=added,
         commit=args.commit,
         extra={
             "base": str(base_path),
             "base_rows": base.num_rows,
             "already_dropped": already,
-            "release": drop_source.release,
         },
     )
 

@@ -25,6 +25,7 @@ from experiments.post_training.task_curation.scripts.big_mochi_drop_list import 
     add_publication_arguments,
     publish,
 )
+from experiments.post_training.task_curation.selection import TASK_SPEC_COLUMN
 
 DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-if_calendar"
 SOURCE_ROOT = "s3://marin-us-east-02a/marin/data/rl/tasktrove-if_calendar-3f4ff05324635a13/2026.10.12.1"
@@ -99,7 +100,8 @@ def _records(source_root: str) -> dict[str, tuple[str, str]]:
     for part in parts:
         with part.open() as handle:
             table = pq.read_table(handle, columns=list(COLUMNS))
-        for task_id, task_json, source_row in zip((table.column(name).to_pylist() for name in COLUMNS), strict=True):
+        columns = [table.column(name).to_pylist() for name in COLUMNS]
+        for task_id, task_json, source_row in zip(*columns, strict=True):
             out[task_id] = (task_json, source_row)
     return out
 
@@ -120,7 +122,7 @@ def drop_table(
             raise ValueError(f"{drop.task_id} is source row {source_row}, not {expected}")
         added.append(drop)
         specs.append(task_json)
-    return pa.table({"task_spec": pa.array(specs, pa.string())}), added
+    return pa.table({TASK_SPEC_COLUMN: pa.array(specs, pa.string())}), added
 
 
 def main() -> None:

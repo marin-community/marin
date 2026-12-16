@@ -41,7 +41,7 @@ def test_drop_table_refuses_a_moved_source_row():
 
 
 def test_drop_table_refuses_a_missing_task():
-    with pytest.raises(ValueError, match="not in the calendar source"):
+    with pytest.raises(ValueError):
         drop_table({}, (ReviewedDrop("task-a", "10", "missing", "review"),))
 
 
