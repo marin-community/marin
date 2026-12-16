@@ -5,8 +5,9 @@
 
 Big Mochi runs CalibForge solvers offline after setup (#13479). A row leaves the
 training set when its solve or its grader needs something the offline machine cannot
-provide, and the release itself does not already exclude the row. Two classes, both
-checked per row against the release's own bytes:
+provide, and the release itself does not already exclude the row. Three classes: two
+checked per row against the release's own bytes, and one from the audit's contract
+findings:
 
 - **grader installs at run time** (the original 724-row class): the archived grader's
   test code invokes ``pip``/``apt`` installs, ``unzip``, or network downloads that the
@@ -17,6 +18,9 @@ checked per row against the release's own bytes:
   44-row class): the instruction tells the agent to install or build a tool from the
   verified-missing set, or to ``pip install`` a package, where the recipe's own setup
   does not provide it.
+- **prompt contract mismatch**: the hidden test enforces a name, path or estimator
+  the prompt never states, so a correct reading of the prompt fails. These rows come
+  from the never-solved-task audit, each with the specific missing statement.
 
 The published parquet format matches the other Big Mochi drop lists: one row per
 dropped task, the TaskSpec JSON in a ``task_spec`` column, in source-row order.
@@ -40,6 +44,20 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
 from experiments.post_training.task_curation.selection import TRAIN_FILENAME
 from experiments.post_training.task_sets.lock import lock_task_set
+
+CONTRACT_DROPS = {
+    "contrastive_solver/software-engineering_20260513_204848_012": (
+        "the tests import RateLimiter and RateLimitManager, but the prompt never names the classes"
+    ),
+    "contrastive_solver/data-processing_20260603_181444_001": (
+        "the tests require support in source_systems and stripped title prefixes, while the prompt lists "
+        "mainframe,crm,web and never mentions honorifics"
+    ),
+    "contrastive_solver/scientific-computing_20260611_210349_004": (
+        "the test normalises by the exact spherical shell volume, a convention the prompt does not state"
+    ),
+}
+"""Audited rows whose prompt does not state what their hidden test enforces."""
 
 BASE_MISSING_TOOLS = frozenset({"gcc", "make", "g++", "clang", "unzip", "dnsmasq", "valgrind", "cmake", "xxd"})
 """Tools the digest-pinned base images ship without (verified in the pinned images);
@@ -211,6 +229,15 @@ def classify(document: dict) -> list[DropReason]:
     """The drop reasons one released row raises, each with quoted evidence."""
     task_id = document["id"]
     reasons: list[DropReason] = []
+    if task_id in CONTRACT_DROPS:
+        reasons.append(
+            DropReason(
+                task_id=task_id,
+                check="prompt_contract_mismatch",
+                path="instruction",
+                evidence=CONTRACT_DROPS[task_id],
+            )
+        )
     for path, content in _verifier_test_code(document):
         for fragment in _grade_time_invocations(content):
             reasons.append(
