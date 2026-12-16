@@ -14,7 +14,8 @@ from taskcompendium.pipeline.repair_records import RepairFinding
 REPAIR_ID = "script.dropped-verifier-verdict"
 REPAIR_VERSION = "1"
 
-_NUMERIC_REWARD = RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER)
+NUMERIC_REWARD = RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER)
+STRUCTURED_VERDICT = RewardFile(path="/logs/verifier/verdict.json", format=RewardFileFormat.VERDICT_JSON)
 
 
 @dataclass(frozen=True)
@@ -37,7 +38,7 @@ def has_numeric_only_verifier_reward(task: TaskSpec) -> bool:
     return (
         isinstance(grader, ScriptGrader)
         and isinstance(grader.reward, FileReward)
-        and grader.reward.files == (_NUMERIC_REWARD,)
+        and grader.reward.files == (NUMERIC_REWARD,)
     )
 
 
@@ -55,6 +56,10 @@ def detect_dropped_verifier_verdict(task: TaskSpec, observed: RewardFileObservat
     verdict = parse_grade_result(None, observed.structured_verdict)
     if verdict.status != Outcome.GRADED or verdict.reward != numeric or not verdict.detail:
         return None
+    return _finding(task, task_sha256)
+
+
+def _finding(task: TaskSpec, task_sha256: str) -> RepairFinding:
     return RepairFinding(
         repair_id=REPAIR_ID,
         repair_version=REPAIR_VERSION,
@@ -62,3 +67,15 @@ def detect_dropped_verifier_verdict(task: TaskSpec, observed: RewardFileObservat
         source=task.source,
         input_sha256=task_sha256,
     )
+
+
+def with_structured_reward(task: TaskSpec, finding: RepairFinding) -> TaskSpec:
+    """Build an unverified candidate that changes only the configured reward file."""
+    if finding != _finding(task, canonical_sha256(task.model_dump(mode="json"))):
+        raise ValueError("Verdict finding does not match the current task")
+    if not has_numeric_only_verifier_reward(task):
+        raise ValueError("Expected a numeric-only script reward")
+    grader = task.grader
+    assert isinstance(grader, ScriptGrader) and isinstance(grader.reward, FileReward)
+    reward = grader.reward.model_copy(update={"files": (STRUCTURED_VERDICT,)})
+    return task.model_copy(update={"grader": grader.model_copy(update={"reward": reward})})
