@@ -52,7 +52,7 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from rigging.task_errors import RetryDisposition
 from shellbox.backends.daytona import machine as daytona_machine
 from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.backends.daytona.errors import daytona_error_identity
+from shellbox.backends.daytona.errors import daytona_error_identity, daytona_operation_failure
 from shellbox.backends.daytona.machine import (
     PROVIDER_DIAGNOSTIC_CHAR_LIMIT,
     DaytonaImageBuild,
@@ -434,7 +434,7 @@ def test_daytona_large_argument_preserves_process_contract(tmp_path: Path, shell
 
 class LocalDaytona:
     def __init__(self):
-        self.sandbox = SimpleNamespace(id="fixture", fs=LocalFiles(), process=LocalProcess())
+        self.sandbox = SimpleNamespace(id="fixture", state=SandboxState.STARTED, fs=LocalFiles(), process=LocalProcess())
         self.deleted = False
         self.closed = False
         self.params = None
@@ -2752,6 +2752,110 @@ def test_daytona_connection_and_delete_conflict_use_shared_retry_identity(status
     assert daytona_error_identity(conflict, operation="delete").retry_disposition is RetryDisposition.TRANSIENT
     expected = RetryDisposition.UNKNOWN if status_code is None else RetryDisposition.TRANSIENT
     assert daytona_error_identity(conflict, operation="create").retry_disposition is expected
+
+
+@pytest.mark.parametrize(("error_code", "kept"), [("SANDBOX_LIMIT_EXCEEDED", True), ("see https://x/?t=1", False)])
+def test_daytona_failure_keeps_safe_provider_diagnostics(error_code, kept):
+    error = DaytonaError(
+        "Failed: https://user:token@proxy.example/sandbox",
+        status_code=HTTPStatus.SERVICE_UNAVAILABLE,
+        headers={"Retry-After": "7"},
+        error_code=error_code,
+    )
+    failure = daytona_operation_failure(error, operation="create", elapsed=1.5)
+    assert failure.provider_status_code == 503
+    assert failure.diagnostics == {
+        "provider_sdk_call": "unknown",
+        **({"provider_error_code": error_code} if kept else {}),
+        "provider_rate_limits": {"retry-after": 7},
+        "provider_operation": "create",
+        "provider_elapsed": 1.5,
+    }
+
+
+def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
+    response = SimpleNamespace(
+        status=HTTPStatus.BAD_REQUEST,
+        reason=HTTPStatus.BAD_REQUEST.phrase,
+        data=b'{"message": "invalid request: https://user:token@proxy.example/"}',
+        headers=CIMultiDictProxy(
+            CIMultiDict({"Content-Type": "application/json", "X-Amz-Cf-Id": "RXAQv1E84dI0_3jiUm9j90Rov=="})
+        ),
+    )
+    provider_error = _sdk_error(ToolboxApiException(http_resp=response))
+
+    class Toolbox:
+        async def exec(self, command, **kwargs):
+            raise provider_error
+
+    async def refresh_data(request_timeout=None):
+        sandbox.state = SandboxState.STARTED
+
+    sandbox = SimpleNamespace(
+        id="sandbox-1", state=SandboxState.STARTING, process=Toolbox(), fs=LocalFiles(), refresh_data=refresh_data
+    )
+
+    async def scenario():
+        machine = DaytonaMachine(sandbox, MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""), AsyncExitStack())
+        with pytest.raises(MachineOperationFailed) as caught:
+            await machine.run(Command(("true",)))
+        return caught.value.failure
+
+    failure = asyncio.run(scenario())
+    assert failure.provider_status_code == 400
+    diagnostics = failure.diagnostics
+    assert 0 <= diagnostics.pop("provider_elapsed") < 60
+    # The state is the one Shellbox read while classifying the failure.
+    assert diagnostics == {
+        "provider_sdk_call": "unknown",
+        "provider_request_id": "RXAQv1E84dI0_3jiUm9j90Rov==",
+        "provider_operation": "run",
+        "sandbox_id": "sandbox-1",
+        "sandbox_state": "started",
+    }
+    assert "token" not in str(diagnostics)
+
+
+def test_daytona_failure_ignores_request_id_from_an_implicitly_chained_error():
+    try:
+        try:
+            raise DaytonaConflictError("sandbox already exists", headers={"X-Request-Id": "create-request"})
+        except DaytonaConflictError:
+            # A separate request can fail while the conflict is being handled.
+            raise DaytonaError("startup probe failed")  # noqa: B904
+    except DaytonaError as error:
+        diagnostics = daytona_operation_failure(error, operation="start", elapsed=1).diagnostics
+
+    assert "provider_request_id" not in diagnostics
+
+
+@pytest.mark.parametrize("probe", ["setsid", "su --help"])
+def test_daytona_status_less_startup_failure_records_its_sandbox_and_phase(probe):
+    class FailedStartup(LocalProcess):
+        async def exec(self, command, **kwargs):
+            if probe in command:
+                raise DaytonaError("Failed to execute command")
+            return SimpleNamespace(exit_code=0, result="")
+
+    client = LocalDaytona()
+    client.sandbox.process = FailedStartup()
+    spec = MachineSpec(RegistryImage("ubuntu:24.04"), required_command_user="nobody", network=NetworkPolicy.ALLOW)
+    with pytest.raises(MachineOperationFailed) as caught:
+        asyncio.run(DaytonaMachineFactory(lambda: client).create(spec))
+    assert client.closed and client.deleted
+    diagnostics = caught.value.failure.diagnostics
+    assert diagnostics.keys() == {
+        "provider_sdk_call",
+        "provider_operation",
+        "provider_elapsed",
+        "sandbox_id",
+        "sandbox_state",
+    }
+    assert (diagnostics["provider_operation"], diagnostics["sandbox_id"], diagnostics["sandbox_state"]) == (
+        "start",
+        "fixture",
+        "started",
+    )
 
 
 @pytest.mark.parametrize(

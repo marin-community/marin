@@ -36,7 +36,7 @@ from iris.resources.state import JobState
 from iris.rpc import job_pb2
 from omegaconf import DictConfig, OmegaConf
 from rigging.config_discovery import find_project_root
-from rigging.redaction import is_credential_env_var
+from rigging.redaction import is_credential_env_var, redact_string
 from rigging.secrets import get_secret, list_secret_names
 
 from cloud.iris.launch_config import SubmissionMode, derive_launch_topology, load_launch_config
@@ -52,13 +52,11 @@ from cloud.iris.rl_config_translation import (
 )
 from marinskyrl.resource_locator import (
     is_cloud_uri,
-    join_resource_path,
 )
 from cloud.iris.paths import PROJECT_ROOT
 from cloud.iris.ray_ports import RayPort
 from marinskyrl.environment_contract import wandb_launch_environment
 from marinskyrl.runtime_options import RemoteJudgeSettings, shellbox_configs
-from skyrlrecipe.rules import sampled_trajectory_storage_requested
 from cloud.iris.runtime_environment import (
     CHECKPOINT_EXPORT_ENTRYPOINT,
     IRIS_TASK_IMAGE,
@@ -81,7 +79,6 @@ class RLStoragePaths:
 
     checkpoint_root: str
     export_root: str
-    trajectory_root: str
     resume_checkpoint_count: int
 
 
@@ -191,12 +188,19 @@ def supervise_iris_job(job: Job) -> LaunchOutcome:
     except BaseException as error:
         _cancel_iris_job_tree(job, job_id, error)
         raise
+    failed_task = next((task for task in status.tasks if task.state.value == "failed" and task.error_message), None)
+    error = failed_task.error_message if failed_task else status.error_message
+    if not error and status.state is JobState.WORKER_FAILED and any(task.state.value == "preempted" for task in status.tasks):
+        error = "Task preempted"
+    line = next((line.strip() for line in error.splitlines() if line.strip()), None)
     return LaunchOutcome(
         job_id=job_id,
         job_state=status.state.value,
         exit_code=0 if status.state is JobState.SUCCEEDED else 1,
         started_at=status.started_at.as_formatted_date() if status.started_at else None,
         finished_at=status.finished_at.as_formatted_date() if status.finished_at else None,
+        error=redact_string(line)[:512] if line else None,
+        task_exit_code=failed_task.exit_code if failed_task else status.exit_code,
     )
 
 
@@ -248,10 +252,8 @@ def _iris_submission_state(config_path: Path, config: DictConfig) -> SimpleNames
     ray = raw["ray"]
     artifacts = raw["artifacts"]
     inputs = raw["inputs"]
-    skyrl = raw["skyrl"]
     model = inputs["model"]
     model_path = _model_path(model["uri"])
-    trajectory_retention = (skyrl.get("generator") or {}).get("trajectory_retention") or {}
     contents = config_path.read_bytes()
     digest = hashlib.sha256(contents).hexdigest()[:16]
     suffix = config_path.suffix or ".yaml"
@@ -298,8 +300,6 @@ def _iris_submission_state(config_path: Path, config: DictConfig) -> SimpleNames
     args.storage_paths = RLStoragePaths(
         checkpoint_root=artifacts["checkpoint_root"],
         export_root=artifacts["export_root"],
-        trajectory_root=trajectory_retention.get("output_path")
-        or join_resource_path(artifacts["attempts_root"], "trajectories"),
         resume_checkpoint_count=args.resume_checkpoints_to_keep,
     )
     return args
@@ -714,8 +714,6 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
         )
         print(f"[rl-iris] Canonical:  {storage_paths.export_root}", flush=True)
         print(f"[rl-iris] Run records: {run_records_root(storage_paths.export_root)}", flush=True)
-        if sampled_trajectory_storage_requested(args.config.skyrl):
-            print(f"[rl-iris] Sampled trajectories: {storage_paths.trajectory_root}", flush=True)
         print(f"[rl-iris] Ray spill:  {args.ray_spill_backend.value}:{args.ray_spill_dir}", flush=True)
     print(f"[rl-iris] Rendezvous: {args.rendezvous_dir}", flush=True)
     print(f"[rl-iris] Command:    {shlex.join(command)}", flush=True)

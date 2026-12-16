@@ -842,6 +842,7 @@ class EgressEndpointsConfig(_Config):
 
     namespace: str
     labels: dict[str, str] = Field(default_factory=dict)  # empty selects every pod in the namespace
+    tcp_ports: list[Annotated[int, Field(ge=1, le=65535)]] = Field(default_factory=list)  # empty permits all ports
 
 
 class CiliumConfig(_Config):

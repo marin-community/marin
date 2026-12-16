@@ -26,6 +26,7 @@ from cloudflare_access import (  # pyrefly: ignore[missing-import]
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
 )
+from iac.config import load_iris_config
 from iris_hub import (  # pyrefly: ignore[missing-import]
     IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME,
     IRIS_HUB_CONFIGMAP_NAME,
@@ -109,6 +110,16 @@ def _allowed_ingress_sources_by_port(policies: list[dict[str, Any]]) -> dict[int
             for port_entry in rule.get("ports", []):
                 by_port.setdefault(port_entry["port"], set()).update(namespaces)
     return by_port
+
+
+def _ingress_peers_from_namespace(policies: list[dict[str, Any]], namespace: str) -> list[dict[str, Any]]:
+    return [
+        peer
+        for policy in policies
+        for rule in policy["spec"].get("ingress", [])
+        for peer in rule.get("from", [])
+        if peer.get("namespaceSelector", {}).get("matchLabels", {}).get(K8S_NAMESPACE_NAME_LABEL) == namespace
+    ]
 
 
 def _allowed_egress_ports_by_namespace(egress_rules: list[dict[str, Any]]) -> dict[str, set[tuple[str, int]]]:
@@ -210,11 +221,18 @@ def test_control_plane_namespaces_labeled_and_default_denied() -> None:
         assert deny_spec["ingress"] == []
 
 
-def test_openbao_network_policy_blocks_iris_task_namespace() -> None:
+def test_openbao_network_policy_only_admits_the_iris_controller_from_the_spoke() -> None:
+    auth = load_iris_config("cw-us-east-02a").auth
+    assert auth is not None
+    broker = auth.storage_credentials_broker
+    assert broker is not None
+    assert broker.openbao_addr == OPENBAO_ACTIVE_SERVICE_URL
+
     policies = build_control_plane_network_policies()[OPENBAO_NAMESPACE]
     by_port = _allowed_ingress_sources_by_port(policies)
 
     assert by_port[OPENBAO_API_PORT] == {
+        "iris",
         "iris-hub",
         "finelog-hub",
         "loom",
@@ -227,8 +245,12 @@ def test_openbao_network_policy_blocks_iris_task_namespace() -> None:
     }
     assert by_port[OPENBAO_RAFT_PORT] == {"openbao"}
     assert by_port[ACME_HTTP01_SOLVER_PORT] == {"traefik"}
-    assert "iris" not in by_port[OPENBAO_API_PORT]
-    assert "iris" not in by_port[OPENBAO_RAFT_PORT]
+    assert _ingress_peers_from_namespace(policies, "iris") == [
+        {
+            "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: "iris"}},
+            "podSelector": {"matchLabels": {"app": "iris-controller"}},
+        }
+    ]
 
 
 def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
@@ -341,27 +363,13 @@ def test_postgres_and_marina_network_policies_enforce_isolation() -> None:
     _assert_public_https_egress_blocks_rfc1918(public_applets_egress)
 
     # Hub ingress rules also restrict marina peers by pod label (defense-in-depth).
-    iris_marina_peers = [
-        peer
-        for policy in policies[IRIS_HUB_NAMESPACE]
-        for rule in policy["spec"].get("ingress", [])
-        for peer in rule.get("from", [])
-        if peer.get("namespaceSelector", {}).get("matchLabels", {}).get(K8S_NAMESPACE_NAME_LABEL) == MARINA_NAMESPACE
-    ]
-    assert iris_marina_peers == [
+    assert _ingress_peers_from_namespace(policies[IRIS_HUB_NAMESPACE], MARINA_NAMESPACE) == [
         {
             "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: MARINA_NAMESPACE}},
             "podSelector": {"matchLabels": {"app": MARINA_WEB_APP}},
         }
     ]
-    finelog_marina_peers = [
-        peer
-        for policy in policies[FINELOG_HUB_NAMESPACE]
-        for rule in policy["spec"].get("ingress", [])
-        for peer in rule.get("from", [])
-        if peer.get("namespaceSelector", {}).get("matchLabels", {}).get(K8S_NAMESPACE_NAME_LABEL) == MARINA_NAMESPACE
-    ]
-    assert finelog_marina_peers == [
+    assert _ingress_peers_from_namespace(policies[FINELOG_HUB_NAMESPACE], MARINA_NAMESPACE) == [
         {
             "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: MARINA_NAMESPACE}},
             "podSelector": {"matchLabels": {"app": MARINA_WEB_APP}},
