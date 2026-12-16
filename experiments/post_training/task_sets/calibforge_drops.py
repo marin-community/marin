@@ -32,8 +32,8 @@ import base64
 import hashlib
 import json
 import re
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import asdict, dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pyarrow as pa
@@ -41,7 +41,7 @@ import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from rigging.filesystem.storage_path import StoragePath
 
-from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
+from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT, content_version, publish_once
 from experiments.post_training.task_curation.selection import TRAIN_FILENAME
 from experiments.post_training.task_sets.lock import lock_task_set
 
@@ -306,52 +306,64 @@ def apply(drops_uri: str, drops_version: str, dropped: int, definition_directory
         print(f"{name}: calibforge limit {document['family_limits']['calibforge']}, drops {drops_version}")
 
 
-def verify(previous_version: str, root: str, new_version: str) -> None:
+def verify(previous_version: str, root: str, new_version: str, *, name: str = "big-mochi") -> None:
     """Assert the new selection keeps main's non-CalibForge rows exactly."""
 
-    def families(version: str) -> dict[str, str]:
-        panel = StoragePath(f"{root.rstrip('/')}/rl-data/task-selection/big-mochi/{version}/{TRAIN_FILENAME}")
-        counts: dict[str, str] = {}
+    def retained_rows(version: str) -> dict[str, tuple[str, str]]:
+        panel = StoragePath(root) / "rl-data" / "task-selection" / name / version / TRAIN_FILENAME
+        rows: dict[str, tuple[str, str]] = {}
         # Through StoragePath: pyarrow's own S3 client misses the bucket's endpoint config.
         with panel.open() as handle:
             for batch in pq.ParquetFile(handle).iter_batches(batch_size=256, columns=["task_spec", "family"]):
                 for row in batch.to_pylist():
-                    counts[json.loads(row["task_spec"])["id"]] = row["family"]
-        return counts
+                    if row["family"] == "calibforge":
+                        continue
+                    task_spec = row["task_spec"]
+                    task_id = json.loads(task_spec)["id"]
+                    if task_id in rows:
+                        raise ValueError(f"Duplicate non-CalibForge task in {version}: {task_id}")
+                    rows[task_id] = (row["family"], hashlib.sha256(task_spec.encode()).hexdigest())
+        return rows
 
-    before, after = families(previous_version), families(new_version)
-    kept_before = {task for task, family in before.items() if family != "calibforge"}
-    kept_after = {task for task, family in after.items() if family != "calibforge"}
-    if kept_before != kept_after:
+    before, after = retained_rows(previous_version), retained_rows(new_version)
+    if before != after:
+        changed = [task_id for task_id in before.keys() & after.keys() if before[task_id] != after[task_id]]
         raise ValueError(
             "Non-CalibForge rows differ from main's lock: "
-            f"missing={sorted(kept_before - kept_after)[:5]} extra={sorted(kept_after - kept_before)[:5]}"
+            f"missing={sorted(before.keys() - after.keys())[:5]} "
+            f"extra={sorted(after.keys() - before.keys())[:5]} changed={sorted(changed)[:5]}"
         )
-    print(json.dumps({"non_calibforge_rows": len(kept_after), "identical_to_main": True}))
+    print(json.dumps({"non_calibforge_rows": len(after), "identical_to_main": True}))
 
 
-def _publish_drops(repo: str, revision: str) -> tuple[str, str, int, str]:
-    """Build the drop parquet from the pinned release and publish it.
+@dataclass(frozen=True)
+class PublishedDrops:
+    uri: str
+    version: str
+    rows: int
+    sha256: str
 
-    Returns the uri, calendar version, dropped-row count and the parquet's SHA-256.
-    """
+
+def _publish_drops(repo: str, revision: str, day: date) -> PublishedDrops:
+    """Build and publish immutable exclusions for the pinned release."""
     local = Path(hf_hub_download(repo, "tasks.parquet", repo_type="dataset", revision=revision))
     staging = Path("/tmp/calibforge-drops") / hashlib.sha256(local.read_bytes()).hexdigest()[:8]
     staging.mkdir(parents=True, exist_ok=True)
-    build(local, staging / "drops.parquet")
-    dropped_rows = pq.read_table(staging / "drops.parquet").num_rows
-    digest = hashlib.sha256((staging / "drops.parquet").read_bytes()).hexdigest()
-    # A calendar patch number derived from the content: artifact versions must stay CALVER.
-    version = f"2026.12.15.{int(digest[:8], 16) % 100_000_000:08d}"
-    drops_uri = f"s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/{version}/drops.parquet"
-    StoragePath(drops_uri).upload_from(str(staging / "drops.parquet"))
+    path = staging / "drops.parquet"
+    build(local, path)
+    dropped_rows = pq.ParquetFile(path).metadata.num_rows
+    contents = path.read_bytes()
+    digest = hashlib.sha256(contents).hexdigest()
+    version = content_version({"sha256": digest}, day)
+    root = StoragePath(CANONICAL_ARTIFACT_ROOT) / "rl-data" / "inputs" / "big-mochi-drops-calibforge" / version
+    publish_once(root, {path.name: contents})
+    drops_uri = str(root / path.name)
     print(f"drop list: {drops_uri} rows={dropped_rows} sha256={digest}")
-    return drops_uri, version, dropped_rows, digest
+    return PublishedDrops(drops_uri, version, dropped_rows, digest)
 
 
 def _write_receipt(receipt: dict, job_root: str) -> None:
-    root = job_root.rstrip("/")
-    StoragePath(f"{root}/receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+    (StoragePath(job_root) / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
 
 
 def relock(repo: str, revision: str, previous_version: str, job_root: str, definitions: Path) -> None:
@@ -361,10 +373,9 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
     selection panel builds and the receipt; the released rows come from Hugging Face
     under the ambient ``HF_TOKEN``.
     """
-    drops_uri, drops_version, dropped_rows, drops_digest = _publish_drops(repo, revision)
-    apply(drops_uri, drops_version, dropped_rows, definitions)
-
     day = datetime.now(UTC).date()
+    drops = _publish_drops(repo, revision, day)
+    apply(drops.uri, drops.version, drops.rows, definitions)
     built = {}
     attempts = 0
     while True:
@@ -374,7 +385,7 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
             for name in ("big-mochi", "big-mochi-pilot"):
                 lock = lock_task_set(name, (), directory=definitions, artifact_root=CANONICAL_ARTIFACT_ROOT, day=day)
                 built[name] = lock.model_dump(mode="json", exclude_defaults=True)
-                StoragePath(f"{job_root}/{name}.lock.json").write_text(
+                (StoragePath(job_root) / f"{name}.lock.json").write_text(
                     json.dumps(built[name], indent=2, sort_keys=True) + "\n"
                 )
                 print(f"{name}@{lock.version} rows={lock.rows}")
@@ -384,7 +395,7 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
             # family quota cannot be derived from the release alone: set it to the
             # measured eligible count and rebuild once.
             shortfall = re.search(r"Selection shortfall for (\w+): requested \d+, eligible (\d+)", str(error))
-            if shortfall is None:
+            if shortfall is None or shortfall.group(1) != "calibforge":
                 raise
             family, eligible = shortfall.group(1), int(shortfall.group(2))
             print(f"shortfall: {family} eligible {eligible}; setting the full recipe's quota and rebuilding once")
@@ -396,10 +407,10 @@ def relock(repo: str, revision: str, previous_version: str, job_root: str, defin
             path.write_text(json.dumps(document, indent=2) + "\n")
 
     new_version = built["big-mochi"]["version"]
-    verify(previous_version, CANONICAL_ARTIFACT_ROOT.rstrip("/"), new_version)
+    verify(previous_version, CANONICAL_ARTIFACT_ROOT, new_version)
     receipt = {
         "release": f"hf://datasets/{repo}@{revision}",
-        "drops": {"uri": drops_uri, "version": drops_version, "rows": dropped_rows, "sha256": drops_digest},
+        "drops": asdict(drops),
         "locks": {name: {"version": built[name]["version"], "rows": built[name].get("rows")} for name in built},
         "previous_lock_version": previous_version,
         "non_calibforge_identical_to_main": True,
@@ -422,7 +433,7 @@ def main() -> None:
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("--previous-version", required=True, help="main's lock version")
     verify_parser.add_argument("--new-version", required=True, help="the rebuilt lock version")
-    verify_parser.add_argument("--root", default="s3://marin-us-east-02a/marin")
+    verify_parser.add_argument("--root", default=CANONICAL_ARTIFACT_ROOT)
     relock_parser = sub.add_parser("relock")
     relock_parser.add_argument("--repo", default="open-athena/calibforge-v4-rebuilt-taskcompendium-20261209")
     relock_parser.add_argument("--revision", required=True, help="the pinned release revision")
