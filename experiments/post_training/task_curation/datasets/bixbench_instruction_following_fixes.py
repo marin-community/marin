@@ -143,12 +143,7 @@ def _split(split: str, use: IntendedUse) -> RlDataSource[CurationRecipe]:
             + (("eval",) if use is IntendedUse.EVAL else ()),
             notes=(
                 "Synthetic tasks targeting missing answer-file submissions and related tool-use failures "
-                "observed in Mochi's BixBench traces. Contains no BixBench benchmark examples; "
-                "improvement on BixBench after RL has not been measured. "
-                "Only train is for training; calibration and evaluation are held out. Splits have "
-                "disjoint seeds and input files but share six computational templates. Small answer "
-                "spaces and fixed paths limit diversity. Reward checks the saved artifact and does "
-                "not penalize subsequent looping. Reviewed training admission remains pending. "
+                "observed in Mochi-SFT's BixBench traces. Contains no BixBench benchmark examples. "
                 f"Generation, validation and limitations: {EXPERIMENT_URL}"
             ),
         ),
