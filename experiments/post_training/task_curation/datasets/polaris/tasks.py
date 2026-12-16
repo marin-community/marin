@@ -106,8 +106,9 @@ Assess the complete original problem and reference answer independently. Preserv
 LaTeX, and the released difficulty estimate; the estimate is model performance, not truth.
 
 Each task carries one answer contract its reference selects: a boxed mathematical value, an
-option letter with its listed choices, boxed exact words, or a JSON list of values. Check that
-the reference satisfies its own contract and the problem asks for exactly what it grades.
+option letter with its listed choices, boxed exact words, or a boxed unordered set of values.
+Check that the reference satisfies its own contract and the problem asks for exactly what it
+grades.
 
 A reference that no contract can carry is dropped at conversion, not graded permissively.
 Check missing premises, malformed references and contradictions without repairing the source.
@@ -200,9 +201,9 @@ def _contract(row: RawRow) -> TaskSpec | ImportRejection:
 def _is_word(reference: str) -> bool:
     """A reference of letter text alone, including multi-word phrases like 'D. E. Knuth'.
 
-    A spaced 'and'/'or' inside such a phrase ('I and II') is a Roman-numeral statement list
-    the exact-text contract carries whole; the several-values split sees only symbolic
-    references, which never match this pattern.
+    A spaced 'and'/'or' inside such a phrase ('I and II') is carried whole by the exact-text
+    contract; numeric and symbolic several-value references do not match this pattern and
+    continue to the unordered-set branch.
     """
     return bool(WORD_REFERENCE.fullmatch(reference)) and len(WORD_LETTERS.findall(reference)) >= 3
 
@@ -237,7 +238,7 @@ def _choice_task(
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
-    """The converter's own recipe, which reproduces the published canonical release.
+    """The converter's own recipe, including the audited multi-part drop filter.
 
     The catalog serves POLARIS-53K through the prebuilt canonical cohort declared in
     ``campaign_releases``; this registration exists to run and test the converter.
