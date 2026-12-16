@@ -176,7 +176,7 @@ grader configuration and the resolved launch config for run-wide settings.
 Pass the catalog's FineStore URI, attempt ID, and group ID to
 `finestore.rl.rollouts.read_rollout_group` to assemble the group's records,
 including masked and rejected rollouts. SkyRL keeps optimizer rows in its
-runtime buffer. Static preference pairs use the sampled trajectory sink.
+runtime buffer.
 
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.
@@ -238,7 +238,7 @@ The driver builds batches by default. Recipes that support policy-worker slicing
 
 | Worker startup refusal | Configurations |
 | --- | --- |
-| Objectives and credit | Reference objectives, DPO/FTPO, distillation, unsupported estimators, trajectory selection, step-wise training, advantage normalization, loop advantage credit or marker-target penalties |
+| Objectives and credit | Reference objectives, FTPO, distillation, unsupported estimators, trajectory selection, step-wise training, advantage normalization, loop advantage credit or marker-target penalties |
 | Placement and output | Colocation, MoE ETP (or its TP fallback) greater than one, rows requiring DP padding, dense batch dumps |
 
 Outcome estimators and SFT/uniform support scalar and per-turn token rewards. Unexpected loop, teacher or route metadata reports its group uid. Worker mismatch metrics omit p95/p99/p999, ESS, KL/chi-square and collapse-tail statistics, plus rollout/train probability-difference standard deviation. Two-phase payload sharing precedes rank reads and assembly (`timing/load_worker_batch`). Resume rebuilds per-row summaries with bounded parallel reads for either builder. Checkpoints work in either mode.
