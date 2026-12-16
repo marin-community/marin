@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from rigging.task_errors import RetryDisposition
 from shellbox.deployment import ShellboxConfig
 from shellbox.http_service import HttpRequest, HttpResponse
 from shellbox.machine import Backend, Command, CommandSemantics, ExitReason, Result, UnsupportedMachineSpec
@@ -46,6 +47,7 @@ from rolloutengine.models import (
     ContextWindowExceeded,
     ModelRequest,
     ModelTurn,
+    OverlappingModelRequest,
     Prompt,
     RolloutEnded,
     RolloutInterrupted,
@@ -733,7 +735,8 @@ async def test_pi_harness_fails_the_attempt_when_the_host_rejects_pis_last_reque
     with pytest.raises(RolloutInterrupted) as interrupted:
         await attempt
     assert interrupted.value.rollout.conversations
-    assert "one model request at a time" in str(interrupted.value.__cause__)
+    assert isinstance(interrupted.value.__cause__, OverlappingModelRequest)
+    assert interrupted.value.rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
     assert machine.answers[-1].status_code == 502
 
 

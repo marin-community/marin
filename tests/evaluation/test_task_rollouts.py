@@ -1805,6 +1805,43 @@ async def test_one_episodes_unexpected_error_leaves_the_others_running_and_is_re
     assert task_worker.pass_wait(first.value) == task_worker.RETRY_WAIT
 
 
+@pytest.mark.asyncio
+async def test_an_overlapping_model_request_in_every_first_attempt_is_retried_without_stopping_the_run(
+    tmp_path, run_config
+):
+    """Pi resends a slow turn's request when its HTTP client gives up, and the recorder refuses the second request."""
+    names = tuple(f"episode/{index}" for index in range(evaluation.REPEATED_ERROR_ATTEMPTS))
+    corpus = publish_episodes(tmp_path, names, PiAgent())
+    resent: set[str] = set()
+
+    async def run_pi(context, complete):
+        prompt = Prompt(({"role": "user", "content": "Solve."},), {})
+        name = context.task.context.events[0].content
+        if name not in resent:
+            resent.add(name)
+            await asyncio.gather(complete(prompt), complete(prompt))
+        await complete(prompt)
+
+    _, arguments = pi_run(run_pi)
+
+    async def model(request):
+        # The first request is still running when the second one arrives.
+        await asyncio.sleep(0.01)
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError) as first:
+        await run_evaluation((corpus,), output, config, model, **arguments)
+
+    count = evaluation.REPEATED_ERROR_ATTEMPTS
+    assert (first.value.attempts, first.value.failures, first.value.transient_failures) == (count, count, count)
+    assert task_worker.pass_wait(first.value) == task_worker.OUTAGE_WAIT
+    assert finished_outcomes(output) == ["infra_error"] * count
+    await run_evaluation((corpus,), output, config, model, **arguments)
+    assert finished_outcomes(output) == ["graded"] * count + ["infra_error"] * count
+
+
 class CheckedHarness(AgentHarness):
     """An agent harness whose check rejects every task."""
 
