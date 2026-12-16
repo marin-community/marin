@@ -143,6 +143,24 @@ are discarded. Treat missing or old snapshots as unknown. Up to 24 dataset
 names fit in a snapshot. Longer names and overflow
 share the Other row. Workers send no task IDs or response content.
 
+When every worker has a training machine limit, the same event reports
+`machine_in_use`, `machine_free` and `machine_waiting` across the pool.
+`machine_queued_workers` counts workers with a queue and `machine_max_waiting`
+gives the largest local queue. Sustained waiting alongside free permits
+suggests uneven placement. Workers answer at different times within a sample.
+Check several complete samples during training.
+
+Each attempt takes its training machine permit, if required, before its
+task permit. `task_waiting` counts responses waiting for the second limit
+across all tasks. A held machine permit can cover that wait, sandbox
+startup, execution, grading and cleanup. Check provider throttling and
+startup failures separately.
+
+The attempt archive records seconds spent acquiring each configured permit
+in `timing/training_machine_slot_wait` and `timing/task_slot_wait`. Each retry
+has its own measurements. These waits precede `timing/attempt`. A missing
+measurement gives no evidence of zero wait.
+
 ## Run records
 
 Native receipts and numeric metrics use the [FineStore run-record contract](https://github.com/marin-community/marin/blob/main/lib/finestore/README.md#package-boundary).
@@ -176,7 +194,7 @@ grader configuration and the resolved launch config for run-wide settings.
 Pass the catalog's FineStore URI, attempt ID, and group ID to
 `finestore.rl.rollouts.read_rollout_group` to assemble the group's records,
 including masked and rejected rollouts. SkyRL keeps optimizer rows in its
-runtime buffer. Static preference pairs use the sampled trajectory sink.
+runtime buffer.
 
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.
@@ -238,7 +256,7 @@ The driver builds batches by default. Recipes that support policy-worker slicing
 
 | Worker startup refusal | Configurations |
 | --- | --- |
-| Objectives and credit | Reference objectives, DPO/FTPO, distillation, unsupported estimators, trajectory selection, step-wise training, advantage normalization, loop advantage credit or marker-target penalties |
+| Objectives and credit | Reference objectives, FTPO, distillation, unsupported estimators, trajectory selection, step-wise training, advantage normalization, loop advantage credit or marker-target penalties |
 | Placement and output | Colocation, MoE ETP (or its TP fallback) greater than one, rows requiring DP padding, dense batch dumps |
 
 Outcome estimators and SFT/uniform support scalar and per-turn token rewards. Unexpected loop, teacher or route metadata reports its group uid. Worker mismatch metrics omit p95/p99/p999, ESS, KL/chi-square and collapse-tail statistics, plus rollout/train probability-difference standard deviation. Two-phase payload sharing precedes rank reads and assembly (`timing/load_worker_batch`). Resume rebuilds per-row summaries with bounded parallel reads for either builder. Checkpoints work in either mode.

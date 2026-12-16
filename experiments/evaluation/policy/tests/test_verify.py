@@ -21,7 +21,7 @@ from taskcompendium.pipeline.models import RawRow
 from verifyit.spec import ExactSpec
 
 from experiments.evaluation.curated import selection_dataset
-from experiments.evaluation.policy.cli import _verify_released_record
+from experiments.evaluation.policy.commands import _verify_released_record
 from experiments.evaluation.policy.identity import CheckoutState
 from experiments.evaluation.policy.plan import SubmitRun, plan_launch, record_model
 from experiments.evaluation.policy.schema import ComplianceThresholds

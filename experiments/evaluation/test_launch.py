@@ -1150,3 +1150,29 @@ def test_a_runs_item_subset_changes_its_identity_only_when_set(tmp_path, agent_s
     original = run_id("")
     assert run_id("    run:\n      source_rows: []\n") == original
     assert run_id("    run:\n      source_rows: [task-a]\n") != original
+
+
+def test_launch_group_with_secret_refs_isolates_and_submits_without_insecure_opt_in(tmp_path, monkeypatch):
+    monkeypatch.delenv("IRIS_ENABLE_INSECURE_SECRET", raising=False)
+    monkeypatch.setenv("HF_TOKEN", "hf_ambient_should_not_forward")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai_should_not_forward")
+    requests = []
+
+    def submit(request, **_kwargs):
+        requests.append(request)
+        return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
+
+    monkeypatch.setattr(
+        remote_client,
+        "ControllerServiceClientSync",
+        lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
+    )
+    batch = prepare_evaluation_batch(
+        replace(_pipeline_spec(tmp_path), secret_refs=("secret/tasks/users/me/hf", "secret/tasks/users/me/together"))
+    )
+    with IrisClient.remote("http://controller.invalid") as client:
+        launch_module.launch_group(batch, client)
+
+    (request,) = requests
+    assert dict(request.environment.secrets) == {}
+    assert list(request.environment.secret_refs) == ["secret/tasks/users/me/hf", "secret/tasks/users/me/together"]

@@ -1468,6 +1468,33 @@ async def test_model_rendering_overrides_preserve_published_corpus_identity(tmp_
     assert saved["datasets"][0]["protocol"] == published.model_dump(mode="json")
 
 
+@pytest.mark.asyncio
+async def test_chat_selection_uses_served_chat_template_override(tmp_path, mixed_corpora, run_config):
+    corpus = next(root for root in mixed_corpora if evaluation_protocol(root)[0].operation == "chat_generation")
+    override = "[served]"
+
+    class OverrideRequiredTokenizer(CharacterTokenizer):
+        def apply_chat_template(self, conversation, *, tokenize, add_generation_prompt, chat_template=None, **kwargs):
+            if chat_template != override:
+                raise ValueError("default template rejects conversation")
+            return self.encode(chat_template + "".join(message["content"] for message in conversation))
+
+    async def model(_request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    config = run_config.model_copy(update={"model": run_config.model.model_copy(update={"chat_template": override})})
+    output = str(tmp_path / "served-template")
+    await run_evaluation((corpus,), output, config, model, tokenizer=OverrideRequiredTokenizer())
+    selections = list(ReadView(output).iter_rows(SELECTIONS_TABLE))
+    selected = [row for row in selections if row["status"] == "selected"]
+    expected_lengths = {
+        case.item.source_row: len(override) + sum(len(event.content) for event in case.task.context.events)
+        for case in evaluation_cases(corpus)
+    }
+    assert selected
+    assert all(row["prompt_tokens"] == expected_lengths[row["source_row"]] for row in selected)
+
+
 STALL = "episode/stall"
 
 
@@ -1803,6 +1830,43 @@ async def test_one_episodes_unexpected_error_leaves_the_others_running_and_is_re
     assert first_outcomes == ["graded", "graded", "infra_error"]
     assert finished_outcomes(output) == ["graded", "graded", "graded", "infra_error"]
     assert task_worker.pass_wait(first.value) == task_worker.RETRY_WAIT
+
+
+@pytest.mark.asyncio
+async def test_an_overlapping_model_request_in_every_first_attempt_is_retried_without_stopping_the_run(
+    tmp_path, run_config
+):
+    """Pi resends a slow turn's request when its HTTP client gives up, and the recorder refuses the second request."""
+    names = tuple(f"episode/{index}" for index in range(evaluation.REPEATED_ERROR_ATTEMPTS))
+    corpus = publish_episodes(tmp_path, names, PiAgent())
+    resent: set[str] = set()
+
+    async def run_pi(context, complete):
+        prompt = Prompt(({"role": "user", "content": "Solve."},), {})
+        name = context.task.context.events[0].content
+        if name not in resent:
+            resent.add(name)
+            await asyncio.gather(complete(prompt), complete(prompt))
+        await complete(prompt)
+
+    _, arguments = pi_run(run_pi)
+
+    async def model(request):
+        # The first request is still running when the second one arrives.
+        await asyncio.sleep(0.01)
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError) as first:
+        await run_evaluation((corpus,), output, config, model, **arguments)
+
+    count = evaluation.REPEATED_ERROR_ATTEMPTS
+    assert (first.value.attempts, first.value.failures, first.value.transient_failures) == (count, count, count)
+    assert task_worker.pass_wait(first.value) == task_worker.OUTAGE_WAIT
+    assert finished_outcomes(output) == ["infra_error"] * count
+    await run_evaluation((corpus,), output, config, model, **arguments)
+    assert finished_outcomes(output) == ["graded"] * count + ["infra_error"] * count
 
 
 class CheckedHarness(AgentHarness):

@@ -3,30 +3,27 @@
 
 """Behavior tests for OpenBao workload-identity secret helpers."""
 
-import json
 import stat
-import threading
-import urllib.parse
 from collections.abc import Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
 
 import pytest
+from rigging.openbao import (
+    OpenBaoAddrMissingError,
+    OpenBaoClient,
+    OpenBaoError,
+    infer_openbao_token_user,
+    resolve_openbao_addr,
+    validate_openbao_addr,
+)
 from rigging.openbao_secrets import (
-    IRIS_TASK_OPENBAO_ROLE,
-    MAX_RESPONSE_BYTES,
-    OpenBaoSecretError,
     expand_user_secret_ref,
     fetch_and_materialize_with_jwt,
     fetch_openbao_secrets,
-    jwt_login_openbao,
     materialize_secrets_to_dir,
     read_secret_dir,
-    revoke_self_token,
     secret_groups_for_refs,
     user_owner_for_secret_ref,
-    validate_openbao_addr,
     validate_openbao_user_segment,
     validate_secret_ref,
 )
@@ -36,159 +33,13 @@ from rigging.secrets import (
     list_secret_names,
     openbao_managed_secret_names,
 )
+from rigging.testing import FakeOpenBaoServer
 from rigging.timing import ExponentialBackoff
 
 
-class _FakeOpenBaoServer:
-    """In-memory HTTP fake implementing OpenBao JWT login, KV v2 reads, and revoke-self."""
-
-    def __init__(self) -> None:
-        self.kv_data: dict[str, dict[str, str]] = {}
-        self.active_task_tokens: dict[str, dict[str, Any]] = {}
-        self.revoked_tokens: list[str] = []
-        self.login_requests: list[tuple[str, dict[str, Any]]] = []
-        self.transient_503_remaining: int = 0
-        self.redirect_next: bool = False
-        self.oversized_next: bool = False
-        self.revoke_fails: bool = False
-        self._token_counter = 0
-
-        server_ref = self
-
-        class _Handler(BaseHTTPRequestHandler):
-            def log_message(self, fmt: str, *args: Any) -> None:
-                del fmt, args
-
-            def _send_json(self, status: int, body: dict[str, Any] | None = None) -> None:
-                raw = b"" if body is None else json.dumps(body).encode("utf-8")
-                self.send_response(status)
-                if raw:
-                    self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                if raw:
-                    self.wfile.write(raw)
-
-            def _read_json(self) -> dict[str, Any]:
-                length = int(self.headers.get("Content-Length", "0"))
-                if length <= 0:
-                    return {}
-                return json.loads(self.rfile.read(length).decode("utf-8"))
-
-            def do_POST(self) -> None:
-                if server_ref.redirect_next:
-                    server_ref.redirect_next = False
-                    self.send_response(302)
-                    self.send_header("Location", "https://evil.example.com/steal")
-                    self.end_headers()
-                    return
-                if server_ref.transient_503_remaining > 0:
-                    server_ref.transient_503_remaining -= 1
-                    self._send_json(503, {"errors": ["OpenBao is sealed"]})
-                    return
-
-                path = urllib.parse.unquote(self.path)
-                if path.startswith("/v1/auth/") and path.endswith("/login"):
-                    auth_path = path[len("/v1/auth/") : -len("/login")]
-                    body = self._read_json()
-                    server_ref.login_requests.append((auth_path, body))
-                    jwt_val = body.get("jwt", "")
-                    role = body.get("role", "")
-                    if role != IRIS_TASK_OPENBAO_ROLE:
-                        self._send_json(400, {"errors": [f"role {role!r} could not be found"]})
-                        return
-                    if not isinstance(jwt_val, str) or not jwt_val.startswith("valid-jwt:"):
-                        self._send_json(403, {"errors": ["invalid jwt signature"]})
-                        return
-                    # Encoding format in tests: "valid-jwt:<user>:<comma-groups>"
-                    _, user, raw_groups = jwt_val.split(":", 2)
-                    groups = {g for g in raw_groups.split(",") if g}
-                    server_ref._token_counter += 1
-                    client_token = f"hvs.task-{server_ref._token_counter:04d}"
-                    server_ref.active_task_tokens[client_token] = {"user": user, "role": role, "groups": groups}
-                    self._send_json(200, {"auth": {"client_token": client_token, "lease_duration": 300}})
-                    return
-
-                if path == "/v1/auth/token/revoke-self":
-                    token = self.headers.get("X-Vault-Token", "")
-                    if server_ref.revoke_fails:
-                        self._send_json(500, {"errors": ["revoke unavailable"]})
-                        return
-                    server_ref.active_task_tokens.pop(token, None)
-                    server_ref.revoked_tokens.append(token)
-                    self._send_json(204, None)
-                    return
-
-                self._send_json(404, {"errors": ["not found"]})
-
-            def do_GET(self) -> None:
-                if server_ref.redirect_next:
-                    server_ref.redirect_next = False
-                    self.send_response(307)
-                    self.send_header("Location", "https://evil.example.com/steal")
-                    self.end_headers()
-                    return
-                if server_ref.oversized_next:
-                    server_ref.oversized_next = False
-                    payload = b"{" + b"a" * (MAX_RESPONSE_BYTES + 128) + b"}"
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(payload)))
-                    self.end_headers()
-                    self.wfile.write(payload)
-                    return
-                if server_ref.transient_503_remaining > 0:
-                    server_ref.transient_503_remaining -= 1
-                    self._send_json(503, {"errors": ["transient leader failover"]})
-                    return
-
-                path = urllib.parse.unquote(self.path)
-                if path.startswith("/v1/secret/data/"):
-                    token = self.headers.get("X-Vault-Token", "")
-                    meta = server_ref.active_task_tokens.get(token)
-                    if meta is None:
-                        self._send_json(403, {"errors": ["permission denied"]})
-                        return
-                    subpath = path[len("/v1/secret/data/") :]
-                    if subpath.startswith("tasks/users/"):
-                        owner = subpath.split("/", 3)[2]
-                        if owner != meta["user"]:
-                            self._send_json(403, {"errors": ["permission denied"]})
-                            return
-                    elif subpath.startswith("tasks/teams/"):
-                        team = subpath.split("/", 3)[2]
-                        if team not in meta["groups"]:
-                            self._send_json(403, {"errors": ["permission denied"]})
-                            return
-                    else:
-                        self._send_json(403, {"errors": ["permission denied"]})
-                        return
-                    stored = server_ref.kv_data.get(subpath)
-                    if stored is None:
-                        self._send_json(404, {"errors": []})
-                        return
-                    self._send_json(200, {"data": {"data": stored}})
-                    return
-
-                self._send_json(404, {"errors": ["not found"]})
-
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
-        self._thread.start()
-
-    @property
-    def url(self) -> str:
-        host, port = self._httpd.server_address[:2]
-        return f"http://{host}:{port}"
-
-    def close(self) -> None:
-        self._httpd.shutdown()
-        self._httpd.server_close()
-        self._thread.join(timeout=5)
-
-
 @pytest.fixture
-def fake_openbao() -> Iterator[_FakeOpenBaoServer]:
-    server = _FakeOpenBaoServer()
+def fake_openbao() -> Iterator[FakeOpenBaoServer]:
+    server = FakeOpenBaoServer()
     try:
         yield server
     finally:
@@ -284,7 +135,7 @@ def test_validate_openbao_addr_enforces_https_and_rejects_injection() -> None:
             validate_openbao_addr(bad)
 
 
-def test_jwt_login_fetch_merge_and_revoke_round_trip(fake_openbao: _FakeOpenBaoServer, tmp_path: Path) -> None:
+def test_jwt_login_fetch_merge_and_revoke_round_trip(fake_openbao: FakeOpenBaoServer, tmp_path: Path) -> None:
     fake_openbao.kv_data["tasks/teams/research/defaults"] = {
         "WANDB_API_KEY": "team-wandb-key",
         "HF_TOKEN": "team-hf-default",
@@ -292,14 +143,13 @@ def test_jwt_login_fetch_merge_and_revoke_round_trip(fake_openbao: _FakeOpenBaoS
     user_ref = "secret/tasks/users/alice@openathena.ai/hf"
     fake_openbao.kv_data["tasks/users/alice@openathena.ai/hf"] = {"HF_TOKEN": "alice-hf-override"}
 
-    task_token = jwt_login_openbao(
+    client = OpenBaoClient.from_jwt(
         fake_openbao.url,
         auth_path="iris-jwt-cw-rno2a",
         jwt_token="valid-jwt:alice@openathena.ai:research",
     )
     fetched = fetch_openbao_secrets(
-        fake_openbao.url,
-        task_token,
+        client,
         ["secret/tasks/teams/research/defaults", user_ref],
     )
     assert fetched == {"WANDB_API_KEY": "team-wandb-key", "HF_TOKEN": "alice-hf-override"}
@@ -321,14 +171,14 @@ def test_jwt_login_fetch_merge_and_revoke_round_trip(fake_openbao: _FakeOpenBaoS
     assert OPENBAO_MANAGED_SECRET_NAMES_FILENAME not in list_secret_names(directory=out_dir)
     assert openbao_managed_secret_names(directory=out_dir) == frozenset({"HF_TOKEN", "WANDB_API_KEY"})
 
-    revoke_self_token(fake_openbao.url, task_token)
-    assert task_token in fake_openbao.revoked_tokens
-    with pytest.raises(OpenBaoSecretError, match="HTTP 403"):
-        fetch_openbao_secrets(fake_openbao.url, task_token, [user_ref])
+    client.revoke_self()
+    assert client.token in fake_openbao.revoked_tokens
+    with pytest.raises(OpenBaoError, match="HTTP 403"):
+        fetch_openbao_secrets(client, [user_ref])
 
 
 def test_http_client_refuses_redirects_retries_503_and_caps_response_size(
-    fake_openbao: _FakeOpenBaoServer, monkeypatch: pytest.MonkeyPatch
+    fake_openbao: FakeOpenBaoServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
         "rigging.openbao.DEFAULT_RETRY_BACKOFF",
@@ -336,24 +186,24 @@ def test_http_client_refuses_redirects_retries_503_and_caps_response_size(
     )
 
     fake_openbao.transient_503_remaining = 2
-    token = jwt_login_openbao(
+    client = OpenBaoClient.from_jwt(
         fake_openbao.url,
         auth_path="iris-jwt-cw-rno2a",
         jwt_token="valid-jwt:alice@openathena.ai:",
     )
-    assert token.startswith("hvs.task-")
+    assert client.token.startswith("hvs.task-")
 
     fake_openbao.redirect_next = True
-    with pytest.raises(OpenBaoSecretError, match="redirect"):
-        fetch_openbao_secrets(fake_openbao.url, token, ["secret/tasks/users/alice@openathena.ai/env/1"])
+    with pytest.raises(OpenBaoError, match="redirect"):
+        fetch_openbao_secrets(client, ["secret/tasks/users/alice@openathena.ai/env/1"])
 
     fake_openbao.oversized_next = True
-    with pytest.raises(OpenBaoSecretError, match="maximum size"):
-        fetch_openbao_secrets(fake_openbao.url, token, ["secret/tasks/users/alice@openathena.ai/env/1"])
+    with pytest.raises(OpenBaoError, match="maximum size"):
+        fetch_openbao_secrets(client, ["secret/tasks/users/alice@openathena.ai/env/1"])
 
 
 def test_fetch_and_materialize_with_jwt_merges_and_revokes_even_on_fetch_failure(
-    fake_openbao: _FakeOpenBaoServer, tmp_path: Path
+    fake_openbao: FakeOpenBaoServer, tmp_path: Path
 ) -> None:
     fake_openbao.kv_data["tasks/users/alice@openathena.ai/hf"] = {"HF_TOKEN": "hf_secret_value"}
     merge_dir = tmp_path / "merge"
@@ -377,7 +227,7 @@ def test_fetch_and_materialize_with_jwt_merges_and_revokes_even_on_fetch_failure
     assert not fake_openbao.active_task_tokens
 
     # Even when fetching a missing secret fails, the ephemeral 5m token is revoked in finally.
-    with pytest.raises(OpenBaoSecretError, match="HTTP 404"):
+    with pytest.raises(OpenBaoError, match="HTTP 404"):
         fetch_and_materialize_with_jwt(
             fake_openbao.url,
             auth_path="iris-jwt-cw-rno2a",
@@ -404,3 +254,86 @@ def test_forwarded_secrets_excludes_openbao_managed_names_while_preserving_base_
     monkeypatch.setenv("WANDB_API_KEY", "stale_env_wandb")
 
     assert forwarded_secrets() == {"CW_KEY_ID": "broker-id", "CW_KEY_SECRET": "broker-secret"}
+
+
+def test_forwarded_secrets_skips_empty_env_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "empty"))
+    monkeypatch.setenv("WANDB_API_KEY", "")
+    monkeypatch.setenv("HF_TOKEN", "   ")
+
+    assert forwarded_secrets() == {}
+
+
+def test_openbao_client_kv_write_read_list_delete_round_trip(fake_openbao: FakeOpenBaoServer) -> None:
+    token = "hvs.human-alice"
+    fake_openbao.active_task_tokens[token] = {"user": "alice@openathena.ai", "groups": {"research"}}
+    client = OpenBaoClient(fake_openbao.url, token)
+    assert token not in repr(client)
+
+    prefix = "secret/tasks/users/alice@openathena.ai"
+    assert client.kv_list(prefix) == ()
+
+    client.kv_write(f"{prefix}/hf", {"HF_TOKEN": "hf_secret_123"})
+    client.kv_write(f"{prefix}/env/wandb", {"WANDB_API_KEY": "wandb_secret_456"})
+
+    assert client.kv_read(f"{prefix}/hf") == {"HF_TOKEN": "hf_secret_123"}
+    assert client.kv_list(prefix) == ("env/", "hf")
+    assert client.kv_list(prefix, recursive=True) == ("env/wandb", "hf")
+
+    client.kv_delete(f"{prefix}/hf")
+    assert client.kv_list(prefix, recursive=True) == ("env/wandb",)
+
+    with pytest.raises(OpenBaoError) as exc_info:
+        client.kv_read(f"{prefix}/hf")
+    assert exc_info.value.status_code == 404
+
+    with pytest.raises(OpenBaoError) as forbidden:
+        client.kv_write("secret/tasks/users/bob@openathena.ai/hf", {"HF_TOKEN": "never-echo-this-secret"})
+    assert forbidden.value.status_code == 403
+    assert "never-echo-this-secret" not in str(forbidden.value)
+
+
+def test_openbao_client_lookup_infer_user_and_token_validity(fake_openbao: FakeOpenBaoServer) -> None:
+    token = "hvs.human-oidc"
+    fake_openbao.active_task_tokens[token] = {
+        "user": "alice@openathena.ai",
+        "groups": set(),
+        "display_name": "oidc-alice@openathena.ai",
+        "path": "auth/oidc/oidc/callback",
+    }
+
+    client = OpenBaoClient(fake_openbao.url, token)
+    assert client.is_token_valid() is True
+    assert client.infer_user() == "alice@openathena.ai"
+
+    expired = OpenBaoClient(fake_openbao.url, "hvs.expired")
+    assert expired.is_token_valid() is False
+    with pytest.raises(OpenBaoError) as exc_info:
+        expired.lookup_self()
+    assert exc_info.value.status_code == 403
+
+
+def test_resolve_openbao_addr_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BAO_ADDR", "https://env.openbao.example/")
+    assert resolve_openbao_addr(explicit="https://cli.openbao.example/", config_addr="https://cfg.openbao.example") == (
+        "https://cli.openbao.example"
+    )
+    assert resolve_openbao_addr(config_addr="https://cfg.openbao.example/") == "https://cfg.openbao.example"
+    assert resolve_openbao_addr() == "https://env.openbao.example"
+
+    monkeypatch.delenv("BAO_ADDR", raising=False)
+    assert resolve_openbao_addr(default="https://default.openbao.example") == "https://default.openbao.example"
+    with pytest.raises(OpenBaoAddrMissingError):
+        resolve_openbao_addr()
+
+
+@pytest.mark.parametrize(
+    ("token_info", "expected"),
+    [
+        ({"display_name": "oidc-alice@openathena.ai", "path": "auth/oidc/oidc/callback"}, "alice@openathena.ai"),
+        ({"display_name": "token", "meta": {"email": "bob@openathena.ai"}}, "bob@openathena.ai"),
+        ({"display_name": "root", "path": "auth/token/root"}, None),
+    ],
+)
+def test_infer_openbao_token_user_extracts_identity_or_none(token_info: dict[str, object], expected: str | None) -> None:
+    assert infer_openbao_token_user(token_info) == expected

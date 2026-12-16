@@ -61,6 +61,8 @@ class LaunchOutcome:
     exit_code: int
     started_at: str | None = None
     finished_at: str | None = None
+    error: str | None = None
+    task_exit_code: int | None = None
 
 
 class LaunchBackend(Protocol):
@@ -241,6 +243,8 @@ def _result(
         runtime_profile=str(config.runtime.profile),
         model=model,
         failure=failure,
+        iris_error=outcome.error if outcome else None,
+        iris_exit_code=outcome.task_exit_code if outcome else None,
         started_at=outcome.started_at if outcome else None,
         finished_at=outcome.finished_at if outcome else None,
     )

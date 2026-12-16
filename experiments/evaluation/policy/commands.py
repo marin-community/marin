@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Eval policy command-line interface."""
+"""Eval policy Click command group, mounted as ``policy`` under :mod:`experiments.evaluation.cli`."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -12,7 +12,9 @@ from evalrecords.policy_release import PolicyRelease, RecordOrigin, record_sha25
 from evalrecords.policy_runs import PolicyRunId, Verdict
 from evalrecords.records import EvalRunRecord, EvaluationSelection
 from evalrecords.rollout_results import score_curated_record
+from fray.types import JobTags
 from iris.cli.connect import open_iris_client
+from iris.cli.tracking import tracking_options
 from iris.rpc.proto_display import PRIORITY_BAND_NAMES, priority_band_name, priority_band_value
 from marin.evaluation.model_config import ModelConfig, load_model_config, prompt_format
 from marin.evaluation.runner import EvaluationBatch
@@ -24,6 +26,7 @@ from rigging.filesystem.step_status import STATUS_SUCCESS
 from rigging.filesystem.storage_path import prefix_join
 from rigging.provenance import git_output
 
+from experiments.evaluation.cli_options import secret_ref_option
 from experiments.evaluation.curated import selection_dataset
 from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, launch_group
 from experiments.evaluation.models import models
@@ -415,6 +418,8 @@ def show(version: str, model_names: tuple[str, ...], all_baselines: bool, model_
     multiple=True,
     help="Run ID of an invalid or flagged run to rerun as a new attempt. Repeatable.",
 )
+@secret_ref_option
+@tracking_options
 def launch(
     version: str,
     model_names: tuple[str, ...],
@@ -426,6 +431,9 @@ def launch(
     federated_cluster: str | None,
     dry_run: bool,
     rerun: tuple[str, ...],
+    secret_refs: tuple[str, ...],
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
 ) -> None:
     """Submit policy evaluations for each chosen model without waiting for results."""
     policy = _load_policy(version)
@@ -457,6 +465,8 @@ def launch(
                     limit=limit,
                     priority_band=priority_band_value(priority),
                     federated_cluster=federated_cluster,
+                    secret_refs=secret_refs,
+                    tags=JobTags(category=tracking_category, gh_issue=tracking_gh_issue),
                 )
             )
         except ValueError as error:
@@ -659,7 +669,7 @@ def release(version: str, dry_run: bool, outside_history: tuple[str, ...]) -> No
     if doc_issues and not dry_run:
         raise click.ClickException(
             f"no release; docs under {DEFAULT_DOCS_RELPATH} are out of sync for {version}. "
-            f"Refresh and merge a docs PR with: uv run python -m experiments.evaluation.policy.cli docs "
+            f"Refresh and merge a docs PR with: uv run python -m experiments.evaluation.cli policy docs "
             f"--policy {version} --write --update-anchors --ref {release_tag(version)}"
         )
     if dry_run:
@@ -782,7 +792,3 @@ def docs(
     if issues:
         raise SystemExit(1)
     click.echo(f"checked {len(results)} doc files: ok")
-
-
-if __name__ == "__main__":
-    cli()
