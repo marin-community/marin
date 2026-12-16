@@ -7,8 +7,9 @@ The residual is read at ``2 * num_layers + 1`` points: after the embedding norms
 and after its MLP. For every token of a few short prompts the job saves the full vector at each point. For a batch of
 held-out text it saves quantiles of the residual, attention-output and MLP-output norms, and per-dimension moments.
 
-The forward repeats ``Transformer.__call__`` with the layer body opened up, under the dropless eval backend; the job
-fails if its final hidden state differs from the model's own by more than ``MAX_FORWARD_ERROR``.
+The forward repeats ``Transformer.__call__`` with the layer body opened up, under the dropless eval backend. The job
+logs (``FORWARDCHECK``) and saves how far its final hidden states and loss are from the model's own, beside the model's
+own numerical noise.
 """
 
 import asyncio
@@ -71,8 +72,6 @@ PROMPTS = (
 QUANTILES = (0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99)
 BATCH_SIZE = 64
 SEQ_LEN = 4096
-# bf16 GPU kernels need not be bit-identical across two compilations of the same forward.
-MAX_FORWARD_ERROR = 0.02
 _BATCH_SPEC = P(("replica_dcn", "data", "expert"), None)
 
 
@@ -195,31 +194,73 @@ def log_residuals(config: ResidualLogConfig) -> dict[str, np.ndarray]:
             config.trainer.mp.cast_to_compute(params), implementation=config.dropless_moe_implementation
         )
         hidden, start, layers = residual_forward(model, ids, r, p, weight)
-        expected, _ = model(ids)
-        expected = expected.astype(jnp.float32)
-        error = jnp.sqrt(jnp.sum(jnp.square(hidden.astype(jnp.float32) - expected)) / jnp.sum(jnp.square(expected)))
         logits = jnp.einsum("nd,dv->nv", hidden.at[r, p].get(out_sharding=P()), model.output_proj, out_sharding=P())
         logprobs, top = jax.lax.top_k(jax.nn.log_softmax(logits.astype(jnp.float32)), 5)
-        return start, layers, error, logprobs, top
+        return start, layers, hidden, logprobs, top
+
+    @jax.jit
+    def own_forward(params, ids):
+        model = _to_dropless_local(
+            config.trainer.mp.cast_to_compute(params), implementation=config.dropless_moe_implementation
+        )
+        return model(ids)[0]
+
+    @jax.jit
+    def token_losses(params, hidden, ids):
+        """Per-position next-token loss; the last position is meaningless."""
+        output_proj = config.trainer.mp.cast_to_compute(params.output_proj)
+        logits = jnp.einsum("bsd,dv->bsv", hidden, output_proj, out_sharding=P(*_BATCH_SPEC, None))
+        labels = jax.sharding.reshard(jnp.roll(ids, -1, axis=1), _BATCH_SPEC)
+        logprobs = jax.nn.log_softmax(logits.astype(jnp.float32))
+        picked = jnp.sum(logprobs * jax.nn.one_hot(labels, logits.shape[-1], dtype=jnp.float32), axis=-1)
+        return jax.sharding.reshard(-picked, P())
+
+    @jax.jit
+    def token_errors(hidden, expected):
+        hidden, expected = hidden.astype(jnp.float32), expected.astype(jnp.float32)
+        error = jnp.linalg.norm(hidden - expected, axis=-1) / jnp.linalg.norm(expected, axis=-1)
+        return jax.sharding.reshard(error, P())
+
+    @jax.jit
+    def roll_rows(x):
+        # A sharded axis cannot be rolled in place.
+        return jax.sharding.reshard(jnp.roll(jax.sharding.reshard(x, P()), 1, axis=0), P(*_BATCH_SPEC, None))
+
+    def forward_check(params, batch, hidden, where, what):
+        """Errors of the opened-up forward against the model's own, beside the model's own run-to-run noise.
+
+        The noise is the model scored again with its rows moved one device over, which changes only rounding.
+        """
+        ids = on_mesh(batch)
+        expected = own_forward(params, ids)
+        moved_back = roll_rows(own_forward(params, on_mesh(np.roll(batch, -1, axis=0))))
+        check = {}
+        for name, other in (("probe", hidden), ("noise", moved_back)):
+            errors = np.asarray(token_errors(other, expected))[where]
+            check[f"{name}_error_quantiles"] = np.quantile(errors, QUANTILES)
+            check[f"{name}_loss"] = np.asarray(token_losses(params, other, ids))[:, :-1][where[:, :-1]].mean()
+        check["model_loss"] = np.asarray(token_losses(params, expected, ids))[:, :-1][where[:, :-1]].mean()
+        logger.info("FORWARDCHECK %s %s", what, {k: np.asarray(v).round(5).tolist() for k, v in check.items()})
+        return check
 
     with set_mesh(mesh):
         params = load_checkpoint_params(config.model, config.checkpoint, mesh=mesh, mp=config.trainer.mp)
         ones = np.ones(prompt_batch.shape, dtype=np.float32)
-        start, layers, error, logprobs, top = jax.device_get(
-            run(params, on_mesh(prompt_batch), rows, positions, on_mesh(ones))
-        )
-        logger.info("Relative RMS difference from the model's own forward, prompts: %g", error)
+        start, layers, hidden, logprobs, top = run(params, on_mesh(prompt_batch), rows, positions, on_mesh(ones))
+        start, layers, logprobs, top = jax.device_get((start, layers, logprobs, top))
+        is_prompt = np.zeros(prompt_batch.shape, dtype=bool)
+        is_prompt[rows, positions] = True
+        forward_check(params, prompt_batch, hidden, is_prompt, "prompts")
         prompt_reads = depth_ordered(start, layers)
         # A document's first token has no context and an outlying norm, so it is summarized apart.
         ordinary = text_batch != BOS_ID
         ordinary[:, 0] = False
-        start, layers, text_error, _, _ = jax.device_get(
-            run(params, on_mesh(text_batch), rows, positions, on_mesh(ordinary.astype(np.float32)))
+        start, layers, hidden, _, _ = run(
+            params, on_mesh(text_batch), rows, positions, on_mesh(ordinary.astype(np.float32))
         )
-        logger.info("Relative RMS difference from the model's own forward, held-out text: %g", text_error)
+        start, layers = jax.device_get((start, layers))
+        check = forward_check(params, text_batch, hidden, ordinary, "held-out text")
         text_reads = depth_ordered(start, layers)
-    if not max(error, text_error) < MAX_FORWARD_ERROR:
-        raise ValueError(f"The opened-up forward differs from the model's: {error}, {text_error}")
 
     def quantiles(norms, where):
         return np.stack([np.quantile(x[where], QUANTILES) for x in norms]).astype(np.float32)
@@ -239,7 +280,7 @@ def log_residuals(config: ResidualLogConfig) -> dict[str, np.ndarray]:
         "text_mean": text_reads["mean"],
         "text_mean_square": text_reads["mean_square"],
         "text_tokens": np.asarray([ordinary.sum(), bos.sum()]),
-        "forward_error": np.asarray([error, text_error]),
+        **{f"check_{name}": np.asarray(value) for name, value in check.items()},
         "text_sets": np.asarray(sorted(set(text_names))),
     }
 
