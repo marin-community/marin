@@ -15,14 +15,17 @@ import shlex
 import stat
 import tarfile
 import tempfile
+import time
 import uuid
 from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from functools import wraps
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
+from typing import Concatenate, ParamSpec, TypeVar
 
 from daytona import (
     AsyncDaytona,
@@ -43,6 +46,7 @@ from rigging.task_errors import RetryDisposition
 from rigging.timing import ExponentialBackoff
 
 from shellbox.backends.daytona.errors import (
+    DAYTONA_CREATE_OPERATION,
     DAYTONA_DELETE_OPERATION,
     daytona_error_identity,
     daytona_operation_failure,
@@ -214,7 +218,10 @@ async def _create_sandbox(
             await sleep(delay)
         except (DaytonaConnectionError, DaytonaTimeoutError) as error:
             # A connection that cannot succeed, such as one whose TLS certificate fails verification, is permanent.
-            if daytona_error_identity(error, operation="create").retry_disposition is RetryDisposition.PERMANENT:
+            if (
+                daytona_error_identity(error, operation=DAYTONA_CREATE_OPERATION).retry_disposition
+                is RetryDisposition.PERMANENT
+            ):
                 raise
             await retry_or_raise(error, "Lost the connection to Daytona creating")
         except DaytonaError as error:
@@ -427,6 +434,31 @@ class DaytonaOutputUnavailable(ConnectionError):
     """A command ran, but its output could not be read back from the sandbox."""
 
 
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _sandbox_errors(
+    operation: str,
+) -> Callable[
+    [Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]]],
+    Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]],
+]:
+    """``machine_errors`` for a machine method, recording the machine's sandbox in the failure."""
+
+    def decorate(
+        method: Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]],
+    ) -> Callable[Concatenate["DaytonaMachine", _P], Awaitable[_T]]:
+        @wraps(method)
+        async def wrapper(machine: "DaytonaMachine", *args: _P.args, **kwargs: _P.kwargs) -> _T:
+            async with machine_errors(operation, machine.sandbox):
+                return await method(machine, *args, **kwargs)
+
+        return wrapper
+
+    return decorate
+
+
 class DaytonaMachine(ProcessMachine):
     """One Daytona sandbox. Each command gets a fresh process and shared files."""
 
@@ -488,7 +520,7 @@ class DaytonaMachine(ProcessMachine):
         await self._require_user_switch()
         return ("su", "-s", "/bin/sh", "-m", user, "--session-command", shlex.join(argv))
 
-    @machine_errors("open_process")
+    @_sandbox_errors("open_process")
     async def open_process(self, command: Command) -> DaytonaProcessSession:
         """Attach persistent binary pipes through one provider session and log stream."""
         self._require_open()
@@ -675,7 +707,7 @@ class DaytonaMachine(ProcessMachine):
     async def open_process_scope(self) -> ProcessScope:
         raise UnsupportedMachineSpec("Daytona does not provide confirmed scoped descendant teardown")
 
-    @machine_errors("run")
+    @_sandbox_errors("run")
     async def run(self, command: Command) -> Result:
         self._require_open()
         if not command.argv:
@@ -828,7 +860,7 @@ class DaytonaMachine(ProcessMachine):
         else:
             await upload_resource_archive(self, resource)
 
-    @machine_errors("upload")
+    @_sandbox_errors("upload")
     async def upload(self, source: Path, target: str) -> None:
         self._require_open()
         # Each transfer rewrites its target, so a transfer that lost its connection starts over.
@@ -865,7 +897,7 @@ class DaytonaMachine(ProcessMachine):
         if result.exit_code:
             raise RuntimeError(f"Failed to upload {source}: {result.result}")
 
-    @machine_errors("download")
+    @_sandbox_errors("download")
     async def download(self, source: str, target: Path) -> None:
         self._require_open()
         async with self._provider_failures():
@@ -898,7 +930,7 @@ class DaytonaMachine(ProcessMachine):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
-    @machine_errors("block_network")
+    @_sandbox_errors("block_network")
     async def block_network(self) -> None:
         """Switch the running sandbox to the offline allow-list, then prove from inside it that egress is closed."""
         self._require_open()
@@ -911,7 +943,7 @@ class DaytonaMachine(ProcessMachine):
         except TimeoutError as error:
             raise MachineOperationFailed("The Daytona sandbox's egress probe did not answer") from error
 
-    @machine_errors(DAYTONA_DELETE_OPERATION)
+    @_sandbox_errors(DAYTONA_DELETE_OPERATION)
     async def close(self) -> None:
         await self._close_owned()
 
@@ -1074,7 +1106,7 @@ class DaytonaMachineFactory(MachineFactory):
             backend=self.backend,
         )
 
-    @machine_errors("create")
+    @machine_errors(DAYTONA_CREATE_OPERATION)
     async def create(self, spec: MachineSpec) -> DaytonaMachine:
         timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
         loop = asyncio.get_running_loop()
@@ -1091,6 +1123,7 @@ class DaytonaMachineFactory(MachineFactory):
                 retries += 1
 
     async def _create_once(self, spec: MachineSpec, timeout: float, deadline: float) -> DaytonaMachine:
+        started = time.monotonic()
         network = self._network_parameters(spec)
         async with AsyncExitStack() as lifetime:
             async with asyncio.timeout_at(deadline), AsyncExitStack() as build:
@@ -1125,7 +1158,9 @@ class DaytonaMachineFactory(MachineFactory):
                     # must finish deleting it by name before Shellbox sees a startup refusal.
                     provider_error = error if isinstance(error, DaytonaError) else error.__cause__
                     if isinstance(provider_error, DaytonaError):
-                        failure = daytona_operation_failure(provider_error, operation="create")
+                        failure = daytona_operation_failure(
+                            provider_error, operation=DAYTONA_CREATE_OPERATION, elapsed=time.monotonic() - started
+                        )
                         if failure.retry_disposition is RetryDisposition.TRANSIENT:
                             raise MachineStartupRefused("Daytona sandbox creation failed", failure=failure) from error
                     raise
@@ -1133,7 +1168,7 @@ class DaytonaMachineFactory(MachineFactory):
                 keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
                 lifetime.push_async_callback(_stop_keepalive, keepalive)
             try:
-                async with asyncio.timeout_at(deadline):
+                async with asyncio.timeout_at(deadline), machine_errors("start", sandbox):
                     effective_spec = await _prepared_spec(sandbox, spec)
                     if self._offline(spec) and not await _egress_closed(sandbox):
                         raise _OpenEgress("The Daytona sandbox has OPEN egress at offline startup")
