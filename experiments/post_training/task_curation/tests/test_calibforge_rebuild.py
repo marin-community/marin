@@ -621,6 +621,36 @@ def test_grade_time_needs_resolves_variable_uvx_specs_and_skips_tool_guards():
     assert needs.uvx_specs == ("-w pytest-json-ctrf==0.3.5 -p 3.13 -w pytest==8.4.1",)
 
 
+@pytest.mark.parametrize(("pytest_exit", "tests", "wrapper_exit"), [(1, 3, 0), (2, 3, 2), (1, 0, 1)])
+def test_variable_uvx_command_preserves_verified_negative_verdict(tmp_path, pytest_exit, tests, wrapper_exit):
+    logs = tmp_path / "logs"
+    uvx = tmp_path / "uvx"
+    report = json.dumps({"results": {"summary": {"tests": tests}}})
+    uvx.write_text(
+        '#!/bin/bash\n[ "$1" = --offline ] || exit 5\n'
+        f'printf "%s\\n" {shlex.quote(report)} > "$3"\nexit {pytest_exit}\n'
+    )
+    uvx.chmod(0o755)
+    from_image = f"{TB2_BASE}sha256:{'0' * 64}"
+    archive = unpack(native_task(f"FROM {from_image}\nWORKDIR /app\n"))
+    archive["tests/test.sh"] = (
+        f"#!/bin/bash\nexport PATH={shlex.quote(str(tmp_path))}:$PATH\n"
+        'CF_UVX_BIN="$(command -v uvx)"\n'
+        f'"${{CF_UVX_BIN}}" --ctrf {shlex.quote(str(logs / "ctrf.json"))}\n'
+        "CF_TEST_STATUS=$?\n"
+        f"echo 0 > {shlex.quote(str(logs / 'reward.txt'))}\n"
+        'exit "${CF_TEST_STATUS}"\n'
+    ).encode()
+    rebuilt = rebuild_task(native_task_bytes(archive))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    staged = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+
+    status, _, _ = run_wrapper(staged, staged[f"/tests/{TEST_SOURCE_PATH}"].decode(), tmp_path)
+
+    assert status == wrapper_exit
+    assert json.loads((logs / "reward.json").read_text())["total"] == tests
+
+
 def test_grade_time_needs_defers_unknown_downloads():
     with pytest.raises(DeferredRebuild, match="requires_offline_bake_support"):
         grade_time_needs("#!/bin/bash\nwget https://example.com/tool.tar.gz && tar xzf tool.tar.gz\n")

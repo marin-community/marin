@@ -388,17 +388,6 @@ DISTRO_PYTHON = "/usr/bin/python3"
 _DISTRO_PYTHON_PATH = re.compile(rb"(?<![\w/.-])" + re.escape(DISTRO_PYTHON.encode()) + rb"(?:\.\d+)?(?![\w./-])")
 TEST_WRAPPER_PATH = "test.sh"
 TEST_SOURCE_PATH = "test.source.sh"
-UVX_OFFLINE = re.compile(rb"\buvx\b")
-"""Grade-time ``uvx`` resolves from the baked cache only. uv revalidates stale
-PyPI index entries (their freshness TTL is minutes), so an online uvx would
-reach the network during grading even with a warm cache."""
-
-
-def offline_uvx(script: bytes) -> bytes:
-    """The grader script with every uvx invocation pinned to the offline cache."""
-    return UVX_OFFLINE.sub(b"uvx --offline", script)
-
-
 VERIFIER_LOG_DIR = "/logs/verifier"
 VERIFIER_RECEIPT_PATH = f"{VERIFIER_LOG_DIR}/reward.json"
 VERIFIER_REWARD_PATH = f"{VERIFIER_LOG_DIR}/reward.txt"
@@ -495,6 +484,7 @@ def _imported_packages(test_files: Mapping[str, bytes]) -> frozenset[str]:
 _APT_INSTALL = re.compile(r"apt-get\s+install\s+(.*)$")
 _UVX_INVOCATION = r'(?:"?\$\{?CF_UVX_BIN\}?"?|(?:\$HOME/\.local/bin/)?uvx)'
 _UVX_STATEMENT = re.compile(rf"^{_UVX_INVOCATION}\s+(.*)$", re.S)
+_UVX_COMMAND = re.compile(rf"^([ \t]*{_UVX_INVOCATION})(?=[ \t])(?![ \t]+--offline\b)".encode(), re.M)
 _PIP_INSTALL = re.compile(r"(?:python3? -m pip|uv pip|pip3?) install\b")
 _UNKNOWN_NETWORK = re.compile(r"\b(wget|git clone|npm install|cargo install|go install|gem install)\b")
 _TOOL_GUARD = re.compile(r"command -v |\[\[ -z ")
@@ -1016,12 +1006,18 @@ def agent_machine_test_wrapper(
     *,
     grader_bin: str = f"{VERIFIER_TREE}/bin",
     pytest_receipt: str | None = None,
+    pytest_failure_exit: int | None = None,
 ) -> str:
     """Wrapper script that runs ``test.source.sh`` in-place and writes ``reward.json`` when ``reward.txt`` is numeric."""
     quoted_workdir = shlex.quote(workdir)
     pytest_options = (
         f'export PYTEST_ADDOPTS="${{PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }}--ctrf {shlex.quote(pytest_receipt)}"\n'
         if pytest_receipt is not None
+        else ""
+    )
+    pytest_verdict = (
+        f'  if [ "$status" -eq {pytest_failure_exit} ] && [ "$reward" = 0 ] && [ "$total" -gt 0 ]; then status=0; fi\n'
+        if pytest_failure_exit is not None
         else ""
     )
     return (
@@ -1049,6 +1045,7 @@ def agent_machine_test_wrapper(
         "  esac\n"
         '  printf \'{"reward": %s, "total": %s, "report": %s}\\n\' "$reward" "$total" "$report"'
         f" > {VERIFIER_RECEIPT_PATH}\n"
+        f"{pytest_verdict}"
         "fi\n"
         f"tail -c {VERIFIER_STDOUT_TAIL_BYTES} {VERIFIER_STDOUT_LOG} 2>/dev/null\n"
         'exit "$status"\n'
@@ -1541,6 +1538,7 @@ def lowered_task_spec(
     # A task with a dependency venv points its grader's interpreter at that venv.
     verifier: list[TaskResource] = []
     pytest_receipt = None
+    pytest_failure_exit = None
     for path in sorted(files):
         if not path.startswith("tests/"):
             continue
@@ -1551,7 +1549,10 @@ def lowered_task_spec(
                 content = content.replace(TB2_VERIFIER_PYTHON.encode(), venv_python.encode())
             if distro_venv is not None:
                 content = _DISTRO_PYTHON_PATH.sub(distro_venv.python.encode(), content)
-            content = offline_uvx(content)
+            content, uvx_commands = _UVX_COMMAND.subn(rb"\1 --offline", content)
+            # This native runner propagates pytest's ordinary test-failure exit.
+            if uvx_commands and b'exit "${CF_TEST_STATUS}"' in content:
+                pytest_failure_exit = 1
             # Older tb2 graders can invoke pytest without enabling its report.
             if (
                 (verifier_venv is not None or distro_venv is not None)
@@ -1564,7 +1565,9 @@ def lowered_task_spec(
             verifier.append(resource(staged, files[path]))
     default_venv = verifier_venv or distro_venv
     grader_bin = f"{default_venv.prefix}/bin" if default_venv is not None else f"{VERIFIER_TREE}/bin"
-    wrapper = agent_machine_test_wrapper(workdir, grader_bin=grader_bin, pytest_receipt=pytest_receipt)
+    wrapper = agent_machine_test_wrapper(
+        workdir, grader_bin=grader_bin, pytest_receipt=pytest_receipt, pytest_failure_exit=pytest_failure_exit
+    )
     verifier.append(resource(TEST_WRAPPER_PATH, wrapper.encode(), EXECUTABLE_MODE))
     setup = tuple(
         resource(path, files[path], script_mode(files[path]))
