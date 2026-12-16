@@ -441,7 +441,7 @@ def test_draft_opt_out_preserves_other_generator_settings_and_inputs(selection, 
             snowball.build_experiment(preset, table=table, init=initializer, draft="dspark-dr-doom")
 
 
-def test_mochi_three_rack_serves_its_draft_only_on_request(tmp_path):
+def test_mochi_three_rack_serves_its_draft_only_on_request(selection, tmp_path):
     preset = MOCHI.by_name["train-long-3rack"]
     path = tmp_path / "mochi.yaml"
     decoding = []
