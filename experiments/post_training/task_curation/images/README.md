@@ -146,3 +146,16 @@ Existing digest references remain valid in their original packages. Iris workers
 pull anonymously, so any replacement repository must be public. Built images are
 separate from the Zephyr worker image, which carries the grading code that starts
 each grader machine.
+
+## Publishing digest-pinned grader images via CI
+
+Named recipes in `IMAGE_RECIPES` (`images/__main__.py`, such as
+`eval-mini-grader`) can be built, secret-scanned, and pushed to GHCR through
+GitHub Actions without writing `MARIN_PREFIX` artifacts:
+
+```bash
+gh workflow run ops-grader-images.yaml -f recipe=eval-mini-grader
+```
+
+The job summary prints the immutable digest reference to pin in
+`Environment(image=...)`.

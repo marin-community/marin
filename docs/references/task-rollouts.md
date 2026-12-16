@@ -65,7 +65,7 @@ each canonical `TaskSpec` into a `TaskRolloutSpec` when it loads the data, using
 `environment.task_sessions.task_spec` from the training configuration for limits,
 harness selection and verifier machines. A task whose context ends in an assistant
 message runs under the assistant-prefix harness. The `structure-closure` tasks of the
-curation [task-selection artifact](task-curation.md#final-task-selection) end this way.
+curation [task-selection artifact](task-curation.md#define-and-lock-a-task-set) end this way.
 Other tasks use `harness_by_dataset[task.source.dataset]` when configured, or
 `default_harness`, which defaults to Shellbox.
 For each required machine, Shellbox tries the rollout worker's factories in deployment order.
@@ -679,12 +679,11 @@ task attempt has all of its content or none, and the events table has every task
 written, and `content_rows` how many rows, so a captured event with fewer message rows lost some. A message
 longer than 1 MiB is cut and marked `truncated`.
 
-The messages table repeats content that other stores hold after the fact. The FineStore archive of an evaluation
-has the transcript of each finished attempt, and SkyRL trajectory retention keeps a sample of the trajectories of
-an RL run. This table has the turns of a task attempt while it runs, for every producer, in one place that SQL
-reads across runs. Finelog is telemetry here, and the returned `Rollout` stays the record: a retry can repeat a
-row, so remove duplicates on `(rollout_id, event_index, message_index)`, and rows are lost when the engine's
-event queue or a table's buffer is full, or when the process dies.
+The messages table provides live turns from every producer for SQL queries across runs. FineStore stores completed
+SkyRL rollouts in `rollout_attempts` and `rollout_conversations`.
+The returned `Rollout` stays the record for task attempts. Retries can repeat a Finelog row, so remove duplicates
+on `(rollout_id, event_index, message_index)`. Rows are lost when the engine's event queue or a table's buffer fills
+or when the process dies.
 
 Each table buffers its rows in the process, up to 200,000 rows and 64 MiB of events or 128 MiB of messages by
 the client's size estimate. While Finelog is slow or down, a process with both buffers full held 132 MiB of event
@@ -730,6 +729,37 @@ The harness handles the last response; its next request raises `LimitReached`, a
 With a budget set, a turn that reports neither `usage` nor prompt token IDs, which `TraceMode.MESSAGES` allows,
 raises `RolloutContractError` rather than charging nothing.
 Final grading receives the conversation through the last response, without its observations.
+
+`repeat_stall_copies` sets how many identical copies of a completed tool
+cycle end a Shell rollout. A cycle spans one to eight turns. Eight copies
+of an alternating pair take 16 tool turns. The recorder compares the ordered
+calls and exact results and ignores per-call IDs. Wait-only cycles can
+continue polling, including simple `sleep`, `ps -p "$TARGET_PID"`, and
+`jobs` listings. Compound commands, command substitutions, and `jobs -x`
+count as actions.
+
+The limit defaults to `None`. When it fires, the recorder keeps the last
+tool results and refuses the next model request with `repeat_stall`. The
+engine grades the resulting state.
+
+When a model reports `stop_reason="repetition"`, the recorder completes
+the sampled turn and stops the harness before it executes any action from
+that turn. The completion retains its tokens and log probabilities. Final
+grading receives the state and conversation through the cutoff.
+
+SkyRL leaves exact repetition detection off by default. To enable it for
+an async vLLM engine with a minimum repeated span of 16,384 sampled tokens,
+pass both settings to the RL launcher.
+
+```sh
+--set generator.engine_init_kwargs.scheduler_cls=skyrl_train.inference_engines.vllm.repetition_scheduler.RepetitionStoppingScheduler \
+--set generator.engine_init_kwargs.additional_config.min_repeat_tokens=16384
+```
+
+The scheduler defaults to 1,024 repeated tokens. The span must be a positive
+integer and applies only to the repeated suffix. The generation limit stays
+unchanged. The scheduler checks every 64 tokens and requires at least six
+copies of a pattern of up to 2,048 tokens.
 
 `RolloutInterrupted` retains the failed operation, served token evidence, and original exception cause.
 Its `rollout` field contains the retained record. Its `operation` field identifies the failed operation:
@@ -778,10 +808,13 @@ The engine grades by grader kind:
 A judge grades on the host even when its grader declares a placement, so it uses no verifier machine. It calls
 the service of `TaskRolloutSpec.judge_connection`, or else of `VERIFYIT_JUDGE_BASE_URL` with the key in
 `VERIFYIT_JUDGE_API_KEY`. The judge model is `JudgeSpec.model`, or else `VERIFYIT_JUDGE_MODEL`. Every judge request
-also carries the connection's `extra_body` fields, or else the JSON object in `VERIFYIT_JUDGE_EXTRA_BODY` (currently restricted to OpenRouter's `provider.only` and `provider.allow_fallbacks`). The judge
-reads the conversation's answer, or for a `file` answer the captured file's text. Each judge request has `JudgeSpec.request_timeout`, 120 s by default, and for every rubric except
-labels the OpenAI client retries a failed request up to two times. The verifier deadline stops only the engine's
-wait: the judge call continues in its worker thread until it ends
+also applies the connection's `extra_body` overrides, or else the JSON object in `VERIFYIT_JUDGE_EXTRA_BODY` (OpenRouter's `provider.only`, `provider.allow_fallbacks`, and `reasoning_effort`, which takes precedence over `JudgeSpec.reasoning_effort`). The judge
+reads the conversation's answer, or for a `file` answer the captured file's text. Each judge call has a window of
+`max(JudgeSpec.transport_budget, JudgeSpec.request_timeout)`, 180 s by default, which its retries of transient
+failures share. `verifyit.modes.grade_judge.judge_grading_time` gives the time a grade takes when every call its
+rubric allows uses its full window. When a judged attempt's verifier deadline is shorter, a curated evaluation
+raises it to a script grader's `timeout`, or for a verifyit judge to that time, plus 30 s. The verifier deadline
+stops only the engine's wait: the judge call continues in its worker thread until it ends
 ([#10246](https://github.com/marin-community/marin/issues/10246)). `check` rejects a judge task with a verifier
 machine, a judge task whose answer is not in the conversation, such as a file, a judge task with no connection when
 `VERIFYIT_JUDGE_BASE_URL` is not set, and a judge task with no model.
@@ -897,6 +930,9 @@ sends no output limit. Its `context_window`, when set, turns a `tool_calls` resp
 `length` stop. It sets `model`, `messages`, `stream`, and `n` itself. A response without `usage` is a model failure.
 A 400 response that reports an exceeded context length raises `ContextRejected`, so a harness that recovers from
 context rejections receives `ContextWindowExceeded`; other harnesses fail with the original `BadRequestError`.
+Marin evaluations also inspect HTTP 400 error bodies when deciding how to score a failed generation.
+The evaluator records the known vLLM request serialization error as an unscored infrastructure failure eligible
+for a fresh attempt. See [Attempt Termination and Scoring](../evaluations/runtime.md#attempt-termination-and-scoring).
 
 ```python
 engine = RolloutEngine({}, {"agent": ShellHarness(command_timeout=None, tools={"lookup/v1": lookup})})
