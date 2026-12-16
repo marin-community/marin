@@ -5,8 +5,7 @@
 
 import re
 from collections import Counter
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -25,13 +24,6 @@ from experiments.post_training.difficulty_v2.models import (
 )
 
 DEFAULT_STATUS_WINDOW = "24h"
-
-
-@contextmanager
-def snapshot_connection(db: DifficultyDb) -> Iterator[Connection]:
-    """Open a read connection using the database's snapshot semantics."""
-    with db.snapshot_connection() as conn:
-        yield conn
 
 
 def parse_since(value: str) -> timedelta:
@@ -57,7 +49,6 @@ def aggregate_cells(
     population = sources.outerjoin(
         PANELS,
         and_(
-            PANELS.c.origin_snapshot_id.is_(None),
             PANELS.c.source_id == sources.c.source_id,
             PANELS.c.tasks_sha256 == sources.c.final_tasks_sha256,
             PANELS.c.sample_size == sample_size,
@@ -74,33 +65,53 @@ def aggregate_cells(
                 TRIALS.c.attempt_idx < solver.attempts,
             ),
         )
-        eligible = (sources.c.load_id == load_id, sources.c.status == "Available")
-        scored = TRIALS.c.status == "scored"
+        receipts = (
+            select(
+                sources.c.source_id,
+                sources.c.final_task_count,
+                TRIALS.c.task_key,
+                TRIALS.c.status,
+                TRIALS.c.reward,
+                TRIALS.c.solver_fingerprint,
+                TRIALS.c.created_at,
+                TRIALS.c.gap_reason,
+                func.count(case((TRIALS.c.status == "scored", 1)))
+                .over(partition_by=(sources.c.source_id, TRIALS.c.task_key))
+                .label("task_scored_attempts"),
+            )
+            .select_from(joined)
+            .where(sources.c.load_id == load_id, sources.c.status == "Available")
+            .subquery()
+        )
+        scored = receipts.c.status == "scored"
         gap_columns = [
-            func.count(case((TRIALS.c.gap_reason == gap.name, 1))).label(f"gap__{gap.name}") for gap in DifficultyGap
+            func.count(case((receipts.c.gap_reason == gap.name, 1))).label(f"gap__{gap.name}") for gap in DifficultyGap
         ]
         grouped = (
             conn.execute(
                 select(
-                    sources.c.source_id,
-                    sources.c.final_task_count,
-                    func.count(distinct(case((scored, TRIALS.c.task_key)))).label("scored_tasks"),
+                    receipts.c.source_id,
+                    receipts.c.final_task_count,
+                    func.count(distinct(case((scored, receipts.c.task_key)))).label("scored_tasks"),
                     func.count(case((scored, 1))).label("scored_attempts"),
-                    func.count(case((and_(scored, TRIALS.c.reward == 1.0), 1))).label("solved_attempts"),
-                    func.count(case((TRIALS.c.status == "invalid_task", 1))).label("invalid_attempts"),
-                    func.count(case((TRIALS.c.solver_fingerprint != solver.fingerprint, 1))).label("config_mismatches"),
-                    func.avg(case((scored, TRIALS.c.reward))).label("mean_reward"),
-                    func.max(TRIALS.c.created_at).label("updated_at"),
+                    func.count(case((and_(scored, receipts.c.reward == 1.0), 1))).label("solved_attempts"),
+                    # Each scored attempt contributes its task's count to the sum of squared counts.
+                    func.coalesce(func.sum(case((scored, receipts.c.task_scored_attempts))), 0).label(
+                        "squared_task_counts"
+                    ),
+                    func.count(case((receipts.c.status == "invalid_task", 1))).label("invalid_attempts"),
+                    func.count(case((receipts.c.solver_fingerprint != solver.fingerprint, 1))).label(
+                        "config_mismatches"
+                    ),
+                    func.avg(case((scored, receipts.c.reward))).label("mean_reward"),
+                    func.max(receipts.c.created_at).label("updated_at"),
                     (
-                        func.count(case((and_(scored, TRIALS.c.created_at >= since), 1))).label("recent")
+                        func.count(case((and_(scored, receipts.c.created_at >= since), 1))).label("recent")
                         if since is not None
                         else func.count(case((scored, 1))).label("recent")
                     ),
                     *gap_columns,
-                )
-                .select_from(joined)
-                .where(*eligible)
-                .group_by(sources.c.source_id, sources.c.final_task_count)
+                ).group_by(receipts.c.source_id, receipts.c.final_task_count)
             )
             .mappings()
             .all()
@@ -132,6 +143,7 @@ def aggregate_cells(
                     tuple(sorted(recorded_gaps, key=lambda gap: gap.reason.name)),
                     updated.isoformat() if updated else None,
                     row["recent"],
+                    int(row["squared_task_counts"]),
                 )
             )
     return sorted(cells, key=lambda cell: (cell.source_id, cell.solver))
@@ -147,7 +159,7 @@ def status(
 ) -> dict[str, Any]:
     """Return active-load cell states and counts scored during the requested window."""
     cutoff = db.now() - parse_since(since)
-    with snapshot_connection(db) as conn:
+    with db.snapshot_connection() as conn:
         load_id = db.active_load(conn)
         db.sources(conn, load_id)
         cells = aggregate_cells(conn, load_id=load_id, solvers=solvers, sample_size=sample_size, seed=seed, since=cutoff)

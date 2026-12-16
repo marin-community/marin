@@ -6,33 +6,20 @@
 import hashlib
 import json
 import sys
-from collections import defaultdict
-from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, BinaryIO, Literal
 
-from finestore.rl.difficulty import DifficultyGap
 from finestore.schema import SHA256_PATTERN
 from iris.cluster.client.job_info import get_job_info
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.cluster_config import data_buckets, get_bucket_location
 from rigging.filesystem.storage_path import StoragePath
 from sqlalchemy import case, func, select
 from sqlalchemy.engine import Connection
-from taskcompendium.identity import canonical_sha256
-from taskcompendium.task_key import TaskKey
 
-from experiments.post_training.difficulty_v2.db import IMPORTS, PANELS, TRIALS, DifficultyDb, panel_values, trial_values
-from experiments.post_training.difficulty_v2.models import (
-    Cell,
-    CellOrigin,
-    FrozenOrigin,
-    GapCount,
-    Panel,
-    Trial,
-    TrialStatus,
-)
+from experiments.post_training.difficulty_v2.db import FROZEN_OUTCOMES, IMPORTS, DifficultyDb
 
 MAX_MANIFEST_BYTES = 1024 * 1024
 ATTEMPTS_FILE = "attempts.jsonl"
@@ -70,6 +57,11 @@ class ScoredOutcome(BaseModel):
     queue_sha256: str | None
     reward: float = Field(ge=0, le=1)
     recorded_at: AwareDatetime
+
+    @field_validator("recorded_at")
+    @classmethod
+    def _utc_timestamp(cls, value: datetime) -> datetime:
+        return value.astimezone(UTC)
 
 
 @dataclass(frozen=True)
@@ -137,80 +129,18 @@ def read_outcomes(stream: BinaryIO, reference: SealedFile) -> tuple[ScoredOutcom
     return tuple(outcomes)
 
 
-@dataclass(frozen=True)
-class PanelImport:
-    panel: Panel
-    rows: list[dict[str, Any]]
-
-
-def staged_panels(frozen: FrozenSeal) -> Iterator[PanelImport]:
-    """Project frozen outcome identities and ordering into validated SQL row values."""
-    manifest = frozen.manifest
-    groups: dict[FrozenOrigin, dict[str, list[ScoredOutcome]]] = defaultdict(lambda: defaultdict(list))
-    for outcome in frozen.outcomes:
-        origin = FrozenOrigin(
-            manifest.snapshot_id, outcome.solver_protocol_id, outcome.registry_revision, outcome.queue_sha256
+def _validate_task_versions(outcomes: tuple[ScoredOutcome, ...]) -> None:
+    task_hashes: dict[tuple[str, str, str | None, str, str], str] = {}
+    for outcome in outcomes:
+        task = (
+            outcome.solver_protocol_id,
+            outcome.registry_revision,
+            outcome.queue_sha256,
+            outcome.source_id,
+            outcome.task_id,
         )
-        groups[origin][outcome.source_id].append(outcome)
-    for origin, sources in groups.items():
-        for source_id, outcomes in sources.items():
-            members: dict[str, str] = {}
-            for row in outcomes:
-                prior = members.setdefault(row.task_id, row.task_sha256)
-                if prior != row.task_sha256:
-                    raise ValueError("One frozen task identity has conflicting task hashes")
-            inventory = sorted(members.items())
-            tasks_digest = canonical_sha256({"frozen_tasks": inventory})
-            identifier = canonical_sha256(
-                {
-                    "snapshot_id": manifest.snapshot_id,
-                    "source_id": source_id,
-                    "tasks_sha256": tasks_digest,
-                    "protocol_id": origin.protocol_id,
-                    "registry_revision": origin.registry_revision,
-                    "queue_sha256": origin.queue_sha256,
-                }
-            )
-            panel = Panel(
-                identifier,
-                source_id,
-                tasks_digest,
-                len(members),
-                None,
-                tuple(TaskKey(source_id, task_id) for task_id, _ in inventory),
-                origin,
-            )
-            indices: dict[tuple[str, str], int] = defaultdict(int)
-            values = []
-            for row in sorted(outcomes, key=lambda row: (row.recorded_at, row.attempt_id)):
-                identity = (row.task_id, row.solver)
-                idx = indices[identity]
-                indices[identity] += 1
-                fingerprint = canonical_sha256(
-                    {
-                        "snapshot_id": manifest.snapshot_id,
-                        "solver": row.solver,
-                        "protocol_id": row.solver_protocol_id,
-                    }
-                )
-                trial = Trial(
-                    identifier,
-                    TaskKey(source_id, row.task_id),
-                    row.solver,
-                    fingerprint,
-                    idx,
-                    TrialStatus.SCORED,
-                    row.reward,
-                    None,
-                    str(StoragePath.parse(frozen.manifest_uri).parent / ATTEMPTS_FILE),
-                    manifest.files[ATTEMPTS_FILE].sha256,
-                    0,
-                    0,
-                    0,
-                    row.attempt_id,
-                )
-                values.append(trial_values(trial, row.recorded_at))
-            yield PanelImport(panel, values)
+        if task_hashes.setdefault(task, outcome.task_sha256) != outcome.task_sha256:
+            raise ValueError("One frozen task identity has conflicting task hashes")
 
 
 def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
@@ -219,8 +149,12 @@ def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
     expected = manifest.summary["outcomes"]["scored"]
     if len(frozen.outcomes) != expected:
         raise ValueError("Incomplete scored outcome archive")
-    # Validate and stage all panel batches before issuing any database writes.
-    batches = list(staged_panels(frozen))
+    if len({outcome.attempt_id for outcome in frozen.outcomes}) != expected:
+        raise ValueError("Duplicate frozen attempt identity")
+    _validate_task_versions(frozen.outcomes)
+    count_outcomes = (
+        select(func.count()).select_from(FROZEN_OUTCOMES).where(FROZEN_OUTCOMES.c.snapshot_id == manifest.snapshot_id)
+    )
     with db.engine.begin() as conn:
         conn.execute(
             db.conflict_insert(conn, IMPORTS)
@@ -240,28 +174,17 @@ def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
             expected,
         ):
             raise ValueError("Frozen import receipt conflicts with existing content")
-        before = conn.execute(
-            select(func.count())
-            .select_from(TRIALS.join(PANELS))
-            .where(PANELS.c.origin_snapshot_id == manifest.snapshot_id)
-        ).scalar_one()
+        before = conn.execute(count_outcomes).scalar_one()
         if before < expected:
-            for batch in batches:
+            for start in range(0, expected, IMPORT_BATCH_SIZE):
                 conn.execute(
-                    db.conflict_insert(conn, PANELS)
-                    .values(**panel_values(batch.panel, db.now()))
-                    .on_conflict_do_nothing()
+                    db.conflict_insert(conn, FROZEN_OUTCOMES).on_conflict_do_nothing(),
+                    [
+                        {"snapshot_id": manifest.snapshot_id, **outcome.model_dump(exclude={"outcome"})}
+                        for outcome in frozen.outcomes[start : start + IMPORT_BATCH_SIZE]
+                    ],
                 )
-                for start in range(0, len(batch.rows), IMPORT_BATCH_SIZE):
-                    conn.execute(
-                        db.conflict_insert(conn, TRIALS).on_conflict_do_nothing(),
-                        batch.rows[start : start + IMPORT_BATCH_SIZE],
-                    )
-        actual = conn.execute(
-            select(func.count())
-            .select_from(TRIALS.join(PANELS))
-            .where(PANELS.c.origin_snapshot_id == manifest.snapshot_id)
-        ).scalar_one()
+        actual = conn.execute(count_outcomes).scalar_one()
         if actual != expected:
             raise ValueError("Imported SQL outcome count differs from the frozen seal")
     return {
@@ -272,39 +195,29 @@ def import_seal(db: DifficultyDb, frozen: FrozenSeal) -> dict[str, Any]:
     }
 
 
-def imported_cells(conn: Connection, snapshot_id: str) -> list[Cell]:
-    """Aggregate the historical archive in SQL, without promoting it into an admitted measurement."""
+def historical_manifest(conn: Connection, snapshot_id: str) -> dict[str, Any]:
+    """Summarize the archived scores under their original measurement contexts."""
+    receipt = dict(conn.execute(select(IMPORTS).where(IMPORTS.c.snapshot_id == snapshot_id)).mappings().one())
+    created_at = receipt["created_at"]
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    receipt["created_at"] = created_at.astimezone(UTC).isoformat()
+    outcome = FROZEN_OUTCOMES.c
+    identity = (outcome.source_id, outcome.solver, outcome.solver_protocol_id, outcome.registry_revision)
     rows = conn.execute(
         select(
-            PANELS.c.source_id,
-            TRIALS.c.solver_id,
-            func.count(func.distinct(TRIALS.c.task_key)).label("tasks"),
-            func.count().label("attempts"),
-            func.sum(case((TRIALS.c.reward == 1.0, 1), else_=0)).label("solved"),
-            func.avg(TRIALS.c.reward).label("mean_reward"),
-            func.max(TRIALS.c.created_at).label("updated_at"),
+            *identity,
+            outcome.queue_sha256,
+            func.count(func.distinct(outcome.task_id)).label("scored_tasks"),
+            func.count().label("scored_attempts"),
+            func.count(case((outcome.reward == 1.0, 1))).label("solved_attempts"),
+            func.avg(outcome.reward).label("mean_reward"),
         )
-        .select_from(TRIALS.join(PANELS))
-        .where(PANELS.c.origin_snapshot_id == snapshot_id)
-        .group_by(PANELS.c.source_id, TRIALS.c.solver_id)
-        .order_by(PANELS.c.source_id, TRIALS.c.solver_id)
+        .where(outcome.snapshot_id == snapshot_id)
+        .group_by(*identity, outcome.queue_sha256)
+        .order_by(*identity, outcome.queue_sha256.nulls_first())
     ).mappings()
-    return [
-        Cell(
-            "frozen-history-v1",
-            row["source_id"],
-            row["solver_id"],
-            row["tasks"],
-            row["tasks"],
-            row["attempts"],
-            row["solved"],
-            0,
-            0,
-            row["mean_reward"],
-            (GapCount(DifficultyGap.NO_QUALIFIED_MEASUREMENT_RECORDED, row["attempts"]),),
-            row["updated_at"].isoformat(),
-            0,
-            CellOrigin.FROZEN_ARCHIVE,
-        )
-        for row in rows
-    ]
+    groups = [{**row, "observed_pass_rate": row["solved_attempts"] / row["scored_attempts"]} for row in rows]
+    if sum(group["scored_attempts"] for group in groups) != receipt["scored_count"]:
+        raise ValueError("Historical SQL archive no longer matches its immutable import receipt")
+    return {"imported_from": receipt, "groups": groups}

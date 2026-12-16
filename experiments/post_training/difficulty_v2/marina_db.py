@@ -277,8 +277,4 @@ class MarinaDifficultyDb(DifficultyDb):
             statement = "\n".join(lines).strip().rstrip(";")
             if not statement:
                 continue
-            if statement.startswith("CREATE UNIQUE INDEX ") and "IF NOT EXISTS" not in statement:
-                statement = statement.replace("CREATE UNIQUE INDEX ", "CREATE UNIQUE INDEX IF NOT EXISTS ", 1)
-            elif statement.startswith("CREATE INDEX ") and "IF NOT EXISTS" not in statement:
-                statement = statement.replace("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
             self._query(statement, {})

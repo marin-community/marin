@@ -66,8 +66,11 @@ D3 aggregates the configured panel and solver fingerprint from SQL receipts.
 Direct PostgreSQL uses one snapshot, and Marina reads one snapshot per solver.
 Sealing counts scored tasks, scored and solved attempts,
 mean reward, and missing slots. A solved attempt has reward exactly 1.
-All scored rewards contribute to the mean. Wilson 95% intervals reuse
-FineStore's implementation over scored attempts. Sealing reads receipts from SQL.
+All scored rewards contribute to the mean. The solve rate weights each scored
+attempt equally. FineStore computes an approximate Wilson 95% interval
+using independent tasks and full correlation within each task. The effective
+sample size is the square of the scored attempt count divided by the sum of
+squared per-task counts. [Cluster design effect derivation](https://www150.statcan.gc.ca/n1/en/pub/12-001-x/1999001/article/4718-eng.pdf).
 
 A compact immutable manifest is uploaded before SQL publication. Direct
 PostgreSQL connections commit the seal, its cells, and the load binding
@@ -77,12 +80,15 @@ the binding to a different snapshot causes the older publication to fail and
 requires a retry. Repeating an unchanged seal returns the same snapshot.
 A failed upload leaves the previous binding intact.
 
-The [SQL schema](schema.sql) defines the published snapshot, load binding, and
-cells. Atlas preview’s `/api/difficulty` is a placeholder. Cell JSON preserves
+Atlas preview’s `/api/difficulty` reads the requested, pinned, or active
+load binding and returns its published seal and cells from SQL. Cell JSON preserves
 `protocol_id`, `registry_revision`, coverage, rates, gaps, `measured`, and
 `state`. The persisted `measurement_status` is `measured` for complete coverage,
 `blocked` for terminal unscored coverage, and `pending` for incomplete coverage.
 The UI states are `MEASURED`, `BLOCKED`, `PARTIAL`, and `NEEDS_ATTEMPTS`.
+The deployed Track 1 applet needs a separate cutover that maps Atlas v2
+source pins to legacy declaration digests, reconciles the seal table columns,
+and consumes the published interval.
 
 Protocol IDs are explicit configuration. Use a distinct ID for a new request
 policy; this worker does not claim canonical v3 qualification for
@@ -95,9 +101,8 @@ no sampled panel as `NEEDS_ATTEMPTS`.
 
 ## Commands
 
-Initialize against an Atlas v2 database. `schema.sql` is generated from the SQLAlchemy metadata and includes the existing seal tables with `IF NOT EXISTS`.
-Initialization adds provenance columns and an index to existing PostgreSQL
-prototype tables. Existing SQLite prototypes require a fresh staging database.
+Initialize against an Atlas v2 database. The generated [SQL schema](schema.sql)
+creates the Difficulty tables and the Atlas v2 seal tables.
 
 ```bash
 uv run python -m experiments.post_training.difficulty_v2.cli --dsn "$ATLAS_DSN" init
@@ -160,11 +165,12 @@ checked before reading. Small local fixtures are supported for offline tests.
 
 The importer verifies the complete compact file's size and SHA-256, the scored
 count, unique original attempt IDs, and task-version consistency before committing.
-Panels, scored trials and the import receipt are written idempotently (atomically on
-direct PostgreSQL connections, and resumable per batch over `marina://`). Repeating a
-completed snapshot is a no-op; changed content or conflicting task identities fail. Batches
-preserve every scored record, including repeated observations of a task.
-Unscored legacy reason strings are not written into the new taxonomy.
+The importer stores outcomes in `atlas_difficulty_frozen_outcomes`, keyed by
+snapshot and original attempt ID. The import is atomic on direct PostgreSQL
+connections and resumes by batch over `marina://`. Repeating a completed
+snapshot is a no-op. Changed content or conflicting task versions fail.
+Each stored row preserves its original task digest, reward, timestamp,
+solver protocol, registry revision, and queue digest.
 
 ```bash
 uv run python -m experiments.post_training.difficulty_v2.cli import-seal \
@@ -175,22 +181,12 @@ uv run python -m experiments.post_training.difficulty_v2.cli --dsn "$ATLAS_DSN" 
   --manifest-root "$REGIONAL_MANIFEST_ROOT"
 ```
 
-Historical panels have unknown sampling seed (`NULL`), preserve their original
-protocol/registry/queue context, and hash the observed `(task_id, task_sha256)`
-inventory. Original attempt IDs are retained; `attempt_idx` is a stable ordinal
-within each task/solver ordered by `(recorded_at, attempt_id)`. The compact file
-URI and checksum supply immutable evidence; unavailable token/latency metrics use
-zero placeholders. No legacy trace objects are read.
-
-These inventory hashes are distinct from Atlas v2 final-parquet pins. Active-load
-sampling, status and sealing exclude historical panels. Historical D3 aggregation
-uses the namespace `frozen:<original snapshot_id>` and discovers solvers from SQL.
-It preserves raw outcome counts and observed rates under `frozen-history-v1`, with
-`origin=frozen_archive` and `MeasurementStatus.NOT_MEASURED`. It does not claim v3
-qualification or population equivalence. This leaves the active Atlas load and
-its seal binding untouched. A cutover still needs an explicit check that task
-versions, admission and grading protocols match; the importer does not invent
-that equivalence or replay legacy qualification policies.
+Historical sealing writes a standalone manifest with observed counts and rates
+grouped by source, solver, protocol, registry revision, and queue. The manifest
+references the original import receipt. Active-load publication uses only
+trials collected against Atlas v2 final-parquet pins. If a prototype previously
+imported this snapshot into its trial tables, re-run `import-seal` with the same
+pinned manifest to populate the archive before sealing.
 
 ## Local verification
 

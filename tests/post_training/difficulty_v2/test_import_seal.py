@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 from sqlalchemy import func, select
 
-from experiments.post_training.atlas_v2.db import TABLES
+from experiments.post_training.atlas_v2.db import SEAL_LOADS, SEALS, TABLES
 from experiments.post_training.atlas_v2.models import sha256_bytes
 from experiments.post_training.difficulty_v2.cli import main
-from experiments.post_training.difficulty_v2.db import IMPORTS, PANELS, SEAL_LOADS, TRIALS
+from experiments.post_training.difficulty_v2.db import FROZEN_OUTCOMES, IMPORTS, PANELS, TRIALS
 from experiments.post_training.difficulty_v2.import_seal import IMPORT_BATCH_SIZE, import_seal, read_frozen_seal
 from experiments.post_training.difficulty_v2.seal import seal
 
@@ -30,7 +30,7 @@ def frozen_files(root: Path, scored: int = 4) -> tuple[str, str]:
             "solver": "small",
             "solver_protocol_id": "atlas-difficulty-v3",
             "registry_revision": "r1",
-            "queue_sha256": None,
+            "queue_sha256": "d" * 64 if idx == 2 else None,
             "reward": 1.0 if idx % 3 else 0.0,
             "recorded_at": "2026-12-01T00:00:00Z",
         }
@@ -64,17 +64,18 @@ def test_import_cli_is_idempotent_and_historical_seal_preserves_outcomes(db, sto
     second = json.loads(capsys.readouterr().out)
     assert first["inserted_outcomes"] == scored and second["inserted_outcomes"] == 0
     with db.engine.connect() as conn:
-        rows = conn.execute(select(TRIALS)).mappings().all()
+        rows = conn.execute(select(FROZEN_OUTCOMES)).mappings().all()
         assert len(rows) == scored
-        assert {row["origin_attempt_id"] for row in rows} == {f"attempt-{idx}" for idx in range(scored)}
+        assert {row["attempt_id"] for row in rows} == {f"attempt-{idx}" for idx in range(scored)}
         if scored == 4:
-            assert {row["task_key"] for row in rows} == {
-                "source/b::task::0",
-                "source/a::task::1",
-                "source/b::task::2",
-                "source/a::task::3",
+            assert {(row["source_id"], row["task_id"], row["reward"]) for row in rows} == {
+                ("source/b", "task::0", 0.0),
+                ("source/a", "task::1", 1.0),
+                ("source/b", "task::2", 1.0),
+                ("source/a", "task::3", 0.0),
             }
-        assert all(row["gap_reason"] is None for row in rows)
+        assert conn.execute(select(func.count()).select_from(PANELS)).scalar_one() == 0
+        assert conn.execute(select(func.count()).select_from(TRIALS)).scalar_one() == 0
         assert conn.execute(select(TABLES["current"].c.load_id)).scalar_one() == "load-1"
     frozen = read_frozen_seal(uri, expected_sha256=digest)
     result = seal(db, store, import_snapshot_id=frozen.manifest.snapshot_id, manifest_root="s3://regional/history")
@@ -82,14 +83,29 @@ def test_import_cli_is_idempotent_and_historical_seal_preserves_outcomes(db, sto
         seal(db, store, import_snapshot_id=frozen.manifest.snapshot_id, manifest_root="s3://regional/history") == result
     )
     saved = store.read_json_verified(result["manifest_uri"], result["manifest_sha256"])
-    assert [cell["source_id"] for cell in saved["cells"]] == ["source/a", "source/b"]
-    assert sum(cell["scored_attempts"] for cell in saved["cells"]) == scored
-    assert all(
-        cell["measurement_status"] == "not_measured" and cell["origin"] == "frozen_archive" for cell in saved["cells"]
-    )
+    groups = saved["groups"]
+    assert [(group["source_id"], group["queue_sha256"]) for group in groups] == [
+        ("source/a", None),
+        ("source/b", None),
+        ("source/b", "d" * 64),
+    ]
+    assert sum(group["scored_attempts"] for group in groups) == scored
+    assert groups[-1] == {
+        "source_id": "source/b",
+        "solver": "small",
+        "solver_protocol_id": "atlas-difficulty-v3",
+        "registry_revision": "r1",
+        "queue_sha256": "d" * 64,
+        "scored_tasks": 1,
+        "scored_attempts": 1,
+        "solved_attempts": 1,
+        "mean_reward": 1.0,
+        "observed_pass_rate": 1.0,
+    }
     assert saved["imported_from"]["manifest_sha256"] == digest
     with db.engine.connect() as conn:
-        assert conn.execute(select(SEAL_LOADS.c.load_id)).scalar_one().startswith("frozen:")
+        assert conn.execute(select(SEAL_LOADS.c.load_id)).first() is None
+        assert conn.execute(select(SEALS.c.snapshot_id)).first() is None
     with pytest.raises(ValueError, match="conflicts"):
         import_seal(db, replace(frozen, manifest_sha256="f" * 64))
 
@@ -102,7 +118,7 @@ def test_import_rejects_changed_file_without_writing_rows(db, tmp_path):
         read_frozen_seal(uri, expected_sha256=digest)
     with db.engine.connect() as conn:
         assert conn.execute(select(func.count()).select_from(IMPORTS)).scalar_one() == 0
-        assert conn.execute(select(func.count()).select_from(TRIALS)).scalar_one() == 0
+        assert conn.execute(select(func.count()).select_from(FROZEN_OUTCOMES)).scalar_one() == 0
 
 
 def test_import_rolls_back_conflicting_task_versions(db, tmp_path):
@@ -115,16 +131,4 @@ def test_import_rolls_back_conflicting_task_versions(db, tmp_path):
         import_seal(db, conflicting)
     with db.engine.connect() as conn:
         assert conn.execute(select(func.count()).select_from(IMPORTS)).scalar_one() == 0
-        assert conn.execute(select(func.count()).select_from(PANELS)).scalar_one() == 0
-
-
-def test_frozen_panels_refuse_new_solver_trials(db, solver, tmp_path):
-    uri, digest = frozen_files(tmp_path / "frozen")
-    import_seal(db, read_frozen_seal(uri, expected_sha256=digest))
-    with db.engine.connect() as conn:
-        panel_id = conn.execute(select(PANELS.c.panel_id)).scalars().first()
-    with pytest.raises(ValueError, match="immutable"):
-        with db.cell_lease(panel_id, replace(solver, solver_id="new-solver"), "worker", "iris-job", 60):
-            pass
-    with db.engine.connect() as conn:
-        assert conn.execute(select(func.count()).select_from(TRIALS)).scalar_one() == 4
+        assert conn.execute(select(func.count()).select_from(FROZEN_OUTCOMES)).scalar_one() == 0

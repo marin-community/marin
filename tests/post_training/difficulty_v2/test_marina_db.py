@@ -22,12 +22,12 @@ from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
 from taskcompendium.models import TaskSpec
 from taskcompendium.task_key import TaskKey
 
+from experiments.post_training.atlas_v2.db import SEAL_LOADS, open_atlas_db
 from experiments.post_training.atlas_v2.db import TABLES as ATLAS_TABLES
-from experiments.post_training.atlas_v2.db import open_atlas_db
 from experiments.post_training.atlas_v2.models import TASKCOMPENDIUM_SPEC_KEY, GraderType, LockHeldError, sha256_bytes
 from experiments.post_training.atlas_v2.models import TaskSpec as AtlasTask
 from experiments.post_training.atlas_v2.storage import LocalObjectStore
-from experiments.post_training.difficulty_v2.db import SEAL_LOADS, DifficultyDb
+from experiments.post_training.difficulty_v2.db import DifficultyDb
 from experiments.post_training.difficulty_v2.import_seal import import_seal, read_frozen_seal
 from experiments.post_training.difficulty_v2.marina_db import MarinaDifficultyDb, parse_marina_dsn
 from experiments.post_training.difficulty_v2.models import Trial, TrialStatus
@@ -48,7 +48,7 @@ ALLOWED_MARINA_COMMANDS = {
     "UPDATE",
     "WITH",
 }
-_JSONB_COLUMNS = {"task_keys_json", "origin_json", "cell"}
+_JSONB_COLUMNS = {"task_keys_json", "cell"}
 
 
 class StrictMarinaSimulator:
@@ -293,7 +293,9 @@ def test_marina_difficulty_db_end_to_end_single_statement_contract(tmp_path: Pat
         frozen_sealed = seal(
             db, store, import_snapshot_id=frozen.manifest.snapshot_id, manifest_root="s3://regional/history"
         )
-        assert frozen_sealed["load_id"] == f"frozen:{frozen.manifest.snapshot_id}"
+        assert frozen_sealed["import_snapshot_id"] == frozen.manifest.snapshot_id
+        with db.engine.connect() as conn:
+            assert conn.execute(select(SEAL_LOADS.c.snapshot_id)).scalar_one() == sealed["snapshot_id"]
         assert len(sim.recorded_sql) > 10
     finally:
         sim.close()

@@ -16,22 +16,20 @@ import pytest
 from finestore.rl.difficulty import DifficultyGap, MeasurementStatus
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
-from sqlalchemy import func, insert, select, text, update
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from taskcompendium.task_key import format_task_key
 
 from experiments.post_training.atlas_v2.adapters.s3_store import S3ObjectStore
-from experiments.post_training.atlas_v2.db import TABLES
+from experiments.post_training.atlas_v2.db import SEAL_CELLS, SEAL_LOADS, SEALS, TABLES, SqlAtlasDb
 from experiments.post_training.atlas_v2.models import IntegrityError as ObjectIntegrityError
 from experiments.post_training.atlas_v2.models import LockHeldError
+from experiments.post_training.atlas_v2.server import LocalAtlasServerFactory
 from experiments.post_training.atlas_v2.storage import LocalObjectStore, MissingObjectError
 from experiments.post_training.difficulty_v2.cli import main
 from experiments.post_training.difficulty_v2.db import (
     LOCKS,
     PANELS,
-    SEAL_CELLS,
-    SEAL_LOADS,
-    SEALS,
     TRIALS,
     DifficultyDb,
     postgres_schema,
@@ -220,20 +218,29 @@ def test_trial_writes_reject_unmapped_gaps_and_stale_owners(db, store, source, s
 
 
 def test_seal_publishes_cells_and_keeps_old_snapshots(db, store, source, solver):
-    assert execute(db, store, source, solver, Solver(["B", "C", "B", "B"])) == 4
+    execute(db, store, source, solver, Solver(["B", "C", "B", ConnectionError("capacity")]))
+    (partial,) = status(db, solvers=[solver], sample_size=2)["cells"]
+    assert partial["pass_rate"] == pytest.approx(2 / 3)
+    # Three scored attempts across clusters of sizes two and one give an effective size of 9/5.
+    assert partial["wilson_95"]["low"] == pytest.approx(0.1479638235)
+    assert partial["wilson_95"]["high"] == pytest.approx(0.9583916457)
+    assert execute(db, store, source, solver, Solver(["B"])) == 1
     receipt = seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=2)
     assert seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=2) == receipt
-    with db.engine.connect() as conn:
-        cell_json = conn.execute(
-            text(
-                "SELECT CAST(cells.cell AS TEXT) "
-                "FROM atlas_difficulty_seal_loads AS loads "
-                "JOIN atlas_difficulty_seal_cells AS cells ON loads.snapshot_id = cells.snapshot_id "
-                "WHERE loads.load_id = :load_id AND cells.source_id = :source_id AND cells.solver = :solver"
-            ),
-            {"load_id": "load-1", "source_id": source.source_id, "solver": solver.solver_id},
-        ).scalar_one()
-    cell = json.loads(cell_json)
+    atlas = SqlAtlasDb(str(db.engine.url))
+    try:
+        with LocalAtlasServerFactory(atlas).start(pinned_load_id="load-1") as url:
+            response = httpx.get(f"{url}/api/difficulty").raise_for_status().json()
+            assert response["load_id"] == "load-1"
+            (published,) = response["seals"]
+            assert published["snapshot_id"] == receipt["snapshot_id"]
+            (cell,) = published["cells"]
+            assert httpx.get(f"{url}/api/difficulty", params={"load_id": "other"}).json()["seals"] == []
+            next_receipt = seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=3)
+            (current,) = httpx.get(f"{url}/api/difficulty").raise_for_status().json()["seals"]
+            assert current["snapshot_id"] == next_receipt["snapshot_id"] != published["snapshot_id"]
+    finally:
+        atlas.close()
     assert (cell["state"], cell["measured"], cell["measurement_status"]) == (
         "MEASURED",
         True,
@@ -241,13 +248,12 @@ def test_seal_publishes_cells_and_keeps_old_snapshots(db, store, source, solver)
     )
     assert (cell["scored_tasks"], cell["scored_attempts"], cell["solved_attempts"]) == (2, 4, 3)
     assert (cell["pass_rate"], cell["mean_reward"], cell["difficulty"]) == (0.75, 0.75, 0.25)
-    assert cell["wilson_95"]["low"] == pytest.approx(0.3006418426)
-    assert cell["wilson_95"]["high"] == pytest.approx(0.9544127392)
+    # Two equally weighted task clusters give an effective sample size of two.
+    assert cell["wilson_95"]["low"] == pytest.approx(0.1978674558)
+    assert cell["wilson_95"]["high"] == pytest.approx(0.9733226580)
     assert cell["gaps"] == [] and cell["missing_attempts"] == 0
     manifest = store.read_json_verified(receipt["manifest_uri"], receipt["manifest_sha256"])
     assert manifest["cells"] == [cell]
-    next_receipt = seal(db, store, solvers=[solver], manifest_root="s3://regional/seals", sample_size=3)
-    assert next_receipt["snapshot_id"] != receipt["snapshot_id"]
     with db.engine.connect() as conn:
         assert conn.execute(select(func.count()).select_from(SEALS)).scalar_one() == 2
         assert conn.execute(select(SEAL_LOADS.c.snapshot_id)).scalar_one() == next_receipt["snapshot_id"]

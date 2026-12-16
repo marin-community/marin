@@ -726,17 +726,27 @@ def _tally_attempts(measurement: DifficultyMeasurement, attempts: Sequence[Diffi
     )
 
 
-def _wilson_interval(solved: int, n: int) -> ConfidenceInterval:
+def _wilson_interval(rate: float, n: float) -> ConfidenceInterval:
     """Wilson 95% score interval for a solved share, clamped to the unit range."""
     z = 1.959963984540054
-    rate = solved / n
     denominator = 1 + z * z / n
     center = (rate + z * z / (2 * n)) / denominator
     margin = z * math.sqrt(rate * (1 - rate) / n + z * z / (4 * n * n)) / denominator
     return ConfidenceInterval(
-        low=0.0 if solved == 0 else max(0.0, center - margin),
-        high=1.0 if solved == n else min(1.0, center + margin),
+        low=0.0 if rate == 0 else max(0.0, center - margin),
+        high=1.0 if rate == 1 else min(1.0, center + margin),
     )
+
+
+def attempt_solve_interval(solved: int, scored: int, squared_task_counts: int) -> ConfidenceInterval:
+    """Approximate Wilson interval for an attempt-weighted solve rate.
+
+    Treat outcomes within each task as fully correlated and tasks as independent.
+    Each task's weight is its scored attempt count. The resulting effective
+    sample size is the square of the total weight divided by the sum of squared
+    weights.
+    """
+    return _wilson_interval(solved / scored, scored**2 / squared_task_counts)
 
 
 def measurement_from_attempts(
@@ -748,7 +758,7 @@ def measurement_from_attempts(
     tally = _tally_attempts(measurement, attempts)
     n = len(tally.scored)
     solved = sum(reward == 1.0 for reward in tally.scored.values())
-    interval = _wilson_interval(solved, n) if n else None
+    interval = _wilson_interval(solved / n, n) if n else None
     pending = len(measurement.sample.tasks) - n - len(tally.blocked)
     status = MeasurementStatus.PENDING
     if not pending:

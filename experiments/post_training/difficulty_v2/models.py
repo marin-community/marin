@@ -9,7 +9,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from finestore.rl.difficulty import DifficultyGap, MeasurementStatus, _wilson_interval
+from finestore.rl.difficulty import DifficultyGap, MeasurementStatus, attempt_solve_interval
 from pydantic import BaseModel, ConfigDict
 from rolloutengine.models import RolloutLimits
 from shellbox.requirements import MachineRuntimeSpec
@@ -35,26 +35,15 @@ class SourcePin:
 
 
 @dataclass(frozen=True)
-class FrozenOrigin:
-    snapshot_id: str
-    protocol_id: str
-    registry_revision: str
-    queue_sha256: str | None
-
-
-@dataclass(frozen=True)
 class Panel:
     panel_id: str
     source_id: str
     tasks_sha256: str
     sample_size: int
-    seed: int | None
+    seed: int
     task_keys: tuple[TaskKey, ...]
-    origin: FrozenOrigin | None = None
 
     def __post_init__(self) -> None:
-        if self.seed is None and self.origin is None:
-            raise ValueError("Only an imported frozen panel may have an unknown seed")
         if self.sample_size < 1 or not self.task_keys or len(self.task_keys) > self.sample_size:
             raise ValueError("A panel must contain between one and sample_size tasks")
         if len(set(self.task_keys)) != len(self.task_keys):
@@ -135,7 +124,6 @@ class Trial:
     prompt_tokens: int
     completion_tokens: int
     latency_ms: int
-    origin_attempt_id: str | None = None
 
     def validate(self) -> None:
         """Enforce the persistence contract even for untyped callers."""
@@ -172,11 +160,6 @@ class GapCount:
     count: int
 
 
-class CellOrigin(StrEnum):
-    CURRENT = "current"
-    FROZEN_ARCHIVE = "frozen_archive"
-
-
 @dataclass(frozen=True)
 class Cell:
     protocol_id: str
@@ -192,7 +175,7 @@ class Cell:
     gaps: tuple[GapCount, ...]
     updated_at: str | None
     recent_scored_attempts: int
-    origin: CellOrigin = CellOrigin.CURRENT
+    squared_task_counts: int
 
     def to_json(self, registry_revision: str) -> dict[str, Any]:
         """Translate canonical measurement statuses to the live Atlas cell contract."""
@@ -203,8 +186,6 @@ class Cell:
             status = MeasurementStatus.BLOCKED
         elif not self.scored_attempts and not self.gaps:
             status = MeasurementStatus.NOT_MEASURED
-        if self.origin is CellOrigin.FROZEN_ARCHIVE:
-            status = MeasurementStatus.NOT_MEASURED
         state = {
             MeasurementStatus.MEASURED: "MEASURED",
             MeasurementStatus.BLOCKED: "BLOCKED",
@@ -212,11 +193,15 @@ class Cell:
             MeasurementStatus.PENDING: "PARTIAL" if self.scored_attempts else "NEEDS_ATTEMPTS",
         }[status]
         rate = self.solved_attempts / self.scored_attempts if self.scored_attempts else None
-        interval = _wilson_interval(self.solved_attempts, self.scored_attempts) if self.scored_attempts else None
+        interval = (
+            attempt_solve_interval(self.solved_attempts, self.scored_attempts, self.squared_task_counts)
+            if self.scored_attempts
+            else None
+        )
         return {
             "source_id": self.source_id,
             "solver": self.solver,
-            "origin": self.origin.value,
+            "origin": "current",
             "protocol_id": self.protocol_id,
             "registry_revision": registry_revision,
             "state": state,
