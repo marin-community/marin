@@ -1,13 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Eval contamination of a prepared candidate: Datakit decontamination over the documents of its train cache.
-
-The train cache is decoded back into documents, the documents the runs train on, and marked with the steps that mark
-the Datakit catalog (:mod:`marin.datakit.decon`): a scan for the catalog's eval keys, encoder scoring of the candidate
-pairs on GPU workers, and marks at the catalog's cutoff. Each marked document's matched items name their evals; the
-report counts the documents that match a set of each verdict group, and names the verdict sets the item table lacks.
-"""
+"""Eval contamination of a prepared candidate: the Datakit catalog's decontamination steps
+(:mod:`marin.datakit.decon`) over the decoded documents of its train cache, reported by verdict group."""
 
 import dataclasses
 from collections.abc import Iterable, Iterator, Mapping
