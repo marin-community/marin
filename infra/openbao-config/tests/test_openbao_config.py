@@ -315,8 +315,17 @@ def test_openbao_config_stack_enforces_hardened_pki_client_roles() -> pulumi.Out
         assert set(oidc_keys["coreweave"]["allowedClientIds"]) == {spec.client_id for spec in CW_OIDC_ROLES}
         assert "*" not in oidc_keys["coreweave"]["allowedClientIds"]
 
+        oidc_roles = {r.inputs["name"]: r.inputs for r in mocks.resources if r.typ == "vault:identity/oidcRole:OidcRole"}
+        assert {"cw-human", "cw-operator"} <= set(oidc_roles.keys())
+        for spec in CW_OIDC_ROLES:
+            assert f'"cw_role":"{spec.name}"' in oidc_roles[spec.name]["template"]
+
+        cw_human_policy = _parse_hcl_policy(POLICIES_DIR / "cw-human-s3.hcl")
+        assert set(cw_human_policy.keys()) == {"identity/oidc/token/cw-human"}
+
     return pulumi.Output.all(
         stack.cw_oidc_key.id,
+        *(_r.id for _r in stack.cw_oidc_roles.values()),
         *(_r.id for _r in stack.pki_roles.values()),
     ).apply(_assert_pki_roles)
 

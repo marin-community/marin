@@ -13,16 +13,18 @@ import pytest
 from iac.buckets.coreweave import (
     BELAY_BUCKET_POLICY_PRINCIPAL,
     COREWEAVE_ORGANIZATION_ID,
+    CW_OPERATOR_OIDC_ROLE,
     IAC_STATE_BUCKET,
     IAC_STATE_BUCKET_ZONE,
-    IAC_STATE_OIDC_ROLE_CLAIM,
     OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL,
+    OPENBAO_OIDC_ROLE_CLAIM,
     CoreweaveIacStateBucket,
     coreweave_iac_state_bucket_policy,
 )
 from pulumi.runtime import MockCallArgs, MockResourceArgs, Mocks
 
-EXPECTED_DENIED_WORKLOAD_ROLES = (
+EXPECTED_DENIED_NON_OPERATOR_ROLES = (
+    "cw-human",
     "cw-task-user",
     "cw-task-belay",
     "cw-iris-hub",
@@ -30,6 +32,7 @@ EXPECTED_DENIED_WORKLOAD_ROLES = (
     "cw-finelog-hub",
     "cw-finelog-spoke",
     "cw-openbao-backup",
+    "cw-unknown-future-role",
 )
 
 
@@ -61,20 +64,35 @@ def _statement_matches(
     cw_principal = statement["Principal"]["CW"]
     if not _matches_any(cw_principal, principal):
         return False
-    if not _matches_any(statement["Action"], action):
-        return False
-    if not _matches_any(statement["Resource"], resource):
-        return False
+    if "Action" in statement:
+        if not _matches_any(statement["Action"], action):
+            return False
+    elif "NotAction" in statement:
+        if _matches_any(statement["NotAction"], action):
+            return False
+    if "Resource" in statement:
+        if not _matches_any(statement["Resource"], resource):
+            return False
+    elif "NotResource" in statement:
+        if _matches_any(statement["NotResource"], resource):
+            return False
     for operator, conditions in statement.get("Condition", {}).items():
-        if operator != "StringEquals":
+        if operator == "StringEquals":
+            for key, expected in conditions.items():
+                actual = claims.get(key)
+                if actual is None:
+                    return False
+                expected_values = [expected] if isinstance(expected, str) else expected
+                if actual not in expected_values:
+                    return False
+        elif operator == "StringNotEquals":
+            for key, expected in conditions.items():
+                actual = claims.get(key)
+                expected_values = [expected] if isinstance(expected, str) else expected
+                if actual is not None and actual in expected_values:
+                    return False
+        else:
             raise AssertionError(f"unexpected condition operator: {operator}")
-        for key, expected in conditions.items():
-            actual = claims.get(key)
-            if actual is None:
-                return False
-            expected_values = [expected] if isinstance(expected, str) else expected
-            if actual not in expected_values:
-                return False
     return True
 
 
@@ -112,16 +130,16 @@ def _is_allowed(
     )
 
 
-def test_iac_state_bucket_policy_denies_workloads_and_belay_while_allowing_operators() -> None:
+def test_iac_state_bucket_policy_denies_non_operators_and_belay_while_allowing_operators() -> None:
     policy = coreweave_iac_state_bucket_policy(IAC_STATE_BUCKET)
     bucket_arn = f"arn:aws:s3:::{IAC_STATE_BUCKET}"
     state_object_arn = f"{bucket_arn}/.pulumi/stacks/marin-control-plane/cw-us-east-02a.json"
     oidc_principal = OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL.removesuffix("*") + "entity-123"
 
-    for role in EXPECTED_DENIED_WORKLOAD_ROLES:
+    for role in EXPECTED_DENIED_NON_OPERATOR_ROLES:
         claims = {
             "cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID,
-            IAC_STATE_OIDC_ROLE_CLAIM: role,
+            OPENBAO_OIDC_ROLE_CLAIM: role,
         }
         assert _is_explicitly_denied(
             policy,
@@ -139,6 +157,16 @@ def test_iac_state_bucket_policy_denies_workloads_and_belay_while_allowing_opera
                 claims=claims,
             )
 
+    # An OpenBao OIDC token missing a `cw_role` claim must also fail closed.
+    unclaimed_oidc_claims = {"cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID}
+    assert _is_explicitly_denied(
+        policy,
+        principal=oidc_principal,
+        action="s3:GetObject",
+        resource=state_object_arn,
+        claims=unclaimed_oidc_claims,
+    )
+
     belay_claims = {"cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID}
     assert _is_explicitly_denied(
         policy,
@@ -155,20 +183,30 @@ def test_iac_state_bucket_policy_denies_workloads_and_belay_while_allowing_opera
         claims=belay_claims,
     )
 
-    operator_claims = {"cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID}
+    operator_oidc_claims = {
+        "cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID,
+        OPENBAO_OIDC_ROLE_CLAIM: CW_OPERATOR_OIDC_ROLE,
+    }
     assert _is_allowed(
         policy,
         principal=oidc_principal,
         action="s3:GetObject",
         resource=state_object_arn,
-        claims=operator_claims,
+        claims=operator_oidc_claims,
+    )
+    assert _is_allowed(
+        policy,
+        principal=oidc_principal,
+        action="s3:PutObject",
+        resource=state_object_arn,
+        claims=operator_oidc_claims,
     )
     assert _is_allowed(
         policy,
         principal=f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID}:coreweave/operator-user",
         action="s3:PutObject",
         resource=state_object_arn,
-        claims=operator_claims,
+        claims={"cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID},
     )
 
 

@@ -466,6 +466,7 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
         ("LIST", "/v1/secret/metadata/tasks/users/alice@openathena.ai/"),
         ("LIST", "/v1/secret/metadata/tasks/teams/research/"),
         ("GET", "/v1/identity/oidc/key/coreweave"),
+        ("GET", "/v1/identity/oidc/token/cw-operator"),
         ("GET", "/v1/identity/oidc/token/cw-iris-hub"),
         ("GET", "/v1/identity/oidc/token/cw-finelog-hub"),
         ("GET", "/v1/identity/oidc/token/cw-openbao-backup"),

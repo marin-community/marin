@@ -20,23 +20,15 @@ COREWEAVE_ORGANIZATION_ID = "208261"
 COREWEAVE_MULTIPART_ABORT_RULE_ID = "marin-abort-incomplete-mpu"
 COREWEAVE_MULTIPART_EXPIRATION = 7
 
-# Dedicated CoreWeave S3 bucket holding Pulumi stack state. Workload OIDC roles minted by OpenBao
-# (`infra/control-plane/openbao/bootstrap.sh`) and Belay must be explicitly denied because CoreWeave's
-# org-wide `admin-use-bucket-go-fast` policy otherwise grants broad S3 access to every org principal.
+# Dedicated CoreWeave S3 bucket holding Pulumi stack state. Every OpenBao OIDC role except
+# `cw-operator` (and Belay) must be explicitly denied because CoreWeave's org-wide policies
+# (`openbao-oidc-marin-us-east-02a` and `admin-use-bucket-go-fast`) otherwise grant broad S3 access.
 IAC_STATE_BUCKET = "marin-iac-state"
 IAC_STATE_BUCKET_ZONE = "US-EAST-02A"
 OPENBAO_OIDC_ISSUER = "https://openbao.oa.dev/v1/identity/oidc"
 OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL = f"arn:aws:iam::{COREWEAVE_ORGANIZATION_ID}:role/{OPENBAO_OIDC_ISSUER}:*"
-IAC_STATE_OIDC_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:cw_role"
-IAC_STATE_DENIED_OIDC_ROLES = (
-    "cw-task-user",
-    "cw-task-belay",
-    "cw-iris-hub",
-    "cw-iris-spoke",
-    "cw-finelog-hub",
-    "cw-finelog-spoke",
-    "cw-openbao-backup",
-)
+OPENBAO_OIDC_ROLE_CLAIM = f"oidc:{COREWEAVE_ORGANIZATION_ID}:cw_role"
+CW_OPERATOR_OIDC_ROLE = "cw-operator"
 
 # Marin Belay's dedicated CoreWeave user. Iris attaches the submitter's keys to every CoreWeave job, so this
 # principal's access bounds what Belay runs (including agent-written code) can read and write. The organization
@@ -338,7 +330,7 @@ class CoreweaveDataBuckets(pulumi.ComponentResource):
 
 
 def coreweave_iac_state_bucket_policy(bucket_name: str = IAC_STATE_BUCKET) -> str:
-    """Return the Pulumi state bucket policy, explicitly denying workload OIDC roles and Belay."""
+    """Return the Pulumi state bucket policy, failing closed for all OpenBao OIDC roles except `cw-operator`."""
     bucket_arn = f"arn:aws:s3:::{bucket_name}"
     objects_arn = f"{bucket_arn}/*"
     statements = [
@@ -355,14 +347,14 @@ def coreweave_iac_state_bucket_policy(bucket_name: str = IAC_STATE_BUCKET) -> st
             },
         },
         {
-            "Sid": "DenyWorkloadOidcIacState",
+            "Sid": "DenyNonOperatorOidcIacState",
             "Effect": "Deny",
             "Principal": {"CW": [OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL]},
             "Action": ["s3:*"],
             "Resource": [bucket_arn, objects_arn],
             "Condition": {
-                "StringEquals": {
-                    IAC_STATE_OIDC_ROLE_CLAIM: list(IAC_STATE_DENIED_OIDC_ROLES),
+                "StringNotEquals": {
+                    OPENBAO_OIDC_ROLE_CLAIM: [CW_OPERATOR_OIDC_ROLE],
                 }
             },
         },
