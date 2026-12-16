@@ -139,6 +139,7 @@ kubernetes_provider:
           app.kubernetes.io/name: traefik
           app.kubernetes.io/instance: traefik-traefik
         tcp_ports: [8443]
+        tls_server_name: openbao.oa.dev
   kueue:
     # Pulumi owns the cluster-scoped ClusterQueue and cw-tas ResourceFlavor;
     # Iris reconciles the namespaced LocalQueue bound to it at controller start.

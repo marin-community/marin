@@ -67,6 +67,7 @@ from iris.testing.controller import (
 )
 from iris.testing.controller_state import ControllerTestState
 from rigging.cw_oidc import TemporaryS3Credentials
+from rigging.openbao import DEFAULT_OPENBAO_ADDR
 from rigging.openbao_secrets import materialize_secrets_to_dir
 from rigging.secrets import COREWEAVE_SECRET_NAMES
 from rigging.server_auth import VerifiedIdentity, _verified_identity, identity_scope
@@ -1046,7 +1047,7 @@ def test_local_spoke_replaces_hub_key_and_keeps_task_secrets_on_https(tmp_path: 
         attempt_uid = _start_attempt(db, job_id, worker_name="worker-local")
         with identity_scope(VerifiedIdentity(user, TASK_ROLE, job_id=job_id.to_wire(), attempt_uid=attempt_uid)):
             token = svc.mint_open_bao_token(controller_pb2.Controller.MintOpenBaoTokenRequest(), None)
-        assert token.openbao_addr == "https://openbao.oa.dev"
+        assert token.openbao_addr == DEFAULT_OPENBAO_ADDR
         assert list(token.secret_refs) == [f"secret/tasks/users/{user}/hf"]
     finally:
         db.close()
