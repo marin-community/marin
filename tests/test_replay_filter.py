@@ -164,10 +164,11 @@ def test_keeps_notebooks_of_any_size(tokenizers):
         + '], "nbformat": 4}'
     )
     # The same notebook may serialize its metadata before the cells and format version.
-    notebook = json.dumps({"metadata": {"tags": words(500)}, **json.loads(notebook)})
-    text = START + "Repository: team/repo\n\nFile: a.py\n" + CODE + "\n\nFile: analysis.ipynb\n" + notebook + END
-    assert filtered(text, tokenizers) == text
-    assert filtered(START + notebook + END, tokenizers) == START + notebook + END
+    metadata_first = json.dumps({"metadata": {"tags": words(500)}, **json.loads(notebook)})
+    for serialized in (notebook, metadata_first):
+        text = START + "Repository: team/repo\n\nFile: a.py\n" + CODE + "\n\nFile: analysis.ipynb\n" + serialized + END
+        assert filtered(text, tokenizers) == text
+        assert filtered(START + serialized + END, tokenizers) == START + serialized + END
 
 
 def test_keeps_coherent_chinese_prose_without_spaces():
