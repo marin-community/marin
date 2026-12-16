@@ -17,7 +17,11 @@ from taskcompendium.models import SCHEMA_VERSION, SUBSET_LABEL, NoGrader, Script
 from taskcompendium.pipeline.models import SourceRecipe
 
 NORMALIZATION_STAGE_REVISION = "12"
-VERIFICATION_STAGE_REVISION = "6"
+VERIFICATION_STAGE_REVISION = "5"
+"""Bump when a verification change must reach a source whose converter did not change: a bump
+rebuilds every admitted source. A new admission check does not need one, because it can only
+reject a row whose converter must declare a format to keep that row, and that declaration bumps
+the converter's own ``version`` in this same identity."""
 REVIEW_STAGE_REVISION = "4"
 
 

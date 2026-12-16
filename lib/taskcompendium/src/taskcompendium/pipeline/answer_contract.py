@@ -51,9 +51,9 @@ _LETTER_MARKER_DEMAND = re.compile(
     rf"|(?i:answer) choice\s*:?\s*\{{?\s*{_LETTER}\s*\}}?{_LETTER_END}"
     rf"|(?i:correct|chosen|selected)\s+(?i:option|answer)\s*(?::|=|->)\s*[<\{{(\[]?\s*{_LETTER}\s*[>\]}})]?{_LETTER_END}"
     rf"|(?i:option) selected\s*:\s*{_LETTER}{_LETTER_END}"
-    r"|<(?i:Answer):\s*[A-Z](?![A-Za-z])\s*>"
-    r"|<<\s*[A-Z](?![A-Za-z])\s*>>"
-    r"|\[\[\s*[A-Z](?![A-Za-z])(?:\s*,\s*[A-Z](?![A-Za-z]))*\s*\]\]"
+    r"|<(?i:Answer):\s*{_LETTER}\s*>"
+    r"|<<\s*{_LETTER}\s*>>"
+    r"|\[\[\s*{_LETTER}(?:\s*,\s*{_LETTER})*\s*\]\]"
     r"|(?i:option|answer) identifier"
     r"|single angle brackets:?\s*<X>"
     r"|put your final answer.*inside .*angle brackets"
@@ -134,13 +134,12 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
     """Require the declared answer format to agree with the format the task text demands.
 
     The check reads the format the runtime presents, so an ejection-wrapped submission counts
-    as the format it shows. A declared format passes when it appends no instruction beside
-    the task text — ``StatedFormat``, a ``PlainText`` carrying a converter-written
-    instruction, or a native action — or when the demanded family is one the declared format
-    satisfies: a concrete format satisfies the family it names, even beside other families,
-    and plain text satisfies a list. A bare ``PlainText`` fails any demand it cannot
-    satisfy, because the runtime appends "Give your answer as plain text." beside the
-    source's requirement.
+    as the format it shows. A declared format that offers no competing instruction passes —
+    ``StatedFormat``, a native action, and a ``PlainText`` whose converter-written instruction
+    replaces the generic one — as does one whose family the demanded format names: a concrete
+    format satisfies the family it names, even beside other families, and plain text satisfies
+    a list. A bare ``PlainText`` fails any demand it cannot satisfy, because the runtime
+    appends "Give your answer as plain text." beside the source's requirement.
     """
     answer_format = visible_format(task.answer_format)
     if isinstance(answer_format, StatedFormat):
