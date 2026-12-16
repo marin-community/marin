@@ -25,7 +25,8 @@ from experiments.post_training.skyrl_evaluation import evaluate_model
 MINI_VERSION = "2026.11.30"
 # Two serial groups of either mini fit within the 12-hour storage key lifetime.
 MINI_TIMEOUT_SECONDS = 5 * 3600 + 1800
-CHECKPOINT_MINI_TIMEOUT_SECONDS = 45 * 60
+# The two-pass wait allows for an agent group measured at about 34 minutes and a 15-minute retry pause.
+CHECKPOINT_MINI_TIMEOUT_SECONDS = 65 * 60
 CHECKPOINT_MINI_MAX_TOKENS = 32_768
 MINI_CONFIG_DIR = Path(__file__).resolve().parents[1] / "evaluation/configs/mini_2026_11_30"
 MINI_LITE_EVALUATIONS = (
