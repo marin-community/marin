@@ -1484,8 +1484,9 @@ def lowered_task_spec(
     The task is a workspace task graded in-place in the agent's machine (``AgentMachine``):
     the agent works through the harness shell tool, its answer is the machine's final
     state (including files and running services outside the working directory), and the
-    staged verifier runs behind a wrapper that preserves exit status, records the CTRF
-    executed-test receipt, and emits the trailing verifier stdout.
+    staged verifier records its reward, CTRF executed-test count and trailing stdout.
+    The wrapper accepts the native pytest failure exit as a completed zero only when
+    its receipt confirms tests ran.
 
     The image build supplies the task's offline verifier dependencies. The recipe's
     own installs stay in start-time setup. The tb2 verifier uses the baked managed
