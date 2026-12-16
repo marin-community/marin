@@ -1361,6 +1361,7 @@ async def run_evaluation(
                     chat_template_kwargs=(
                         protocol.sampling.chat_template_kwargs if protocol.sampling is not None else None
                     ),
+                    chat_template=config.model.chat_template,
                 ):
                     records.append(decision.record.model_dump(mode="json"))
                     case = decision.case
