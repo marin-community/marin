@@ -26,6 +26,7 @@ from cloudflare_access import (  # pyrefly: ignore[missing-import]
     CloudflareAccessArgs,
     CloudflareControlPlaneAccess,
 )
+from iac.config import load_iris_config
 from iris_hub import (  # pyrefly: ignore[missing-import]
     IRIS_HUB_CLOUDFLARE_MIDDLEWARE_NAME,
     IRIS_HUB_CONFIGMAP_NAME,
@@ -62,6 +63,7 @@ from pulumi.runtime import MockCallArgs, MockResourceArgs, Mocks
 from substrate import (  # pyrefly: ignore[missing-import]
     ACME_HTTP01_SOLVER_PORT,
     CERT_MANAGER_NAMESPACE,
+    CNPG_WEBHOOK_PORT,
     CONTROL_PLANE_LABEL_KEY,
     CONTROL_PLANE_LABEL_VALUE,
     CONTROL_PLANE_NAMESPACES,
@@ -73,13 +75,21 @@ from substrate import (  # pyrefly: ignore[missing-import]
     HTTPS_PORT,
     IRIS_HUB_NAMESPACE,
     IRIS_HUB_PORT,
+    K8S_API_PORT,
     K8S_NAMESPACE_NAME_LABEL,
     KUEUE_NODE_LABEL_KEY,
     LOOM_NAMESPACE,
     LOOM_PORT,
+    MARINA_HOURLY_APP,
+    MARINA_NAMESPACE,
+    MARINA_PORT,
+    MARINA_PUBLIC_APPLETS_APP,
+    MARINA_WEB_APP,
     OPENBAO_API_PORT,
     OPENBAO_NAMESPACE,
     OPENBAO_RAFT_PORT,
+    POSTGRES_NAMESPACE,
+    POSTGRES_PORT,
     SYSTEM_CRITICAL_LABEL_KEY,
     ControlPlaneNodePoolSpec,
     build_control_plane_namespace_manifest,
@@ -100,6 +110,52 @@ def _allowed_ingress_sources_by_port(policies: list[dict[str, Any]]) -> dict[int
             for port_entry in rule.get("ports", []):
                 by_port.setdefault(port_entry["port"], set()).update(namespaces)
     return by_port
+
+
+def _ingress_peers_from_namespace(policies: list[dict[str, Any]], namespace: str) -> list[dict[str, Any]]:
+    return [
+        peer
+        for policy in policies
+        for rule in policy["spec"].get("ingress", [])
+        for peer in rule.get("from", [])
+        if peer.get("namespaceSelector", {}).get("matchLabels", {}).get(K8S_NAMESPACE_NAME_LABEL) == namespace
+    ]
+
+
+def _allowed_egress_ports_by_namespace(egress_rules: list[dict[str, Any]]) -> dict[str, set[tuple[str, int]]]:
+    by_ns: dict[str, set[tuple[str, int]]] = {}
+    for rule in egress_rules:
+        for peer in rule.get("to", []):
+            if "namespaceSelector" in peer:
+                target_ns = peer["namespaceSelector"]["matchLabels"][K8S_NAMESPACE_NAME_LABEL]
+                for port in rule.get("ports", []):
+                    by_ns.setdefault(target_ns, set()).add((port["protocol"], port["port"]))
+    return by_ns
+
+
+def _effective_egress_rules_for_pod(
+    policies: list[dict[str, Any]],
+    pod_labels: dict[str, str],
+) -> list[dict[str, Any]]:
+    matched: list[dict[str, Any]] = []
+    for policy in policies:
+        spec = policy["spec"]
+        if "Egress" not in spec.get("policyTypes", []):
+            continue
+        match_labels = spec["podSelector"].get("matchLabels", {})
+        if all(pod_labels.get(k) == v for k, v in match_labels.items()):
+            matched.extend(spec.get("egress", []))
+    return matched
+
+
+def _assert_public_https_egress_blocks_rfc1918(egress_rules: list[dict[str, Any]]) -> None:
+    https_rules = [rule for rule in egress_rules if any("ipBlock" in peer for peer in rule.get("to", []))]
+    assert len(https_rules) == 1
+    assert https_rules[0]["ports"] == [{"protocol": "TCP", "port": HTTPS_PORT}]
+    https_block = https_rules[0]["to"][0]["ipBlock"]
+    assert https_block["cidr"] == "0.0.0.0/0"
+    for rfc1918 in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
+        assert rfc1918 in https_block["except"]
 
 
 class _RecordingMocks(Mocks):
@@ -165,23 +221,36 @@ def test_control_plane_namespaces_labeled_and_default_denied() -> None:
         assert deny_spec["ingress"] == []
 
 
-def test_openbao_network_policy_blocks_iris_task_namespace() -> None:
+def test_openbao_network_policy_only_admits_the_iris_controller_from_the_spoke() -> None:
+    auth = load_iris_config("cw-us-east-02a").auth
+    assert auth is not None
+    broker = auth.storage_credentials_broker
+    assert broker is not None
+    assert broker.openbao_addr == OPENBAO_ACTIVE_SERVICE_URL
+
     policies = build_control_plane_network_policies()[OPENBAO_NAMESPACE]
     by_port = _allowed_ingress_sources_by_port(policies)
 
     assert by_port[OPENBAO_API_PORT] == {
+        "iris",
         "iris-hub",
         "finelog-hub",
         "loom",
         "grafana",
         "cert-manager",
+        "postgres",
+        "marina",
         "traefik",
         "openbao",
     }
     assert by_port[OPENBAO_RAFT_PORT] == {"openbao"}
     assert by_port[ACME_HTTP01_SOLVER_PORT] == {"traefik"}
-    assert "iris" not in by_port[OPENBAO_API_PORT]
-    assert "iris" not in by_port[OPENBAO_RAFT_PORT]
+    assert _ingress_peers_from_namespace(policies, "iris") == [
+        {
+            "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: "iris"}},
+            "podSelector": {"matchLabels": {"app": "iris-controller"}},
+        }
+    ]
 
 
 def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
@@ -189,14 +258,14 @@ def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
 
     iris_hub_sources = _allowed_ingress_sources_by_port(policies[IRIS_HUB_NAMESPACE])
     assert iris_hub_sources == {
-        IRIS_HUB_PORT: {"traefik", "loom", "iris-hub", "grafana"},
+        IRIS_HUB_PORT: {"traefik", "loom", "iris-hub", "marina"},
         ACME_HTTP01_SOLVER_PORT: {"traefik"},
     }
     assert "iris" not in iris_hub_sources[IRIS_HUB_PORT]
 
     finelog_hub_sources = _allowed_ingress_sources_by_port(policies[FINELOG_HUB_NAMESPACE])
     assert finelog_hub_sources == {
-        FINELOG_HUB_PORT: {"traefik", "iris-hub", "finelog-hub", "grafana"},
+        FINELOG_HUB_PORT: {"traefik", "iris-hub", "finelog-hub", "grafana", "marina"},
         ACME_HTTP01_SOLVER_PORT: {"traefik"},
     }
     assert "iris" not in finelog_hub_sources[FINELOG_HUB_PORT]
@@ -213,29 +282,103 @@ def test_iris_hub_and_finelog_hub_network_policies_scope_ingress() -> None:
     }
     assert "iris" not in grafana_sources[GRAFANA_PORT]
 
-    grafana_egress = next(p for p in grafana_policies if p["metadata"]["name"] == "grafana-allow-egress")
-    egress_rules = grafana_egress["spec"]["egress"]
-    ns_egress_ports: dict[str, set[tuple[str, int]]] = {}
-    for rule in egress_rules:
-        for peer in rule.get("to", []):
-            if "namespaceSelector" in peer:
-                target_ns = peer["namespaceSelector"]["matchLabels"][K8S_NAMESPACE_NAME_LABEL]
-                for port in rule.get("ports", []):
-                    ns_egress_ports.setdefault(target_ns, set()).add((port["protocol"], port["port"]))
+    # Cilium joins allow rules, so a Grafana egress rule here would cancel the DNS-name
+    # and FQDN filters of the CiliumNetworkPolicy in infra/grafana/k8s/cw-us-east-02a.yaml.
+    assert not any(policy["spec"].get("egress") for policy in grafana_policies)
 
-    assert ns_egress_ports["kube-system"] == {("UDP", DNS_PORT), ("TCP", DNS_PORT)}
-    assert ns_egress_ports[OPENBAO_NAMESPACE] == {("TCP", OPENBAO_API_PORT)}
-    assert ns_egress_ports[IRIS_HUB_NAMESPACE] == {("TCP", IRIS_HUB_PORT)}
-    assert ns_egress_ports[FINELOG_HUB_NAMESPACE] == {("TCP", FINELOG_HUB_PORT)}
-    assert "iris" not in ns_egress_ports
 
-    https_rules = [rule for rule in egress_rules if any("ipBlock" in peer for peer in rule.get("to", []))]
-    assert len(https_rules) == 1
-    assert https_rules[0]["ports"] == [{"protocol": "TCP", "port": HTTPS_PORT}]
-    https_block = https_rules[0]["to"][0]["ipBlock"]
-    assert https_block["cidr"] == "0.0.0.0/0"
-    for rfc1918 in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
-        assert rfc1918 in https_block["except"]
+def test_postgres_and_marina_network_policies_enforce_isolation() -> None:
+    policies = build_control_plane_network_policies()
+
+    pg_policies = policies[POSTGRES_NAMESPACE]
+    pg_deny = next(p for p in pg_policies if p["metadata"]["name"] == "postgres-default-deny")
+    assert set(pg_deny["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+    assert pg_deny["spec"]["egress"] == []
+    assert not any(p["metadata"]["name"].endswith("-allow-acme-http01-solver") for p in pg_policies)
+
+    pg_ingress = _allowed_ingress_sources_by_port(pg_policies)
+    assert pg_ingress[POSTGRES_PORT] == {MARINA_NAMESPACE, GRAFANA_NAMESPACE, POSTGRES_NAMESPACE}
+    assert LOOM_NAMESPACE not in pg_ingress[POSTGRES_PORT]
+    assert "iris" not in pg_ingress[POSTGRES_PORT]
+    assert "traefik" not in pg_ingress[POSTGRES_PORT]
+
+    webhook_policy = next(p for p in pg_policies if p["metadata"]["name"] == "postgres-allow-cnpg-webhook")
+    assert webhook_policy["spec"]["podSelector"] == {"matchLabels": {"app.kubernetes.io/name": "cloudnative-pg"}}
+    assert webhook_policy["spec"]["ingress"] == [{"ports": [{"protocol": "TCP", "port": CNPG_WEBHOOK_PORT}]}]
+
+    pg_egress = next(p for p in pg_policies if p["metadata"]["name"] == "postgres-allow-egress")["spec"]["egress"]
+    assert {"to": [{"podSelector": {}}]} in pg_egress
+    assert {"ports": [{"protocol": "TCP", "port": K8S_API_PORT}]} in pg_egress
+
+    pg_ns_egress = _allowed_egress_ports_by_namespace(pg_egress)
+    assert pg_ns_egress["kube-system"] == {("UDP", DNS_PORT), ("TCP", DNS_PORT)}
+    assert pg_ns_egress[OPENBAO_NAMESPACE] == {("TCP", OPENBAO_API_PORT)}
+    assert "iris" not in pg_ns_egress
+    _assert_public_https_egress_blocks_rfc1918(pg_egress)
+
+    marina_policies = policies[MARINA_NAMESPACE]
+    marina_deny = next(p for p in marina_policies if p["metadata"]["name"] == "marina-default-deny")
+    assert set(marina_deny["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+    assert marina_deny["spec"]["egress"] == []
+
+    marina_ingress = _allowed_ingress_sources_by_port(marina_policies)
+    assert marina_ingress == {
+        MARINA_PORT: {"traefik", LOOM_NAMESPACE, IRIS_HUB_NAMESPACE},
+        ACME_HTTP01_SOLVER_PORT: {"traefik"},
+    }
+    assert "iris" not in marina_ingress[MARINA_PORT]
+
+    marina_web_egress = _effective_egress_rules_for_pod(marina_policies, {"app": MARINA_WEB_APP})
+    marina_web_ns = _allowed_egress_ports_by_namespace(marina_web_egress)
+    assert marina_web_ns == {
+        "kube-system": {("UDP", DNS_PORT), ("TCP", DNS_PORT)},
+        POSTGRES_NAMESPACE: {("TCP", POSTGRES_PORT)},
+        OPENBAO_NAMESPACE: {("TCP", OPENBAO_API_PORT)},
+        IRIS_HUB_NAMESPACE: {("TCP", IRIS_HUB_PORT)},
+        FINELOG_HUB_NAMESPACE: {("TCP", FINELOG_HUB_PORT)},
+    }
+    _assert_public_https_egress_blocks_rfc1918(marina_web_egress)
+
+    marina_hourly_egress = _effective_egress_rules_for_pod(marina_policies, {"app": MARINA_HOURLY_APP})
+    marina_hourly_ns = _allowed_egress_ports_by_namespace(marina_hourly_egress)
+    assert marina_hourly_ns == {
+        "kube-system": {("UDP", DNS_PORT), ("TCP", DNS_PORT)},
+        POSTGRES_NAMESPACE: {("TCP", POSTGRES_PORT)},
+        OPENBAO_NAMESPACE: {("TCP", OPENBAO_API_PORT)},
+        FINELOG_HUB_NAMESPACE: {("TCP", FINELOG_HUB_PORT)},
+    }
+    assert IRIS_HUB_NAMESPACE not in marina_hourly_ns
+    _assert_public_https_egress_blocks_rfc1918(marina_hourly_egress)
+
+    # Unauthenticated public applets never reach iris-hub or finelog-hub.
+    public_applets_egress = _effective_egress_rules_for_pod(marina_policies, {"app": MARINA_PUBLIC_APPLETS_APP})
+    public_applets_ns = _allowed_egress_ports_by_namespace(public_applets_egress)
+    assert public_applets_ns == {
+        "kube-system": {("UDP", DNS_PORT), ("TCP", DNS_PORT)},
+        POSTGRES_NAMESPACE: {("TCP", POSTGRES_PORT)},
+        OPENBAO_NAMESPACE: {("TCP", OPENBAO_API_PORT)},
+    }
+    assert IRIS_HUB_NAMESPACE not in public_applets_ns
+    assert FINELOG_HUB_NAMESPACE not in public_applets_ns
+    _assert_public_https_egress_blocks_rfc1918(public_applets_egress)
+
+    # Hub ingress rules also restrict marina peers by pod label (defense-in-depth).
+    assert _ingress_peers_from_namespace(policies[IRIS_HUB_NAMESPACE], MARINA_NAMESPACE) == [
+        {
+            "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: MARINA_NAMESPACE}},
+            "podSelector": {"matchLabels": {"app": MARINA_WEB_APP}},
+        }
+    ]
+    assert _ingress_peers_from_namespace(policies[FINELOG_HUB_NAMESPACE], MARINA_NAMESPACE) == [
+        {
+            "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: MARINA_NAMESPACE}},
+            "podSelector": {"matchLabels": {"app": MARINA_WEB_APP}},
+        },
+        {
+            "namespaceSelector": {"matchLabels": {K8S_NAMESPACE_NAME_LABEL: MARINA_NAMESPACE}},
+            "podSelector": {"matchLabels": {"app": MARINA_HOURLY_APP}},
+        },
+    ]
 
 
 def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egress() -> None:
@@ -252,6 +395,8 @@ def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egres
     }
 
     for ns, ns_policies in build_control_plane_network_policies().items():
+        if ns == POSTGRES_NAMESPACE:
+            continue
         acme_policy = next(p for p in ns_policies if p["metadata"]["name"] == f"{ns}-allow-acme-http01-solver")
         assert acme_policy["spec"]["podSelector"] == {"matchLabels": {"acme.cert-manager.io/http01-solver": "true"}}
 
@@ -264,16 +409,10 @@ def test_loom_network_policy_restricts_ingress_and_blocks_rfc1918_and_iris_egres
     for rfc1918 in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
         assert rfc1918 in ip_blocks[0]["except"]
 
-    ns_egress_ports: dict[str, set[tuple[str, int]]] = {}
-    for rule in egress_rules:
-        for peer in rule.get("to", []):
-            if "namespaceSelector" in peer:
-                target_ns = peer["namespaceSelector"]["matchLabels"][K8S_NAMESPACE_NAME_LABEL]
-                for port in rule.get("ports", []):
-                    ns_egress_ports.setdefault(target_ns, set()).add((port["protocol"], port["port"]))
-
+    ns_egress_ports = _allowed_egress_ports_by_namespace(egress_rules)
     assert ns_egress_ports["kube-system"] == {("UDP", DNS_PORT), ("TCP", DNS_PORT)}
     assert ns_egress_ports[OPENBAO_NAMESPACE] == {("TCP", OPENBAO_API_PORT)}
+    assert POSTGRES_NAMESPACE not in ns_egress_ports
     assert "iris" not in ns_egress_ports
 
 
@@ -419,6 +558,19 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
         ("PUT", "/v1/auth/token/renew-self"),
         ("POST", "/v1/auth/token/revoke-self"),
         ("GET", "/v1/identity/oidc/token/cw-human"),
+        ("POST", "/v1/auth/iris-jwt-cw-us-east-02a/login"),
+        ("POST", "/v1/auth/iris-jwt-cw-rno2a/login"),
+        ("PUT", "/v1/auth/iris-jwt-cw-us-east-08a/login"),
+        ("GET", "/v1/secret/data/tasks/users/alice@openathena.ai/hf"),
+        ("POST", "/v1/secret/data/tasks/users/alice@openathena.ai/hf"),
+        ("PUT", "/v1/secret/data/tasks/users/alice@openathena.ai/hf"),
+        ("DELETE", "/v1/secret/data/tasks/users/alice@openathena.ai/hf"),
+        ("GET", "/v1/secret/metadata/tasks/users/alice@openathena.ai/hf"),
+        ("POST", "/v1/secret/metadata/tasks/users/alice@openathena.ai/hf"),
+        ("DELETE", "/v1/secret/metadata/tasks/users/alice@openathena.ai/hf"),
+        ("GET", "/v1/secret/data/tasks/teams/research/wandb"),
+        ("GET", "/v1/sys/internal/ui/mounts/secret/tasks/users/alice@openathena.ai/hf"),
+        ("GET", "/v1/sys/internal/ui/mounts/secret/tasks/teams/research/wandb"),
     ):
         assert _eval_ingress_route(
             api_route, host="openbao.oa.dev", method=method, path=path, from_cw_spoke=False
@@ -460,7 +612,19 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
         ("GET", "/v1/auth/oidc/role/operator"),
         ("POST", "/v1/auth/k8s-cw-rno2a/config"),
         ("GET", "/v1/auth/k8s-cw-rno2a/login"),
+        ("POST", "/v1/auth/iris-jwt-cw-rno2a/config"),
+        ("GET", "/v1/auth/iris-jwt-cw-rno2a/login"),
         ("POST", "/v1/auth/token/create"),
+        ("POST", "/v1/auth/token/create/iris-task"),
+        ("GET", "/v1/cubbyhole/foo"),
+        ("POST", "/v1/cubbyhole/foo"),
+        ("POST", "/v1/transit/encrypt/iris-spoke-cw-rno2a-job-tokens"),
+        ("POST", "/v1/transit/decrypt/iris-spoke-cw-rno2a-job-tokens"),
+        ("POST", "/v1/secret/data/tasks/teams/research/wandb"),
+        ("PUT", "/v1/secret/data/tasks/teams/research/wandb"),
+        ("DELETE", "/v1/secret/data/tasks/teams/research/wandb"),
+        ("LIST", "/v1/secret/metadata/tasks/users/alice@openathena.ai/"),
+        ("LIST", "/v1/secret/metadata/tasks/teams/research/"),
         ("GET", "/v1/identity/oidc/key/coreweave"),
         ("GET", "/v1/identity/oidc/token/cw-iris-hub"),
         ("GET", "/v1/identity/oidc/token/cw-finelog-hub"),
@@ -483,8 +647,11 @@ def test_openbao_ingress_vso_and_backup_cronjob_contracts() -> None:
     vso_values = build_vso_helm_values()
     assert vso_values["controller"]["nodeSelector"] == {CONTROL_PLANE_LABEL_KEY: CONTROL_PLANE_LABEL_VALUE}
     assert vso_values["defaultVaultConnection"]["enabled"] is False
-    assert GRAFANA_NAMESPACE in vso_values["defaultAuthMethod"]["allowedNamespaces"]
-    assert CERT_MANAGER_NAMESPACE in vso_values["defaultAuthMethod"]["allowedNamespaces"]
+    allowed_namespaces = vso_values["defaultAuthMethod"]["allowedNamespaces"]
+    assert GRAFANA_NAMESPACE in allowed_namespaces
+    assert CERT_MANAGER_NAMESPACE in allowed_namespaces
+    assert POSTGRES_NAMESPACE in allowed_namespaces
+    assert MARINA_NAMESPACE in allowed_namespaces
 
     vault_conn = build_default_vault_connection_manifest()
     assert vault_conn["apiVersion"] == "secrets.hashicorp.com/v1beta1"
@@ -576,7 +743,7 @@ def test_cloudflare_access_gating_and_policy_isolation(
         assert set(apps.keys()) == {IRIS_PUBLIC_HOST, GRAFANA_PUBLIC_HOST}
 
         # Iris permits openathena.ai + explicit email + 1 non-identity service token (iris-grafana).
-        assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "8h"
+        assert apps[IRIS_PUBLIC_HOST]["sessionDuration"] == "24h"
         iris_policies = {p["name"]: p for p in apps[IRIS_PUBLIC_HOST]["policies"]}
         assert iris_policies["Iris Service Tokens"]["decision"] == "non_identity"
         assert len(iris_policies["Iris Service Tokens"]["includes"]) == 1

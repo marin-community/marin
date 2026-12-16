@@ -761,38 +761,78 @@ def render_spec(spec: Spec) -> str:
     return tomli_w.dumps(table)
 
 
-JUDGE_EXTRA_BODY_KEYS = frozenset({"provider"})
+JUDGE_REASONING_EFFORT_KEY = "reasoning_effort"
+JUDGE_EXTRA_BODY_KEYS = frozenset({"provider", JUDGE_REASONING_EFFORT_KEY})
 JUDGE_PROVIDER_KEYS = frozenset({"only", "allow_fallbacks"})
 
 
 def validate_judge_extra_body(extra_body: Mapping[str, Any]) -> dict[str, Any]:
-    """Allow only recognized judge request-body overrides (currently OpenRouter ``provider`` routing)."""
+    """Allow only recognized judge request-body overrides (OpenRouter ``provider`` routing and ``reasoning_effort``)."""
     if not isinstance(extra_body, Mapping):
         raise ValueError("judge extra_body must be a JSON object")
     unknown = sorted(set(extra_body) - JUDGE_EXTRA_BODY_KEYS)
     if unknown:
         raise ValueError(f"unsupported judge extra_body fields: {unknown}")
-    if "provider" not in extra_body:
-        return {}
-    provider = extra_body["provider"]
-    if not isinstance(provider, Mapping):
-        raise ValueError("judge extra_body.provider must be a JSON object")
-    unknown_provider = sorted(set(provider) - JUDGE_PROVIDER_KEYS)
-    if unknown_provider:
-        raise ValueError(f"unsupported judge extra_body.provider fields: {unknown_provider}")
-    normalized_provider: dict[str, Any] = {}
-    if "only" in provider:
-        only = provider["only"]
-        if (
-            not isinstance(only, list | tuple)
-            or not only
-            or any(not isinstance(item, str) or not item.strip() for item in only)
-        ):
-            raise ValueError("judge extra_body.provider.only must be a nonempty list of strings")
-        normalized_provider["only"] = list(only)
-    if "allow_fallbacks" in provider:
-        allow_fallbacks = provider["allow_fallbacks"]
-        if not isinstance(allow_fallbacks, bool):
-            raise ValueError("judge extra_body.provider.allow_fallbacks must be a boolean")
-        normalized_provider["allow_fallbacks"] = allow_fallbacks
-    return {"provider": normalized_provider} if normalized_provider else {}
+    normalized: dict[str, Any] = {}
+    if "provider" in extra_body:
+        provider = extra_body["provider"]
+        if not isinstance(provider, Mapping):
+            raise ValueError("judge extra_body.provider must be a JSON object")
+        unknown_provider = sorted(set(provider) - JUDGE_PROVIDER_KEYS)
+        if unknown_provider:
+            raise ValueError(f"unsupported judge extra_body.provider fields: {unknown_provider}")
+        normalized_provider: dict[str, Any] = {}
+        if "only" in provider:
+            only = provider["only"]
+            if (
+                not isinstance(only, list | tuple)
+                or not only
+                or any(not isinstance(item, str) or not item.strip() for item in only)
+            ):
+                raise ValueError("judge extra_body.provider.only must be a nonempty list of strings")
+            normalized_provider["only"] = list(only)
+        if "allow_fallbacks" in provider:
+            allow_fallbacks = provider["allow_fallbacks"]
+            if not isinstance(allow_fallbacks, bool):
+                raise ValueError("judge extra_body.provider.allow_fallbacks must be a boolean")
+            normalized_provider["allow_fallbacks"] = allow_fallbacks
+        if normalized_provider:
+            normalized["provider"] = normalized_provider
+    if JUDGE_REASONING_EFFORT_KEY in extra_body:
+        reasoning_effort = extra_body[JUDGE_REASONING_EFFORT_KEY]
+        if not isinstance(reasoning_effort, str) or not reasoning_effort.strip():
+            raise ValueError("judge extra_body.reasoning_effort must be a nonempty string")
+        normalized[JUDGE_REASONING_EFFORT_KEY] = reasoning_effort.strip()
+    return normalized
+
+
+def split_judge_reasoning_effort(extra_body: Mapping[str, Any], default_effort: str = "") -> tuple[str, dict[str, Any]]:
+    """Return ``(effective_reasoning_effort, remaining_extra_body)`` with the override extracted."""
+    remaining = dict(extra_body)
+    effort = remaining.pop(JUDGE_REASONING_EFFORT_KEY, default_effort)
+    return effort, remaining
+
+
+def apply_judge_extra_body(payload: Mapping[str, Any], extra_body: Mapping[str, Any], *, api: str) -> dict[str, Any]:
+    """Apply validated judge ``extra_body`` overrides onto a Chat Completions or Responses JSON body."""
+    if api not in {"chat_completions", "responses"}:
+        raise ValueError(f"unsupported judge api: {api!r}")
+    merged = dict(payload)
+    reasoning_effort, overrides = split_judge_reasoning_effort(extra_body)
+    merged.update(overrides)
+    if reasoning_effort:
+        existing = merged.get("reasoning")
+        if api == "responses":
+            reasoning = {k: v for k, v in existing.items() if k != "max_tokens"} if isinstance(existing, Mapping) else {}
+            reasoning["effort"] = reasoning_effort
+            merged["reasoning"] = reasoning
+            merged.pop(JUDGE_REASONING_EFFORT_KEY, None)
+        else:
+            merged[JUDGE_REASONING_EFFORT_KEY] = reasoning_effort
+            if isinstance(existing, Mapping):
+                remaining_reasoning = {k: v for k, v in existing.items() if k not in {"effort", "max_tokens"}}
+                if remaining_reasoning:
+                    merged["reasoning"] = remaining_reasoning
+                else:
+                    merged.pop("reasoning", None)
+    return merged

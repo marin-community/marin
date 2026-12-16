@@ -20,7 +20,17 @@ from time import monotonic
 from typing import cast
 
 import click
-from finestore.rl.rl_progress import Change, Comparison, ComparisonRole, Effect, Invariant, Verdict, completed_controls
+from finestore.rl.rl_progress import (
+    CONTROL_COUNT,
+    Change,
+    Comparison,
+    ComparisonRole,
+    Effect,
+    Invariant,
+    Verdict,
+    completed_controls,
+    config_values,
+)
 from finestore.rl.run_records import AttemptRecord, RunIndexIdentity, attempt_evidence_digest
 from marin.execution.artifact import Artifact, read_artifact
 from marin.execution.fingerprint import canonical_json, fingerprint_hash
@@ -66,12 +76,12 @@ from experiments.post_training.rl_presets import ModelPresets
 from experiments.post_training.rl_scoring import AAII_WEIGHTS
 
 GATE_REVISION = "2026.11.25"
-CONTROL_COUNT = 5
 GATE_REPORT_FILENAME = "gate_report.json"
 GATE_MARKDOWN_FILENAME = "gate_report.md"
 _NATIVE_PREPARATION_TIMEOUT = 300
 _NATIVE_CONFIG_MODULE = "cloud.iris.config_cli"
 _NATIVE_ERROR = "native configuration cannot be composed"
+_MODEL_STAGING = "<model-staging>"
 
 logger = logging.getLogger(__name__)
 
@@ -490,17 +500,6 @@ def _render_markdown(report: GateReport) -> str:
     return "\n".join([*lines, "", "## Gaps", "", *[f"- {gap}" for gap in report.gaps], ""])
 
 
-def _config_values(value, prefix: str = "") -> dict[str, object]:
-    if isinstance(value, (dict, list)) and value:
-        items = value.items() if isinstance(value, dict) else enumerate(value)
-        return {
-            path: leaf
-            for key, child in items
-            for path, leaf in _config_values(child, f"{prefix}.{key}".lstrip(".")).items()
-        }
-    return {prefix: value}
-
-
 def _normalize_model_bindings(config: dict, recorded: RecordedLaunch) -> None:
     aliases = [recorded.model_uri, recorded.model_local_path]
     model_metadata = model_metadata_relative_path(recorded.model_uri, recorded.model_identity)
@@ -511,14 +510,14 @@ def _normalize_model_bindings(config: dict, recorded: RecordedLaunch) -> None:
         if tokenizer_uri
         else model_metadata
     )
-    model_staging = "<model-staging>"
-    model["local_path"] = model_staging
+    model["local_path"] = _MODEL_STAGING
     for path, metadata in (
         ("skyrl.trainer.policy.model.path", model_metadata),
         ("skyrl.trainer.ref.model.path", model_metadata),
         ("skyrl.trainer.policy.model.tokenizer_path", tokenizer_metadata),
         ("skyrl.trainer.ref.model.tokenizer_path", tokenizer_metadata),
         ("skyrl.generator.model_name", None),
+        # Archived control launches still carry the retired trajectory_retention section.
         ("skyrl.generator.trajectory_retention.model_path", None),
     ):
         value = get_path(config, path)
@@ -538,11 +537,13 @@ def _normalize_model_bindings(config: dict, recorded: RecordedLaunch) -> None:
                 raise InvalidComparison(f"native tokenizer revision differs from the staged tokenizer: {revision_path}")
             # Staging resolves the revision into the path, so the worker no longer needs it.
             set_path(config, revision_path, recorded.model_identity)
-        set_path(config, path, model_staging)
+        set_path(config, path, _MODEL_STAGING)
 
 
-def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -> dict:
-    """Normalize native configuration and resolve its runtime aliases for comparison."""
+def comparison_document(
+    launch: dict, recorded: RecordedLaunch | None = None, *, expected_launch: dict | None = None
+) -> dict:
+    """Return the effective settings used for preset fingerprints and comparisons."""
     recorded = recorded or RecordedLaunch.from_document(launch, attempt=launch["run"]["attempt_id"])
     config = deepcopy(launch)
     config["run"].pop("index", None)
@@ -615,9 +616,14 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
                 )
 
     _normalize_model_bindings(config, recorded)
+    # Keep the comparison keys used to index completed controls after removing these runtime fields.
+    generator = config["skyrl"]["generator"]
+    generator.setdefault("model_name", _MODEL_STAGING)
+    generator.setdefault("remote_inference_engine_urls", ["127.0.0.1:8001"])
+    generator.setdefault("override_existing_update_group", "auto")
     replace_alias(
         "skyrl.generator.engine_init_kwargs.served_model_name",
-        [uri.rstrip("/").rsplit("/", 1)[-1] for uri in (recorded.model_uri, recorded.model_local_path)],
+        [MISSING, *(uri.rstrip("/").rsplit("/", 1)[-1] for uri in (recorded.model_uri, recorded.model_local_path))],
         "<served-model-name>",
     )
     for field in ("checkpoint_root", "export_root", "attempts_root", "resolved_config_uri", "terminal_manifest_uri"):
@@ -627,6 +633,7 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
         ("skyrl.trainer.export_path", "export_root", ""),
         ("ray.rendezvous_dir", "attempts_root", "rendezvous"),
         ("ray.log_dir", "attempts_root", "ray-logs"),
+        # Archived control launches still carry the retired trajectory_retention section.
         ("skyrl.generator.trajectory_retention.output_path", "attempts_root", "trajectories"),
     ]
     if "trace_jobs_root" in launch["artifacts"]:
@@ -657,6 +664,9 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
     runtime = config["skyrl"].get("runtime", {})
     for field in ("run_id", "model", "attempt_id", "coordinator_iris_job_id", "iris_job_id", "run_index"):
         runtime.pop(field, None)
+    # Staging records these archive references from the authored data and model bindings.
+    runtime.pop("input_artifacts", None)
+    runtime.pop("tokenizer_source", None)
     if checkpoint := inputs.get("starting_checkpoint"):
         for field, identity in (
             ("model_source_identity", inputs["model"]["identity"]),
@@ -675,6 +685,9 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
         if "hf_hub_private" in export and not export.get("hf_hub_repo_id"):
             # Without an upload destination, compare visibility using the stored controls' False default.
             export["hf_hub_private"] = False
+    if expected_launch is not None:
+        _normalize_draft_mirror(config, expected_launch)
+    config["iris"].pop("priority", None)
     return config
 
 
@@ -705,19 +718,9 @@ def _normalize_draft_mirror(config: dict, expected_launch: dict | None = None) -
         del mirrors[index]
 
 
-def _gate_config(
-    launch: dict, recorded: RecordedLaunch | None = None, *, expected_launch: dict | None = None
-) -> dict[str, object]:
-    config = _comparison_document(launch, recorded)
-    if expected_launch is not None:
-        _normalize_draft_mirror(config, expected_launch)
-    config["iris"].pop("priority", None)
-    return _config_values(config)
-
-
 def config_version(launch: dict, recorded: RecordedLaunch | None = None) -> str:
     """Fingerprint the effective launch configuration used by the gate."""
-    return fingerprint_hash(canonical_json(_gate_config(launch, recorded)))
+    return fingerprint_hash(canonical_json(config_values(comparison_document(launch, recorded))))
 
 
 def preset_launch_yaml(
@@ -962,12 +965,14 @@ def _write_gate(
         current_config, expected_config = _compose_plans(
             preset, (RunInputs(preset_name=preset.name), inputs), model=resolved_model
         )
-        current, expected = _gate_config(current_config), _gate_config(expected_config)
+        current, expected = (config_values(comparison_document(config)) for config in (current_config, expected_config))
         changed = _changed_config_keys(current, expected)
         explicit = _setting_keys(inputs, set(current) | set(expected))
         metadata = metadata.model_copy(update={"config_changes": tuple(sorted(changed | explicit))})
         for candidate in runs:
-            observed = _gate_config(candidate.config, candidate.recorded, expected_launch=expected_config)
+            observed = config_values(
+                comparison_document(candidate.config, candidate.recorded, expected_launch=expected_config)
+            )
             differences = _changed_config_keys(observed, expected)
             if differences:
                 raise InvalidComparison(

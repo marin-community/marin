@@ -29,11 +29,11 @@ from uuid import uuid4
 from pydantic import BaseModel
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HTTP_SERVICE_CAPABILITIES, forward_http_posts
-from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result
+from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result, finish_setup
 from shellbox.requirements import apply_machine_requirements, resource_capabilities
 from shellbox.users import setup_user, with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, EXTRA_BODY_ENV, MODEL_ENV, JudgeConnection
-from verifyit.spec import Spec, render_spec
+from verifyit.spec import Spec, apply_judge_extra_body, render_spec
 
 from taskcompendium.grading import answer_submission, gradeable_empty_text, parse_grade_result, terminal_grade
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
@@ -80,7 +80,14 @@ JUDGE_SPEC_PATH = "/tests/judge.toml"
 JUDGE_RELAY_PORT = 8790
 JUDGE_RELAY_URL = f"http://127.0.0.1:{JUDGE_RELAY_PORT}/v1"
 JUDGE_RELAY_KEY = "machine-local-judge-relay"
-JUDGE_RELAY_ROUTES = MappingProxyType({"/v1/chat/completions": "/chat/completions", "/v1/responses": "/responses"})
+_JUDGE_RELAY_ENDPOINTS = MappingProxyType(
+    {
+        "/v1/chat/completions": ("/chat/completions", "chat_completions"),
+        "/v1/responses": ("/responses", "responses"),
+    }
+)
+JUDGE_RELAY_ROUTES = MappingProxyType({path: target for path, (target, _) in _JUDGE_RELAY_ENDPOINTS.items()})
+_JUDGE_RELAY_APIS = MappingProxyType({path: api for path, (_, api) in _JUDGE_RELAY_ENDPOINTS.items()})
 STATE_PATH = "/app/state.json"
 STAGING_ARCHIVE = "/tmp/taskcompendium-grading.tar"
 DIAGNOSTIC_OUTPUT_BYTES = 16_384
@@ -661,6 +668,11 @@ def _grading_env(
 def _relay_script_judge(
     machine: Machine, connection: JudgeConnection, request_timeout: float
 ) -> AbstractAsyncContextManager[None]:
+    rewrite = (
+        (lambda path, payload: apply_judge_extra_body(payload, connection.extra_body, api=_JUDGE_RELAY_APIS[path]))
+        if connection.extra_body
+        else None
+    )
     return forward_http_posts(
         machine,
         port=JUDGE_RELAY_PORT,
@@ -668,7 +680,7 @@ def _relay_script_judge(
         routes=JUDGE_RELAY_ROUTES,
         headers={"Authorization": f"Bearer {connection.api_key}", "Content-Type": "application/json"},
         timeout=request_timeout,
-        extra_body=connection.extra_body,
+        rewrite_body=rewrite,
     )
 
 
@@ -894,6 +906,8 @@ async def _grade_on(
         )
     for command in setup_commands(environment, request, timeout=preparation_timeout, env=env):
         await _run_checked(machine, command, "Grading environment setup failed")
+    # A task whose network is only for setup grades offline, before any captured agent file arrives.
+    await finish_setup(machine, request)
     # Setup provisions the declared environment; candidate files must replace its initial fixtures afterward.
     await _install_grading_archive(machine, submission_archive, preparation_timeout, user)
     await _prepare_reward_files(machine, grading, preparation_timeout)

@@ -38,4 +38,7 @@ serve:
 agent:
   agent_kwargs:
     thinking_format: chat-template
-    extra_body: '{"chat_template_kwargs":{"enable_thinking":true}}'
+    # DeepSeek's encoding preserves thinking whenever tools are declared; disable drop_thinking in agent
+    # harnesses (such as Terminus, which sends no tool schemas) so multi-turn agent reasoning stays intact.
+    extra_body: '{"chat_template_kwargs":{"enable_thinking":true,"drop_thinking":false}}'
+    interleaved_thinking: true
