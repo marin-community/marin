@@ -52,6 +52,12 @@
       "rows": 768,
       "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/2026.12.15.7744635/drops.parquet",
       "version": "2026.12.15.7744635"
+    },
+    {
+      "format": "task_spec",
+      "rows": 2,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-taskforge/2026.12.16.1/drops.parquet",
+      "version": "2026.12.16.1"
     }
   ],
   "family_limits": {
@@ -62,7 +68,7 @@
     "reasoning_gym": 1838,
     "stem_mcqa_rima": 1955,
     "swe_rebench": 7143,
-    "taskforge": 3705
+    "taskforge": 3703
   },
   "held_out_sets": [
     "eval-lite"

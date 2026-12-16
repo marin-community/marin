@@ -106,7 +106,8 @@ grader template that requires doubled braces. Both recipes also exclude 2,695 Po
 cannot check the requested answer: proofs, wrong or partial reference answers, text answers graded as
 math, and text with no single answer, a contradiction, or a leftover instruction. They also exclude
 768 CalibForge tasks that need the network after setup: graders that install dependencies when they
-run, and prompts that require downloads or tools that setup does not provide.
+run, and prompts that require downloads or tools that setup does not provide. They also exclude 2
+Taskforge tasks whose prompt disagrees with the verifier or names a file that is not staged there.
 
 The Megatron learner projects logits in 1,024-token chunks. CalibForge uses `DAYTONA_RL_API_KEY` and
 limits turns to 45 minutes within a 60-minute attempt. Plan a fresh three-rack pilot for five updates
