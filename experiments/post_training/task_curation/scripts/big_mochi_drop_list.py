@@ -10,13 +10,14 @@ sets exclude every task in it. Version folders are immutable.
 import argparse
 import io
 import json
-import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from rigging.filesystem.storage_path import StoragePath
+from rigging.provenance import git_output
 
 DROPS_FILENAME = "drops.parquet"
 MANIFEST_FILENAME = "manifest.json"
@@ -43,11 +44,8 @@ def recorded_commit(explicit: str | None) -> str:
     """
     if explicit:
         return explicit
-    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True)
-    head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, cwd=top.stdout.strip()
-    )
-    return head.stdout.strip()
+    top = Path(git_output(["rev-parse", "--show-toplevel"], None))
+    return git_output(["rev-parse", "HEAD"], top)
 
 
 def write_version(root: StoragePath, version: str, table: pa.Table, manifest: dict) -> None:

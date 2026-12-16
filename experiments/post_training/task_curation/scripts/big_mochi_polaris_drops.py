@@ -41,6 +41,7 @@ from experiments.post_training.task_curation.scripts.big_mochi_drop_list import 
 )
 from experiments.post_training.task_curation.selection import TASK_SPEC_COLUMN
 
+RELEASE_ID_COLUMN = "id"
 DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3"
 STEM_MCQA_DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-stem-mcqa-v4"
 POLARIS_RELEASE = (

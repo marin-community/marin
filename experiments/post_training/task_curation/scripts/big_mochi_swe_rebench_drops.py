@@ -31,13 +31,13 @@ from experiments.post_training.task_curation.scripts.big_mochi_drop_list import 
     publish,
     task_id,
 )
-from experiments.post_training.task_curation.selection import TASK_SPEC_COLUMN
+from experiments.post_training.task_curation.selection import TASK_JSON_COLUMN, TASK_SPEC_COLUMN
 
 DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-swe-rebench-v1"
 SEALED_TASKS = (
     "s3://marin-us-east-02a/marin/swe-rebench-v2-1-repaired-release-20261211-v1/2026.12.11.3/final/part-00000.parquet"
 )
-SEALED_TASK_SPEC_COLUMN = "task_json"
+SEALED_TASK_SPEC_COLUMN = TASK_JSON_COLUMN
 AUDIT = (
     "Big Mochi never-solved audit, swe-rebench-zero lane (2026-12-16): the task's own reference "
     "solution run through the training grading path"

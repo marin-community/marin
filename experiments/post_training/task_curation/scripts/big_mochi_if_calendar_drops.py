@@ -25,14 +25,14 @@ from experiments.post_training.task_curation.scripts.big_mochi_drop_list import 
     add_publication_arguments,
     publish,
 )
-from experiments.post_training.task_curation.selection import TASK_SPEC_COLUMN
+from experiments.post_training.task_curation.selection import TASK_JSON_COLUMN, TASK_SPEC_COLUMN
 
 DROPS_ROOT = "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-if_calendar"
 SOURCE_ROOT = "s3://marin-us-east-02a/marin/data/rl/tasktrove-if_calendar-3f4ff05324635a13/2026.10.12.1"
 SOURCE_ROW_PREFIX = "laion__nemotron-gym-instruction-following-calendar-v3/tasks.parquet:"
 BUILDER = "experiments/post_training/task_curation/scripts/big_mochi_if_calendar_drops.py"
 AUDIT = "if_calendar review, 2026-12-16"
-COLUMNS = ("task_id", "task_json", "source_row")
+COLUMNS = ("task_id", TASK_JSON_COLUMN, "source_row")
 
 
 CALENDAR_DROPS = (
