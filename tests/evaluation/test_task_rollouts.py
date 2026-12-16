@@ -19,7 +19,6 @@ from types import SimpleNamespace
 import httpx
 import openai
 import pytest
-from daytona import DaytonaError
 from evalrecords.records import (
     CuratedRef,
     CuratedSettings,
@@ -66,7 +65,6 @@ from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import LikelihoodScore, VllmLikelihood
 from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
 from rolloutengine.test_support import machine_runtime
-from shellbox.backends.daytona.errors import machine_errors
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
@@ -2491,6 +2489,9 @@ def convert_machine_graded_episode_row(row: RawRow, context: ConversionContext):
 async def test_final_pass_uses_daytona_provider_evidence_for_grading_failure(
     tmp_path, run_config, status_code, provider_operation
 ):
+    daytona = pytest.importorskip("daytona")
+    daytona_errors = pytest.importorskip("shellbox.backends.daytona.errors")
+
     class ProviderFailingGraderFactory(ShellSimMachineFactory):
         created = 0
 
@@ -2507,8 +2508,8 @@ async def test_final_pass_uses_daytona_provider_evidence_for_grading_failure(
 
     async def fail(_command=None):
         # Snowball Science r2, task_017, final attempt cd0dc45d. No provider status was saved.
-        async with machine_errors(provider_operation):
-            raise DaytonaError("", status_code=status_code)
+        async with daytona_errors.machine_errors(provider_operation):
+            raise daytona.DaytonaError("", status_code=status_code)
 
     corpus = publish_episodes(
         tmp_path, ("episode/a", "episode/b"), PiAgent(), convert=convert_separately_graded_episode_row
