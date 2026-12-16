@@ -12,7 +12,6 @@ from skyrl_train.config.rollout_validation import BatchPolicy, Refill
 from skyrl_train.config.trajectory_selection import TrajectorySelectorKind
 from skyrl_train.config.weight_sync_pause import WeightSyncPauseMode
 from skyrl_train.curriculum import SamplingKind, WeightingKind
-from skyrl_train.dataset.preference_pairs import PreferencePairFormat
 from skyrl_train.dynamic_sampling import DynamicSamplingRewardSource, DynamicSamplingType
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.group_admission import GroupAdvantageKind
@@ -84,15 +83,14 @@ TYPES = MappingProxyType(
         "trainer.mismatch_probe.rescore_prefix_cache": 'Literal["off", "on", "both"]',
         "trainer.mismatch_probe.extra_trainer_modes": 'tuple[Literal["router_replay", "router_replay_filtered"], ...]',
         "generator.backend": 'Literal["vllm"]',
+        "generator.run_engines_locally": "Literal[True]",
         "generator.weight_sync_backend": 'Literal["nccl", "gloo"]',
         "generator.weight_sync_transport": _literal(runtime_options.WeightSyncTransport),
-        "generator.override_existing_update_group": 'Literal["auto", "enable", "disable"]',
         "generator.weight_sync_pause.mode": _literal(WeightSyncPauseMode),
         "generator.r3_transport": _literal(runtime_options.R3Transport),
         "generator.chat_template": "ChatTemplate | None",
         "generator.chat_template.source": 'Literal["name", "file"]',
         "generator.error_handling.default_error_treatment": _literal(ErrorTreatment),
-        "generator.trajectory_retention.phases": 'tuple[Literal["train", "eval"], ...]',
         "trainer.step_phase_budgets.group_admission": "Annotated[int | float, Field(ge=0)]",
         "trainer.step_phase_budgets.batch_assembly": "Annotated[int | float, Field(ge=0)]",
         "trainer.step_phase_budgets.training_preparation": "Annotated[int | float, Field(ge=0)]",
@@ -180,15 +178,7 @@ TYPES = MappingProxyType(
         "trainer.algorithm.group_admission.stall_timeout": "int | float | None",
         "trainer.distillation_token_budget": "PositiveInt | None",
         "trainer.rope_theta": "int | float | None",
-        "generator.trajectory_retention.reward_below": "int | float | None",
-        "generator.trajectory_retention.reward_above": "int | float | None",
-        "generator.trajectory_retention.eval_sample_fraction": "Annotated[int | float, Field(ge=0, le=1)] | None",
-        "generator.trajectory_retention.max_bytes_per_step": "int | None",
-        "generator.trajectory_retention.max_bytes_per_run": "int | None",
-        "generator.trajectory_retention.model_checkpoint_step": "NonNegativeInt | None",
-        "trainer.evaluation_runner": _literal(runtime_options.EvaluationRunner),
         "generator.model_loading": _literal(RolloutModelLoading),
-        "data.preference_pair_format": _literal(PreferencePairFormat),
     }
 )
 

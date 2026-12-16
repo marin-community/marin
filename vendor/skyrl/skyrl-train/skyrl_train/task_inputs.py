@@ -1,7 +1,6 @@
-"""Task and preference inputs shared by dataset loading and rollout requests."""
+"""Task inputs shared by dataset loading and rollout requests."""
 
 from dataclasses import dataclass
-from typing import Any
 
 from finestore.rl.rollouts import TaskInputRow
 from finestore.rl.strata import TaskEvaluationIdentity
@@ -35,13 +34,6 @@ class TaskInput:
     metadata: TrajectoryMetadata
     group_grader: GroupGraderSpec | None = None
     input_row: TaskInputRow | None = None
-
-
-@dataclass(frozen=True)
-class PreferenceInput:
-    prompt: ConversationType | list[int]
-    preference: dict[str, Any]
-    metadata: TrajectoryMetadata
 
 
 def task_messages(spec: TaskRolloutSpec) -> ConversationType:

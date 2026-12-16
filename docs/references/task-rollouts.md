@@ -679,12 +679,11 @@ task attempt has all of its content or none, and the events table has every task
 written, and `content_rows` how many rows, so a captured event with fewer message rows lost some. A message
 longer than 1 MiB is cut and marked `truncated`.
 
-The messages table repeats content that other stores hold after the fact. The FineStore archive of an evaluation
-has the transcript of each finished attempt, and SkyRL trajectory retention keeps a sample of the trajectories of
-an RL run. This table has the turns of a task attempt while it runs, for every producer, in one place that SQL
-reads across runs. Finelog is telemetry here, and the returned `Rollout` stays the record: a retry can repeat a
-row, so remove duplicates on `(rollout_id, event_index, message_index)`, and rows are lost when the engine's
-event queue or a table's buffer is full, or when the process dies.
+The messages table provides live turns from every producer for SQL queries across runs. FineStore stores completed
+SkyRL rollouts in `rollout_attempts` and `rollout_conversations`.
+The returned `Rollout` stays the record for task attempts. Retries can repeat a Finelog row, so remove duplicates
+on `(rollout_id, event_index, message_index)`. Rows are lost when the engine's event queue or a table's buffer fills
+or when the process dies.
 
 Each table buffers its rows in the process, up to 200,000 rows and 64 MiB of events or 128 MiB of messages by
 the client's size estimate. While Finelog is slow or down, a process with both buffers full held 132 MiB of event
@@ -730,6 +729,37 @@ The harness handles the last response; its next request raises `LimitReached`, a
 With a budget set, a turn that reports neither `usage` nor prompt token IDs, which `TraceMode.MESSAGES` allows,
 raises `RolloutContractError` rather than charging nothing.
 Final grading receives the conversation through the last response, without its observations.
+
+`repeat_stall_copies` sets how many identical copies of a completed tool
+cycle end a Shell rollout. A cycle spans one to eight turns. Eight copies
+of an alternating pair take 16 tool turns. The recorder compares the ordered
+calls and exact results and ignores per-call IDs. Wait-only cycles can
+continue polling, including simple `sleep`, `ps -p "$TARGET_PID"`, and
+`jobs` listings. Compound commands, command substitutions, and `jobs -x`
+count as actions.
+
+The limit defaults to `None`. When it fires, the recorder keeps the last
+tool results and refuses the next model request with `repeat_stall`. The
+engine grades the resulting state.
+
+When a model reports `stop_reason="repetition"`, the recorder completes
+the sampled turn and stops the harness before it executes any action from
+that turn. The completion retains its tokens and log probabilities. Final
+grading receives the state and conversation through the cutoff.
+
+SkyRL leaves exact repetition detection off by default. To enable it for
+an async vLLM engine with a minimum repeated span of 16,384 sampled tokens,
+pass both settings to the RL launcher.
+
+```sh
+--set generator.engine_init_kwargs.scheduler_cls=skyrl_train.inference_engines.vllm.repetition_scheduler.RepetitionStoppingScheduler \
+--set generator.engine_init_kwargs.additional_config.min_repeat_tokens=16384
+```
+
+The scheduler defaults to 1,024 repeated tokens. The span must be a positive
+integer and applies only to the repeated suffix. The generation limit stays
+unchanged. The scheduler checks every 64 tokens and requires at least six
+copies of a pattern of up to 2,048 tokens.
 
 `RolloutInterrupted` retains the failed operation, served token evidence, and original exception cause.
 Its `rollout` field contains the retained record. Its `operation` field identifies the failed operation:

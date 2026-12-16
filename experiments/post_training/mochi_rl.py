@@ -314,14 +314,20 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
     _AGENTIC_UPDATES
 )
 
+_CALIBFORGE_FAMILY = "calibforge"
+_SWE_REBENCH_FAMILY = "swe_rebench"
+# Families whose rows may download dependencies during setup before the actor goes offline.
+_ONLINE_SETUP_FAMILIES = (_CALIBFORGE_FAMILY, _SWE_REBENCH_FAMILY)
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
 _BIG_MOCHI_GROUPS = {
-    "calibforge": 6,
-    "if_calendar": 5,
-    "ifeval": 5,
+    _CALIBFORGE_FAMILY: 4,
+    "if_calendar": 4,
+    "ifeval": 4,
     "polaris": 8,
-    "reasoning_gym": 5,
+    "reasoning_gym": 3,
     "stem_mcqa_rima": 3,
+    _SWE_REBENCH_FAMILY: 4,
+    "taskforge": 2,
 }
 _BIG_MOCHI_BATCH_MIX = BatchMix(
     {family: Fraction(groups, sum(_BIG_MOCHI_GROUPS.values())) for family, groups in _BIG_MOCHI_GROUPS.items()}
@@ -340,6 +346,12 @@ def _big_mochi_preset() -> Preset:
                         "total_turn_timeout": 45 * 60,
                         "attempt_timeout": 60 * 60,
                     },
+                },
+                "task_machine": {"network": "deny"},
+                "online_setup_families": list(_ONLINE_SETUP_FAMILIES),
+                "by_family": {
+                    _SWE_REBENCH_FAMILY: {"session": {"max_turns": turn_limit}},
+                    "taskforge": {"session": {"max_turns": turn_limit}},
                 },
             }
         }

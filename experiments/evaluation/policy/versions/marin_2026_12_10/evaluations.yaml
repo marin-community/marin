@@ -94,8 +94,8 @@ evaluations:
     benchmark: ifbench
     run:
       max_tokens: *reply_cap
-  livecodebench-sample:
-    benchmark: livecodebench-sample
+  livecodebench:
+    benchmark: livecodebench
     run:
       max_tokens: *reply_cap
   mrcr:

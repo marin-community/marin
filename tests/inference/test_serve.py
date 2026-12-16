@@ -23,10 +23,11 @@ import pytest
 import requests
 from click.testing import CliRunner
 from fray.types import ANY_REGION, ResourceConfig, create_environment
+from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.constraints import WellKnownAttribute
 from iris.cluster.controller.auth import MAX_ENDPOINT_TOKEN_TTL_SECONDS
-from iris.cluster.types import JobName
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobName, ResourceSpec
 from iris.rpc import controller_pb2, job_pb2
 from iris.time_proto import timestamp_to_proto
 from jinja2 import Template
@@ -627,6 +628,10 @@ def test_isolated_cuda_vllm_marin_fork_uses_verified_wheel(monkeypatch, machine)
         CUDA_TOOLCHAIN_VERSION_BY_BACKEND[VLLM_GPU_RELEASE.torch_backend]
     }
     bootstrap_index = cmd.index("-c")
+    # The fork runs the same bootstrap as upstream, which the next test executes: CUDA toolchain
+    # setup plus the FlashInfer kernel wheel that keeps DP workers off FlashInfer's download lock.
+    upstream_cmd = IsolatedCudaVllm(source=VllmType.UPSTREAM, version=DEFAULT_CUDA_VLLM_VERSION).command()
+    assert cmd[bootstrap_index + 1] == upstream_cmd[upstream_cmd.index("-c") + 1]
     wrapped_command = cmd[bootstrap_index + 2 :]
     assert wrapped_command[0] == "python"
     assert wrapped_command[1] == "-c"
@@ -1254,7 +1259,21 @@ def test_iris_serve_proxy_timeout_covers_broker_worker_and_lease(monkeypatch):
 
 def test_iris_serve_delivers_secret_without_putting_it_in_the_service_config(monkeypatch):
     monkeypatch.setenv("TEST_PARALLEL_KEY", "parallel-key")
+    monkeypatch.delenv("IRIS_ENABLE_INSECURE_SECRET", raising=False)
 
+    blocked, blocked_client, _, _ = _invoke_iris_serve(
+        monkeypatch,
+        "--secret",
+        "PARALLEL_API_KEY",
+        "env:TEST_PARALLEL_KEY",
+        "--no-wait",
+    )
+    assert blocked.exit_code == 1
+    assert "IRIS_ENABLE_INSECURE_SECRET" in blocked.output
+    assert "parallel-key" not in blocked.output
+    blocked_client.submit.assert_not_called()
+
+    monkeypatch.setenv("IRIS_ENABLE_INSECURE_SECRET", "1")
     result, client, services, _mint = _invoke_iris_serve(
         monkeypatch,
         "--secret",
@@ -1277,7 +1296,9 @@ def test_iris_serve_forwards_explicit_secret_refs_to_service_and_isolated_worker
     )
 
     assert result.exit_code == 0, result.output
-    assert list(client.submit.call_args.kwargs["environment"].secret_refs) == ["secret/tasks/users/me/hf"]
+    submitted_env = client.submit.call_args.kwargs["environment"]
+    assert submitted_env.secret_behavior is SecretBehavior.ISOLATE
+    assert list(submitted_env.secret_refs) == ["secret/tasks/users/me/hf"]
     assert list(services[0].iris.worker_environment.secret_refs) == ["secret/tasks/users/me/hf"]
 
     secrets_dir = tmp_path / "secrets"
@@ -1295,6 +1316,36 @@ def test_iris_serve_forwards_explicit_secret_refs_to_service_and_isolated_worker
     assert worker_env.secret_behavior is SecretBehavior.ISOLATE
     assert list(worker_env.secret_refs) == ["secret/tasks/users/me/hf"]
     assert worker_env.secrets == {"CW_KEY_ID": "cw-id"}
+
+    # Submitting that isolated worker environment from a parent OpenBao pod succeeds without
+    # IRIS_ENABLE_INSECURE_SECRET even though brokered CW_KEY_ID is present in worker_env.secrets.
+    monkeypatch.delenv("IRIS_ENABLE_INSECURE_SECRET", raising=False)
+    submitted_envs: list[job_pb2.EnvironmentConfig] = []
+
+    class _StubCluster:
+        def submit_job(self, *, job_id: JobName, environment: job_pb2.EnvironmentConfig, **_kwargs):
+            submitted_envs.append(environment)
+            return job_id
+
+        def shutdown(self, wait: bool = True) -> None:
+            del wait
+
+    iris_client = IrisClient(_StubCluster())  # type: ignore[arg-type]
+    parent_job = JobName.root("alice@openathena.ai", "inference-broker")
+    with iris_ctx_scope(IrisContext(job_id=parent_job, client=iris_client)):
+        iris_client.submit(
+            entrypoint=Entrypoint.from_command("true"),
+            name="worker-0",
+            resources=ResourceSpec(cpu=1, memory="1g"),
+            environment=EnvironmentSpec(
+                secrets=dict(worker_env.secrets),
+                secret_behavior=worker_env.secret_behavior,
+                secret_refs=tuple(worker_env.secret_refs),
+            ),
+        )
+    assert len(submitted_envs) == 1
+    assert dict(submitted_envs[0].secrets) == {"CW_KEY_ID": "cw-id"}
+    assert list(submitted_envs[0].secret_refs) == ["secret/tasks/users/me/hf"]
 
 
 def test_iris_serve_resolves_additive_metric_families_before_submission(monkeypatch, tmp_path):

@@ -41,8 +41,9 @@ So `-m cluster` is a no-op on a machine without credentials.
 # TPU smokes against the marin cluster (needs a login or ambient GCP creds).
 # No MARIN_PREFIX: the tests pin a region (smoke_region) that binds both the slice
 # and the storage root.
-# Iris forwards the HF_TOKEN and WANDB_API_KEY files from your Rigging secrets directory.
-uv run pytest tests/cluster/sft \
+# If your Rigging secrets directory or shell exports HF_TOKEN / WANDB_API_KEY,
+# set IRIS_ENABLE_INSECURE_SECRET=1 to forward them (or use OpenBao secret refs).
+IRIS_ENABLE_INSECURE_SECRET=1 uv run pytest tests/cluster/sft \
     -m cluster -o addopts= --import-mode=importlib --timeout=0 -vv -s
 
 # GPU e2es against CoreWeave (needs ~/.kube/coreweave-iris):

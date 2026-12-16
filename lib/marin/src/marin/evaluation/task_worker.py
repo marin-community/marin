@@ -6,8 +6,9 @@
 import asyncio
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from types import MappingProxyType
+from urllib.parse import urlsplit
 
 from iris.cluster.setup_scripts import default_setup_script
 from iris.rpc import job_pb2
@@ -138,6 +139,12 @@ def execution_config(config: EvaluationRunConfig) -> EvaluationRunConfig:
     )
     config = config.model_copy(update={"verifier_machine": verifier})
     return config
+
+
+def evaluation_worker_egress(deployment: ShellboxConfig, endpoints: Iterable[str | None]) -> tuple[str, ...]:
+    """Hosts an evaluation worker connects to: its model endpoints, skipping absent ones, and its machine providers."""
+    hosts = (urlsplit(endpoint).hostname for endpoint in endpoints if endpoint)
+    return tuple(dict.fromkeys((*(host for host in hosts if host), *deployment.egress())))
 
 
 def worker_setup_script(config: EvaluationRunConfig) -> str:
