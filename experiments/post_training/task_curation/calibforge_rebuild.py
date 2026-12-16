@@ -996,15 +996,26 @@ def cohort_offline_bakes(tasks: Iterable[VerifierBakeInput]) -> dict[str, BaseBa
     return {base_ref: _render_base_bake(base_ref, base) for base_ref, base in _collect_base_needs(tasks).items()}
 
 
-def agent_machine_test_wrapper(workdir: str, *, grader_bin: str = f"{VERIFIER_TREE}/bin") -> str:
+def agent_machine_test_wrapper(
+    workdir: str,
+    *,
+    grader_bin: str = f"{VERIFIER_TREE}/bin",
+    pytest_receipt: str | None = None,
+) -> str:
     """Wrapper script that runs ``test.source.sh`` in-place and writes ``reward.json`` when ``reward.txt`` is numeric."""
     quoted_workdir = shlex.quote(workdir)
+    pytest_options = (
+        f'export PYTEST_ADDOPTS="${{PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }}--ctrf {shlex.quote(pytest_receipt)}"\n'
+        if pytest_receipt is not None
+        else ""
+    )
     return (
         "#!/usr/bin/env bash\n"
         "set -u\n"
         f"mkdir -p {quoted_workdir} {VERIFIER_LOG_DIR}\n"
         f"cd {quoted_workdir} || exit 1\n"
         f'export PATH="{grader_bin}:$PATH"\n'
+        f"{pytest_options}"
         f'bash "$(dirname "$0")/{TEST_SOURCE_PATH}" > {VERIFIER_STDOUT_LOG} 2>&1\n'
         "status=$?\n"
         f"reward=$(head -n 1 {VERIFIER_REWARD_PATH} 2>/dev/null || true)\n"
@@ -1514,6 +1525,7 @@ def lowered_task_spec(
     # stage the original test.sh as test.source.sh behind the in-place receipt wrapper.
     # A task with a dependency venv points its grader's interpreter at that venv.
     verifier: list[TaskResource] = []
+    pytest_receipt = None
     for path in sorted(files):
         if not path.startswith("tests/"):
             continue
@@ -1525,12 +1537,19 @@ def lowered_task_spec(
             if distro_venv is not None:
                 content = _DISTRO_PYTHON_PATH.sub(distro_venv.python.encode(), content)
             content = offline_uvx(content)
+            # Older tb2 graders can invoke pytest without enabling its report.
+            if (
+                (verifier_venv is not None or distro_venv is not None)
+                and b"-m pytest" in content
+                and b"--ctrf" not in content
+            ):
+                pytest_receipt = VERIFIER_CTRF_PATH
             verifier.append(resource(TEST_SOURCE_PATH, content, script_mode(content)))
         else:
             verifier.append(resource(staged, files[path]))
     default_venv = verifier_venv or distro_venv
     grader_bin = f"{default_venv.prefix}/bin" if default_venv is not None else f"{VERIFIER_TREE}/bin"
-    wrapper = agent_machine_test_wrapper(workdir, grader_bin=grader_bin)
+    wrapper = agent_machine_test_wrapper(workdir, grader_bin=grader_bin, pytest_receipt=pytest_receipt)
     verifier.append(resource(TEST_WRAPPER_PATH, wrapper.encode(), EXECUTABLE_MODE))
     setup = tuple(
         resource(path, files[path], script_mode(files[path]))

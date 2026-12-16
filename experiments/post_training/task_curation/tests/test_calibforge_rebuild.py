@@ -882,7 +882,7 @@ def test_tb2_system_graders_get_a_distro_python():
 @pytest.mark.parametrize("interpreter", ["python3", "/usr/bin/python3.12", "/opt/verifier/bin/python"])
 def test_tb2_wrapper_selects_the_baked_python_for_the_grader(tmp_path, interpreter):
     from_image = f"{TB2_BASE}sha256:{'0' * 64}"
-    grade = f"#!/bin/bash\n{interpreter} -c 'print(1)'\n"
+    grade = f"#!/bin/bash\n{interpreter} -m pytest /tests/test_outputs.py\n"
     bake = cohort_offline_bakes([VerifierBakeInput("fixture", from_image, grade_time_needs(grade))])[from_image]
     managed = bake.task_venvs.get("fixture")
     distro_layer = bake.distro_layers.get("fixture")
@@ -901,17 +901,19 @@ def test_tb2_wrapper_selects_the_baked_python_for_the_grader(tmp_path, interpret
     )
     bin_dir = tmp_path / "grader" / "bin"
     bin_dir.mkdir(parents=True)
-    (bin_dir / "python").write_text("#!/bin/bash\necho grader-python\n")
+    (bin_dir / "python").write_text('#!/bin/bash\necho grader-python\nprintf "%s\\n" "$PYTEST_ADDOPTS"\n')
     (bin_dir / "python").chmod(0o755)
     (bin_dir / "python3").symlink_to("python")
     staged = {
         file.path: file.data.replace(selected.prefix.encode(), str(bin_dir.parent).encode())
         for file in resource_files(spec.task.resources.verifier, "/tests")
     }
-    result, _, stdout = run_wrapper(staged, staged[f"/tests/{TEST_SOURCE_PATH}"].decode(), tmp_path, tmp_path / "agent")
+    result, logs, stdout = run_wrapper(
+        staged, staged[f"/tests/{TEST_SOURCE_PATH}"].decode(), tmp_path, tmp_path / "agent"
+    )
 
     assert result == 0
-    assert stdout.strip() == "grader-python"
+    assert stdout.splitlines() == ["grader-python", f"--ctrf {logs / 'ctrf.json'}"]
     assert not (tmp_path / "python3-ran").exists()
 
 
