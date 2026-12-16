@@ -22,6 +22,7 @@ from iac.buckets.coreweave import (
     POSTGRES_BACKUPS_BUCKET_ZONE,
     CoreweaveIacStateBucket,
     CoreweavePostgresBackupsBucket,
+    coreweave_bucket_policy,
     coreweave_iac_state_bucket_policy,
     coreweave_postgres_backups_bucket_policy,
 )
@@ -216,6 +217,108 @@ def test_iac_state_bucket_policy_denies_non_operators_and_belay_while_allowing_o
         resource=state_object_arn,
         claims={"cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID},
     )
+
+
+def test_data_bucket_policies_protect_ops_prefixes_while_preserving_user_data() -> None:
+    east02_policy = coreweave_bucket_policy("marin-us-east-02a", "marin-us-east-08a")
+    west04_policy = coreweave_bucket_policy("marin-us-west-04a", "marin-us-east-08a")
+    oidc_principal = OPENBAO_OIDC_BUCKET_POLICY_PRINCIPAL.removesuffix("*") + "entity-123"
+
+    def _claims(role: str | None) -> dict[str, str]:
+        base = {"cw:PrincipalOrgID": COREWEAVE_ORGANIZATION_ID}
+        if role is not None:
+            base[OPENBAO_OIDC_ROLE_CLAIM] = role
+        return base
+
+    snapshot_arn = "arn:aws:s3:::marin-us-east-02a/openbao-snapshots/raft-2026-12-15.snap"
+    for role in ("cw-human", "cw-task-user", "cw-iris-hub", "cw-finelog-hub", None):
+        assert _is_explicitly_denied(
+            east02_policy,
+            principal=oidc_principal,
+            action="s3:GetObject",
+            resource=snapshot_arn,
+            claims=_claims(role),
+        )
+    for role in ("cw-openbao-backup", CW_OPERATOR_OIDC_ROLE):
+        assert _is_allowed(
+            east02_policy,
+            principal=oidc_principal,
+            action="s3:PutObject",
+            resource=snapshot_arn,
+            claims=_claims(role),
+        )
+
+    iris_state_arn = "arn:aws:s3:::marin-us-east-02a/iris/marin-hub/state/controller-state/1/auth.sqlite3.zst"
+    for role in ("cw-human", "cw-task-user", "cw-openbao-backup", "cw-finelog-hub", None):
+        assert _is_explicitly_denied(
+            east02_policy,
+            principal=oidc_principal,
+            action="s3:GetObject",
+            resource=iris_state_arn,
+            claims=_claims(role),
+        )
+    for role in ("cw-iris-hub", "cw-iris-spoke", CW_OPERATOR_OIDC_ROLE):
+        assert _is_allowed(
+            east02_policy,
+            principal=oidc_principal,
+            action="s3:PutObject",
+            resource=iris_state_arn,
+            claims=_claims(role),
+        )
+
+    finelog_arn = "arn:aws:s3:::marin-us-east-02a/finelog/marin-hub-v2/table/part-0.parquet"
+    for role in ("cw-human", "cw-task-user", "cw-iris-hub", None):
+        assert _is_explicitly_denied(
+            east02_policy,
+            principal=oidc_principal,
+            action="s3:DeleteObject",
+            resource=finelog_arn,
+            claims=_claims(role),
+        )
+    for role in ("cw-finelog-hub", "cw-finelog-spoke", CW_OPERATOR_OIDC_ROLE):
+        assert _is_allowed(
+            east02_policy,
+            principal=oidc_principal,
+            action="s3:PutObject",
+            resource=finelog_arn,
+            claims=_claims(role),
+        )
+
+    # Normal user and task data paths + bucket listing stay allowed.
+    user_data_arn = "arn:aws:s3:::marin-us-east-02a/marin/users/alice/checkpoint.bin"
+    for role in ("cw-human", "cw-task-user"):
+        assert _is_allowed(
+            east02_policy,
+            principal=oidc_principal,
+            action="s3:PutObject",
+            resource=user_data_arn,
+            claims=_claims(role),
+        )
+        assert _is_allowed(
+            east02_policy,
+            principal=oidc_principal,
+            action="s3:ListBucket",
+            resource="arn:aws:s3:::marin-us-east-02a",
+            claims=_claims(role),
+        )
+
+    smoke_state_arn = "arn:aws:s3:::marin-us-west-04a/iris/cw-us-west-04a/state/controller-state/1/auth.sqlite3.zst"
+    for role in ("cw-human", "cw-task-user", None):
+        assert _is_explicitly_denied(
+            west04_policy,
+            principal=oidc_principal,
+            action="s3:GetObject",
+            resource=smoke_state_arn,
+            claims=_claims(role),
+        )
+    for role in ("cw-iris-spoke", CW_OPERATOR_OIDC_ROLE):
+        assert _is_allowed(
+            west04_policy,
+            principal=oidc_principal,
+            action="s3:PutObject",
+            resource=smoke_state_arn,
+            claims=_claims(role),
+        )
 
 
 def test_iac_state_bucket_component_creates_protected_versioned_bucket_and_policy(
