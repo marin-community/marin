@@ -10,8 +10,8 @@ migration steps, see [Migrating to the CoreWeave Control Plane](coreweave-user-m
 | Plane / Service | Namespace | Host | Auth / Exposure | State / Secrets |
 | --- | --- | --- | --- | --- |
 | Control-plane NodePool | `cw-use02a-control-plane` | — | Tainted `marin.oa.dev/control-plane=true:NoSchedule` | 3x `cd-gp-a192-genoa`, no `iris.kueue=true` |
-| OpenBao HA + VSO | `openbao` | `openbao.oa.dev` | Cloudflare Access (operators only, 4h); remote spokes via stateless CKS OIDC `jwt` auth | Raft PVCs + 6h S3 snapshots (`s3://marin-us-east-02a/openbao-snapshots` via `cwobject.com`) |
-| Finelog Hub (`marin-cw`) | `finelog-hub` | `finelog.oa.dev` | Per-cluster Ed25519 JWT (`aud="finelog"`, evaluated first) + loopback-only CIDR | CoreWeave S3 `s3://marin-us-east-02a/finelog/marin-hub` (LOTA) + node-local NVMe |
+| OpenBao HA + VSO | `openbao` | `openbao.oa.dev` | DNS-only HTTPS-only Traefik machine/CLI allowlist (CoreWeave-spoke IPAllowList on spoke routes; UI & admin APIs require `kubectl port-forward`); remote spokes via stateless CKS OIDC `jwt` auth | Raft PVCs + 6h S3 snapshots (`s3://marin-us-east-02a/openbao-snapshots` via `cwobject.com`) |
+| Finelog Hub (`marin-cw`) | `finelog-hub` | `finelog.oa.dev` | Per-cluster Ed25519 JWT (`aud="finelog"`, evaluated first) + loopback-only CIDR | CoreWeave S3 `s3://marin-us-east-02a/finelog/marin-hub-v2` (LOTA) + node-local NVMe |
 | Iris Hub (`marin`) | `iris-hub` | `iris.oa.dev` | Cloudflare Access (`openathena.ai` + Service Tokens), native Rust RS256 (`CfAccessVerifier`) + Traefik Cloudflare IP allowlist (no Cloudflare Tunnel) | Node-local NVMe (`emptyDir`) SQLite state (not `shared-vast` NFS) + S3 checkpoints (`s3://marin-us-east-02a/iris/marin-hub/state`), OpenBao |
 | Loom (`infra/loom-cw`) | `loom` | `loom.oa.dev` | GitHub Org (`Open-Athena:188075292`), `/metrics` blocked | Fresh `loom-state` PVC + ephemeral DinD, OpenBao VSO |
 | Pulumi state | — | — | R2 token (`AWS_*` env) | Cloudflare R2 `s3://marin-iac-state` (off `gs://marin-iac-state`) |
@@ -110,7 +110,7 @@ gh api -X PUT orgs/marin-community/actions/permissions/fork-pr-contributor-appro
   -f approval_policy=all_external_contributors
 
 # 5. Remove broad org/repo copies of high-privilege secrets once rotated into the `production`
-#    environment (or replaced with OpenBao GitHub OIDC `auth/github/role/ci-main`):
+#    environment:
 #    CW_KUBECONFIG, CW_ACCESS_KEY_ID, CW_SECRET_ACCESS_KEY, CLAUDE_CODE_OAUTH_TOKEN,
 #    LOOM_TRIGGER_GH_TOKEN, OPENAI_API_KEY, HF_TOKEN, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
 ```
@@ -335,7 +335,7 @@ Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification 
    IRIS_CF_AUD="$(pulumi -C infra/control-plane stack output irisAccessAud)"
    echo "Set auth.cf_access.audience in lib/iris/config/marin.yaml to: ${IRIS_CF_AUD}"
    ```
-   Also register the `iris-grafana`, `iris-loom`, and `iris-ci` service-token Client IDs from `pulumi -C infra/control-plane stack output --json serviceTokenClientIds` under `auth.cf_access.service_tokens` in `lib/iris/config/marin.yaml` with least-privilege roles.
+   Also register the `iris-grafana` service-token Client ID from `pulumi -C infra/control-plane stack output --json serviceTokenClientIds` under `auth.cf_access.service_tokens` in `lib/iris/config/marin.yaml` with a least-privilege role.
 2. **Rotate Ed25519 Iris signing keys across hub + all CoreWeave spokes:**
    ```bash
    for target in hub cw-us-east-02a cw-rno2a cw-us-east-08a cw-us-west-04a; do
@@ -364,7 +364,7 @@ Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification 
    done
    ```
 4. **Flip DNS for `openbao.oa.dev`, `iris.oa.dev`, and `finelog.oa.dev`:**
-   Update Cloudflare DNS (via `infra/control-plane` once Loom is ready in Phase 3, or flip `openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev` first via Cloudflare API/Dashboard to `control-plane.208261-marin-gpu.coreweave.app` — **proxied** for `openbao.oa.dev` and `iris.oa.dev`; **DNS-only** for `finelog.oa.dev`), and confirm `cert-manager` issues `letsencrypt-http01-prod` certificates:
+   Update Cloudflare DNS (via `infra/control-plane` once Loom is ready in Phase 3, or flip `openbao.oa.dev`, `iris.oa.dev`, `finelog.oa.dev` first via Cloudflare API/Dashboard to `control-plane.208261-marin-gpu.coreweave.app` — **proxied** for `iris.oa.dev`; **DNS-only** for `openbao.oa.dev` and `finelog.oa.dev`), and confirm `cert-manager` issues `letsencrypt-dns01-prod` (`openbao-api-tls`) and `letsencrypt-http01-prod` certificates:
    ```bash
    kubectl --context marin-gpu_US-EAST-02A get certificates -A
    ```
@@ -380,7 +380,9 @@ Iris Hub runs behind Cloudflare Access using native Rust RS256 JWT verification 
 Never copy `.env` files or secrets off the retired GCE `loom` VM. Generate fresh `loom-oa-dev` GitHub App credentials (private key, webhook secret, OAuth client secret), fresh `claude setup-token` values, and fresh rotated W&B / CoreWeave / board tokens:
 
 ```bash
-export BAO_ADDR="https://openbao.oa.dev"  # or local port-forward
+# Port-forward OpenBao locally (admin KV writes are blocked on https://openbao.oa.dev)
+kubectl --context marin-gpu_US-EAST-02A -n openbao port-forward svc/openbao-active 8200:8200 &
+export BAO_ADDR="http://127.0.0.1:8200"
 
 # 1. Control-plane secrets (mounted ONLY on the `loom` server container, NEVER session containers)
 bao kv put secret/loom/control-plane/env \
@@ -445,7 +447,7 @@ LOOM_KUBE_CONTEXT=marin-gpu_US-EAST-02A LOOM_NAMESPACE=loom ./infra/loom-cw/reco
 
 ### 3.3 Cut over `loom.oa.dev` DNS and verify GitHub App & connector
 
-1. **Enable DNS cutover** in `infra/control-plane/Pulumi.cw-us-east-02a.yaml` (`marin-control-plane:enableDnsCutover: "true"`) and apply `pulumi -C infra/control-plane up --stack cw-us-east-02a` so `loom.oa.dev` (DNS-only), `finelog.oa.dev` (DNS-only), `iris.oa.dev` (proxied), and `openbao.oa.dev` (proxied) all point to `control-plane.208261-marin-gpu.coreweave.app`.
+1. **Enable DNS cutover** in `infra/control-plane/Pulumi.cw-us-east-02a.yaml` (`marin-control-plane:enableDnsCutover: "true"`) and apply `pulumi -C infra/control-plane up --stack cw-us-east-02a` so `openbao.oa.dev` (DNS-only), `loom.oa.dev` (DNS-only), `finelog.oa.dev` (DNS-only), and `iris.oa.dev` (proxied) all point to `control-plane.208261-marin-gpu.coreweave.app`.
 2. **Unsuspend `loom-oa-dev` GitHub App** and update its webhook secret to match `LOOM_GITHUB_WEBHOOK_SECRET`.
 3. **Verify Loom end-to-end:**
    ```bash
@@ -475,8 +477,10 @@ curl -s -o /dev/null -w "iris.oa.dev: %{http_code}\n" https://iris.oa.dev/
 # 2. finelog.oa.dev must reject unauthenticated requests (401/403)
 curl -s -o /dev/null -w "finelog.oa.dev: %{http_code}\n" https://finelog.oa.dev/api/v1/query
 
-# 3. openbao.oa.dev must redirect to Cloudflare Access (302) or reject (401/403)
-curl -s -o /dev/null -w "openbao.oa.dev: %{http_code}\n" https://openbao.oa.dev/v1/sys/health
+# 3. openbao.oa.dev must block /ui/ and /v1/sys/health at Traefik (404) while serving OIDC discovery (200)
+curl -s -o /dev/null -w "openbao.oa.dev /v1/sys/health: %{http_code}\n" https://openbao.oa.dev/v1/sys/health
+curl -s -o /dev/null -w "openbao.oa.dev /ui/: %{http_code}\n" https://openbao.oa.dev/ui/
+curl -s -o /dev/null -w "openbao.oa.dev /.well-known: %{http_code}\n" https://openbao.oa.dev/v1/identity/oidc/.well-known/openid-configuration
 
 # 4. loom.oa.dev/metrics must be blocked (403/404)
 curl -s -o /dev/null -w "loom.oa.dev/metrics: %{http_code}\n" https://loom.oa.dev/metrics

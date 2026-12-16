@@ -74,18 +74,17 @@ workpieces in flight, one shellbox Iris sandbox per machine.
 
 ### Credentials
 
-Export these in the same shell as the launch (never commit or print them):
+Use the [Iris credential setup](../../docs/tutorials/installation.md#credentials-for-iris-jobs) for the application keys.
 
-| variable | used for |
+| Setting | Used for |
 |---|---|
-| `CW_KEY_ID`, `CW_KEY_SECRET` | your personal CoreWeave object-storage key: reading proposals, publishing outputs |
 | `GLM_API_KEY` | the interactive-tier model token: author, solver and adversary model calls through the relay |
 | `GLM_RELAY_JOB` | the Iris relay job that tunnels to the model routers: endpoint resolution; one relay serves both `glm-5.3` and `deepseek-v4.1-flash` |
 | `PARALLEL_API_KEY` | the author's web tools (optional) |
 
-`GLM_BASE_URL` may replace `GLM_RELAY_JOB` for a direct endpoint; set exactly one. The launcher
-passes the four keys as `--secret NAME env:NAME`, so their values stay off the `iris job run`
-command line; the driver reads them from Iris secret files.
+`GLM_BASE_URL` may replace `GLM_RELAY_JOB` for a direct endpoint; set exactly one. The driver reads `GLM_API_KEY` and optional `PARALLEL_API_KEY` from mounted files.
+The Marin hub issues the driver's S3 credentials. For local uploads and reports, use
+[temporary CoreWeave S3 access](../../docs/ops/coreweave-user-migration.md#3-local-coreweave-s3-access-fsutil-and-scripts).
 
 ### Inputs
 
@@ -111,7 +110,6 @@ command line; the driver reads them from Iris secret files.
 From the repository root (`uv` needs the workspace `pyproject.toml`):
 
 ```bash
-export CW_KEY_ID=... CW_KEY_SECRET=... GLM_API_KEY=... PARALLEL_API_KEY=...
 export GLM_RELAY_JOB=/<user>/<relay-job>
 ROOT=s3://marin-us-east-02a/marin/forge/pilot-<date>
 uv run --frozen fsutil cp policy.json $ROOT/policy.json

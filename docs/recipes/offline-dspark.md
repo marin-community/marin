@@ -110,8 +110,7 @@ Teacher prefill requests generate one token to return each activation file.
 The cache progress log reports completed conversations and prompt tokens per
 second, plus the mean time spent uploading an activation file.
 
-Export `CW_KEY_ID` and `CW_KEY_SECRET` before submission so Iris can pass
-them to the job as secrets.
+The Marin hub issues temporary CoreWeave storage credentials to these jobs.
 
 ```bash
 uv run iris --cluster=marin job run --no-wait \
@@ -119,7 +118,6 @@ uv run iris --cluster=marin job run --no-wait \
   --enable-extra-resources --replicas 2 --gpu GB200x4 \
   --cpu 48 --memory 768GB --disk 128GB --timeout 7200 \
   --sync-package marin-core --extra cpu -e TMPDIR /cache -e MARIN_PREFIX "$MARIN_PREFIX" \
-  --secret CW_KEY_ID env:CW_KEY_ID --secret CW_KEY_SECRET env:CW_KEY_SECRET \
   -- python -m experiments.post_training.drafting.dspark_sft --preset mochi-agentic --stage prefill
 ```
 
@@ -137,7 +135,6 @@ uv run iris --cluster=marin job run --no-wait \
   --enable-extra-resources --replicas 1 --gpu GB200x1 \
   --cpu 12 --memory 160GB --disk 128GB --timeout 7200 \
   --sync-package marin-core --extra cpu -e TMPDIR /cache -e MARIN_PREFIX "$MARIN_PREFIX" \
-  --secret CW_KEY_ID env:CW_KEY_ID --secret CW_KEY_SECRET env:CW_KEY_SECRET \
   -- python -m experiments.post_training.drafting.dspark_sft --preset mochi-agentic --stage train
 ```
 
@@ -172,7 +169,6 @@ uv run iris --cluster=marin job run --no-wait \
   --job-name mochi-dspark-50m-prepare --region us-central2 \
   --enable-extra-resources --cpu 2 --memory 12GB --disk 48GB --timeout 3600 \
   --sync-package marin-core --extra cpu --extra dedup -e MARIN_PREFIX "$MARIN_PREFIX" \
-  --secret CW_KEY_ID env:CW_KEY_ID --secret CW_KEY_SECRET env:CW_KEY_SECRET \
   -- python -m experiments.post_training.drafting.dspark_sft --preset mochi-agentic-50m --stage prepare
 ```
 

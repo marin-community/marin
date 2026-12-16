@@ -12,7 +12,7 @@ from skyrl_train.rollouts import loop_judge
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig, METRIC_PREFIX, judge_context
 from skyrl_train.rollouts.task_worker import TaskRolloutWorkerSpec
-from skyrl_train.trajectory_runners.types import BatchMetadata, PreferenceRequestBatch, TrajectoryID
+from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch, TrajectoryID
 from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics
 from verifyit.modes.grade_judge import JudgeReply
 
@@ -31,10 +31,8 @@ def verdict(*, looping=False, off_policy=False):
 
 def batch(scores, *, phase="train", token_rewards=False):
     ids = [TrajectoryID(f"task-{i}", 0) for i in range(len(scores))]
-    request = PreferenceRequestBatch(
-        prompts=tuple([] for _ in scores),
-        preferences=tuple({} for _ in scores),
-        metadata=(),
+    request = TaskRequestBatch(
+        rows=(),
         trajectory_ids=tuple(ids),
         batch_metadata=BatchMetadata(global_step=7, training_phase=phase),
     )

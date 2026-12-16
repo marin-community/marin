@@ -1,7 +1,7 @@
 # Loom CoreWeave deployment (`marin-loom-cw`)
 
 Clean Kubernetes deployment for `loom.oa.dev` on CoreWeave `cw-us-east-02a` (`namespace: loom`).
-This stack replaces the retired GCE host in [`infra/loom`](../loom/README.md) with zero GCP Secret Manager,
+This stack replaces the retired GCE host in `infra/loom/` with zero GCP Secret Manager,
 VM metadata, or ambient GCP service-account dependencies.
 
 ## Security model

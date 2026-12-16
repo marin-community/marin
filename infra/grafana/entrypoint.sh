@@ -35,7 +35,7 @@ nginx -t -c /tmp/nginx.conf
 # instance connection name's colons break host:port splitting), so the socket
 # deployment hands us the socket directory separately and we compose the one
 # database setting that accepts it: a URL with the directory as the `host`
-# query parameter. The password must stay URL-safe (see infra/cloudsql/README.md).
+# query parameter. The password must stay URL-safe.
 if [ -n "${DATABASE_SOCKET_DIR:-}" ]; then
   export GF_DATABASE_URL="postgres://${GF_DATABASE_USER}:${GF_DATABASE_PASSWORD}@/${GF_DATABASE_NAME}?host=${DATABASE_SOCKET_DIR}"
 fi
@@ -44,10 +44,21 @@ fi
 # The first migration upgrades IAP accounts created as Viewer by older revisions.
 /opt/bridge/venv/bin/python -m grafana_migrations
 
+# Grafana changes an unset provisioning variable to an empty string, and it does
+# not start when a Slack contact point has an empty token. When the optional
+# Slack Secret is absent, give Grafana a placeholder token that Slack rejects.
+# Then Grafana starts with Slack delivery off. Only the Grafana process gets the
+# placeholder, so the bridge sees the real value.
+grafana_slack_token="${SLACK_ALERTS_BOT_TOKEN:-}"
+if [ -z "${grafana_slack_token}" ]; then
+  echo "entrypoint: SLACK_ALERTS_BOT_TOKEN is not set; Slack alert delivery is off" >&2
+  grafana_slack_token=slack-delivery-off
+fi
+
 /opt/bridge/venv/bin/grafana-bridge &
 bridge_pid=$!
 
-/run.sh "$@" &
+SLACK_ALERTS_BOT_TOKEN="${grafana_slack_token}" /run.sh "$@" &
 grafana_pid=$!
 
 nginx -c /tmp/nginx.conf -g "daemon off;" &

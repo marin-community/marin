@@ -2,40 +2,41 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Idempotent bootstrap script for OpenBao on cw-us-east-02a.
+# Idempotent Day-0 bootstrap script for OpenBao on cw-us-east-02a.
+#
+# Handles ONLY one-time immutable foundation state that stays out of Pulumi:
+#   - Base secret mounts (secret/, pki/, pki_int/, pki_pg_client/)
+#   - Root and Intermediate CA private keys + publishing public CA PEM to secret/shared/internal-ca
+#   - Enabling stdout JSON audit device
+#   - Enabling auth/kubernetes + auth/oidc and writing auth/oidc/config (so oidc_client_secret
+#     never enters Pulumi state)
+#   - Seeding the initial `operator-admin` policy before the first `pulumi -C infra/openbao-config up`
+#     creates the operator OIDC login role, all declarative policies, auth roles, CoreWeave WIF
+#     OIDC roles, and PKI signing roles.
 #
 # Prerequisites:
-#   1. OpenBao 3-node HA Raft cluster is deployed (`pulumi up`) and initialized:
+#   1. OpenBao 3-node HA Raft cluster is deployed (`pulumi -C infra/control-plane up`) and initialized:
 #        kubectl -n openbao exec -it openbao-0 -- bao operator init -key-shares=5 -key-threshold=3
 #   2. All 3 Raft nodes are unsealed with 3 of the 5 Shamir key shares.
-#   3. Export BAO_ADDR (e.g. https://openbao.oa.dev or http://127.0.0.1:8200 via port-forward)
-#      and BAO_TOKEN (initial root token, to be revoked after operator OIDC login is verified).
+#   3. Port-forward `svc/openbao-active` (`kubectl -n openbao port-forward svc/openbao-active 8200:8200`)
+#      and export BAO_ADDR=http://127.0.0.1:8200 and BAO_TOKEN (initial root token).
 #
 # Optional environment variables:
-#   OIDC_DISCOVERY_URL      - OIDC issuer URL (Google Workspace or GitHub OIDC broker)
+#   OIDC_DISCOVERY_URL      - OIDC issuer URL (Google Workspace or Cloudflare Access OIDC)
 #   OIDC_CLIENT_ID          - OIDC client ID
-#   OIDC_CLIENT_SECRET      - OIDC client secret (kept in operator env, never committed)
-#   OIDC_OPERATOR_GROUP     - OIDC group/org claim value for operator-admin (default: Open-Athena:operators)
-#   OIDC_MEMBER_GROUP       - OIDC group/org claim value for all Open-Athena users (default: Open-Athena)
-#   OPENBAO_PUBLIC_URL      - External OpenBao URL for OIDC redirects & JWT aud (default: https://openbao.oa.dev)
-#   K8S_CW_US_EAST_02A_HOST - Optional override for in-cluster K8s API URL (defaults to in-cluster SA config)
-#   K8S_<CLUSTER>_OIDC_ISSUER - Spoke CKS public OIDC issuer URL (e.g. K8S_CW_RNO2A_OIDC_ISSUER=https://oidc.cks.coreweave.com/id/<uuid>)
+#   OIDC_CLIENT_SECRET      - OIDC client secret (kept in operator env, never committed or in Pulumi)
+#   K8S_CW_US_EAST_02A_HOST - Optional override for in-cluster K8s API URL (default: https://kubernetes.default.svc:443)
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-POLICIES_DIR="${SCRIPT_DIR}/policies"
-OPENBAO_PUBLIC_URL="${OPENBAO_PUBLIC_URL:-https://openbao.oa.dev}"
-OIDC_OPERATOR_GROUP="${OIDC_OPERATOR_GROUP:-Open-Athena:operators}"
-OIDC_MEMBER_GROUP="${OIDC_MEMBER_GROUP:-Open-Athena}"
-
-PRIMARY_CLUSTER="cw-us-east-02a"
-SPOKE_CLUSTERS=(
-  "cw-rno2a"
-  "cw-us-east-08a"
-  "cw-us-west-04a"
-)
-ALL_CLUSTERS=("${PRIMARY_CLUSTER}" "${SPOKE_CLUSTERS[@]}")
+OPERATOR_POLICY_FILE="${SCRIPT_DIR}/../../openbao-config/policies/operator-admin.hcl"
+PKI_ROOT_MOUNT="pki"
+PKI_SERVER_INT_MOUNT="pki_int"
+PKI_PG_CLIENT_MOUNT="pki_pg_client"
+PKI_ROOT_TTL="87600h"
+PKI_ROOT_KEY_BITS="384"
+PKI_INT_TTL="43800h"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -47,7 +48,7 @@ require_cmd() {
 require_cmd bao
 require_cmd jq
 
-: "${BAO_ADDR:?BAO_ADDR must be set (e.g. https://openbao.oa.dev or http://127.0.0.1:8200)}"
+: "${BAO_ADDR:?BAO_ADDR must be set (port-forward svc/openbao-active and set http://127.0.0.1:8200)}"
 : "${BAO_TOKEN:?BAO_TOKEN must be set to an admin/root token}"
 
 echo "==> Checking OpenBao initialization and seal status at ${BAO_ADDR}"
@@ -82,17 +83,42 @@ enable_auth_method() {
   fi
 }
 
-echo "==> 1. Enabling KV v2 secrets engine at secret/"
-# Shared Pulumi passphrase lives at secret/marin/pulumi (field `passphrase`),
-# accessible to operators via the `operator-admin` policy (`secret/*`).
+ensure_internal_root_ca() {
+  local mount="$1"
+  local common_name="$2"
+  local issuer_name="$3"
+  local existing_issuer
+  existing_issuer="$(bao read -format=json "${mount}/config/issuers" | jq -r '.data.default // empty')"
+  if [[ -n "${existing_issuer}" ]]; then
+    echo "  [ok] ${mount}/ CA already initialized (${existing_issuer})"
+  else
+    bao write "${mount}/root/generate/internal" \
+      common_name="${common_name}" \
+      issuer_name="${issuer_name}" \
+      key_type="ec" \
+      key_bits="${PKI_ROOT_KEY_BITS}" \
+      ttl="${PKI_ROOT_TTL}" >/dev/null
+    echo "  [created] ${mount}/ CA (${common_name})"
+  fi
+}
+
+clear_pki_urls() {
+  local mount="$1"
+  bao write "${mount}/config/urls" \
+    issuing_certificates="" \
+    crl_distribution_points="" >/dev/null
+}
+
+echo "==> 1. Enabling KV v2 and PKI secret engines"
 enable_secret_engine "secret" "kv-v2"
+enable_secret_engine "${PKI_ROOT_MOUNT}" "pki" -max-lease-ttl="${PKI_ROOT_TTL}"
+enable_secret_engine "${PKI_SERVER_INT_MOUNT}" "pki" -max-lease-ttl="${PKI_INT_TTL}"
+enable_secret_engine "${PKI_PG_CLIENT_MOUNT}" "pki" -max-lease-ttl="${PKI_ROOT_TTL}"
 
 echo "==> 2. Checking stdout JSON audit device"
 if bao audit list -format=json | jq -e 'has("stdout/")' >/dev/null; then
   echo "  [ok] audit device stdout/ already enabled"
 else
-  # OpenBao >=2.7 prefers declarative HCL audit stanzas (configured in openbao.py);
-  # fall back cleanly if runtime audit enable is disabled.
   if bao audit enable -path="stdout" file file_path="stdout" format="json"; then
     echo "  [created] audit device stdout/ (file_path=stdout, format=json)"
   else
@@ -100,239 +126,59 @@ else
   fi
 fi
 
-echo "==> 3. Enabling authentication mounts (OIDC, Kubernetes, Spoke CKS JWT, GitHub Actions JWT)"
-enable_auth_method "oidc" "oidc"
+echo "==> 3. Initializing immutable Root and Intermediate CAs"
+ensure_internal_root_ca "${PKI_ROOT_MOUNT}" "Marin Internal Root CA" "marin-root-2026"
+ensure_internal_root_ca "${PKI_PG_CLIENT_MOUNT}" "Marin Postgres Client CA" "marin-pg-client-root-2026"
+
+INTERNAL_ROOT_CA_PEM="$(bao read -field=certificate "${PKI_ROOT_MOUNT}/cert/ca")"
+bao kv put secret/shared/internal-ca "ca.crt=${INTERNAL_ROOT_CA_PEM}" >/dev/null
+
+INT_DEFAULT_ISSUER="$(bao read -format=json "${PKI_SERVER_INT_MOUNT}/config/issuers" | jq -r '.data.default // empty')"
+if [[ -n "${INT_DEFAULT_ISSUER}" ]]; then
+  echo "  [ok] ${PKI_SERVER_INT_MOUNT}/ intermediate CA already initialized (${INT_DEFAULT_ISSUER})"
+else
+  INT_CSR="$(bao write -field=csr "${PKI_SERVER_INT_MOUNT}/intermediate/generate/internal" \
+    common_name="Marin Internal Server CA" \
+    issuer_name="marin-server-intermediate-2026" \
+    key_type="ec" \
+    key_bits="256")"
+  SIGNED_BUNDLE="$(bao write -field=certificate "${PKI_ROOT_MOUNT}/root/sign-intermediate" \
+    csr="${INT_CSR}" \
+    format="pem_bundle" \
+    ttl="${PKI_INT_TTL}")"
+  bao write "${PKI_SERVER_INT_MOUNT}/intermediate/set-signed" certificate="${SIGNED_BUNDLE}" >/dev/null
+  echo "  [created] ${PKI_SERVER_INT_MOUNT}/ intermediate CA signed by ${PKI_ROOT_MOUNT}/ root CA"
+fi
+
+for pki_mount in "${PKI_ROOT_MOUNT}" "${PKI_SERVER_INT_MOUNT}" "${PKI_PG_CLIENT_MOUNT}"; do
+  clear_pki_urls "${pki_mount}"
+done
+
+echo "==> 4. Configuring base Kubernetes and OIDC auth mounts"
 enable_auth_method "kubernetes" "kubernetes"
-# CoreWeave CKS public API endpoints sit behind Cloudflare edge auth and reject external
-# TokenReview calls, so remote spokes authenticate statelessly via each cluster's CKS OIDC JWT.
-for cluster in "${SPOKE_CLUSTERS[@]}"; do
-  enable_auth_method "k8s-${cluster}" "jwt"
-done
-enable_auth_method "github" "jwt"
+bao write auth/kubernetes/config \
+  kubernetes_host="${K8S_CW_US_EAST_02A_HOST:-https://kubernetes.default.svc:443}" \
+  disable_local_ca_jwt="false"
 
-echo "==> 4. Applying static HCL policies from ${POLICIES_DIR}"
-STATIC_POLICIES=(
-  "operator-admin"
-  "iris-hub"
-  "finelog-hub"
-  "loom-control-plane"
-  "loom-profile-claude"
-  "loom-profile-belay"
-  "loom-profile-pm"
-  "loom-profile-ops-report"
-  "grafana"
-  "ci-main"
-  "snapshot-backup"
-  "cw-human-s3"
-)
-for policy in "${STATIC_POLICIES[@]}"; do
-  bao policy write "${policy}" "${POLICIES_DIR}/${policy}.hcl"
-done
-
-echo "==> 5. Rendering and applying per-cluster spoke HCL policies"
-for cluster in "${ALL_CLUSTERS[@]}"; do
-  sed "s/{{cluster}}/${cluster}/g" "${POLICIES_DIR}/iris-spoke.hcl" \
-    | bao policy write "iris-spoke-${cluster}" -
-  sed "s/{{cluster}}/${cluster}/g" "${POLICIES_DIR}/finelog-spoke.hcl" \
-    | bao policy write "finelog-spoke-${cluster}" -
-done
-
-echo "==> 6. Configuring OIDC auth for human operators (Google Workspace / GitHub Org Open-Athena)"
+enable_auth_method "oidc" "oidc"
 if [[ -n "${OIDC_DISCOVERY_URL:-}" && -n "${OIDC_CLIENT_ID:-}" && -n "${OIDC_CLIENT_SECRET:-}" ]]; then
   bao write auth/oidc/config \
     oidc_discovery_url="${OIDC_DISCOVERY_URL}" \
+    bound_issuer="${OIDC_DISCOVERY_URL%/}" \
     oidc_client_id="${OIDC_CLIENT_ID}" \
     oidc_client_secret="${OIDC_CLIENT_SECRET}" \
-    default_role="operator"
-
-  bao write auth/oidc/role/operator \
-    role_type="oidc" \
-    user_claim="email" \
-    groups_claim="groups" \
-    bound_claims="{\"groups\":[\"${OIDC_OPERATOR_GROUP}\"]}" \
-    allowed_redirect_uris="${OPENBAO_PUBLIC_URL}/ui/vault/auth/oidc/oidc/callback,http://localhost:8250/oidc/callback" \
-    oidc_scopes="openid,email,profile" \
-    token_policies="operator-admin,cw-human-s3" \
-    token_ttl="4h" \
-    token_max_ttl="8h"
-  echo "  [configured] auth/oidc role 'operator' -> policies 'operator-admin,cw-human-s3'"
-
-  bao write auth/oidc/role/member \
-    role_type="oidc" \
-    user_claim="email" \
-    groups_claim="groups" \
-    bound_claims="{\"groups\":[\"${OIDC_MEMBER_GROUP}\"]}" \
-    allowed_redirect_uris="${OPENBAO_PUBLIC_URL}/ui/vault/auth/oidc/oidc/callback,http://localhost:8250/oidc/callback" \
-    oidc_scopes="openid,email,profile" \
-    token_policies="cw-human-s3" \
-    token_ttl="4h" \
-    token_max_ttl="8h"
-  echo "  [configured] auth/oidc role 'member' -> policy 'cw-human-s3'"
+    default_role="human-s3"
+  echo "  [configured] auth/oidc/config"
 else
   echo "  [skipped] auth/oidc/config (set OIDC_DISCOVERY_URL, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET to configure)"
 fi
 
-echo "==> 7. Configuring Kubernetes auth for primary cluster (${PRIMARY_CLUSTER}) and spoke stubs"
-if [[ -n "${K8S_CW_US_EAST_02A_HOST:-}" ]]; then
-  bao write auth/kubernetes/config \
-    kubernetes_host="${K8S_CW_US_EAST_02A_HOST}" \
-    disable_local_ca_jwt="false"
-else
-  # Uses the OpenBao pod's mounted service account CA and Kubernetes API endpoint.
-  bao write auth/kubernetes/config \
-    kubernetes_host="https://kubernetes.default.svc:443" \
-    disable_local_ca_jwt="false"
-fi
+echo "==> 5. Seeding Day-0 operator-admin policy for Pulumi handoff"
+bao policy write "operator-admin" "${OPERATOR_POLICY_FILE}"
 
-write_k8s_role() {
-  local mount="$1"
-  local role_name="$2"
-  local namespace="$3"
-  local service_account="$4"
-  local policy="$5"
-  bao write "auth/${mount}/role/${role_name}" \
-    bound_service_account_names="${service_account}" \
-    bound_service_account_namespaces="${namespace}" \
-    token_policies="${policy}" \
-    token_ttl="30m" \
-    token_max_ttl="1h"
-}
-
-# Primary cluster (cw-us-east-02a) control-plane and co-located spoke roles.
-# Every role is strictly bound to one (namespace, service_account) pair — never '*'.
-# Matches live VSO VaultAuth specs in iris-hub (`iris-hub`), finelog-hub (`finelog-hub`,
-# policy `finelog-hub` -> secret/data/finelog/hub/*), and grafana (`grafana`,
-# policy `grafana` -> secret/data/grafana/*).
-write_k8s_role "kubernetes" "snapshot-backup" "openbao" "openbao-backup" "snapshot-backup"
-write_k8s_role "kubernetes" "iris-hub" "iris-hub" "iris-hub-controller" "iris-hub"
-write_k8s_role "kubernetes" "finelog-hub" "finelog-hub" "finelog-hub" "finelog-hub"
-write_k8s_role "kubernetes" "loom-control-plane" "loom" "loom-control-plane" "loom-control-plane"
-write_k8s_role "kubernetes" "loom-profile-claude" "loom" "loom-profile-claude" "loom-profile-claude"
-write_k8s_role "kubernetes" "loom-profile-belay" "loom" "loom-profile-belay" "loom-profile-belay"
-write_k8s_role "kubernetes" "loom-profile-pm" "loom" "loom-profile-pm" "loom-profile-pm"
-write_k8s_role "kubernetes" "loom-profile-ops-report" "loom" "loom-profile-ops-report" "loom-profile-ops-report"
-write_k8s_role "kubernetes" "grafana" "grafana" "grafana" "grafana"
-write_k8s_role "kubernetes" "iris-spoke-${PRIMARY_CLUSTER}" "iris" "iris-controller" "iris-spoke-${PRIMARY_CLUSTER}"
-write_k8s_role "kubernetes" "finelog-spoke-${PRIMARY_CLUSTER}" "iris" "finelog" "finelog-spoke-${PRIMARY_CLUSTER}"
-
-write_spoke_jwt_role() {
-  local mount="$1"
-  local role_name="$2"
-  local namespace="$3"
-  local service_account="$4"
-  local policy="$5"
-  jq -n \
-    --arg subject "system:serviceaccount:${namespace}:${service_account}" \
-    --arg policy "${policy}" \
-    '{
-      role_type: "jwt",
-      user_claim: "sub",
-      bound_audiences: ["vault"],
-      bound_subject: $subject,
-      token_policies: [$policy],
-      token_ttl: "30m",
-      token_max_ttl: "1h"
-    }' | bao write "auth/${mount}/role/${role_name}" -
-}
-
-# Remote spoke clusters: configure stateless CKS OIDC JWT auth when the cluster's
-# public OIDC issuer is provided, and always install least-privilege SA-bound roles.
-for cluster in "${SPOKE_CLUSTERS[@]}"; do
-  mount="k8s-${cluster}"
-  env_key="$(tr '[:lower:]-' '[:upper:]_' <<<"${cluster}")"
-  issuer_var="K8S_${env_key}_OIDC_ISSUER"
-  iris_ns="iris"
-  if [[ "${cluster}" == "cw-us-west-04a" ]]; then
-    iris_ns="iris-ci"
-  fi
-
-  if [[ -n "${!issuer_var:-}" ]]; then
-    bao write "auth/${mount}/config" \
-      oidc_discovery_url="${!issuer_var}" \
-      bound_issuer="${!issuer_var}"
-    echo "  [configured] auth/${mount}/config (stateless CKS OIDC JWT) for spoke ${cluster}"
-  else
-    echo "  [stub] auth/${mount}/ enabled without config (set ${issuer_var} when onboarding ${cluster})"
-  fi
-
-  write_spoke_jwt_role "${mount}" "iris-spoke-${cluster}" "${iris_ns}" "iris-controller" "iris-spoke-${cluster}"
-  write_spoke_jwt_role "${mount}" "finelog-spoke-${cluster}" "iris" "finelog" "finelog-spoke-${cluster}"
-done
-
-echo "==> 8. Configuring GitHub Actions JWT auth at auth/github"
-bao write auth/github/config \
-  oidc_discovery_url="https://token.actions.githubusercontent.com" \
-  bound_issuer="https://token.actions.githubusercontent.com"
-
-# Strictly bound to marin-community/marin on refs/heads/main — never wildcard refs or PR branches.
-bao write auth/github/role/ci-main - <<EOF
-{
-  "role_type": "jwt",
-  "user_claim": "actor",
-  "bound_audiences": ["${OPENBAO_PUBLIC_URL}"],
-  "bound_claims_type": "string",
-  "bound_claims": {"repository":"marin-community/marin","ref":"refs/heads/main"},
-  "token_policies": ["ci-main"],
-  "token_ttl": "15m",
-  "token_max_ttl": "30m"
-}
-EOF
-
-# Strictly bound to marin-community/marin production GitHub Actions environment.
-bao write auth/github/role/ci-production - <<EOF
-{
-  "role_type": "jwt",
-  "user_claim": "actor",
-  "bound_audiences": ["${OPENBAO_PUBLIC_URL}"],
-  "bound_claims_type": "string",
-  "bound_claims": {"repository":"marin-community/marin","environment":"production"},
-  "token_policies": ["ci-main"],
-  "token_ttl": "15m",
-  "token_max_ttl": "30m"
-}
-EOF
-
-echo "==> 9. Configuring OpenBao Identity OIDC provider for CoreWeave WIF"
-# OpenBao appends `/v1/identity/oidc` automatically in discovery (`issuer` = base URL).
-bao write identity/oidc/config \
-  issuer="${OPENBAO_PUBLIC_URL}"
-
-bao write identity/oidc/key/coreweave - <<EOF
-{
-  "algorithm": "RS256",
-  "rotation_period": "24h",
-  "verification_ttl": "24h",
-  "allowed_client_ids": ["*"]
-}
-EOF
-
-write_cw_oidc_role() {
-  local role_name="$1"
-  local client_id="$2"
-  local template_json="$3"
-  jq -n \
-    --arg key "coreweave" \
-    --arg ttl "1h" \
-    --arg client_id "${client_id}" \
-    --arg template "${template_json}" \
-    '{key: $key, ttl: $ttl, client_id: $client_id, template: $template}' \
-    | bao write "identity/oidc/role/${role_name}" -
-}
-
-# Scoped `client_id` (= JWT `aud`) and claims for CoreWeave Organization Access Policies.
-# OpenBao forbids overriding the reserved `sub` claim in templates.
-write_cw_oidc_role "cw-human" "cwobject-human" '{"role":"human","entity":{{identity.entity.name}}}'
-write_cw_oidc_role "cw-finelog-hub" "cwobject-finelog-hub" '{"service":"finelog-hub","cw_role":"cw-finelog-hub"}'
-write_cw_oidc_role "cw-finelog-spoke" "cwobject-finelog-spoke" '{"service":"finelog-spoke","cw_role":"cw-finelog-spoke"}'
-write_cw_oidc_role "cw-iris-hub" "cwobject-iris-hub" '{"service":"iris-hub","cw_role":"cw-iris-hub"}'
-write_cw_oidc_role "cw-iris-spoke" "cwobject-iris-spoke" '{"service":"iris-spoke","cw_role":"cw-iris-spoke"}'
-write_cw_oidc_role "cw-openbao-backup" "cwobject-openbao-backup" '{"service":"openbao-backup","cw_role":"cw-openbao-backup"}'
-write_cw_oidc_role "cw-task-user" "cwobject-task-user" '{"service":"task-user","cw_role":"cw-task-user"}'
-write_cw_oidc_role "cw-task-belay" "cwobject-task-belay" '{"service":"task-belay","cw_role":"cw-task-belay"}'
-
-echo "==> OpenBao bootstrap complete."
+echo "==> Day-0 OpenBao bootstrap complete."
 echo "Next steps:"
-echo "  1. Verify OIDC login as an operator and revoke the initial root token:"
-echo "       bao token revoke -self"
-echo "  2. Seed secret/openbao/r2-backup (or create K8s Secret openbao-r2-backup-creds)"
-echo "     with a narrow R2 token scoped only to s3://marin-na/openbao-snapshots/."
+echo "  1. Apply all declarative OpenBao policies, auth roles, CoreWeave WIF OIDC roles, and PKI roles:"
+echo "       export VAULT_TOKEN=\"\${BAO_TOKEN}\""
+echo "       pulumi -C infra/openbao-config up --stack cw-us-east-02a"
+echo "  2. Verify OIDC login as an operator (`bao login -method=oidc -role=operator`) and revoke the initial root token."
