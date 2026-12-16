@@ -31,9 +31,9 @@
     },
     {
       "format": "task_spec",
-      "rows": 106,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-stem-mcqa-v4/2026.12.14.15085823/drops.parquet",
-      "version": "2026.12.14.15085823"
+      "rows": 117,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-stem-mcqa-v4/2026.12.16.1/drops.parquet",
+      "version": "2026.12.16.1"
     },
     {
       "format": "task_spec",
@@ -43,15 +43,21 @@
     },
     {
       "format": "task_spec",
-      "rows": 2695,
-      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3/2026.12.15.2/drops.parquet",
-      "version": "2026.12.15.2"
+      "rows": 2835,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-polaris-v3/2026.12.16.1/drops.parquet",
+      "version": "2026.12.16.1"
     },
     {
       "format": "task_spec",
       "rows": 768,
       "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-calibforge/2026.12.15.7744635/drops.parquet",
       "version": "2026.12.15.7744635"
+    },
+    {
+      "format": "task_spec",
+      "rows": 8,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-if_calendar/2026.12.16.1/drops.parquet",
+      "version": "2026.12.16.1"
     }
   ],
   "family_limits": {
