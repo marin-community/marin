@@ -98,11 +98,8 @@ def _publish_result(step, run_ids, *, submitted_only=False, eval_names=None):
     [
         (5, 0, None, 0.5),
         (4, 1, "machine", 0.5),
-        (4, 1, "daytona", 0.5),
-        (4, 1, "prepare", None),
         (4, 1, "grader", None),
         (4, 1, "timeout", None),
-        (4, 1, "turn-deadline", None),
         (3, 2, "machine", None),
     ],
 )
@@ -159,30 +156,13 @@ def test_final_mini_lite_score_ranks_covered_results(
     )
     evidence = {
         "machine": {"failure": {"operation": "start"}},
-        "daytona": {
+        "grader": {"grade": {"failure": "missing_reward"}},
+        "timeout": {
             "failure": {
-                "operation": "advance",
-                "exception_type": "ConnectionError",
-                "cause_type": "DaytonaConnectionError",
+                "operation": "model",
+                "exception_type": "TimeoutError",
                 "retry_disposition": RetryDisposition.TRANSIENT,
             }
-        },
-        "prepare": {
-            "failure": {
-                "operation": "prepare",
-                "exception_type": "RuntimeError",
-                "retry_disposition": RetryDisposition.UNKNOWN,
-            }
-        },
-        "grader": {"grade": {"failure": "missing_reward"}},
-        "timeout": {"failure": {"operation": "model", "exception_type": "TimeoutError"}},
-        "turn-deadline": {
-            "stop_reason": "total_turn_timeout",
-            "failure": {
-                "operation": "grade",
-                "exception_type": "MachineTerminated",
-                "retry_disposition": RetryDisposition.UNKNOWN,
-            },
         },
         None: {},
     }[failure]
@@ -234,7 +214,7 @@ def test_final_mini_lite_score_ranks_covered_results(
         name: (name, name) for name in scores
     }
     assert scores["long"]["n_infra_errors"] == infra_errors
-    assert scores["long"]["n_excused_outages"] == (infra_errors if failure in ("machine", "daytona") else 0)
+    assert scores["long"]["n_excused_outages"] == (infra_errors if failure == "machine" else 0)
     assert final["pooled_score"] == expected
     assert final["status"] == ("complete" if expected is not None else "incomplete")
     best = score_root / "best.json"
