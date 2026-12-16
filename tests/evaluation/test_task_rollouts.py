@@ -2496,9 +2496,9 @@ async def test_final_pass_uses_daytona_provider_evidence_for_grading_failure(tmp
             async def grade(command):
                 if command.argv == GRADER_ARGV and not self.failed:
                     self.failed = True
-                    # Snowball Science r2, task_017. The archive recorded a DaytonaError with no HTTP status.
+                    # Snowball Science r2, task_017, final attempt cd0dc45d. No provider status was saved.
                     async with machine_errors("run"):
-                        raise DaytonaError("opaque provider error", status_code=status_code)
+                        raise DaytonaError("", status_code=status_code)
                 return await run(command)
 
             machine.run = grade
@@ -2527,8 +2527,17 @@ async def test_final_pass_uses_daytona_provider_evidence_for_grading_failure(tmp
         await run_evaluation(
             (corpus,), output, config, model, **arguments, final_pass=True, max_infra_failure_fraction=0.5
         )
-    assert ReadView(output).is_sealed() == (status_code == 503)
+    reader = ReadView(output)
+    assert reader.is_sealed() == (status_code == 503)
     assert finished_outcomes(output) == ["graded", "infra_error"]
+    [failed] = [row for row in terminal_attempts(reader).values() if row["outcome"] == "infra_error"]
+    failure = json.loads(reader.read_blob(failed["result_blob"]))["failure"]
+    assert failure["exception_type"] == "MachineOperationFailed"
+    assert failure["diagnostics"]["error"] == "Machine provider operation failed"
+    assert failure["cause_type"] == "DaytonaError"
+    assert failure["operation"] == "grade"
+    assert failure["provider_status_code"] == status_code
+    assert failure["retry_disposition"] == ("unknown" if status_code is None else "transient")
 
 
 class StuckGraderFactory(ShellSimMachineFactory):
