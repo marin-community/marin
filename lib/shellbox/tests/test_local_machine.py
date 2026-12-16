@@ -41,11 +41,14 @@ from shellbox.backends.local.python_environment import (
     resolve_python_environment,
 )
 from shellbox.backends.local.transfers import unpack_local_archive
+from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpRequest, HttpResponse, serve_http
+from shellbox.image import PreparedImage
 from shellbox.machine import (
     Command,
     DockerImage,
     ExitReason,
+    GuestPathError,
     HostImage,
     MachineSpec,
     MachineTerminated,
@@ -182,10 +185,17 @@ six==1.17.0 \\
 
 
 def make_factory(**options) -> LocalMachineFactory:
+    factory = LocalMachineFactory(**options)
+
+    async def check():
+        machine = await factory.create(MachineSpec(HostImage()))
+        await machine.close()
+
     try:
-        return LocalMachineFactory(**options)
+        asyncio.run(check())
     except SandboxUnavailable as error:
         pytest.skip(str(error))
+    return factory
 
 
 @pytest.fixture
@@ -199,10 +209,11 @@ def undelegated_factory(monkeypatch) -> LocalMachineFactory:
     return make_factory()
 
 
-def test_local_factory_reports_unsupported_host(monkeypatch):
+async def test_local_factory_reports_unsupported_host_on_start(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
+    factory = LocalMachineFactory()
     with pytest.raises(SandboxUnavailable):
-        LocalMachineFactory()
+        await factory.create(MachineSpec(HostImage()))
 
 
 def test_local_numeric_limits_allow_execution_without_delegation(undelegated_factory):
@@ -213,6 +224,17 @@ def test_local_numeric_limits_allow_execution_without_delegation(undelegated_fac
             assert (result.exit_code, result.stdout) == (0, b"answer")
         finally:
             await machine.close()
+
+    asyncio.run(check())
+
+
+def test_cpu_limited_machine_reports_the_limit_through_nproc(undelegated_factory):
+    # The local backend leaves every host CPU visible, so `nproc` reports the limit only through the machine environment.
+    async def check():
+        async with ShellboxContext((undelegated_factory,)) as context:
+            async with context.allocate_machine(replace(SPEC, cpus=1)) as machine:
+                result = await machine.run(Command(("nproc",)))
+        assert (result.exit_code, result.stdout) == (0, b"1\n")
 
     asyncio.run(check())
 
@@ -840,6 +862,25 @@ def test_files_round_trip_between_host_paths_and_commands(tmp_path, factory):
     assert (downloaded / "passwd").read_bytes() == Path("/etc/passwd").read_bytes()
 
 
+def test_byte_write_follows_symlinks_and_keeps_the_files_mode(factory, tmp_path):
+    async def scenario(machine: LocalMachine) -> None:
+        created = await machine.run(
+            Command(("sh", "-c", "printf old > script && chmod 751 script && ln -s script link"))
+        )
+        assert created.exit_code == 0
+        await machine.upload_files([("/app/link", b"new")])
+        mode = await machine.run(Command(("stat", "-c", "%a", "/app/script")))
+        assert mode.stdout == b"751\n"
+        target = tmp_path / "download"
+        await machine.download_file("/app/script", target)
+        assert target.read_bytes() == b"new"
+        with pytest.raises(GuestPathError) as raised:
+            await machine.upload_files([("/app", b"invalid")])
+        assert raised.value.errno == errno.EISDIR
+
+    on_machine(factory, SPEC, scenario)
+
+
 def test_machines_run_side_by_side_on_private_filesystems_that_close_removes(factory):
     # Paths that the host may use itself, such as an Iris task's /app, as well as /tmp, HOME and a new directory.
     marker = f"shellbox-test-{uuid.uuid4().hex}"
@@ -1241,7 +1282,7 @@ def test_a_python_environment_runs_its_own_interpreter_and_locked_packages(pytho
             await first.close()
         # A fresh factory must reuse the resolved installation without index access.
         monkeypatch.setenv("UV_OFFLINE", "1")
-        second = await make_factory(python_version=PYTHON_VERSION).create(spec)
+        second = await LocalMachineFactory(python_version=PYTHON_VERSION).create(spec)
         try:
             result = await second.run(Command(("python3", "-c", "import six,sys; print(sys.prefix)")))
             assert (result.exit_code, result.stdout.decode().strip()) == (0, prefix)
@@ -1692,7 +1733,7 @@ def test_repeated_download_preserves_existing_host_directory_permissions(
 
 
 @pytest.fixture
-def executable_oci_image(oci_image):
+def busybox_layer() -> bytes:
     busybox = shutil.which("busybox")
     if busybox is None:
         pytest.skip("The offline executable image requires busybox-static; the Shellbox CI lane installs it")
@@ -1709,8 +1750,13 @@ def executable_oci_image(oci_image):
         entry = tarfile.TarInfo("etc")
         entry.type, entry.mode = tarfile.DIRTYPE, 0o755
         output.addfile(entry)
+    return archive.getvalue()
+
+
+@pytest.fixture
+def executable_oci_image(oci_image, busybox_layer):
     return oci_image(
-        (archive.getvalue(),),
+        (busybox_layer,),
         {
             "Env": ["IMAGE_VALUE=from-image"],
             "WorkingDir": "/app",
@@ -1791,3 +1837,69 @@ def test_prepared_local_task_applies_startup_overrides_with_private_writable_roo
     assert {
         path.relative_to(image.layout): path.read_bytes() for path in image.layout.rglob("*") if path.is_file()
     } == original
+
+
+def test_prepared_local_images_use_host_resolver_and_run_apt_as_root(oci_image, busybox_layer):
+    """Prepared images resolve names like the host, and APT keeps uid 0 (the namespace has no ``_apt`` uid)."""
+    umoci = shutil.which("umoci")
+    if umoci is None:
+        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as output:
+        for directory in ("etc/apt", "etc/apt/apt.conf.d"):
+            entry = tarfile.TarInfo(directory)
+            entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+            output.addfile(entry)
+        entry = tarfile.TarInfo("etc/resolv.conf")
+        entry.type, entry.linkname = tarfile.SYMTYPE, "/run/missing/resolv.conf"
+        output.addfile(entry)
+    images = {
+        "apt": oci_image((busybox_layer, archive.getvalue()), {"User": "0:0"}),
+        "no-apt": oci_image((busybox_layer,), {"User": "0:0"}),
+    }
+    factory = make_factory(umoci=Path(umoci))
+
+    async def configuration(image: PreparedImage, path: str) -> tuple[int, bytes]:
+        machine = await factory.create(MachineSpec(image, workdir="", network=NetworkPolicy.DENY))
+        try:
+            result = await machine.run(Command(("sh", "-c", f"cat {path}")))
+            return result.exit_code, result.stdout
+        finally:
+            await machine.close()
+
+    apt_configuration = "/etc/apt/apt.conf.d/*"
+    assert asyncio.run(configuration(images["apt"], apt_configuration)) == (0, b'APT::Sandbox::User "root";\n')
+    assert asyncio.run(configuration(images["no-apt"], apt_configuration))[0] != 0
+    for image in images.values():
+        assert asyncio.run(configuration(image, "/etc/resolv.conf")) == (0, Path("/etc/resolv.conf").read_bytes())
+
+
+def test_prepared_local_images_run_root_user_aliases_and_reject_nonroot(executable_oci_image):
+    """Prepared LOCAL image machines run root aliases as uid 0 and reject non-root users."""
+    umoci = shutil.which("umoci")
+    if umoci is None:
+        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
+    factory = make_factory(umoci=Path(umoci))
+
+    for alias in ("0", "0:0", "root", "root:root"):
+        assert factory.matches(
+            MachineSpec(executable_oci_image, workdir="", network=NetworkPolicy.DENY, required_command_user=alias)
+        )
+    for non_root in ("1000", "daemon"):
+        assert not factory.matches(
+            MachineSpec(executable_oci_image, workdir="", network=NetworkPolicy.DENY, required_command_user=non_root)
+        )
+
+    async def scenario():
+        machine = await factory.create(MachineSpec(executable_oci_image, workdir="", network=NetworkPolicy.DENY))
+        try:
+            for alias in (None, "0", "0:0", "root", "root:root"):
+                result = await machine.run(Command(("id", "-u"), user=alias))
+                assert (result.exit_code, result.stdout.strip()) == (0, b"0"), (alias, result.stderr)
+            for non_root in ("1000", "daemon"):
+                with pytest.raises(UnsupportedMachineSpec):
+                    await machine.run(Command(("id", "-u"), user=non_root))
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())

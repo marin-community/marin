@@ -9,4 +9,6 @@ The rubric: {reference}
 The attempted answer: {candidate}
 ***
 First, think step-by-step about each rubric item. Explain your reasoning for each rubric item.
-Then, tally the points up and write VERDICT: <total_points> in the last line of your response, no other text. For example, VERDICT: 2.5 or VERDICT: 8.
+Then list the points awarded for each rubric item in order as a sum on the second-to-last line (POINTS: <p1> + <p2> + ...) and write VERDICT: <total_points> on the last line of your response, no other text. For example:
+POINTS: 1 + 0.5 + 1
+VERDICT: 2.5

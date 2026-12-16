@@ -10,8 +10,10 @@ import signal
 import socket
 from pathlib import Path
 
-from shellbox.machine import Command, ExitReason, MachineSpec, Result
+from shellbox.machine import ProcessMachine as ShellboxProcessMachine
+from shellbox.machine import Backend, Command, ExitReason, Machine, MachineSpec, Result
 from shellbox.process_session import SubprocessSession, acquire_owned
+from shellbox.task import MachineFactory, Task, TaskSpec
 
 
 def available_port() -> int:
@@ -20,7 +22,7 @@ def available_port() -> int:
         return listener.getsockname()[1]
 
 
-class ProcessMachine:
+class ProcessMachine(ShellboxProcessMachine):
     """Local subprocess transport for the external machine boundary in this regression."""
 
     def __init__(self, root: Path, spec: MachineSpec):
@@ -135,3 +137,27 @@ class ProcessMachine:
         self.closed = True
         await self.quiesce_commands()
         await asyncio.gather(*(session.close() for session in self.sessions))
+
+
+class LocalTaskFactory(MachineFactory):
+    backend = Backend.LOCAL
+
+    def matches(self, spec: MachineSpec) -> bool:
+        return True
+
+    async def create(self, spec: MachineSpec) -> Machine:
+        raise AssertionError("Expected the multi-container task path")
+
+    def matches_task(self, spec: TaskSpec) -> bool:
+        return True
+
+
+class ProcessTaskFactory(LocalTaskFactory):
+    """Provide a one-container task on the process transport."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    async def create_task(self, spec: TaskSpec) -> Task:
+        self.machine = ProcessMachine(self.root, spec.primary_container.machine)
+        return Task({spec.primary: self.machine}, spec, self.machine.close)

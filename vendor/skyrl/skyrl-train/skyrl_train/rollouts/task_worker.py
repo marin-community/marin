@@ -2,7 +2,6 @@
 
 import asyncio
 import math
-import os
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -14,11 +13,11 @@ from typing import Any
 from uuid import uuid4
 
 from jinja2 import TemplateError
-from daytona import DaytonaError
 from finestore.rl.task_health import AttemptReceipt
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rigging.redaction import redact_string
+from rigging.secrets import require_secret
 from rigging.task_errors import (
     AGENT_SETUP_TIMEOUT_ERROR,
     AGENT_TIMEOUT_ERROR,
@@ -36,8 +35,8 @@ from rigging.task_errors import (
     retry_disposition_from_record,
     retry_delay,
 )
-from shellbox.backends.daytona.errors import daytona_error_identity, daytona_error_diagnostics
-from shellbox.machine import MachineFactory
+from shellbox.context import ShellboxContext
+from shellbox.machine import CommandOutputLost, MachineCancelled, MachineOperationFailed, MachineTerminated, MachineUnavailable
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
 from verifyit.modes.grade_judge import JudgeConnection
@@ -61,18 +60,19 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
-from marinskyrl.task_machine_factories import task_machine_factories
-from skyrl_train.config.utils import generation_context_limit
+from marinskyrl.runtime_options import RemoteJudgeSettings, shellbox_configs
+from skyrl_train.config.utils import DATASET_ROLLOUT_OVERRIDES, generation_context_limit
 from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
 from skyrl_gym.task_records import fold_grades, skipped_grade
 
+from skyrl_train.config.rollout_validation import Refill
 from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
+from skyrl_train.rollouts.activity import ResponseActivity
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
-from skyrl_train.rollouts.machines import OwnedMachineFactory, TaskMachineError
 from skyrl_train.rollouts.workers import WorkerShard, detached_config
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, judge_trajectory_batch, propagate_data_sources
@@ -123,7 +123,9 @@ async def _tokenize(
     inference: InferenceEngineClient, template_kwargs: Mapping[str, Any], payload: dict[str, Any]
 ) -> dict[str, Any]:
     """Tokenize agent prompts on the same serving actors that sample replies."""
-    body = {**payload, "model": inference.model_name}
+    # Pi includes its provider's model ID when asking the relay to count tokens.
+    body = dict(payload)
+    body.pop("model", None)
     if "messages" in body and template_kwargs:
         body["chat_template_kwargs"] = {**template_kwargs, **body.get("chat_template_kwargs", {})}
     result = await inference.tokenize({"json": body, "headers": {}})
@@ -234,10 +236,8 @@ def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupte
         )
     if isinstance(error, PromptTokenizationError):
         diagnostics["status_code"] = error.status_code
-    if isinstance(error, TaskMachineError) and error.__cause__ is not None:
-        diagnostics["machine_operation"] = error.operation.value
-        if isinstance(error.__cause__, DaytonaError):
-            diagnostics.update(daytona_error_diagnostics(error.__cause__))
+    if isinstance(error, MachineOperationFailed) and error.failure is not None:
+        diagnostics.update(error.failure.diagnostics)
     if isinstance(error, TimeoutError):
         exception_type = {
             RolloutOperation.ATTEMPT: TRIAL_TIMEOUT_ERROR,
@@ -247,7 +247,9 @@ def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupte
         }.get(interruption.operation, AGENT_TIMEOUT_ERROR)
     elif isinstance(error, TemplateError):
         exception_type = TEMPLATE_ERROR
-    elif isinstance(error, TaskMachineError):
+    elif isinstance(
+        error, (MachineOperationFailed, MachineTerminated, MachineUnavailable, MachineCancelled, CommandOutputLost)
+    ):
         exception_type = TASK_MACHINE_ERROR
     elif isinstance(error, ContextWindowExceeded):
         exception_type = CONTEXT_LENGTH_EXCEEDED_ERROR
@@ -276,20 +278,17 @@ def _interruption_identity(interruption: GradedRolloutInterrupted) -> ErrorIdent
         error, (ModelServerError, TimeoutError, ConnectionError, TemplateError)
     ):
         raise error
-    failure = exception_identity(error, operation=interruption.operation.value, categories=ERROR_CATEGORIES)
-    provider_disposition = None
-    provider_status = None
-    if isinstance(error, TaskMachineError) and isinstance(error.__cause__, DaytonaError):
-        provider = daytona_error_identity(error.__cause__, operation=error.operation.value)
-        provider_disposition = provider.retry_disposition
-        provider_status = provider.provider_status_code
+    operation = interruption.operation.value
+    provider_failure = error.failure if isinstance(error, MachineOperationFailed) else None
+    failure = (
+        exception_identity(error, operation=operation, categories=ERROR_CATEGORIES)
+        if provider_failure is None
+        else provider_failure.model_copy(update={"operation": operation})
+    )
     exception_type, diagnostics = _failure_diagnostics(error, interruption)
-    disposition = provider_disposition if provider_disposition is not None else failure.retry_disposition
+    disposition = failure.retry_disposition
     if disposition is not RetryDisposition.PERMANENT and isinstance(error, TimeoutError):
-        disposition = retry_disposition_from_record(
-            exception_type, None, provider_status or failure.provider_status_code
-        )
-    status = provider_status if provider_status is not None else failure.provider_status_code
+        disposition = retry_disposition_from_record(exception_type, None, failure.provider_status_code)
     return failure.model_copy(
         update={
             "exception_type": exception_type,
@@ -297,7 +296,6 @@ def _interruption_identity(interruption: GradedRolloutInterrupted) -> ErrorIdent
             "diagnostics": diagnostics,
             "cause_type": failure.cause_type
             or (failure.exception_type if exception_type != failure.exception_type else None),
-            "provider_status_code": status,
             "retry_disposition": disposition,
         }
     )
@@ -335,9 +333,9 @@ def _failed_rollout(
         grade = fold_grades([step.transition.grade for step in rollout.steps if step.transition.grade is not None])
     grade = replace(grade, diagnostics={**interruption.grade.diagnostics, **grade.diagnostics})
     detail = exception_type
-    if isinstance(error, TaskMachineError) and error.__cause__ is not None:
-        # Diagnostics carry only allowlisted fields. The cause's text can contain credentials, so log it redacted.
-        detail = f"{exception_type} ({type(error.__cause__).__name__}: {redact_string(str(error.__cause__))})"
+    if isinstance(error, MachineOperationFailed) and error.__cause__ is not None:
+        cause = error.__cause__
+        detail = f"{exception_type} ({type(cause).__name__}: {redact_string(str(cause))})"
     logger.warning("Task {} interrupted during {}: {}", task.id, interruption.operation, detail)
     return replace(
         rollout,
@@ -380,16 +378,6 @@ def _reject_unconfirmed_cleanup(result: TrainingRollout) -> TrainingRollout:
         retry_disposition=RetryDisposition.PERMANENT,
     )
     return replace(result, grade=grade, failure=failure)
-
-
-@dataclass(frozen=True)
-class RemoteJudgeSettings:
-    base_url: str
-    api_key_env: str
-
-    def connection(self) -> JudgeConnection:
-        """Resolve the judge credential on the rollout worker, outside task data."""
-        return JudgeConnection(self.base_url, os.environ[self.api_key_env])
 
 
 def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:
@@ -438,6 +426,25 @@ def _unkeyed_trajectory_ids(task_ids: Sequence[str]) -> tuple[TrajectoryID, ...]
     return tuple(result)
 
 
+async def _collect_responses(
+    specs: Sequence[TaskRolloutSpec],
+    activity: ResponseActivity,
+    run: Callable[[int, TaskRolloutSpec], Awaitable[TrainingRollout]],
+    finish_response: Callable[[int], Awaitable[None]] | None,
+) -> list[TrainingRollout]:
+    """Release slots in completion order and return results in request order."""
+    async def response(index: int, spec: TaskRolloutSpec) -> TrainingRollout:
+        with activity.response(spec.task.source.dataset):
+            result = await run(index, spec)
+        if finish_response is not None:
+            await finish_response(index)
+        return result
+
+    async with asyncio.TaskGroup() as tasks:
+        pending = [tasks.create_task(response(index, spec)) for index, spec in enumerate(specs)]
+    return [task.result() for task in pending]
+
+
 class TaskRolloutWorker:
     """Run canonical task rollouts and submit complete groups to the buffer."""
 
@@ -446,7 +453,7 @@ class TaskRolloutWorker:
         trajectory_runner_cfg: DictConfig,
         projection: WholeTaskProjection | StepTaskProjection,
         model_client: ModelClient,
-        factories: Mapping[str, MachineFactory],
+        machines: ShellboxContext,
         retry: RetrySettings,
         max_verifier_workers: int = 0,
         concurrent_tasks: int | None = None,
@@ -455,16 +462,20 @@ class TaskRolloutWorker:
         sessions: Mapping[str, EpisodeFactory] | None = None,
         *,
         shutdown_timeout: float,
+        evaluation_machines: ShellboxContext | None = None,
         concurrent_training_machine_tasks: int | None = None,
         agents: TaskAgentHarnesses | None = None,
         judge_connection: JudgeConnection | None = None,
         task_health_export: str | None = None,
         archive: RolloutArchive | None = None,
+        dataset_overrides: Mapping[str, Mapping[str, int | float]] | None = None,
     ):
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
         self.judge_connection = judge_connection
-        self.factories = {name: OwnedMachineFactory(factory, name) for name, factory in factories.items()}
+        self.training_machines = machines
+        self.evaluation_machines = machines if evaluation_machines is None else evaluation_machines
+        self.activity = ResponseActivity()
         self.active_requests: set[asyncio.Task] = set()
         self.closing = False
         self.shutdown_timeout = shutdown_timeout
@@ -472,6 +483,7 @@ class TaskRolloutWorker:
         self.agents = agents
         self.task_health_export = task_health_export
         self.archive = archive
+        self.dataset_overrides = dataset_overrides or {}
         self.retry_wait = retry_wait
         self.retry = retry
         self.group_graders = group_graders
@@ -529,7 +541,12 @@ class TaskRolloutWorker:
             harnesses[lowered.harness] = shell_harness(lowered.harness)
         return harnesses
 
-    async def _generate(self, request: TaskRequestBatch, group: _CompletedGroup) -> list[TrainingRollout]:
+    async def _generate(
+        self,
+        request: TaskRequestBatch,
+        group: _CompletedGroup,
+        finish_response: Callable[[int], Awaitable[None]] | None = None,
+    ) -> list[TrainingRollout]:
         lowered_tasks = [
             row.spec.model_copy(update={"judge_connection": self.judge_connection}) for row in request.rows
         ]
@@ -545,7 +562,8 @@ class TaskRolloutWorker:
         max_input_length = int(self.trajectory_runner_cfg.max_input_length)
         max_context_length = generation_context_limit(self.trajectory_runner_cfg)
         agents = {} if self.agents is None else self.agents.bind(max_context_length, int(sampling["max_tokens"]))
-        engines = [RolloutEngine(self.factories, self._harnesses(spec, agents)) for spec in lowered_tasks]
+        machines = self.training_machines if phase == "train" else self.evaluation_machines
+        engines = [RolloutEngine(machines, self._harnesses(spec, agents)) for spec in lowered_tasks]
         for engine, lowered in zip(engines, lowered_tasks, strict=True):
             engine.check(lowered)
         tasks = [item.task for item in lowered_tasks]
@@ -654,8 +672,7 @@ class TaskRolloutWorker:
                 attempt_id = f"{session_id}:retry-{retries}"
 
         with rollout_phase("collect"):
-            async with asyncio.TaskGroup() as tasks_in_flight:
-                pending = [tasks_in_flight.create_task(run(index, item)) for index, item in enumerate(lowered_tasks)]
+            responses = await _collect_responses(lowered_tasks, self.activity, run, finish_response)
             if evidence:
                 assert self.task_health_export is not None
                 await asyncio.to_thread(write_attempt_receipts, self.task_health_export, evidence)
@@ -664,7 +681,7 @@ class TaskRolloutWorker:
                 group_graders,
                 # Attach the timeout identity before grading so group graders see
                 # the same loss eligibility the training decision will make.
-                [with_timeout_failure(task.result(), self.error_handling) for task in pending],
+                [with_timeout_failure(response, self.error_handling) for response in responses],
                 [item.instance_id for item in trajectory_ids],
                 self.group_graders,
                 phase,
@@ -686,19 +703,35 @@ class TaskRolloutWorker:
 
     async def generate(self, request: TaskRequestBatch) -> list[TrainingRollout]:
         with self._active_request():
-            async with self._record_group(request, None) as group:
+            async with self._record_group(request, None) as (group, request):
                 return await self._generate(request, group)
 
     @asynccontextmanager
-    async def _record_group(self, request: TaskRequestBatch, group_id: str | None) -> AsyncIterator[_CompletedGroup]:
+    async def _record_group(
+        self, request: TaskRequestBatch, group_id: str | None
+    ) -> AsyncIterator[tuple[_CompletedGroup, TaskRequestBatch]]:
         metadata = request.batch_metadata or BatchMetadata(None, "train")
         sampling = get_sampling_params_for_backend(
             self.trajectory_runner_cfg.backend, self.trajectory_runner_cfg.sampling_params
         )
         sampling.update(request.sampling_params or {})
+        if self.dataset_overrides and request.rows:
+            limits_by_row = [dict(self.dataset_overrides.get(row.spec.task.source.dataset, {})) for row in request.rows]
+            caps = {limits.pop("max_tokens", sampling["max_tokens"]) for limits in limits_by_row}
+            if metadata.training_phase == "train":
+                if len(caps) > 1:
+                    raise ValueError("A training request must use one reply token limit")
+                sampling["max_tokens"] = caps.pop()
+            rows = tuple(
+                replace(row, spec=row.spec.model_copy(update={"limits": row.spec.limits.model_copy(update=limits)}))
+                if limits
+                else row
+                for row, limits in zip(request.rows, limits_by_row, strict=True)
+            )
+            request = replace(request, rows=rows, sampling_params=sampling)
         group = _CompletedGroup(metadata, sampling, group_id or metadata.rollout_group_id)
         try:
-            yield group
+            yield group, request
         except BaseException as error:
             try:
                 await self._write_group(group)
@@ -718,9 +751,15 @@ class TaskRolloutWorker:
                 group.sampling,
             )
 
-    async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
-        async with self._record_group(request, group_id) as group:
-            outputs = await self._generate(request, group)
+    async def _run_request(
+        self,
+        request: TaskRequestBatch,
+        *,
+        group_id: str | None = None,
+        finish_response: Callable[[int], Awaitable[None]] | None = None,
+    ) -> TrajectoryBatch:
+        async with self._record_group(request, group_id) as (group, request):
+            outputs = await self._generate(request, group, finish_response)
             batch = await self.training_batch(request, outputs)
         if self.archive is not None:
             batch["rollout_ids"] = group.rollout_ids(batch)
@@ -743,8 +782,6 @@ class TaskRolloutWorker:
         """Cancel rollouts and release their machines before actor termination."""
         self.closing = True
         deadline = asyncio.get_running_loop().time() + self.shutdown_timeout
-        for factory in self.factories.values():
-            factory.stop_creating()
         pending = tuple(self.active_requests)
         for task in pending:
             task.cancel()
@@ -755,9 +792,9 @@ class TaskRolloutWorker:
                 if remaining:
                     logger.error("Task worker shutdown deadline expired with {} active rollouts", len(remaining))
                     failures.append(TimeoutError("Task rollouts did not stop before the shutdown deadline"))
-            results = await asyncio.gather(
-                *(factory.close(deadline) for factory in self.factories.values()), return_exceptions=True
-            )
+            contexts = {self.training_machines, self.evaluation_machines}
+            timeout = max(0, deadline - asyncio.get_running_loop().time())
+            results = await asyncio.gather(*(context.close(timeout=timeout) for context in contexts), return_exceptions=True)
             failures.extend(result for result in results if isinstance(result, Exception))
         finally:
             if self.verifier_executor is not None:
@@ -778,8 +815,23 @@ class TaskRolloutWorker:
 
     async def run_task(self, task: RolloutTask, writer: RolloutWriter) -> int:
         with self._active_request():
-            batch = await self._run_request(task.request, group_id=task.lease.lease_id)
+
+            async def finish_response(index: int) -> None:
+                await writer.finish_response(task.lease.lease_id, index)
+
+            batch = await self._run_request(
+                task.request,
+                group_id=task.lease.lease_id,
+                finish_response=finish_response if task.lease.refill is Refill.COMPLETION else None,
+            )
             return await write_trajectory_batch(task, writer, batch)
+
+
+def machine_contexts(task_sessions: Mapping[str, Any]) -> tuple[ShellboxContext, ShellboxContext]:
+    """Build the training and evaluation machine contexts from deployment settings."""
+    training, evaluation = shellbox_configs(task_sessions)
+    machines = training.context()
+    return machines, machines if training == evaluation else evaluation.context()
 
 
 @dataclass(frozen=True)
@@ -807,7 +859,10 @@ class TaskRolloutWorkerSpec:
     def build(self, tokenizer, shard: WorkerShard) -> TaskRolloutWorker:
         task_sessions = self.config.environment.task_sessions
         judge_config = task_sessions.get("remote_judge")
-        judge = None if judge_config is None else RemoteJudgeSettings(**dict(judge_config)).connection()
+        judge = None
+        if judge_config is not None:
+            settings = RemoteJudgeSettings(**dict(judge_config))
+            judge = JudgeConnection(settings.base_url, require_secret(settings.api_key_env))
         runner_config = self.config.generator
         if bool(runner_config.get("loop_judge", {}).get("enabled", False)) and judge is None:
             raise ValueError(
@@ -822,10 +877,9 @@ class TaskRolloutWorkerSpec:
         if configured_agents := task_sessions.get("agent_harnesses"):
             agents = TaskAgentHarnesses(
                 AgentHarnessSettings.model_validate(OmegaConf.to_container(configured_agents, resolve=True)),
-                inference.model_name,
                 partial(_tokenize, inference, dict(runner_config.get("chat_template_kwargs", {}))),
             )
-        factories = task_machine_factories(task_sessions)
+        machines, evaluation_machines = machine_contexts(task_sessions)
         machine_task_limit = self.config.trajectory_runner.get("max_concurrent_training_machine_tasks")
         runtime = self.config.runtime
         export_path = str(self.config.trainer.export_path)
@@ -837,7 +891,8 @@ class TaskRolloutWorkerSpec:
                 else WholeTaskProjection(runner_config)
             ),
             client,
-            factories,
+            machines,
+            evaluation_machines=evaluation_machines,
             retry=RetrySettings.model_validate(OmegaConf.to_container(task_sessions.retry, resolve=True)),
             max_verifier_workers=int(task_sessions.max_verifier_workers),
             concurrent_tasks=int(self.config.trajectory_runner.max_concurrent_tasks),
@@ -850,4 +905,5 @@ class TaskRolloutWorkerSpec:
             judge_connection=judge,
             task_health_export=export_path if agents is not None else None,
             archive=RolloutArchive(export_path, str(runtime.attempt_id), runtime.get("run_id")),
+            dataset_overrides=OmegaConf.select(self.config, DATASET_ROLLOUT_OVERRIDES, default={}),
         )
