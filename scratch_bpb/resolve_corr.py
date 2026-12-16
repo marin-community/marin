@@ -15,9 +15,9 @@ Usage: python -m scratch_bpb.resolve_corr <sessions table dir> <out dir>
 import sys
 from pathlib import Path
 
-import matplotlib
+import matplotlib as mpl
 
-matplotlib.use("Agg")
+mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -129,8 +129,9 @@ def main() -> None:
             continue
         row = cells.loc[model]
         color = "#eb6834" if model in OURS else ("#2a78d6" if in_corr else "white")
-        ax.errorbar(resolve, row["bpb_tool_args"], yerr=[[row["bpb_tool_args"] - row["lo"]], [row["hi"] - row["bpb_tool_args"]]],
-                    fmt="o", ms=7, color=color, mec=INK if not in_corr else color, ecolor=MUTED, lw=1, zorder=3)  # fmt: skip
+        bpb, err = row["bpb_tool_args"], [[row["bpb_tool_args"] - row["lo"]], [row["hi"] - row["bpb_tool_args"]]]
+        edge = color if in_corr else INK
+        ax.errorbar(resolve, bpb, yerr=err, fmt="o", ms=7, color=color, mec=edge, ecolor=MUTED, lw=1, zorder=3)
         offset = LABEL_OFFSETS.get(model, (6, 5))
         ax.annotate(name, (resolve, row["bpb_tool_args"]), textcoords="offset points", xytext=offset, fontsize=8,
                     color=INK, ha="right" if offset[0] < 0 else "left")  # fmt: skip
@@ -138,8 +139,8 @@ def main() -> None:
         if model not in cells.index:
             continue
         row = cells.loc[model]
-        side.errorbar(0, row["bpb_tool_args"], yerr=[[row["bpb_tool_args"] - row["lo"]], [row["hi"] - row["bpb_tool_args"]]],
-                      fmt="s", ms=5, color=MUTED, ecolor=MUTED, lw=1)  # fmt: skip
+        bpb, err = row["bpb_tool_args"], [[row["bpb_tool_args"] - row["lo"]], [row["hi"] - row["bpb_tool_args"]]]
+        side.errorbar(0, bpb, yerr=err, fmt="s", ms=5, color=MUTED, ecolor=MUTED, lw=1)
         side.annotate(
             name, (0, row["bpb_tool_args"]), textcoords="offset points", xytext=(7, -3), fontsize=7.5, color=INK
         )
