@@ -52,6 +52,8 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.fingerprints import callable_identity
 from taskcompendium.pipeline.models import (
+    DEFAULT_CONTROL_MEMORY_MB,
+    AuthoredControlPair,
     CheckResult,
     CheckStatus,
     CheckSuite,
@@ -134,6 +136,7 @@ def controls_identity(controls: Controls) -> dict[str, Any]:
         "golden": callable_identity(controls.golden) if controls.golden is not None else None,
         "negative": callable_identity(controls.negative) if controls.negative is not None else None,
         "negative_reward": callable_identity(controls.negative_reward) if controls.negative_reward is not None else None,
+        **({"authored": callable_identity(controls.authored)} if controls.authored is not None else {}),
         "memory_mb": controls.memory_mb,
         "image_cpus": CONTROL_IMAGE_CPUS,
     }
@@ -144,7 +147,13 @@ def control_suite(
     deployment: ShellboxConfig | None,
     judge_connection: JudgeConnection | None = None,
 ) -> CheckSuite:
-    """Check each sampled task with a declared positive or negative submission, falling back to empty."""
+    """Check each sampled task with authored controls or the recipe's fallback."""
+    run = partial(
+        _control_trial,
+        controls=controls,
+        open_machines=None if deployment is None else deployment.context,
+        judge_connection=judge_connection,
+    )
     return CheckSuite(
         id="controls",
         revision=CONTROLS_REVISION,
@@ -153,24 +162,24 @@ def control_suite(
             **({"deployment": deployment.model_dump(mode="json")} if deployment is not None else {}),
             **({"judge_base_url": judge_connection.base_url} if judge_connection is not None else {}),
         },
-        reuse_trials=judge_connection is None,
-        run=partial(
-            _control_trial,
-            controls=controls,
-            open_machines=None if deployment is None else deployment.context,
-            judge_connection=judge_connection,
-        ),
+        reuse_trials=judge_connection is None and controls.authored is None,
+        run=run,
+        run_row=run if controls.authored is not None else None,
     )
 
 
 def _control_trial(
     task: TaskSpec,
+    source_data: Mapping[str, Any] | None = None,
     *,
     controls: Controls,
     open_machines: Callable[[], ShellboxContext] | None,
     judge_connection: JudgeConnection | None,
 ) -> VerificationReport:
-    return asyncio.run(_control_checks(task, controls, open_machines, judge_connection))
+    authored = (
+        controls.authored(task, source_data) if controls.authored is not None and source_data is not None else None
+    )
+    return asyncio.run(_control_checks(task, controls, open_machines, judge_connection, authored))
 
 
 def run_controls(
@@ -179,10 +188,12 @@ def run_controls(
     controls: Controls,
     machines: ShellboxContext | None,
     judge_connection: JudgeConnection | None = None,
+    source_data: Mapping[str, Any] | None = None,
 ) -> VerificationReport:
     """Run one control trial and close the context when sandbox grading uses it."""
     return _control_trial(
         task,
+        source_data,
         controls=controls,
         open_machines=None if machines is None else lambda: machines,
         judge_connection=judge_connection,
@@ -201,6 +212,7 @@ async def _control_checks(
     controls: Controls,
     open_machines: Callable[[], ShellboxContext] | None,
     judge_connection: JudgeConnection | None,
+    authored: AuthoredControlPair | None,
 ) -> VerificationReport:
     grader = task.grader
     if isinstance(grader, NoGrader):
@@ -211,16 +223,24 @@ async def _control_checks(
                 )
             ]
         )
-    judge_task = grades_with_judge(task.grader)
-    if judge_task and judge_connection is None:
-        raise ValueError("Judge controls require an explicit remote connection")
-    if grades_in_process(grader) or (judge_task and isinstance(grader, VerifyitGrader)):
-        machines = None
-    elif open_machines is None:
-        raise ValueError("Sandbox controls require grading machines")
-    else:
-        machines = open_machines()
+    machines = _control_machines(task, open_machines, judge_connection)
     async with machines if machines is not None else nullcontext():
+        if authored is not None:
+            return VerificationReport(
+                [
+                    await _control(task, "golden", authored.golden, 1.0, machines, controls.memory_mb, judge_connection),
+                    await _control(
+                        task,
+                        "negative",
+                        authored.negative,
+                        0.0,
+                        machines,
+                        controls.memory_mb,
+                        judge_connection,
+                        require_rejection=authored.negative_requires_rejection,
+                    ),
+                ]
+            )
         golden = controls.golden(task) if controls.golden is not None else None
         if golden is not None:
             check = await _control(task, "golden", golden, 1.0, machines, controls.memory_mb, judge_connection)
@@ -239,6 +259,42 @@ async def _control_checks(
                 task, "empty", _empty_submission(task), 0.0, None, controls.memory_mb, judge_connection
             )
         return VerificationReport([check])
+
+
+def _control_machines(
+    task: TaskSpec,
+    open_machines: Callable[[], ShellboxContext] | None,
+    judge_connection: JudgeConnection | None,
+) -> ShellboxContext | None:
+    judge_task = grades_with_judge(task.grader)
+    if judge_task and judge_connection is None:
+        raise ValueError("Judge controls require an explicit remote connection")
+    if grades_in_process(task.grader) or (judge_task and isinstance(task.grader, VerifyitGrader)):
+        return None
+    if open_machines is None:
+        raise ValueError("Sandbox controls require grading machines")
+    return open_machines()
+
+
+def replay_control_reply(
+    task: TaskSpec,
+    reply: Reply,
+    *,
+    open_machines: Callable[[], ShellboxContext] | None = None,
+    memory_mb: int = DEFAULT_CONTROL_MEMORY_MB,
+) -> GradeResult:
+    """Replay one exact recorded reply for selection, with no model endpoint."""
+    if isinstance(task.grader, NoGrader) or grades_with_judge(task.grader):
+        raise UnsupportedMachineSpec("Authored reply replay requires a deterministic grader")
+    return asyncio.run(_replay_control_reply(task, reply, open_machines, memory_mb))
+
+
+async def _replay_control_reply(
+    task: TaskSpec, reply: Reply, open_machines: Callable[[], ShellboxContext] | None, memory_mb: int
+) -> GradeResult:
+    machines = _control_machines(task, open_machines, None)
+    async with machines if machines is not None else nullcontext():
+        return await _grade_static_submission(task, reply, machines, memory_mb, None)
 
 
 class _TaskSetupFailed(Exception):
@@ -325,6 +381,25 @@ def _static_attempt(task: TaskSpec, submission: Reply | WorkspaceFiles) -> Gradi
     )
 
 
+async def _grade_static_submission(
+    task: TaskSpec,
+    submission: Reply | WorkspaceFiles,
+    machines: ShellboxContext | None,
+    memory_mb: int,
+    judge_connection: JudgeConnection | None,
+) -> GradeResult:
+    attempt = _static_attempt(task, submission)
+    if machines is None:
+        return grade_task(task, attempt, judge_connection=judge_connection)
+    workspace_files = submission.files if isinstance(submission, WorkspaceFiles) else None
+    try:
+        return await _grade_in_sandbox_control(
+            task, attempt, machines, memory_mb, judge_connection, workspace_files=workspace_files
+        )
+    except _TaskSetupFailed as error:
+        return GradeResult(Outcome.INVALID_TASK, None, str(error))
+
+
 async def _control(
     task: TaskSpec,
     name: str,
@@ -333,6 +408,8 @@ async def _control(
     machines: ShellboxContext | None,
     memory_mb: int,
     judge_connection: JudgeConnection | None,
+    *,
+    require_rejection: bool = False,
 ) -> CheckResult:
     if isinstance(submission, OracleCommand):
         if machines is None:
@@ -344,17 +421,7 @@ async def _control(
         except (RuntimeError, OSError) as error:
             return CheckResult(check=name, status=CheckStatus.INFRA_ERROR, detail=str(error))
     else:
-        attempt = _static_attempt(task, submission)
-        if machines is None:
-            grade = grade_task(task, attempt, judge_connection=judge_connection)
-        else:
-            workspace_files = submission.files if isinstance(submission, WorkspaceFiles) else None
-            try:
-                grade = await _grade_in_sandbox_control(
-                    task, attempt, machines, memory_mb, judge_connection, workspace_files=workspace_files
-                )
-            except _TaskSetupFailed as error:
-                return CheckResult(check=name, status=CheckStatus.FAIL, detail=str(error))
+        grade = await _grade_static_submission(task, submission, machines, memory_mb, judge_connection)
     if (
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
@@ -365,7 +432,10 @@ async def _control(
             status=CheckStatus.FAIL,
             detail=f"Judge control was decided by a local gate without a remote verdict: {grade.detail}",
         )
-    return control_result(grade, name, expected)
+    result = control_result(grade, name, expected)
+    if require_rejection and grade.status == Outcome.GRADED and result.status == CheckStatus.PASS:
+        return CheckResult(check=name, status=CheckStatus.FAIL, detail="Expected the submission to be rejected")
+    return result
 
 
 async def _sandbox_grade(

@@ -29,6 +29,10 @@ class Outcome(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+INFRASTRUCTURE_OUTCOMES = frozenset({Outcome.INFRA_ERROR, Outcome.UNAVAILABLE})
+"""Outcomes that do not establish a grading verdict for the submitted control."""
+
+
 class GradingFailure(StrEnum):
     TIMEOUT = "timeout"
     MISSING_REWARD = "missing_reward"

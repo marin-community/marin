@@ -18,17 +18,19 @@ from zephyr.dataset import Dataset
 
 from taskcompendium.convert.answers import json_schema_task
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import Source, TaskSpec
+from taskcompendium.models import Source, TaskSpec, TextMessage
 from taskcompendium.pipeline.audit_schema import TASK_SCHEMA
 from taskcompendium.pipeline.controls import control_suite
 from taskcompendium.pipeline.execution_telemetry import PhaseTelemetry
 from taskcompendium.pipeline.models import (
+    AuthoredControlPair,
     CheckResult,
     CheckStatus,
     CheckSuite,
     Controls,
     GraderReadiness,
     RawRow,
+    Reply,
     VerificationReport,
 )
 from taskcompendium.pipeline.source_verification import (
@@ -314,6 +316,42 @@ def test_source_rerun_controls_reuse_without_publishing_runtime_parameters(tmp_p
     else:
         assert first_ids.isdisjoint(second_ids)
         assert all(item["reused_from"] is None for item in second["evidence"])
+
+
+def row_controls(_task, data):
+    return AuthoredControlPair(
+        golden=Reply(TextMessage(role="assistant", content=data["golden"])),
+        negative=Reply(TextMessage(role="assistant", content=data["negative"])),
+    )
+
+
+def test_changed_private_controls_are_replayed_even_when_the_task_is_unchanged(tmp_path, reusable_schema_row):
+    suite = control_suite(Controls(authored=row_controls), None)
+    source = tmp_path / "source" / "audit"
+    source.mkdir(parents=True)
+    (source.parent / "manifest.json").write_text(json.dumps({"input_rows": 1}))
+    output = tmp_path / "verified"
+    policy = SourceVerificationPolicy(1, 0, 1, 1.0)
+
+    def write_row(golden):
+        raw = json.dumps({"data": {"golden": golden, "negative": "[]"}})
+        row = {**reusable_schema_row, "filter_reasons": [], "raw_json": raw}
+        pq.write_table(pa.Table.from_pylist([row], schema=TASK_SCHEMA), source / "part-00000.parquet")
+
+    write_row("{}")
+    with ZephyrContext(max_workers=1, name="private-row-controls") as context:
+        first = verify_source(str(source.parent), str(output), policy, suite, 1, context=context)["verification"]
+        write_row("[]")
+        second = verify_source(str(source.parent), str(output), policy, suite, 1, context=context)["verification"]
+
+    assert first["status"] == "passed"
+    assert second["counts"]["failed"] == 1
+    assert {check["check"]: check["status"] for check in second["results"][0]["trials"][0]["checks"]} == {
+        "golden": "fail",
+        "negative": "pass",
+    }
+    assert all(evidence["reused_from"] is None for evidence in second["evidence"])
+    assert first["evidence"][0]["execution_id"] != second["evidence"][0]["execution_id"]
 
 
 def test_defective_task_row_is_rejected_when_its_source_passes():

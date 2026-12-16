@@ -340,7 +340,10 @@ def _verify_sample_with_evidence(
         for retry in range(INFRA_ERROR_RETRIES + 1):
             started = time.monotonic()
             try:
-                report = suite.run(task)
+                if suite.run_row is None:
+                    report = suite.run(task)
+                else:
+                    report = suite.run_row(task, json.loads(row["raw_json"])["data"])
             except UnsupportedMachineSpec as error:
                 report = VerificationReport(
                     [
@@ -496,11 +499,18 @@ class _VerificationRun:
         return self.output / VERIFICATION_REPORT_FILENAME
 
 
-def _select_sample(run: _VerificationRun, policy: SourceVerificationPolicy) -> VerificationSample:
+def _verification_columns(suite: CheckSuite) -> list[str]:
+    columns = ["task_id", "task_json", "filter_status"]
+    if suite.run_row is not None:
+        columns.append("raw_json")
+    return columns
+
+
+def _select_sample(run: _VerificationRun, policy: SourceVerificationPolicy, suite: CheckSuite) -> VerificationSample:
     return execute_phase(
         run.context,
         Dataset.from_files(run.inputs)
-        .load_parquet(columns=["task_id", "task_json", "filter_status"])
+        .load_parquet(columns=_verification_columns(suite))
         .reduce(
             partial(sample_rows, size=policy.sample_size, seed=policy.seed),
             partial(merge_samples, size=policy.sample_size, seed=policy.seed),
@@ -607,7 +617,7 @@ def _remaining_trials(
     return execute_phase(
         run.context,
         Dataset.from_files(run.inputs)
-        .load_parquet(columns=["task_id", "task_json", "filter_status"])
+        .load_parquet(columns=_verification_columns(suite))
         .filter(is_accepted)
         .filter(lambda row: row["task_id"] not in selected)
         .group_by(lambda row: row["task_id"], reducer=lambda _key, rows: rows, num_output_shards=num_shards)
@@ -728,14 +738,20 @@ def verify_source(
     """
     source, output = StoragePath(source_path), StoragePath(output_path)
     identity = verification_identity(suite, policy)
-    prior = saved_trials(str(output / VERIFICATION_REPORT_FILENAME), identity=identity, attempts=policy.attempts)
+    # Existing checkpoints identify a trial by TaskSpec, not by private row data.
+    # A changed authored control must not reuse old successes or failures.
+    prior = (
+        saved_trials(str(output / VERIFICATION_REPORT_FILENAME), identity=identity, attempts=policy.attempts)
+        if suite.run_row is None
+        else {}
+    )
     with (
         nullcontext(context)
         if context is not None
         else ZephyrContext(max_workers=max_workers, resources=worker_resources, name="verify-source")
     ) as context:
         run = _VerificationRun(context, source, output, telemetry)
-        sample = _select_sample(run, policy)
+        sample = _select_sample(run, policy, suite)
         verified = _run_trials(run, sample, prior, suite, policy, identity)
         results = [item.result for item in verified]
         decision = source_verification_report(sample, results, policy)
