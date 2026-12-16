@@ -58,6 +58,12 @@
       "rows": 8,
       "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-if_calendar/2026.12.16.1/drops.parquet",
       "version": "2026.12.16.1"
+    },
+    {
+      "format": "task_spec",
+      "rows": 30,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/inputs/big-mochi-drops-swe-rebench-v1/2026.12.16.1/drops.parquet",
+      "version": "2026.12.16.1"
     }
   ],
   "family_limits": {
