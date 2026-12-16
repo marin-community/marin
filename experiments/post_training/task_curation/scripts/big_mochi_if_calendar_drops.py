@@ -70,8 +70,7 @@ CALENDAR_DROPS = (
     CalendarDrop(
         "tasktrove-if_calendar-f2aa136725c3ec21171b40cbf65bbf449da93aa07619884875ecc6ecaf21d1c8",
         "5507",
-        "under-specified: the expected name differs from the user's Animal-Control title "
-        "in case and hyphen form",
+        "under-specified: the expected name differs from the user's Animal-Control title " "in case and hyphen form",
     ),
     CalendarDrop(
         "tasktrove-if_calendar-a82a3439a3e55c2f17a6aae5146facee96bad9d3709c842297b7c91ff9344d4e",
@@ -105,7 +104,9 @@ def _records(source_root: str) -> dict[str, tuple[str, str]]:
     return out
 
 
-def drop_table(records: dict[str, tuple[str, str]], drops: tuple[CalendarDrop, ...]) -> tuple[pa.Table, list[CalendarDrop]]:
+def drop_table(
+    records: dict[str, tuple[str, str]], drops: tuple[CalendarDrop, ...]
+) -> tuple[pa.Table, list[CalendarDrop]]:
     """The drop parquet and the drops it holds, refusing an absent or moved row."""
     added: list[CalendarDrop] = []
     specs: list[str] = []

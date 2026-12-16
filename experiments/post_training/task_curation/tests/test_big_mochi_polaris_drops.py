@@ -26,7 +26,10 @@ def test_drop_table_uses_the_drops_it_is_given_and_skips_the_base():
         }
     )
     base = pa.table({"task_spec": [_task("stem-a", "row:1")["task_spec"]]})
-    drops = (PolarisDrop("stem-a", "row:1", "already dropped", "review"), PolarisDrop("stem-b", "row:2", "new", "review"))
+    drops = (
+        PolarisDrop("stem-a", "row:1", "already dropped", "review"),
+        PolarisDrop("stem-b", "row:2", "new", "review"),
+    )
 
     table, added = drop_table(base, release, drops)
 
