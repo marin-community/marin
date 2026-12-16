@@ -2835,13 +2835,11 @@ def test_daytona_status_less_startup_failure_records_its_sandbox_and_phase(probe
         async def exec(self, command, **kwargs):
             if probe in command:
                 raise DaytonaError("Failed to execute command")
-            if "setsid" in command:
-                return SimpleNamespace(exit_code=0, result="")
-            return await super().exec(command, **kwargs)
+            return SimpleNamespace(exit_code=0, result="")
 
     client = LocalDaytona()
     client.sandbox.process = FailedStartup()
-    spec = MachineSpec(RegistryImage("ubuntu:24.04"), required_command_user="nobody")
+    spec = MachineSpec(RegistryImage("ubuntu:24.04"), required_command_user="nobody", network=NetworkPolicy.ALLOW)
     with pytest.raises(MachineOperationFailed) as caught:
         asyncio.run(DaytonaMachineFactory(lambda: client).create(spec))
     assert client.closed and client.deleted
