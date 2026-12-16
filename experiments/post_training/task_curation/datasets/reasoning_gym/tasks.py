@@ -15,8 +15,8 @@ Both also reject a row whose reference names a class that the repaired scorer sc
 ``Integral`` the generator left unevaluated, the ``family_relationships`` in-law and ``aiw``
 colleagues rows, whose references reasoning-gym computes wrongly up to 0.1.25, a ``knight_swap``
 row whose reference is "No" although the board the question shows has a swap, and the
-``sentence_reordering``, ``power_function`` and ``string_insertion`` rows that
-``entry_reference_defect`` describes.
+``sentence_reordering``, ``power_function``, ``string_insertion``, ``string_manipulation`` and
+``pool_matrix`` rows that ``entry_reference_defect`` describes.
 """
 
 import json
@@ -316,9 +316,11 @@ def entry_reference_defect(task_name: str, reference: str | None, metadata: Mapp
     ``sentence_reordering`` orders the shuffled words by each word's first position in the sentence, so a repeated
     word ends up next to its first occurrence. ``power_function`` prints a negative base without parentheses, so for
     an even exponent the expression in the question, ``-(b^e)`` by standard precedence, has the opposite sign of the
-    reference ``(-b)^e``. A ``string_insertion`` input that contains none of the five patterns is its own reference,
-    so copying the input earns full reward. Nemotron Ultra rows carry the same fields, and its converter applies
-    these checks too.
+    reference ``(-b)^e``. A ``string_insertion`` input that contains none of the five patterns, and a
+    ``string_manipulation`` input to which none of the selected rules applies, is its own reference, so copying the
+    input earns full reward. ``pool_matrix`` pools with a stride equal to the kernel, so a kernel of size 1 returns
+    the matrix the question shows. Nemotron Ultra rows carry the same fields, and its converter applies these checks
+    too.
     """
     if reference is None:
         return None
@@ -335,8 +337,10 @@ def entry_reference_defect(task_name: str, reference: str | None, metadata: Mapp
             f"The question shows {metadata['base']}^{metadata['exponent']} without parentheses, which by standard "
             "precedence has the opposite sign of the reference",
         )
-    if task_name == "string_insertion" and reference == metadata["string"]:
-        return source_defect("gold_leak", "The string_insertion reference is the input the question shows")
+    if task_name in ("string_insertion", "string_manipulation") and reference == metadata["string"]:
+        return source_defect("gold_leak", f"The {task_name} reference is the input the question shows")
+    if task_name == "pool_matrix" and metadata["pool_size"] == 1:
+        return source_defect("gold_leak", "A pool_matrix kernel of size 1 returns the input the question shows")
     return None
 
 

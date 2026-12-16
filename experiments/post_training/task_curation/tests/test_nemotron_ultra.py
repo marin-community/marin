@@ -256,6 +256,10 @@ def test_reasoning_gym_rejects_confirmed_invalid_tsumego_ground_truth():
         ("DDACAAABADB", {"source_dataset": "string_insertion", "string": "DDACAAABADB"}, "gold_leak"),
         # The question shows -316.8012^0, which is -1 by standard precedence.
         ("1.0", {"source_dataset": "power_function", "base": -316.8012, "exponent": 0}, "wrong_reference"),
+        # None of the row's six rules applies to its input.
+        ("bccacabbc", {"source_dataset": "string_manipulation", "string": "bccacabbc"}, "gold_leak"),
+        # Max pooling with a kernel of size 1 returns the matrix the question shows.
+        ("3 3\n5 0", {"source_dataset": "pool_matrix", "pool_size": 1}, "gold_leak"),
     ],
 )
 def test_reasoning_gym_rejects_rows_whose_reference_is_wrong_or_the_input(answer, metadata, reason):

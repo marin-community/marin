@@ -224,11 +224,22 @@ def test_row_whose_generator_computes_a_wrong_reference_is_rejected(recipe, task
 
 
 @pytest.mark.parametrize("recipe", ["reasoning_gym_generated", "tasktrove-reasoning-gym"])
-def test_string_insertion_row_whose_reference_is_its_input_is_rejected(recipe):
-    # Entry 0's input contains none of the five patterns, so a copy of the input is the reference.
-    row = generated_row("string_insertion", 0)
+@pytest.mark.parametrize(
+    ("task_name", "index", "shown_input"),
+    [
+        # Entry 0's input contains none of the five patterns.
+        ("string_insertion", 0, "EBEBADADBDBEEDAACECC"),
+        # None of entry 2's three rules applies to its input.
+        ("string_manipulation", 2, "abbaabb"),
+        # Entry 16 average-pools with a kernel of size 1; its reference prints the same numbers as floats.
+        ("pool_matrix", 16, "9 2 4\n3 9 4"),
+    ],
+)
+def test_row_whose_shown_input_earns_full_reward_is_rejected(recipe, task_name, index, shown_input):
+    row = generated_row(task_name, index)
     entry = row["entry"]
-    assert entry["answer"] == entry["metadata"]["string"]
+    assert shown_input in entry["question"]
+    assert score_reasoning_gym_answer(task_name, entry, shown_input) == 1.0
     result = convert_row(RECIPES[recipe], row if recipe == "reasoning_gym_generated" else tasktrove_archive(entry=entry))
     assert isinstance(result, ImportRejection)
     assert (result.kind, result.reason) == (ImportFailureKind.SOURCE_DEFECT, "gold_leak")
@@ -245,6 +256,10 @@ def test_string_insertion_row_whose_reference_is_its_input_is_rejected(recipe):
         ("power_function", 2, "-0.001930021288134808"),
         # Entry 50's input ABCCCEEBDEABE contains DEAB, so the reference inserts a D.
         ("string_insertion", 50, "ABCCCEEBDEABDE"),
+        # Entry 6's rules transform its input cbacc three times.
+        ("string_manipulation", 6, "zzbabab"),
+        # Entry 10 max-pools a 3 by 5 matrix with a kernel of size 3.
+        ("pool_matrix", 10, "9 9"),
     ],
 )
 def test_other_rows_of_the_checked_families_are_kept(recipe, task_name, index, answer):
