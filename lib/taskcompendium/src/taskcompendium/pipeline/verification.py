@@ -27,7 +27,7 @@ from taskcompendium.models import (
     VerifyitGrader,
     verifyit_spec,
 )
-from taskcompendium.pipeline.answer_contract import answer_contract_check
+from taskcompendium.pipeline.answer_contract import ANSWER_CONTRACT_CHECK_NAME, answer_contract_check
 from taskcompendium.pipeline.models import CheckResult, CheckStatus, GraderReadiness
 from taskcompendium.runtime.task_grading import grade_task
 
@@ -76,17 +76,19 @@ def grader_readiness(checks: list[CheckResult]) -> GraderReadiness:
     """Summarize control coverage independently of the static quality decision.
 
     A ``DEFECT`` check leaves the grader ready: the grader ran and produced a reward, and the filter
-    rejects the defective task's row on its own.
+    rejects the defective task's row on its own. The answer contract rejects the task's own declared
+    format rather than the grader, so it does not enter the readiness summary.
     """
-    if any(check.status == CheckStatus.FAIL for check in checks):
+    grader_checks = [check for check in checks if check.check != ANSWER_CONTRACT_CHECK_NAME]
+    if any(check.status == CheckStatus.FAIL for check in grader_checks):
         return GraderReadiness.FAILED
-    if not checks or any(check.status not in (CheckStatus.PASS, CheckStatus.DEFECT) for check in checks):
+    if not grader_checks or any(check.status not in (CheckStatus.PASS, CheckStatus.DEFECT) for check in grader_checks):
         return GraderReadiness.UNVERIFIED
     return GraderReadiness.READY
 
 
 def verify_task(task: TaskSpec) -> list[CheckResult]:
-    """Check the answer grader and record unsupported runtime requirements."""
+    """Check a conversation task's answer contract, answer grader, and runtime requirements."""
     grader = task.grader
     if isinstance(grader, NoGrader):
         return [CheckResult(check="source_evaluator", status=CheckStatus.UNSUPPORTED, detail=grader.reason)]
@@ -100,17 +102,12 @@ def verify_task(task: TaskSpec) -> list[CheckResult]:
         verifier = verifyit_spec(grader)
     except ValueError as error:
         return [*contract, CheckResult(check="verifier_contract", status=CheckStatus.FAIL, detail=str(error))]
-    unavailable = _isolated_runtime_requirement(task)
-    if unavailable is not None:
-        return [*contract, unavailable]
-    return [*contract, *_verifier_checks(task, verifier)]
-
-
-def _isolated_runtime_requirement(task: TaskSpec) -> CheckResult | None:
-    """The runtime check for a task that declares its own environment."""
     if task.environment_requirements != EnvironmentRequirements():
-        return CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="An isolated runtime is required")
-    return None
+        return [
+            *contract,
+            CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="An isolated runtime is required"),
+        ]
+    return [*contract, *_verifier_checks(task, verifier)]
 
 
 def _verifier_checks(task: TaskSpec, verifier: Spec) -> list[CheckResult]:
@@ -131,28 +128,28 @@ def _verifier_checks(task: TaskSpec, verifier: Spec) -> list[CheckResult]:
 
 
 def _verifier_controls(verifier: Spec) -> tuple[tuple[str, str, float], ...] | None:
-    """The empty, reference, and perturbed answers for a reference-comparison mode."""
+    """The empty, reference, and perturbed answers for a reference-comparison mode.
+
+    ``None`` means the mode has no reference comparison to control, so its caller reports the
+    grader controls as unsupported.
+    """
     if isinstance(verifier, NumericSpec):
         perturbed = negative_candidate(verifier)
         assert perturbed is not None
-        return (
-            ("empty", "", 0.0),
-            ("reference", verifier.expected, 1.0),
-            ("perturbed", extract_boxed(perturbed) or perturbed, 0.0),
-        )
+        return _controls(verifier.expected, extract_boxed(perturbed) or perturbed)
     if isinstance(verifier, McqSpec):
         positive = verifier.expected
-        negative = "B" if positive != "B" else "A"
-        return (("empty", "", 0.0), ("reference", positive, 1.0), ("perturbed", negative, 0.0))
+        return _controls(positive, "B" if positive != "B" else "A")
     if isinstance(verifier, ExactSpec):
         positive = positive_candidate(verifier)
         assert positive is not None
-        return (
-            ("empty", "", 0.0),
-            ("reference", positive, 1.0),
-            ("perturbed", f"{positive}\n__incorrect_answer__", 0.0),
-        )
+        return _controls(positive, f"{positive}\n__incorrect_answer__")
     return None
+
+
+def _controls(reference: str, perturbed: str) -> tuple[tuple[str, str, float], ...]:
+    """The empty, reference, and perturbed control answers; only the reference earns the reward."""
+    return (("empty", "", 0.0), ("reference", reference, 1.0), ("perturbed", perturbed, 0.0))
 
 
 def answer_event(task: TaskSpec, answer: str) -> TextMessage | AssistantToolCalls:

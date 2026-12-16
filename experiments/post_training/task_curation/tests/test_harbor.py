@@ -34,6 +34,7 @@ from taskcompendium.models import (
     RewardFile,
     ScriptGrader,
     Source,
+    StatedFormat,
     StdoutReward,
     TaskSpec,
     VerifierArtifact,
@@ -320,6 +321,27 @@ def test_harbor_public_staging_preserves_submitted_edits(normalized_row, tmp_pat
     submitted.unlink()
     subprocess.run(command, check=True)
     assert not submitted.exists()
+
+
+def test_harbor_emits_a_stated_format_text_task_without_appending_an_instruction(normalized_row):
+    """A source that owns its answer contract exports: it extracts as plain text and appends nothing."""
+    _, original = normalized_row
+    source = original.source.model_copy(update={"dataset": "generic"})
+    task = answer_task(
+        RawRow("fixture", source, {}),
+        prompt="Give the answer.",
+        spec=ExactSpec(expected=("gold",)),
+        answer_format=StatedFormat(),
+    )
+    record = harbor_record(
+        {"task_json": task.model_dump_json(), "source_row": task.source.row, "original_path": "fixture-task"},
+        fallback_actor_image=BASE_IMAGE,
+        grader_image=GRADER_IMAGE,
+        family="fixture",
+    )
+    instruction = archive_files(record.task_binary)["instruction.md"].decode()
+    assert "Give the answer." in instruction
+    assert "answer as plain text" not in instruction
 
 
 @pytest.mark.parametrize(

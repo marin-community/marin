@@ -19,7 +19,7 @@ from taskcompendium.convert.answers import (
 )
 from taskcompendium.convert.code import python_reply
 from taskcompendium.grading_result import Outcome
-from taskcompendium.models import ConversationTrace, GradingAttempt, Source, TaskSpec
+from taskcompendium.models import Boxed, ConversationTrace, GradingAttempt, Source, TaskSpec
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, RawRow
 from taskcompendium.pipeline.verification import answer_event
 from taskcompendium.runtime.resources import resource_bytes
@@ -124,6 +124,16 @@ def test_math_choice_with_an_ordered_list_accepts_the_members_without_brackets()
 
     assert reward(task, r"\boxed{1, 2}") == 1.0
     assert reward(task, r"\boxed{2, 1}") == 0.0
+
+
+def test_math_answer_declares_the_boxed_format_its_prompt_asks_for():
+    """A prompt demanding ``\\boxed{}`` declares ``Boxed``, so the reply grades its last box."""
+    task = math_answer_task(ROW, prompt="Put your answer in \\boxed{}.", answer="5", answer_format=Boxed())
+
+    assert isinstance(task, TaskSpec)
+    assert task.answer_format == Boxed()
+    assert reward(task, "Working: 2 + 3 = 5.\nSo \\boxed{5}.") == 1.0
+    assert reward(task, "So \\boxed{6}.") == 0.0
 
 
 @pytest.mark.parametrize(

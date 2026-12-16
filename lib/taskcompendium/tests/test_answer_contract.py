@@ -21,9 +21,9 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
 )
-from taskcompendium.pipeline.answer_contract import answer_contract_check, demanded_formats
-from taskcompendium.pipeline.models import CheckStatus
-from taskcompendium.pipeline.verification import verify_task
+from taskcompendium.pipeline.answer_contract import ANSWER_CONTRACT_CHECK_NAME, answer_contract_check, demanded_formats
+from taskcompendium.pipeline.models import CheckStatus, GraderReadiness
+from taskcompendium.pipeline.verification import grader_readiness, verify_task
 from taskcompendium.submission import submission_instruction
 
 ROW = Source(dataset="fixture", revision="1", row="0", importer_revision="1")
@@ -50,6 +50,10 @@ def task_with(prompt: str, answer_format=PlainText()) -> TaskSpec:
     [
         ("Solve the problem step by step. Put your answer inside \\boxed{}.", ("boxed",)),
         ("Remember to put your answer inside \\boxed{}.", ("boxed",)),
+        ("Provide the value in \\boxed{}.", ("boxed",)),
+        ("Write \\boxed{...} on the last line.", ("boxed",)),
+        ("We computed \\boxed{7} in the worked example.", ()),
+        ("A worked example: \\boxed{x^2} is the square.", ()),
         ('Answer the question. Your output must be a valid JSON object with a "result" key.', ("json",)),
         ("Entire output should be wrapped in JSON format.", ("json",)),
         ("Wrap your entire output in JSON format.", ("json",)),
@@ -70,6 +74,9 @@ def task_with(prompt: str, answer_format=PlainText()) -> TaskSpec:
         ("State the chosen option like: Correct option: [B].", ("letter_marker",)),
         ("Mark it as Selected answer = [C].", ("letter_marker",)),
         ("Write Chosen option -> [D] on the last line.", ("letter_marker",)),
+        ("Choose one. <Answer: C>", ("letter_marker",)),
+        ("Choose one. <<B>>", ("letter_marker",)),
+        ("Choose several. [[A, C]]", ("letter_marker",)),
         ("Answer:\nI do agree that Croatia is further south.", ()),
         ("ANSWER: A tonsillectomy removes the tonsils.", ()),
         ("Question and answer: Q: Can we conclude the measure is 30 degrees?", ()),
@@ -123,7 +130,6 @@ def test_a_native_action_task_passes_beside_a_tool_calling_system_prompt():
     )
     result = answer_contract_check(task)
     assert result.status is CheckStatus.PASS
-    assert "no instruction" in result.detail
 
 
 @pytest.mark.parametrize(
@@ -177,10 +183,12 @@ def test_a_converter_written_plain_text_instruction_owns_the_contract():
 def test_verify_task_reports_a_failed_contract_alongside_the_grader_controls():
     task = task_with("Put your answer inside \\boxed{}.", PlainText())
     checks = {check.check: check.status for check in verify_task(task)}
-    assert checks["answer_contract"] is CheckStatus.FAIL
+    assert checks[ANSWER_CONTRACT_CHECK_NAME] is CheckStatus.FAIL
     assert checks["empty"] is CheckStatus.PASS
     assert checks["reference"] is CheckStatus.PASS
     assert checks["perturbed"] is CheckStatus.PASS
+    # The contract rejects the task's declared format, not the grader, so the grader stays ready.
+    assert grader_readiness(verify_task(task)) is GraderReadiness.READY
 
 
 def test_an_ejection_wrapped_stated_format_passes_without_an_appended_instruction():

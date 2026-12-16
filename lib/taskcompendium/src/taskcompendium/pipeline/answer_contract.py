@@ -7,8 +7,9 @@ A task whose conversation demands ``\\boxed{}``, a JSON object, a decorated opti
 marker, a fenced code block, or a list states its own answer contract. Declaring ``PlainText``
 for such a task makes the runtime append "Give your answer as plain text." beside the source's
 own requirement, so the model receives two contradictory instructions while the grader reads
-only one format. ``StatedFormat`` declares that the source's own text owns the contract; a
-concrete ``Boxed`` or JSON declaration must agree with the same demand.
+only one format. A list is the exception: a plain reply can be a list, so it conflicts with
+nothing. ``StatedFormat`` declares that the source's own text owns the contract; a concrete
+``Boxed`` or JSON declaration must agree with the same demand.
 """
 
 import re
@@ -25,9 +26,15 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.models import CheckResult, CheckStatus
 from taskcompendium.submission import submission_instruction, visible_format
 
-CHECK_NAME = "answer_contract"
+ANSWER_CONTRACT_CHECK_NAME = "answer_contract"
 
-_BOXED_DEMAND = re.compile(r"\\boxed|\\box\{")
+_ANSWER_MARKER = r"(?i:answer|response|solution|result|value|output)"
+_BOXED_DEMAND = re.compile(
+    rf"{_ANSWER_MARKER}[^.\n]{{0,40}}\\box(?:ed|\{{)" r"|\\box(?:ed)?\{\s*(?:\.{2,}|\\?ldots|\\?dots)?\s*\}"
+)
+"""A demand for a boxed answer, not any mention of a box. The answer word must sit in the same
+sentence as the box, or the box must be an empty template: a problem that quotes a boxed
+expression or a worked example states no demand."""
 _JSON_DEMAND = re.compile(
     r"answer (?:as|in|with) (?:a |an |one )?(?:json|json object|json value)"
     r"|respond with (?:a |an |one )?json|reply with (?:a |an |one )?json"
@@ -51,9 +58,9 @@ _LETTER_MARKER_DEMAND = re.compile(
     rf"|(?i:answer) choice\s*:?\s*\{{?\s*{_LETTER}\s*\}}?{_LETTER_END}"
     rf"|(?i:correct|chosen|selected)\s+(?i:option|answer)\s*(?::|=|->)\s*[<\{{(\[]?\s*{_LETTER}\s*[>\]}})]?{_LETTER_END}"
     rf"|(?i:option) selected\s*:\s*{_LETTER}{_LETTER_END}"
-    r"|<(?i:Answer):\s*{_LETTER}\s*>"
-    r"|<<\s*{_LETTER}\s*>>"
-    r"|\[\[\s*{_LETTER}(?:\s*,\s*{_LETTER})*\s*\]\]"
+    rf"|<(?i:Answer):\s*{_LETTER}\s*>"
+    rf"|<<\s*{_LETTER}\s*>>"
+    rf"|\[\[\s*{_LETTER}(?:\s*,\s*{_LETTER})*\s*\]\]"
     r"|(?i:option|answer) identifier"
     r"|single angle brackets:?\s*<X>"
     r"|put your final answer.*inside .*angle brackets"
@@ -143,35 +150,45 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
     """
     answer_format = visible_format(task.answer_format)
     if isinstance(answer_format, StatedFormat):
-        return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="The source text owns the answer contract")
+        return CheckResult(
+            check=ANSWER_CONTRACT_CHECK_NAME, status=CheckStatus.PASS, detail="The source text owns the answer contract"
+        )
     if isinstance(answer_format, PlainText) and answer_format.instruction is not None:
         return CheckResult(
-            check=CHECK_NAME, status=CheckStatus.PASS, detail="The converter's instruction owns the answer contract"
+            check=ANSWER_CONTRACT_CHECK_NAME,
+            status=CheckStatus.PASS,
+            detail="The converter's instruction owns the answer contract",
         )
     if submission_instruction(task.answer_format) == "":
         return CheckResult(
-            check=CHECK_NAME, status=CheckStatus.PASS, detail="The declared format appends no instruction"
+            check=ANSWER_CONTRACT_CHECK_NAME,
+            status=CheckStatus.PASS,
+            detail="The declared format appends no instruction",
         )
     demands = demanded_formats(task)
     if not demands:
-        return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="No format demand in the task text")
+        return CheckResult(
+            check=ANSWER_CONTRACT_CHECK_NAME, status=CheckStatus.PASS, detail="No format demand in the task text"
+        )
     if isinstance(answer_format, PlainText):
         # A plain reply can be a comma-separated list, so the appended plain-text
         # instruction cannot contradict a list demand.
         demands = tuple(demand for demand in demands if demand != _LIST_FAMILY)
         if not demands:
             return CheckResult(
-                check=CHECK_NAME, status=CheckStatus.PASS, detail="A plain reply can satisfy the demanded list"
+                check=ANSWER_CONTRACT_CHECK_NAME,
+                status=CheckStatus.PASS,
+                detail="A plain reply can satisfy the demanded list",
             )
     accepted = _AGREEING_FORMATS.get(type(answer_format), ())
     if any(demand in accepted for demand in demands):
         return CheckResult(
-            check=CHECK_NAME,
+            check=ANSWER_CONTRACT_CHECK_NAME,
             status=CheckStatus.PASS,
             detail=f"The declared format agrees with the demanded {', '.join(demands)}",
         )
     return CheckResult(
-        check=CHECK_NAME,
+        check=ANSWER_CONTRACT_CHECK_NAME,
         status=CheckStatus.FAIL,
         detail=(
             f"The task text demands {', '.join(demands)} while the declared "
