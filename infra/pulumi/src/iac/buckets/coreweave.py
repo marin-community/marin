@@ -16,11 +16,6 @@ from iac.buckets.lifecycle import expiration_rules
 HERO_CHECKPOINT_PREFIX = "marin/grug/hero-"
 PROTECTED_HERO_BUCKET = "marin-us-east-02a"
 CHECKPOINT_DELETE_ACTIONS = ("s3:DeleteObject", "s3:DeleteObjectVersion")
-
-# Temporary carve-out for deleting hero checkpoints on marin-us-east-02a that have been copied
-# and verified in Hugging Face (hf://buckets/open-athena/marin-mochi-checkpoints/marin/grug).
-# Keeps the four retained checkpoints delete-protected; revert to the `marin/grug/hero-*`
-# wildcard once the deletion finishes.
 HERO_ARCHIVE_KEPT_PATHS = (
     f"{HERO_CHECKPOINT_PREFIX}lce-log65536sq-step390k/2026.08.19.2/checkpoints/step-393491/*",
     f"{HERO_CHECKPOINT_PREFIX}ctx65k-merge-hb-avg11/checkpoints/step-390251/*",
