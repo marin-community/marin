@@ -103,8 +103,7 @@ def retained_drop_locators(
 ) -> dict[str, list[str]]:
     """Resolve the retained release's drops to the upstream locators being excluded.
 
-    Only locators present in this conversion resolve; a drop the conversion cannot
-    produce stays unresolved and is reported by the caller.
+    Raises ``ValueError`` if any retained drop names a task id this conversion does not produce.
     """
     with StoragePath(drops_path).open("rb") as handle:
         table = pq.read_table(handle).to_pylist()
