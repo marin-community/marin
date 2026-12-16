@@ -13,9 +13,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from rigging.auth import BearerTokenInjector, StaticTokenProvider
-from rigging.openbao import DEFAULT_REQUEST_TIMEOUT, IRIS_TASK_OPENBAO_ROLE
+from rigging.openbao import DEFAULT_REQUEST_TIMEOUT, IRIS_TASK_OPENBAO_ROLE, OpenBaoError
 from rigging.openbao_secrets import (
-    OpenBaoSecretError,
     fetch_and_materialize_with_jwt,
     read_secret_dir,
 )
@@ -50,9 +49,9 @@ def fetch_and_materialize_task_secrets(
 ) -> dict[str, str]:
     """Mint an OpenBao JWT from the controller and materialize task secrets into ``output_dir``."""
     if not controller_address:
-        raise OpenBaoSecretError(f"{IRIS_CONTROLLER_ADDRESS_ENV} is required to mint an OpenBao task JWT")
+        raise OpenBaoError(f"{IRIS_CONTROLLER_ADDRESS_ENV} is required to mint an OpenBao task JWT")
     if not task_token:
-        raise OpenBaoSecretError(f"{IRIS_TASK_TOKEN_ENV} is required to mint an OpenBao task JWT")
+        raise OpenBaoError(f"{IRIS_TASK_TOKEN_ENV} is required to mint an OpenBao task JWT")
 
     client = ControllerServiceClientSync(
         address=controller_address,
@@ -68,7 +67,7 @@ def fetch_and_materialize_task_secrets(
         client.close()
 
     if not response.openbao_jwt or not response.openbao_addr or not response.auth_path or not response.secret_refs:
-        raise OpenBaoSecretError("Controller MintOpenBaoToken response was incomplete")
+        raise OpenBaoError("Controller MintOpenBaoToken response was incomplete")
 
     base_secrets = read_secret_dir(merge_dir) if merge_dir is not None else None
     return fetch_and_materialize_with_jwt(

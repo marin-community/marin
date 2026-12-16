@@ -42,7 +42,6 @@ from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from skyrlrecipe import RLEntrypoint
 from skyrlrecipe.locality import RoleTopologyMode, plan_nvlink_roles
-from skyrlrecipe.rules import sampled_trajectory_storage_requested
 
 from marin.evaluation.utils import discover_hf_checkpoints
 from marin.execution.artifact import Artifact
@@ -60,7 +59,6 @@ from marin.rollouts.catalog import RolloutRunKind, record_rollout_run, rollout_r
 _EXECUTION = "skyrl_execution"
 _MARINSKYRL_STAGING_ROOT = PurePosixPath("/tmp/marinskyrl")
 _TEMPORARY_OUTPUT_PREFIX = "skyrl"
-_TRAJECTORIES_SUBDIR = "trajectories"
 _TRACE_JOBS_SUBDIR = "trace_jobs"
 _CPU_DIAGNOSTIC_BYTES = 64 * 1024
 _LAUNCHER_CANCEL_GRACE_SECONDS = 10
@@ -219,8 +217,6 @@ class SkyRLRolePlan(_InferenceGeometry):
         ):
             if getattr(self, field_name) <= 0:
                 raise ValueError(f"SkyRL role plan {field_name} must be positive")
-        if self.num_inference_engines == 0 and self.colocate_all:
-            raise ValueError("a SkyRL role plan without inference engines cannot colocate policy and rollout roles")
         if self.policy_num_nodes > topology.num_nodes:
             raise ValueError("SkyRL policy_num_nodes exceeds the allocated topology")
         if self.policy_num_gpus_per_node > topology.gpus_per_node:
@@ -387,8 +383,8 @@ def _validate_inference_geometry(plan: SkyRLRolePlan | SkyRLGenerationPlan) -> N
     ):
         if getattr(plan, name) <= 0:
             raise ValueError(f"SkyRL role plan {name} must be positive")
-    if plan.num_inference_engines < 0:
-        raise ValueError("SkyRL role plan num_inference_engines cannot be negative")
+    if plan.num_inference_engines <= 0:
+        raise ValueError("SkyRL role plan num_inference_engines must be positive")
     expert_group_gpus = plan.inference_engine_tensor_parallel_size * plan.inference_engine_data_parallel_size
     if expert_group_gpus % plan.inference_engine_expert_parallel_size:
         raise ValueError(
@@ -989,9 +985,6 @@ def run_skyrl(
 
 def _record_skyrl_run(config: SkyRLRunConfig, status: str, response: LaunchResult | None) -> None:
     output = config.output
-    launch = _parsed_config(config.launch_config_yaml)
-    skyrl = cast(dict[str, object], launch["skyrl"])
-    sampled = sampled_trajectory_storage_requested(skyrl)
     records_uri = run_records_root(output.export_root)
     record_rollout_run(
         rollout_run_record(
@@ -1000,15 +993,14 @@ def _record_skyrl_run(config: SkyRLRunConfig, status: str, response: LaunchResul
             run_kind=RolloutRunKind.REINFORCEMENT_LEARNING,
             producer="skyrl",
             status=status,
-            rollout_uri=prefix_join(output.attempts_root, _TRAJECTORIES_SUBDIR) if sampled else records_uri,
-            storage_format="skyrl_trajectory" if sampled else "finestore",
+            rollout_uri=records_uri,
+            storage_format="finestore",
             artifact_uri=output.terminal_manifest_uri,
             model=config.model.identity,
             job_id=response.iris_job_id if response is not None else None,
             attributes={
                 "checkpoint_root": output.checkpoint_root,
                 "trace_jobs_uri": output.trace_jobs_root,
-                **({"run_records_uri": records_uri} if sampled else {}),
             },
         )
     )

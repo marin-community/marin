@@ -44,7 +44,7 @@ Map requests for a short loop, quick loop or long loop to the corresponding pres
    `HF_TOKEN` if needed) in the submitter's `RIGGING_SECRETS_DIR`.
    `WANDB_ENTITY` chooses the team, defaulting to `marin-community`.
    For `train-long-checkpoint-eval`, check the recipe's [Daytona requirements](../../../docs/recipes/rl-experiments.md#agentic-checkpoint-evaluation).
-5. Pass `--issue ISSUE_NUMBER` if the experimenter supplied an issue number. It also tags the run's
+5. Pass `--tracking-gh-issue ISSUE_NUMBER` if the experimenter supplied an issue number. It also tags the run's
    Iris jobs with that issue for compute attribution. If the context leaves
    tracking undecided, ask whether to open a new issue, use an existing one, or run without an issue.
    Replace `--plan` with `--run` to submit and add `--wait` for the final report.
@@ -74,8 +74,8 @@ Open an issue through `file-issue` after checking the plan and the experimenter
 approves the issue text.
 In **Description**, explain what changes and what the preset measures. In **Hypothesis or Goal**,
 state the expected result and the measure that would confirm it. Put the relevant PR or source in
-**Links**. For an existing issue, pass its number with `--issue`. Use the same issue for later
-presets that measure the same change. Use `publish --preset PRESET --run-output PATH --attempt ID --issue NUMBER`
+**Links**. For an existing issue, pass its number with `--tracking-gh-issue`. Use the same issue for later
+presets that measure the same change. Use `publish --preset PRESET --run-output PATH --attempt ID --tracking-gh-issue NUMBER`
 to associate a stored attempt with its issue.
 
 ## Inspect saved answers

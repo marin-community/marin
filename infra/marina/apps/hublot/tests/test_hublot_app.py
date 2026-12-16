@@ -7,7 +7,6 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from threading import Event
 from time import time
@@ -484,34 +483,24 @@ def test_rollouts_without_catalog_or_startup_record_are_unavailable(api: TestCli
     assert rollout_page(api)["state"] == "absent"
 
 
-def test_run_archive_serves_only_its_own_execution(
-    telemetry: Table, finelog_url: str, archive_storage: SimulatedS3, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_run_archive_serves_only_its_own_execution_without_finelog(archive_storage: SimulatedS3) -> None:
     other = "iris:other-execution"
-    telemetry.write(
-        [
-            Telemetry(
-                START,
-                "lifecycle",
-                '{"role":"controller"}',
-                '{"state":"started"}',
-                execution_uid=other,
-                run_id="other-run",
-            ),
-        ]
-    )
-    assert telemetry.flush(timeout=5) is not None
-    monkeypatch.setattr(queries, "PAGE_ROWS", 2)
-    owned = app.RunArchive("iris:fixture", JOB, StoragePath(ARCHIVE))
-    sidecar = app.hublot_api(partial(app._connect, finelog_url), finelog_key=finelog_url, run_archive=owned)
+    execution = queries.Execution("fixture", "iris:fixture", JOB)
+    owned = app.RunArchive(execution, StoragePath(ARCHIVE), RUN_END, attempt_id="train")
+    sidecar = app.hublot_api(lambda _: LogClient.connect("http://127.0.0.1:1"), finelog_key="sidecar", run_archive=owned)
 
     with TestClient(sidecar) as client:
-        assert rollout_page(client)["total"] == 28
+        assert client.get("/run", params={"run": JOB}).json()["run"]["id"] == execution.link_id
+        assert rollout_page(client)["total"] == 27
+        assert client.get("/rollout", params={"run": JOB, "attempt": "eval", "rollout": "shared"}).status_code == 404
         assert client.get("/rollouts", params={"run": other}).status_code == 404
         assert client.get("/rollouts", params={"run": f"fixture@{other}@{JOB}"}).status_code == 404
         assert client.get("/rollouts", params={"run": "other-run"}).status_code == 404
         detail = client.get("/rollout", params={"run": other, "attempt": "train", "rollout": "rollout-1"})
         assert detail.status_code == 404
+        foreign = {"run": f"fixture@{other}@{JOB}", "from": str(RUN_END - 10000), "to": str(RUN_END)}
+        for route in ("/window", "/samples", "/buffer", "/buffer-archive"):
+            assert client.get(route, params=foreign).status_code == 404
 
 
 def test_rollout_detail_uses_the_snapshot_shown_in_the_table(
@@ -542,10 +531,10 @@ def test_rollout_search_starts_on_demand_and_leaves_the_table_ready(
     release = Event()
     find_matches = rollouts._find_rollout_matches
 
-    def delayed_search(view: ReadView, term: str) -> tuple[rollouts.SearchHit, ...]:
+    def delayed_search(view: ReadView, term: str, attempt_id: str | None) -> tuple[rollouts.SearchHit, ...]:
         started.set()
         assert release.wait(timeout=10)
-        return find_matches(view, term)
+        return find_matches(view, term, attempt_id)
 
     monkeypatch.setattr(rollouts, "_find_rollout_matches", delayed_search)
     assert rollout_page(api)["total"] == 28
@@ -1415,3 +1404,10 @@ def test_archive_buffer_uses_quota_family_final_retry_and_actual_batch(
         update_attempt(records, AttemptRecord(run_id="example-run", attempt_id="attempt-2", iris_job_id=JOB))
     ambiguous = api.get("/buffer-archive", params={**params, "revision": updated["revision"]}).json()
     assert "unique training attempt" in ambiguous["unavailable"]
+
+    # The sidecar knows which attempt it owns even when the job has multiple attempts.
+    execution = queries.Execution("fixture", "iris:fixture", JOB)
+    owned = app.RunArchive(execution, StoragePath(ARCHIVE), START, attempt_id="attempt-1")
+    sidecar = app.hublot_api(lambda _: LogClient.connect(finelog_url), finelog_key=finelog_url, run_archive=owned)
+    with TestClient(sidecar) as client:
+        assert client.get("/buffer-archive", params=params).json()["events"] == updated["events"]

@@ -10,7 +10,6 @@ from typing import Any, Protocol
 import ray
 from loguru import logger
 from omegaconf import DictConfig
-from marinskyrl.runtime_options import EvaluationRunner
 
 from skyrl_train.evaluation_profiles import (
     additional_evaluation_metrics,
@@ -77,12 +76,7 @@ class EvalOnlyEntrypoint(BasePPOExp):
 
         inference_engine_client = self.create_inference_engine_client(operation=EntrypointOperation.GENERATE)
         await load_initial_policy_adapter(inference_engine_client, self.cfg)
-        evaluation_runner = EvaluationRunner(self.cfg.trainer.evaluation_runner)
-        trajectory_runner = (
-            self.get_trajectory_runner(self.cfg, self.tokenizer, inference_engine_client)
-            if evaluation_runner is EvaluationRunner.TRAINING
-            else self.get_task_runner(self.cfg, inference_engine_client)
-        )
+        trajectory_runner = self.get_task_runner(self.cfg, inference_engine_client)
 
         async def publish_engine_stats():
             snapshot = await inference_engine_client.get_stats(read_mode=IntervalReadMode.RESET)

@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
-from marinskyrl.runtime_options import inference_engines_required, reference_model_required
+from marinskyrl.runtime_options import reference_model_required
 from marinskyrl.distillation import (
     LocalInferenceTeacherSpec,
     OpenAICompatibleTeacherSpec,
@@ -145,7 +145,7 @@ class SkyRLRolePlan:
         """Whether the policy-side roles and rollout share one bundle."""
         rollout_claims = [claim for claim in self.claims if claim.kind is ModelRoleKind.ROLLOUT]
         if not rollout_claims:
-            # Static preference-pair launches provision no rollout role at all.
+            # Checkpoint export provisions no rollout role.
             return False
         if len(rollout_claims) > 1:
             raise ValueError("role plan contains duplicate rollout claims")
@@ -374,8 +374,7 @@ def derive_role_plan(config: dict[str, Any]) -> SkyRLRolePlan:
     """
     values = _role_plan_values(config)
     claims = _core_model_claims(config, values)
-    if inference_engines_required(config):
-        claims.append(_rollout_claim(config, values))
+    claims.append(_rollout_claim(config, values))
     claims.extend(_teacher_claims(config))
     claims.extend(_draft_trainer_claims(config, values))
     return _role_plan(tuple(claims), values)

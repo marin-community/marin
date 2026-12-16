@@ -230,6 +230,8 @@ class ArchiveReplay(rollouts.ArchiveTables):
         records: list[dict],
         through: int,
         previous: "ArchiveReplay | None",
+        *,
+        attempt_id: str | None = None,
     ):
         self.revision = uuid4().hex
         self.view = view
@@ -251,20 +253,21 @@ class ArchiveReplay(rollouts.ArchiveTables):
         ):
             self.result = Unavailable("This run exceeds the archive replay limit.")
             return
-        attempts = rollouts.summary_rows(view, table, _COLUMNS, _summarize_attempts, previous)
+        attempts = rollouts.summary_rows(view, table, _COLUMNS, _summarize_attempts, previous, attempt_id=attempt_id)
         self.tables[table] = attempts
         if attempts is None:
             return
-        matches = [
-            row["attempt_id"]
-            for row in view.iter_rows(ATTEMPTS_TABLE, where=[("field", "==", "iris_job_id")])
-            if json.loads(row["value_json"]) == job
-        ]
-        if len(matches) != 1:
-            self.result = Unavailable("The archive does not identify a unique training attempt for this job.")
-            return
-        (attempt,) = matches
-        training = pc.and_(pc.equal(attempts["phase"], "train"), pc.equal(attempts["attempt_id"], attempt))
+        if attempt_id is None:
+            matches = [
+                row["attempt_id"]
+                for row in view.iter_rows(ATTEMPTS_TABLE, where=[("field", "==", "iris_job_id")])
+                if json.loads(row["value_json"]) == job
+            ]
+            if len(matches) != 1:
+                self.result = Unavailable("The archive does not identify a unique training attempt for this job.")
+                return
+            (attempt_id,) = matches
+        training = pc.and_(pc.equal(attempts["phase"], "train"), pc.equal(attempts["attempt_id"], attempt_id))
         rows = attempts.filter(training).to_pylist()
         if not rows or any(not row["input_row"] for row in rows):
             return

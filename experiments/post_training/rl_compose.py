@@ -127,7 +127,7 @@ _DERIVED_RECIPE_KEYS = frozenset(
         "generator.inference_engine_expert_parallel_size",
     }
 )
-RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.trajectory_retention", "generator.run_engines_locally"}
+RUNNER_KEYS = _DERIVED_RECIPE_KEYS | {"generator.run_engines_locally"}
 _GATED_KEYS = frozenset(
     {
         "trainer.max_steps",
@@ -570,16 +570,15 @@ def run_spec(
     """Build the complete default recipe with explicit candidate inputs and settings."""
     model = (resume.model if resume is not None else None) or init or preset.model
     config = _training_config(preset, settings, model)
-    if config.environment.env_class != "preference_pair" or config.trainer.evaluation_runner != "training":
-        workers = config.trajectory_runner.rollout_workers
-        required_cpus = workers.num_workers * workers.cpus_per_worker
-        driver_cpus = preset.recipe.layout.host_cpu
-        if required_cpus > driver_cpus:
-            raise click.BadParameter(
-                f"trajectory_runner.rollout_workers requests {required_cpus} CPUs "
-                f"({workers.num_workers} workers x {workers.cpus_per_worker}); "
-                f"the driver task's Iris CPU request is {driver_cpus}."
-            )
+    workers = config.trajectory_runner.rollout_workers
+    required_cpus = workers.num_workers * workers.cpus_per_worker
+    driver_cpus = preset.recipe.layout.host_cpu
+    if required_cpus > driver_cpus:
+        raise click.BadParameter(
+            f"trajectory_runner.rollout_workers requests {required_cpus} CPUs "
+            f"({workers.num_workers} workers x {workers.cpus_per_worker}); "
+            f"the driver task's Iris CPU request is {driver_cpus}."
+        )
     explicit = override_document(settings)
     authored = config.to_skyrl()
     batch_changes = {
