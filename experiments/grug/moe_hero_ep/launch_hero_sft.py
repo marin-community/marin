@@ -414,7 +414,7 @@ def build_sft_run(
     expert capacity; with a frozen bias, SFT data overflows the hero's 1.5. ``shadow_experts`` takes each EP
     group's most-loaded experts out of that capacity. ``expert_placement`` renumbers the
     routed experts of ``initialize_from`` so each capacity block carries a similar load.
-    ``expert_bank_lr_multiplier`` scales ``muon_lr`` for the scanned routed expert banks only.
+    ``expert_bank_lr_multiplier`` scales ``muon_lr`` for the routed expert banks only.
     """
     allocation = sft_resources(dp_racks)
     if (prepared_data is None) != (updates is None):

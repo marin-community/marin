@@ -32,7 +32,7 @@ SHAPES = {
             "rms_attn": {"weight": (2, 4)},
         }
     },
-    # Pipeline-layout bank: 3-D, so the multiplier does not apply.
+    # Pipeline-layout routed bank: 3-D, and the multiplier applies too.
     "pipeline": {"expert_mlp": {"w_gate": (2, 3, 4)}},
     "matrix": (3, 4),
     "output_proj": (4, 8),
@@ -122,12 +122,12 @@ def _update(learning_rate, normalization, **overrides):
 
 def _is_routed_bank(path, leaf) -> bool:
     keys = [entry.key for entry in path]
-    return leaf.ndim == 4 and keys[-2] == "expert_mlp" and keys[-1] in BANKS
+    return keys[-2:-1] == ["expert_mlp"] and keys[-1] in BANKS
 
 
 @pytest.mark.parametrize("normalization", ["all_experts", "per_expert"])
 @pytest.mark.parametrize("multiplier", [10.0, 100.0, 300.0])
-def test_bank_lr_multiplier_only_changes_scanned_routed_banks(multiplier, normalization):
+def test_bank_lr_multiplier_only_changes_routed_banks(multiplier, normalization):
     baseline, baseline_state, baseline_next = _update(LEARNING_RATE, normalization)
     changed, changed_state, changed_next = _update(LEARNING_RATE, normalization, expert_bank_lr_multiplier=multiplier)
     # Every leaf at the full multiplied rate: the banks must match it.
@@ -148,9 +148,10 @@ def test_bank_lr_multiplier_only_changes_scanned_routed_banks(multiplier, normal
             np.testing.assert_allclose(actual, expected_ref, rtol=0, atol=1e-8)
             assert np.any(actual != expected_base)
         else:
-            # 2-D/3-D MuonH leaves, the non-bank 4-D leaf, the pipeline bank, AdamH and Adam leaves.
+            # 2-D/3-D MuonH leaves, the non-bank 4-D leaf, AdamH and Adam leaves.
             np.testing.assert_array_equal(actual, expected_base)
-    assert routed == len(BANKS)
+    # Three scanned 4-D banks plus the 3-D pipeline bank.
+    assert routed == len(BANKS) + 1
 
 
 def test_unit_multiplier_keeps_the_recipe_fingerprint():

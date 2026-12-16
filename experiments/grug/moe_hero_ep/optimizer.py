@@ -80,7 +80,8 @@ def _scale_invariant_hyperball_updates(
     """MuonH hyperball step: move along the orthogonalized direction, then project back to the
     parameter's Frobenius sphere (scale-invariant update).
 
-    ``expert_bank_learning_rate`` replaces ``learning_rate`` for the scanned 4-D routed expert banks only.
+    ``expert_bank_learning_rate`` replaces ``learning_rate`` for the routed expert banks only, in both
+    the scanned 4-D and the pipeline 3-D layouts.
     """
     direction_updates = _match_named_sharding_to_params(direction_updates, params)
 
@@ -100,7 +101,7 @@ def _scale_invariant_hyperball_updates(
         if param.ndim == 2:
             axes = (0, 1)
         elif path.endswith(_EXPERT_BANK_SUFFIXES):
-            if param.ndim == 4 and expert_bank_learning_rate is not None:
+            if expert_bank_learning_rate is not None:
                 step_size = expert_bank_learning_rate
             # Pipeline blocks have [experts, in, out]; the scanned EP model adds
             # a leading layer axis. Normalize the same expert bank in both layouts.
@@ -253,8 +254,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``expert_normalization`` selects a shared Frobenius sphere for each layer's
     routed expert bank or a separate sphere for each routed expert.
     ``bank_optimizer`` can route the scanned 4-D expert banks to Adam.
-    ``expert_bank_lr_multiplier`` scales the scheduled MuonH rate for the scanned 4-D routed
-    expert banks only, so it requires those banks on MuonH.
+    ``expert_bank_lr_multiplier`` scales the scheduled MuonH rate for the routed expert banks
+    only (scanned 4-D and pipeline 3-D), so it requires the scanned banks on MuonH.
     """
 
     adam_lr: float = 6e-4

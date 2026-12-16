@@ -75,7 +75,7 @@ class MochiSFT:
     updates: int | None = None
     """The schedule length on ``prepared_data``, which defines no epoch."""
     expert_bank_lr_multiplier: float = 1.0
-    """Scales ``muon_lr`` for the scanned routed expert banks only."""
+    """Scales ``muon_lr`` for the routed expert banks only."""
 
     def trained(
         self,
