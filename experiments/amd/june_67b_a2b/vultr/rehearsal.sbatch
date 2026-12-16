@@ -12,7 +12,7 @@
 set -uo pipefail
 cd "$SLURM_SUBMIT_DIR" || exit 1
 source experiments/amd/june_67b_a2b/vultr/launch_env.sh
-DATA=$WORK/snowball-data/snowball_v2_subset20
+CACHES_JSON=${CACHES_JSON:?set CACHES_JSON to the caches.json written by build_caches.py}
 VAL=$WORK/snowball-data/validation
 OUT=$WORK/e2e-rehearsal/runs
 TAG=${TAG:-$SLURM_JOB_ID}
@@ -34,7 +34,7 @@ run_phase() {
   while :; do
     echo "=== $name attempt $attempt start $(date -u +%FT%T)"
     XLA_FLAGS="$flags" srun_with_hang_recovery "logs/e2e/$name" \
-      $PY -m experiments.amd.june_67b_a2b.rehearsal --log-dir "logs/e2e/$name-jsonlogs" --data-root "$DATA" \
+      $PY -m experiments.amd.june_67b_a2b.rehearsal --log-dir "logs/e2e/$name-jsonlogs" --caches-json "$CACHES_JSON" \
         --validation-root "$VAL" --output-root "$OUT" ${STEPS:+--steps "$STEPS"} "$@"
     rc=$?
     echo "=== $name attempt $attempt exit $rc end $(date -u +%FT%T)"

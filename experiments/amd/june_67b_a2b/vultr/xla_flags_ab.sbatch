@@ -9,7 +9,7 @@
 set -uo pipefail
 cd "$SLURM_SUBMIT_DIR" || exit 1
 source experiments/amd/june_67b_a2b/vultr/launch_env.sh
-DATA=$WORK/snowball-data/snowball_v2_soak
+CACHES_JSON=${CACHES_JSON:?set CACHES_JSON to the caches.json written by build_caches.py}
 VAL=$WORK/snowball-data/validation
 OUT=$WORK/xla-flags-ab/$SLURM_JOB_ID
 STEPS=${STEPS:-45}
@@ -47,7 +47,7 @@ for arm in $ORDER; do
   env | grep -E '^XLA_FLAGS|^JAX_OPT|^GPU_MAX|^DEBUG_HIP|^ROCPROF' | sort
   srun_with_hang_recovery "$LOGS/$arm$i" \
     $PY -m experiments.amd.june_67b_a2b.soak --run-id "$run_id" --steps "$STEPS" --horizon-steps 5600 \
-      --checkpoint-minutes 100000 --milestone-every 100000 --eval-every 100000 --data-root "$DATA" \
+      --checkpoint-minutes 100000 --milestone-every 100000 --eval-every 100000 --caches-json "$CACHES_JSON" \
       --validation-root "$VAL" --output-root "$OUT/$arm$i" --log-dir "$LOGS/jsonlogs-$arm$i" --microbatches 16 \
       --benchmark
   echo "=== arm $arm$i exit $? end $(date -u +%FT%T)"

@@ -12,7 +12,7 @@ June's 100B-token warmup.
 Launch one process per node from the repository root, after ``jax.distributed`` can find the Slurm job::
 
     srun --ntasks-per-node=1 python -m experiments.amd.june_67b_a2b.soak --run-id ID --steps N --horizon-steps N \\
-        --checkpoint-minutes M --milestone-every N --eval-every N --data-root DIR --validation-root DIR --output-root DIR
+        --checkpoint-minutes M --milestone-every N --eval-every N --caches-json FILE --validation-root DIR --output-root DIR
 """
 
 import argparse
@@ -36,8 +36,8 @@ from rigging.log_setup import configure_logging
 
 from experiments.amd.june_67b_a2b.checkpoint_policy import snowball_checkpointer
 from experiments.amd.june_67b_a2b.launch_env import check_launch_env
-from experiments.amd.june_67b_a2b.rehearsal import PHASE_0_CACHE, build_data
 from experiments.amd.june_67b_a2b.run_config import POOLED_TRANSPORT_CAPACITY_FACTOR, preset
+from experiments.amd.june_67b_a2b.snowball_data import snowball_data_config
 from experiments.amd.june_67b_a2b.train import GrugRunConfig, GrugTrainerConfig, _run_grug_local
 from experiments.june_tpu_67b_a2b.moe.heuristic_muonh import MoeMuonHHeuristic
 from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig
@@ -157,7 +157,9 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
     )
     return GrugRunConfig(
         model=model,
-        data=build_data(train_cache=PHASE_0_CACHE, data_root=args.data_root, validation_root=args.validation_root),
+        data=snowball_data_config(
+            caches_json=args.caches_json, validation_root=args.validation_root, cooldown_upweight=1.0
+        ),
         resources=ResourceConfig(),
         optimizer=build_optimizer(batch, args.horizon_steps) if args.muonh_lr is None else june_optimizer(args),
         trainer=GrugTrainerConfig(
@@ -194,7 +196,7 @@ def main() -> None:
     parser.add_argument("--checkpoint-minutes", type=float, required=True, help="Minutes between temporary saves.")
     parser.add_argument("--milestone-every", type=int, required=True, help="Steps between permanent checkpoints.")
     parser.add_argument("--eval-every", type=int, required=True)
-    parser.add_argument("--data-root", required=True, help="Directory holding the flat snowball_phase0 cache.")
+    parser.add_argument("--caches-json", required=True, help="Source-to-store map written by build_caches.py.")
     parser.add_argument("--validation-root", required=True)
     parser.add_argument("--output-root", required=True, help="Checkpoints go to <output-root>/<run id>.")
     parser.add_argument("--nodes", type=int, default=2, help="One replica per node.")

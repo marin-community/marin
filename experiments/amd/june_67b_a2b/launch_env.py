@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Startup check of the Vultr MI355X launch environment that ``vultr/launch_env.sh`` sets.
+"""Startup check of the MI355X launch environment that ``launch_env.sh`` sets.
 
 Multi-node training on Vultr needs ``NCCL_PROTO=Simple`` (other RCCL protocols let a cross-node all-reduce read
 stale inputs, which doubles the loss) and XLA command buffers off (they corrupt device memory). A process started
@@ -33,7 +33,7 @@ def check_launch_env(num_processes: int) -> None:
     if num_processes > 1 and env.get("NCCL_PROTO") != REQUIRED_NCCL_PROTO:
         raise ValueError(
             f"NCCL_PROTO={env.get('NCCL_PROTO')!r}; multi-node runs need {REQUIRED_NCCL_PROTO!r} "
-            "(source experiments/amd/june_67b_a2b/vultr/launch_env.sh)"
+            "(source experiments/amd/june_67b_a2b/launch_env.sh)"
         )
     if COMMAND_BUFFERS_OFF not in env.get("XLA_FLAGS", "").split():
         raise ValueError(f"XLA_FLAGS must contain {COMMAND_BUFFERS_OFF} (XLA command buffers corrupt memory on ROCm)")

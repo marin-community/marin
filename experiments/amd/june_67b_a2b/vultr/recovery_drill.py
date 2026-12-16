@@ -46,6 +46,7 @@ from levanter.trainer import TrainerConfig
 from rigging.log_setup import configure_logging
 
 from experiments.amd.june_67b_a2b import rehearsal, train
+from experiments.amd.june_67b_a2b.snowball_data import snowball_data_config
 from experiments.amd.june_67b_a2b.run_config import (
     add_run_arguments,
     build_model,
@@ -66,7 +67,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     add_run_arguments(parser)
     parser.add_argument("--steps", type=int, required=True)
     parser.add_argument("--run-id", required=True)
-    parser.add_argument("--data-root", required=True, help="Directory holding the flat Snowball-mix caches.")
+    parser.add_argument("--caches-json", required=True, help="Source-to-store map written by build_caches.py.")
     parser.add_argument("--validation-root", required=True)
     parser.add_argument("--output-root", help="Checkpoints go to <output-root>/<run id>; unset, none are written.")
     parser.add_argument("--checkpoint-every", type=int, default=0)
@@ -120,8 +121,8 @@ def build_run_config(args: argparse.Namespace) -> GrugRunConfig:
     )
     return GrugRunConfig(
         model=model,
-        data=rehearsal.build_data(
-            train_cache=rehearsal.PHASE_0_CACHE, data_root=args.data_root, validation_root=args.validation_root
+        data=snowball_data_config(
+            caches_json=args.caches_json, validation_root=args.validation_root, cooldown_upweight=1.0
         ),
         resources=ResourceConfig(),
         optimizer=_optimizer(batch_size, model.hidden_dim, model.max_seq_len),

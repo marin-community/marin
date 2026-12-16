@@ -39,7 +39,7 @@ while :; do
   srun_with_hang_recovery "$LOGS/attempt$attempt" \
     $PY -m experiments.amd.june_67b_a2b.vultr.recovery_drill --gpus-per-node 8 --replica-axis "$SLURM_JOB_NUM_NODES" \
       --run-id "$RUN" --output-root "$OUT" --log-dir "$LOGS/json" \
-      --data-root "$WORK/snowball-data/snowball_v2_subset20" --validation-root "$WORK/snowball-data/validation" \
+      --caches-json "${CACHES_JSON:?set CACHES_JSON to the caches.json written by build_caches.py}" --validation-root "$WORK/snowball-data/validation" \
       --compilation-cache-dir "$WORK/jax-cache-drill" ${DRILL_ARGS:-} < /dev/null
   rc=$?
   echo "=== attempt $attempt exit $rc end $(date -u +%FT%T)"

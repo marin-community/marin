@@ -10,17 +10,18 @@ the steps scaled down:
   follows a ``LR_HORIZON``-step warmup-and-decay schedule, as June's pretrain follows its 10T-token horizon.
 * ``double``: from the pretrain checkpoint at ``DOUBLE_STEP``, twice the batch to ``DOUBLE_END_STEP``, through
   ``launch_2x_bs`` (piecewise batch schedule, piecewise learning rate, ``initialize_from``).
-* ``cooldown``: from the doubled run's last checkpoint, 65,536 tokens per sequence, YaRN ``qk_mult``, the phase-1
-  cache, ``COOLDOWN_MICROBATCHES`` microbatches with ZeRO-1, the learning rate decaying to the floor.
+* ``cooldown``: from the doubled run's last checkpoint, 65,536 tokens per sequence, YaRN ``qk_mult``, the mixture
+  with ``--cooldown-upweight`` on its high-quality sources, ``COOLDOWN_MICROBATCHES`` microbatches with ZeRO-1, the
+  learning rate decaying to the floor.
 
 The model is June's d768 shape (8 layers, 6 query heads per KV head, 2,048-token window; layers 3 and 7 are the
-full-causal "long" layers, 2 of 8 against June's 7 of 26). Data are the pre-mixed Snowball-mix flat caches
-(``snowball_phase0``, ``snowball_phase1``) and the Paloma and Uncheatable Eval caches, all on a shared filesystem.
+full-causal "long" layers, 2 of 8 against June's 7 of 26). Data are the per-source snowball mixture of
+``snowball_data.py`` and the Paloma and Uncheatable Eval caches, all on a shared filesystem.
 
 Launch one process per node from the repository root, after ``jax.distributed`` can find the Slurm job::
 
     srun --ntasks-per-node=1 python -m experiments.amd.june_67b_a2b.rehearsal --phase pretrain --run-id ID \\
-        --data-root DIR --validation-root DIR --output-root DIR
+        --caches-json FILE --validation-root DIR --output-root DIR
 """
 
 import argparse
@@ -34,8 +35,6 @@ import jax
 import jmp
 from fray.cluster import ResourceConfig
 from levanter.checkpoint import CheckpointerConfig
-from levanter.data.text.datasets import DatasetComponent, LmDataConfig
-from levanter.data.text.formats import TextLmDatasetFormat
 from levanter.distributed import DistributedConfig
 from levanter.tracker import TrackerConfig
 from levanter.tracker.json_logger import JsonLoggerConfig
@@ -46,13 +45,13 @@ from rigging.log_setup import configure_logging
 from experiments.amd.june_67b_a2b.launch_2x_bs import AmdLaunchConfig2xBS, build_2x_bs_run_config
 from experiments.amd.june_67b_a2b.launch_env import check_launch_env
 from experiments.amd.june_67b_a2b.model import MOE_IMPLEMENTATION
+from experiments.amd.june_67b_a2b.snowball_data import snowball_data_config
 from experiments.amd.june_67b_a2b.train import GrugRunConfig, GrugTrainerConfig, _run_grug_local
 from experiments.june_tpu_67b_a2b.moe.heuristic_muonh import MoeMuonHHeuristic
 from experiments.june_tpu_67b_a2b.moe.launch_2x_bs import GrugMoeMuonHResumeConfig
 from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig
 from experiments.june_tpu_67b_a2b.moe.optimizer import GrugMoeMuonHConfig
 from experiments.june_tpu_67b_a2b.moe.train import GrugEvalConfig
-from experiments.marin_tokenizer import marin_tokenizer
 
 logger = logging.getLogger(__name__)
 
@@ -94,34 +93,6 @@ JUNE_BETA2 = 0.95
 
 # YaRN attention temperature for 65,536 tokens, as in June's cooldown: 1.3 x (0.1 ln(65536 / 8192) + 1).
 COOLDOWN_QK_MULT = 1.3 * (0.1 * math.log(COOLDOWN_SEQ_LEN / SEQ_LEN) + 1.0)
-
-PHASE_0_CACHE = "snowball_phase0"
-PHASE_1_CACHE = "snowball_phase1"
-VALIDATION_SETS = (
-    "paloma/4chan",
-    "paloma/c4_100_domains",
-    "paloma/c4_en",
-    "paloma/dolma-v1_5",
-    "paloma/dolma_100_programing_languages",
-    "paloma/dolma_100_subreddits",
-    "paloma/falcon-refinedweb",
-    "paloma/gab",
-    "paloma/m2d2_s2orc_unsplit",
-    "paloma/m2d2_wikipedia_unsplit",
-    "paloma/manosphere_meta_sep",
-    "paloma/mc4",
-    "paloma/ptb",
-    "paloma/redpajama",
-    "paloma/twitterAAE_HELM_fixed",
-    "paloma/wikitext_103",
-    "uncheatable_eval/ao3_english",
-    "uncheatable_eval/arxiv_computer_science",
-    "uncheatable_eval/arxiv_physics",
-    "uncheatable_eval/bbc_news",
-    "uncheatable_eval/github_cpp",
-    "uncheatable_eval/github_python",
-    "uncheatable_eval/wikipedia_english",
-)
 
 WANDB_PROJECT = "marin_moe"
 WANDB_GROUP = "amd-snowball-e2e-rehearsal"
@@ -201,27 +172,6 @@ def cooldown_optimizer() -> GrugMoeMuonHResumeConfig:
     )
 
 
-def _flat_component(cache_dir: str, tag: str) -> DatasetComponent:
-    return DatasetComponent(source=None, cache_dir=cache_dir, format=TextLmDatasetFormat(), tags=[tag], flat_cache=True)
-
-
-def _validation_component(cache_dir: str) -> DatasetComponent:
-    return DatasetComponent(source=None, cache_dir=cache_dir, format=TextLmDatasetFormat(), tags=[])
-
-
-def build_data(*, train_cache: str, data_root: str, validation_root: str) -> LmDataConfig:
-    validation = {name: _validation_component(os.path.join(validation_root, name)) for name in VALIDATION_SETS}
-    return LmDataConfig(
-        tokenizer=marin_tokenizer,
-        cache_dir=None,
-        components={train_cache: _flat_component(os.path.join(data_root, train_cache), train_cache), **validation},
-        train_weights=[(0, {train_cache: 1.0, **{name: 0.0 for name in validation}})],
-        # The caches are stored grouped by mixture cell; a full permutation mixes them.
-        shuffle=True,
-        auto_build_caches=False,
-    )
-
-
 def _tracker(run_id: str, phase: str) -> tuple[TrackerConfig, ...]:
     """W&B, and every step's metrics as JSON lines in process 0's log for exact comparisons between runs."""
     wandb = WandbConfig(
@@ -262,7 +212,9 @@ def pretrain_config(args: argparse.Namespace) -> GrugRunConfig:
     )
     return GrugRunConfig(
         model=build_model(SEQ_LEN),
-        data=build_data(train_cache=PHASE_0_CACHE, data_root=args.data_root, validation_root=args.validation_root),
+        data=snowball_data_config(
+            caches_json=args.caches_json, validation_root=args.validation_root, cooldown_upweight=1.0
+        ),
         resources=ResourceConfig(),
         optimizer=pretrain_optimizer(),
         trainer=GrugTrainerConfig(
@@ -289,7 +241,9 @@ def double_config(args: argparse.Namespace) -> GrugRunConfig:
     return build_2x_bs_run_config(
         AmdLaunchConfig2xBS(
             model=build_model(SEQ_LEN),
-            data=build_data(train_cache=PHASE_0_CACHE, data_root=args.data_root, validation_root=args.validation_root),
+            data=snowball_data_config(
+                caches_json=args.caches_json, validation_root=args.validation_root, cooldown_upweight=1.0
+            ),
             run_id=args.run_id,
             checkpoint_dir=os.path.join(args.output_root, args.run_id),
             steps=args.steps or DOUBLE_END_STEP,
@@ -327,7 +281,11 @@ def cooldown_config(args: argparse.Namespace) -> GrugRunConfig:
     return build_2x_bs_run_config(
         AmdLaunchConfig2xBS(
             model=build_model(COOLDOWN_SEQ_LEN),
-            data=build_data(train_cache=PHASE_1_CACHE, data_root=args.data_root, validation_root=args.validation_root),
+            data=snowball_data_config(
+                caches_json=args.caches_json,
+                validation_root=args.validation_root,
+                cooldown_upweight=args.cooldown_upweight,
+            ),
             run_id=args.run_id,
             checkpoint_dir=os.path.join(args.output_root, args.run_id),
             steps=args.steps or DOUBLE_END_STEP + COOLDOWN_STEPS,
@@ -366,7 +324,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--phase", choices=list(PHASES), required=True)
     parser.add_argument("--run-id", required=True)
-    parser.add_argument("--data-root", required=True, help="Directory holding the two flat Snowball-mix caches.")
+    parser.add_argument("--caches-json", required=True, help="Source-to-store map written by build_caches.py.")
+    parser.add_argument(
+        "--cooldown-upweight",
+        type=float,
+        default=1.0,
+        help="Weight multiplier in the cooldown for the high-quality sources in COOLDOWN_UPWEIGHT_PREFIXES.",
+    )
     parser.add_argument("--validation-root", required=True, help="Directory holding the VALIDATION_SETS caches.")
     parser.add_argument("--output-root", required=True, help="Checkpoints go to <output-root>/<run id>.")
     parser.add_argument("--initialize-from", help="Source checkpoint for the double and cooldown phases.")
