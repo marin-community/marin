@@ -105,7 +105,11 @@ the rendered output before it is used. Store the aligned flags as
 `train_messages_from_source` in `nemotron_sft_v3.py`). A
 `ChatLmDatasetFormat(train_messages_field="train_messages")` keeps assistant
 messages flagged `False` in context and excludes them from the loss. It requires
-the default `mask_user_turns=True`.
+the default `mask_user_turns=True`. For normalized Harmony Parquet, use
+`build_masked_chat_cache` from `marin.datakit.chat_render` with the normalized main
+output directory and the training tokenizer. Load that cache with
+`MASKED_CHAT_FORMAT`. Consecutive assistant messages merged into one rendered
+turn must agree on their training flag.
 
 ## 3. Register the source
 

@@ -223,7 +223,9 @@ class ChatProcessor(BatchProcessor[dict, dict]):
             return None
         if example.get(self.train_messages_field) is None:
             raise ValueError(f"Row has no {self.train_messages_field}; it is required when the field is set")
-        flags = [bool(flag) for flag in example[self.train_messages_field]]
+        flags = list(example[self.train_messages_field])
+        if any(not isinstance(flag, (bool, np.bool_)) for flag in flags):
+            raise ValueError(f"{self.train_messages_field} must contain only booleans")
         if len(flags) != num_messages:
             raise ValueError(f"{self.train_messages_field} must have one flag per message")
         return flags
@@ -264,7 +266,7 @@ class ChatProcessor(BatchProcessor[dict, dict]):
             chat_kwargs_list.append(example_kwargs)
 
         use_per_example_kwargs = any(kwargs for kwargs in chat_kwargs_list)
-        span_kwargs = {"return_message_spans": True} if any(flags is not None for flags in train_flags) else {}
+        span_kwargs = {"return_message_spans": True} if self.train_messages_field is not None else {}
 
         if not use_per_example_kwargs:
             tokenized = self.tokenizer.apply_chat_template_with_masks(
@@ -279,7 +281,7 @@ class ChatProcessor(BatchProcessor[dict, dict]):
 
             for conversation, example_kwargs in zip(messages, chat_kwargs_list):
                 kwargs_dict = dict(example_kwargs) if example_kwargs is not None else {}
-                for forbidden in ("tokenize", "return_assistant_tokens_mask", "return_dict"):
+                for forbidden in ("tokenize", "return_assistant_tokens_mask", "return_dict", "return_message_spans"):
                     if forbidden in kwargs_dict:
                         raise ValueError(f"chat_template_kwargs may not override '{forbidden}'.")
 
@@ -315,6 +317,8 @@ class ChatProcessor(BatchProcessor[dict, dict]):
         ]
         for seq, mask_for_seq in zip(batch, masks):
             if not np.any(mask_for_seq):
+                if self.train_messages_field is not None:
+                    raise ValueError("Chat has no assistant tokens eligible for loss after applying training flags")
                 raise ValueError(f"Chat did not contain an assistant message for sequence {seq}")
 
         out: list[dict] = []
@@ -348,21 +352,25 @@ class ChatProcessor(BatchProcessor[dict, dict]):
             "system_prompt_field": self.system_prompt_field,
             "chat_template_kwargs_field": self.chat_template_kwargs_field,
             # Only present when set, so caches built without per-message flags keep their metadata.
-            **({"train_messages_field": self.train_messages_field} if self.train_messages_field else {}),
+            **({"train_messages_field": self.train_messages_field} if self.train_messages_field is not None else {}),
         }
 
 
 def _mask_untrained_messages(
-    mask: Sequence[int], spans: Sequence[tuple[int, int]], flags: Sequence[bool]
+    mask: Sequence[int], spans: Sequence[tuple[int, int]] | None, flags: Sequence[bool]
 ) -> list[int]:
     """Zero the assistant mask inside every message whose training flag is False."""
-    if len(spans) != len(flags):
+    if spans is None or len(spans) != len(flags):
         raise ValueError("Chat template message spans do not match the per-message training flags")
-    out = list(mask)
+    covered = np.zeros(len(mask), dtype=bool)
+    out = np.asarray(mask, dtype=np.int32).copy()
     for (start, end), trained in zip(spans, flags, strict=True):
+        covered[start:end] = True
         if not trained:
-            out[start:end] = [0] * (end - start)
-    return out
+            out[start:end] = 0
+    if np.any(np.asarray(mask)[~covered]):
+        raise ValueError("Chat template message spans do not cover every assistant loss token")
+    return out.tolist()
 
 
 def preprocessor_for_format(

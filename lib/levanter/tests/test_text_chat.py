@@ -194,6 +194,14 @@ def test_chat_format_rejects_training_flags_without_user_turn_masking():
         ChatLmDatasetFormat(train_messages_field="train_messages", mask_user_turns=False)
 
 
+def test_chat_processor_rejects_unmapped_assistant_tokens(tokenizer: MarinTokenizer):
+    template = "{% set turns = messages %}" + ALT_TEMPLATE.replace("for message in messages", "for message in turns")
+    processor = ChatProcessor(tokenizer, chat_template=template, train_messages_field="train_messages")
+
+    with pytest.raises(ValueError, match="message spans"):
+        processor([{"messages": TWO_TURN_CHAT, "train_messages": [False, False, False, True]}])
+
+
 def test_chat_processor_respects_thinking_kwarg(tokenizer: MarinTokenizer):
     processor = ChatProcessor(tokenizer, chat_template=ALT_TEMPLATE, mask_user_turns=False)
 

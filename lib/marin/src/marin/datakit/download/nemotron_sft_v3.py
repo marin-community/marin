@@ -27,6 +27,7 @@ from marin.datakit.chat_normalize import (
     validate_chat_messages,
     validate_tool_definitions,
 )
+from marin.datakit.chat_render import TRAIN_MESSAGES_COLUMN
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.nemotron_chat_prompts import SEED_DATASET_REVISIONS, restore_chat_prompts
 from marin.datakit.download.rollout_transforms import load_parquet_batched, openai_chat_document
@@ -36,7 +37,6 @@ from marin.execution.step_spec import StepSpec
 TRANSFORM_VERSION = "2026.09.17.chat-v4"
 MULTILINGUAL_MATH_FILTER_VERSION = "2026.12.03.v1"
 TRAIN_MESSAGES_VERSION = "2026.12.05"
-TRAIN_MESSAGES_COLUMN = "train_messages"
 MAX_CONSECUTIVE_IDENTICAL_LINES = 256
 _SKIPPED_JSONL_LINES = MappingProxyType({("agentic_v2", "tool_calling"): frozenset({1095})})
 _RESTORED_CHAT_FAMILY = "instruction_following_chat_v3"
@@ -227,13 +227,8 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
 )
 
 
-SOURCE_CHAT_SCHEMA = pa.schema(
-    [
-        *CHAT_SCHEMA,
-        pa.field("source_train_turns", pa.list_(pa.bool_())),
-        pa.field(TRAIN_MESSAGES_COLUMN, pa.list_(pa.bool_())),
-    ]
-)
+SOURCE_CHAT_SCHEMA = pa.schema([*CHAT_SCHEMA, pa.field("source_train_turns", pa.list_(pa.bool_()))])
+IF_CHAT_V3_SCHEMA = SOURCE_CHAT_SCHEMA.append(pa.field(TRAIN_MESSAGES_COLUMN, pa.list_(pa.bool_())))
 
 
 def _assistant_runs(roles: list[str]) -> list[list[int]]:
@@ -472,15 +467,12 @@ def row_to_chat_doc(row: dict, *, family: str, partition_name: str) -> list[dict
         validate_chat_messages(normalized_messages)
         validate_tool_definitions(kwargs.get("tools", []), normalized_messages)
         document["source_train_turns"] = source_train_turns
-        document[TRAIN_MESSAGES_COLUMN] = (
-            None
-            if source_train_turns is None
-            else train_messages_from_source(
-                [message.get("role") for message in messages],
+        if family == _RESTORED_CHAT_FAMILY and source_train_turns is not None:
+            document[TRAIN_MESSAGES_COLUMN] = train_messages_from_source(
+                [message["role"] for message in messages],
                 source_train_turns,
                 [message["role"] for message in document["messages"]],
             )
-        )
     except (UnicodeError, ValueError) as error:
         counters.pipeline.update_counter(f"{counter}/quarantined/{type(error).__name__}", 1)
         return []
@@ -563,10 +555,14 @@ def transform_chat(
         lambda row: row_to_chat_doc(row, family=family, partition_name=partition_name)
     ).write_parquet(
         prefix_join(output_path, "data-{shard:05d}-of-{total:05d}.parquet"),
-        schema=SOURCE_CHAT_SCHEMA,
+        schema=_source_chat_schema(family),
         skip_existing=True,
     )
     context.execute(pipeline)
+
+
+def _source_chat_schema(family: str) -> pa.Schema:
+    return IF_CHAT_V3_SCHEMA if family == _RESTORED_CHAT_FAMILY else SOURCE_CHAT_SCHEMA
 
 
 def _processed_chat_step(download: StepSpec, *, family: str, partition_name: str) -> StepSpec:
@@ -611,7 +607,7 @@ def nemotron_sft_v3_chat_normalize_steps() -> dict[str, tuple[StepSpec, ...]]:
             normalized = normalize_chat_step(
                 name=f"normalized-chat/nemotron_sft_v3/{family}/{partition_name}",
                 download=processed,
-                output_schema=SOURCE_CHAT_SCHEMA,
+                output_schema=_source_chat_schema(family),
             )
             steps[f"nemotron_sft_v3/{family}/{partition_name}"] = *inputs, processed, normalized
     return steps
