@@ -157,6 +157,21 @@ needs both top rungs. A null arm, which gives up no share, has some group below 
 it usually runs on. In 4,000 simulated null arms none ended yes at this model's seed spread, and 0.3% at the
 vanilla Track's (1.1% at either without the 1% floor on a gain).
 
+## Eval contamination
+
+Both `prepare` commands mark the prepared documents for eval contamination with the steps that decontaminate the
+Datakit catalog (`marin.datakit.decon`). They decode the train cache back into its documents, scan them for the
+catalog's eval keys, score the candidate pairs on H100 workers, and mark each document whose best pair reaches the
+catalog's cutoff (0.6). The marks and the steps' outputs go under `decon/` in the cache directory, and an interrupted
+scan resumes from them. The command prints, and the cache manifest records, the fraction of documents that match an
+item of each verdict group.
+
+The item table holds some of the verdict's sets: MMLU-Pro, PIQA, GSM8K, the MATH test set (MATH-500's source),
+HumanEval and the Uncheatable Eval dumps. It does not hold Paloma, TriviaQA, TruthfulQA, WinoGrande, MBPP+ or
+CRUXEval, so a gain on those is not checked; the output names them. A marked document holds an eval item by the
+encoder's judgment; the scan can miss edited or reformatted copies
+(`experiments/datakit/decontam/encoder/README.md` measures both).
+
 ## Model and validation
 
 Runs train the fast-track dense model. The d1024 rung does not yet have fast-track
@@ -167,7 +182,7 @@ and accuracy checks behind the metric choices.
 
 ## Limits
 
-- No contamination scan yet: a gain on one eval set alone needs a check for leakage.
+- The contamination scan does not cover Paloma and some answer tasks (see [Eval contamination](#eval-contamination)).
 - A verdict says whether a candidate helps at one share, not how much compute it saves. For a source under serious
   consideration, run a second share (as FineMath's dose response did) and read the compute saved at equal loss off the
   control's loss curve, by hand for now.

@@ -5,6 +5,7 @@ import pytest
 from finestore.rl.licenses import LicenseVerdict
 from marin.processing.tokenize.cache_stats import TokenizedCacheStats
 
+from experiments.data_belay.contamination import ContaminationReport
 from experiments.data_belay.intake import IntakeReport, RungNeed, SampleStats
 from experiments.data_belay.prepare import MANIFEST_NAME, CacheManifest, CachePlan, PreparedCache
 
@@ -28,7 +29,9 @@ def write_manifest(root, share: float = 0.2) -> None:
     )
     plan = CachePlan(str(root), ("a.parquet",), max_rows=50, estimated_tokens=2500, need_tokens=2000)
     root.mkdir()
-    (root / MANIFEST_NAME).write_text(CacheManifest(report, plan, TokenizedCacheStats(50, 2600), 0.77).to_json())
+    contamination = ContaminationReport(documents=50, marked_documents=0, cutoff=0.6, marks_dir="decon", groups=())
+    manifest = CacheManifest(report, plan, TokenizedCacheStats(50, 2600), 0.77, contamination)
+    (root / MANIFEST_NAME).write_text(manifest.to_json())
 
 
 def test_train_reads_the_share_and_label_that_prepare_wrote(tmp_path):
