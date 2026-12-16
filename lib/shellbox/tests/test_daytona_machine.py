@@ -434,7 +434,7 @@ def test_daytona_large_argument_preserves_process_contract(tmp_path: Path, shell
 
 class LocalDaytona:
     def __init__(self):
-        self.sandbox = SimpleNamespace(id="fixture", fs=LocalFiles(), process=LocalProcess())
+        self.sandbox = SimpleNamespace(id="fixture", state=SandboxState.STARTED, fs=LocalFiles(), process=LocalProcess())
         self.deleted = False
         self.closed = False
         self.params = None
@@ -2762,14 +2762,82 @@ def test_daytona_failure_keeps_status_and_error_code_but_not_the_message(error_c
         headers={"Retry-After": "7"},
         error_code=error_code,
     )
-    diagnostics = daytona_operation_failure(error, operation="create").diagnostics
+    diagnostics = daytona_operation_failure(error, operation="create", elapsed=1.5).diagnostics
     assert diagnostics == {
         "provider_sdk_call": "unknown",
         "provider_status_code": 503,
         **({"provider_error_code": error_code} if kept else {}),
         "provider_rate_limits": {"retry-after": 7},
+        "provider_operation": "create",
+        "provider_elapsed": 1.5,
     }
     assert "token" not in str(diagnostics)
+
+
+def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
+    response = SimpleNamespace(
+        status=HTTPStatus.BAD_REQUEST,
+        reason=HTTPStatus.BAD_REQUEST.phrase,
+        data=b'{"message": "invalid request: https://user:token@proxy.example/"}',
+        headers=CIMultiDictProxy(CIMultiDict({"Content-Type": "application/json", "X-Request-Id": "req-7f3a"})),
+    )
+    provider_error = _sdk_error(ToolboxApiException(http_resp=response))
+
+    class Toolbox:
+        async def exec(self, command, **kwargs):
+            raise provider_error
+
+    async def refresh_data(request_timeout=None):
+        sandbox.state = SandboxState.STARTED
+
+    sandbox = SimpleNamespace(
+        id="sandbox-1", state=SandboxState.STARTING, process=Toolbox(), fs=LocalFiles(), refresh_data=refresh_data
+    )
+
+    async def scenario():
+        machine = DaytonaMachine(sandbox, MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""), AsyncExitStack())
+        with pytest.raises(MachineOperationFailed) as caught:
+            await machine.run(Command(("true",)))
+        return caught.value.failure.diagnostics
+
+    diagnostics = asyncio.run(scenario())
+    assert 0 <= diagnostics.pop("provider_elapsed") < 60
+    # The state is the one Shellbox read while classifying the failure.
+    assert diagnostics == {
+        "provider_sdk_call": "unknown",
+        "provider_status_code": 400,
+        "provider_request_id": "req-7f3a",
+        "provider_operation": "run",
+        "sandbox_id": "sandbox-1",
+        "sandbox_state": "started",
+    }
+    assert "token" not in str(diagnostics)
+
+
+def test_daytona_status_less_startup_failure_records_its_sandbox_and_phase():
+    class FailedStartup(LocalProcess):
+        async def exec(self, command, **kwargs):
+            if "setsid" in command:
+                raise DaytonaError("Failed to execute command")
+            return await super().exec(command, **kwargs)
+
+    client = LocalDaytona()
+    client.sandbox.process = FailedStartup()
+    with pytest.raises(MachineOperationFailed) as caught:
+        asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("ubuntu:24.04"))))
+    diagnostics = caught.value.failure.diagnostics
+    assert diagnostics.keys() == {
+        "provider_sdk_call",
+        "provider_operation",
+        "provider_elapsed",
+        "sandbox_id",
+        "sandbox_state",
+    }
+    assert (diagnostics["provider_operation"], diagnostics["sandbox_id"], diagnostics["sandbox_state"]) == (
+        "start",
+        "fixture",
+        "started",
+    )
 
 
 @pytest.mark.parametrize(

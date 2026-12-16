@@ -4,11 +4,12 @@
 """Daytona provider causes expressed through the shared task error schema."""
 
 import re
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from typing import NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict
 
-from daytona import DaytonaConflictError, DaytonaConnectionError, DaytonaError
+from daytona import AsyncSandbox, DaytonaConflictError, DaytonaConnectionError, DaytonaError, SandboxState
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 
 from shellbox.machine import MachineOperationFailed
@@ -18,20 +19,42 @@ DAYTONA_DELETE_OPERATION = "delete"
 
 
 @asynccontextmanager
-async def machine_errors(operation: str) -> AsyncIterator[None]:
-    """Translate SDK failures before they leave the Shellbox backend."""
+async def machine_errors(operation: str, sandbox: AsyncSandbox | None = None) -> AsyncIterator[None]:
+    """Translate SDK failures before they leave the Shellbox backend, recording the operation's sandbox."""
+    started = time.monotonic()
     try:
         yield
     except DaytonaError as error:
-        raise MachineOperationFailed(
-            "Machine provider operation failed", failure=daytona_operation_failure(error, operation=operation)
-        ) from error
+        failure = daytona_operation_failure(
+            error, operation=operation, elapsed=time.monotonic() - started, sandbox=sandbox
+        )
+        raise MachineOperationFailed("Machine provider operation failed", failure=failure) from error
 
 
-def daytona_operation_failure(error: DaytonaError, *, operation: str) -> ErrorIdentity:
-    """Include safe provider diagnostics in a failure leaving the backend."""
+class DaytonaOperationDiagnostics(TypedDict):
+    provider_operation: str
+    provider_elapsed: float
+    sandbox_id: NotRequired[str]
+    sandbox_state: NotRequired[str]
+
+
+def daytona_operation_failure(
+    error: DaytonaError, *, operation: str, elapsed: float, sandbox: AsyncSandbox | None = None
+) -> ErrorIdentity:
+    """Include safe provider diagnostics in a failure leaving the backend.
+
+    A rollout's stored failure names its own phase, such as ``grade``; ``provider_operation`` names the
+    machine operation inside it. ``sandbox_state`` is the state Shellbox last read, not a fresh probe."""
     identity = daytona_error_identity(error, operation=operation)
-    return identity.model_copy(update={"diagnostics": dict(daytona_error_diagnostics(error))})
+    operation_diagnostics: DaytonaOperationDiagnostics = {
+        "provider_operation": operation,
+        "provider_elapsed": round(elapsed, 3),
+    }
+    if sandbox is not None:
+        operation_diagnostics["sandbox_id"] = sandbox.id
+        if sandbox.state is not None:
+            operation_diagnostics["sandbox_state"] = SandboxState(sandbox.state).value
+    return identity.model_copy(update={"diagnostics": {**daytona_error_diagnostics(error), **operation_diagnostics}})
 
 
 def daytona_error_identity(error: Exception, *, operation: str) -> ErrorIdentity:
@@ -71,7 +94,11 @@ DAYTONA_RATE_LIMIT_HEADERS = frozenset(
 ) | {"retry-after"}
 
 
+DAYTONA_REQUEST_ID_HEADERS = ("x-request-id", "cf-ray")
+"""Response headers that identify a request to Daytona or its Cloudflare edge, in order of preference."""
+
 _ERROR_CODE_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+_REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 
 
 class DaytonaErrorDiagnostics(TypedDict):
@@ -79,13 +106,24 @@ class DaytonaErrorDiagnostics(TypedDict):
     provider_status_code: NotRequired[int]
     provider_error_code: NotRequired[str]
     provider_rate_limits: NotRequired[dict[str, int]]
+    provider_request_id: NotRequired[str]
+
+
+def _request_id(headers: Mapping[str, Any]) -> str | None:
+    lowered = {str(name).lower(): value for name, value in headers.items()}
+    for name in DAYTONA_REQUEST_ID_HEADERS:
+        value = lowered.get(name)
+        if isinstance(value, str) and _REQUEST_ID_PATTERN.fullmatch(value):
+            return value
+    return None
 
 
 def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
-    """Return the SDK call, status, error code and rate-limit metadata without response text.
+    """Return the SDK call, status, error code, request ID and rate-limit metadata without response text.
 
-    The message is left out because it can contain credential-bearing URLs; the error code is kept only when it
-    looks like a machine-readable identifier."""
+    The message is left out because it can contain credential-bearing URLs; the error code and request ID are
+    kept only when they look like machine-readable identifiers. The request ID comes from the outermost error or
+    wrapped cause whose response carried one."""
     diagnostics: DaytonaErrorDiagnostics = {"provider_sdk_call": "unknown"}
     if isinstance(error.status_code, int):
         diagnostics["provider_status_code"] = int(error.status_code)
@@ -107,6 +145,11 @@ def daytona_error_diagnostics(error: DaytonaError) -> DaytonaErrorDiagnostics:
     seen = set()
     while nested_error is not None and id(nested_error) not in seen:
         seen.add(id(nested_error))
+        nested_headers = getattr(nested_error, "headers", None)
+        if "provider_request_id" not in diagnostics and isinstance(nested_headers, Mapping):
+            request_id = _request_id(nested_headers)
+            if request_id is not None:
+                diagnostics["provider_request_id"] = request_id
         traceback = nested_error.__traceback__
         while traceback is not None:
             frame = traceback.tb_frame
