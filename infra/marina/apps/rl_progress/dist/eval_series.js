@@ -308,7 +308,7 @@ export function drawSeries(container, chains, options = {}) {
       const layer = run ? svg('g', { 'data-step-run': run.key, role: 'group', 'aria-label': run.chain[0].label }) : chart;
       plotLines(layer, group, x, y, top, bottom, run ? stepColor(run.index) : null);
       if (run) chart.append(layer);
-      if (!index) for (const rows of groupBy(group, seriesKey).values()) {
+      if (!options.stepRuns && !index) for (const rows of groupBy(group, seriesKey).values()) {
         const point = rows[0], detail = suiteDetail(point);
         const label = element(options.expanded ? 'button' : 'span', chartLabel(point),
           { class: `eval-key${options.expanded ? ' text-link' : ''}${final(point) ? ' eval-final' : ''}`,
@@ -380,7 +380,8 @@ export function drawSeries(container, chains, options = {}) {
     };
     const action = element('a', 'Evaluations for selected step');
     if (options.expanded && displayed.length) legend.append(action);
-    figures.replaceChildren(...(heading ? [heading] : []), chart, legend);
+    figures.replaceChildren(...(heading ? [heading] : []), chart);
+    if (!options.stepRuns) figures.append(legend);
     function focus(point, event) {
       if (!point) return;
       move(point.x);

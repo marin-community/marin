@@ -827,6 +827,7 @@ def test_step_axis_selects_and_names_independent_runs(journey: Journey) -> None:
     page.goto(f"{journey.origin}/a/{APPLET_ID}/#axis=step&p=snowball%2Fspeed-long", wait_until="domcontentloaded")
     view = page.locator("#progress-charts")
     expect(view.get_by_role("heading", name="EvalLite 100 · family mean by training step · 3 of 4 runs")).to_be_visible()
+    expect(view.get_by_text("EvalLite 100 · family mean", exact=True)).to_have_count(0)
     assert view.locator("[data-step-run]").evaluate_all(
         "groups => groups.map(group => group.getAttribute('aria-label'))"
     ) == [
