@@ -36,7 +36,8 @@ the grader reads; a chat reply or stdout alone cannot satisfy file delivery. Cre
 a missing output directory is normal when the task permits it.
 
 JSON: the grader requires one object with the sole key "answer" and a string value.
-Check that these restrictions are public, including string-valued numeric answers.
+Check that the task instructions or solver-visible files state these JSON requirements,
+including that numeric answers must be strings.
 Compare parsed values; whitespace outside strings and equivalent escaping may vary.
 
 XML: check that the prompt specifies one answer root with no attributes or child
@@ -143,7 +144,6 @@ def _split(split: str, use: IntendedUse) -> RlDataSource[CurationRecipe]:
             notes=(
                 "Synthetic tasks targeting missing answer-file submissions and related tool-use failures "
                 "observed in Mochi's BixBench traces. Contains no BixBench benchmark examples; "
-                "improvement on BixBench after RL has not been measured. "
                 "Only train is for training; calibration and evaluation are held out. Splits have "
                 "disjoint seeds and input files but share six computational templates. Small answer "
                 "spaces and fixed paths limit diversity. Reward checks the saved artifact and does "
