@@ -100,6 +100,26 @@ MAX_TASK_FAILURES = 3
 GB200_MAX_FAILURES = 1000
 
 
+@dataclasses.dataclass(frozen=True)
+class HarrierSample:
+    """Evenly spaced parts of every Harrier store cell, with length statistics of those parts."""
+
+    store: str
+    fraction: float
+    """Share of each cell's parts the sample holds."""
+    length_stats: str
+
+
+# The Harrier store's S3 copy was removed on 2026-12-13 when the store moved to
+# hf://buckets/open-athena/datakit/store_4d2e363d. d2048's simulated-epoching slice is 4.94% of each cell; this
+# sample holds 20 of each cell's 384 parts.
+D2048_HARRIER_SAMPLE = HarrierSample(
+    store="s3://marin-us-east-02a/marin/grug/mochiko/harrier-d2048-sample/2026.12.15",
+    fraction=20 / 384,
+    length_stats="s3://marin-us-east-02a/marin/grug/mochiko/harrier-d2048-sample/2026.12.15/length-stats",
+)
+
+
 def final_checkpoint_path(run_root: str, step: int) -> str:
     """The permanent checkpoint a ladder run saves at its final ``step``."""
     return prefix_join(run_root, f"checkpoints/step-{step}")
@@ -113,6 +133,8 @@ class H100LadderRung:
     variant: str
     max_failures: int
     """Both the failed-attempt retries and the task failures the job tolerates."""
+    harrier_sample: HarrierSample | None = None
+    """Read Harrier from this sample; ``None`` reads the full store."""
 
     @property
     def global_device_count(self) -> int:
@@ -138,7 +160,12 @@ def _h100_ladder_rung(size: str) -> H100LadderRung:
         )
     if size == "d2048":
         return H100LadderRung(
-            SMALL_SHAPES["d2048"], gpus_per_task=4, task_count=16, variant="GB200", max_failures=GB200_MAX_FAILURES
+            SMALL_SHAPES["d2048"],
+            gpus_per_task=4,
+            task_count=16,
+            variant="GB200",
+            max_failures=GB200_MAX_FAILURES,
+            harrier_sample=D2048_HARRIER_SAMPLE,
         )
     raise ValueError(f"size must be one of {list(H100_LADDER_SIZES)}, got {size!r}")
 
@@ -326,6 +353,8 @@ def build_ladder_stage_run(
     switch = {} if mixture_switch_fraction is None else {"mixture_switch_fraction": mixture_switch_fraction}
     initial = stage.initialize_from
     length_statistics = harrier_length_statistics() if stage.long_context_start_step is not None else None
+    sample = rung.harrier_sample
+    sample_source = {} if sample is None else {"store": sample.store, "store_fraction": sample.fraction}
 
     def build_config(ctx: StepContext) -> GrugRunConfig:
         permanent_checkpoint_path = prefix_join(ctx.output_path, "checkpoints")
@@ -396,7 +425,8 @@ def build_ladder_stage_run(
                     start_step=stage.long_context_start_step,
                     max_seq_len=model.max_seq_len,
                     validation=validation,
-                    stats_path=ctx.artifact_path(length_statistics),
+                    stats_path=ctx.artifact_path(length_statistics) if sample is None else sample.length_stats,
+                    store=None if sample is None else sample.store,
                 )
                 if length_statistics is not None
                 else harrier_mix_2026_08_18_data_config(
@@ -407,6 +437,7 @@ def build_ladder_stage_run(
                     enable_simulated_epoching=schedule.simulated_epoching,
                     validation=validation,
                     **switch,
+                    **sample_source,
                 )
             ),
             resources=ctx.runtime_arg("train_resources"),

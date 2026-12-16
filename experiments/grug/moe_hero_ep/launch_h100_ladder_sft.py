@@ -218,6 +218,7 @@ def build_h100_ladder_sft_run(
     name = f"grug/{run_id}"
     version = resolve_version(name, version)
     length_statistics = harrier_length_statistics()
+    sample = rung.harrier_sample
     logger.info(
         "Ladder SFT %s: %d updates of %d x %d tokens from step %d, Muon lr %.3g, Adam lr %.3g, decay over the last %d",
         run_id,
@@ -287,7 +288,8 @@ def build_h100_ladder_sft_run(
             start_step=0,
             max_seq_len=model.max_seq_len,
             validation=[],
-            stats_path=ctx.artifact_path(length_statistics),
+            stats_path=ctx.artifact_path(length_statistics) if sample is None else sample.length_stats,
+            store=None if sample is None else sample.store,
         )
         replay_stage = replay.train_weights[0][1] if isinstance(replay.train_weights, list) else replay.train_weights
         assert replay_stage is not None
