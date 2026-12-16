@@ -868,9 +868,6 @@ def hublot_api(
     ) -> JSONResponse:
         execution, window = _metrics_scope(run, start, end, None)
         lookup = rollouts.RunLookup(run, date, None)
-        attempt = execution.job.rsplit("/", 1)[-1].rsplit("-", 1)[-1]
-        if not re.fullmatch(r"[a-zA-Z0-9_]+", attempt):
-            return JSONResponse({"state": "absent"}, headers=NO_STORE)
 
         def build(previous: ArchiveReplay | None) -> ArchiveReplay | None:
             if previous is None:
@@ -908,7 +905,7 @@ def hublot_api(
                 ):
                     previous.through = max(previous.through, window.end)
                     return previous
-                return ArchiveReplay(view, attempt, config, history, window.end, previous)
+                return ArchiveReplay(view, execution.job, config, history, window.end, previous)
 
         index = prepared(histories, lookup, build)
         if isinstance(index, JSONResponse):

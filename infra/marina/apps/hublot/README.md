@@ -42,6 +42,8 @@ has yet to start. Scrubbing pauses refresh. Choose **Return to live** to catch u
 With buffer snapshots, the pane shows the last reading at the cursor and leaves
 gaps between missing readings. On older rolling runs Hublot estimates arrivals
 from the final retry of each response and selections from the trainer waits.
+Replay needs one archived attempt matching the Iris job. Hublot waits for
+SkyRL to report `rollout_retries` for every response before counting a group.
 It reads the quotas from startup logs and the family column from a versioned
 training panel. Each step shows how many batch assignments Hublot estimated
 from completion order when trainer records were missing. If the trainer

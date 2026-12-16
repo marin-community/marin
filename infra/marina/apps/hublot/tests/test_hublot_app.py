@@ -41,6 +41,8 @@ from finestore.rl.rollouts import (
     RolloutToolCall,
     TaskInputRow,
 )
+from finestore.rl.run_records import AttemptRecord, update_attempt
+from finestore.store import DataStore
 from finestore.testing.simulated_s3 import SimulatedS3, simulated_s3
 from iris.cluster.stats.tables import CONTROLLER_TASK_ATTEMPT_NAMESPACE
 from marin.rollouts.catalog import ROLLOUT_RUNS_NAMESPACE, RolloutRunKind, RolloutRunRecord, rollout_run_record
@@ -1313,8 +1315,17 @@ def test_archive_buffer_uses_quota_family_final_retry_and_actual_batch(
             )
         )
 
-    def attempt(uid: str, family: int, repetition: int, finish: int, retry: int = 0) -> RolloutRecord:
-        record = rollout_fixture("run", f"{uid}-{repetition}-{retry}", size=0, task=uid, retry_index=retry)
+    def attempt(
+        uid: str, family: int, repetition: int, finish: int, retry: int = 0, *, retrying: bool = False
+    ) -> RolloutRecord:
+        record = rollout_fixture("attempt-1", f"{uid}-{repetition}-{retry}", size=0, task=uid, retry_index=retry)
+        failure = None
+        if retrying:
+            failure = RolloutFailure(
+                exception_type="ConnectionError",
+                category=ErrorCategory.AGENT,
+                retry_disposition=RetryDisposition.TRANSIENT,
+            )
         values = dict(
             group_id=uid,
             native_uid=uid,
@@ -1322,6 +1333,8 @@ def test_archive_buffer_uses_quota_family_final_retry_and_actual_batch(
             repetition_index=repetition,
             finished_at_ms=START + finish,
             input_row=TaskInputRow(uri=panel, index=family),
+            failure=failure,
+            metrics=[] if retrying else [RolloutMetric(name="rollout_retries", value=float(retry))],
         )
         return RolloutRecord(record.attempt.model_copy(update=values), ())
 
@@ -1329,10 +1342,10 @@ def test_archive_buffer_uses_quota_family_final_retry_and_actual_batch(
         store.write(
             [
                 attempt("a", 0, 0, 10),
-                attempt("a", 0, 1, 11),
+                attempt("a", 0, 1, 11, retrying=True),
                 attempt("a", 0, 1, 30, 1),
-                attempt("b", 1, 0, 15),
-                attempt("b", 1, 1, 16),
+                attempt("b", 1, 0, 12, retrying=True),
+                attempt("b", 1, 1, 13, retrying=True),
                 attempt("c", 1, 0, 18),
                 attempt("d", 1, 0, 21),
                 attempt("d", 1, 1, 22),
@@ -1363,7 +1376,21 @@ def test_archive_buffer_uses_quota_family_final_retry_and_actual_batch(
     telemetry.flush(timeout=10)
     resolved = api.get("/run", params={"run": "iris:fixture"}).json()
     params = {"run": resolved["run"]["id"], **resolved["window"]}
-    initial = api.get("/buffer-archive", params=params).json()
+    with DataStore.open(ARCHIVE) as records:
+        update_attempt(records, AttemptRecord(run_id="example-run", attempt_id="run", iris_job_id="/other/run"))
+    missing = api.get("/buffer-archive", params=params).json()
+    assert "unique training attempt" in missing["unavailable"]
+
+    with DataStore.open(ARCHIVE) as records:
+        update_attempt(records, AttemptRecord(run_id="example-run", attempt_id="attempt-1", iris_job_id=JOB))
+    pending = api.get("/buffer-archive", params={**params, "revision": missing["revision"]}).json()
+    assert pending["events"] == [[START + 30, "slow", 1, 1]]
+    assert pending["excluded"] == 2
+
+    # Both repetitions of b were archived before backoff. Only their final responses count.
+    with closing(RolloutLog(ARCHIVE)) as store:
+        store.write([attempt("b", 1, 0, 15, 1), attempt("b", 1, 1, 16, 1)], {})
+    initial = api.get("/buffer-archive", params={**params, "revision": pending["revision"]}).json()
     assert initial["events"] == [[START + 16, "fast", 1, 1], [START + 30, "slow", 1, 1]]
     assert initial["estimated"] == {"1": 1}
     assert initial["excluded"] == 1 and initial["stale"] == [START + 22]
@@ -1383,3 +1410,8 @@ def test_archive_buffer_uses_quota_family_final_retry_and_actual_batch(
     updated = api.get("/buffer-archive", params={**params, "revision": refreshed["revision"]}).json()
     assert updated["events"] == refreshed["events"] + [[END, "fast", 1, 1]]
     assert updated["excluded"] == 0
+
+    with DataStore.open(ARCHIVE) as records:
+        update_attempt(records, AttemptRecord(run_id="example-run", attempt_id="attempt-2", iris_job_id=JOB))
+    ambiguous = api.get("/buffer-archive", params={**params, "revision": updated["revision"]}).json()
+    assert "unique training attempt" in ambiguous["unavailable"]

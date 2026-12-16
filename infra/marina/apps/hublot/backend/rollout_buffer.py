@@ -9,10 +9,12 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from uuid import uuid4
 
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from finestore.reader import ReadView
 from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE
+from finestore.rl.run_records import ATTEMPTS_TABLE
 from rigging.filesystem import factory
 from rigging.filesystem.cluster_config import data_buckets
 
@@ -34,6 +36,7 @@ _COLUMNS = (
     "policy_step",
     "repetition_index",
     "retry_index",
+    "metrics",
     "finished_at_ms",
 )
 _PANEL = re.compile(r"/marin/rl-data/task-selection/([a-zA-Z0-9_-]+)/[0-9]+(?:\.[0-9]+)*/train\.parquet")
@@ -92,6 +95,15 @@ class Group:
     finished: int
 
 
+def _summarize_attempts(rows: pa.RecordBatch) -> pa.RecordBatch:
+    # SkyRL archives failures before backoff. Only final responses carry rollout_retries.
+    terminal = [
+        any(m["name"] == "rollout_retries" and m["value"] == retry for m in metrics)
+        for metrics, retry in zip(rows["metrics"].to_pylist(), rows["retry_index"].to_pylist(), strict=True)
+    ]
+    return rows.drop_columns(["metrics"]).append_column("terminal", pa.array(terminal, type=pa.bool_()))
+
+
 def completed(rows: list[dict], labels: list[str], config: Settings) -> tuple[list[Group], int]:
     """Count each repetition once, at its final retry. Exclude partial groups."""
     groups: dict[str, dict[int, dict]] = defaultdict(dict)
@@ -103,6 +115,8 @@ def completed(rows: list[dict], labels: list[str], config: Settings) -> tuple[li
     result = []
     for samples in groups.values():
         if len(samples) != config.samples or min(samples) != 0 or max(samples) != config.samples - 1:
+            continue
+        if not all(r["terminal"] for r in samples.values()):
             continue
         keys = {(r["native_uid"], r["policy_step"], r["input_row"]["index"]) for r in samples.values()}
         if len(keys) != 1:
@@ -211,7 +225,7 @@ class ArchiveReplay(rollouts.ArchiveTables):
     def __init__(
         self,
         view: ReadView,
-        attempt: str,
+        job: str,
         config: Settings,
         records: list[dict],
         through: int,
@@ -237,10 +251,19 @@ class ArchiveReplay(rollouts.ArchiveTables):
         ):
             self.result = Unavailable("This run exceeds the archive replay limit.")
             return
-        attempts = rollouts.summary_rows(view, table, _COLUMNS, lambda rows: rows, previous)
+        attempts = rollouts.summary_rows(view, table, _COLUMNS, _summarize_attempts, previous)
         self.tables[table] = attempts
         if attempts is None:
             return
+        matches = [
+            row["attempt_id"]
+            for row in view.iter_rows(ATTEMPTS_TABLE, where=[("field", "==", "iris_job_id")])
+            if json.loads(row["value_json"]) == job
+        ]
+        if len(matches) != 1:
+            self.result = Unavailable("The archive does not identify a unique training attempt for this job.")
+            return
+        (attempt,) = matches
         training = pc.and_(pc.equal(attempts["phase"], "train"), pc.equal(attempts["attempt_id"], attempt))
         rows = attempts.filter(training).to_pylist()
         if not rows or any(not row["input_row"] for row in rows):
