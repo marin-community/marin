@@ -6,7 +6,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
@@ -15,7 +15,7 @@ from iris.rpc import job_pb2
 from levanter.compat.hf_checkpoints import load_tokenizer
 from openai import AsyncOpenAI
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from rigging.secrets import get_secret, require_secret
+from rigging.secrets import SecretSpec, get_secret, require_secret
 from rolloutengine.agents.mini_swe.agent import MiniSweOptions, mini_swe_harness
 from rolloutengine.agents.model_relay import VllmTokenizer
 from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, pi_harness
@@ -32,6 +32,7 @@ from taskcompendium.evaluation.spec import EpisodeAgent, PiAgent
 from transformers import PreTrainedTokenizerBase
 from verifyit.modes.grade_judge import JudgeConnection
 
+from marin.evaluation.eval_env import require_secret_spec
 from marin.rollouts.evaluation import (
     EpisodeBudget,
     EvaluationInfrastructureError,
@@ -194,6 +195,8 @@ async def execute(
     responses_from: str | None = None,
     final_pass: bool = False,
     max_infra_failure_fraction: float = 0.0,
+    task_secrets: Mapping[str, str] | None = None,
+    read_secret: Callable[[str], str] = require_secret,
 ) -> None:
     """Evaluate the supplied corpora and persist raw results, retaining completed attempts on resume.
 
@@ -207,7 +210,7 @@ async def execute(
         raise ValueError("Likelihood scoring needs a tokenizer BOS or EOS prefix token")
     bos = context_bos_token_id(tokenizer)
     logger.info("Likelihood contexts start with BOS token %s", bos)
-    deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
+    deployment = config.deployment.context(read_secret=read_secret, cleanup_timeout=config.limits.cleanup_timeout)
     async with deployment as machines, model_client(endpoint, api_key, config.limits.model_turn_timeout) as client:
         await run_evaluation(
             datasets,
@@ -224,6 +227,7 @@ async def execute(
             reuse_from=responses_from,
             final_pass=final_pass,
             max_infra_failure_fraction=max_infra_failure_fraction,
+            task_secrets=task_secrets,
         )
 
 
@@ -243,6 +247,8 @@ def execute_with_retries(
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
     max_infra_failure_fraction: float = 0.0,
+    task_secrets: Mapping[str, str] | None = None,
+    read_secret: Callable[[str], str] = require_secret,
 ) -> None:
     """Resume infrastructure failures with the same run identity, in up to ``max_attempts`` passes."""
     if max_attempts < 1:
@@ -260,6 +266,8 @@ def execute_with_retries(
                     responses_from=responses_from,
                     final_pass=passes_left == 0,
                     max_infra_failure_fraction=max_infra_failure_fraction,
+                    task_secrets=task_secrets,
+                    read_secret=read_secret,
                 )
             )
             return
@@ -271,6 +279,15 @@ def execute_with_retries(
             time.sleep(wait)
 
 
+def _worker_secret_reader(secret_specs: Mapping[str, SecretSpec] | None) -> Callable[[str], str]:
+    def read_secret(name: str) -> str:
+        if secret_specs is not None and name in secret_specs:
+            return require_secret_spec(name, secret_specs[name])
+        return require_secret(name)
+
+    return read_secret
+
+
 def run_worker(
     datasets: tuple[str, ...],
     output: str,
@@ -278,14 +295,17 @@ def run_worker(
     max_attempts: int,
     responses_from: str | None = None,
     max_infra_failure_fraction: float = 0.0,
+    secret_specs: Mapping[str, SecretSpec] | None = None,
 ) -> None:
     """Execute the corpora and persist resumable raw results using Iris-provided connections."""
     logging.basicConfig(level=logging.INFO)
     # Iris endpoint URLs can contain scoped credentials.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
+    read_secret = _worker_secret_reader(secret_specs)
     judge_endpoint = get_secret(JUDGE_ENDPOINT)
-    judge = JudgeConnection(judge_endpoint, require_secret(JUDGE_API_KEY)) if judge_endpoint else None
+    judge = JudgeConnection(judge_endpoint, read_secret(JUDGE_API_KEY)) if judge_endpoint else None
+    task_secrets = {name: read_secret(name) for name in config.task_secrets} if secret_specs is not None else None
     execute_with_retries(
         datasets,
         output,
@@ -296,4 +316,6 @@ def run_worker(
         max_attempts=max_attempts,
         responses_from=responses_from,
         max_infra_failure_fraction=max_infra_failure_fraction,
+        task_secrets=task_secrets,
+        read_secret=read_secret,
     )

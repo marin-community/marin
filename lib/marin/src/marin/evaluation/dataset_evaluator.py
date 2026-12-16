@@ -16,6 +16,7 @@ from iris.client.client import JobFailedError, iris_ctx
 from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from openai import OpenAI
+from rigging.secrets import SecretSpec
 from rigging.timing import Duration
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import PiThinkingFormat
@@ -183,10 +184,12 @@ class DatasetEvaluator:
     model: ModelConfig
     settings: CuratedSettings
     judge_endpoint: str | None = None
+    worker_secret_specs: Mapping[str, SecretSpec] | None = None
+    """Secret specs resolved by the worker from inherited refs, or ``None`` when inline secrets are forwarded."""
     agent: CuratedAgentRef | None = None
     """The recorded agent plan, whose budgets assume the server runs ``serve.max_model_len``."""
     task_secrets: tuple[str, ...] = ()
-    """Launch variables that task machines read through ``${NAME}``; the worker receives them as secrets."""
+    """Launch variables that task machines read through ``${NAME}``."""
     max_infra_failure_fraction: float = 0.0
     """Maximum fraction of attempted trials per benchmark allowed to remain in infra_error after final retry."""
 
@@ -204,7 +207,9 @@ class DatasetEvaluator:
         if self.settings.judge is not None:
             if judge is None:
                 assert self.judge_endpoint is not None
-                secrets.update({JUDGE_ENDPOINT: self.judge_endpoint, JUDGE_API_KEY: env_vars[JUDGE_API_KEY]})
+                secrets[JUDGE_ENDPOINT] = self.judge_endpoint
+                if self.worker_secret_specs is None:
+                    secrets[JUDGE_API_KEY] = env_vars[JUDGE_API_KEY]
             else:
                 secrets.update(
                     {
@@ -212,7 +217,6 @@ class DatasetEvaluator:
                         JUDGE_API_KEY: judge.model.endpoint.api_key or "local-judge",
                     }
                 )
-        secrets.update({name: env_vars[name] for name in self.task_secrets})
         config = execution_config(
             runtime_config(self.model, self.settings, session).model_copy(update={"task_secrets": self.task_secrets})
         )
@@ -221,7 +225,10 @@ class DatasetEvaluator:
                 f"Server context {config.model.context_window} differs from the planned agent window "
                 f"{self.model.serve.max_model_len}"
             )
-        secrets.update({name: env_vars[name] for name in config.deployment.credentials()})
+        if self.worker_secret_specs is None:
+            secrets.update({name: env_vars[name] for name in self.task_secrets})
+            secrets.update({name: env_vars[name] for name in config.deployment.credentials()})
+        excluded_env_keys = set(secrets) | set(self.worker_secret_specs or ())
         job = iris_ctx().client.submit(
             entrypoint=Entrypoint.from_callable(
                 run_worker,
@@ -230,13 +237,14 @@ class DatasetEvaluator:
                 config,
                 self.settings.max_attempts or DEFAULT_MAX_ATTEMPTS,
                 max_infra_failure_fraction=self.max_infra_failure_fraction,
+                secret_specs=self.worker_secret_specs,
             ),
             name=f"curated-eval-{uuid.uuid4().hex[:8]}",
             resources=ResourceSpec(cpu=8, memory="12g", disk="64g"),
             environment=EnvironmentSpec(
                 setup_scripts=(worker_setup_script(config),),
                 secrets=secrets,
-                env_vars={key: value for key, value in env_vars.items() if key not in secrets},
+                env_vars={key: value for key, value in env_vars.items() if key not in excluded_env_keys},
             ),
             egress_allow=config.deployment.egress(),
             container_profile=worker_container_profile(config.deployment),

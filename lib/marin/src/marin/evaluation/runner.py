@@ -6,7 +6,7 @@
 import contextvars
 import logging
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field, replace
@@ -47,7 +47,7 @@ from rigging.filesystem.storage_path import prefix_join
 from rigging.secrets import SecretSpec, get_secret
 from rigging.timing import retry_with_backoff
 
-from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys
+from marin.evaluation.eval_env import EVAL_RUNTIME_ENV_KEYS, env_vars_from_keys, require_secret_spec
 from marin.evaluation.hardware import AcceleratorChoice
 from marin.evaluation.inference_metrics import InferenceMetricWindow
 from marin.evaluation.model_config import ModelConfig
@@ -455,7 +455,8 @@ def _run_one_evaluation(
     evaluation: Evaluation,
     session: RemoteInferenceSession,
     orchestrator_job_id: str,
-    env_vars: Mapping[str, str],
+    runtime_env: Mapping[str, str],
+    secret_env: Mapping[str, str],
     judge: RemoteInferenceSession | None,
 ) -> str:
     jobs = {_ORCHESTRATOR_ROLE: orchestrator_job_id}
@@ -488,8 +489,10 @@ def _run_one_evaluation(
                     evaluation.identity.eval_ref.name,
                     exc_info=True,
                 )
-        allowed_env_keys = (*EVAL_RUNTIME_ENV_KEYS, *evaluation.secret_env_keys)
-        evaluation_env = {key: env_vars[key] for key in allowed_env_keys if key in env_vars}
+        evaluation_env = {key: runtime_env[key] for key in EVAL_RUNTIME_ENV_KEYS if key in runtime_env}
+        for key in evaluation.secret_env_keys:
+            if key in secret_env:
+                evaluation_env[key] = secret_env[key]
         outcome = run_evaluation(
             evaluation.executor,
             session,
@@ -613,11 +616,20 @@ def run_evaluation_step(
     session: RemoteInferenceSession,
     judge: RemoteInferenceSession | None,
     orchestrator_job_id: str,
-    evaluation_env: Mapping[str, str],
+    runtime_env: Mapping[str, str],
+    secret_env: Mapping[str, str],
 ) -> dict[str, str]:
     """Run one evaluator against the supplied sessions and write its result record."""
-    path = _run_one_evaluation(batch, evaluation, session, orchestrator_job_id, evaluation_env, judge)
+    path = _run_one_evaluation(batch, evaluation, session, orchestrator_job_id, runtime_env, secret_env, judge)
     return {"record_path": path}
+
+
+def _batch_secret_env(batch: EvaluationBatch, pending: Sequence[Evaluation]) -> dict[str, str]:
+    """Resolve ``batch.secret_env`` entries needed by pending evaluations."""
+    required = {key for evaluation in pending for key in evaluation.secret_env_keys}
+    if not batch.secret_refs:
+        return {name: value for name in batch.secret_env if name in required and (value := get_secret(name))}
+    return {name: require_secret_spec(name, spec) for name, spec in batch.secret_env.items() if name in required}
 
 
 def run_evaluation_steps(
@@ -629,17 +641,17 @@ def run_evaluation_steps(
     configure_coreweave_s3()
     if not batch.evaluations:
         raise ValueError("an evaluation batch requires at least one evaluation")
-    if all(
-        check_cache(prefix_join(batch.records_prefix, evaluation.identity.run_id)) for evaluation in batch.evaluations
-    ):
+    pending = tuple(
+        evaluation
+        for evaluation in batch.evaluations
+        if not check_cache(prefix_join(batch.records_prefix, evaluation.identity.run_id))
+    )
+    if not pending:
         return
 
     orchestrator_job_id = str(iris_ctx().job_id)
     runtime_env = env_vars_from_keys(EVAL_RUNTIME_ENV_KEYS)
-    evaluation_env = {
-        **runtime_env,
-        **{name: value for name in batch.secret_env if (value := get_secret(name))},
-    }
+    secret_env = _batch_secret_env(batch, pending)
 
     # Start every pending step immediately so StepRunner acquires all StatusFile leases before
     # inference sessions open, while bounding concurrent evaluation work to batch.max_concurrent.
@@ -691,7 +703,8 @@ def run_evaluation_steps(
                 session=session,
                 judge=judge,
                 orchestrator_job_id=orchestrator_job_id,
-                evaluation_env=evaluation_env,
+                runtime_env=runtime_env,
+                secret_env=secret_env,
             )
 
     steps = build_steps(execute)
