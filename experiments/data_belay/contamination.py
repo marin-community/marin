@@ -19,7 +19,6 @@ from levanter.tokenizers import load_tokenizer
 from marin.datakit.decon import (
     DeconAttributes,
     DeconKeys,
-    decon_keys_step,
     decon_mark_step,
     decon_scan_step,
     decon_score_step,
@@ -36,13 +35,16 @@ from experiments.datakit.decontam.config import (
     CUTOFF,
     FLAGGED_SAMPLE_SIZE,
     GPU_SCORE_WORKERS,
-    REFERENCE_SEED,
-    REFERENCE_SHARDS_PER_SOURCE,
     decon_models,
     require_decon_models,
 )
 from experiments.datakit.decontam.items import prepared_items_step
-from experiments.datakit.reference_pipeline import DEFAULT_SCALE, require_prebuilt_inputs, select_sources
+from experiments.datakit.reference_pipeline import (
+    DEFAULT_SCALE,
+    catalog_keys_step,
+    require_prebuilt_inputs,
+    select_sources,
+)
 from experiments.datasets.eval_policy_answer_bpb import TASKS, TaskGroup
 from experiments.datasets.paloma import _PALOMA_SUBSETS
 from experiments.datasets.uncheatable import UNCHEATABLE_SUBSETS
@@ -105,13 +107,18 @@ def report_marks(
 ) -> ContaminationReport:
     """Count the documents whose matched items (one list per document) fall in each verdict group.
 
-    Raises when an eval family of ``ITEM_EVALS`` has no eval among ``item_evals``, since its sets would then read as
-    clean.
+    Raises when an eval family of ``ITEM_EVALS`` matches no eval among ``item_evals``: the item table has changed, and
+    the family's records would read as clean.
     """
-    present = {verdict_set(item_eval) for item_eval in item_evals.values()}
-    absent = sorted(name for name in ITEM_EVALS if name not in present)
+    names = set(item_evals.values())
+    absent = sorted(
+        family
+        for families in ITEM_EVALS.values()
+        for family in families
+        if not any(name == family or name.startswith(f"{family}_") for name in names)
+    )
     if absent:
-        raise ValueError(f"the item table holds no eval for verdict sets {absent}; update ITEM_EVALS")
+        raise ValueError(f"the item table holds no eval of {absent}; update ITEM_EVALS")
     group_of = {name: group for group, names in VERDICT_SETS.items() for name in names}
     marked = 0
     by_group = dict.fromkeys(VERDICT_SETS, 0)
@@ -160,32 +167,19 @@ def write_documents(train_cache: str, tokenizer: str, output_path: str) -> Norma
     )
 
 
-def _catalog_keys_step(items: StepSpec) -> StepSpec:
-    """The eval keys of the Datakit catalog, the step that marked its sources; it must already be built."""
-    return decon_keys_step(
-        name="datakit/decontam/_keys",
-        items=items,
-        sources=select_sources(None),
-        shards_per_source=REFERENCE_SHARDS_PER_SOURCE,
-        seed=REFERENCE_SEED,
-        worker_resources=DEFAULT_SCALE.pool.worker,
-        max_workers=DEFAULT_SCALE.pool.n_workers,
-    )
-
-
 def scan_cache(cache_path: str, train_cache: str, tokenizer: str, documents: int) -> ContaminationReport:
     """Mark the documents of ``train_cache`` against the catalog's eval keys and report them by verdict group.
 
     The steps write under ``<cache_path>/decon`` and resume from what they already wrote.
     """
+    worker, max_workers = DEFAULT_SCALE.pool.worker, DEFAULT_SCALE.pool.n_workers
     items = prepared_items_step()
-    keys = _catalog_keys_step(items)
+    keys = catalog_keys_step(items, select_sources(None), worker_resources=worker, max_workers=max_workers)
     require_prebuilt_inputs([items])
     if not step_is_built(keys):
         raise RuntimeError(f"the catalog's eval keys are not built at {keys.output_path}")
     require_decon_models()
     decon_root = prefix_join(cache_path, DECON_DIR)
-    worker, max_workers = DEFAULT_SCALE.pool.worker, DEFAULT_SCALE.pool.n_workers
     docs = StepSpec(
         name="data_belay/decon-documents",
         fn=lambda output_path: write_documents(train_cache, tokenizer, output_path),
