@@ -17,6 +17,7 @@ Every policy is defined in code under `experiments/evaluation/policy/` and pinne
 ## Structure
 
 - **[Runtime & Error Semantics](runtime.md)**: attempt termination and scoring rules, retry budgets, judge deadline allocation, agent harness behavior, context/thinking resolution, and compliance thresholds.
+- **[Reproducing Externally](reproducing.md)**: running policy evaluations locally against any OpenAI-compatible inference endpoint with Docker sandboxes and local score aggregation.
 - **[Policy Governance](governance.md)**: in-distribution vs. out-of-distribution rules, baseline selection, and public score reporting standards.
 - **[Baseline Models](models/index.md)**: per-model serving geometry, vLLM builds, reasoning settings, and substantiated caveats for Marin's comparison baselines.
 

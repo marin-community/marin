@@ -7,7 +7,9 @@ import asyncio
 import logging
 import time
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Any
 from urllib.parse import urlsplit
 
 from iris.cluster.setup_scripts import default_setup_script
@@ -17,7 +19,7 @@ from openai import AsyncOpenAI
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.secrets import get_secret, require_secret
 from rolloutengine.agents.mini_swe.agent import MiniSweOptions, mini_swe_harness
-from rolloutengine.agents.model_relay import VllmTokenizer
+from rolloutengine.agents.model_relay import PromptTokenizer, VllmTokenizer
 from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, pi_harness
 from rolloutengine.agents.terminus.agent import TerminusOptions, TerminusParser, terminus_harness
 from rolloutengine.chat import ChatModel
@@ -37,6 +39,7 @@ from marin.rollouts.evaluation import (
     EvaluationInfrastructureError,
     EvaluationRunConfig,
     HarnessFactory,
+    PromptTokenizeMode,
     run_evaluation,
 )
 
@@ -70,16 +73,58 @@ EPISODE_HARNESS_REVISIONS: Mapping[str, str] = MappingProxyType(
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class LocalPromptTokenizer:
+    """Count prompt tokens with the local Hugging Face tokenizer for endpoints without vLLM ``/tokenize``."""
+
+    tokenizer: PreTrainedTokenizerBase
+    max_model_len: int
+    chat_template: str | None = None
+
+    async def __call__(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if "messages" in payload:
+            kwargs: dict[str, Any] = dict(payload.get("chat_template_kwargs") or {})
+            if self.chat_template is not None:
+                kwargs["chat_template"] = self.chat_template
+            if payload.get("tools") is not None:
+                kwargs["tools"] = payload["tools"]
+            rendered = self.tokenizer.apply_chat_template(
+                payload["messages"],
+                tokenize=False,
+                add_generation_prompt=payload.get("add_generation_prompt", True),
+                **kwargs,
+            )
+            if not isinstance(rendered, str):
+                raise TypeError("LocalPromptTokenizer expected apply_chat_template(tokenize=False) to return str")
+            token_ids = list(self.tokenizer.encode(rendered, add_special_tokens=False))
+        elif "prompt" in payload:
+            token_ids = list(
+                self.tokenizer.encode(
+                    payload["prompt"],
+                    add_special_tokens=bool(payload.get("add_special_tokens", True)),
+                )
+            )
+        else:
+            raise ValueError("Tokenization payload must contain 'messages' or 'prompt'")
+        return {"tokens": token_ids, "count": len(token_ids), "max_model_len": self.max_model_len}
+
+
 def _shell(_agent: EpisodeAgent, _budget: EpisodeBudget) -> Harness:
     return ShellHarness(command_timeout=None)
 
 
-def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mapping[str, HarnessFactory]:
+def episode_harnesses(
+    config: EvaluationRunConfig,
+    client: AsyncOpenAI,
+    *,
+    prompt_tokenizer: PromptTokenizer | None = None,
+) -> Mapping[str, HarnessFactory]:
     """The harness factory of each agent kind; each attempt builds its own instance for its model budgets.
 
-    Pi and mini-swe-agent count their prompt tokens with the policy server's ``/tokenize`` through ``client``.
+    Pi and mini-swe-agent count their prompt tokens with ``prompt_tokenizer`` (defaulting to the policy
+    server's ``/tokenize`` through ``client``).
     """
-    tokenizer = VllmTokenizer(client, config.model.name)
+    tokenizer = prompt_tokenizer if prompt_tokenizer is not None else VllmTokenizer(client, config.model.name)
 
     def pi(agent: EpisodeAgent, budget: EpisodeBudget) -> Harness:
         assert isinstance(agent, PiAgent)
@@ -192,6 +237,7 @@ async def execute(
     responses_from: str | None = None,
     final_pass: bool = False,
     max_infra_failure_fraction: float = 0.0,
+    task_secret_values: Mapping[str, str] | None = None,
 ) -> None:
     """Evaluate the supplied corpora and persist raw results, retaining completed attempts on resume.
 
@@ -205,6 +251,11 @@ async def execute(
         raise ValueError("Likelihood scoring needs a tokenizer BOS or EOS prefix token")
     bos = context_bos_token_id(tokenizer)
     logger.info("Likelihood contexts start with BOS token %s", bos)
+    prompt_tokenizer: PromptTokenizer | None = (
+        LocalPromptTokenizer(tokenizer, config.model.context_window, config.model.chat_template)
+        if config.tokenize_mode is PromptTokenizeMode.LOCAL
+        else None
+    )
     deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
     async with deployment as machines, model_client(endpoint, api_key, config.limits.model_turn_timeout) as client:
         await run_evaluation(
@@ -216,12 +267,13 @@ async def execute(
             completion_model=CompletionModel(client, config.model.name),
             likelihood=VllmLikelihood(client, config.model.name, tokenizer, config.model.context_window, prefix, bos),
             machines=machines,
-            harnesses=episode_harnesses(config, client),
+            harnesses=episode_harnesses(config, client, prompt_tokenizer=prompt_tokenizer),
             tokenizer=tokenizer,
             judge_connection=judge_connection,
             reuse_from=responses_from,
             final_pass=final_pass,
             max_infra_failure_fraction=max_infra_failure_fraction,
+            task_secret_values=task_secret_values,
         )
 
 
@@ -241,6 +293,7 @@ def execute_with_retries(
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
     max_infra_failure_fraction: float = 0.0,
+    task_secret_values: Mapping[str, str] | None = None,
 ) -> None:
     """Resume infrastructure failures with the same run identity, in up to ``max_attempts`` passes."""
     if max_attempts < 1:
@@ -258,6 +311,7 @@ def execute_with_retries(
                     responses_from=responses_from,
                     final_pass=passes_left == 0,
                     max_infra_failure_fraction=max_infra_failure_fraction,
+                    task_secret_values=task_secret_values,
                 )
             )
             return

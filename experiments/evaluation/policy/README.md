@@ -14,6 +14,7 @@ An eval policy declares which baseline models run which curated benchmarks, with
 | [`doc_anchors.py`](doc_anchors.py) | Python symbol/file anchor resolution, hashing, and GitHub permalink formatting |
 | [`doc_lint.py`](doc_lint.py) | evidence citation, private-link, and frozen-ref linting for `docs/evaluations/` |
 | [`cli.py`](cli.py) | the `policy` command (`show`, `launch`, `status`, `verify`, `release`, `docs`) |
+| [`local.py`](local.py) | standalone local runner (`run`, `score`) for reproducing policies against any OpenAI-compatible endpoint |
 
 ## Declaring a policy
 
@@ -45,6 +46,14 @@ uv run python -m experiments.evaluation.policy.cli docs [--policy marin-2026-11-
 ```
 
 `show`, `launch`, and `status` accept `--model KEY` (repeatable), `--baselines`, or `--model-config FILE`. `show` and `status` default to `--baselines`.
+
+To reproduce a policy locally against an external OpenAI-compatible endpoint (without Iris, CoreWeave S3, or Daytona), see [Reproducing Policy Evaluations Externally](../../../docs/evaluations/reproducing.md):
+
+```bash
+uv run python -m experiments.evaluation.policy.local run \
+  --policy marin-2026-12-10 --model marin-snowball-67b-a2b-v0.1 \
+  --endpoint http://localhost:8000/v1 --exclude pdbthink --limit 20 --output-dir ./local-eval-out
+```
 
 ## Runs and compliance
 

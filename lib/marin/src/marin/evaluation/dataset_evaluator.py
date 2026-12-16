@@ -49,11 +49,12 @@ from marin.evaluation.task_worker import (
 )
 from marin.inference.iris import RemoteInferenceSession
 from marin.inference.types import InferenceBackendState
-from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity
+from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, PromptTokenizeMode
 
 RUN_CLEANUP_TIMEOUT = 60
 VERIFIER_TIMEOUT = 600
 CURATED_IMAGE_BACKENDS = (Backend.DAYTONA, Backend.DOCKER, Backend.LOCAL)
+DEFAULT_LOCAL_API_KEY = "local-endpoint"
 
 
 PI_THINKING_FORMAT = "thinking_format"
@@ -109,30 +110,48 @@ def evaluation_deployment(settings: TaskMachineSettings | None) -> ShellboxConfi
     )
 
 
-def runtime_config(
-    model: ModelConfig, settings: CuratedSettings, session: RemoteInferenceSession
-) -> EvaluationRunConfig:
-    """Read the running server's context limit before admitting any evaluation rows."""
-    endpoint = session.model.endpoint
+def probe_endpoint_models(
+    base_url: str,
+    api_key: str,
+    *,
+    timeout: float | None = None,
+) -> tuple[tuple[str, int | None], ...]:
+    """Query ``/v1/models`` and return ``(model_id, max_model_len)`` pairs."""
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
-    with OpenAI(base_url=endpoint.base_url, api_key=endpoint.api_key or "local-endpoint") as client:
-        served = next(model for model in client.models.list().data if model.id == endpoint.model)
-    context = (served.model_extra or {}).get("max_model_len")
-    if not isinstance(context, int) or context < 2:
-        raise ValueError(f"Server {endpoint.model} did not report a usable max_model_len")
+    with OpenAI(base_url=base_url, api_key=api_key, timeout=timeout) as client:
+        listed = client.models.list().data
+    results: list[tuple[str, int | None]] = []
+    for item in listed:
+        raw_len = (item.model_extra or {}).get("max_model_len")
+        max_len = raw_len if isinstance(raw_len, int) and not isinstance(raw_len, bool) and raw_len >= 2 else None
+        results.append((item.id, max_len))
+    return tuple(results)
+
+
+def evaluation_run_config(
+    model: ModelConfig,
+    settings: CuratedSettings,
+    *,
+    api_model: str,
+    context_window: int,
+    tokenize_mode: PromptTokenizeMode = PromptTokenizeMode.SERVER,
+) -> EvaluationRunConfig:
+    """Build the curated worker's :class:`EvaluationRunConfig` for an explicit model ID and context window."""
+    if context_window < 2:
+        raise ValueError(f"Server {api_model} requires a context window of at least 2, got {context_window}")
     assert model.effective_tokenizer_revision is not None
     return EvaluationRunConfig(
         model=ModelIdentity(
-            name=endpoint.model,
+            name=api_model,
             revision=model.revision or model.identity or model.location,
             tokenizer=model.tokenizer or model.location,
             tokenizer_revision=model.effective_tokenizer_revision,
-            context_window=context,
-            serving={"max_model_len": str(context)},
+            context_window=context_window,
+            serving={"max_model_len": str(context_window)},
             chat_template=model.serve.chat_template,
         ),
-        max_tokens=run_max_tokens(context, settings, model),
+        max_tokens=run_max_tokens(context_window, settings, model),
         agent_timeout=settings.agent_timeout,
         generation_extra_body={key: json.loads(value) for key, value in model.generation.extra_gen_kwargs.items()},
         chat_template_kwargs=dict(model.generation.chat_template_kwargs),
@@ -147,6 +166,7 @@ def runtime_config(
         seed=settings.seed,
         judge=settings.judge,
         task_evidence=settings.task_evidence,
+        tokenize_mode=tokenize_mode,
         limits=RolloutLimits(
             max_turns=1,
             max_total_tokens=None,
@@ -175,6 +195,20 @@ def runtime_config(
     )
 
 
+def runtime_config(
+    model: ModelConfig, settings: CuratedSettings, session: RemoteInferenceSession
+) -> EvaluationRunConfig:
+    """Read the running server's context limit before admitting any evaluation rows."""
+    endpoint = session.model.endpoint
+    models_by_id = dict(probe_endpoint_models(endpoint.base_url, endpoint.api_key or DEFAULT_LOCAL_API_KEY))
+    if endpoint.model not in models_by_id:
+        raise StopIteration(endpoint.model)
+    context = models_by_id[endpoint.model]
+    if context is None:
+        raise ValueError(f"Server {endpoint.model} did not report a usable max_model_len")
+    return evaluation_run_config(model, settings, api_model=endpoint.model, context_window=context)
+
+
 @dataclass(frozen=True)
 class DatasetEvaluator:
     """Execute raw attempts; summary computation belongs to Evaldash."""
@@ -200,7 +234,7 @@ class DatasetEvaluator:
         judge: RemoteInferenceSession | None = None,
     ) -> EvaluationOutcome:
         endpoint = session.model.endpoint
-        secrets = {SOLVER_ENDPOINT: endpoint.base_url, SOLVER_API_KEY: endpoint.api_key or "local-endpoint"}
+        secrets = {SOLVER_ENDPOINT: endpoint.base_url, SOLVER_API_KEY: endpoint.api_key or DEFAULT_LOCAL_API_KEY}
         if self.settings.judge is not None:
             if judge is None:
                 assert self.judge_endpoint is not None

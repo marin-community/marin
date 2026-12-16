@@ -10,6 +10,7 @@ import logging
 import threading
 from collections.abc import Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from enum import StrEnum
 from functools import partial
 from types import MappingProxyType
 from typing import Any
@@ -298,6 +299,13 @@ class ModelIdentity(RunModel):
     """The serving-side chat template override, which user-turn likelihood contexts render with."""
 
 
+class PromptTokenizeMode(StrEnum):
+    """How Pi and mini-swe-agent count prompt tokens."""
+
+    SERVER = "server"
+    LOCAL = "local"
+
+
 class EvaluationRunConfig(RunModel):
     model: ModelIdentity
     max_tokens: int = Field(gt=0)
@@ -328,6 +336,11 @@ class EvaluationRunConfig(RunModel):
     task_secrets: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Worker variables that task machines may read through ``${NAME}`` templates; the run supplies their values."""
     task_evidence: TaskEvidenceSetting = TaskEvidence.EMBEDDED
+    tokenize_mode: PromptTokenizeMode = Field(
+        default=PromptTokenizeMode.SERVER,
+        exclude_if=lambda value: value is PromptTokenizeMode.SERVER,
+    )
+    """How Pi and mini-swe-agent count prompt tokens: via vLLM ``/tokenize`` or the local Hugging Face tokenizer."""
 
 
 def saved_task_fields(task: TaskSpec, mode: TaskEvidence) -> dict[str, Any]:
@@ -1206,6 +1219,7 @@ async def run_evaluation(
     reuse_from: str | None = None,
     final_pass: bool = False,
     max_infra_failure_fraction: float = 0.0,
+    task_secret_values: Mapping[str, str] | None = None,
 ) -> None:
     """Stream selected source rows through RolloutEngine; resume without resampling completed trials.
 
@@ -1228,7 +1242,10 @@ async def run_evaluation(
         judge_connection = dataclasses.replace(
             judge_connection, default_model=config.judge.default_model or "", extra_body=config.judge.extra_body
         )
-    task_secrets = {name: value for name in config.task_secrets if (value := get_secret(name)) is not None}
+    if task_secret_values is not None:
+        task_secrets = {name: task_secret_values[name] for name in config.task_secrets if name in task_secret_values}
+    else:
+        task_secrets = {name: value for name in config.task_secrets if (value := get_secret(name)) is not None}
     corpora = [(root, *evaluation_protocol(root)) for root in datasets]
     if len({canonical_sha256(manifest.model_dump(mode="json", exclude_none=True)) for _, _, manifest in corpora}) != len(
         corpora

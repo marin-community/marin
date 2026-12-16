@@ -4,7 +4,7 @@
 """Check policy runs for compliance and select the newest compliant run."""
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from evalrecords.policy_runs import (
@@ -18,6 +18,7 @@ from evalrecords.policy_runs import (
 from evalrecords.records import (
     EvalRunRecord,
     RunStatus,
+    TaskCoverage,
     evaluation_identity,
     model_identity,
     record_path,
@@ -28,7 +29,13 @@ from rigging.filesystem.storage_path import prefix_join
 
 from experiments.evaluation.launch import POLICY_RECORDS_PREFIXES
 from experiments.evaluation.policy.identity import FoundRun, PlannedEvaluation
-from experiments.evaluation.policy.schema import Policy
+from experiments.evaluation.policy.schema import ComplianceThresholds, Policy
+
+INFRA_ERROR_KEY = "infra_error"
+LENGTH_STOP_FRACTION_KEY = "length_stop_fraction"
+LENGTH_STOP_COUNT_KEY = "length_stop_count"
+TIMEOUT_STOP_FRACTION_KEY = "timeout_stop_fraction"
+TIMEOUT_STOP_COUNT_KEY = "timeout_stop_count"
 
 logger = logging.getLogger(__name__)
 
@@ -103,35 +110,52 @@ def _record_problems(
     return tuple(problems)
 
 
-def partial_coverage_warnings(record: EvalRunRecord) -> tuple[str, ...]:
-    """Return coverage-qualification warnings for any task with residual ``infra_error`` attempts."""
-    return tuple(
-        f"{task}: partial coverage ({infra_errors} of {coverage.n_attempted} attempts ended in infra_error)"
-        for task, coverage in sorted(record.coverage.items())
-        if (infra_errors := coverage.errors.get("infra_error", 0))
-    )
-
-
-def _record_warnings(record: EvalRunRecord, policy: Policy) -> tuple[str, ...]:
+def task_warnings(
+    task: str,
+    metrics: Mapping[str, float],
+    coverage: TaskCoverage | None,
+    thresholds: ComplianceThresholds,
+) -> tuple[str, ...]:
+    """Return compliance warning strings for one task's metrics and coverage."""
     warnings: list[str] = []
-    thresholds = policy.thresholds
-    for task, task_metrics in sorted(record.metrics.items()):
-        fraction = task_metrics.get("length_stop_fraction")
-        if fraction is not None and fraction > thresholds.max_length_stop_fraction:
-            count = int(task_metrics.get("length_stop_count", 0))
-            warnings.append(f"{task}: {fraction:.1%} ({count}) replies stopped at token limit")
-        timeout_fraction = task_metrics.get("timeout_stop_fraction")
-        if timeout_fraction is not None and timeout_fraction > thresholds.max_timeout_stop_fraction:
-            count = int(task_metrics.get("timeout_stop_count", 0))
-            warnings.append(f"{task}: {timeout_fraction:.1%} ({count}) attempts hit total turn timeout")
-    warnings.extend(partial_coverage_warnings(record))
-    for task, coverage in sorted(record.coverage.items()):
+    fraction = metrics.get(LENGTH_STOP_FRACTION_KEY)
+    if fraction is not None and fraction > thresholds.max_length_stop_fraction:
+        count = int(metrics.get(LENGTH_STOP_COUNT_KEY, 0))
+        warnings.append(f"{task}: {fraction:.1%} ({count}) replies stopped at token limit")
+    timeout_fraction = metrics.get(TIMEOUT_STOP_FRACTION_KEY)
+    if timeout_fraction is not None and timeout_fraction > thresholds.max_timeout_stop_fraction:
+        count = int(metrics.get(TIMEOUT_STOP_COUNT_KEY, 0))
+        warnings.append(f"{task}: {timeout_fraction:.1%} ({count}) attempts hit total turn timeout")
+    if coverage is not None:
+        if infra_errors := coverage.errors.get(INFRA_ERROR_KEY, 0):
+            warnings.append(
+                f"{task}: partial coverage ({infra_errors} of {coverage.n_attempted} attempts ended in "
+                f"{INFRA_ERROR_KEY})"
+            )
         if (
             coverage.n_attempted is not None
             and coverage.n_attempted > 0
             and coverage.n_scored < thresholds.min_scored_fraction * coverage.n_attempted
         ):
             warnings.append(f"{task}: scored {coverage.n_scored} of {coverage.n_attempted} attempts")
+    return tuple(warnings)
+
+
+def partial_coverage_warnings(record: EvalRunRecord) -> tuple[str, ...]:
+    """Return coverage-qualification warnings for any task with residual ``infra_error`` attempts."""
+    return tuple(
+        f"{task}: partial coverage ({infra_errors} of {coverage.n_attempted} attempts ended in {INFRA_ERROR_KEY})"
+        for task, coverage in sorted(record.coverage.items())
+        if (infra_errors := coverage.errors.get(INFRA_ERROR_KEY, 0))
+    )
+
+
+def _record_warnings(record: EvalRunRecord, policy: Policy) -> tuple[str, ...]:
+    thresholds = policy.thresholds
+    tasks = sorted(set(record.metrics) | set(record.coverage))
+    warnings: list[str] = []
+    for task in tasks:
+        warnings.extend(task_warnings(task, record.metrics.get(task, {}), record.coverage.get(task), thresholds))
     return tuple(warnings)
 
 

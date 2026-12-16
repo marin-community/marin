@@ -3,7 +3,9 @@
 
 """Model admission follows the running server's context limit."""
 
+import asyncio
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -17,7 +19,12 @@ from iris.client.client import JobFailedError, TaskLogEntry
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
 from iris.rpc import job_pb2
-from marin.evaluation.dataset_evaluator import CURATED_IMAGE_BACKENDS, DatasetEvaluator, runtime_config
+from marin.evaluation.dataset_evaluator import (
+    CURATED_IMAGE_BACKENDS,
+    DatasetEvaluator,
+    evaluation_run_config,
+    runtime_config,
+)
 from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.evaluation.hardware import Platform
 from marin.evaluation.model_config import AgentConfig, GenerationConfig, ModelConfig, ServeConfig, load_model_config
@@ -25,13 +32,19 @@ from marin.evaluation.runner import EvaluationError
 from marin.evaluation.task_worker import (
     JUDGE_API_KEY,
     JUDGE_ENDPOINT,
+    LocalPromptTokenizer,
 )
 from marin.inference.types import InferenceBackendState
+from marin.rollouts.evaluation import PromptTokenizeMode, run_identity
 from openai import OpenAI
 from rigging.timing import Timestamp
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from shellbox.deployment import DAYTONA_EGRESS
 from shellbox.machine import Backend
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import WhitespaceSplit
+from transformers import PreTrainedTokenizerFast
 
 from experiments.evaluation.evals import resolve_evaluations
 from experiments.evaluation.launch import LaunchSpec, prepare_evaluation_batch
@@ -243,3 +256,64 @@ def test_runs_carry_the_serving_chat_template_override_without_changing_runs_tha
 
     assert runtime_config(model, CuratedSettings(), SESSION).model.chat_template == template
     assert "chat_template" not in runtime_config(MODEL, CuratedSettings(), SESSION).model.model_dump(mode="json")
+
+
+def test_tokenize_mode_omits_default_server_and_changes_run_identity_when_local():
+    server_config = evaluation_run_config(MODEL, CuratedSettings(), api_model="solver", context_window=4096)
+    local_config = evaluation_run_config(
+        MODEL,
+        CuratedSettings(),
+        api_model="solver",
+        context_window=4096,
+        tokenize_mode=PromptTokenizeMode.LOCAL,
+    )
+
+    server_dump = server_config.model_dump(mode="json")
+    local_dump = local_config.model_dump(mode="json")
+    assert "tokenize_mode" not in server_dump
+    assert local_dump["tokenize_mode"] == "local"
+    assert run_identity({"schema_version": 1, "config": server_dump, "datasets": []}) != run_identity(
+        {"schema_version": 1, "config": local_dump, "datasets": []}
+    )
+
+
+def test_local_prompt_tokenizer_renders_template_and_tools_with_exact_token_counts(tmp_path: Path):
+    vocab = {
+        "<bos>": 0,
+        "<eos>": 1,
+        "<user>": 2,
+        "<assistant>": 3,
+        "<tool>": 4,
+        "bash": 5,
+        "hello": 6,
+        "world": 7,
+    }
+    backend = Tokenizer(WordLevel(vocab, unk_token="<eos>"))
+    backend.pre_tokenizer = WhitespaceSplit()
+    template = (
+        "{% if tools %}{% for tool in tools %}<tool> {{ tool['function']['name'] }} {% endfor %}{% endif %}"
+        "{% for message in messages %}<{{ message['role'] }}> {{ message['content'] }} {% endfor %}"
+        "{% if add_generation_prompt %}<assistant>{% endif %}"
+    )
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        bos_token="<bos>",
+        eos_token="<eos>",
+        chat_template=template,
+    )
+    prompt_tokenizer = LocalPromptTokenizer(tokenizer, max_model_len=8192)
+
+    chat_result = asyncio.run(
+        prompt_tokenizer(
+            {
+                "messages": [{"role": "user", "content": "hello world"}],
+                "tools": [{"type": "function", "function": {"name": "bash"}}],
+                "add_generation_prompt": True,
+            }
+        )
+    )
+    # Rendered tokens: <tool> bash <user> hello world <assistant>
+    assert chat_result == {"tokens": [4, 5, 2, 6, 7, 3], "count": 6, "max_model_len": 8192}
+
+    raw_result = asyncio.run(prompt_tokenizer({"prompt": "hello world", "add_special_tokens": False}))
+    assert raw_result == {"tokens": [6, 7], "count": 2, "max_model_len": 8192}
