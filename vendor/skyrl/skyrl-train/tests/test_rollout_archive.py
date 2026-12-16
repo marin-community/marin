@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, rea
 from omegaconf import OmegaConf
 from rigging.task_errors import RetrySettings
 from rolloutengine.models import (
+    ATTEMPT_SECONDS_METRIC,
     ConversationRecord,
     ModelRequest,
     ModelTurn,
@@ -33,6 +35,7 @@ from rolloutengine.models import (
     Transition,
 )
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.machine import PackageSpec
 from skyrl_gym.task_records import StepReward, TaskTransition
 from skyrl_train.config.utils import get_default_config
@@ -41,10 +44,12 @@ from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
+from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient, REASONING_VIOLATIONS_KEY
+from skyrl_train.trajectory_runners.trajectory_processing import prepare_trajectory_request
 from skyrl_train.trajectory_runners.types import (
     BatchMetadata,
     RESPONSE_POLICY_STEPS_KEY,
@@ -53,7 +58,7 @@ from skyrl_train.trajectory_runners.types import (
     TrajectoryID,
 )
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import GraderMachine, ReasoningMarkupPolicy, ScriptGrader
 from torchdata.stateful_dataloader import StatefulDataLoader
 from verifyit.reasoning_markup import ReasoningViolation
@@ -75,11 +80,19 @@ class Model:
         }
 
 
-@pytest.mark.parametrize("phase", ["train", "eval"])
+@pytest.mark.parametrize(
+    ("phase", "dataset", "reply_cap"),
+    [
+        ("train", "PrincetonPLI/Goedel-Prover-V3-train", 32_768),
+        ("train", "smartie-calibforge-rebuilt", 16_384),
+        ("eval", "PrincetonPLI/Goedel-Prover-V3-train", 4_096),
+    ],
+    ids=["goedel-train", "other-train", "goedel-eval"],
+)
 @pytest.mark.asyncio
-async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_path, phase):
+async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_path, phase, dataset, reply_cap):
     command = ("sh", "-c", "echo report; echo grader-diagnostic >&2; exit 1")
-    task = text_task().model_copy(
+    task = text_task(source=dataset).model_copy(
         update={
             "grader": ScriptGrader(
                 placement=GraderMachine(
@@ -90,24 +103,32 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
         }
     )
     input_row = TaskInputRow(uri=str(tmp_path / "input.parquet"), index=3)
-    task_row = replace(task_input(lowered_task(task, verifier_backend="shellsim")), input_row=input_row)
-    request = TaskRequestBatch(
-        rows=(task_row,),
-        trajectory_ids=(TrajectoryID("sample", 0),),
-        batch_metadata=BatchMetadata(11, phase, "eval/" if phase == "eval" else None),
+    task_row = replace(task_input(lowered_task(task, verifier=True)), input_row=input_row)
+    prompt = {"uid": task.id, "input": task_row}
+    config = get_default_config()
+    config.environment.task_sessions.task_spec.by_dataset = {
+        "PrincetonPLI/Goedel-Prover-V3-train": {"max_tokens": 32_768},
+    }
+    cfg = config.generator
+    cfg.n_samples_per_prompt = 1
+    cfg.max_input_length = 49_152
+    cfg.sampling_params.max_generate_length = 16_384
+    cfg.eval_sampling_params.max_generate_length = 4_096
+    request, _ = prepare_trajectory_request(
+        [prompt], 1, get_sampling_params_for_backend(cfg.backend, cfg.sampling_params), "train", 11
     )
-    task_job = RolloutTask(RolloutLease("lease", 11, 12), {"uid": task.id, "input": task_row}, request)
-    cfg = get_default_config().generator
+    task_job = RolloutTask(RolloutLease("lease", 11, 12), prompt, request)
     records_uri = run_records_root(str(tmp_path))
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
     worker = TaskRolloutWorker(
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         Model(),
-        {"shellsim": ShellSimMachineFactory()},
+        ShellboxContext((ShellSimMachineFactory(),)),
         RetrySettings(),
         archive=archive,
         shutdown_timeout=5,
+        dataset_overrides=config.environment.task_sessions.task_spec.by_dataset,
     )
 
     class InspectingBuffer:
@@ -125,17 +146,16 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
             await worker.run_task(task_job, writer)
             record = writer.record
         else:
-            eval_config = get_default_config()
-            OmegaConf.update(eval_config, "runtime.attempt_id", "attempt", force_add=True)
-            eval_config.trainer.export_path = str(tmp_path)
-            eval_config.trainer.dump_eval_results = True
-            eval_config.generator.eval_n_samples_per_prompt = 2
+            OmegaConf.update(config, "runtime.attempt_id", "attempt", force_add=True)
+            config.trainer.export_path = str(tmp_path)
+            config.trainer.dump_eval_results = True
+            cfg.eval_n_samples_per_prompt = 2
             loader = StatefulDataLoader([{"input": task_row}], collate_fn=list)
             async with EvaluationPool(2) as pool:
                 rollouts = await _collect_evaluation_rollouts(
-                    loader, worker, eval_config, None, None, _WholeTrajectoryAccumulator([], []), pool
+                    loader, worker, config, None, None, _WholeTrajectoryAccumulator([], []), pool
                 )
-            _persist_evaluation(eval_config, None, None, rollouts, val_set_name=None)
+            _persist_evaluation(config, None, None, rollouts, val_set_name=None)
             [task_result] = read_evaluations(str(tmp_path), attempt_id="attempt", step=EVAL_ONLY_STEP)
             assert len(task_result.answers) == 2
             record = read_rollout(records_uri, attempt_id="attempt", rollout_id=task_result.answers[0].rollout_id)
@@ -161,6 +181,8 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     else:
         assert (record.attempt.policy_step, record.attempt.evaluation_step) == (None, EVAL_ONLY_STEP)
     assert record.attempt.phase == phase
+    assert json.loads(record.attempt.sampling_json)["max_tokens"] == reply_cap
+    assert {metric.name: metric.value for metric in record.attempt.metrics}[ATTEMPT_SECONDS_METRIC] > 0
     [conversation] = record.conversations
     [grade] = record.attempt.grades
     assert grade.source is GraderSource.TASK_GRADING
@@ -213,7 +235,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         FailingModel(),
-        {},
+        ShellboxContext(),
         RetrySettings(),
         sessions={"cat_count": Episode},
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
@@ -264,7 +286,7 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path, tran
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         DirectModelClient(UnavailableEngine()),
-        {},
+        ShellboxContext(),
         RetrySettings(max_retries=0),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
@@ -294,7 +316,7 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         MalformedModel(),
-        {},
+        ShellboxContext(),
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
@@ -317,6 +339,48 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("response", ["wrong answer", "sample response", None], ids=["failed", "passed", "attempt"])
+async def test_worker_preserves_passing_timeout_grades_and_masks_failures(tmp_path, response):
+    class TimedOutModel(Model):
+        async def generate(self, _request):
+            if response is None:
+                await asyncio.Future()
+            output = await super().generate(_request)
+            output["responses"] = [response]
+            output["assistant_messages"] = [{"role": "assistant", "content": response}]
+            output["stop_reasons"] = ["total_turn_timeout"]
+            return output
+
+    cfg = get_default_config().generator
+    OmegaConf.update(
+        cfg, "error_handling", {"mask_exceptions": ["AgentTimeoutError"], "enable_error_classification": True}
+    )
+    worker = TaskRolloutWorker(
+        cfg,
+        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        TimedOutModel(),
+        ShellboxContext(),
+        RetrySettings(),
+        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+        shutdown_timeout=5,
+        dataset_overrides={"fixture": {"attempt_timeout": 0.1}} if response is None else {},
+    )
+    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
+    task = text_task().model_copy(update={"grader": verifier.grader})
+    try:
+        batch = await asyncio.wait_for(worker.run(TaskRequestBatch(rows=(task_input(lowered_task(task)),))), timeout=5)
+    finally:
+        await worker.shutdown()
+    passed = response == "sample response"
+    assert batch["exclude_from_baseline"] == [not passed]
+    assert batch["loss_masks"] == [[int(passed)]]
+    if passed:
+        assert batch["rewards"] == [1.0]
+    else:
+        assert batch["error_treatments"] == ["mask"]
+
+
+@pytest.mark.asyncio
 async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
     class InvalidReasoningModel(Model):
         async def generate(self, request):
@@ -331,7 +395,7 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
         InvalidReasoningModel(),
-        {},
+        ShellboxContext(),
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
@@ -418,10 +482,20 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         ),
     )
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
-    task_row = task_input(lowered_task(task, verifier_backend="shellsim"))
+    task_row = task_input(lowered_task(task, verifier=True))
     completed = CompletedRollout(rollout, task_row, TrajectoryID("group", 0), "group", 0, 123)
+    deadline_grade = GradeResult(Outcome.INFRA_ERROR, None, failure=GradingFailure.VERIFIER_DEADLINE)
     peer = replace(
-        completed, rollout=replace(rollout, rollout_id="peer", outputs={}), trajectory_id=TrajectoryID("group", 1)
+        completed,
+        rollout=replace(
+            rollout,
+            rollout_id="peer",
+            outputs={},
+            grade=deadline_grade,
+            task_grade=(TaskGradeSource.TASK_GRADING, deadline_grade),
+            grade_from_group=False,
+        ),
+        trajectory_id=TrajectoryID("group", 1),
     )
     try:
         archive.write_group((peer, completed), BatchMetadata(4, "train"), {})
@@ -430,10 +504,12 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     records_uri = run_records_root(str(tmp_path))
     stored = read_rollout(records_uri, attempt_id="attempt", rollout_id="rollout")
     assert stored is not None
-    assert [row.attempt.rollout_id for row in read_rollout_group(records_uri, attempt_id="attempt", group_id="group")] == [
-        "rollout",
-        "peer",
-    ]
+    group = read_rollout_group(records_uri, attempt_id="attempt", group_id="group")
+    assert [row.attempt.rollout_id for row in group] == ["rollout", "peer"]
+    [failed_grade] = group[1].attempt.grades
+    assert (failed_grade.status, failed_grade.score, failed_grade.failure) == (
+        GradeStatus.INFRA_ERROR, None, "verifier_deadline"
+    )
     verdict, group_grade = stored.attempt.grades
     assert (verdict.source, verdict.score, verdict.verdict) == (GraderSource.TASK_GRADING, 3.0, GradeVerdict.PASS)
     assert (verdict.score_min, verdict.score_max) == (1.0, 5.0)

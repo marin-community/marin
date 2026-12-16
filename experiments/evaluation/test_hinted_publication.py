@@ -10,10 +10,11 @@ import sys
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fray.local_backend import LocalClient
+from shellbox.machine import CommandSemantics
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
 from taskcompendium.importers.tatsu_lab.hinted import HINT_LEVELS
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, FileReward, ScriptGrader
+from taskcompendium.models import EnvironmentRequirements, FileReward, ScriptGrader
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.runtime.resources import resource_bytes
 from zephyr.context import ZephyrContext

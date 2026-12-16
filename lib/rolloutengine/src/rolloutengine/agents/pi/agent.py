@@ -25,11 +25,13 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from shellbox import http_service
+from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
-from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
+from rolloutengine.harness.core import Harness, HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
 
@@ -40,6 +42,8 @@ PROVIDER = "hosted_vllm"
 """Pi's provider name for the policy model, Harbor's name for a hosted vLLM endpoint."""
 RELAY_PORT = 8788
 """The task machine's loopback port of the model relay: Harbor's candidate-model relay port."""
+RELAY_TIMEOUT_MARGIN = 30.0
+"""Slack added above the model-turn deadline so RolloutEngine's turn timeout fires before the HTTP relay's 504."""
 API_KEY = "EMPTY"
 """The credential that Pi sends. The relay ignores it; the policy model's credentials stay on the host."""
 AGENT_LOGS_DIR = "/logs/agent"
@@ -382,12 +386,14 @@ class ContextLengthExceededError(Exception):
 
 
 @dataclass(frozen=True)
-class PiHarness:
+class PiHarness(Harness):
     """A harness that runs Pi on the task machine, with the task's MCP servers.
 
     ``check`` accepts the task's ``mcp:v1`` tool providers, which Pi's MCP extension serves, and otherwise
     applies ``AgentHarness.check``. The task context must be one user instruction.
     """
+
+    required_machine_capabilities = HTTP_SERVICE_CAPABILITIES
 
     harness: AgentHarness
 
@@ -453,13 +459,21 @@ def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[
     return servers
 
 
+def _relay_request_timeout(limits: RolloutLimits) -> float:
+    """Return the relay request timeout, extending past any configured turn deadline so RolloutEngine fires first."""
+    budget = limits.model_turn_timeout or limits.total_turn_timeout or limits.attempt_timeout
+    if budget is None:
+        return http_service.REQUEST_TIMEOUT
+    return max(http_service.REQUEST_TIMEOUT, budget + RELAY_TIMEOUT_MARGIN)
+
+
 async def run_pi(
     options: PiOptions, tokenize: PromptTokenizer, context: HarnessContext, complete: AgentCompletion
 ) -> None:
     """Check the image's Pi, then run it on the task's instruction with the model relay.
 
-    Signal kills, authentication errors, and upstream tokenizer failures fail the attempt.
-    Context-length exits and ordinary non-zero exits after a completed turn let the engine grade Pi's work.
+    Signal kills, authentication errors, and host failures that the relay recorded fail the attempt.
+    Other context-length exits and ordinary non-zero exits after a completed turn let the engine grade Pi's work.
     An ordinary non-zero exit before a completed turn raises ``ConnectionError`` for transport failures
     and propagates the command error otherwise.
 
@@ -483,7 +497,9 @@ async def run_pi(
         return turn
 
     relay = ModelRelay(relayed_complete, tokenize)
-    async with serve_model_relay(context.machine, relay, port=options.relay_port):
+    async with serve_model_relay(
+        context.machine, relay, port=options.relay_port, request_timeout=_relay_request_timeout(context.limits)
+    ):
         await agent.setup()
         if options.setup_timeout is not None:
             context.begin_turn_budget()
@@ -493,7 +509,7 @@ async def run_pi(
             raise
         except (NonZeroAgentExitCodeError, ContextLengthExceededError) as error:
             if relay.upstream_failure is not None:
-                # Pi stopped because the relay could not reach the policy model, so the attempt fails with that error.
+                # Pi stopped after the host failed its request, so the attempt fails with the host's error.
                 raise relay.upstream_failure from error
             if not completed_turn and isinstance(error, NonZeroAgentExitCodeError):
                 if CONNECTION_FAILURE_MARKER in error.result.stderr.splitlines():

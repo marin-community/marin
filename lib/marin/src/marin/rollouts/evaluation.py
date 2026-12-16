@@ -19,10 +19,10 @@ from evalrecords.records import (
     JudgeIdentity,
     TaskEvidence,
     TaskEvidenceSetting,
-    TaskImageBuild,
     scoring_settings,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
+from evalrecords.rollout_results import partial_scores_acceptable
 from finestore.eval import (
     ARCHIVE_ROLLOUTS_TABLE,
     ARCHIVE_SAMPLES_TABLE,
@@ -40,6 +40,7 @@ from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
+from rigging.secrets import get_secret
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
@@ -47,14 +48,20 @@ from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, T
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.core import Harness, UnsupportedTask
 from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
-from rolloutengine.likelihood import InvalidLikelihoodRequest, LikelihoodScorer, LikelihoodTransportError
+from rolloutengine.likelihood import (
+    InvalidLikelihoodRequest,
+    LikelihoodScore,
+    LikelihoodScorer,
+    LikelihoodTransportError,
+    encode_pair,
+)
 from rolloutengine.models import (
     GradedRolloutInterrupted,
-    MachineRuntimeSpec,
     Model,
     ModelRequest,
     ModelResponseError,
     ModelTurn,
+    OverlappingModelRequest,
     Rollout,
     RolloutLimits,
     RolloutOperation,
@@ -63,7 +70,17 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.validation import task_machine_reason
-from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
+from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import (
+    Backend,
+    CommandOutputLost,
+    MachineDiskFull,
+    MachineOperationFailed,
+    MachineTerminated,
+    NetworkPolicy,
+)
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol, text_prompt
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
@@ -72,6 +89,8 @@ from taskcompendium.evaluation.selection import (
     EvaluationTokenizer,
     Selection,
     select_cases,
+    single_token_flags,
+    user_turn_context,
     wire_messages,
 )
 from taskcompendium.evaluation.spec import (
@@ -83,16 +102,20 @@ from taskcompendium.evaluation.spec import (
     EpisodeAgent,
     EpisodeInputs,
     EvaluationProtocol,
+    LikelihoodContext,
+    LikelihoodRequest,
     MetricKind,
     MiniSweAgent,
     OperationKind,
     PiAgent,
     TextGeneration,
+    UnscorableChoice,
 )
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, judge_provider_unavailable
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
+    ScriptGrader,
     TaskSpec,
     VerifyitGrader,
     grader_environment,
@@ -101,7 +124,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.environment import host_variables
 from taskcompendium.submission import conversation_messages
-from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.modes.grade_judge import JudgeConnection, judge_grading_time
 
 logger = logging.getLogger(__name__)
 
@@ -110,19 +133,23 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.12.01"
+EVALUATION_EXECUTION_REVISION = "2026.12.14"
 
 
-# Time for a judge-graded attempt's grading beyond the judge's own transport budget.
+# Time for a judge-graded attempt's grading beyond the time its grader declares.
 JUDGE_GRADING_MARGIN = 30.0
 
 
 def grading_limits(limits: RolloutLimits, task: TaskSpec) -> RolloutLimits:
-    """Extend the run's grading deadline, and the attempt deadline with it, to cover the task judge's budget."""
+    """Extend the run's grading deadline, and the attempt deadline with it, to the time a judged grader declares.
+
+    A script grader declares its own timeout; a verifyit judge may make every call its rubric allows.
+    """
     judge = judge_spec(task.grader)
     if judge is None or limits.verifier_timeout is None:
         return limits
-    needed = max(judge.transport_budget, judge.request_timeout) + JUDGE_GRADING_MARGIN
+    grading_time = task.grader.timeout if isinstance(task.grader, ScriptGrader) else judge_grading_time(judge)
+    needed = grading_time + JUDGE_GRADING_MARGIN
     extension = needed - limits.verifier_timeout
     if extension <= 0:
         return limits
@@ -144,10 +171,13 @@ HarnessFactory = Callable[[EpisodeAgent, EpisodeBudget], Harness]
 NO_HARNESSES: Mapping[str, HarnessFactory] = MappingProxyType({})
 # Errors after the harness starts that are known infrastructure failures. Any other error is unexpected: it also fails
 # only its attempt, but a pass whose first attempts all fail with it stops the run. Pi's signal kills, terminal failures
-# the model did not cause and model authentication failures are infrastructure, as Harbor classifies them.
+# the model did not cause and model authentication failures are infrastructure, as Harbor classifies them. A model
+# request that a harness sent while its previous one still ran, as Pi does after its HTTP client gives up on a slow turn,
+# is infrastructure too.
 RETRYABLE_ERRORS = (
     APIError,
     ModelResponseError,
+    OverlappingModelRequest,
     ConnectionError,
     TimeoutError,
     MachineTerminated,
@@ -200,19 +230,19 @@ class _Scored:
 
 @dataclasses.dataclass
 class _PassTally:
-    """The attempts of one pass, and the unexpected errors of its first ``REPEATED_ERROR_ATTEMPTS``."""
+    """The attempts of one pass, and tracked unexpected errors for the repeated-error stop guard."""
 
     attempts: int = 0
     failures: int = 0
     transient_failures: int = 0
     first_errors: list[tuple[RolloutOperation, Exception] | None] = dataclasses.field(default_factory=list)
 
-    def add(self, scored: _Scored) -> None:
+    def add(self, scored: _Scored, *, track_repeated: bool = True) -> None:
         self.attempts += 1
         if scored.outcome is Outcome.INFRA_ERROR:
             self.failures += 1
             self.transient_failures += scored.transient
-        if len(self.first_errors) < REPEATED_ERROR_ATTEMPTS:
+        if track_repeated and len(self.first_errors) < REPEATED_ERROR_ATTEMPTS:
             self.first_errors.append(scored.unexpected)
 
     def check_repeated(self) -> None:
@@ -241,6 +271,16 @@ def _rejected_request(error: BaseException | None) -> bool:
     return isinstance(error, APIStatusError) and error.status_code in REJECTED_REQUEST_STATUSES
 
 
+def _provider_serialization_failed(error: BaseException | None) -> bool:
+    """Recognize the vLLM preprocessor exception reported as HTTP 400."""
+    return (
+        isinstance(error, APIStatusError)
+        and error.status_code == 400
+        and isinstance(error.body, dict)
+        and error.body.get("message") == "cannot pickle 'pydantic_core._pydantic_core.ValidatorIterator' object"
+    )
+
+
 def _verifier_timed_out(grade: GradeResult) -> bool:
     """Whether the verifier outlasted its command timeout or the engine's verifier deadline, which also covers grader
     setup. A grading step's own timeout, such as unpacking the grading archive, is not the agent's failure."""
@@ -258,11 +298,14 @@ class ModelIdentity(RunModel):
     tokenizer_revision: str
     context_window: int = Field(gt=0)
     serving: dict[str, str]
+    chat_template: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The serving-side chat template override, which user-turn likelihood contexts render with."""
 
 
 class EvaluationRunConfig(RunModel):
     model: ModelIdentity
     max_tokens: int = Field(gt=0)
+    agent_timeout: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     generation_extra_body: dict[str, Any] = Field(default_factory=dict)
     chat_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
     thinking_off_template_kwargs: dict[str, bool | str] = Field(default_factory=dict)
@@ -271,12 +314,9 @@ class EvaluationRunConfig(RunModel):
     source_limit: int | None = Field(default=None, gt=0)
     source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
+    deployment: ShellboxConfig = ShellboxConfig(order=(Backend.LOCAL,))
     task_machine: MachineRuntimeSpec | None = None
-    """The backend and default resources of task machines; agent episodes require one."""
-    image_build: TaskImageBuild = Field(
-        default=TaskImageBuild.SNAPSHOT, exclude_if=lambda value: value is TaskImageBuild.SNAPSHOT
-    )
-    """How Daytona task machines get their images."""
+    """Default resources for task machines."""
     verifier_machine: MachineRuntimeSpec | None = None
     judge: JudgeIdentity | None = None
     agent_extra_body: dict[str, Any] = Field(default_factory=dict)
@@ -559,7 +599,11 @@ async def generation_turn(
     selection = operation.response_selection if isinstance(operation, ChatGeneration) else "combine"
     if refusal := turn.metadata.get("refusal"):
         raw_message["refusal"] = refusal
-    content = completion_text(raw_message, turn.stop_reason, selection)
+    graded_message = raw_message
+    if selection != "provider_response" and isinstance(operation, ChatGeneration):
+        # Reasoning parsers leave the template's think/answer separator (`</think>\n\n`) at the start of the content.
+        graded_message = {**raw_message, "content": (raw_message.get("content") or "").lstrip("\n")}
+    content = completion_text(graded_message, turn.stop_reason, selection)
     return dataclasses.replace(
         turn,
         message=(
@@ -588,11 +632,13 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
     return await model(dataclasses.replace(request, options=merged))
 
 
-def episode_machine(runtime: MachineRuntimeSpec, inputs: EpisodeInputs) -> MachineRuntimeSpec:
-    """The run's task machine with the task's network policy and the resources it sets."""
+def episode_runtime(
+    runtime: MachineRuntimeSpec, inputs: EpisodeInputs, requirements: EnvironmentRequirements
+) -> MachineRuntimeSpec:
+    """Apply episode network and resource defaults to the task runtime."""
     return runtime.model_copy(
         update={
-            "network": inputs.network,
+            "network": requirements.network or inputs.network or runtime.network,
             "cpus": runtime.cpus if inputs.cpus is None else inputs.cpus,
             "memory_mb": runtime.memory_mb if inputs.memory_mb is None else inputs.memory_mb,
             "storage_mb": runtime.storage_mb if inputs.storage_mb is None else inputs.storage_mb,
@@ -601,24 +647,31 @@ def episode_machine(runtime: MachineRuntimeSpec, inputs: EpisodeInputs) -> Machi
     )
 
 
-def grader_machine(
+def grader_runtime(
     runtime: MachineRuntimeSpec | None, environment: EnvironmentRequirements, task_machine: MachineRuntimeSpec | None
 ) -> MachineRuntimeSpec | None:
-    """The run's verifier machine with the network ``environment`` requires and the task machine's resources.
-
-    A grader in its own machine runs the work it would otherwise run in the task machine, so it gets that size.
-    """
+    """Set verifier runtime defaults, which the verifier's declared resource requirements can override."""
     if runtime is None:
         return None
-    update: dict[str, object] = {"network": NetworkPolicy.ALLOW} if "network" in environment.capabilities else {}
+    network = environment.network
+    if network is None and "network" in environment.capabilities:
+        network = NetworkPolicy.ALLOW
+    update: dict[str, object] = {} if network is None else {"network": network}
     if task_machine is not None:
         update |= task_machine.model_dump(include={"cpus", "memory_mb", "storage_mb"}, exclude_none=True)
     return runtime.model_copy(update=update)
 
 
-def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
-    """Task limits over the protocol's; the run supplies only tool-turn and cleanup deadlines."""
-    return run.model_copy(update=operation.limits_for(inputs).model_dump())
+def episode_limits(config: EvaluationRunConfig, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
+    """Apply the run's model-turn allowance and agent clock cap to the task's limits."""
+    limits = operation.limits_for(inputs)
+    overrides = limits.model_dump()
+    run_timeout = config.limits.model_turn_timeout
+    if limits.model_turn_timeout is not None and run_timeout is not None:
+        overrides["model_turn_timeout"] = max(limits.model_turn_timeout, run_timeout)
+    if config.agent_timeout is not None:
+        overrides["total_turn_timeout"] = min(limits.total_turn_timeout or config.agent_timeout, config.agent_timeout)
+    return config.limits.model_copy(update=overrides)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -742,10 +795,16 @@ async def _score_likelihood(
     attempt: Attempt,
     timeout: float | None,
     evidence: TaskEvidence,
+    tokenizer: EvaluationTokenizer | None,
+    chat_template_kwargs: Mapping[str, bool | str],
+    chat_template: str | None,
 ) -> _Scored:
     operation = case.item.operation
     assert isinstance(operation, ChoiceLikelihood | ContinuationLikelihood)
     requests = operation.requests if isinstance(operation, ChoiceLikelihood) else (operation.request,)
+    user_turn = isinstance(operation, ChoiceLikelihood) and operation.context_format is LikelihoodContext.USER_TURN
+    contexts = _likelihood_contexts(requests, user_turn, tokenizer, chat_template_kwargs, chat_template)
+    single_token = single_token_flags(operation, tokenizer) if isinstance(operation, ChoiceLikelihood) else None
     results = []
     failure_evidence = None
     permanent_error = None
@@ -753,10 +812,14 @@ async def _score_likelihood(
     error = None
     transient = False
     try:
+        if isinstance(operation, ChoiceLikelihood):
+            # Reject an unscorable pooled group before sending any request.
+            operation.scored_terms(single_token)
+            _check_pooled_tokens(operation, contexts, tokenizer, single_token)
         async with asyncio.timeout(timeout):
-            for request in requests:
-                results.append(await scorer(request.context, request.continuation, seed=attempt.seed))
-    except InvalidLikelihoodRequest as failure:
+            for context, request in zip(contexts, requests, strict=True):
+                results.append(await scorer(context, request.continuation, seed=attempt.seed))
+    except (InvalidLikelihoodRequest, UnscorableChoice) as failure:
         outcome = Outcome.INVALID_TASK
         error = str(failure)
     except (APIError, LikelihoodTransportError, TimeoutError) as failure:
@@ -776,15 +839,24 @@ async def _score_likelihood(
             tuple(result.loglikelihood for result in results),
             protocol,
             is_greedy=tuple(result.is_greedy for result in results),
+            single_token=single_token,
         )
         if outcome is Outcome.GRADED
         else {}
     )
     primary = metrics.get(protocol.primary_metric)
+    complete = outcome is Outcome.GRADED and len(results) == len(requests)
+    choice_scores = (
+        operation.choice_scores(tuple(result.loglikelihood for result in results), single_token)
+        if isinstance(operation, ChoiceLikelihood) and complete
+        else None
+    )
     raw = {
         **saved_task_fields(case.task, evidence),
         "item": case.item.model_dump(mode="json"),
         "scores": [dataclasses.asdict(result) for result in results],
+        "choice_scores": choice_scores,
+        "rendered_contexts": list(contexts) if user_turn else None,
         "outcome": outcome,
         "error": error,
         "failure_evidence": failure_evidence,
@@ -793,14 +865,14 @@ async def _score_likelihood(
         task=protocol.benchmark,
         doc_id=case.task.id,
         kind=SampleKind.MULTIPLE_CHOICE if isinstance(operation, ChoiceLikelihood) else SampleKind.GENERATION,
-        prompt_text=requests[0].context,
+        prompt_text=contexts[0],
         choices=(
             [
                 Choice(
                     label=str(index),
                     text=choice,
-                    loglikelihood=results[index].loglikelihood if index < len(results) else None,
-                    is_greedy=results[index].is_greedy if index < len(results) else None,
+                    loglikelihood=_choice_loglikelihood(operation, results, choice_scores, index),
+                    is_greedy=(results[index].is_greedy if not operation.terms and index < len(results) else None),
                 )
                 for index, choice in enumerate(operation.choices)
             ]
@@ -808,9 +880,7 @@ async def _score_likelihood(
             else None
         ),
         model_choice=(
-            max(range(len(results)), key=lambda index: results[index].loglikelihood)
-            if outcome is Outcome.GRADED and results and isinstance(operation, ChoiceLikelihood)
-            else None
+            max(range(len(choice_scores)), key=choice_scores.__getitem__) if choice_scores is not None else None
         ),
         target_choice=operation.gold[0] if isinstance(operation, ChoiceLikelihood) else None,
         target_text=operation.request.continuation if isinstance(operation, ContinuationLikelihood) else None,
@@ -841,6 +911,64 @@ async def _score_likelihood(
     return _Scored(outcome, transient)
 
 
+def _likelihood_contexts(
+    requests: tuple[LikelihoodRequest, ...],
+    user_turn: bool,
+    tokenizer: EvaluationTokenizer | None,
+    chat_template_kwargs: Mapping[str, bool | str],
+    chat_template: str | None,
+) -> tuple[str, ...]:
+    """The contexts sent to the scorer: verbatim, or each rendered as a user turn with the served chat template."""
+    if not user_turn:
+        return tuple(request.context for request in requests)
+    if tokenizer is None:
+        raise ValueError("User-turn likelihood contexts require the run's pinned tokenizer")
+    return tuple(
+        user_turn_context(tokenizer, request.context, chat_template_kwargs, chat_template) for request in requests
+    )
+
+
+def _check_pooled_tokens(
+    operation: ChoiceLikelihood,
+    contexts: tuple[str, ...],
+    tokenizer: EvaluationTokenizer | None,
+    single_token: tuple[bool, ...] | None,
+) -> None:
+    """Require each pooled single-token alternative to end its scored continuation with that same token.
+
+    A tokenizer that normalizes standalone text, such as SentencePiece's dummy prefix, can encode a spelling
+    alone as one token and differently after the context, so the scorer would compare another token.
+    """
+    if single_token is None:
+        return
+    assert tokenizer is not None
+    for index in operation.pooled_requests():
+        if not single_token[index]:
+            continue
+        request = operation.requests[index]
+        (alone,) = tokenizer.encode(request.continuation, add_special_tokens=False)
+        # The prefix token only fills an empty context, which a pooled request never scores without.
+        _, scored = encode_pair(tokenizer, contexts[index], request.continuation, prefix_token_id=0, bos_token_id=None)
+        if not scored or scored[-1] != alone:
+            raise UnscorableChoice(
+                f"Pooled continuation {request.continuation!r} tokenizes differently after its context"
+            )
+
+
+def _choice_loglikelihood(
+    operation: ChoiceLikelihood,
+    results: list[LikelihoodScore],
+    choice_scores: tuple[float, ...] | None,
+    index: int,
+) -> float | None:
+    """A choice's folded score, or its own request's score while an untermed attempt is partial."""
+    if choice_scores is not None:
+        return choice_scores[index]
+    if operation.terms or index >= len(results):
+        return None
+    return results[index].loglikelihood
+
+
 async def _score_rollout(
     case: EvaluationCase,
     protocol: EvaluationProtocol,
@@ -850,8 +978,9 @@ async def _score_rollout(
     attempt: Attempt,
     max_tokens: int,
     *,
-    machine_factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory],
+    task_secrets: Mapping[str, str],
     judge_connection: JudgeConnection | None,
     retry_turn: ModelTurn | None,
     stored: tuple[dict[str, str], ModelTurn] | None,
@@ -863,11 +992,9 @@ async def _score_rollout(
     if isinstance(operation, AgentEpisode):
         assert case.item.episode is not None and config.task_machine is not None
         harness = operation.harness.kind
-        engine = RolloutEngine(
-            machine_factories, {harness: _episode_harness(operation, harnesses, config.model.context_window, max_tokens)}
-        )
-        task_machine = episode_machine(config.task_machine, case.item.episode)
-        limits = episode_limits(config.limits, operation, case.item.episode)
+        runner = _episode_harness(operation, harnesses, config.model.context_window, max_tokens)
+        task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
+        limits = episode_limits(config, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
         agent_options = {**options, "extra_body": {**options["extra_body"], **config.agent_extra_body}}
@@ -878,8 +1005,8 @@ async def _score_rollout(
         )
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
-        engine = RolloutEngine(machine_factories, {EXACT_CHAT_HARNESS: ExactChatHarness(options)})
         harness = EXACT_CHAT_HARNESS
+        runner = ExactChatHarness(options)
         # A mixed run's task machine serves only the generation tasks that need one.
         task_machine = config.task_machine if task_machine_reason(task) is not None else None
         limits = config.limits
@@ -891,13 +1018,14 @@ async def _score_rollout(
             if retry_turn is not None
             else partial(generation_turn, model=transport, operation=operation)
         )
+    engine = RolloutEngine(machines, {harness: runner}, host_environment=task_secrets)
     # A host judge grades without a machine; an agent-machine grader uses the task machine and its network.
     grader_build = (
         None
         if isinstance(task.grader, VerifyitGrader) and grades_with_judge(task.grader)
         else grader_environment(task.grader)
     )
-    verifier = None if grader_build is None else grader_machine(config.verifier_machine, grader_build, task_machine)
+    verifier = None if grader_build is None else grader_runtime(config.verifier_machine, grader_build, task_machine)
     spec = TaskRolloutSpec(
         task=task,
         harness=harness,
@@ -935,13 +1063,17 @@ async def _score_rollout(
             failure_evidence = {"response": cause.response, "response_json": cause.response_json}
         elif isinstance(cause, APIError):
             failure_evidence = {"provider_error": cause.body}
+        provider_serialization_failed = _provider_serialization_failed(cause)
         graded_after_rejection = (
             isinstance(operation, AgentEpisode)
+            and not provider_serialization_failed
             and _rejected_request(cause)
             and any(conversation.steps for conversation in rollout.conversations)
         )
         verifier_ran = graded_after_rejection or error.operation is RolloutOperation.GRADE
-        if isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
+        if provider_serialization_failed:
+            grade = GradeResult(Outcome.INFRA_ERROR, None, "The model endpoint could not serialize the request")
+        elif isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START:
             failed_attempt = True
             grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"The task machine failed during the episode: {cause}")
         elif isinstance(cause, UnsupportedTask):
@@ -956,7 +1088,11 @@ async def _score_rollout(
         ):
             if _permanent_api_error(cause):
                 permanent_error = cause
-            elif not isinstance(cause, RETRYABLE_ERRORS):
+            elif not isinstance(cause, RETRYABLE_ERRORS) and not (
+                isinstance(cause, MachineOperationFailed)
+                and cause.failure is not None
+                and cause.failure.retry_disposition is RetryDisposition.TRANSIENT
+            ):
                 unexpected = (error.operation, cause)
     # A grading step's own timeout, or a machine lost during grading, stays infrastructure.
     if isinstance(operation, AgentEpisode) and verifier_ran and _verifier_timed_out(grade):
@@ -1014,25 +1150,9 @@ async def _score_rollout(
     transient = (
         rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
         if rollout.failure is not None
-        else _grading_outage(grade)
+        else judge_provider_unavailable(grade.detail)
     )
     return _Scored(outcome, transient, unexpected)
-
-
-def _grading_outage(grade: GradeResult) -> bool:
-    """Whether a failed grade came from a judge provider outage: a lost connection, a 429 or a 5xx response.
-
-    Timeouts, rejections, malformed verdicts and episodes with no response can fail the same way on every pass,
-    because a retry re-grades the same saved answer.
-    """
-    attempts = (grade.detail or {}).get("transport_attempts") or ()
-    if not attempts or attempts[-1].get("outcome") != "failed":
-        return False
-    last = attempts[-1]
-    if last.get("reason") == "connection":
-        return True
-    status = last.get("status")
-    return status == 429 or (status is not None and status >= 500)
 
 
 def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], Attempt]:
@@ -1069,7 +1189,7 @@ def _validate_judge(task: TaskSpec, identity: JudgeIdentity | None) -> None:
 
 
 def _validate_task_secrets(task: TaskSpec, supplied: tuple[str, ...]) -> None:
-    """The runtime resolves templates from the worker's environment, so each name must be one the run supplies."""
+    """Reject task templates that request an undeclared secret."""
     unsupplied = host_variables(task.environment_requirements.environment_variables) - set(supplied)
     if unsupplied:
         raise ValueError(f"Task machine reads host variables the run does not supply: {sorted(unsupplied)} ({task.id})")
@@ -1081,30 +1201,38 @@ async def run_evaluation(
     config: EvaluationRunConfig,
     model: Model,
     *,
-    machine_factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory] = NO_HARNESSES,
     tokenizer: EvaluationTokenizer | None = None,
     judge_connection: JudgeConnection | None = None,
     completion_model: Model | None = None,
     likelihood: LikelihoodScorer | None = None,
     reuse_from: str | None = None,
+    final_pass: bool = False,
+    max_infra_failure_fraction: float = 0.0,
 ) -> None:
     """Stream selected source rows through RolloutEngine; resume without resampling completed trials.
 
     Every physical attempt has an append-only start and finish. Its sample, terminal state and raw
     evidence commit together. Infrastructure failures remain retryable on a later invocation with the
-    same run identity and seed. Summaries belong to the consumer of these raw results.
+    same run identity and seed, unless ``final_pass`` is true and remaining failures stay within
+    ``max_infra_failure_fraction``. Summaries belong to the consumer of these raw results.
 
     ``harnesses`` builds agent harnesses, keyed by the kind of ``AgentEpisode.harness``; their task machines use
-    ``config.task_machine`` and the factory registered for its backend.
+    ``config.task_machine`` and the deployment's Shellbox context.
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
     """
+    if not 0.0 <= max_infra_failure_fraction <= 1.0:
+        raise ValueError(f"max_infra_failure_fraction must be in [0, 1], got {max_infra_failure_fraction}")
     if (config.judge is None) != (judge_connection is None):
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")
     if config.judge is not None:
         assert judge_connection is not None
-        judge_connection = dataclasses.replace(judge_connection, default_model=config.judge.default_model or "")
+        judge_connection = dataclasses.replace(
+            judge_connection, default_model=config.judge.default_model or "", extra_body=config.judge.extra_body
+        )
+    task_secrets = {name: value for name in config.task_secrets if (value := get_secret(name)) is not None}
     corpora = [(root, *evaluation_protocol(root)) for root in datasets]
     if len({canonical_sha256(manifest.model_dump(mode="json", exclude_none=True)) for _, _, manifest in corpora}) != len(
         corpora
@@ -1237,6 +1365,7 @@ async def run_evaluation(
                     chat_template_kwargs=(
                         protocol.sampling.chat_template_kwargs if protocol.sampling is not None else None
                     ),
+                    chat_template=config.model.chat_template,
                 ):
                     records.append(decision.record.model_dump(mode="json"))
                     case = decision.case
@@ -1295,6 +1424,8 @@ async def run_evaluation(
                     completion_tokens=None,
                 )
                 await writer.append_rows(ATTEMPTS_TABLE, [attempt.model_dump(mode="json")])
+                # When partial sealing is enabled, do not let a small retry tail trip the repeated-error stop.
+                track_repeated = retry == 0 or max_infra_failure_fraction == 0.0
                 if isinstance(case.item.operation, ChoiceLikelihood | ContinuationLikelihood):
                     assert likelihood is not None
                     tally.add(
@@ -1306,7 +1437,11 @@ async def run_evaluation(
                             attempt,
                             config.limits.attempt_timeout,
                             config.task_evidence,
-                        )
+                            tokenizer,
+                            config.chat_template_kwargs,
+                            config.model.chat_template,
+                        ),
+                        track_repeated=track_repeated,
                     )
                     continue
                 transport = completion_model if isinstance(case.item.operation, TextGeneration) else model
@@ -1319,22 +1454,32 @@ async def run_evaluation(
                     writer,
                     attempt,
                     selection.max_tokens,
-                    machine_factories=machine_factories,
+                    machines=machines,
                     harnesses=harnesses,
+                    task_secrets=task_secrets,
                     judge_connection=judge_connection,
                     retry_turn=retry_turn,
                     stored=stored,
                 )
-                tally.add(scored)
-                if len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
+                tally.add(scored, track_repeated=track_repeated)
+                if track_repeated and len(tally.first_errors) == REPEATED_ERROR_ATTEMPTS:
                     tally.check_repeated()
 
         async with asyncio.TaskGroup() as group:
             group.create_task(produce())
             for _ in range(config.concurrency):
                 group.create_task(consume())
-        # A pass smaller than REPEATED_ERROR_ATTEMPTS stops on an error that all of its attempts repeat.
+        # A small pass stops on an error that all of its tracked attempts repeat.
         tally.check_repeated()
         if tally.failures:
-            raise EvaluationInfrastructureError(tally.attempts, tally.failures, tally.transient_failures)
+            if final_pass and partial_scores_acceptable(store.read_view(), max_infra_failure_fraction):
+                logger.warning(
+                    "Sealing partial archive with %d of %d pass attempts in infra_error "
+                    "(within max_infra_failure_fraction=%.4f)",
+                    tally.failures,
+                    tally.attempts,
+                    max_infra_failure_fraction,
+                )
+            else:
+                raise EvaluationInfrastructureError(tally.attempts, tally.failures, tally.transient_failures)
         await writer.seal()
