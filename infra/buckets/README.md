@@ -96,9 +96,10 @@ under `marin/` persist. Other permanent east-region artifacts remain in `marin-u
 
 CoreWeave bucket access policies preserve S3 access for principals in the Open Athena organization.
 Only `marin-us-east-02a` denies every principal the `s3:DeleteObject` and
-`s3:DeleteObjectVersion` actions under `marin/grug/hero-*`. The `hero-checkpoints` bucket and
-temporary checkpoint staging paths remain deletable. Before a policy update, audit each bucket's
-live access policy; Pulumi replaces the complete bucket policy.
+`s3:DeleteObjectVersion` actions under `marin/grug/hero-*` (temporarily narrowed to
+`HERO_ARCHIVE_KEPT_PATHS` during the Hugging Face archival sweep; revert after the sweep).
+The `hero-checkpoints` bucket and temporary checkpoint staging paths remain deletable. Before a
+policy update, audit each bucket's live access policy; Pulumi replaces the complete bucket policy.
 
 Every CoreWeave bucket policy also denies the Marin Belay user (`BELAY_USER_ID`) any action
 outside its grants: writes outside its run prefixes, reads outside its data, and listing buckets
